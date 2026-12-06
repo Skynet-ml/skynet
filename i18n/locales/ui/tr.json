@@ -4420,7 +4420,6 @@
   "artifacts.tabs": "Açık paneller",
   "artifacts.close_tab": "{title} kapat",
   "artifacts.setup_tab": "Kurulum",
-  "artifacts.setup_tab.placeholder": "Çalıştırmanın kurulumu burada görünür.",
   "artifacts.data_tab": "Veri",
   "artifacts.data_tab.named": "Veri {ref}",
   "artifacts.data_tab.placeholder": "Veri kümesi burada görünür.",
@@ -4700,5 +4699,16 @@
   "agent.workspace.environment": "Ortam",
   "agent.workspace.this_computer": "Bu bilgisayar",
   "agent.workspace.repositories": "Depolar",
-  "agent.workspace.no_environment": "Ortam yok"
+  "agent.workspace.no_environment": "Ortam yok",
+  "submit.agentic_ide.review.status.deleted": "Silindi",
+  "submit.agentic_ide.review.restore": "Geri yükle",
+  "submit.agentic_ide.review.restore_file": "{path} dosyasını geri yükle",
+  "submit.setup_tab.starting": "Başlatılıyor…",
+  "submit.setup_tab.conflict": "Bu kurulum başka bir yerde değişti. Görmek için yeniden yükleyin. Kaydedilmemiş alanınız kalır.",
+  "submit.setup_tab.reload": "Yeniden yükle",
+  "submit.setup_tab.other_tab": "Başka bir sekme bu kurulumu düzenliyor.",
+  "submit.setup_tab.take_over": "Devral",
+  "submit.setup_tab.agent_writing": "Ajan kurulumu yazıyor…",
+  "submit.setup_tab.empty": "Bu sohbette henüz kurulum yok.",
+  "submit.setup_tab.start": "Kurulumu başlat"
 }

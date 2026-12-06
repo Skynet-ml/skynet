@@ -1,7 +1,9 @@
 "use client";
 
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -18,10 +20,16 @@ import { useSettingsModal } from "@/features/settings";
 import { ascentTomlDiagnosticLines, checkAscentToml } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
+import { Button } from "@/shared/ui/primitives/button";
 
 import { slideVariants } from "../../constants";
 import { ExecutionBudgetProvider } from "../../hooks/use-execution-budget";
-import { WizardV2Provider, useWizardV2Shell, v2Text } from "../../hooks/use-unified-wizard";
+import {
+  WizardV2Provider,
+  useWizardV2Shell,
+  useWizardV2ShellOptional,
+  v2Text,
+} from "../../hooks/use-unified-wizard";
 import {
   budgetContinueBlock,
   limitHoldsContinue,
@@ -97,8 +105,51 @@ function arrowsBelongElsewhere(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest(ARROW_OWNERS) !== null;
 }
 
-function UnifiedWizardFrame() {
+/**
+ * The slim line above a chat's setup: the agent writes, another tab edits
+ * (with Take over), a newer draft waits (with Reload), or the run starts.
+ */
+function SetupDraftBar() {
   const w = useWizardV2Shell();
+  const { lock, agentWriting, conflict, reload, takeOver } = w.draft;
+  const line = "flex shrink-0 items-center gap-3 rounded-md border border-border/60 bg-muted/40 px-3 py-1.5 text-sm";
+  if (w.submitPhase === "sending")
+    return (
+      <p role="status" className={line}>
+        {msg("submit.setup_tab.starting")}
+      </p>
+    );
+  if (conflict)
+    return (
+      <div role="alert" className={line}>
+        <span className="min-w-0 flex-1">{msg("submit.setup_tab.conflict")}</span>
+        <Button size="sm" variant="outline" onClick={reload}>
+          {msg("submit.setup_tab.reload")}
+        </Button>
+      </div>
+    );
+  if (lock === "other")
+    return (
+      <div role="status" className={line}>
+        <span className="min-w-0 flex-1">{msg("submit.setup_tab.other_tab")}</span>
+        <Button size="sm" variant="outline" onClick={takeOver}>
+          {msg("submit.setup_tab.take_over")}
+        </Button>
+      </div>
+    );
+  if (agentWriting)
+    return (
+      <p role="status" className={`${line} text-muted-foreground`}>
+        {msg("submit.setup_tab.agent_writing")}
+      </p>
+    );
+  return null;
+}
+
+function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
+  const w = useWizardV2Shell();
+  // In a chat, the fields wait while the agent or another tab holds the setup.
+  const readOnly = pane && (w.draft.lock === "other" || w.draft.lock === "agent" || w.draft.conflict);
   const current = w.state.step;
   const index = WIZARD_STAGE[current];
   const { steps } = w;
@@ -513,11 +564,16 @@ function UnifiedWizardFrame() {
     <div
       // Every step can hold its agent beside the form, so the frame stays wide.
       // The Metric step holds the IDE, which needs the full width for its editor.
-      className={`mx-auto flex h-[calc(100dvh-var(--header-height)-3rem)] w-full min-w-0 flex-col gap-4 md:-mt-4 md:gap-5 ${
-        current === "metric" ? "max-w-screen-2xl" : "max-w-6xl"
-      }`}
+      className={
+        pane
+          ? "flex h-full min-h-0 w-full min-w-0 flex-col gap-3 p-3"
+          : `mx-auto flex h-[calc(100dvh-var(--header-height)-3rem)] w-full min-w-0 flex-col gap-4 md:-mt-4 md:gap-5 ${
+              current === "metric" ? "max-w-screen-2xl" : "max-w-6xl"
+            }`
+      }
     >
-      <div className="shrink-0">
+      {pane && <SetupDraftBar />}
+      <div className="shrink-0" inert={readOnly}>
         <SubmitStepper w={stepper} />
       </div>
 
@@ -525,6 +581,7 @@ function UnifiedWizardFrame() {
       <div
         className={`relative min-h-0 overflow-hidden pt-[10px] ${lastScreen ? "flex-initial" : "flex-1"}`}
         data-tutorial="submit-wizard"
+        inert={readOnly}
       >
         {WIZARD_V2_STEPS.filter(mounted).map((step) => {
           const active = step === current;
@@ -546,7 +603,11 @@ function UnifiedWizardFrame() {
         })}
       </div>
 
-      <div className="shrink-0" data-toast-clearance>
+      <div
+        className={pane ? "sticky bottom-0 shrink-0 bg-background" : "shrink-0"}
+        data-toast-clearance
+        inert={readOnly}
+      >
         <SubmitNav
           w={{ ...w, runDisabledReason }}
           onBack={back}
@@ -560,6 +621,93 @@ function UnifiedWizardFrame() {
 
       <SubmitSplash w={w} />
     </div>
+  );
+}
+
+/** The chat setup above the pane: whether the user or the agent started it. Null outside a chat. */
+const ChatSetupCtx = createContext<{ started: boolean; start: () => void } | null>(null);
+
+/**
+ * A chat's Setup tab: the wizard of the chat's draft, which `ChatSetupProvider`
+ * holds above the pane. The agent's queued launch runs the same submit as Run.
+ * A chat with no setup yet shows one line and a Start setup action.
+ *
+ * Args:
+ *   launches: The agent's queued launches that no submit took yet.
+ *   onLaunched: Called once the queued launches are taken.
+ */
+export function ChatSetup({
+  launches,
+  onLaunched,
+}: {
+  launches: number;
+  onLaunched: () => void;
+}) {
+  const chat = useContext(ChatSetupCtx);
+  const w = useWizardV2ShellOptional();
+  const submit = w?.submit;
+  const shown = Boolean(
+    chat && w && (chat.started || w.restored || w.draft.agentWriting || w.draft.lock === "agent"),
+  );
+  const start = chat?.start;
+  useEffect(() => {
+    if (shown && !chat?.started) start?.();
+  }, [shown, chat?.started, start]);
+  useEffect(() => {
+    if (launches <= 0 || !submit) return;
+    onLaunched();
+    start?.();
+    void submit();
+  }, [launches, onLaunched, submit, start]);
+  // The pane of the /submit wizard has no chat setup, so it never nests a wizard.
+  if (!chat || !w)
+    return (
+      <p className="flex min-h-0 flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
+        {msg("submit.setup_tab.empty")}
+      </p>
+    );
+  if (!shown)
+    return (
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-sm text-muted-foreground">
+        <p>{msg("submit.setup_tab.empty")}</p>
+        <Button size="sm" onClick={chat.start}>
+          {msg("submit.setup_tab.start")}
+        </Button>
+      </div>
+    );
+  return <UnifiedWizardFrame pane />;
+}
+
+/**
+ * The wizard state of one chat, above the chat's pane, so a tab switch keeps it.
+ *
+ * Args:
+ *   accountId: The signed-in account.
+ *   conversationId: The chat; null until a new chat's first turn names it.
+ *   cloneId: A run to copy into the new chat's setup.
+ */
+export function ChatSetupProvider({
+  accountId,
+  conversationId,
+  cloneId,
+  children,
+}: {
+  accountId: string;
+  conversationId: string | null;
+  cloneId: string | null;
+  children: ReactNode;
+}) {
+  const [started, setStarted] = useState(cloneId !== null);
+  const start = useCallback(() => setStarted(true), []);
+  const chat = useMemo(() => ({ started, start }), [started, start]);
+  return (
+    <ChatSetupCtx.Provider value={chat}>
+      <ExecutionBudgetProvider>
+        <WizardV2Provider accountId={accountId} conversationId={conversationId} cloneId={cloneId}>
+          {children}
+        </WizardV2Provider>
+      </ExecutionBudgetProvider>
+    </ChatSetupCtx.Provider>
   );
 }
 

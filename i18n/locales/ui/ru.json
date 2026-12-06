@@ -4420,7 +4420,6 @@
   "artifacts.tabs": "Открытые панели",
   "artifacts.close_tab": "Закрыть {title}",
   "artifacts.setup_tab": "Настройка",
-  "artifacts.setup_tab.placeholder": "Здесь отображается настройка запуска.",
   "artifacts.data_tab": "Данные",
   "artifacts.data_tab.named": "Данные {ref}",
   "artifacts.data_tab.placeholder": "Здесь отображается набор данных.",
@@ -4700,5 +4699,16 @@
   "agent.workspace.environment": "Среда",
   "agent.workspace.this_computer": "Этот компьютер",
   "agent.workspace.repositories": "Репозитории",
-  "agent.workspace.no_environment": "Без среды"
+  "agent.workspace.no_environment": "Без среды",
+  "submit.agentic_ide.review.status.deleted": "Удалён",
+  "submit.agentic_ide.review.restore": "Восстановить",
+  "submit.agentic_ide.review.restore_file": "Восстановить {path}",
+  "submit.setup_tab.starting": "Запуск…",
+  "submit.setup_tab.conflict": "Эта настройка изменилась в другом месте. Перезагрузите, чтобы увидеть её. Несохранённое поле останется.",
+  "submit.setup_tab.reload": "Перезагрузить",
+  "submit.setup_tab.other_tab": "Другая вкладка редактирует эту настройку.",
+  "submit.setup_tab.take_over": "Перехватить",
+  "submit.setup_tab.agent_writing": "Агент пишет настройку…",
+  "submit.setup_tab.empty": "В этом чате ещё нет настройки.",
+  "submit.setup_tab.start": "Начать настройку"
 }

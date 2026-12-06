@@ -4420,7 +4420,6 @@
   "artifacts.tabs": "Відкриті панелі",
   "artifacts.close_tab": "Закрити {title}",
   "artifacts.setup_tab": "Налаштування",
-  "artifacts.setup_tab.placeholder": "Тут з’являється налаштування запуску.",
   "artifacts.data_tab": "Дані",
   "artifacts.data_tab.named": "Дані {ref}",
   "artifacts.data_tab.placeholder": "Тут з’являється набір даних.",
@@ -4700,5 +4699,16 @@
   "agent.workspace.environment": "Середовище",
   "agent.workspace.this_computer": "Цей комп’ютер",
   "agent.workspace.repositories": "Репозиторії",
-  "agent.workspace.no_environment": "Без середовища"
+  "agent.workspace.no_environment": "Без середовища",
+  "submit.agentic_ide.review.status.deleted": "Видалено",
+  "submit.agentic_ide.review.restore": "Відновити",
+  "submit.agentic_ide.review.restore_file": "Відновити {path}",
+  "submit.setup_tab.starting": "Запуск…",
+  "submit.setup_tab.conflict": "Це налаштування змінилося в іншому місці. Перезавантажте, щоб його побачити. Незбережене поле залишиться.",
+  "submit.setup_tab.reload": "Перезавантажити",
+  "submit.setup_tab.other_tab": "Інша вкладка редагує це налаштування.",
+  "submit.setup_tab.take_over": "Перехопити",
+  "submit.setup_tab.agent_writing": "Агент пише налаштування…",
+  "submit.setup_tab.empty": "У цьому чаті ще немає налаштування.",
+  "submit.setup_tab.start": "Почати налаштування"
 }

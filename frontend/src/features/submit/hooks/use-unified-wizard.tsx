@@ -16,12 +16,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
 
-import {
-  SETUP_CHAT_KEY,
-  flushSetupChat,
-  runSetupChatId,
-  useWizardStateOptional,
-} from "@/features/agent-panel";
+import { useWizardStateOptional } from "@/features/agent-panel";
 import { useConnectors } from "@/features/connectors";
 import { useBalance, usePricingTerms } from "@/features/billing";
 import {
@@ -55,11 +50,7 @@ import { runHref, type ApiSource } from "@/shared/lib/api-route";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { requestSandboxProvider, type SandboxProviders } from "@/shared/lib/sandbox-provider";
 import { onLinkChange } from "@/shared/hooks/use-linked-account";
-import {
-  SETUP_CHAT_KEPT_EVENT,
-  SETUP_SUBMITTED_EVENT,
-  clearSetupDraft,
-} from "@/shared/lib/setup-draft";
+import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { getActiveMessages } from "@/shared/lib/runtime-messages";
@@ -113,16 +104,14 @@ import {
   WIZARD_HARDENING_KEY,
   WIZARD_SESSION_KEY,
   WIZARD_VIEW_KEYS,
-  decodeWizardSession,
-  encodeWizardSession,
   readSessionValue,
 } from "../lib/session-state";
 import { scorerCallsModel } from "../lib/scorer-dependencies";
 import {
+  ChatDraftSync,
   SETUP_DRAFT_SAVE_DELAY_MS,
-  deleteSetupDraft,
-  saveSetupDraft,
-  setupDraftOf,
+  SETUP_LOCK_RENEW_MS,
+  type LockView,
 } from "../lib/setup-draft-sync";
 import { computeStepIssue, runBlockedReason as blockedReason } from "../lib/step-issue";
 import { canEnterStep, canMoveForward } from "../lib/wizard-steps";
@@ -183,11 +172,27 @@ function sameTextMap(a: Record<string, unknown>, b: Record<string, unknown>): bo
 
 export type SubmitPhase = "idle" | "sending" | "splash" | "done";
 
+/** The chat's setup draft as the page sees it: who may edit, and a newer draft elsewhere. */
+export interface SetupDraftStatus {
+  /** Who may edit now; null before the first lock call, or when the setup has no chat yet. */
+  lock: LockView | null;
+  /** The agent writes the setup now, so the fields wait. */
+  agentWriting: boolean;
+  /** Another tab or the agent saved a newer draft; saves wait for `reload`. */
+  conflict: boolean;
+  /** Read the newer draft and keep the fields the user changed since the last save. */
+  reload: () => void;
+  /** Move the edit lease from another tab to this one. */
+  takeOver: () => void;
+}
+
 /** The shell's view of the wizard: the shared context plus what only the frame draws. */
 export interface WizardV2Shell extends WizardV2Context {
   submitPhase: SubmitPhase;
-  /** The setup came back from a reload of this tab. */
+  /** The setup came back from the chat's saved draft. */
   restored: boolean;
+  /** The chat's draft: the edit lease and a newer draft elsewhere. */
+  draft: SetupDraftStatus;
   /** A `?clone=` source run is still loading into the setup. */
   cloneLoading: boolean;
   /** A linked Mac may start the run on the web instead of on the Mac. */
@@ -245,6 +250,8 @@ export function hostedRunBlock({
 type SliceName = "task" | "inputs" | "optimizer" | "workspace" | "meta";
 
 type Action =
+  // The chat's saved draft replaces the whole setup.
+  | { type: "load"; state: WizardV2State }
   | { type: "patch"; slice: SliceName; patch: object }
   // A file write reads the files it lands in from the state it reduces, so
   // writes to two files streamed in one tick both survive.
@@ -261,6 +268,7 @@ const stepIndex = (step: WizardStepId) => WIZARD_V2_STEPS.indexOf(step);
 // Every patch merges into exactly one slice: editing an earlier step never
 // clears a later one.
 function reducer(state: WizardV2State, action: Action): WizardV2State {
+  if (action.type === "load") return action.state;
   if (action.type === "go") {
     const furthest =
       stepIndex(action.step) > stepIndex(state.furthestStep) ? action.step : state.furthestStep;
@@ -401,47 +409,11 @@ export function takeLibraryPick(detail: Record<string, unknown>): Partial<Inputs
   return picked;
 }
 
-function readWizardSession(): string | null {
-  try {
-    return window.sessionStorage.getItem(WIZARD_SESSION_KEY);
-  } catch {
-    return null;
-  }
-}
-
 function forgetWizardSession() {
   try {
     for (const key of [WIZARD_SESSION_KEY, ...WIZARD_VIEW_KEYS])
       window.sessionStorage.removeItem(key);
   } catch {}
-}
-
-/**
- * Save the setup the user paused on as the account's draft. A setup this page
- * saved and the user then emptied leaves the server too, or /submit would
- * offer the old one back.
- *
- * Args:
- *   account: The signed-in account.
- *   state: The wizard's state.
- *   submitted: True once the setup was submitted.
- *   saved: Whether the server may hold this page's setup; updated here.
- */
-function saveLeftSetup(
-  account: string,
-  state: WizardV2State,
-  submitted: { current: boolean },
-  saved: { current: boolean },
-) {
-  if (submitted.current) return;
-  const draft = setupDraftOf(account, state);
-  if (draft) {
-    saved.current = true;
-    void saveSetupDraft(draft, setupDraftApi);
-  } else if (saved.current) {
-    saved.current = false;
-    void deleteSetupDraft(account, setupDraftApi);
-  }
 }
 
 const Ctx = createContext<WizardV2Shell | null>(null);
@@ -583,34 +555,32 @@ export function useLocalRunLimit({
   return { chooseBudgetUncapped, writeCloneLimit, writeAgentLimit };
 }
 
-/** Holds the one wizard's state, its navigation rules and the submit flow. */
+/**
+ * Holds the one wizard's state, its navigation rules and the submit flow. A
+ * chat's setup lives on the server as the chat's draft (SKY-1148); the page
+ * keeps no copy in the browser.
+ */
 export function WizardV2Provider({
   accountId,
+  conversationId = null,
+  cloneId,
   children,
 }: {
   accountId: string;
+  /** The chat that owns the setup; null keeps it in memory until the chat exists. */
+  conversationId?: string | null;
+  /** The run to copy into the setup; undefined reads `?clone=` from the address. */
+  cloneId?: string | null;
   children: ReactNode;
 }) {
   const level = useExperienceLevel();
   const levelLoaded = useExperienceOptional()?.loaded ?? true;
   const searchParams = useSearchParams();
-  // A reload reopens the tab's setup where it was left; a clone always starts
-  // from its source run instead.
-  const [restored] = useState(() => {
-    if (searchParams.has("clone")) {
-      forgetWizardSession();
-      return null;
-    }
-    return decodeWizardSession(
-      readWizardSession(),
-      accountId,
-      WIZARD_V2_STEPS as readonly string[],
-    );
-  });
-  const [state, dispatch] = useReducer(reducer, undefined, () => {
-    if (restored) return restored;
-    return initialWizardV2State(level, readPref("optimizerMaxRuns"));
-  });
+  const cloneFrom = cloneId !== undefined ? cloneId : searchParams.get("clone");
+  const [state, dispatch] = useReducer(reducer, undefined, () =>
+    initialWizardV2State(level, readPref("optimizerMaxRuns")),
+  );
+  const openedStateRef = useRef(state);
   const router = useRouter();
   const { data: session } = useSession();
   const guided = level === "guided";
@@ -895,7 +865,8 @@ export function WizardV2Provider({
   );
   const { chooseBudgetUncapped, writeCloneLimit, writeAgentLimit } = useLocalRunLimit({
     localRun,
-    restored: Boolean(restored),
+    // The chat's draft loads after the mount, so the limit starts as for a new setup.
+    restored: false,
     slicedUncapped: state.optimizer.budgetUncapped,
     uncappedForced: state.optimizer.budgetUncappedForced ?? false,
     slicedLimit: state.optimizer.maxCostCents,
@@ -907,12 +878,22 @@ export function WizardV2Provider({
     patchOptimizer,
   });
 
-  // The server budget is per page load, so a restored limit is set on it again.
-  // A layout effect, so the limit is in place before any screen's own effect runs.
+  // A chat's saved draft replaces the setup; its limit goes on the server budget again.
+  const budgetRef = useRef(budget);
   useLayoutEffect(() => {
-    if (restored) restoreSavedLimit(restored.optimizer, { budget, patchSaved: patchOptimizer });
-    // Runs once, for the setup read at mount.
-  }, []);
+    budgetRef.current = budget;
+  });
+  const loadedPresetRef = useRef(false);
+  const [draftLoaded, setDraftLoaded] = useState(false);
+  const loadDraft = useCallback(
+    (next: WizardV2State) => {
+      loadedPresetRef.current = true;
+      dispatch({ type: "load", state: next });
+      restoreSavedLimit(next.optimizer, { budget: budgetRef.current, patchSaved: patchOptimizer });
+      setDraftLoaded(true);
+    },
+    [patchOptimizer],
+  );
 
   const username = session?.user?.name ?? "";
   // Submit sends this exact request, and the Web check judges it.
@@ -993,7 +974,7 @@ export function WizardV2Provider({
   // A submitted run opens on its page once the splash has played.
   const openSubmitted = async (optimizationId: string, source: ApiSource = "local") => {
     submittedRef.current = true;
-    void deleteSetupDraft(accountId, setupDraftApi);
+    void syncRef.current?.remove();
     forgetWizardSession();
     // The sidebar otherwise only refetches on its 30s poll (its live stream
     // is off while no run is active), so it kept showing "No runs here yet"
@@ -1057,7 +1038,8 @@ export function WizardV2Provider({
         getLatestHardeningJob,
         metricCommand,
       );
-      const conversationId = runSetupChatId(readSessionValue(SETUP_CHAT_KEY), runOn);
+      // The chat lives on this app's server, so only a run there can name it.
+      const chatId = runOn === "local" ? conversationId : null;
       // Every local run start imports the folder's .env, so the run gets its
       // current values (SKY-994).
       const runRequest = await withLocalEnvImport(request, state.task.repo, importLocalEnvSecrets);
@@ -1065,7 +1047,7 @@ export function WizardV2Provider({
         {
           ...runRequest,
           ...(hardeningJobId ? { hardening_job_id: hardeningJobId } : {}),
-          ...(conversationId ? { conversation_id: conversationId } : {}),
+          ...(chatId ? { conversation_id: chatId } : {}),
         },
         undefined,
         runOn,
@@ -1109,7 +1091,7 @@ export function WizardV2Provider({
   // catalog's pick) when the catalog arrives, when a kept setup reopens and
   // whenever Settings change. A cloned run brings its own models.
   const { prefs } = useUserPrefs();
-  const cloning = searchParams.has("clone");
+  const cloning = cloneFrom !== null;
   useEffect(() => {
     if (cloning || !modelCatalog) return;
     dispatch({
@@ -1129,9 +1111,9 @@ export function WizardV2Provider({
 
   // The Settings default engine applies once the task and inputs say which
   // engines fit; a cloned run or an engine set earlier keeps its choice.
-  const enginePresetDone = useRef(searchParams.has("clone") || restored !== null);
+  const enginePresetDone = useRef(cloning);
   useEffect(() => {
-    if (enginePresetDone.current || !mode) return;
+    if (enginePresetDone.current || loadedPresetRef.current || !mode) return;
     enginePresetDone.current = true;
     const engine = presetEngine(state.optimizer.choice, readPref("optimizerEngine"));
     if (engine) patchOptimizer({ choice: engine });
@@ -1141,12 +1123,11 @@ export function WizardV2Provider({
   // `?clone=` hydrates every slice it can from the source run's stored,
   // server-scrubbed payload; the user still walks it forward one step at a time.
   const cloneRan = useRef(false);
-  const [cloneLoading, setCloneLoading] = useState(() => searchParams.has("clone"));
+  const [cloneLoading, setCloneLoading] = useState(() => cloning);
   useEffect(() => {
-    const cloneId = searchParams.get("clone");
-    if (!cloneId || cloneRan.current) return;
+    if (!cloneFrom || cloneRan.current) return;
     cloneRan.current = true;
-    Promise.all([getOptimizationPayload(cloneId), getJob(cloneId).catch(() => null)])
+    Promise.all([getOptimizationPayload(cloneFrom), getJob(cloneFrom).catch(() => null)])
       .then(([{ payload: stored }, job]) => {
         if (!mountedRef.current) return;
         const slices = cloneToSlices(stored as Record<string, unknown>, job?.name);
@@ -1162,81 +1143,113 @@ export function WizardV2Provider({
     // Runs once per mount; a later ?clone= change remounts the page.
   }, []);
 
+  // The chat's draft (SKY-1148): load it once the chat exists, save each pause,
+  // hold the edit lease while the tab is visible, and stop on a newer draft.
+  const syncRef = useRef<ChatDraftSync | null>(null);
+  const stateRef = useRef(state);
+  useLayoutEffect(() => {
+    stateRef.current = state;
+  });
+  // The state the server holds from this page; a change from it starts a save.
+  const savedStateRef = useRef<WizardV2State | null>(null);
+  const [syncedChat, setSyncedChat] = useState<string | null>(null);
+  const [lock, setLock] = useState<LockView | null>(null);
+  const [conflict, setConflict] = useState(false);
   useEffect(() => {
-    if (submittedRef.current) return;
-    try {
-      window.sessionStorage.setItem(WIZARD_SESSION_KEY, encodeWizardSession(accountId, state));
-    } catch {}
-  }, [accountId, state]);
-  // Leaving the page keeps the setup as the account's draft on the server,
-  // and in this browser until the server takes it. /submit offers the draft
-  // back on any device until a submit or Start new. A reload or a tab close
-  // runs no cleanup, so the page hide keeps the draft too; the mount drops
-  // the browser copy, as a reload finds the tab's own setup.
-  const leftStateRef = useRef(state);
-  useEffect(() => {
-    leftStateRef.current = state;
-  }, [state]);
-  const openedStateRef = useRef(state);
-  const [openedWithSetup] = useState(() => setupDraftOf(accountId, state) !== null);
-  // True while the server holds a setup this page saved or opened.
-  const savedDraftRef = useRef(openedWithSetup);
-  useEffect(() => {
-    const keep = () => {
-      // A reload reopens the chat from the tab, so it is written even when no draft is kept.
-      flushSetupChat();
-      const draft = submittedRef.current ? null : setupDraftOf(accountId, leftStateRef.current);
-      if (!draft) {
-        clearSetupDraft();
-        // A setup emptied less than a save delay before leaving still leaves the server.
-        if (!submittedRef.current && savedDraftRef.current) {
-          savedDraftRef.current = false;
-          void deleteSetupDraft(accountId, setupDraftApi);
-        }
-        return;
+    setLock(null);
+    setConflict(false);
+    setSyncedChat(null);
+    if (!conversationId) return;
+    const sync = new ChatDraftSync(setupDraftApi, conversationId, accountId);
+    syncRef.current = sync;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const held = await sync.renew();
+        const server = await sync.load(controller.signal);
+        if (syncRef.current !== sync) return;
+        setLock(held);
+        // A setup made before the chat existed (a blank chat, a clone) is the user's; it saves over.
+        if (stateRef.current === openedStateRef.current && server) {
+          savedStateRef.current = server;
+          loadDraft(server);
+        } else savedStateRef.current = server;
+        setSyncedChat(conversationId);
+      } catch {
+        /* the draft stays in memory; the next renew or reload tries again */
       }
-      void saveSetupDraft(draft, setupDraftApi, true);
-    };
-    clearSetupDraft();
-    window.addEventListener("pagehide", keep);
+    })();
     return () => {
-      window.removeEventListener("pagehide", keep);
-      keep();
-      forgetWizardSession();
+      controller.abort();
+      if (syncRef.current === sync) syncRef.current = null;
     };
-  }, [accountId]);
-  // A change saves the draft once the user pauses. The setup the wizard opens
-  // with is already the server's, so only a change starts a save.
+  }, [conversationId, accountId, loadDraft]);
+  const synced = syncedChat !== null && syncedChat === conversationId;
+  // Read the newer draft, and keep the fields this page changed since its last save.
+  const reloadDraft = useCallback(() => {
+    const sync = syncRef.current;
+    if (!sync) return;
+    sync
+      .reload(stateRef.current)
+      .then((joined) => {
+        if (syncRef.current !== sync) return;
+        setConflict(false);
+        savedStateRef.current = sync.sent;
+        if (joined) loadDraft(joined);
+      })
+      .catch(() => undefined);
+  }, [loadDraft]);
+  const renewLock = useCallback(
+    (takeOver: boolean) => {
+      const sync = syncRef.current;
+      if (!sync) return;
+      const before = sync.lock;
+      sync
+        .renew(takeOver)
+        .then((now) => {
+          if (syncRef.current !== sync) return;
+          setLock(now);
+          // The agent or the other tab may have saved meanwhile: show its draft before any edit.
+          if (before !== null && before !== "edit" && now === "edit") reloadDraft();
+        })
+        .catch(() => undefined);
+    },
+    [reloadDraft],
+  );
   useEffect(() => {
-    if (state === openedStateRef.current) return;
-    const timer = window.setTimeout(
-      () => saveLeftSetup(accountId, state, submittedRef, savedDraftRef),
-      SETUP_DRAFT_SAVE_DELAY_MS,
-    );
+    if (!synced) return;
+    const renew = () => {
+      if (document.visibilityState === "visible") renewLock(false);
+    };
+    const timer = window.setInterval(renew, SETUP_LOCK_RENEW_MS);
+    document.addEventListener("visibilitychange", renew);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", renew);
+    };
+  }, [synced, renewLock]);
+  const takeOver = useCallback(() => renewLock(true), [renewLock]);
+  useEffect(() => {
+    const sync = syncRef.current;
+    if (!synced || !sync || lock !== "edit" || conflict) return;
+    if (submittedRef.current || state === savedStateRef.current) return;
+    const timer = window.setTimeout(() => {
+      void sync.save(state).then((result) => {
+        if (syncRef.current !== sync) return;
+        if (result === "saved") savedStateRef.current = state;
+        else if (result === "conflict") setConflict(true);
+        else if (result === "locked") setLock(sync.lock);
+      });
+    }, SETUP_DRAFT_SAVE_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [accountId, state]);
-  // A chat-only turn changes no answer, so the panel's signal starts the save.
-  useEffect(() => {
-    let timer: number | undefined;
-    const chatKept = () => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(
-        () => saveLeftSetup(accountId, leftStateRef.current, submittedRef, savedDraftRef),
-        SETUP_DRAFT_SAVE_DELAY_MS,
-      );
-    };
-    window.addEventListener(SETUP_CHAT_KEPT_EVENT, chatKept);
-    return () => {
-      window.removeEventListener(SETUP_CHAT_KEPT_EVENT, chatKept);
-      window.clearTimeout(timer);
-    };
-  }, [accountId]);
+  }, [synced, lock, conflict, state]);
   // The agent can submit while the wizard is open; its unmount must then keep no draft.
   useEffect(() => {
     const agentSubmitted = () => {
       submittedRef.current = true;
       // As after the wizard's own submit: a reload during the splash must not reopen the setup.
       forgetWizardSession();
+      void syncRef.current?.remove();
     };
     window.addEventListener(SETUP_SUBMITTED_EVENT, agentSubmitted);
     return () => window.removeEventListener(SETUP_SUBMITTED_EVENT, agentSubmitted);
@@ -1505,8 +1518,15 @@ export function WizardV2Provider({
     githubConnected,
   ]);
 
+  const agentWritesDraft = lock === "agent" || (wizardCtx?.agentWritingFields?.length ?? 0) > 0;
+  const draftStatus = useMemo<SetupDraftStatus>(
+    () => ({ lock, agentWriting: agentWritesDraft, conflict, reload: reloadDraft, takeOver }),
+    [lock, agentWritesDraft, conflict, reloadDraft, takeOver],
+  );
+
   const value: WizardV2Shell = {
-    restored: restored !== null,
+    restored: draftLoaded,
+    draft: draftStatus,
     cloneLoading,
     state,
     goTo,

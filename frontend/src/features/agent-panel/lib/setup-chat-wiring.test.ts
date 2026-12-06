@@ -582,82 +582,12 @@ test("the panel starts a new setup chat through newSetupChatStart", () => {
   assert.ok(text.indexOf("kickedScreensRef.current = new Set(start.kicked);") < text.indexOf("void openSetupChat(null, start.kickoff ? shownScreen : null);"));
 });
 
-function runKeep(submitted = false) {
-  const session = new Map<string, string>();
-  const order: string[] = [];
-  const saves: { values: Record<string, string>; keepalive: boolean }[] = [];
-  const keep = expression(wizard, "keep", {
-    leftStateRef: { current: { answers: 1 } }, submittedRef: { current: submitted }, accountId: "a",
-    clearSetupDraft: () => order.push("clear"),
-    setupDraftOf: () => {
-      order.push("read");
-      return { account: "a", leftAt: 1, values: { wizard: "answers", [SETUP_CHAT_KEY]: session.get(SETUP_CHAT_KEY) } };
-    },
-    flushSetupChat: () => { order.push("flush"); session.set(SETUP_CHAT_KEY, "chat"); },
-    saveSetupDraft: (draft: { values: Record<string, string> }, _api: unknown, keepalive: boolean) => {
-      order.push("save");
-      saves.push({ values: { ...draft.values }, keepalive });
-    },
-    setupDraftApi: {},
-  });
-  keep();
-  return { order, saves };
-}
-
-test("the wizard writes the chat copy before it reads it into the draft", () => {
-  const { order, saves } = runKeep();
-  assert.deepEqual(order, ["flush", "read", "save"]);
-  assert.deepEqual(saves, [{ values: { wizard: "answers", [SETUP_CHAT_KEY]: "chat" }, keepalive: true }]);
-});
-
-test("a submitted setup leaves no draft behind", () => {
-  const { order, saves } = runKeep(true);
-  assert.deepEqual(order, ["flush", "clear"]);
-  assert.deepEqual(saves, []);
+test("the wizard keeps its setup on the server only, under the chat's id", () => {
   const text = source(wizard);
-  assert.match(text, /submittedRef\.current = true;\n\s+void deleteSetupDraft\(accountId, setupDraftApi\);/);
-});
-
-test("Start new deletes the server draft", () => {
-  const offer = source("src/features/submit/lib/setup-offer.ts");
-  assert.match(offer, /function discardSetupOffer\(account: string, offer: SetupDraft\): void \{\n\s+void deleteSetupDraft\(account, setupDraftApi\);/);
-  const entry = source("src/features/submit/components/SubmitEntry.tsx");
-  assert.match(entry, /onStartNew=\{\(\) => \{\n\s+discardSetupOffer\(accountId, offer\);/);
-  const newOptimization = source("src/features/submit/hooks/use-new-optimization.tsx");
-  assert.match(newOptimization, /onStartNew=\{\(\) => \{\n\s+discardSetupOffer\(offer\.account, offer\.draft\);/);
-});
-
-test("a draft this build cannot read stays on the server and is not offered", () => {
-  const text = source("src/features/submit/lib/setup-offer.ts");
-  assert.match(text, /if \(draft && !usable\) clearSetupDraft\(\);/);
-  assert.equal(text.match(/discardSetupOffer\(/g)?.length, 1);
-  assert.equal(text.match(/deleteSetupDraft\(/g)?.length, 1);
-});
-
-function runSave(state: { empty: boolean }, submitted: boolean, saved: boolean) {
-  const calls: string[] = [];
-  const save = expression(wizard, "saveLeftSetup", {
-    setupDraftOf: (_a: string, st: { empty: boolean }) => (st.empty ? null : { account: "a", leftAt: 1, values: {} }),
-    saveSetupDraft: () => calls.push("save"),
-    deleteSetupDraft: (account: string) => calls.push(`delete ${account}`),
-    setupDraftApi: {},
-  });
-  const savedRef = { current: saved };
-  save("a", state, { current: submitted }, savedRef);
-  return { calls, saved: savedRef.current };
-}
-
-test("a paused setup saves, and an emptied setup this page saved leaves the server once", () => {
-  assert.deepEqual(runSave({ empty: false }, false, false), { calls: ["save"], saved: true });
-  assert.deepEqual(runSave({ empty: true }, false, true), { calls: ["delete a"], saved: false });
-  assert.deepEqual(runSave({ empty: true }, false, false), { calls: [], saved: false });
-  assert.deepEqual(runSave({ empty: false }, true, true), { calls: [], saved: true });
-});
-
-test("a chat-only turn and an agent submit reach the open wizard", () => {
-  const text = source(wizard);
-  assert.match(text, /window\.addEventListener\(SETUP_CHAT_KEPT_EVENT, chatKept\);/);
-  assert.match(text, /saveLeftSetup\(accountId, leftStateRef\.current, submittedRef, savedDraftRef\)/);
+  assert.doesNotMatch(text, /sessionStorage\.setItem\(\s*WIZARD_SESSION_KEY/);
+  assert.doesNotMatch(text, /writeSetupDraft|saveSetupDraft|SETUP_CHAT_KEPT_EVENT/);
+  assert.match(text, /new ChatDraftSync\(setupDraftApi, conversationId, accountId\)/);
+  assert.match(text, /const chatId = runOn === "local" \? conversationId : null;/);
   assert.match(text, /const agentSubmitted = \(\) => \{\n\s+submittedRef\.current = true;/);
   assert.match(text, /window\.addEventListener\(SETUP_SUBMITTED_EVENT, agentSubmitted\);/);
 });
@@ -679,19 +609,6 @@ test("an agent submit signals the account before it leaves the page", () => {
   assert.deepEqual(order, ["signal", "timer"]);
   assert.equal(events[0].type, "setup-submitted");
   assert.deepEqual((events[0] as CustomEvent).detail, { account: "alice" });
-});
-
-test("the root deletes the left setup the agent submits", () => {
-  const file = "src/features/submit/components/PreflightNotifications.tsx";
-  const deleted: string[] = [];
-  const forget = expression(file, "forgetSubmittedSetup", {
-    deleteSetupDraft: (account: string) => deleted.push(account), setupDraftApi: {},
-  });
-  forget(new CustomEvent("setup-submitted", { detail: { account: "alice" } }));
-  forget(new CustomEvent("setup-submitted", { detail: { account: null } }));
-  forget(new Event("setup-submitted"));
-  assert.deepEqual(deleted, ["alice"]);
-  assert.match(source(file), /window\.addEventListener\(SETUP_SUBMITTED_EVENT, forgetSubmittedSetup\);/);
 });
 
 // SKY-631: a chat whose agent opens the setup goes on as the setup chat.

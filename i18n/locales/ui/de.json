@@ -4420,7 +4420,6 @@
   "artifacts.tabs": "Geöffnete Bereiche",
   "artifacts.close_tab": "{title} schließen",
   "artifacts.setup_tab": "Einrichtung",
-  "artifacts.setup_tab.placeholder": "Die Einrichtung des Laufs erscheint hier.",
   "artifacts.data_tab": "Daten",
   "artifacts.data_tab.named": "Daten {ref}",
   "artifacts.data_tab.placeholder": "Der Datensatz erscheint hier.",
@@ -4700,5 +4699,16 @@
   "agent.workspace.environment": "Umgebung",
   "agent.workspace.this_computer": "Dieser Computer",
   "agent.workspace.repositories": "Repositorys",
-  "agent.workspace.no_environment": "Keine Umgebung"
+  "agent.workspace.no_environment": "Keine Umgebung",
+  "submit.agentic_ide.review.status.deleted": "Gelöscht",
+  "submit.agentic_ide.review.restore": "Wiederherstellen",
+  "submit.agentic_ide.review.restore_file": "{path} wiederherstellen",
+  "submit.setup_tab.starting": "Wird gestartet…",
+  "submit.setup_tab.conflict": "Dieses Setup wurde an anderer Stelle geändert. Neu laden, um es zu sehen. Dein nicht gespeichertes Feld bleibt.",
+  "submit.setup_tab.reload": "Neu laden",
+  "submit.setup_tab.other_tab": "Ein anderer Tab bearbeitet dieses Setup.",
+  "submit.setup_tab.take_over": "Übernehmen",
+  "submit.setup_tab.agent_writing": "Der Agent schreibt das Setup…",
+  "submit.setup_tab.empty": "Dieser Chat hat noch kein Setup.",
+  "submit.setup_tab.start": "Setup starten"
 }

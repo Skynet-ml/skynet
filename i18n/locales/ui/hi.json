@@ -4420,7 +4420,6 @@
   "artifacts.tabs": "खुले पैनल",
   "artifacts.close_tab": "{title} बंद करें",
   "artifacts.setup_tab": "सेटअप",
-  "artifacts.setup_tab.placeholder": "रन का सेटअप यहाँ दिखता है।",
   "artifacts.data_tab": "डेटा",
   "artifacts.data_tab.named": "डेटा {ref}",
   "artifacts.data_tab.placeholder": "डेटासेट यहाँ दिखता है।",
@@ -4700,5 +4699,16 @@
   "agent.workspace.environment": "परिवेश",
   "agent.workspace.this_computer": "यह कंप्यूटर",
   "agent.workspace.repositories": "रिपॉज़िटरी",
-  "agent.workspace.no_environment": "कोई परिवेश नहीं"
+  "agent.workspace.no_environment": "कोई परिवेश नहीं",
+  "submit.agentic_ide.review.status.deleted": "हटाई गई",
+  "submit.agentic_ide.review.restore": "वापस लाएँ",
+  "submit.agentic_ide.review.restore_file": "{path} वापस लाएँ",
+  "submit.setup_tab.starting": "शुरू हो रहा है…",
+  "submit.setup_tab.conflict": "यह सेटअप कहीं और बदला गया। देखने के लिए फिर से लोड करें। आपका बिना सहेजा फ़ील्ड बना रहेगा।",
+  "submit.setup_tab.reload": "फिर से लोड करें",
+  "submit.setup_tab.other_tab": "एक और टैब यह सेटअप संपादित कर रहा है।",
+  "submit.setup_tab.take_over": "नियंत्रण लें",
+  "submit.setup_tab.agent_writing": "एजेंट सेटअप लिख रहा है…",
+  "submit.setup_tab.empty": "इस चैट में अभी कोई सेटअप नहीं है।",
+  "submit.setup_tab.start": "सेटअप शुरू करें"
 }

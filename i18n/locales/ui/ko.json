@@ -4420,7 +4420,6 @@
   "artifacts.tabs": "열린 패널",
   "artifacts.close_tab": "{title} 닫기",
   "artifacts.setup_tab": "설정",
-  "artifacts.setup_tab.placeholder": "실행 설정이 여기에 표시됩니다.",
   "artifacts.data_tab": "데이터",
   "artifacts.data_tab.named": "데이터 {ref}",
   "artifacts.data_tab.placeholder": "데이터 세트가 여기에 표시됩니다.",
@@ -4700,5 +4699,16 @@
   "agent.workspace.environment": "환경",
   "agent.workspace.this_computer": "이 컴퓨터",
   "agent.workspace.repositories": "저장소",
-  "agent.workspace.no_environment": "환경 없음"
+  "agent.workspace.no_environment": "환경 없음",
+  "submit.agentic_ide.review.status.deleted": "삭제됨",
+  "submit.agentic_ide.review.restore": "복원",
+  "submit.agentic_ide.review.restore_file": "{path} 복원",
+  "submit.setup_tab.starting": "시작하는 중…",
+  "submit.setup_tab.conflict": "이 설정이 다른 곳에서 바뀌었습니다. 다시 불러와서 확인하세요. 저장하지 않은 필드는 남습니다.",
+  "submit.setup_tab.reload": "다시 불러오기",
+  "submit.setup_tab.other_tab": "다른 탭에서 이 설정을 편집하고 있습니다.",
+  "submit.setup_tab.take_over": "넘겨받기",
+  "submit.setup_tab.agent_writing": "에이전트가 설정을 작성하고 있습니다…",
+  "submit.setup_tab.empty": "이 채팅에는 아직 설정이 없습니다.",
+  "submit.setup_tab.start": "설정 시작"
 }

@@ -4420,7 +4420,6 @@
   "artifacts.tabs": "Open panes",
   "artifacts.close_tab": "Close {title}",
   "artifacts.setup_tab": "Setup",
-  "artifacts.setup_tab.placeholder": "The run's setup shows here.",
   "artifacts.data_tab": "Data",
   "artifacts.data_tab.named": "Data {ref}",
   "artifacts.data_tab.placeholder": "The dataset shows here.",
@@ -4700,5 +4699,16 @@
   "agent.workspace.environment": "Environment",
   "agent.workspace.this_computer": "This computer",
   "agent.workspace.repositories": "Repositories",
-  "agent.workspace.no_environment": "No environment"
+  "agent.workspace.no_environment": "No environment",
+  "submit.agentic_ide.review.status.deleted": "Deleted",
+  "submit.agentic_ide.review.restore": "Restore",
+  "submit.agentic_ide.review.restore_file": "Restore {path}",
+  "submit.setup_tab.starting": "Starting…",
+  "submit.setup_tab.conflict": "This setup changed in another place. Reload to see it. Your unsaved field stays.",
+  "submit.setup_tab.reload": "Reload",
+  "submit.setup_tab.other_tab": "Another tab is editing this setup.",
+  "submit.setup_tab.take_over": "Take over",
+  "submit.setup_tab.agent_writing": "The agent is writing the setup…",
+  "submit.setup_tab.empty": "This chat has no setup yet.",
+  "submit.setup_tab.start": "Start setup"
 }

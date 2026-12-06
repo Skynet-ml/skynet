@@ -159,6 +159,8 @@ export function AgenticIde({
   repo,
   busy,
   onWrite,
+  deleted,
+  onRestore,
   defaultPaneOpen = false,
 }: {
   /** The setup agent's chat, docked here. */
@@ -170,6 +172,10 @@ export function AgenticIde({
   busy: boolean;
   /** Write a draft file, or drop it with null. */
   onWrite: (path: string, text: string | null) => void;
+  /** The repository files that the draft deletes; the Changes tab lists them. */
+  deleted?: readonly string[];
+  /** Keep a deleted repository file in the run again. */
+  onRestore?: (path: string) => void;
   /** The pane shows from the start, not only from the draft's first change. */
   defaultPaneOpen?: boolean;
 }) {
@@ -528,6 +534,8 @@ export function AgenticIde({
       request={focus}
       readOnly={busy}
       onEdit={editFile}
+      deleted={deleted}
+      onRestore={onRestore}
       onOpenFile={openFile}
       comments={comments}
       onComment={comment}

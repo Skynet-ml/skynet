@@ -4420,7 +4420,6 @@
   "artifacts.tabs": "اللوحات المفتوحة",
   "artifacts.close_tab": "إغلاق {title}",
   "artifacts.setup_tab": "الإعداد",
-  "artifacts.setup_tab.placeholder": "يظهر إعداد التشغيل هنا.",
   "artifacts.data_tab": "البيانات",
   "artifacts.data_tab.named": "البيانات {ref}",
   "artifacts.data_tab.placeholder": "تظهر مجموعة البيانات هنا.",
@@ -4700,5 +4699,16 @@
   "agent.workspace.environment": "البيئة",
   "agent.workspace.this_computer": "هذا الحاسوب",
   "agent.workspace.repositories": "المستودعات",
-  "agent.workspace.no_environment": "بلا بيئة"
+  "agent.workspace.no_environment": "بلا بيئة",
+  "submit.agentic_ide.review.status.deleted": "محذوف",
+  "submit.agentic_ide.review.restore": "استعادة",
+  "submit.agentic_ide.review.restore_file": "استعادة {path}",
+  "submit.setup_tab.starting": "جارٍ البدء…",
+  "submit.setup_tab.conflict": "تغيّر هذا الإعداد في مكان آخر. أعد التحميل لرؤيته. يبقى الحقل غير المحفوظ.",
+  "submit.setup_tab.reload": "إعادة التحميل",
+  "submit.setup_tab.other_tab": "علامة تبويب أخرى تحرر هذا الإعداد.",
+  "submit.setup_tab.take_over": "تولَّ التحرير",
+  "submit.setup_tab.agent_writing": "الوكيل يكتب الإعداد…",
+  "submit.setup_tab.empty": "لا يوجد إعداد في هذه المحادثة بعد.",
+  "submit.setup_tab.start": "بدء الإعداد"
 }

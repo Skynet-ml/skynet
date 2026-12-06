@@ -4420,7 +4420,6 @@
   "artifacts.tabs": "Paneles abiertos",
   "artifacts.close_tab": "Cerrar {title}",
   "artifacts.setup_tab": "Configuración",
-  "artifacts.setup_tab.placeholder": "La configuración de la ejecución aparece aquí.",
   "artifacts.data_tab": "Datos",
   "artifacts.data_tab.named": "Datos {ref}",
   "artifacts.data_tab.placeholder": "El conjunto de datos aparece aquí.",
@@ -4700,5 +4699,16 @@
   "agent.workspace.environment": "Entorno",
   "agent.workspace.this_computer": "Este equipo",
   "agent.workspace.repositories": "Repositorios",
-  "agent.workspace.no_environment": "Sin entorno"
+  "agent.workspace.no_environment": "Sin entorno",
+  "submit.agentic_ide.review.status.deleted": "Eliminado",
+  "submit.agentic_ide.review.restore": "Restaurar",
+  "submit.agentic_ide.review.restore_file": "Restaurar {path}",
+  "submit.setup_tab.starting": "Iniciando…",
+  "submit.setup_tab.conflict": "Esta configuración cambió en otro lugar. Recarga para verla. Tu campo sin guardar se mantiene.",
+  "submit.setup_tab.reload": "Recargar",
+  "submit.setup_tab.other_tab": "Otra pestaña está editando esta configuración.",
+  "submit.setup_tab.take_over": "Tomar el control",
+  "submit.setup_tab.agent_writing": "El agente está escribiendo la configuración…",
+  "submit.setup_tab.empty": "Este chat aún no tiene configuración.",
+  "submit.setup_tab.start": "Iniciar configuración"
 }

@@ -4420,7 +4420,6 @@
   "artifacts.tabs": "已開嘅面板",
   "artifacts.close_tab": "閂咗 {title}",
   "artifacts.setup_tab": "設定",
-  "artifacts.setup_tab.placeholder": "運行嘅設定會喺度顯示。",
   "artifacts.data_tab": "數據",
   "artifacts.data_tab.named": "數據 {ref}",
   "artifacts.data_tab.placeholder": "數據集會喺度顯示。",
@@ -4700,5 +4699,16 @@
   "agent.workspace.environment": "環境",
   "agent.workspace.this_computer": "呢部電腦",
   "agent.workspace.repositories": "儲存庫",
-  "agent.workspace.no_environment": "冇環境"
+  "agent.workspace.no_environment": "冇環境",
+  "submit.agentic_ide.review.status.deleted": "已刪除",
+  "submit.agentic_ide.review.restore": "還原",
+  "submit.agentic_ide.review.restore_file": "還原 {path}",
+  "submit.setup_tab.starting": "開始緊…",
+  "submit.setup_tab.conflict": "呢個設定喺第二度改咗。重新載入就睇到。你未儲存嘅欄位會保留。",
+  "submit.setup_tab.reload": "重新載入",
+  "submit.setup_tab.other_tab": "另一個分頁正在編輯呢個設定。",
+  "submit.setup_tab.take_over": "接手",
+  "submit.setup_tab.agent_writing": "代理正在寫設定…",
+  "submit.setup_tab.empty": "呢個對話仲未有設定。",
+  "submit.setup_tab.start": "開始設定"
 }

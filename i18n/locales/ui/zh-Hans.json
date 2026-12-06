@@ -4420,7 +4420,6 @@
   "artifacts.tabs": "已打开的面板",
   "artifacts.close_tab": "关闭 {title}",
   "artifacts.setup_tab": "设置",
-  "artifacts.setup_tab.placeholder": "运行的设置显示在这里。",
   "artifacts.data_tab": "数据",
   "artifacts.data_tab.named": "数据 {ref}",
   "artifacts.data_tab.placeholder": "数据集显示在这里。",
@@ -4700,5 +4699,16 @@
   "agent.workspace.environment": "环境",
   "agent.workspace.this_computer": "这台电脑",
   "agent.workspace.repositories": "仓库",
-  "agent.workspace.no_environment": "无环境"
+  "agent.workspace.no_environment": "无环境",
+  "submit.agentic_ide.review.status.deleted": "已删除",
+  "submit.agentic_ide.review.restore": "恢复",
+  "submit.agentic_ide.review.restore_file": "恢复 {path}",
+  "submit.setup_tab.starting": "正在启动…",
+  "submit.setup_tab.conflict": "此设置在其他地方已更改。重新加载即可查看。你未保存的字段会保留。",
+  "submit.setup_tab.reload": "重新加载",
+  "submit.setup_tab.other_tab": "另一个标签页正在编辑此设置。",
+  "submit.setup_tab.take_over": "接管",
+  "submit.setup_tab.agent_writing": "代理正在编写设置…",
+  "submit.setup_tab.empty": "此对话还没有设置。",
+  "submit.setup_tab.start": "开始设置"
 }

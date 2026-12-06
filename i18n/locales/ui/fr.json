@@ -4420,7 +4420,6 @@
   "artifacts.tabs": "Panneaux ouverts",
   "artifacts.close_tab": "Fermer {title}",
   "artifacts.setup_tab": "Configuration",
-  "artifacts.setup_tab.placeholder": "La configuration de l’exécution s’affiche ici.",
   "artifacts.data_tab": "Données",
   "artifacts.data_tab.named": "Données {ref}",
   "artifacts.data_tab.placeholder": "Le jeu de données s’affiche ici.",
@@ -4700,5 +4699,16 @@
   "agent.workspace.environment": "Environnement",
   "agent.workspace.this_computer": "Cet ordinateur",
   "agent.workspace.repositories": "Dépôts",
-  "agent.workspace.no_environment": "Aucun environnement"
+  "agent.workspace.no_environment": "Aucun environnement",
+  "submit.agentic_ide.review.status.deleted": "Supprimé",
+  "submit.agentic_ide.review.restore": "Restaurer",
+  "submit.agentic_ide.review.restore_file": "Restaurer {path}",
+  "submit.setup_tab.starting": "Démarrage…",
+  "submit.setup_tab.conflict": "Cette configuration a changé ailleurs. Rechargez pour la voir. Votre champ non enregistré est conservé.",
+  "submit.setup_tab.reload": "Recharger",
+  "submit.setup_tab.other_tab": "Un autre onglet modifie cette configuration.",
+  "submit.setup_tab.take_over": "Prendre la main",
+  "submit.setup_tab.agent_writing": "L’agent écrit la configuration…",
+  "submit.setup_tab.empty": "Cette discussion n’a pas encore de configuration.",
+  "submit.setup_tab.start": "Commencer la configuration"
 }

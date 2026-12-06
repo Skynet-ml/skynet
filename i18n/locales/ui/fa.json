@@ -4420,7 +4420,6 @@
   "artifacts.tabs": "پنل‌های باز",
   "artifacts.close_tab": "بستن {title}",
   "artifacts.setup_tab": "راه‌اندازی",
-  "artifacts.setup_tab.placeholder": "تنظیمات اجرا اینجا نمایش داده می‌شود.",
   "artifacts.data_tab": "داده‌ها",
   "artifacts.data_tab.named": "داده‌ها {ref}",
   "artifacts.data_tab.placeholder": "مجموعه داده اینجا نمایش داده می‌شود.",
@@ -4700,5 +4699,16 @@
   "agent.workspace.environment": "محیط",
   "agent.workspace.this_computer": "این رایانه",
   "agent.workspace.repositories": "مخزن‌ها",
-  "agent.workspace.no_environment": "بدون محیط"
+  "agent.workspace.no_environment": "بدون محیط",
+  "submit.agentic_ide.review.status.deleted": "حذف‌شده",
+  "submit.agentic_ide.review.restore": "بازگردانی",
+  "submit.agentic_ide.review.restore_file": "بازگردانی {path}",
+  "submit.setup_tab.starting": "در حال شروع…",
+  "submit.setup_tab.conflict": "این تنظیمات در جای دیگری تغییر کرد. برای دیدن آن دوباره بارگذاری کنید. فیلد ذخیره‌نشده شما می‌ماند.",
+  "submit.setup_tab.reload": "بارگذاری دوباره",
+  "submit.setup_tab.other_tab": "زبانه دیگری این تنظیمات را ویرایش می‌کند.",
+  "submit.setup_tab.take_over": "در دست گرفتن",
+  "submit.setup_tab.agent_writing": "عامل در حال نوشتن تنظیمات است…",
+  "submit.setup_tab.empty": "این گفتگو هنوز تنظیماتی ندارد.",
+  "submit.setup_tab.start": "شروع تنظیمات"
 }
