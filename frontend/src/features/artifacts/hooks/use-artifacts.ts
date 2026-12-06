@@ -113,7 +113,8 @@ export type PaneAction =
   | { type: "close"; key: string }
   | { type: "select"; key: string }
   | { type: "title"; key: string; title: string }
-  | { type: "version"; key: string; version: number | null };
+  | { type: "version"; key: string; version: number | null }
+  | { type: "reset" };
 
 export const EMPTY_PANE: PaneState = { tabs: [], selected: CHANGES_TAB, closed: [] };
 
@@ -138,6 +139,8 @@ function freeSlot(tabs: readonly PaneTab[], key: string): string {
  *   The new state. Closing a tab never deletes its artifact.
  */
 export function paneReducer(state: PaneState, action: PaneAction): PaneState {
+  // A chat change drops the closed writing calls too, so a return to the chat shows their drafts.
+  if (action.type === "reset") return EMPTY_PANE;
   const inner = action.type === "record" ? action.action : action;
   let closed = state.closed;
   let lifted: PaneState["closed"][number] | undefined;
@@ -192,6 +195,8 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
 /** Apply one change to the tabs and the selection; `paneReducer` keeps the closed calls. */
 function reduceTabs(state: TabState, action: PaneAction): TabState {
   switch (action.type) {
+    case "reset":
+      return { tabs: [], selected: CHANGES_TAB };
     case "open": {
       const replaced = action.callId ? draftKey(action.callId) : null;
       const existing = state.tabs.find((t) => t.key === action.id);

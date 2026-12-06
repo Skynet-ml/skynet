@@ -320,7 +320,7 @@ export function openPaneTab(request: TabRequest): void {
   window.dispatchEvent(new CustomEvent<TabRequest>(PANE_TAB_OPEN_EVENT, { detail: request }));
 }
 
-/** Pass the agent's queued launch to the Setup tab. */
+/** Pass the agent's queued launch to the Setup tab; the pane holds it until that tab takes it. */
 export function requestSetupLaunch(): void {
   window.dispatchEvent(new Event(SETUP_LAUNCH_EVENT));
 }
@@ -340,6 +340,10 @@ export interface TabContext {
   onTitle: (key: string, title: string) => void;
   onSendError?: (prompt: string) => void;
   onShowChat?: () => void;
+  /** The agent's queued launches that the Setup tab has not taken; 0 when none wait. */
+  setupLaunch: number;
+  /** The Setup tab started the run, so the queued launches are taken. */
+  takeSetupLaunch: () => void;
 }
 
 export interface TabProps {

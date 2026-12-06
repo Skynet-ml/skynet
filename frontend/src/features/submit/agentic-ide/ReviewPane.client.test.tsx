@@ -163,7 +163,7 @@ void test("the pane opens by itself on the draft's first change, on that change"
       onWrite={noop}
     />,
   );
-  const pane = ide.container.querySelector<HTMLElement>('section[aria-label="Changes"]')!;
+  const pane = ide.container.querySelector<HTMLElement>('section[aria-label="Pane"]')!;
   assert.equal(pane.hasAttribute("inert"), false, "the pane is open");
   assert.ok(header(pane, "a.py"), "the change shows its diff");
   await ide.unmount();
@@ -179,7 +179,7 @@ void test("Ctrl+Alt+B toggles the pane, and AltGr+B types its character", async 
       onWrite={noop}
     />,
   );
-  const pane = ide.container.querySelector<HTMLElement>('section[aria-label="Changes"]')!;
+  const pane = ide.container.querySelector<HTMLElement>('section[aria-label="Pane"]')!;
   const press = async (altGraph: boolean) => {
     const e = new dom.window.KeyboardEvent("keydown", {
       code: "KeyB",
@@ -478,7 +478,7 @@ void test("Ctrl+Alt+B does nothing while the IDE is off screen", async () => {
       onWrite={noop}
     />,
   );
-  const pane = ide.container.querySelector<HTMLElement>('section[aria-label="Changes"]')!;
+  const pane = ide.container.querySelector<HTMLElement>('section[aria-label="Pane"]')!;
   // jsdom does not lay out, so the hidden step reports itself unseen here.
   (ide.container.firstElementChild as HTMLElement).checkVisibility = () => false;
   const e = new dom.window.KeyboardEvent("keydown", {

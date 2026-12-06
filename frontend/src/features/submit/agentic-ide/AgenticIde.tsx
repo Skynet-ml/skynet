@@ -3,9 +3,10 @@
 import * as React from "react";
 
 import {
-  loadPaneTabs,
   queueAgentPrompt,
+  readPaneTabs,
   savePaneTabs,
+  subscribePaneTabs,
   turnState,
   useGeneralistPanelStateOptional,
   useWizardStateOptional,
@@ -23,7 +24,7 @@ import { METRIC_FILE, RUN_FILE } from "../lib/wizard-v2";
 import { isChanged, keepFiles, lineMap, turnChanges, type DraftFile } from "./draft-changes";
 import type { RepoFile } from "./review/lib";
 import type { PaneComment } from "./review/parts";
-import { ReviewPane, type RepoHostLink } from "./review/review-pane";
+import { ReviewPane } from "./review/review-pane";
 import { clampShare, shareRange, snapAt, type Snap } from "./split";
 
 const ASCENT_TOML = "ascent.toml";
@@ -154,29 +155,20 @@ function useWidth(): [(el: HTMLElement | null) => void, number] {
 export function AgenticIde({
   chat,
   texts,
-  deleted,
   repo,
   busy,
   onWrite,
-  onRestore,
-  host,
   defaultPaneOpen = false,
 }: {
   /** The setup agent's chat, docked here. */
   chat: React.ReactNode;
   /** The draft's files, by path. */
   texts: Readonly<Record<string, string>>;
-  /** The repository files the agent deleted in the draft; the run removes them. */
-  deleted?: readonly string[];
   repo: RepoSource | null;
   /** The agent is on a turn; edits wait for it. */
   busy: boolean;
   /** Write a draft file, or drop it with null. */
   onWrite: (path: string, text: string | null) => void;
-  /** Take back the delete of a file, so the run keeps it. */
-  onRestore?: (path: string) => void;
-  /** The repository's page on its host, or null when the run has none. */
-  host?: RepoHostLink | null;
   /** The pane shows from the start, not only from the draft's first change. */
   defaultPaneOpen?: boolean;
 }) {
@@ -310,7 +302,7 @@ export function AgenticIde({
       });
     return [...draft, ...rest];
   }, [allFiles, base, treePaths, texts, reads]);
-  const anyChange = !!deleted?.length || allFiles.some((f) => base.has(f.path) && isChanged(f));
+  const anyChange = allFiles.some((f) => base.has(f.path) && isChanged(f));
 
   // The pane opens by itself once, on the first change; after that the user decides.
   const autoOpened = React.useRef(false);
@@ -419,13 +411,6 @@ export function AgenticIde({
     },
     [busy, onWrite],
   );
-  const restoreFile = React.useCallback(
-    (path: string) => {
-      if (busy) return;
-      onRestore?.(path);
-    },
-    [busy, onRestore],
-  );
   const openFile = React.useCallback(
     (path: string) => {
       if (reads.get(path) === null) retry();
@@ -485,19 +470,22 @@ export function AgenticIde({
     else setPaneOpen(true);
   }, [tabs, setTab]);
 
-  // Each chat keeps its pane tabs (SKY-1150). A chat whose load failed saves none,
-  // so a server error does not wipe the saved tabs.
-  const [savedTabs, setSavedTabs] = React.useState<{ key: string; tabs: PaneTabs } | null>(null);
-  React.useEffect(() => {
-    if (!chatKey) return;
-    const abort = new AbortController();
-    void loadPaneTabs(chatKey, abort.signal).then((loaded) => {
-      if (loaded && !abort.signal.aborted)
-        setSavedTabs({ key: chatKey, tabs: parsePaneTabs(loaded.paneTabs) });
-    });
-    return () => abort.abort();
-  }, [chatKey]);
-  const saved = savedTabs?.key === chatKey ? savedTabs : null;
+  // Each chat keeps its pane tabs (SKY-1150). The panel's conversation load notes
+  // them. A chat whose load failed saves none, so a server error does not wipe them.
+  const paneStore = React.useSyncExternalStore(subscribePaneTabs, readPaneTabs, readPaneTabs);
+  const [savedTabs, setSavedTabs] = React.useState<{ key: string | null; tabs: PaneTabs | null }>({
+    key: chatKey,
+    tabs: null,
+  });
+  // A chat change drops the old chat's tabs, so a return reads the newest copy.
+  if (savedTabs.key !== chatKey) setSavedTabs({ key: chatKey, tabs: null });
+  else if (!savedTabs.tabs && chatKey && paneStore.tabs.has(chatKey))
+    setSavedTabs({ key: chatKey, tabs: parsePaneTabs(paneStore.tabs.get(chatKey)) });
+  const saved = React.useMemo(
+    () =>
+      savedTabs.key && savedTabs.tabs ? { key: savedTabs.key, tabs: savedTabs.tabs } : null,
+    [savedTabs],
+  );
   const pendingSave = React.useRef<{ key: string; tabs: PaneTabs; timer: number } | null>(null);
   const flushSave = React.useCallback(() => {
     const pending = pendingSave.current;
@@ -538,14 +526,11 @@ export function AgenticIde({
       readOnly={busy}
       onEdit={editFile}
       onOpenFile={openFile}
-      deleted={deleted}
-      onRestore={onRestore ? restoreFile : undefined}
       comments={comments}
       onComment={comment}
       onRemoveComment={removeComment}
       onEditComment={editComment}
       onHide={hidePane}
-      host={host}
       full={full}
       onFull={tabs ? undefined : () => setFull((f) => !f)}
       turn={turn}
@@ -558,6 +543,8 @@ export function AgenticIde({
       onSendError={queueAgentPrompt}
       onShowChat={showChat}
       conversationId={conversationId}
+      chatKey={chatKey}
+      adoptedChatKey={paneStore.adopted}
       saved={saved?.tabs ?? null}
       onTabsChange={saveTabs}
     />
@@ -739,7 +726,7 @@ export function AgenticIde({
           />
         )}
         <section
-          aria-label={msg("submit.agentic_ide.changes_tab")}
+          aria-label={msg("submit.agentic_ide.pane_tab")}
           inert={!showPane}
           onTransitionEnd={(e) => {
             if (e.target === e.currentTarget && !showPane) setPaneGone(true);

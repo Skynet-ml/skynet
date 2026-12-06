@@ -2,14 +2,15 @@
 
 import * as React from "react";
 
-import { msg } from "@/shared/lib/messages";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { Table } from "@/shared/ui/icons";
 
 import type { TabProps, TabView } from "./registry";
 
 /** The Data tab, one per dataset (id `data:<id>`). A stub for now: the dataset view comes in a later issue. */
 export const dataTab: TabView = {
-  name: () => msg("artifacts.data_tab"),
+  name: ({ tab }: TabProps) =>
+    tab.ref ? formatMsg("artifacts.data_tab.named", { ref: tab.ref }) : msg("artifacts.data_tab"),
   Label: ({ tab }: TabProps) => (
     <>
       <Table className="size-3.5 shrink-0" aria-hidden />
