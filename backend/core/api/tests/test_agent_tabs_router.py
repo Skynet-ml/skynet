@@ -57,12 +57,13 @@ class _Stores:
     """The stand-in stores one test reads and writes."""
 
     def __init__(self) -> None:
-        """Start with one owned chat, no draft, no dataset, no artifact and no run."""
+        """Start with one owned chat, no draft, no dataset, no artifact, no run and no row lock."""
         self.chats = {_CHAT}
         self.drafts: dict[str, dict[str, Any]] = {}
         self.datasets: set[str] = set()
         self.artifacts: set[str] = set()
         self.runs: dict[str, dict[str, Any]] = {}
+        self.locks: list[str] = []
 
 
 class _FakeArtifacts:
@@ -109,8 +110,11 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> _Stores:
             raise DomainError("optimization.not_found", status=404)
         return data.runs[optimization_id]
 
-    def save_draft(_session: Any, _username: str, conversation_id: str, draft: dict[str, Any]) -> int:
-        """Keep the draft."""
+    def save_draft(
+        _session: Any, _username: str, conversation_id: str, draft: dict[str, Any], *, job_store: Any
+    ) -> int:
+        """Keep the draft; ``job_store`` is required, as in the real writer."""
+        assert job_store is not None
         data.drafts[conversation_id] = draft
         return 1
 
@@ -122,12 +126,12 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> _Stores:
     )
     monkeypatch.setattr(agent_tabs, "ArtifactStore", lambda _engine: _FakeArtifacts(data))
     monkeypatch.setattr(agent_tabs, "load_job_for_user", load_job)
-    monkeypatch.setattr(agent_tabs.setup_draft, "save_chat_setup_draft", save_draft, raising=False)
+    monkeypatch.setattr(agent_tabs, "lock_setup_draft_row", lambda _session, _username, chat: data.locks.append(chat))
+    monkeypatch.setattr(agent_tabs.setup_draft, "save_chat_setup_draft", save_draft)
     monkeypatch.setattr(
         agent_tabs.setup_draft,
         "load_chat_setup_draft",
         lambda _session, _username, conversation_id: data.drafts.get(conversation_id),
-        raising=False,
     )
     return data
 
@@ -205,7 +209,7 @@ def test_every_tool_refuses_a_chat_the_user_does_not_own(client: TestClient) -> 
 
 
 def test_start_writes_an_empty_setup_and_keeps_one_in_progress(client: TestClient, stores: _Stores) -> None:
-    """The first start writes the empty setup; a second start keeps the user's edits."""
+    """The first start writes the empty setup; a second start keeps the user's edits. Each locks the row."""
     queued = {"status": "queued", "tab": {"kind": "setup", "ref": None, "preview": False}}
     assert client.post("/agent/optimization/start", json={"conversation_id": _CHAT}).json() == queued
     draft = stores.drafts[_CHAT]
@@ -219,6 +223,7 @@ def test_start_writes_an_empty_setup_and_keeps_one_in_progress(client: TestClien
     kept = draft_wizard_state(stores.drafts[_CHAT])
     assert kept is not None
     assert kept["meta"]["name"] == "Edited"
+    assert stores.locks == [_CHAT, _CHAT]
 
 
 def test_start_with_clone_from_fills_the_setup_from_the_run(client: TestClient, stores: _Stores) -> None:

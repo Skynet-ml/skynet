@@ -34,6 +34,7 @@ from core.api.routers.artifact_bridge import MAX_NEW_COLUMNS
 from core.api.routers.artifact_jobs import create_artifact_jobs_router
 from core.api.routers.artifact_library import LibrarySaveRequest, create_artifact_library_router
 from core.api.routers.artifacts import ArtifactCreateRequest, create_artifacts_router
+from core.api.routers.setup_draft import SETUP_DRAFT_WRITE_TOOLS
 from core.config import settings
 from core.service_gateway.agents import docs_tools, pi_bridge, pi_react, web_tools
 from core.service_gateway.agents import generalist as generalist_module
@@ -979,6 +980,14 @@ def test_chat_tab_tools_bind_the_chat_and_leave_screen_agents() -> None:
     assert names <= generalist_module._ARTIFACT_TOOLS
     state: WizardState = {"wizard_screen": "task"}
     assert not names & screen_tools(tools_for(state), state)
+
+
+def test_setup_draft_write_tools_are_registered_chat_tools() -> None:
+    """Each lease tool is a real chat tool, so a renamed tool cannot silently drop the edit lease (SKY-1148)."""
+    assert "start_optimization" in SETUP_DRAFT_WRITE_TOOLS
+    assert tools_for({}) >= SETUP_DRAFT_WRITE_TOOLS
+    assert SETUP_DRAFT_WRITE_TOOLS <= generalist_module._CHAT_TAB_TOOLS
+    assert not {"open_tab", "launch_optimization"} & SETUP_DRAFT_WRITE_TOOLS
 
 
 _FULL_SNAPSHOT: dict[str, Any] = {

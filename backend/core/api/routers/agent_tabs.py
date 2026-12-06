@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 
 from ...constants import PAYLOAD_OVERVIEW_NAME
 from ...storage.artifacts import ArtifactNotFoundError, ArtifactStore, is_storable, owns_chat
+from ...storage.models import SetupDraftModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..converters import parse_overview
 from ..dataset_access import resolve_effective_role
@@ -490,6 +491,20 @@ def missing_launch_fields(state: dict[str, Any]) -> list[str]:
     return missing
 
 
+def lock_setup_draft_row(session: Session, username: str, conversation_id: str) -> None:
+    """Lock the chat's draft row until the session commits, so a page save waits for this write.
+
+    A chat with no draft row yet has nothing to lock: a page's first save at
+    the same moment can still race this tool's first write.
+
+    Args:
+        session: Open ORM session; its commit frees the lock.
+        username: The chat's owner.
+        conversation_id: The chat.
+    """
+    session.get(SetupDraftModel, (username, conversation_id), with_for_update=True)
+
+
 def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
     """Build the generalist's tab and optimization tools.
 
@@ -549,18 +564,6 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
         """
         with Session(job_store.engine) as session:
             return setup_draft.load_chat_setup_draft(session, username, conversation_id)
-
-    def _save_draft(username: str, conversation_id: str, draft: dict[str, Any]) -> None:
-        """Write the chat's setup draft.
-
-        Args:
-            username: The caller.
-            conversation_id: The chat.
-            draft: The draft in the ``SetupDraft`` shape.
-        """
-        with Session(job_store.engine) as session:
-            setup_draft.save_chat_setup_draft(session, username, conversation_id, draft)
-            session.commit()
 
     def _cloned_state(optimization_id: str, user: AuthenticatedUser) -> dict[str, Any] | None:
         """Build a setup from a stored run the caller can read.
@@ -632,17 +635,26 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
         """
         if not owns_chat(job_store.engine, user.username, req.conversation_id):
             return _error("chat_not_found")
-        previous = _load_draft(user.username, req.conversation_id)
+        cloned = None
         if req.clone_from is not None:
-            state = _cloned_state(req.clone_from, user)
-            if state is None:
+            cloned = _cloned_state(req.clone_from, user)
+            if cloned is None:
                 return _error("clone_not_found")
-        elif draft_wizard_state(previous) is None:
-            state = initial_wizard_state()
-        else:
-            # The chat's setup in progress stays as it is.
-            return _queued_tab("setup")
-        _save_draft(user.username, req.conversation_id, setup_draft_payload(user.username, state, previous))
+        # One locked transaction reads and writes the draft, so a page save
+        # in between cannot be lost under this write.
+        with Session(job_store.engine) as session:
+            lock_setup_draft_row(session, user.username, req.conversation_id)
+            previous = setup_draft.load_chat_setup_draft(session, user.username, req.conversation_id)
+            if cloned is not None:
+                state = cloned
+            elif draft_wizard_state(previous) is None:
+                state = initial_wizard_state()
+            else:
+                # The chat's setup in progress stays as it is.
+                return _queued_tab("setup")
+            draft = setup_draft_payload(user.username, state, previous)
+            setup_draft.save_chat_setup_draft(session, user.username, req.conversation_id, draft, job_store=job_store)
+            session.commit()
         return _queued_tab("setup")
 
     @router.post(
