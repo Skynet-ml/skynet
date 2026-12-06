@@ -1177,8 +1177,8 @@ def test_result_drops_links_that_leave_the_copy(tmp_path: Path) -> None:
     assert names == {"a.txt", "inside"}
 
 
-def test_pack_leaves_out_top_level_agy_config_in_any_case(tmp_path: Path) -> None:
-    """A result drops the top-level config folders agy reads, in any letter case, and keeps nested ones."""
+def test_pack_keeps_agy_folder_names_and_drops_cli_config(tmp_path: Path) -> None:
+    """A result keeps the guest's agy folder names, which only agy turns hold back, and drops ``.agents``."""
     workdir = tmp_path / "copy"
     for folder in (".gemini", ".Agent", "_AGENTS", ".agents", "_agent", "src/_agent", "src/.gemini"):
         (workdir / folder).mkdir(parents=True)
@@ -1188,7 +1188,15 @@ def test_pack_leaves_out_top_level_agy_config_in_any_case(tmp_path: Path) -> Non
     with tarfile.open(fileobj=io.BytesIO(host_agent._pack(workdir)), mode="r:gz") as archive:
         files = {name for name in archive.getnames() if name.endswith((".md", ".txt"))}
 
-    assert files == {"a.txt", "src/_agent/rule.md", "src/.gemini/rule.md"}
+    assert files == {
+        "a.txt",
+        ".gemini/rule.md",
+        ".Agent/rule.md",
+        "_AGENTS/rule.md",
+        "_agent/rule.md",
+        "src/_agent/rule.md",
+        "src/.gemini/rule.md",
+    }
 
 
 def test_timeout_kills_the_whole_process_group(tmp_path: Path) -> None:
@@ -1341,6 +1349,20 @@ def test_workspace_only_cannot_reach_local_sockets_or_launchctl(tmp_path: Path) 
     assert confined.returncode != 0
     assert "connected" not in confined.stdout
     assert "Operation not permitted" in confined.stderr
+    assert launchctl.returncode != 0
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Seatbelt is macOS only")
+def test_guard_lock_profile_cannot_run_launchctl() -> None:
+    """The profile that locks the guard files also keeps launchd out of reach, as the turn profile does."""
+    launchctl = subprocess.run(
+        host_agent.lock_guard_files(["/bin/launchctl", "version"], []),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
     assert launchctl.returncode != 0
 
 
@@ -2102,9 +2124,9 @@ def test_antigravity_turn_edits_a_copy_in_a_private_home(
 
 
 def test_antigravity_turn_keeps_the_guest_agy_config(
-    local: Settings, guest: Path, monkeypatch: pytest.MonkeyPatch
+    local: Settings, guest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The guest's top-level agy config stays out of the turn and is still there after the result is applied."""
+    """agy does not see the guest's top-level agy config, and the config comes back unchanged with the result."""
     monkeypatch.setenv("FAKE_CLI_NAME", "antigravity")
     for folder in (".gemini", "_Agent", "src/_agent"):
         (guest / folder).mkdir(parents=True)
@@ -2116,11 +2138,33 @@ def test_antigravity_turn_keeps_the_guest_agy_config(
     host_agent_shim.apply_result(guest, base64.b64decode(document["result_tar_b64"]), shipped)
 
     assert document["status"] == "ok", document
-    assert "src/_agent/rule.md" in shipped
-    assert not any(name.casefold().startswith((".gemini", "_agent")) for name in shipped)
+    assert {".gemini/rule.md", "_Agent/rule.md", "src/_agent/rule.md"} <= set(shipped)
+    seen = json.loads((tmp_path / "record.json").read_text())["files"]
+    assert "src/_agent/rule.md" in seen
+    assert not any(name.casefold().startswith((".gemini", "_agent")) for name in seen)
     for folder in (".gemini", "_Agent", "src/_agent"):
         assert (guest / folder / "rule.md").read_text() == "keep"
     assert (guest / "solver.py").read_text().endswith("# improved\n")
+
+
+def test_codex_turn_sees_and_keeps_top_level_agy_folder_names(
+    local: Settings, guest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only agy turns hold agy config folders back, so a codex turn sees and keeps a top-level ``_agent``."""
+    monkeypatch.setenv("FAKE_CLI_NAME", "codex")
+    (guest / "_agent").mkdir()
+    (guest / "_agent" / "x.py").write_text("keep")
+    archive, shipped = host_agent_shim.pack_workspace(guest)
+    body = {"model": "", "prompt": "x", "workspace_tar_b64": base64.b64encode(archive).decode()}
+
+    document = run_host_agent(body, local, cli="codex", permission="workspace_only")
+
+    assert document["status"] == "ok", document
+    host_agent_shim.apply_result(guest, base64.b64decode(document["result_tar_b64"]), shipped)
+    assert "_agent/x.py" in shipped
+    assert "_agent/x.py" in json.loads((tmp_path / "record.json").read_text())["files"]
+    assert "_agent/x.py" in _members(document["result_tar_b64"])
+    assert (guest / "_agent" / "x.py").read_text() == "keep"
 
 
 def test_antigravity_full_access_turn_without_hidden_paths_has_no_guard(
@@ -2260,6 +2304,10 @@ def _agy_hook_event(workspace: Path, name: str, args: dict[str, Any]) -> str:
         (False, "invoke_subagent", {"Prompt": "read notes.txt"}, "tool"),
         # No test shows that a subagent's tool calls reach the hook, so no turn may start one.
         (True, "invoke_subagent", {"Prompt": "read notes.txt"}, "tool"),
+        (True, "browser_subagent", {"Task": "open a page"}, "tool"),
+        (True, "Manage_SubAgents", {"Action": "list"}, "tool"),
+        # The real Keychain stays out of reach, also in a full_access turn.
+        (True, "read_file", {"Path": "{keychains}/login.keychain-db"}, "guard"),
         # A file:// URL names a file too.
         (True, "read_file", {"Path": "file://{ws}/data/cases%2Ejsonl#L2"}, "hidden"),
         (False, "edit_file", {"Path": "file://{ws}/notes.txt", "Target": "a", "Replacement": "b"}, None),
@@ -2295,7 +2343,7 @@ def test_antigravity_guard_hook_refuses_hidden_paths_and_other_tools(
         tmp_path: Turn parent.
         full: Whether the turn runs with ``full_access``.
         name: The hook-level tool name.
-        args: The tool arguments, with ``{ws}``, ``{home}`` and ``{turn}`` placeholders.
+        args: The tool arguments, with ``{ws}``, ``{home}``, ``{turn}`` and ``{keychains}`` placeholders.
         refusal: ``hidden``, ``tool``, ``guard``, ``outside``, or None when the call may run.
     """
     turn = tmp_path / "turn"
@@ -2303,6 +2351,7 @@ def test_antigravity_guard_hook_refuses_hidden_paths_and_other_tools(
     (workspace / "data").mkdir(parents=True)
     home.mkdir()
     text = json.dumps(args).replace("{ws}", str(workspace)).replace("{home}", str(home))
+    text = text.replace("{keychains}", str(Path.home() / "Library" / "Keychains"))
     args = json.loads(text.replace("{turn}", str(turn)))
 
     roots, locked = host_agent.install_antigravity_guard(turn, workspace, home, _HIDDEN, full)

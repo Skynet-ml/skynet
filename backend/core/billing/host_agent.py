@@ -302,7 +302,9 @@ try:
         tool, raw = str(event["tool_name"]), event.get("tool_input")
     raw = raw if isinstance(raw, dict) else {"input": raw}
     roles = spec["tools"].get(tool, {})
-    if tool in spec["refused"] or (spec["only"] is not None and tool not in spec["only"]):
+    if any(part in tool.casefold() for part in spec["refused"]) or (
+        spec["only"] is not None and tool not in spec["only"]
+    ):
         raise PermissionError("Refused: this tool is not available in this run.")
     args, paths, named = {}, [], []
     for key, value in raw.items():
@@ -390,7 +392,7 @@ def _guard_hook(
         only: The only tools the turn may use, or None for any tool.
         protected: Paths no call may name, besides the guard folder.
         names: Config names no command or path may contain.
-        refused: Tools the turn may never use, also when ``only`` is None.
+        refused: Parts of tool names the turn may never use, also when ``only`` is None.
 
     Returns:
         The command hook, the folders its interpreter must read under
@@ -423,7 +425,7 @@ def _guard_hook(
         "event": event,
         "tools": tools,
         "only": None if only is None else list(only),
-        "refused": list(refused),
+        "refused": [part.casefold() for part in refused],
         "workdir": os.path.realpath(workdir),
         "turn": list(dict.fromkeys([str(turn).casefold(), os.path.realpath(turn).casefold()])),
         "protected": list(
@@ -564,6 +566,9 @@ _ANTIGRAVITY_CONFIG_NAMES = (".gemini", ".agents")
 # from making one. The text guard checks only the names above: it matches
 # names inside longer names, so ``_agent`` would refuse ``host_agent.py``.
 _ANTIGRAVITY_CONFIG_DIRS = (*_ANTIGRAVITY_CONFIG_NAMES, ".agent", "_agents", "_agent")
+# The folders above that every host turn's archive may carry; ``.agents`` is
+# config for codex too, so no archive carries it.
+_ANTIGRAVITY_HELD = frozenset({".gemini", ".agent", "_agents", "_agent"})
 # The files agy writes into a new ``~/.gemini/config`` before the first turn.
 # The turn's home gets them first, so the whole folder can stay locked.
 _ANTIGRAVITY_CONFIG_SEED = {
@@ -609,10 +614,16 @@ def install_antigravity_guard(
         event="agy",
         tools=_ANTIGRAVITY_TOOL_ARGS,
         only=None if full else ANTIGRAVITY_WORKSPACE_TOOLS,
-        protected=[home / ".gemini", *(workdir / name for name in _ANTIGRAVITY_CONFIG_NAMES)],
+        # agy's sandbox profile may read the Keychain for its login; its tools may not.
+        protected=[
+            home / ".gemini",
+            *(workdir / name for name in _ANTIGRAVITY_CONFIG_NAMES),
+            Path.home() / "Library" / "Keychains",
+        ],
         names=_ANTIGRAVITY_CONFIG_NAMES,
-        # No test shows that agy sends a subagent's tool calls through the hook.
-        refused=("invoke_subagent",),
+        # No test shows that agy sends a subagent's tool calls through the hook,
+        # so no tool that starts or controls one may run, also a new one.
+        refused=("subagent",),
     )
     for name, content in _ANTIGRAVITY_CONFIG_SEED.items():
         (config_dir / name).parent.mkdir(parents=True, exist_ok=True)
@@ -1010,6 +1021,18 @@ def _keep_rules(protected: Sequence[str], roots: Sequence[Path], params: dict[st
     return [f"(deny file-write* {' '.join(keep_rules)})"] if keep_rules else []
 
 
+# Rules that keep a sandboxed turn from starting a process outside its sandbox.
+_NO_ESCAPE_RULES = (
+    '(deny process-exec (literal "/bin/launchctl"))',
+    # `open` asks LaunchServices to start an app outside this sandbox. It needs both
+    # services, so denying only one of them does not stop it.
+    '(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd")'
+    ' (global-name "com.apple.coreservices.quarantine-resolver"))',
+    "(deny job-creation)",
+    "(deny appleevent-send)",
+)
+
+
 def lock_guard_files(argv: list[str], protected: Sequence[str]) -> list[str]:
     """Wrap a full_access command in a macOS sandbox that only keeps the guard files from writes.
 
@@ -1031,7 +1054,8 @@ def lock_guard_files(argv: list[str], protected: Sequence[str]) -> list[str]:
     if sys.platform != "darwin" or not SANDBOX_EXEC.exists():
         raise HostAgentRequestError("Guarded full_access host agents need macOS sandbox-exec.")
     params: dict[str, str] = {}
-    profile = ["(version 1)", "(allow default)", *_keep_rules(protected, [Path("/")], params)]
+    # launchd and LaunchServices would start a job outside this sandbox, free of the lock.
+    profile = ["(version 1)", "(allow default)", *_NO_ESCAPE_RULES, *_keep_rules(protected, [Path("/")], params)]
     defines = [item for key, value in params.items() for item in ("-D", f"{key}={value}")]
     return [str(SANDBOX_EXEC), "-p", "\n".join(profile), *defines, *argv]
 
@@ -1099,13 +1123,7 @@ def confine(
         "(deny network-outbound (remote unix-socket))",
         # Name lookups go through this socket; without it no provider host resolves.
         '(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))',
-        '(deny process-exec (literal "/bin/launchctl"))',
-        # `open` asks LaunchServices to start an app outside this sandbox. It needs both
-        # services, so denying only one of them does not stop it.
-        '(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd")'
-        ' (global-name "com.apple.coreservices.quarantine-resolver"))',
-        "(deny job-creation)",
-        "(deny appleevent-send)",
+        *_NO_ESCAPE_RULES,
     ]
     if read_rules:
         profile.append(f"(allow file-read-data file-read-xattr {' '.join(read_rules)})")
@@ -1619,6 +1637,51 @@ def _login_paths(cli: CliProvider) -> list[str]:
     return [str(Path.home() / "Library" / "Keychains")]
 
 
+def _remove_entry(path: Path) -> None:
+    """Delete a file, link or folder tree without following links.
+
+    Args:
+        path: The path to remove.
+    """
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
+def _hold_antigravity_config(workdir: Path, held: Path) -> None:
+    """Move the copy's top-level agy config folders out before agy starts.
+
+    agy loads hooks, MCP servers and skills from them, so they must not be in
+    its workspace. The names are plain user folders for codex and claude
+    (``_agent`` may be a package), so the guest still ships them, and
+    :func:`_return_antigravity_config` puts them back unchanged.
+
+    Args:
+        workdir: The copied workspace.
+        held: A folder outside the turn's folder.
+    """
+    for entry in list(workdir.iterdir()):
+        if entry.name.casefold() in _ANTIGRAVITY_HELD:
+            held.mkdir(exist_ok=True)
+            entry.rename(held / entry.name)
+
+
+def _return_antigravity_config(workdir: Path, held: Path) -> None:
+    """Put the held agy config folders back in place of anything agy made under their names.
+
+    Args:
+        workdir: The copied workspace after the turn.
+        held: The folder :func:`_hold_antigravity_config` filled.
+    """
+    for entry in list(workdir.iterdir()):
+        if entry.name.casefold() in _ANTIGRAVITY_HELD:
+            _remove_entry(entry)
+    if held.is_dir():
+        for entry in list(held.iterdir()):
+            entry.rename(workdir / entry.name)
+
+
 def _stop_rule_walk(turn: Path) -> None:
     """Make the turn's folder a git root, so agy loads no rule files from the folders above it.
 
@@ -1797,12 +1860,15 @@ def run_host_agent(
     safe_job = "".join(char for char in job if char.isalnum() or char in "-_") or "run"
     turn = root / safe_job / uuid.uuid4().hex
     workdir = turn / "workspace"
+    # Outside the turn's folder, so a workspace_only turn cannot change it.
+    held = turn.parent / f"{turn.name}-held"
     workdir.mkdir(parents=True)
     prompt = str(body.get("prompt") or "")
     try:
         _extract(archive, workdir)
         strip_agent_config(workdir)
         if cli == "antigravity":
+            _hold_antigravity_config(workdir, held)
             _stop_rule_walk(turn)
         # The isolation flags stop codex and claude from loading project files, this one included.
         instructions_file = INSTRUCTIONS_FILES.get(cli)
@@ -1910,6 +1976,8 @@ def run_host_agent(
             if cli == "codex" and _CODEX_AUTH_FAILURE.search(cli_error):
                 detail = f"{CODEX_EXPIRED_HINT} ({detail})"
             return _error(FAILED_KEY, detail, transcript=transcript)
+        if cli == "antigravity":
+            _return_antigravity_config(workdir, held)
         return {
             "status": "ok",
             "result_tar_b64": base64.b64encode(_pack(workdir, secret_values)).decode("ascii"),
@@ -1923,6 +1991,7 @@ def run_host_agent(
         return _not_started(_error(FAILED_KEY, str(error)))
     finally:
         shutil.rmtree(turn, ignore_errors=True)
+        shutil.rmtree(held, ignore_errors=True)
 
 
 def host_proposer(payload: dict[str, Any]) -> tuple[CliProvider, HostPermission] | None:
