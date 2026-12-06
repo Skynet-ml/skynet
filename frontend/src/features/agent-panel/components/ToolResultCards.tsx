@@ -1140,6 +1140,8 @@ const CHAT_TAB_ERRORS: Record<string, () => string> = {
   storage_full: () => msg("agent.tool.chat_tab.error.storage_full"),
   setup_too_large: () => msg("agent.tool.chat_tab.error.setup_too_large"),
   no_setup: () => msg("agent.tool.chat_tab.error.no_setup"),
+  // The missing fields are ids for the agent; the user reads one localized line.
+  setup_incomplete: () => msg("agent.tool.chat_tab.error.setup_incomplete"),
 };
 
 /**
@@ -1149,12 +1151,7 @@ const CHAT_TAB_ERRORS: Record<string, () => string> = {
 export function ChatTabCard({ call }: { call: AgentToolCall }) {
   const action = useResult(call, chatTabAction);
   if (action && !action.ok) {
-    const failText =
-      action.code === "setup_incomplete"
-        ? formatMsg("agent.tool.chat_tab.error.setup_incomplete", {
-            fields: action.missing.join(", "),
-          })
-        : (CHAT_TAB_ERRORS[action.code]?.() ?? action.code);
+    const failText = CHAT_TAB_ERRORS[action.code]?.() ?? action.code;
     return <ResultStep call={call} ok={false} failText={failText} />;
   }
   // The kind is an id the agent sent, so it shows as code beside the ref.

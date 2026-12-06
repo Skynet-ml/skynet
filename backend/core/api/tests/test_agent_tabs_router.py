@@ -356,6 +356,48 @@ def test_clone_slices_maps_a_stored_run() -> None:
     assert slices["limit"] == 500
 
 
+def _metric_slice(code: str, metric_model: dict[str, Any]) -> Any:
+    """Clone a run whose metric has the given code and stored model.
+
+    Args:
+        code: The metric code.
+        metric_model: The scorer's stored model.
+
+    Returns:
+        The clone's metric model.
+    """
+    run = {**_STORED_RUN, "scorer": {"metric_code": code, "model": metric_model}}
+    return clone_slices(run, None)["workspace"]["metricModel"]
+
+
+def test_clone_keeps_the_metric_model_the_code_names_or_cannot_be_read() -> None:
+    """As the wizard's clone: an exact ``model=`` name, a name in a variable or unparsable code keeps it."""
+    judge = {"name": "anthropic/claude-judge"}
+    assert _metric_slice('llm(model="anthropic/claude-judge")', judge) == judge
+    assert _metric_slice('MODEL = "anthropic/claude-judge"\nllm(model=MODEL)', judge) == judge
+    assert _metric_slice("def metric(:\n    return 1", judge) == judge
+
+
+def test_clone_drops_a_metric_model_named_only_in_a_comment() -> None:
+    """A name in a comment is not a ``model=`` declaration, so the metric uses the reflection model."""
+    judge = {"name": "anthropic/claude-judge"}
+    assert _metric_slice("# was anthropic/claude-judge\nllm()", judge) is None
+    assert _metric_slice('llm(model="openai/other")', judge) is None
+
+
+def test_clone_drops_a_metric_model_equal_to_a_run_model() -> None:
+    """A metric model that equals the task, reflection or extra model adds nothing."""
+    task = _STORED_RUN["task_model_config"]
+    assert _metric_slice(f'llm(model="{task["name"]}")', dict(task)) is None
+    extra = {"name": "google/gemini-extra"}
+    run = {
+        **_STORED_RUN,
+        "extra_reflection_model_configs": [extra],
+        "scorer": {"metric_code": 'llm(model="google/gemini-extra")', "model": dict(extra)},
+    }
+    assert clone_slices(run, None)["workspace"]["metricModel"] is None
+
+
 def test_cloned_state_stops_following_defaults_and_keeps_the_limit() -> None:
     """A clone writes its own models and limit, as the wizard's clone does."""
     state = cloned_wizard_state(_STORED_RUN, "Run")

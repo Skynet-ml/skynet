@@ -20,6 +20,7 @@ so the agent reads the reason as a result it can act on.
 
 from __future__ import annotations
 
+import ast
 import json
 import time
 from typing import Annotated, Any
@@ -172,22 +173,54 @@ def _model_configs(value: Any) -> list[dict[str, Any]]:
     return [config for config in map(_model_config, value) if config is not None]
 
 
-def _retained_metric_model(metric: dict[str, Any] | None, code: str, reflection: dict[str, Any] | None) -> Any:
-    """Keep a stored metric model only when the metric code names it.
+def _declared_metric_models(code: str) -> set[str] | None:
+    """Read the model names the metric code passes as ``model=``.
 
-    A simpler form of the wizard's ``retainedMetricModel``: without the
-    model's name in the code, the metric uses the reflection model, so a
-    stored copy of that model, or of a name the code does not use, is dropped.
+    Args:
+        code: The metric code.
+
+    Returns:
+        The string names, or ``None`` when the code does not parse or a
+        ``model=`` value is not a plain string, so the name cannot be read.
+    """
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError):
+        return None
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        for keyword in node.keywords:
+            if keyword.arg != "model":
+                continue
+            if not isinstance(keyword.value, ast.Constant) or not isinstance(keyword.value.value, str):
+                return None
+            names.add(keyword.value.value)
+    return names
+
+
+def _retained_metric_model(metric: dict[str, Any] | None, code: str, run_models: list[dict[str, Any] | None]) -> Any:
+    """Keep a stored metric model by the outcome of the wizard's ``retainedMetricModel``, in a simpler form.
+
+    The model stays when the code cannot be read, or when its only ``model=``
+    name is that model and no run model is the same. Otherwise the metric
+    uses the reflection model or a run model, so the stored copy is dropped.
 
     Args:
         metric: The scorer's stored model.
         code: The metric code.
-        reflection: The run's reflection model.
+        run_models: The run's task, reflection and extra reflection models.
 
     Returns:
         The metric model, or ``None``.
     """
-    if metric is None or metric == reflection or metric["name"] not in code:
+    if metric is None:
+        return None
+    names = _declared_metric_models(code)
+    if names is None:
+        return metric
+    if names != {metric["name"]} or metric in run_models:
         return None
     return metric
 
@@ -266,7 +299,7 @@ def clone_slices(payload: dict[str, Any], job_name: str | None = None) -> dict[s
     code = scorer.get("metric_code")
     workspace: dict[str, Any] = {
         "metricModel": _retained_metric_model(
-            _model_config(scorer.get("model")), code if isinstance(code, str) else "", reflection
+            _model_config(scorer.get("model")), code if isinstance(code, str) else "", [task_model, reflection, *extras]
         )
     }
     if isinstance(code, str):
