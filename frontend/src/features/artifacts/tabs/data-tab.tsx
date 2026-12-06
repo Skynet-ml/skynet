@@ -9,7 +9,8 @@ import type { TabProps, TabView } from "./registry";
 
 /** The Data tab, one per dataset (id `data:<id>`). A stub for now: the dataset view comes in a later issue. */
 export const dataTab: TabView = {
-  name: () => msg("artifacts.data_tab"),
+  name: ({ tab }: TabProps) =>
+    tab.ref ? `${msg("artifacts.data_tab")} ${tab.ref}` : msg("artifacts.data_tab"),
   Label: ({ tab }: TabProps) => (
     <>
       <Table className="size-3.5 shrink-0" aria-hidden />
