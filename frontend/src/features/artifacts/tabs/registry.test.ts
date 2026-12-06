@@ -4,8 +4,12 @@ import { test } from "node:test";
 import {
   closeTab,
   EMPTY_TABS,
+  isDatasetId,
   keepTab,
+  markPaneTabShown,
+  openPaneTab,
   openTab,
+  PANE_TAB_OPEN_EVENT,
   paneTabAction,
   paneTabsSnapshot,
   parsePaneTabs,
@@ -13,9 +17,13 @@ import {
   tabId,
   TAB_KINDS,
   type PaneTabs,
+  type TabRequest,
 } from "./registry.ts";
 
 const ids = (state: PaneTabs) => state.tabs.map((t) => t.id);
+// Dataset ids as the backend writes them (`uuid4().hex`).
+const DS1 = "0f8e2c4a9b1d4e6f8a2b3c4d5e6f7a8b";
+const DS2 = "1a2b3c4d-5e6f-4a8b-9c0d-1e2f3a4b5c6d";
 
 test("the registry lists every tab kind", () => {
   assert.deepEqual([...TAB_KINDS].sort(), [
@@ -30,16 +38,16 @@ test("the registry lists every tab kind", () => {
 
 test("each tab has a fixed id", () => {
   assert.equal(tabId("setup", "ignored"), "setup");
-  assert.equal(tabId("data", "ds1"), "data:ds1");
+  assert.equal(tabId("data", DS1), `data:${DS1}`);
   assert.equal(tabId("artifact", "a1"), "artifact:a1");
   assert.equal(tabId("tasks", null), "tasks");
 });
 
 test("an open of an id that is open focuses its tab and opens no second one", () => {
   let state = openTab(EMPTY_TABS, { kind: "setup", ref: null, preview: false });
-  state = openTab(state, { kind: "data", ref: "ds1", preview: false });
+  state = openTab(state, { kind: "data", ref: DS1, preview: false });
   state = openTab(state, { kind: "setup", ref: null, preview: false });
-  assert.deepEqual(ids(state), ["setup", "data:ds1"]);
+  assert.deepEqual(ids(state), ["setup", `data:${DS1}`]);
   assert.equal(state.active, "setup");
 });
 
@@ -50,33 +58,33 @@ test("a fixed kind only selects; it never joins the opened tabs", () => {
 });
 
 test("a new preview replaces the old preview in its place", () => {
-  let state = openTab(EMPTY_TABS, { kind: "data", ref: "ds1", preview: true });
+  let state = openTab(EMPTY_TABS, { kind: "data", ref: DS1, preview: true });
   state = openTab(state, { kind: "setup", ref: null, preview: false });
-  state = openTab(state, { kind: "data", ref: "ds2", preview: true });
-  assert.deepEqual(ids(state), ["data:ds2", "setup"]);
+  state = openTab(state, { kind: "data", ref: DS2, preview: true });
+  assert.deepEqual(ids(state), [`data:${DS2}`, "setup"]);
   assert.equal(state.tabs.filter((t) => t.preview).length, 1);
-  assert.equal(state.active, "data:ds2");
+  assert.equal(state.active, `data:${DS2}`);
 });
 
 test("a double-click, a pin or a normal open keeps a preview tab", () => {
-  const preview = openTab(EMPTY_TABS, { kind: "data", ref: "ds1", preview: true });
-  assert.equal(keepTab(preview, "data:ds1").tabs[0]?.preview, false);
-  const pinned = pinTab(preview, "data:ds1");
+  const preview = openTab(EMPTY_TABS, { kind: "data", ref: DS1, preview: true });
+  assert.equal(keepTab(preview, `data:${DS1}`).tabs[0]?.preview, false);
+  const pinned = pinTab(preview, `data:${DS1}`);
   assert.equal(pinned.tabs[0]?.preview, false);
   assert.equal(pinned.tabs[0]?.pinned, true);
   assert.equal(
-    openTab(preview, { kind: "data", ref: "ds1", preview: false }).tabs[0]?.preview,
+    openTab(preview, { kind: "data", ref: DS1, preview: false }).tabs[0]?.preview,
     false,
   );
   // A kept tab stays when the next preview opens.
-  const next = openTab(keepTab(preview, "data:ds1"), { kind: "data", ref: "ds2", preview: true });
-  assert.deepEqual(ids(next), ["data:ds1", "data:ds2"]);
+  const next = openTab(keepTab(preview, `data:${DS1}`), { kind: "data", ref: DS2, preview: true });
+  assert.deepEqual(ids(next), [`data:${DS1}`, `data:${DS2}`]);
 });
 
 test("a close moves the selection to the neighbor, then to Changes", () => {
   let state = openTab(EMPTY_TABS, { kind: "setup", ref: null, preview: false });
-  state = openTab(state, { kind: "data", ref: "ds1", preview: false });
-  state = closeTab(state, "data:ds1");
+  state = openTab(state, { kind: "data", ref: DS1, preview: false });
+  state = closeTab(state, `data:${DS1}`);
   assert.equal(state.active, "setup");
   state = closeTab(state, "setup");
   assert.deepEqual(state, EMPTY_TABS);
@@ -87,10 +95,10 @@ test("a live queued tab result opens the tab", () => {
     paneTabAction(
       "open_tab",
       "ok",
-      { status: "queued", tab: { kind: "data", ref: "ds1", preview: true } },
+      { status: "queued", tab: { kind: "data", ref: DS1, preview: true } },
       true,
     ),
-    { type: "open", tab: { kind: "data", ref: "ds1", preview: true } },
+    { type: "open", tab: { kind: "data", ref: DS1, preview: true } },
   );
   assert.deepEqual(
     paneTabAction(
@@ -119,9 +127,21 @@ test("a history replay, an error or another tool opens nothing", () => {
   assert.equal(paneTabAction("open_tab", "ok", { error: "no such tab" }, true), null);
   assert.equal(paneTabAction("read_file", "ok", result, true), null);
   assert.equal(
-    paneTabAction("open_tab", "ok", { status: "queued", tab: { kind: "data" } }, true),
+    paneTabAction("open_tab", "ok", { status: "queued", tab: { kind: "artifact" } }, true),
     null,
   );
+});
+
+test("a Data tab with no ref is the dataset list, with its own fixed id", () => {
+  assert.deepEqual(
+    paneTabAction("open_tab", "ok", { status: "queued", tab: { kind: "data" } }, true),
+    { type: "open", tab: { kind: "data", ref: null, preview: false } },
+  );
+  let state = openTab(EMPTY_TABS, { kind: "data", ref: null, preview: false });
+  state = openTab(state, { kind: "data", ref: DS1, preview: false });
+  state = openTab(state, { kind: "data", ref: null, preview: false });
+  assert.deepEqual(ids(state), ["data", `data:${DS1}`]);
+  assert.equal(state.active, "data");
 });
 
 test("saved pane tabs restore; a missing or broken value is empty", () => {
@@ -130,20 +150,66 @@ test("saved pane tabs restore; a missing or broken value is empty", () => {
   const saved = parsePaneTabs({
     tabs: [
       { id: "tasks", kind: "tasks", ref: null },
-      { id: "data:ds1", kind: "data", ref: "ds1", preview: true },
-      { id: "data:ds2", kind: "data", ref: "ds2", preview: true },
+      { id: `data:${DS1}`, kind: "data", ref: DS1, preview: true },
+      { id: `data:${DS2}`, kind: "data", ref: DS2, preview: true },
       { id: "setup", kind: "setup", ref: null, pinned: true, preview: true },
       { kind: "bogus" },
     ],
     active: "setup",
   });
-  assert.deepEqual(ids(saved), ["data:ds2", "setup"]);
+  assert.deepEqual(ids(saved), [`data:${DS2}`, "setup"]);
   assert.equal(saved.tabs[1]?.pinned, true);
   assert.equal(saved.tabs[1]?.preview, false);
   assert.equal(saved.active, "setup");
   assert.equal(parsePaneTabs({ tabs: [], active: "data:gone" }).active, null);
   assert.equal(parsePaneTabs({ tabs: [], active: "library" }).active, "library");
   assert.deepEqual(parsePaneTabs(paneTabsSnapshot(saved)), saved);
+});
+
+test("openPaneTab tells the caller whether a pane on screen took the request", () => {
+  const target = new EventTarget();
+  const previous = (globalThis as { window?: unknown }).window;
+  Object.assign(globalThis, { window: target });
+  try {
+    const request: TabRequest = { kind: "data", ref: DS1, preview: false };
+    // No pane on screen: the caller follows its link instead.
+    assert.equal(openPaneTab(request), false);
+
+    const seen: TabRequest[] = [];
+    const onOpen = (event: Event) => {
+      seen.push((event as CustomEvent<TabRequest>).detail);
+      markPaneTabShown();
+    };
+    target.addEventListener(PANE_TAB_OPEN_EVENT, onOpen);
+    assert.equal(openPaneTab(request), true);
+    assert.deepEqual(seen, [request]);
+
+    // A pane that left the screen no longer takes requests.
+    target.removeEventListener(PANE_TAB_OPEN_EVENT, onOpen);
+    assert.equal(openPaneTab(request), false);
+  } finally {
+    if (previous === undefined) delete (globalThis as { window?: unknown }).window;
+    else Object.assign(globalThis, { window: previous });
+  }
+});
+
+test("a Data tab takes only a dataset id, so its ref cannot reach other API paths", () => {
+  assert.equal(isDatasetId(DS1), true);
+  assert.equal(isDatasetId(DS2), true);
+  for (const bad of ["../../x?", "..%2F..%2Fx%3F", `${DS1}/clone`, `${DS1}?a=1`, "ds1"]) {
+    assert.equal(isDatasetId(bad), false, bad);
+    const tab = { kind: "data", ref: bad };
+    assert.equal(paneTabAction("open_tab", "ok", { status: "queued", tab }, true), null, bad);
+  }
+  // Saved tabs go through the same check.
+  const restored = parsePaneTabs({
+    tabs: [
+      { id: "data:../x", kind: "data", ref: "../x", preview: false },
+      { id: `data:${DS1}`, kind: "data", ref: DS1, preview: false },
+    ],
+    active: null,
+  });
+  assert.deepEqual(ids(restored), [`data:${DS1}`]);
 });
 
 test("each chat's empty saved tabs are a new object", () => {

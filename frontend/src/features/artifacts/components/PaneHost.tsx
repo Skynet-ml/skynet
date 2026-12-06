@@ -19,13 +19,14 @@ import {
 } from "../hooks/use-artifacts";
 import { artifactTab } from "../tabs/artifact-tab";
 import { changesTab } from "../tabs/changes-tab";
-import { dataTab } from "../tabs/data-tab";
+import { dataTab, useDatasetLink, useDatasetNames } from "../tabs/data-tab";
 import { libraryTab } from "../tabs/library-tab";
 import {
   closeTab,
   EMPTY_TABS,
   FIXED_KINDS,
   keepTab,
+  markPaneTabShown,
   openTab,
   PANE_TAB_OPEN_EVENT,
   paneTabsSnapshot,
@@ -287,6 +288,7 @@ export function PaneHost({
     const onScreen = () => !root.current?.closest("[hidden]");
     const open = (e: Event) => {
       if (!onScreen()) return;
+      markPaneTabShown();
       enqueue((e as CustomEvent<TabRequest>).detail);
       onOpenRef.current?.();
     };
@@ -337,6 +339,10 @@ export function PaneHost({
   // applies only to the chat change that follows it, so a later pick of that chat
   // from a blank chat resets.
   const chatNow = React.useRef(chatKey);
+  // The empty-tab ask actions that already sent their paid agent turn in this chat. The pane
+  // keeps them, so a tab switch or the chat's adoption does not enable a button again (SKY-1154).
+  const [asked, setAsked] = React.useState<ReadonlySet<string>>(() => new Set());
+  const [paneChat, setPaneChat] = React.useState(0);
   React.useLayoutEffect(() => {
     if (chatNow.current === chatKey) return;
     const adopt = chatNow.current === null && chatKey !== null && chatKey === adoptedChatKey;
@@ -352,6 +358,8 @@ export function PaneHost({
     setPreviewId(null);
     setRestored(null);
     setSetupLaunch(0);
+    setAsked(new Set());
+    setPaneChat((n) => n + 1);
     dispatch({ type: "reset" });
     // The restore can run in this same commit, before the render that follows the reset.
     paneNow.current = { ...paneNow.current, tabs: [], selected: CHANGES_TAB };
@@ -389,6 +397,19 @@ export function PaneHost({
     reported.current = keepSelection ? "" : null;
     setRestored({ chat: chatKey, tabs: saved });
   }, [saved, chatKey, dispatch]);
+
+  // A `/chat?dataset=<id>` link opens its Data tab at once; the saved tabs merge with it when they load.
+  useDatasetLink(
+    React.useCallback(
+      (request: TabRequest) => {
+        enqueue(request);
+        onOpenRef.current?.();
+      },
+      [enqueue],
+    ),
+  );
+  // The close buttons' labels read dataset names, which load after the tabs.
+  useDatasetNames();
 
   // The saved shape names an artifact tab by its artifact; a draft not saved yet is left out.
   const snapshot = React.useMemo(
@@ -433,6 +454,10 @@ export function PaneHost({
   const ctx: TabContext = {
     changes,
     conversationId,
+    chatKey,
+    paneChat,
+    asked,
+    markAsked: (id) => setAsked((s) => new Set(s).add(id)),
     background,
     jobDetail,
     setJobDetail,
