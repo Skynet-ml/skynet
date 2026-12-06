@@ -1,22 +1,6 @@
 // The chat pane's saved tabs (SKY-1150): the conversation GET and PATCH carry
-// `pane_tabs` (SKY-1148). The panel's own conversation load notes them here, so
-// a chat switch reads no second copy of the history. The save is best effort,
-// like the rest of the conversation client: a failure keeps the tabs on screen.
-
-import { apiUrl, fetchWithAuthRetry, hostedRunsAvailable } from "@/shared/lib/api";
-import { parseSourceKey } from "@/shared/lib/api-route";
-import { getRuntimeEnv } from "@/shared/lib/runtime-env";
-
-/** The URL of one conversation, on the source its key names. */
-function conversationUrl(chatKey: string): string {
-  const { source, id } = parseSourceKey(chatKey);
-  const path = `/agent/conversations/${encodeURIComponent(id)}`;
-  return source === "hosted" ? apiUrl(path, "hosted") : `${getRuntimeEnv().apiUrl}${path}`;
-}
-
-// An unlinked Mac would send a web id to the local backend.
-const reachable = (chatKey: string) =>
-  parseSourceKey(chatKey).source !== "hosted" || hostedRunsAvailable();
+// `pane_tabs` (SKY-1148). The panel's own conversation load and the pane's save
+// note them here, so a chat switch reads no second copy of the history.
 
 /** The saved tabs that each chat's load or save noted, and the last blank chat the server named. */
 export interface PaneTabsStore {
@@ -70,6 +54,13 @@ export function adoptPaneTabs(chatKey: string): void {
 }
 
 /**
+ * Clear the adoption once the pane used it, so a later pick of that chat starts clean.
+ */
+export function takeAdopted(): void {
+  if (store.adopted !== null) setStore({ ...store, adopted: null });
+}
+
+/**
  * Call `listener` after each change to the noted pane tabs; for `useSyncExternalStore`.
  *
  * Args:
@@ -91,30 +82,4 @@ export function subscribePaneTabs(listener: () => void): () => void {
  */
 export function readPaneTabs(): PaneTabsStore {
   return store;
-}
-
-/**
- * Save a chat's pane tabs.
- *
- * Args:
- *   chatKey: The chat's source key.
- *   paneTabs: The tabs in their saved shape.
- *
- * Returns:
- *   True when the server saved them.
- */
-export async function savePaneTabs(chatKey: string, paneTabs: unknown): Promise<boolean> {
-  if (!reachable(chatKey)) return false;
-  // A return to the chat before the answer restores the tabs it left.
-  notePaneTabs(chatKey, paneTabs);
-  try {
-    const res = await fetchWithAuthRetry(conversationUrl(chatKey), {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pane_tabs: paneTabs }),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
 }

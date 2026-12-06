@@ -7,12 +7,13 @@ import {
   readPaneTabs,
   savePaneTabs,
   subscribePaneTabs,
+  takeAdopted,
   turnState,
   useGeneralistPanelStateOptional,
   useWizardStateOptional,
   type DraftFiles,
 } from "@/features/agent-panel";
-import { PaneHost, parsePaneTabs, type PaneTabs } from "@/features/artifacts";
+import { PaneHost, parsePaneTabs, type PaneTabs, type PaneTabsSnapshot } from "@/features/artifacts";
 import { parseSourceKey } from "@/shared/lib/api-route";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -486,7 +487,9 @@ export function AgenticIde({
       savedTabs.key && savedTabs.tabs ? { key: savedTabs.key, tabs: savedTabs.tabs } : null,
     [savedTabs],
   );
-  const pendingSave = React.useRef<{ key: string; tabs: PaneTabs; timer: number } | null>(null);
+  const pendingSave = React.useRef<{ key: string; tabs: PaneTabsSnapshot; timer: number } | null>(
+    null,
+  );
   const flushSave = React.useCallback(() => {
     const pending = pendingSave.current;
     if (!pending) return;
@@ -495,7 +498,7 @@ export function AgenticIde({
     void savePaneTabs(pending.key, pending.tabs);
   }, []);
   const saveTabs = React.useCallback(
-    (next: PaneTabs) => {
+    (next: PaneTabsSnapshot) => {
       if (!saved) return;
       if (pendingSave.current?.key !== saved.key) flushSave();
       else window.clearTimeout(pendingSave.current.timer);
@@ -545,6 +548,7 @@ export function AgenticIde({
       conversationId={conversationId}
       chatKey={chatKey}
       adoptedChatKey={paneStore.adopted}
+      onAdopted={takeAdopted}
       saved={saved?.tabs ?? null}
       onTabsChange={saveTabs}
     />

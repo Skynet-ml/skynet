@@ -23,7 +23,6 @@ import {
   FileText,
   Folders,
   GitDiff,
-  GithubLogo,
   Highlighter,
   Info,
   ListBullets,
@@ -42,7 +41,6 @@ import {
 } from "@/shared/ui/primitives/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { commandKey, TooltipButton } from "@/shared/ui/tooltip-button";
-import { Bitbucket, GitLab } from "@/shared/ui/brand-marks";
 
 import type { TurnChange } from "../draft-changes";
 
@@ -101,9 +99,6 @@ const isNewTab = (tab: string) => tab.startsWith("new:");
  */
 type PaneRequest = { path: string; paths?: readonly string[]; comment?: string };
 
-/** The repository's page on its host, for the Open on host button. */
-export type RepoHostLink = { provider: "github" | "gitlab" | "bitbucket"; url: string };
-
 type Props = {
   /** The draft's files and the repository's other files. */
   files: RepoFile[];
@@ -114,17 +109,12 @@ type Props = {
   onEdit: (path: string, text: string) => void;
   /** A file tab opened: its repository text is needed. */
   onOpenFile: (path: string) => void;
-  /** The repository files the draft deletes; each lists with a Restore button. */
-  deleted?: readonly string[];
-  /** Take back a delete; absent where no delete can be taken back. */
-  onRestore?: (path: string) => void;
   comments: readonly PaneComment[];
   /** Absent when no chat takes comments. */
   onComment?: (c: Omit<PaneComment, "id">) => void;
   onRemoveComment?: (id: string) => void;
   onEditComment?: (id: string, text: string) => void;
   onHide: () => void;
-  host?: RepoHostLink | null;
   /** The pane takes the full width; absent where no full view exists. */
   full?: boolean;
   onFull?: () => void;
@@ -186,25 +176,6 @@ function ToolButton({
       >
         {children}
       </button>
-    </TooltipButton>
-  );
-}
-
-const REPO_HOSTS = {
-  github: { name: "GitHub", Mark: GithubLogo },
-  gitlab: { name: "GitLab", Mark: GitLab.Mark },
-  bitbucket: { name: "Bitbucket", Mark: Bitbucket.Mark },
-};
-
-/** Opens the repository on the host the setup step used, shown by that host's mark. */
-function RepoHostButton({ host }: { host: RepoHostLink }) {
-  const { name, Mark } = REPO_HOSTS[host.provider];
-  const label = formatMsg("submit.agentic_ide.review.open_on_host", { host: name });
-  return (
-    <TooltipButton tooltip={label}>
-      <a href={host.url} target="_blank" rel="noreferrer" aria-label={label} className={iconButton}>
-        <Mark size={16} />
-      </a>
     </TooltipButton>
   );
 }
@@ -512,14 +483,11 @@ export function ReviewPane({
   readOnly,
   onEdit,
   onOpenFile,
-  deleted,
-  onRestore,
   comments,
   onComment,
   onRemoveComment,
   onEditComment,
   onHide,
-  host,
   full,
   onFull,
   turn,
@@ -745,11 +713,6 @@ export function ReviewPane({
   const commentCount = (path: string) =>
     source === "turn" ? 0 : comments.filter((c) => c.path === path).length;
   const matching = filter.trim() ? changed.filter((f) => fuzzyScore(filter, f.path) > 0) : changed;
-  // A delete has no turn data, so "Last turn" shows none.
-  const draftDeleted = source === "turn" ? [] : (deleted ?? []);
-  const deletedMatching = draftDeleted.filter(
-    (path) => !filter.trim() || fuzzyScore(filter, path) > 0,
-  );
   const newPage = isNewTab(active);
   const tabFile = active === "changes" || newPage ? null : (byPath.get(active) ?? null);
   const plainFile = !!tabFile && statusOf(tabFile) === "unchanged";
@@ -888,36 +851,6 @@ export function ReviewPane({
       </button>
     );
   });
-
-  // A deleted file has no text left to diff: its row shows the path struck through.
-  const deletedRow = (path: string, inBody: boolean) => (
-    <div
-      key={`deleted:${path}`}
-      title={path}
-      className={cn(
-        "flex w-full shrink-0 items-center gap-1.5 text-[13px]",
-        inBody ? "h-9 bg-[var(--surface-2)] ps-3 pe-2" : "h-7 rounded-md ps-5 pe-1",
-      )}
-    >
-      <FileGlyph path={path} />
-      <span className="min-w-0 flex-1 truncate text-[var(--destructive)] line-through" dir="ltr">
-        {inBody ? path : baseName(path)}
-      </span>
-      <span className="sr-only">{msg("submit.agentic_ide.review.status.deleted")}</span>
-      {onRestore && (
-        <button
-          type="button"
-          onClick={() => onRestore(path)}
-          disabled={readOnly}
-          aria-label={formatMsg("submit.agentic_ide.review.restore_file", { path })}
-          className="h-6 shrink-0 rounded px-1.5 text-[12px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-        >
-          {msg("submit.agentic_ide.review.restore")}
-        </button>
-      )}
-    </div>
-  );
-  const deletedRows = deletedMatching.map((path) => deletedRow(path, false));
 
   const body = (f: RepoFile) => {
     if (f.loading || f.issue) return <FileNotice file={f} />;
@@ -1163,7 +1096,6 @@ export function ReviewPane({
                   )}
                 </PaneMenuContent>
               </DropdownMenu>
-              {host && <RepoHostButton host={host} />}
               {listToggle}
             </span>
           </>
@@ -1293,7 +1225,7 @@ export function ReviewPane({
               <NewTabPage showList={showList} onShowList={() => setShowList(true)} />
             ) : tabFile ? (
               tabView(tabFile)
-            ) : !changed.length && !draftDeleted.length ? (
+            ) : !changed.length ? (
               <div className="flex h-full flex-col items-center justify-center gap-1.5 px-6 pb-16 text-center">
                 <h2 className="text-[14px] font-medium text-foreground">
                   {source === "turn"
@@ -1406,14 +1338,6 @@ export function ReviewPane({
                 );
               })
             )}
-            {/* The diffs list the deletes too, so a hidden file list still shows them. */}
-            {!newPage &&
-              !tabFile &&
-              draftDeleted.map((path) => (
-                <section key={path} className="border-t border-border/60 first:border-t-0">
-                  {deletedRow(path, true)}
-                </section>
-              ))}
           </div>
         </div>
 
@@ -1470,13 +1394,10 @@ export function ReviewPane({
                 {!plainFile && (
                   <Section
                     label={msg("submit.agentic_ide.review.changed_files")}
-                    marker={matching.length + deletedRows.length > 0}
+                    marker={matching.length > 0}
                   >
-                    {matching.length || deletedRows.length ? (
-                      <>
-                        {changedRows}
-                        {deletedRows}
-                      </>
+                    {matching.length ? (
+                      changedRows
                     ) : (
                       <p className="px-2 py-2 text-[12.5px] text-muted-foreground">
                         {msg("submit.agentic_ide.review.no_matching")}

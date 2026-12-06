@@ -26,8 +26,9 @@ export {
   forkConversation,
   getConversation,
   listConversations,
+  savePaneTabs,
 } from "./lib/conversation-api";
-export { readPaneTabs, savePaneTabs, subscribePaneTabs } from "./lib/pane-tabs-api";
+export { readPaneTabs, subscribePaneTabs, takeAdopted } from "./lib/pane-tabs-api";
 export { ConversationList } from "./components/ConversationDrawer";
 export {
   parseWorkspace,

@@ -159,7 +159,7 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
       return { ...state, closed: closed.map((c) => (c.callId === callId ? { ...c, draft: content } : c)) };
     if (!state.tabs.some((t) => t.key === key) && closed.some((c) => c.key === key)) {
       // The call's placeholder tab goes, as no later event of the call names it. As with a
-      // row the turn takes away, the view goes back to Changes, so a phone opens no dialog.
+      // row the turn takes away, the view goes back to Changes, not to another artifact.
       const gone = replaces ? draftKey(replaces) : null;
       const next = gone ? reduceTabs(state, { type: "close", key: gone }) : state;
       const selected = state.selected === gone ? CHANGES_TAB : next.selected;
@@ -322,13 +322,12 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
             t.key === key ? { ...t, writing: false, callId: null, draft: null, failed: true } : t,
           ),
         };
-      // On a phone the dialog shows the selected tab, so a row the turn took away
-      // gives the view back to Changes, not to another artifact.
+      // A row the turn took away gives the view back to Changes, not to another artifact.
       const next = reduceTabs(state, { type: "close", key });
       return state.selected === key ? { ...next, selected: CHANGES_TAB } : next;
     }
     case "record": {
-      // A pane off screen keeps its tabs current, but its selection stays, so a phone opens no dialog.
+      // A pane off screen keeps its tabs current, but its selection stays, so no tab comes to the front.
       const next = reduceTabs(state, action.action);
       const kept = FIXED_TABS.has(state.selected) || next.tabs.some((t) => t.key === state.selected);
       return { ...next, selected: kept ? state.selected : next.selected };
