@@ -76,24 +76,84 @@ test("toSummary reads a missing, null or malformed workspace as no workspace", (
 });
 
 const { savePaneTabs } = await import("./conversation-api.ts");
-const { adoptPaneTabs, readPaneTabs, takeAdopted } = await import("./pane-tabs-api.ts");
+const { adoptPaneTabs, notePaneTabs, readPaneTabs, takeAdopted } = await import("./pane-tabs-api.ts");
 
-test("savePaneTabs notes the tabs only after the server saved them", async () => {
+// Each PATCH waits until the test answers it, in any order.
+async function withHeldSaves(run: (answer: (ok: boolean) => void) => Promise<void>) {
   const realFetch = globalThis.fetch;
-  const tabs = { tabs: [], active: "library" };
+  const held: Array<(response: Response) => void> = [];
+  globalThis.fetch = () => new Promise<Response>((resolve) => held.push(resolve));
+  const answer = (ok: boolean) =>
+    held.shift()?.(ok ? Response.json(ROW) : new Response("no", { status: 500 }));
   try {
-    globalThis.fetch = async () => new Response("no", { status: 500 });
-    assert.equal(await savePaneTabs("c-save", tabs), false);
-    assert.equal(readPaneTabs().tabs.has("c-save"), false);
-    globalThis.fetch = async (_url, init) => {
-      assert.deepEqual(JSON.parse(String(init?.body)), { pane_tabs: tabs });
-      return Response.json(ROW);
-    };
-    assert.equal(await savePaneTabs("c-save", tabs), true);
-    assert.deepEqual(readPaneTabs().tabs.get("c-save"), tabs);
+    await run(answer);
   } finally {
     globalThis.fetch = realFetch;
   }
+}
+const OLD = { tabs: [], active: "library" };
+const X = { tabs: [], active: "tasks" };
+const Y = { tabs: [], active: null };
+
+test("savePaneTabs shows the tabs while the save runs and drops them if it fails", async () => {
+  await withHeldSaves(async (answer) => {
+    const first = savePaneTabs("c-fail", X);
+    assert.deepEqual(readPaneTabs().tabs.get("c-fail"), X);
+    answer(false);
+    assert.equal(await first, false);
+    assert.equal(readPaneTabs().tabs.has("c-fail"), false);
+
+    notePaneTabs("c-fail", OLD);
+    const saved = savePaneTabs("c-fail", X);
+    answer(true);
+    assert.equal(await saved, true);
+    const failed = savePaneTabs("c-fail", Y);
+    assert.deepEqual(readPaneTabs().tabs.get("c-fail"), Y);
+    answer(false);
+    assert.equal(await failed, false);
+    assert.deepEqual(readPaneTabs().tabs.get("c-fail"), X);
+  });
+});
+
+test("two saves that both fail leave the tabs the server holds", async () => {
+  await withHeldSaves(async (answer) => {
+    notePaneTabs("c-two", OLD);
+    const first = savePaneTabs("c-two", X);
+    const second = savePaneTabs("c-two", Y);
+    answer(false);
+    assert.equal(await first, false);
+    assert.deepEqual(readPaneTabs().tabs.get("c-two"), Y);
+    answer(false);
+    assert.equal(await second, false);
+    assert.deepEqual(readPaneTabs().tabs.get("c-two"), OLD);
+  });
+});
+
+test("an older save that answers first falls back to the newer save that runs", async () => {
+  await withHeldSaves(async (answer) => {
+    notePaneTabs("c-order", OLD);
+    const first = savePaneTabs("c-order", X);
+    const second = savePaneTabs("c-order", Y);
+    answer(true);
+    await first;
+    assert.deepEqual(readPaneTabs().tabs.get("c-order"), Y);
+    answer(false);
+    await second;
+    assert.deepEqual(readPaneTabs().tabs.get("c-order"), X);
+  });
+});
+
+test("a load during a save does not hide the tabs that the save then holds", async () => {
+  await withHeldSaves(async (answer) => {
+    notePaneTabs("c-load", OLD);
+    const save = savePaneTabs("c-load", X);
+    // The GET of a return to the chat answers before the PATCH, with the old tabs.
+    notePaneTabs("c-load", OLD);
+    assert.deepEqual(readPaneTabs().tabs.get("c-load"), X);
+    answer(true);
+    assert.equal(await save, true);
+    assert.deepEqual(readPaneTabs().tabs.get("c-load"), X);
+  });
 });
 
 test("an adoption holds until the pane takes it", () => {
