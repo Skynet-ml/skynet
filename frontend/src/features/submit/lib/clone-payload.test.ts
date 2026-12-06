@@ -8,7 +8,7 @@ registerHooks({
     if (specifier.startsWith("@/")) {
       return { shortCircuit: true, url: new URL(`${specifier.slice(2)}.ts`, srcUrl).href };
     }
-    if (specifier === "./run-floor" || specifier === "./plan-share") {
+    if (specifier === "./run-floor") {
       return { shortCircuit: true, url: new URL(`${specifier}.ts`, context.parentURL).href };
     }
     return nextResolve(specifier, context);
@@ -196,14 +196,12 @@ const {
   ...CLONED_PROPOSER
 } = LEGACY_REPO_RUN.proposer;
 
-test("a clone carries a This Mac run's plan shares over, with the limit on", () => {
-  const slices = cloneToSlices({
-    ...LEGACY_REPO_RUN,
-    plan_shares: [{ cli: "claude", limit: "model:Opus", percent: 12 }],
-  });
-  assert.deepEqual(slices.optimizer.planShares, [{ cli: "claude", limit: "model:Opus", percent: 12 }]);
-  assert.equal(slices.optimizer.planShareUncapped, false);
-  assert.equal(cloneToSlices(LEGACY_REPO_RUN).optimizer.planShares, undefined);
+test("a clone of an older This Mac run with plan shares still loads, and ignores the shares", () => {
+  const payload = { ...LEGACY_REPO_RUN, plan_shares: [{ cli: "claude", limit: "model:Opus", percent: 12 }] };
+  const slices = cloneToSlices(payload);
+  assert.deepEqual(slices, cloneToSlices(LEGACY_REPO_RUN));
+  assert.equal("planShares" in slices.optimizer, false);
+  assert.equal("planShareUncapped" in slices.optimizer, false);
 });
 
 test("a stored legacy repository run clones every setting the wizard holds", () => {
@@ -221,6 +219,7 @@ test("a stored legacy repository run clones every setting the wizard holds", () 
   assert.deepEqual(slices.optimizer.shinka, LEGACY_REPO_RUN.shinka);
   assert.deepEqual(slices.optimizer.proposer, CLONED_PROPOSER);
   assert.equal(slices.optimizer.maxCostCents, 448);
+  assert.equal(slices.limit, 448);
   assert.deepEqual(slices.task.repo, {
     repository: "example/site",
     branch: "",
@@ -337,4 +336,11 @@ test("a clone compares the role actually copied by the resolver", () => {
   assert.equal(clone({ name: "judge", extra: { a: 1, b: 2 } }), null);
   assert.notEqual(clone({ name: "judge", token_source: "byok" }), null);
   assert.equal(clone(base, "llm()"), null);
+});
+
+test("a clone keeps the source run's \"No limit\" apart from a payload that stored no limit", () => {
+  assert.equal(cloneToSlices({ ...LEGACY_REPO_RUN, max_cost_cents: null }).limit, null);
+  assert.equal(cloneToSlices({ ...LEGACY_REPO_RUN, max_cost_cents: null }).optimizer.maxCostCents, undefined);
+  const { max_cost_cents: _limit, ...noLimitStored } = LEGACY_REPO_RUN;
+  assert.equal("limit" in cloneToSlices(noLimitStored), false);
 });

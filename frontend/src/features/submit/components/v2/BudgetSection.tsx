@@ -10,14 +10,13 @@ import { useWizardV2 } from "../../hooks/use-unified-wizard";
 import { aggregateTokenSource } from "../../lib/run-floor";
 import { minScorerRuns, supportsIterationLimit } from "../../lib/engine-contract";
 import { Disclosure } from "../Disclosure";
-import { PlanShareCard } from "../PlanShareCard";
 import { TotalBudgetCard } from "../TotalBudgetCard";
 import { Field, StepCard } from "../blackbox/shared";
 import { v2Msg } from "./ArtifactConfirmCard";
 
 /**
  * Step 3's budget. The main limit comes first: the spending limit with the
- * least it can be for a Remote run, or the share of each CLI plan for a This
+ * least it can be for a Remote run, or the API-value usage limit for a This
  * Mac run. Under "Advanced" sit how many scorer runs the optimizer may spend
  * (an empty field sets no run limit, so the main limit stops the run, when
  * there is one) and the iteration cap where the engine honours one. The
@@ -36,19 +35,14 @@ export function BudgetSection({ choice }: { choice: OptimizerChoice }) {
     (model): model is ModelConfig => model != null,
   );
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const { planBudget, budgetUncapped } = ctx;
-  const noMainLimit = planBudget ? ctx.planShareUncapped : budgetUncapped;
+  const noMainLimit = ctx.budgetUncapped;
 
   return (
     <StepCard
       title={t("submit.v2.optimizer.budget.title")}
       description={t("submit.v2.optimizer.budget.desc")}
     >
-      {planBudget ? (
-        <PlanShareCard w={ctx} />
-      ) : (
-        <TotalBudgetCard w={ctx} mode={aggregateTokenSource(models)} />
-      )}
+      <TotalBudgetCard w={ctx} mode={aggregateTokenSource(models)} />
 
       <Disclosure
         id="v2-budget-advanced"

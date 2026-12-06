@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import threading
 import time
+from collections import OrderedDict
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -12,11 +14,18 @@ from typing import Any
 
 import httpx
 import pytest
+from sqlalchemy import Engine, create_engine
+from sqlalchemy.orm import Session
 
 from core import config
 from core.billing import cli_dispatch, cli_runners
+from core.billing.budgets import BudgetService
 from core.billing.cli_dispatch import CliDispatcher, local_subscription_route
-from core.billing.operation_pricing import UnpricedOperationError
+from core.billing.operation_pricing import ChargePolicy, UnpricedOperationError, operation_quote
+from core.billing.pricing import TokenPrices, save_run_prices
+from core.billing.run_usage import aggregate, load_records
+from core.billing.runtime import BudgetRuntime, PaidResult
+from core.billing.signals import BudgetReached
 from core.billing.tests.test_cli_runners import (
     CLAUDE_SUCCESS,
     CODEX_TURN,
@@ -32,10 +41,10 @@ from core.billing.tests.test_cli_runners import (
 )
 from core.local.cli_catalog import CLI_MODELS
 from core.local.cli_probe import read_cli_limits
+from core.storage.models import Base, BillingCustomerModel
 
 MODEL = "anthropic/claude-haiku-5.5"
-PROMPT_PRICE = Decimal("0.000001")
-COMPLETION_PRICE = Decimal("0.000005")
+PRICES = TokenPrices(prompt=1e-6, completion=5e-6, cache_read=1e-7, cache_write=1.25e-6)
 REQUEST = {"model": MODEL, "messages": [{"role": "user", "content": "ping"}]}
 CAPPED = "print('Claude AI usage limit reached|1893456000')\nsys.exit(1)"
 
@@ -43,7 +52,7 @@ CAPPED = "print('Claude AI usage limit reached|1893456000')\nsys.exit(1)"
 @pytest.fixture(autouse=True)
 def _fixture_prices(monkeypatch: pytest.MonkeyPatch) -> None:
     """Price every model at fixed list prices and skip the back-off waits."""
-    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: (PROMPT_PRICE, COMPLETION_PRICE))
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: PRICES)
     monkeypatch.setattr(cli_dispatch, "_sleep", lambda seconds: None)
     for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY"):
         monkeypatch.setenv(key, "parent-secret")
@@ -55,7 +64,7 @@ def _body(result) -> dict:
 
 
 def test_chat_completion_has_the_openai_shape_and_list_price(tmp_path: Path) -> None:
-    """Answer in the chat completion shape with usage priced at tokens times the list price."""
+    """Answer in the chat completion shape with each token kind priced at its own list price."""
     fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
     result = CliDispatcher(None, "claude", MODEL, "judge", local_settings(tmp_path)).dispatch(
         "/chat/completions", REQUEST
@@ -68,7 +77,9 @@ def test_chat_completion_has_the_openai_shape_and_list_price(tmp_path: Path) -> 
     usage = body["usage"]
     prompt_tokens = 2 + 2275 + 649
     assert (usage["prompt_tokens"], usage["completion_tokens"]) == (prompt_tokens, 4)
-    assert usage["cost"] == pytest.approx(float(PROMPT_PRICE * prompt_tokens + COMPLETION_PRICE * 4))
+    # The fixture's writes are 1-hour writes, which Anthropic bills at twice the input rate.
+    expected = 2 * 1e-6 + 2275 * 2e-6 + 649 * 1e-7 + 4 * 5e-6
+    assert usage["cost"] == pytest.approx(expected)
     assert usage["token_source"] == "subscription"
     assert usage["cli_provider"] == "claude"
     assert usage["model_ms"] == 1326
@@ -952,32 +963,39 @@ def test_local_route_sends_held_text_that_is_no_tool_call_once(
     assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
 
 
-class _PassRuntime:
-    """A budget runtime that runs each call without a ledger."""
-
-    def execute(self, quote: Any, policy: Any, send: Any, **kwargs: Any) -> Any:
-        """Run the call and return its value.
-
-        Args:
-            quote: Unused.
-            policy: Unused.
-            send: The paid call.
-            **kwargs: Unused.
-
-        Returns:
-            The call's value.
-        """
-        del quote, policy, kwargs
-        return send().value
+@pytest.fixture
+def database(tmp_path: Path) -> Iterator[Engine]:
+    """A private wallet with 100 cents for the run's budget."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'dispatch.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(
+            BillingCustomerModel(username="alice", stripe_customer_id="fixture", balance_cents=100, grant_remaining=0)
+        )
+        session.commit()
+    yield engine
+    engine.dispose()
 
 
-def test_served_call_reaches_the_plan_share_meter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each served CLI call reports its CLI, model and total tokens to the plan-share meter."""
-    metered: list[dict[str, Any]] = []
-    runtime = _PassRuntime()
-    monkeypatch.setattr(
-        cli_dispatch, "enforce_call", lambda runtime, settings, **call: metered.append({"runtime": runtime, **call})
-    )
+def _run_runtime(database: Engine, total: int) -> BudgetRuntime:
+    """Create a run-phase authority over a real capped budget.
+
+    Args:
+        database: The test database.
+        total: The budget limit in cents.
+
+    Returns:
+        The runtime.
+    """
+    service = BudgetService(engine=database)
+    budget = service.create("alice", total, idempotency_key="run")
+    service.attach_to_job(budget.id, "alice", "job-1", expected_revision=budget.revision)
+    return BudgetRuntime(service, username="alice", budget_id=budget.id, generation=0, phase="run", wait_timeout=0)
+
+
+def test_subscription_call_moves_the_budget_and_leaves_the_wallet_alone(database: Engine, tmp_path: Path) -> None:
+    """A served call settles its list price against the limit; the subscription pays, so the wallet keeps its funds."""
+    runtime = _run_runtime(database, 50)
     fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
 
     result = CliDispatcher(runtime, "claude", MODEL, "judge", local_settings(tmp_path)).dispatch(
@@ -985,9 +1003,304 @@ def test_served_call_reaches_the_plan_share_meter(tmp_path: Path, monkeypatch: p
     )
 
     assert result.status == 200
-    usage = _body(result)["usage"]
-    [call] = metered
-    assert call["runtime"] is runtime
-    assert call["cli"] == "claude"
-    assert call["model"] == MODEL
-    assert call["tokens"] == usage["prompt_tokens"] + usage["completion_tokens"]
+    cost = Decimal(str(_body(result)["usage"]["cost"]))
+    budget = runtime.service.get(runtime.budget_id, "alice")
+    assert budget.run_spent_cents > 0
+    assert budget.run_spent_cents == ChargePolicy("subscription_model").convert(cost).total
+    assert (budget.wallet_run_spent_cents, budget.wallet_reserved_cents, budget.billed_cents) == (0, 0, 0)
+    with Session(database) as session:
+        wallet = session.get(BillingCustomerModel, "alice")
+    assert wallet is not None
+    assert wallet.balance_cents == 100
+
+
+def test_run_goes_at_most_one_call_past_its_limit(
+    database: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The call that crosses the limit runs and stops the run; the next call never starts its CLI."""
+    # Each call costs about 15.6 cents at these prices (its writes are 1-hour writes at 2x input), so the
+    # third call crosses a 40-cent limit.
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: TokenPrices(prompt=3e-5, completion=1e-4))
+    runtime = _run_runtime(database, 40)
+    fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
+    dispatcher = CliDispatcher(runtime, "claude", MODEL, "judge", local_settings(tmp_path))
+
+    for _ in range(3):
+        assert dispatcher.dispatch("/chat/completions", REQUEST).status == 200
+    assert runtime.stop.stopped
+    with pytest.raises(BudgetReached):
+        dispatcher.dispatch("/chat/completions", REQUEST)
+
+    assert len(calls(tmp_path, "claude")) == 3
+    budget = runtime.service.get(runtime.budget_id, "alice")
+    assert budget.run_spent_cents <= 40
+    assert budget.blocked_reason == "budget_reached"
+
+
+def test_the_meter_reads_the_run_price_snapshot_and_no_lookup(
+    database: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run's calls price at the list prices that submit stored, so the meter needs no lookup during the run."""
+    settings = local_settings(tmp_path)
+    runtime = _run_runtime(database, 50)
+    save_run_prices(settings.local_state_dir, str(runtime.budget_id), {MODEL: PRICES})
+
+    def no_lookup(model: str) -> TokenPrices:
+        """Fail: a run with a snapshot must not look a price up."""
+        raise AssertionError(f"looked up {model}")
+
+    monkeypatch.setattr(cli_dispatch, "_list_prices", no_lookup)
+    fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
+
+    result = CliDispatcher(runtime, "claude", MODEL, "judge", settings).dispatch("/chat/completions", REQUEST)
+
+    # The fixture's writes are 1-hour writes, which Anthropic bills at twice the input rate.
+    expected = 2 * 1e-6 + 2275 * 2e-6 + 649 * 1e-7 + 4 * 5e-6
+    assert _body(result)["usage"]["cost"] == pytest.approx(expected)
+    budget = runtime.service.get(runtime.budget_id, "alice")
+    assert budget.run_spent_cents == ChargePolicy("subscription_model").convert(Decimal(str(expected))).total
+
+
+def test_a_missing_snapshot_is_not_cached_and_the_cache_is_bounded(
+    database: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run read before its snapshot exists sees it once saved, and old runs leave the cache."""
+    settings = local_settings(tmp_path)
+    runtime = _run_runtime(database, 50)
+    monkeypatch.setattr(cli_dispatch, "_run_prices", OrderedDict())
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: None)
+
+    assert cli_dispatch.model_list_prices(runtime, settings, MODEL) is None
+    save_run_prices(settings.local_state_dir, str(runtime.budget_id), {MODEL: PRICES})
+    assert cli_dispatch.model_list_prices(runtime, settings, MODEL) == PRICES
+
+    for index in range(cli_dispatch._RUN_PRICES_LIMIT + 5):
+        cli_dispatch._run_prices[f"old-{index}"] = {MODEL: PRICES}
+    service = BudgetService(engine=database)
+    budget = service.create("alice", 50, idempotency_key="newest")
+    newest = BudgetRuntime(service, username="alice", budget_id=budget.id, generation=0, phase="setup")
+    save_run_prices(settings.local_state_dir, str(newest.budget_id), {MODEL: PRICES})
+    assert cli_dispatch.model_list_prices(newest, settings, MODEL) == PRICES
+    assert len(cli_dispatch._run_prices) == cli_dispatch._RUN_PRICES_LIMIT
+    assert next(reversed(cli_dispatch._run_prices)) == str(newest.budget_id)
+
+
+def test_an_overage_joins_its_call_row_and_adds_no_call(
+    database: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call above its estimate settles the rest as an overage, which the Usage tab shows as no extra call."""
+    # The cache write dwarfs the estimate (prompt plus a typical answer), so the call settles an overage.
+    monkeypatch.setattr(
+        cli_dispatch, "_list_prices", lambda model: TokenPrices(prompt=1e-6, completion=1e-9, cache_write=1e-4)
+    )
+    runtime = _run_runtime(database, 500)
+    fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
+
+    result = CliDispatcher(runtime, "claude", MODEL, "judge", local_settings(tmp_path)).dispatch(
+        "/chat/completions", REQUEST
+    )
+
+    assert result.status == 200
+    records = load_records(database, str(runtime.budget_id))
+    assert len(records) == 2
+    rows = aggregate(records, proposer=False)
+    assert [(row.model, row.calls) for row in rows] == [(MODEL, 1)]
+    budget = runtime.service.get(runtime.budget_id, "alice")
+    cost = Decimal(str(_body(result)["usage"]["cost"]))
+    assert budget.run_spent_cents == ChargePolicy("subscription_model").convert(cost).total
+
+
+def test_an_overage_waits_out_another_lanes_call_below_the_limit(database: Engine) -> None:
+    """Another lane's in-flight call holds the room only until it settles, so the overage waits (SKY-1144).
+
+    Before the fix, the overage recorded only the room that lane left free and stopped the run at 10 of 100 cents.
+    """
+    runtime = _run_runtime(database, 100)
+    policy = ChargePolicy("subscription_model")
+    other = BudgetRuntime(
+        runtime.service, username="alice", budget_id=runtime.budget_id, generation=0, phase="run", wait_timeout=0
+    )
+    reserved = threading.Event()
+    release = threading.Event()
+
+    def other_call() -> PaidResult[None]:
+        """Hold 80 cents in flight until the test releases the call."""
+        reserved.set()
+        release.wait(5)
+        return PaidResult(value=None, provider_usd=Decimal("0.05"), evidence={})
+
+    lane = threading.Thread(
+        target=other.execute,
+        args=(operation_quote({"lane": "b"}, Decimal("0.80"), policy, {}), policy, other_call),
+        kwargs={"operation_key": "lane-b", "cost_kind": "model"},
+    )
+    lane.start()
+    assert reserved.wait(5)
+    threading.Timer(0.3, release.set).start()
+
+    cli_dispatch.metered_call(
+        runtime,
+        policy,
+        lambda: ("hi", Decimal("0.40"), {"model": MODEL}),
+        Decimal("0.10"),
+        {"lane": "a"},
+        {"model": MODEL},
+        operation_key="lane-a",
+        role="judge",
+    )
+    lane.join(5)
+
+    assert not runtime.stop.stopped
+    assert runtime.service.get(runtime.budget_id, "alice").run_spent_cents == 45
+
+
+def test_another_lanes_reservation_does_not_stop_a_call_below_the_limit(database: Engine) -> None:
+    """A call waits out another lane's in-flight call and then runs in the settled room (SKY-1144).
+
+    90 of 100 cents are settled and another lane holds 10 in flight. Before the fix, the room left out that
+    hold, so the call reserved its whole 20-cent estimate, the ledger refused it, and the run stopped at 90.
+    """
+    runtime = _run_runtime(database, 100)
+    policy = ChargePolicy("subscription_model")
+    runtime.execute(
+        operation_quote({"call": "first"}, Decimal("0.90"), policy, {}),
+        policy,
+        lambda: PaidResult(value=None, provider_usd=Decimal("0.90"), evidence={}),
+        operation_key="first",
+        cost_kind="model",
+    )
+    other = BudgetRuntime(
+        runtime.service, username="alice", budget_id=runtime.budget_id, generation=0, phase="run", wait_timeout=0
+    )
+    reserved = threading.Event()
+    release = threading.Event()
+
+    def other_call() -> PaidResult[None]:
+        """Hold 10 cents in flight until the test releases the call, then settle 5."""
+        reserved.set()
+        release.wait(5)
+        return PaidResult(value=None, provider_usd=Decimal("0.05"), evidence={})
+
+    lane = threading.Thread(
+        target=other.execute,
+        args=(operation_quote({"lane": "b"}, Decimal("0.10"), policy, {}), policy, other_call),
+        kwargs={"operation_key": "lane-b", "cost_kind": "model"},
+    )
+    lane.start()
+    assert reserved.wait(5)
+    threading.Timer(0.3, release.set).start()
+    waiting = BudgetRuntime(
+        runtime.service, username="alice", budget_id=runtime.budget_id, generation=0, phase="run", wait_timeout=5
+    )
+
+    value = cli_dispatch.metered_call(
+        waiting,
+        policy,
+        lambda: ("hi", Decimal("0.03"), {"model": MODEL}),
+        Decimal("0.20"),
+        {"lane": "a"},
+        {"model": MODEL},
+        operation_key="lane-a",
+        role="judge",
+    )
+    lane.join(5)
+
+    assert value == "hi"
+    assert not waiting.stop.stopped
+    budget = runtime.service.get(runtime.budget_id, "alice")
+    assert budget.run_spent_cents == 98
+    assert budget.blocked_reason is None
+
+
+def test_one_hour_cache_writes_cost_the_one_hour_rate() -> None:
+    """1-hour writes cost twice the input rate at Anthropic, and 5-minute writes the listed write rate (SKY-1144).
+
+    Before the fix, both kinds cost the listed 5-minute rate.
+    """
+    usage = {
+        "prompt_tokens": 1000,
+        "completion_tokens": 10,
+        "cache_read_tokens": 100,
+        "cache_write_5m_tokens": 200,
+        "cache_write_1h_tokens": 300,
+    }
+
+    cost = cli_dispatch.usage_list_usd(MODEL, usage, PRICES)
+
+    expected = 400 * 1e-6 + 100 * 1e-7 + 200 * 1.25e-6 + 300 * 2e-6 + 10 * 5e-6
+    assert float(cost) == pytest.approx(expected)
+
+
+def test_capped_budget_refuses_a_call_it_cannot_price(
+    database: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A capped budget never meters a call at zero, so an unpriced model gets 422 and no CLI runs (SKY-1144).
+
+    Repo-judge sessions and setup checks make capped budgets with no price snapshot. Before the fix, their
+    calls settled at zero and the limit never stopped them.
+    """
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: None)
+    runtime = _run_runtime(database, 50)
+    fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
+
+    result = CliDispatcher(runtime, "claude", MODEL, "judge", local_settings(tmp_path)).dispatch(
+        "/chat/completions", REQUEST
+    )
+
+    assert result.status == 422
+    assert _body(result)["error"]["code"] == "budget.model_price_unknown"
+    assert _body(result)["error"]["model"] == MODEL
+    assert calls(tmp_path, "claude") == []
+    assert runtime.service.get(runtime.budget_id, "alice").run_spent_cents == 0
+
+
+def test_uncapped_budget_runs_a_call_it_cannot_price(
+    database: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no limit there is nothing to stop at, so an unpriced model still runs."""
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: None)
+    service = BudgetService(engine=database)
+    budget = service.create("alice", 50, idempotency_key="uncapped", uncapped=True)
+    service.attach_to_job(budget.id, "alice", "job-1", expected_revision=budget.revision)
+    runtime = BudgetRuntime(service, username="alice", budget_id=budget.id, generation=0, phase="run", wait_timeout=0)
+    fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
+
+    result = CliDispatcher(runtime, "claude", MODEL, "judge", local_settings(tmp_path)).dispatch(
+        "/chat/completions", REQUEST
+    )
+
+    assert result.status == 200
+    assert len(calls(tmp_path, "claude")) == 1
+
+
+def test_a_call_above_the_room_runs_when_the_runtime_keeps_cents(database: Engine) -> None:
+    """The room leaves out the runtime's kept cents, so a call above it runs and settles an overage (SKY-1144).
+
+    Before the fix, the call reserved the room with the kept cents in it, and the ledger refused the call.
+    """
+    service = BudgetService(engine=database)
+    budget = service.create("alice", 100, idempotency_key="setup", setup_in_total=True)
+    runtime = BudgetRuntime(
+        service, username="alice", budget_id=budget.id, generation=0, phase="setup", wait_timeout=0, keep_cents=30
+    )
+    ran: list[bool] = []
+
+    def run() -> tuple[str, Decimal, dict[str, Any]]:
+        """Run the call at 80 cents of list price."""
+        ran.append(True)
+        return "hi", Decimal("0.80"), {"model": MODEL}
+
+    value = cli_dispatch.metered_call(
+        runtime,
+        ChargePolicy("subscription_model"),
+        run,
+        Decimal("0.90"),
+        {"call": "a"},
+        {"model": MODEL},
+        operation_key="setup-call",
+        role="judge",
+    )
+
+    assert value == "hi"
+    assert ran == [True]
+    assert service.get(budget.id, "alice").limit_spent_cents == 70

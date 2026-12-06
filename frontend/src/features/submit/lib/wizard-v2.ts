@@ -13,7 +13,6 @@ import type {
 } from "@/shared/types/api";
 import type { ExperienceLevel } from "@/features/experience";
 import type { ExecutionBudget } from "@/shared/types/execution-budget";
-import type { PlanLimit, PlanRemainder, PlanShare, PlanShareOver } from "./plan-share";
 import {
   optimizersFor,
   resolveOptimizer,
@@ -174,7 +173,7 @@ export interface OptimizerSlice {
   budget: BlackboxBudget;
   maxCostCents: number | null;
   budgetUncapped: boolean;
-  /** "No limit" came from a This Mac run, not the user, so Remote clears it; unset in an older draft. */
+  /** "No limit" came from a This Mac run's default, not the user, so Remote clears it; unset in an older draft. */
   budgetUncappedForced?: boolean;
   /** The limit had a value once in this setup, so a reload still knows an empty limit was cleared; unset in an older draft. */
   limitSet?: boolean;
@@ -182,10 +181,6 @@ export interface OptimizerSlice {
   shinka: BlackboxShinkaSettings | null;
   /** The sandbox provider the user picked; null (or unset in an older draft) runs on the server default. */
   sandboxProvider?: string | null;
-  /** A This Mac run's share of each CLI plan limit it uses; unset in an older draft. */
-  planShares?: PlanShare[];
-  /** A This Mac run sets no plan share ("No limit"); unset in an older draft means "Limit". */
-  planShareUncapped?: boolean;
 }
 
 export interface WorkspaceSlice {
@@ -779,20 +774,11 @@ export interface WizardV2Context {
   setBudgetUncapped(v: boolean): void;
   /** The account balance that funds the run, in cents; null while it has not loaded. */
   balanceCents: number | null;
-  /** The run runs on This Mac, so its budget is a share of the CLI plans, not money. */
-  planBudget: boolean;
-  /** The plan limits the run's models use, in display order. */
-  planLimits: readonly PlanLimit[];
-  /** The run's share of each limit in `planLimits`. */
-  planShares: readonly PlanShare[];
-  setPlanShares(shares: readonly PlanShare[]): void;
-  /** What each limit has left, from the CLI reading; a limit with no reading is left out. */
-  planRemainders: readonly PlanRemainder[];
-  /** The user picked "No limit" for the plan share. */
-  planShareUncapped: boolean;
-  setPlanShareUncapped(v: boolean): void;
-  /** The first share above its limit's remainder, while the run has a plan limit; else null. */
-  planShareOver: PlanShareOver | null;
+  /**
+   * The run runs on This Mac. Its limit is the API value of its model calls:
+   * the user's own plan pays, so Skynet charges nothing and checks no balance.
+   */
+  localRun: boolean;
   /** Guided users get the plainer `<key>.guided` copy where it exists. */
   guided: boolean;
 }

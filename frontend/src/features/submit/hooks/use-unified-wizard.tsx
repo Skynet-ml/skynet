@@ -30,7 +30,6 @@ import {
   type ExperienceLevel,
 } from "@/features/experience";
 import { withSupportedHostCli } from "@/features/local-runtime";
-import { useLocalCliUsage } from "@/features/local-usage";
 import { syncPushSubscription } from "@/features/notifications";
 import { readPref, useUserPrefs } from "@/features/settings";
 import {
@@ -52,7 +51,6 @@ import {
   SAVED_SECRETS_CHANGED_EVENT,
   type SavedSecret,
 } from "@/shared/lib/api";
-import { cliLabel } from "@/features/local-runtime";
 import { runHref, type ApiSource } from "@/shared/lib/api-route";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { requestSandboxProvider, type SandboxProviders } from "@/shared/lib/sandbox-provider";
@@ -72,26 +70,15 @@ import type { ColumnRole } from "@/shared/ui/column-role-row";
 import { SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 
 import { emptyModelConfig } from "../constants";
-import { limitCleared as isLimitCleared, restoreSavedLimit, runBalance } from "../lib/budget-limit";
-import { usePlanBudgetUncapped } from "./use-plan-budget-uncapped";
-import { cloneToSlices } from "../lib/clone-payload";
 import {
-  MODEL_LIMIT_PREFIX,
-  PLAN_SHARE_ABOVE_REMAINDER,
-  PLAN_SHARE_LIMIT_MISSING,
-  WEEKLY_LIMIT,
-  normalizePlanShares,
-  planLimits as computePlanLimits,
-  planReadings,
-  planRemainders as computePlanRemainders,
-  planShareOver as computePlanShareOver,
-  planShareRefused,
-  planSharesRequest,
-  syncPlanShares,
-  type PlanShare,
-  type PlanShareOver,
-} from "../lib/plan-share";
-import { planShareOverMessage } from "../components/PlanShareCard";
+  chosenLimit,
+  followDefaultLimit,
+  limitCleared as isLimitCleared,
+  localRunUncapped,
+  restoreSavedLimit,
+  runBalance,
+} from "../lib/budget-limit";
+import { cloneToSlices } from "../lib/clone-payload";
 import { shortfallToast } from "../components/v2/shortfall-toast";
 import {
   aggregateTokenSource,
@@ -178,48 +165,6 @@ import {
 const ASCENT_TOML = "ascent.toml";
 // The contract check waits this long after the last edit, so typing sends one check.
 const CONTRACT_CHECK_DELAY_MS = 400;
-// The frame's budget toast id, so a plan refusal replaces a held Continue's toast.
-const PLAN_SHARE_TOAST_ID = "submit-budget-shortfall";
-
-/**
- * The toast text for a server 422 that refuses a plan share. The server
- * names the CLI and the limit by their ids (`claude`, `model:Opus`), so the
- * text uses the labels the plan-share card shows.
- *
- * Args:
- *   err: The refusal, with `cli`, `limit` and, when above the remainder,
- *     `remaining_percent` in its params.
- *   shares: The shares the run sent, for the refused share's percent.
- *
- * Returns:
- *   The message, or the generic plan-share error when the params are not usable.
- */
-function planShareRefusalMessage(err: ApiError, shares: readonly PlanShare[]): string {
-  const { cli, limit, remaining_percent: remaining } = err.params ?? {};
-  const known =
-    (cli === "codex" || cli === "claude") &&
-    typeof limit === "string" &&
-    (limit === WEEKLY_LIMIT || limit.startsWith(MODEL_LIMIT_PREFIX));
-  if (known) {
-    const share = shares.find((item) => item.cli === cli && item.limit === limit);
-    if (err.code === PLAN_SHARE_ABOVE_REMAINDER && share && typeof remaining === "number") {
-      return planShareOverMessage({ ...share, remaining });
-    }
-    // The server text has a slot for a model name. The weekly limit has no
-    // translated name for that slot, so it has its own text.
-    if (limit === WEEKLY_LIMIT && err.code === PLAN_SHARE_LIMIT_MISSING) {
-      return formatMsg("submit.budget.plan_share.error.weekly_missing", { cli: cliLabel(cli) });
-    }
-    const text = knownErrorCodeMessage(err.code, {
-      cli: cliLabel(cli),
-      limit: limit.startsWith(MODEL_LIMIT_PREFIX) ? limit.slice(MODEL_LIMIT_PREFIX.length) : limit,
-      remaining_percent: remaining,
-    });
-    if (text) return text;
-  }
-  return userErrorMessage(err, msg("submit.budget.plan_share.error.server"));
-}
-
 /** The draft's repository files other than ascent.toml, or undefined when there are none. */
 function otherFiles(files: Readonly<Record<string, string>>): Record<string, string> | undefined {
   const rest = Object.entries(files).filter(([path]) => path !== ASCENT_TOML);
@@ -500,6 +445,143 @@ function saveLeftSetup(
 }
 
 const Ctx = createContext<WizardV2Shell | null>(null);
+
+/** What `useLocalRunLimit` reads from the wizard, and the setters it writes with. */
+export interface LocalRunLimitInput {
+  localRun: boolean;
+  restored: boolean;
+  slicedUncapped: boolean;
+  uncappedForced: boolean;
+  slicedLimit: number | null;
+  startingLimit: number;
+  limitSeen: boolean;
+  limitSet: boolean;
+  setMaxCostCents: (value: number | null) => void;
+  setBudgetUncapped: (value: boolean) => void;
+  patchOptimizer: (patch: Partial<OptimizerSlice>) => void;
+}
+
+/**
+ * Keep the run's spending limit right for where it runs (SKY-1144).
+ *
+ * A This Mac run bills the user's own plan, so Skynet checks no balance and a
+ * new run starts at "No limit"; the user can still set a limit at API value.
+ * A switch back to Remote gives back the limit the default took, and keeps a
+ * "No limit" the user chose.
+ *
+ * Args:
+ *   input: The wizard's limit state and its setters.
+ *
+ * Returns:
+ *   The user's "No limit" choice, and the clone's and the agent's limit writes.
+ */
+export function useLocalRunLimit({
+  localRun,
+  restored,
+  slicedUncapped,
+  uncappedForced,
+  slicedLimit,
+  startingLimit,
+  limitSeen,
+  limitSet,
+  setMaxCostCents,
+  setBudgetUncapped,
+  patchOptimizer,
+}: LocalRunLimitInput) {
+  // A restored setup keeps its saved choice; only a new one, or a move to
+  // This Mac, gets the default.
+  const wasLocalRef = useRef(restored ? localRun : false);
+  const writtenLimitRef = useRef<number | null>(null);
+  // A clone has no restored setup, so the default runs before the clone's
+  // limit lands; a limit a clone or the agent wrote holds against it.
+  const limitChosenRef = useRef(false);
+  // The clone's write runs in a mount-time effect, so it reads where the run is from here.
+  const localRunRef = useRef(localRun);
+  useEffect(() => {
+    localRunRef.current = localRun;
+  }, [localRun]);
+  // limitSeen starts false on a reload, so the setup keeps it for the next page load.
+  useEffect(() => {
+    if (limitSeen && !limitSet) patchOptimizer({ limitSet: true });
+  }, [limitSeen, limitSet, patchOptimizer]);
+  useEffect(() => {
+    const entered = localRun && !wasLocalRef.current;
+    wasLocalRef.current = localRun;
+    const next = localRunUncapped(
+      localRun,
+      entered,
+      slicedUncapped,
+      uncappedForced,
+      slicedLimit,
+      startingLimit,
+      limitSeen || limitSet,
+      limitChosenRef.current,
+    );
+    if (!next) {
+      const follow = followDefaultLimit(writtenLimitRef.current, slicedLimit, startingLimit, slicedUncapped);
+      writtenLimitRef.current = follow.written;
+      if (follow.limit != null) setMaxCostCents(follow.limit);
+      return;
+    }
+    if (next.limit != null) {
+      writtenLimitRef.current = next.limit;
+      setMaxCostCents(next.limit);
+    }
+    if (next.uncapped !== slicedUncapped) setBudgetUncapped(next.uncapped);
+    patchOptimizer({ budgetUncappedForced: next.forced });
+  }, [
+    localRun,
+    slicedUncapped,
+    uncappedForced,
+    slicedLimit,
+    startingLimit,
+    limitSeen,
+    limitSet,
+    setBudgetUncapped,
+    patchOptimizer,
+    setMaxCostCents,
+  ]);
+  // The user's own choice: a "No limit" the default set is no longer forced.
+  const chooseBudgetUncapped = useCallback(
+    (value: boolean) => {
+      setBudgetUncapped(value);
+      patchOptimizer({ budgetUncappedForced: false });
+    },
+    [setBudgetUncapped, patchOptimizer],
+  );
+  // A limit a clone or the agent writes, with the "No limit" it carries.
+  const writeChosenLimit = useCallback(
+    (cents: number | null) => {
+      const choice = chosenLimit(cents);
+      limitChosenRef.current = true;
+      setMaxCostCents(cents);
+      setBudgetUncapped(choice.uncapped);
+      patchOptimizer({ budgetUncappedForced: choice.forced });
+    },
+    [setMaxCostCents, setBudgetUncapped, patchOptimizer],
+  );
+  // The limit a run enforces is the server budget's; the slice alone is only
+  // its mirror. A clone's "No limit" counts as a choice only on This Mac, the
+  // one place a run starts at "No limit", the same as the agent's. A clone
+  // with no limit in its payload writes nothing.
+  const writeCloneLimit = useCallback(
+    (cents: number | null | undefined) => {
+      if (cents === undefined) return;
+      if (cents != null || localRunRef.current) writeChosenLimit(cents);
+    },
+    [writeChosenLimit],
+  );
+  // Only a This Mac run starts at "No limit", so only there does the agent's
+  // limit also set the "No limit" choice.
+  const writeAgentLimit = useCallback(
+    (cents: number | null) => {
+      if (localRunRef.current) writeChosenLimit(cents);
+      else setMaxCostCents(cents);
+    },
+    [writeChosenLimit, setMaxCostCents],
+  );
+  return { chooseBudgetUncapped, writeCloneLimit, writeAgentLimit };
+}
 
 /** Holds the one wizard's state, its navigation rules and the submit flow. */
 export function WizardV2Provider({
@@ -802,59 +884,28 @@ export function WizardV2Provider({
   );
   // The balance that funds the run: the hosted account's for a Web run, the Mac's own otherwise.
   const { totalCents, available: balanceKnown, shown: shownBalance } = useBalance();
+
+  // A This Mac run bills the user's own plan, so Skynet checks no balance (SKY-1144).
+  const localRun = runSource === "local" && isLocalMode();
   const balanceCents = runBalance(
     runOn,
     { available: balanceKnown, totalCents },
     { available: shownBalance.available, totalCents: shownBalance.totalCents },
+    localRun,
   );
-
-  // A This Mac run's budget is a share of each CLI plan limit it uses.
-  const planBudget = runSource === "local" && isLocalMode();
-  usePlanBudgetUncapped(
-    planBudget,
-    state.optimizer.budgetUncapped,
-    state.optimizer.budgetUncappedForced ?? false,
+  const { chooseBudgetUncapped, writeCloneLimit, writeAgentLimit } = useLocalRunLimit({
+    localRun,
+    restored: Boolean(restored),
+    slicedUncapped: state.optimizer.budgetUncapped,
+    uncappedForced: state.optimizer.budgetUncappedForced ?? false,
+    slicedLimit: state.optimizer.maxCostCents,
+    startingLimit: startingLimitCents(runFloor?.floorCents ?? 0, budget.minimumTotalCents),
+    limitSeen,
+    limitSet: state.optimizer.limitSet ?? false,
+    setMaxCostCents,
     setBudgetUncapped,
     patchOptimizer,
-    state.optimizer.maxCostCents,
-    startingLimitCents(runFloor?.floorCents ?? 0, budget.minimumTotalCents),
-    setMaxCostCents,
-    limitSeen,
-    state.optimizer.limitSet ?? false,
-  );
-  const { report: cliUsage } = useLocalCliUsage();
-  const usageReport = planBudget ? cliUsage : null;
-  const planLimitsKey = JSON.stringify(computePlanLimits(submittedModels, usageReport));
-  const planLimits = useMemo(
-    () => JSON.parse(planLimitsKey) as ReturnType<typeof computePlanLimits>,
-    [planLimitsKey],
-  );
-  const planShares = useMemo(
-    () => state.optimizer.planShares ?? [],
-    [state.optimizer.planShares],
-  );
-  const planShareUncapped = state.optimizer.planShareUncapped ?? false;
-  const setPlanShares = useCallback(
-    (shares: readonly PlanShare[]) => patchOptimizer({ planShares: [...shares] }),
-    [patchOptimizer],
-  );
-  const setPlanShareUncapped = useCallback(
-    (value: boolean) => patchOptimizer({ planShareUncapped: value }),
-    [patchOptimizer],
-  );
-  // New limits start at the default share and dropped ones leave; until the
-  // CLI's reading is ok, a saved model-limit share stays (`syncPlanShares`).
-  useEffect(() => {
-    if (!planBudget) return;
-    const next = syncPlanShares(planShares, planLimits, usageReport);
-    if (next !== planShares) setPlanShares(next);
-  }, [planBudget, planShares, planLimits, usageReport, setPlanShares]);
-  const planRemainders = useMemo(
-    () => computePlanRemainders(usageReport, planLimits),
-    [usageReport, planLimits],
-  );
-  const planShareOver: PlanShareOver | null =
-    planBudget && !planShareUncapped ? computePlanShareOver(planShares, planRemainders) : null;
+  });
 
   // The server budget is per page load, so a restored limit is set on it again.
   // A layout effect, so the limit is in place before any screen's own effect runs.
@@ -881,7 +932,6 @@ export function WizardV2Provider({
         username,
         tokenSource,
         maxCostCents: budgetUncapped ? null : maxCostCents,
-        planShares: planSharesRequest(planBudget, planShareUncapped, planShares),
         // The ids belong to this app's server; a web run from the Mac cannot resolve them.
         savedSecrets: runSource === "local" ? savedSecrets : [],
         metricCommand,
@@ -893,9 +943,6 @@ export function WizardV2Provider({
     tokenSource,
     budgetUncapped,
     maxCostCents,
-    planBudget,
-    planShareUncapped,
-    planShares,
     sandboxProviders,
     runSource,
     savedSecrets,
@@ -971,16 +1018,6 @@ export function WizardV2Provider({
       setSubmitPhase("idle");
       return;
     }
-    // The server read the plan limits again and found a share above what is
-    // left, or a share whose limit the plan does not show.
-    if (err instanceof ApiError && planShareRefused(err.code)) {
-      toast.error(shortfallToast(planShareRefusalMessage(err, planShares), null), {
-        toastId: PLAN_SHARE_TOAST_ID,
-      });
-      submittingRef.current = false;
-      setSubmitPhase("idle");
-      return;
-    }
     // The storage 409 and the balance 402 each open their own shared modal.
     if (!isStorageQuotaError(err) && !isInsufficientFundsError(err)) {
       // A refused setup check names what to change, such as an unknown connector.
@@ -1051,12 +1088,6 @@ export function WizardV2Provider({
       toast.error(msg(hostedBlock));
       return;
     }
-    if (planShareOver) {
-      toast.error(shortfallToast(planShareOverMessage(planShareOver), null), {
-        toastId: PLAN_SHARE_TOAST_ID,
-      });
-      return;
-    }
     const blocked = firstBlockedStep();
     if (blocked && blocked !== "metric") {
       dispatch({ type: "go", step: blocked });
@@ -1122,8 +1153,7 @@ export function WizardV2Provider({
         patchTask(slices.task);
         patchInputs(slices.inputs);
         patchOptimizer(slices.optimizer);
-        // The limit a run enforces is the server budget's; the slice alone is only its mirror.
-        if (slices.optimizer.maxCostCents != null) setMaxCostCents(slices.optimizer.maxCostCents);
+        writeCloneLimit(slices.limit);
         patchWorkspace(slices.workspace);
         patchMeta(slices.meta);
       })
@@ -1330,17 +1360,10 @@ export function WizardV2Provider({
             });
           break;
         case "max_cost_cents":
-          if (shared.max_cost_cents !== undefined) setMaxCostCents(shared.max_cost_cents);
+          // Only a This Mac run starts at "No limit", so only there does the
+          // agent's limit also set the "No limit" choice.
+          if (shared.max_cost_cents !== undefined) writeAgentLimit(shared.max_cost_cents);
           break;
-        case "plan_shares": {
-          const shares = normalizePlanShares(shared.plan_shares);
-          // The agent's contract reads an empty list as "no limit".
-          if (shares) {
-            if (shares.length > 0) setPlanShares(shares);
-            setPlanShareUncapped(shares.length === 0);
-          }
-          break;
-        }
         case "run_code":
           if (typeof shared.run_code === "string") patchWorkspace({ runCode: shared.run_code });
           break;
@@ -1447,22 +1470,15 @@ export function WizardV2Provider({
       input_fields: inputs.inputFields.length > 0 ? inputs.inputFields : undefined,
       expected_field: inputs.expectedField ?? undefined,
       spending_floor_cents: runFloor?.floorCents,
-      plan_shares: planBudget && !planShareUncapped ? planShares : undefined,
-      // Every limit a share may name, so the agent never sets one the wizard drops.
-      plan_remainders: planBudget ? planReadings(planLimits, planShares, planRemainders) : undefined,
       cloned_run: cloning || undefined,
     } as const;
     for (const key of Object.keys(outgoing) as Array<keyof typeof outgoing>) {
       const value = outgoing[key];
       const held = s[key];
       // A list is rebuilt on every render; only a changed one is a new value.
-      // Plan shares and remainders are object lists, so they compare by content.
       const same =
         Array.isArray(value) && Array.isArray(held)
-          ? value.length === held.length &&
-            value.every((v, i) =>
-              typeof v === "object" ? JSON.stringify(v) === JSON.stringify(held[i]) : v === held[i],
-            )
+          ? value.length === held.length && value.every((v, i) => v === held[i])
           : isTextMap(value) && isTextMap(held)
             ? sameTextMap(value, held)
             : held === value;
@@ -1487,11 +1503,6 @@ export function WizardV2Provider({
     runFloor,
     cloning,
     githubConnected,
-    planBudget,
-    planShareUncapped,
-    planShares,
-    planLimits,
-    planRemainders,
   ]);
 
   const value: WizardV2Shell = {
@@ -1525,16 +1536,9 @@ export function WizardV2Provider({
     maxCostCents,
     setMaxCostCents,
     budgetUncapped,
-    setBudgetUncapped,
+    setBudgetUncapped: chooseBudgetUncapped,
     balanceCents,
-    planBudget,
-    planLimits,
-    planShares,
-    setPlanShares,
-    planRemainders,
-    planShareUncapped,
-    setPlanShareUncapped,
-    planShareOver,
+    localRun,
     guided,
     submitPhase,
     hostedChoice,

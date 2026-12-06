@@ -93,8 +93,9 @@ class ChargePolicy:
         """
         raw = exact_nonnegative(provider_usd) / self.cent_usd
         if self.kind == "subscription_model":
-            # The user's own CLI subscription pays the provider; Skynet charges nothing.
-            return OperationCharge(Decimal(0), Decimal(0))
+            # The user's own CLI subscription pays the provider, so the wallet pays nothing.
+            # The run budget still counts the call at API list price (SKY-1144).
+            return OperationCharge(raw.quantize(_CENT_QUANTUM, rounding=ROUND_CEILING), Decimal(0))
         if self.kind == "byok_model":
             # Retain the snapshot fraction for historical operations.
             wallet = total = raw * self.byok_fee_fraction

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -15,9 +16,11 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from ...billing.openrouter_prices import TokenPrices
+from ...billing.pricing import RUN_PRICES_DIRNAME, load_run_prices
 from ...billing.service import GRANT_CENTS, grant_cents
 from ...config import settings
-from ...local import plan_share
+from ...local.cli_catalog import CLI_MODELS
 from ...local.cli_probe import clear_probe_cache
 from ...models.blackbox import HOST_CLI_AUTO_KEY, BlackboxProposer
 from ...registry.core import ServiceRegistry
@@ -40,7 +43,6 @@ from ..routers import submissions as _sub_mod
 from ..routers import wizard_preflight
 from ..routers.accounts import create_accounts_router
 from ..routers.local_runtime import create_local_runtime_router
-from ..routers.optimizations._local import execution_budget_view
 from .conftest import bypass_auth
 from .test_agent_engine import _CODEX_ID, _status
 from .test_protected_submissions import _Harness, _payload
@@ -53,6 +55,20 @@ from .test_submissions_router import (
 )
 
 harness = _harness_fixture
+_SONNET_PRICES = TokenPrices(prompt=3e-6, completion=15e-6)
+
+
+@pytest.fixture(autouse=True)
+def _listed_prices(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give every model a list price, since the tests run offline and a capped run needs one.
+
+    Args:
+        monkeypatch: Pytest fixture.
+    """
+    monkeypatch.setattr(
+        _sub_mod, "list_token_prices", lambda model_ids, *, retry: dict.fromkeys(model_ids, _SONNET_PRICES)
+    )
+
 
 _SECRET = "test-internal-secret"
 _REAL_ENSURE_API_BUDGET = _sub_mod._ensure_api_budget
@@ -319,7 +335,7 @@ def test_local_subscription_run_creates_an_uncapped_budget(monkeypatch: pytest.M
     """
     client, store = _local_submit_client(monkeypatch, local_mode=True)
 
-    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN))
+    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, max_cost_cents=None))
 
     assert resp.status_code == 201, resp.text
     with Session(store.engine) as session:
@@ -1215,235 +1231,196 @@ def test_local_wizard_check_without_a_cli_survives_a_new_engine_cli(
     assert job["payload"]["proposer"].get("host_cli") is None
 
 
-def _codex_weekly(used: float | None) -> dict[str, Any]:
-    """Build a quota read with a codex weekly window.
-
-    Args:
-        used: The weekly used percent, or ``None`` for an unavailable read.
-
-    Returns:
-        ``{cli: quota}`` in ``read_cli_quotas`` shape.
-    """
-    if used is None:
-        return {"codex": {"status": "unavailable", "windows": [], "models": []}}
-    window = {"window": "7d", "used_percent": used, "resets_at": "2026-12-01T00:00:00+00:00"}
-    return {"codex": {"status": "ok", "windows": [window], "models": []}}
-
-
-_CODEX_SHARE = {"plan_shares": [{"cli": "codex", "limit": "weekly", "percent": 10}]}
-
-
-def _quotas_read(monkeypatch: pytest.MonkeyPatch, quotas: dict[str, Any], age: float | None = 0.0) -> None:
-    """Make the submit read fixed quotas whose good readings are ``age`` seconds old.
+def _priced(monkeypatch: pytest.MonkeyPatch, prices: TokenPrices | None) -> list[tuple[tuple[str, ...], bool]]:
+    """Make the submit's list-price lookup return fixed prices.
 
     Args:
         monkeypatch: Pytest fixture.
-        quotas: ``{cli: quota}`` for the read.
-        age: The age of every ``ok`` reading, or ``None`` for no known read time.
+        prices: The prices of every model, or ``None`` for an unpriced model.
+
+    Returns:
+        Each lookup the submit made: its model ids and whether it retried.
     """
-    monkeypatch.setattr(_sub_mod, "read_cli_quotas", lambda _settings: quotas)
-    monkeypatch.setattr(_sub_mod, "quota_age", lambda _cli, _quota: age)
+    looked_up: list[tuple[tuple[str, ...], bool]] = []
+
+    def _lookup(model_ids: Iterable[str], *, retry: bool) -> dict[str, TokenPrices]:
+        """Record the lookup and return the fixed prices.
+
+        Args:
+            model_ids: The model ids the submit priced.
+            retry: Whether the submit asked for a retried download.
+
+        Returns:
+            ``prices`` for every model, or no prices.
+        """
+        model_ids = tuple(model_ids)
+        looked_up.append((model_ids, retry))
+        return {} if prices is None else dict.fromkeys(model_ids, prices)
+
+    monkeypatch.setattr(_sub_mod, "list_token_prices", _lookup)
+    return looked_up
 
 
-def test_plan_share_above_the_remainder_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    """A share above what the weekly limit has left gets 422 and creates no job.
+def test_capped_local_run_with_an_unpriced_model_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """A limit needs a list price to stop at, so an unpriced model gets 422 and no job (SKY-1144).
 
     Args:
-        monkeypatch: Pytest fixture used to set local mode and the quota read.
+        monkeypatch: Pytest fixture used to set local mode and the price lookup.
         tmp_path: The local state directory.
     """
     client, store = _local_submit_client(monkeypatch, local_mode=True)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
-    _quotas_read(monkeypatch, _codex_weekly(94.0))
+    _priced(monkeypatch, None)
 
-    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, **_CODEX_SHARE))
+    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, max_cost_cents=500))
 
     assert resp.status_code == 422, resp.text
     body = resp.json()
-    assert body["code"] == "budget.plan_share_above_remainder"
-    assert body["params"] == {"cli": "codex", "limit": "weekly", "remaining_percent": 6.0}
+    assert body["code"] == "budget.model_price_unknown"
+    assert body["params"] == {"model": "anthropic/claude-sonnet-4.6"}
     assert store.created_ids() == []
-    assert not (tmp_path / plan_share.PLAN_SHARES_FILENAME).exists()
+    assert not (tmp_path / RUN_PRICES_DIRNAME).exists()
 
 
-def test_plan_share_is_accepted_when_the_reading_is_unavailable(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    """An unavailable quota read does not refuse the run; the meter starts without a baseline.
+def test_uncapped_local_run_with_an_unpriced_model_is_accepted(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """With no limit there is nothing to stop at, so an unpriced model never refuses the run.
 
     Args:
-        monkeypatch: Pytest fixture used to set local mode and the quota read.
+        monkeypatch: Pytest fixture used to set local mode and the price lookup.
         tmp_path: The local state directory.
     """
     client, store = _local_submit_client(monkeypatch, local_mode=True)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
-    _quotas_read(monkeypatch, _codex_weekly(None))
+    looked_up = _priced(monkeypatch, None)
 
-    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, **_CODEX_SHARE))
-
-    assert resp.status_code == 201, resp.text
-    budget_id = store._jobs[resp.json()["optimization_id"]]["payload"]["execution_budget_id"]
-    [state] = plan_share.read_run(settings, str(budget_id))["shares"]
-    assert state["base_used"] is None
-
-
-def test_plan_share_on_a_limit_the_plan_does_not_show_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    """A readable plan with no such limit gets 422, because the share could never be metered.
-
-    Args:
-        monkeypatch: Pytest fixture used to set local mode and the quota read.
-        tmp_path: The local state directory.
-    """
-    client, store = _local_submit_client(monkeypatch, local_mode=True)
-    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
-    _quotas_read(monkeypatch, _codex_weekly(30.0))
-    share = {"plan_shares": [{"cli": "codex", "limit": "model:Opus", "percent": 10}]}
-
-    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, **share))
-
-    assert resp.status_code == 422, resp.text
-    body = resp.json()
-    assert body["code"] == "budget.plan_share_limit_missing"
-    assert body["params"] == {"cli": "codex", "limit": "model:Opus"}
-    assert store.created_ids() == []
-    assert not (tmp_path / plan_share.PLAN_SHARES_FILENAME).exists()
-
-
-@pytest.mark.parametrize("limit", ["model:", "model:   ", "model:\t"])
-def test_plan_share_with_a_blank_model_name_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path, limit: str) -> None:
-    """A model limit with an empty or blank name fails validation and reads no quota.
-
-    Args:
-        monkeypatch: Pytest fixture used to set local mode and the quota read.
-        tmp_path: The local state directory.
-        limit: The blank model limit.
-    """
-    client, store = _local_submit_client(monkeypatch, local_mode=True)
-    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
-    _quotas_read(monkeypatch, _codex_weekly(30.0))
-    share = {"plan_shares": [{"cli": "codex", "limit": limit, "percent": 10}]}
-
-    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, **share))
-
-    assert resp.status_code == 422, resp.text
-    assert store.created_ids() == []
-
-
-def test_plan_share_ignores_a_reading_older_than_a_minute(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    """An old good reading, served because the fresh read failed, neither refuses the run nor sets its baseline.
-
-    Args:
-        monkeypatch: Pytest fixture used to set local mode and the quota read.
-        tmp_path: The local state directory.
-    """
-    client, store = _local_submit_client(monkeypatch, local_mode=True)
-    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
-    _quotas_read(monkeypatch, _codex_weekly(94.0), age=120.0)
-
-    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, **_CODEX_SHARE))
-
-    assert resp.status_code == 201, resp.text
-    budget_id = store._jobs[resp.json()["optimization_id"]]["payload"]["execution_budget_id"]
-    [state] = plan_share.read_run(settings, str(budget_id))["shares"]
-    assert state["base_used"] is None
-
-
-def test_accepted_plan_share_registers_the_run(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    """An accepted share stores its start reading under the run's budget, and the view shows it.
-
-    Args:
-        monkeypatch: Pytest fixture used to set local mode and the quota read.
-        tmp_path: The local state directory.
-    """
-    client, store = _local_submit_client(monkeypatch, local_mode=True)
-    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
-    _quotas_read(monkeypatch, _codex_weekly(30.0))
-
-    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, **_CODEX_SHARE))
-
-    assert resp.status_code == 201, resp.text
-    budget_id = str(store._jobs[resp.json()["optimization_id"]]["payload"]["execution_budget_id"])
-    assert plan_share.read_run(settings, budget_id)["shares"][0]["base_used"] == 30.0
-    view = execution_budget_view(
-        SimpleNamespace(engine=None),
-        {"status": "running", "terminal_evidence": {"execution_budget": {"id": budget_id}}},
-    )
-    assert view["plan_shares"] == [
-        {"cli": "codex", "limit": "weekly", "percent": 10.0, "used_percent": 0.0, "stopped": False}
-    ]
-
-
-def test_failed_submit_stores_no_plan_share(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    """A submit that fails before its job exists stores no share, so a retry on the same budget uses its own shares.
-
-    Args:
-        monkeypatch: Pytest fixture used to set local mode, the quota read and the job quota.
-        tmp_path: The local state directory.
-    """
-    client, store = _local_submit_client(monkeypatch, local_mode=True)
-    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
-    _quotas_read(monkeypatch, _codex_weekly(30.0))
-    real_quota = _sub_mod.enforce_job_quota
-
-    def _full(_store: Any, _username: str) -> None:
-        """Refuse the job like a full job quota.
-
-        Args:
-            _store: Unused.
-            _username: Unused.
-
-        Raises:
-            DomainError: Always.
-        """
-        raise DomainError("quota.jobs_exceeded", status=429)
-
-    monkeypatch.setattr(_sub_mod, "enforce_job_quota", _full)
-    headers = {"Idempotency-Key": "plan-share-retry"}
-
-    failed = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, **_CODEX_SHARE), headers=headers)
-
-    assert failed.status_code == 429, failed.text
-    assert not (tmp_path / plan_share.PLAN_SHARES_FILENAME).exists()
-    monkeypatch.setattr(_sub_mod, "enforce_job_quota", real_quota)
-    changed = {"plan_shares": [{"cli": "codex", "limit": "weekly", "percent": 5}]}
-
-    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, **changed), headers=headers)
-
-    assert resp.status_code == 201, resp.text
-    budget_id = str(store._jobs[resp.json()["optimization_id"]]["payload"]["execution_budget_id"])
-    assert [state["percent"] for state in plan_share.read_run(settings, budget_id)["shares"]] == [5.0]
-
-
-def test_run_without_plan_shares_is_unchanged(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    """No share means no quota read, no state file and no ``plan_shares`` in the view.
-
-    Args:
-        monkeypatch: Pytest fixture used to set local mode and the quota read.
-        tmp_path: The local state directory.
-    """
-    client, store = _local_submit_client(monkeypatch, local_mode=True)
-    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
-
-    def _no_read(_settings: Any) -> dict[str, Any]:
-        """Fail the test when the submit reads quotas.
-
-        Args:
-            _settings: Unused.
-
-        Raises:
-            AssertionError: Always.
-        """
-        raise AssertionError("a run without plan shares must not read quotas")
-
-    monkeypatch.setattr(_sub_mod, "read_cli_quotas", _no_read)
-
-    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, plan_shares=[]))
+    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, max_cost_cents=None))
 
     assert resp.status_code == 201, resp.text
     with Session(store.engine) as session:
         budget = session.scalars(select(ExecutionBudgetModel)).one()
     assert budget.uncapped is True
-    assert not (tmp_path / plan_share.PLAN_SHARES_FILENAME).exists()
-    view = execution_budget_view(
-        SimpleNamespace(engine=None),
-        {"status": "success", "terminal_evidence": {"execution_budget": {"id": budget.id}}},
-    )
-    assert "plan_shares" not in view
+    assert not (tmp_path / RUN_PRICES_DIRNAME).exists()
+    # Nothing refuses an uncapped run, so its submit waits on no listing retry.
+    assert [retry for _, retry in looked_up] == [False]
+
+
+def test_capped_local_run_snapshots_and_checks_the_host_proposer_model(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """Host turns bill the slug their CLI runs, so submit prices it and refuses it when unknown (SKY-1144).
+
+    Codex does not run the Claude reflection model, so its host turns bill the Codex default. Before the
+    fix, submit priced only the reflection model and the run failed on its first host turn.
+
+    Args:
+        monkeypatch: Pytest fixture used to set local mode and the price lookup.
+        tmp_path: The local state directory.
+    """
+    client, store = _local_submit_client(monkeypatch, local_mode=True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    looked_up = _priced(monkeypatch, _SONNET_PRICES)
+    host_slug = next(iter(CLI_MODELS["codex"]))
+    body = _run_payload(**_SUBSCRIPTION_RUN, proposer={"host_cli": "codex"}, max_cost_cents=500)
+
+    resp = client.post("/blackbox/run", json=body)
+
+    assert resp.status_code == 201, resp.text
+    with Session(store.engine) as session:  # ty: ignore[missing-attribute]
+        budget = session.scalars(select(ExecutionBudgetModel)).one()
+    assert looked_up == [(("anthropic/claude-sonnet-4.6", host_slug), True)]
+    assert set(load_run_prices(str(tmp_path), str(budget.id))) == {"anthropic/claude-sonnet-4.6", host_slug}
+
+    def _host_unpriced(model_ids: Iterable[str], *, retry: bool) -> dict[str, TokenPrices]:
+        """Price every model except the host turns' slug.
+
+        Args:
+            model_ids: The model ids the submit priced.
+            retry: Unused.
+
+        Returns:
+            Prices for every model but the host turns' slug.
+        """
+        del retry
+        return {model: _SONNET_PRICES for model in model_ids if model != host_slug}
+
+    monkeypatch.setattr(_sub_mod, "list_token_prices", _host_unpriced)
+
+    refused = client.post("/blackbox/run", json={**body, "max_cost_cents": 400})
+
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["code"] == "budget.model_price_unknown"
+    assert refused.json()["params"] == {"model": host_slug}
+
+
+def test_capped_local_run_gets_a_capped_budget_and_a_price_snapshot(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """A limit makes a capped budget of that size with no wallet check, and the run's prices are stored.
+
+    Args:
+        monkeypatch: Pytest fixture used to set local mode and the price lookup.
+        tmp_path: The local state directory.
+    """
+    client, store = _local_submit_client(monkeypatch, local_mode=True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    looked_up = _priced(monkeypatch, _SONNET_PRICES)
+
+    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, max_cost_cents=500))
+
+    assert resp.status_code == 201, resp.text
+    with Session(store.engine) as session:  # ty: ignore[missing-attribute]
+        budget = session.scalars(select(ExecutionBudgetModel)).one()
+        wallet = session.get(BillingCustomerModel, "alice")
+    assert budget.uncapped is False
+    assert budget.total_cents == 500
+    assert wallet is not None
+    assert wallet.balance_cents == 0
+    assert looked_up == [(("anthropic/claude-sonnet-4.6",), True)]
+    assert load_run_prices(str(tmp_path), str(budget.id)) == {"anthropic/claude-sonnet-4.6": _SONNET_PRICES}
+
+
+def test_price_snapshot_is_saved_before_the_job_exists(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """A job can start as soon as it is created, so its meter must find the snapshot already saved.
+
+    Args:
+        monkeypatch: Pytest fixture used to set local mode, the price lookup and the job creation spy.
+        tmp_path: The local state directory.
+    """
+    client, _store = _local_submit_client(monkeypatch, local_mode=True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    _priced(monkeypatch, _SONNET_PRICES)
+    create_job = _sub_mod._create_submission_job
+    saved_at_create: list[dict[str, TokenPrices]] = []
+
+    def _spy(job_store, optimization_id: str, payload, key: str | None, verified: dict | None) -> None:
+        """Record the stored snapshot, then create the job.
+
+        Args:
+            job_store: The submit's job store.
+            optimization_id: The new run id.
+            payload: The run request.
+            key: The idempotency key.
+            verified: The setup evidence.
+        """
+        saved_at_create.append(load_run_prices(str(tmp_path), str(payload.execution_budget_id)))
+        create_job(job_store, optimization_id, payload, key, verified)
+
+    monkeypatch.setattr(_sub_mod, "_create_submission_job", _spy)
+
+    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, max_cost_cents=500))
+
+    assert resp.status_code == 201, resp.text
+    assert saved_at_create == [{"anthropic/claude-sonnet-4.6": _SONNET_PRICES}]
+
+
+def test_old_client_plan_shares_are_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An old client that still sends ``plan_shares`` gets a normal run, and the job drops the field.
+
+    Args:
+        monkeypatch: Pytest fixture used to set local mode.
+    """
+    client, store = _local_submit_client(monkeypatch, local_mode=True)
+    shares = [{"cli": "codex", "limit": "weekly", "percent": 10}]
+
+    resp = client.post("/blackbox/run", json=_run_payload(**_SUBSCRIPTION_RUN, plan_shares=shares))
+
+    assert resp.status_code == 201, resp.text
+    assert "plan_shares" not in store._jobs[resp.json()["optimization_id"]]["payload"]

@@ -1459,8 +1459,6 @@ _NOT_TOOLS = frozenset(
         "patch",
         "path",
         "plan",
-        "plan_remainders",
-        "plan_shares",
         "preview",
         "prompt",
         "protected",

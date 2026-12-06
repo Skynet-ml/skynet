@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import logging
 import math
+from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 import litellm
 import pytest
 
-from core.billing import openrouter_prices
+from core.billing import openrouter_prices, pricing
+from core.billing.openrouter_prices import TokenPrices
 from core.billing.pricing import (
     CENT_USD_VALUE,
     FALLBACK_INPUT_COST_PER_TOKEN,
@@ -19,8 +22,11 @@ from core.billing.pricing import (
     cents_for_usage,
     combine_usages,
     fallback_priced_usages,
+    list_token_prices,
+    load_run_prices,
     model_token_costs,
     raw_cost_usd,
+    save_run_prices,
     usage_markup,
     usages_from_breakdown,
 )
@@ -237,3 +243,135 @@ def test_fallback_priced_usages_prices_every_token_at_frontier_rates() -> None:
     assert (row.reported_input_tokens, row.reported_output_tokens) == (1_000_000, 100_000)
     with patch("core.billing.pricing.model_token_costs", side_effect=AssertionError("no lookup")):
         assert cents_for_usage([row]) == cents_for_cost_usd(expected_usd * usage_markup())
+
+
+class _Listing:
+    """Answer the listing download: fail a set number of times, then serve one model's prices."""
+
+    def __init__(self, failures: int) -> None:
+        """Hold the number of failed downloads before the listing answers.
+
+        Args:
+            failures: Downloads that raise a connection error first.
+        """
+        self.failures = failures
+        self.calls = 0
+
+    def __call__(self, url: str, **kwargs: object) -> httpx.Response:
+        """Return the listing, or raise while failures remain.
+
+        Args:
+            url: The listing URL.
+            **kwargs: Unused request options.
+
+        Returns:
+            The listing response.
+
+        Raises:
+            httpx.ConnectError: While failures remain.
+        """
+        del kwargs
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise httpx.ConnectError("offline")
+        rows = [{"id": "test/listed", "pricing": {"prompt": "0.000002", "completion": "0.00001"}}]
+        return httpx.Response(200, json={"data": rows}, request=httpx.Request("GET", url))
+
+
+def test_list_token_prices_retries_the_listing_after_a_failed_download(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One failed download waits and tries again, so a network blip does not leave a model unpriced."""
+    listing = _Listing(failures=1)
+    waits: list[float] = []
+    monkeypatch.setattr(openrouter_prices, "fetch_enabled", True)
+    # The download stores the listing; a private table keeps it out of other tests.
+    monkeypatch.setattr(openrouter_prices, "_prices", {})
+    monkeypatch.setattr(openrouter_prices, "_fetched_at", 0.0)
+    monkeypatch.setattr(pricing.httpx, "get", listing)
+    monkeypatch.setattr(pricing.time, "sleep", waits.append)
+
+    prices = list_token_prices(["openrouter/test/listed"], retry=True)["openrouter/test/listed"]
+
+    assert (prices.prompt, prices.completion) == (2e-6, 1e-5)
+    assert listing.calls == 2
+    assert waits == [0.0, pricing.LISTING_RETRY_DELAYS_SECONDS[0]]
+
+
+def test_list_token_prices_downloads_the_listing_once_for_every_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A capped submit prices all its models from one download, and a down listing costs one round of retries."""
+    listing = _Listing(failures=99)
+    monkeypatch.setattr(openrouter_prices, "fetch_enabled", True)
+    # The download stores the listing; a private table keeps it out of other tests.
+    monkeypatch.setattr(openrouter_prices, "_prices", {})
+    monkeypatch.setattr(openrouter_prices, "_fetched_at", 0.0)
+    monkeypatch.setattr(pricing.httpx, "get", listing)
+    monkeypatch.setattr(pricing.time, "sleep", lambda seconds: None)
+
+    assert list_token_prices(["test/one", "test/two", "test/three"], retry=True) == {}
+    assert listing.calls == 1 + len(pricing.LISTING_RETRY_DELAYS_SECONDS)
+
+
+def test_uncapped_lookup_waits_on_no_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An uncapped submit reads the in-process listing cache: one try at most, and no wait between tries."""
+    listing = _Listing(failures=99)
+    waits: list[float] = []
+    monkeypatch.setattr(openrouter_prices, "fetch_enabled", True)
+    monkeypatch.setattr(openrouter_prices, "_prices", {})
+    monkeypatch.setattr(openrouter_prices, "_fetched_at", 0.0)
+    monkeypatch.setattr(openrouter_prices, "_failed_at", -1e9)
+    monkeypatch.setattr(pricing.httpx, "get", listing)
+    monkeypatch.setattr(pricing.time, "sleep", waits.append)
+
+    assert list_token_prices(["test/one", "test/two"], retry=False) == {}
+    assert listing.calls <= 1
+    assert waits == []
+
+
+def test_list_token_prices_falls_back_to_litellm_when_the_listing_is_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every download fails, so the lookup reads LiteLLM's table; an unknown model gets no price."""
+    listing = _Listing(failures=99)
+    monkeypatch.setattr(openrouter_prices, "fetch_enabled", True)
+    # The download stores the listing; a private table keeps it out of other tests.
+    monkeypatch.setattr(openrouter_prices, "_prices", {})
+    monkeypatch.setattr(openrouter_prices, "_fetched_at", 0.0)
+    monkeypatch.setattr(pricing.httpx, "get", listing)
+    monkeypatch.setattr(pricing.time, "sleep", lambda seconds: None)
+
+    with patch.dict(litellm.model_cost, _FAKE_COSTS, clear=False):
+        found = list_token_prices(["test/frontier", "test/never-listed"], retry=True)
+
+    prices = found["test/frontier"]
+    assert (prices.prompt, prices.completion) == (5e-6, 3e-5)
+    assert "test/never-listed" not in found
+    assert listing.calls == 1 + len(pricing.LISTING_RETRY_DELAYS_SECONDS)
+
+
+@pytest.mark.parametrize("retry", [True, False])
+def test_capped_and_uncapped_lookups_use_one_price_order(monkeypatch: pytest.MonkeyPatch, retry: bool) -> None:
+    """Both lookups prefer fetched prices, then LiteLLM, then the stored list, whatever ``retry`` is."""
+    fetched = TokenPrices(prompt=9e-6, completion=9e-5)
+    monkeypatch.setattr(openrouter_prices, "fetch_enabled", True)
+    monkeypatch.setattr(openrouter_prices, "_prices", {"test/fetched": fetched, "test/cheap": fetched})
+    # A fresh cache and a failing download keep both paths on the cached listing.
+    monkeypatch.setattr(openrouter_prices, "_fetched_at", openrouter_prices.time.monotonic())
+    monkeypatch.setattr(openrouter_prices, "_LISTED", {"test/frontier": {"prompt": "1e-6", "completion": "2e-6"}})
+    monkeypatch.setattr(pricing.httpx, "get", _Listing(failures=99))
+    monkeypatch.setattr(pricing.time, "sleep", lambda seconds: None)
+
+    with patch.dict(litellm.model_cost, _FAKE_COSTS, clear=False):
+        found = list_token_prices(["test/fetched", "test/cheap", "test/frontier"], retry=retry)
+
+    assert found["test/fetched"] == fetched
+    assert found["test/cheap"] == fetched
+    assert (found["test/frontier"].prompt, found["test/frontier"].completion) == (5e-6, 3e-5)
+
+
+def test_run_prices_round_trip_and_tolerate_a_missing_snapshot(tmp_path: Path) -> None:
+    """A saved snapshot reads back as written; no state directory or no file reads as empty."""
+    prices = {"test/a": TokenPrices(prompt=1e-6, completion=5e-6, cache_read=1e-7, cache_write=1.25e-6)}
+
+    save_run_prices(str(tmp_path), "budget-1", prices)
+
+    assert load_run_prices(str(tmp_path), "budget-1") == prices
+    assert load_run_prices(str(tmp_path), "budget-2") == {}
+    save_run_prices("", "budget-1", prices)
+    assert load_run_prices("", "budget-1") == {}

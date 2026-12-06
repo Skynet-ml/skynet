@@ -750,7 +750,12 @@ class Agent:
             return step_id
 
     def commit_unpaid(
-        self, kind: str, grant_list_id: str, work: Callable[[], tuple[dict[str, Any], str | None]]
+        self,
+        kind: str,
+        grant_list_id: str,
+        work: Callable[[], tuple[dict[str, Any], str | None]],
+        *,
+        bills_budget: bool = False,
     ) -> str:
         """Commit one step that no lease pays for, such as a read or the record of a failed box step.
 
@@ -758,18 +763,30 @@ class Agent:
             kind: ``command`` or ``model``.
             grant_list_id: The grant list that the step names.
             work: Gives the step body and its tree id; it runs only after the seq check.
+            bills_budget: Whether ``work`` bills the run's budget itself, as a subscription call does; a closed or
+                fenced run then refuses it before the work.
 
         Returns:
             The step id.
 
         Raises:
             ValueError: The agent's next seq is past ``SEQ_MAX``; the work did not start.
+            RuntimeError: With ``bills_budget``, the run is closed; the work did not start.
+            LeaseExhaustedError: With ``bills_budget``, a recovery moved the budget generation or the job's
+                ``execution_generation`` past the run's own; the work did not start.
         """
         # The same lock as ``step``, so the seq check comes before the work. A successful box step of the engine loop
         # commits through the tree sandbox and moves ``next_seq`` outside this lock; the loop's lock for each agent
         # keeps the agent's seqs unique.
         with self._lock:
             _check_count("next_seq", self.next_seq, SEQ_MAX)
+            if bills_budget:
+                # A subscription call bills the budget through its own reservation (SKY-1144), and that reservation
+                # refuses a closed or blocked budget, so a reached limit still stops the run with BudgetReached.
+                # Only a closed run and a fence of the job's generation stay unseen there.
+                if self.run._closed:
+                    raise RuntimeError(f"run {self.run.run_id} is closed")
+                self._check_fence()
             body, tree_id = work()
             step_id = self.run.step_log.commit(
                 run_id=self.run.run_id,
@@ -783,6 +800,22 @@ class Agent:
             )
             self.next_seq += 1
             return step_id
+
+    def _check_fence(self) -> None:
+        """Refuse work when a recovery moved the budget or the job generation past the run's own.
+
+        Raises:
+            LeaseExhaustedError: The run is fenced.
+        """
+        admission = WorkspaceStore(self.run.workspace.user.engine).budget_admission(
+            self.run.budget_id, self.run.workspace.user.username, self.run.run_id
+        )
+        if (
+            admission.generation != self.run.budget_generation
+            or admission.execution_generation != self.run.execution_generation
+        ):
+            self.run._block()
+            raise LeaseExhaustedError(f"run {self.run.run_id} is fenced")
 
     def _check_admission(self) -> None:
         """Refuse paid work when the run is stopped, or when the budget or the job no longer admits it.

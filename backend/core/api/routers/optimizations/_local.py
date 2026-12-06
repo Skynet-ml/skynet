@@ -8,14 +8,11 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from ....billing.budgets import BudgetService
-from ....config import settings
 from ....constants import PAYLOAD_OVERVIEW_NAME
-from ....local import plan_share
 from ...auth import AuthenticatedUser
 from ...converters import parse_overview
 from ...sharing_access import ShareRole
 from .._helpers import filter_ids_at_least, get_job_no_payload
-from ..constants import FINAL_STATUSES
 from .schemas import BulkMetadataRequest, BulkMetadataResponse, BulkMetadataSkipped
 
 logger = logging.getLogger(__name__)
@@ -96,13 +93,11 @@ def execution_budget_view(job_store: Any, job_data: dict[str, Any]) -> dict[str,
 
     Reads the live budget when the job has one and the store is database
     backed, and falls back to the copy frozen into the terminal evidence.
-    A local run with plan shares also gets ``plan_shares``: each share's
-    ``{cli, limit, percent, used_percent, stopped}``.
 
     Args:
         job_store: Job store, whose ``engine`` backs the budget service.
-        job_data: Job fields holding ``execution_budget_id``, ``username``,
-            ``status`` and ``terminal_evidence``.
+        job_data: Job fields holding ``execution_budget_id``, ``username``
+            and ``terminal_evidence``.
 
     Returns:
         The budget fields without the owner and account balance, or ``None``
@@ -117,16 +112,6 @@ def execution_budget_view(job_store: Any, job_data: dict[str, Any]) -> dict[str,
         )
         execution_budget.pop("username", None)
         execution_budget.pop("account_available_cents", None)
-    budget_id = job_data.get("execution_budget_id") or (execution_budget or {}).get("id")
-    run = plan_share.read_run(settings, str(budget_id)) if execution_budget and budget_id else None
-    if run is not None:
-        execution_budget = {
-            **execution_budget,
-            "plan_shares": [plan_share.share_view(state) for state in run["shares"]],
-        }
-        if job_data.get("status") in FINAL_STATUSES and not run.get("logged"):
-            # The worker logs a share stop itself; a run that ends without one is logged here, once.
-            plan_share.log_run_end(settings, str(budget_id))
     return execution_budget
 
 

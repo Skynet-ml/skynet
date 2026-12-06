@@ -803,7 +803,7 @@ def preflight(harness: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
             return record["budgets"].get(idempotency_key)
 
         def create(
-            self, username: str, total_cents: int, *, idempotency_key: str, uncapped: bool, setup_in_total: bool
+            self, username: str, total_cents: int, *, idempotency_key: str, uncapped: bool, setup_in_total: bool = False
         ) -> Any:
             """Make a budget for the key."""
             record["creates"].append((username, total_cents, idempotency_key, uncapped))
@@ -884,6 +884,19 @@ def test_preflight_checks_under_the_budget_the_submit_reuses(preflight: Any) -> 
     assert set(record["keys"]) == {key}
     assert len(record["creates"]) == 1
     assert len(record["checks"]) == 2
+
+
+def test_local_preflight_with_a_limit_makes_a_capped_budget(preflight: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cap a Mac app run's budget at the limit the agent gives, as the wizard submit does (SKY-1144)."""
+    client, _engine, record = preflight
+    monkeypatch.setattr(settings, "local_mode", True)
+    draft_id = _complete_draft(client)
+    _step(client, "repo_draft_set_models", draft_id=draft_id, reflection_model="subscription/claude/claude-x")
+    arguments = {"draft_id": draft_id, "max_cost_cents": 1000, "confirm": True, "idempotency_key": "local-key"}
+    _payload(_call(client, "repo_draft_preflight", arguments))
+    # A lower limit on the same key goes through the lower-limit refusal, which makes its budget too.
+    _payload(_call(client, "repo_draft_preflight", {**arguments, "max_cost_cents": 500}))
+    assert [(total, uncapped) for _user, total, _key, uncapped in record["creates"]] == [(1000, False), (500, False)]
 
 
 def test_preflight_with_a_higher_limit_uses_a_new_budget(preflight: Any) -> None:
@@ -975,6 +988,8 @@ def test_subscription_draft_is_ready_in_the_mac_app(harness: Any, monkeypatch: p
     review = _payload(_call(client, "repo_draft_review", {"draft_id": draft_id}))
     assert review["issues"] == []
     assert review["ready"] is True
+    # A subscription run settles each call on its limit and takes no lease, so the boxes set the minimum
+    # (SKY-1144), as submit asks.
     assert review["min_max_cost_cents"] == 41
     with Session(_engine) as session:
         spec = session.get(McpRunDraftModel, draft_id).spec
