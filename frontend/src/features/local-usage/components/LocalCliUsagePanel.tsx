@@ -338,7 +338,11 @@ function CliQuota({
   return (
     <div className="flex flex-col gap-4">
       {quota.status === "reconnect" && (
-        <SignIn cli={entry.cli} onSignIn={onSignIn ? () => onSignIn(entry.cli) : undefined} />
+        // agy's sign-in screen needs a real terminal, so it gets the command, not a button.
+        <SignIn
+          cli={entry.cli}
+          onSignIn={onSignIn && entry.cli !== "antigravity" ? () => onSignIn(entry.cli) : undefined}
+        />
       )}
       {quota.status === "unavailable" && <InlineErrorRow message={msg("localUsage.unavailable", { cli: name })} />}
       {quota.status === "ok" && windows.length === 0 && (

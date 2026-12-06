@@ -3770,7 +3770,7 @@
   "subscription.mode": "本地",
   "subscription.budget_note": "订阅中的模型按你的 CLI 套餐计费，不计入此限额。在这里按 $0 计算。",
   "subscription.state.failed": "无法检查此电脑上的 CLI",
-  "subscription.state.none": "这台电脑上没有已登录的 CLI。请登录 Codex 或 Claude Code，然后重新打开此窗口。",
+  "subscription.state.none": "这台电脑上没有已登录的 CLI。请登录 Codex、Claude Code 或 Antigravity，然后重新打开此窗口。",
   "host_agent.cli.label": "在我的 CLI 上运行提议器",
   "host_agent.cli.default": "代理引擎（默认）",
   "host_agent.cli.off": "关闭（沙盒提议器）",

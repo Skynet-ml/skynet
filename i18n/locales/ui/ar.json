@@ -3770,7 +3770,7 @@
   "subscription.mode": "محلي",
   "subscription.budget_note": "تُحتسب النماذج على اشتراكك على خطة CLI الخاصة بك، لا على هذا الحد. تُعد هنا $0.",
   "subscription.state.failed": "تعذّر فحص أدوات CLI على هذا الحاسوب",
-  "subscription.state.none": "لا توجد واجهة CLI مسجّل الدخول إليها على هذا الكمبيوتر. سجّل الدخول إلى Codex أو Claude Code، ثم افتح هذا مرة أخرى.",
+  "subscription.state.none": "لا توجد واجهة CLI مسجّل الدخول إليها على هذا الكمبيوتر. سجّل الدخول إلى Codex أو Claude Code أو Antigravity، ثم افتح هذا مرة أخرى.",
   "host_agent.cli.label": "تشغيل المقترِح على أداة CLI الخاصة بي",
   "host_agent.cli.default": "محرك الوكيل (افتراضي)",
   "host_agent.cli.off": "متوقف (مقترِح معزول)",

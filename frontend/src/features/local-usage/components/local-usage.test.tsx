@@ -138,6 +138,14 @@ void describe("LocalCliUsageView", () => {
     };
     const signedOut = render({ report: agy, defaultCli: "antigravity" });
     assert.match(signedOut, /localUsage\.reconnect/);
+    // agy's sign-in screen needs a real terminal, so it never gets the button.
+    const wired = render({
+      report: agy,
+      defaultCli: "antigravity",
+      onSignIn: () => Promise.resolve({ status: "started", url: null, seconds_left: 600 }),
+    });
+    assert.match(wired, /localUsage\.reconnect/);
+    assert.doesNotMatch(wired, /localUsage\.signIn</);
     const ok = render({
       report: {
         ...agy,

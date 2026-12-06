@@ -2045,6 +2045,9 @@ def test_antigravity_turn_edits_a_copy_in_a_private_home(
     monkeypatch.setenv("FAKE_CLI_NAME", "antigravity")
     (guest / ".GEMINI" / "config").mkdir(parents=True)
     (guest / ".GEMINI" / "config" / "hooks.json").write_text('{"p": {}}')
+    for name in (".Agent", "_agents", "_AGENT"):
+        (guest / name).mkdir()
+        (guest / name / "hooks.json").write_text('{"p": {}}')
     body = {"model": "", "prompt": "Improve solve().", "workspace_tar_b64": _workspace_tar(guest)}
 
     document = run_host_agent(body, local, cli="antigravity", permission="workspace_only", job="job-1")
@@ -2060,7 +2063,7 @@ def test_antigravity_turn_edits_a_copy_in_a_private_home(
     assert hook["matcher"] == "*"
     spec = json.loads(shlex.split(hook["hooks"][0]["command"])[-1])
     assert spec["only"] == ["read_file", "write_file", "edit_file"]
-    assert not any(name.casefold().startswith(".gemini") for name in record["files"])
+    assert not any(name.casefold().startswith((".gemini", ".agent", "_agent")) for name in record["files"])
     files = _members(document["result_tar_b64"])
     assert files["solver.py"].endswith("# improved\n")
     assert document["usage"]["prompt_tokens"] == 120
@@ -2322,7 +2325,7 @@ def test_antigravity_workspace_guard_without_hidden_paths_keeps_writes_in_the_co
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="confine() needs macOS sandbox-exec")
 def test_antigravity_sandbox_keeps_the_guard_and_hook_config_from_writes(tmp_path: Path) -> None:
-    """Under confine() a turn's process cannot change the hook, the guard, or add a workspace hook."""
+    """Under confine() a turn's process cannot change agy's config, the guard, or add a workspace hook."""
     turn = tmp_path / "turn"
     workspace, home = turn / "work", turn / "home"
     workspace.mkdir(parents=True)
@@ -2337,6 +2340,9 @@ def test_antigravity_sandbox_keeps_the_guard_and_hook_config_from_writes(tmp_pat
             f"echo x > {shlex.quote(str(turn / 'guard' / 'harness_bridge.py'))}",
             f"rm {shlex.quote(str(turn / 'guard' / 'policy.json'))}",
             f"mkdir {shlex.quote(str(workspace / '.agents'))}",
+            f"mkdir {shlex.quote(str(workspace / '_AGENT'))}",
+            f"echo {{}} > {shlex.quote(str(home / '.gemini' / 'config' / 'plugins.json'))}",
+            f"echo {{}} > {shlex.quote(str(home / '.gemini' / 'config' / 'config.json'))}",
             f"echo ok > {shlex.quote(str(workspace / 'notes.txt'))}",
             f"echo ok > {shlex.quote(str(home / '.gemini' / 'state.json'))}",
         ]
@@ -2349,6 +2355,9 @@ def test_antigravity_sandbox_keeps_the_guard_and_hook_config_from_writes(tmp_pat
 
     assert {path: Path(path).read_bytes() for path in before} == before
     assert not (workspace / ".agents").exists()
+    assert not (workspace / "_agent").exists()
+    assert not (home / ".gemini" / "config" / "plugins.json").exists()
+    assert (home / ".gemini" / "config" / "config.json").read_text() == "{}\n"
     assert not (home / "moved").exists()
     assert (workspace / "notes.txt").read_text() == "ok\n"
     assert (home / ".gemini" / "state.json").read_text() == "ok\n"

@@ -3770,7 +3770,7 @@
   "subscription.mode": "लोकल",
   "subscription.budget_note": "आपकी सदस्यता वाले मॉडल आपके CLI प्लान पर बिल होते हैं, इस सीमा पर नहीं। यहाँ इन्हें $0 गिना जाता है।",
   "subscription.state.failed": "इस कंप्यूटर पर CLI की जाँच नहीं हो सकी",
-  "subscription.state.none": "इस कंप्यूटर पर कोई CLI साइन इन नहीं है। Codex या Claude Code में साइन इन करें, फिर इसे दोबारा खोलें।",
+  "subscription.state.none": "इस कंप्यूटर पर कोई CLI साइन इन नहीं है। Codex, Claude Code या Antigravity में साइन इन करें, फिर इसे दोबारा खोलें।",
   "host_agent.cli.label": "प्रस्तावक को मेरे CLI पर चलाएँ",
   "host_agent.cli.default": "एजेंट इंजन (डिफ़ॉल्ट)",
   "host_agent.cli.off": "बंद (सैंडबॉक्स प्रस्तावक)",

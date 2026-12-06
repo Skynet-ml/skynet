@@ -94,8 +94,6 @@ NOT_STARTED_KEY = "_cli_not_started"
 CLAUDE_WORKSPACE_TOOLS = ("Read", "Edit", "Write", "Glob", "Grep")
 # The names agy's PreToolUse hooks see, which differ from its init tool list.
 ANTIGRAVITY_WORKSPACE_TOOLS = ("read_file", "write_file", "edit_file")
-# agy's own project config: hooks and MCP servers there would run on the Mac.
-_ANTIGRAVITY_PROJECT_CONFIG = ".gemini"
 CODEX_SUBSCRIPTION_HINT = (
     "Codex is not signed in with a ChatGPT subscription in a login file. Sign in with ChatGPT, not an API key: "
     'set `cli_auth_credentials_store = "file"` in `~/.codex/config.toml`, then run `codex login`.'
@@ -543,6 +541,19 @@ _ANTIGRAVITY_TOOL_ARGS: dict[str, dict[str, str]] = {
 # Names of the agy config folders. A call that names one in a command or a
 # path could change the hooks that guard the turn.
 _ANTIGRAVITY_CONFIG_NAMES = (".gemini", ".agents")
+# Every folder in the workspace that agy reads hooks, MCP servers, plugins
+# and skills from. The copy may not bring one, and the sandbox keeps the turn
+# from making one. The text guard checks only the names above: it matches
+# names inside longer names, so ``_agent`` would refuse ``host_agent.py``.
+_ANTIGRAVITY_CONFIG_DIRS = (*_ANTIGRAVITY_CONFIG_NAMES, ".agent", "_agents", "_agent")
+# The files agy writes into a new ``~/.gemini/config`` before the first turn.
+# The turn's home gets them first, so the whole folder can stay locked.
+_ANTIGRAVITY_CONFIG_SEED = {
+    ".migrated": "",
+    "mcp_config.json": "",
+    "config.json": "{}\n",
+    "projects/default-cli-project.json": '{"id": "default-cli-project", "name": "CLI Project", "projectResources": {}}\n',
+}
 
 
 def install_antigravity_guard(
@@ -550,9 +561,11 @@ def install_antigravity_guard(
 ) -> tuple[list[str], list[str]]:
     """Send every agy tool call of one turn through the tool allow-list and the hidden-path guard.
 
-    agy reads hooks only from ``~/.gemini/config/hooks.json``, so the guard
-    goes into the turn's own home. The hook runs under every permission mode.
-    A ``workspace_only`` turn may use only :data:`ANTIGRAVITY_WORKSPACE_TOOLS`,
+    agy reads its global hooks, settings, plugins and MCP servers from
+    ``~/.gemini/config``, so the guard goes into the turn's own home and
+    the sandbox keeps that whole folder from writes. agy cannot start when
+    it cannot write its first files there, so the guard writes them first.
+    The hook runs under every permission mode. A ``workspace_only`` turn may use only :data:`ANTIGRAVITY_WORKSPACE_TOOLS`,
     and may write only inside the copy: the profile lets agy read its Keychain
     login, so a command could read it too. A tool the hook does not know has
     each string it gets checked as a path. No call may name the guard or an
@@ -569,7 +582,8 @@ def install_antigravity_guard(
         The folders the guard's interpreter must read under ``confine``, and
         the guard and config paths that the sandbox must keep from writes.
     """
-    hooks_file = home / ".gemini" / "config" / "hooks.json"
+    config_dir = home / ".gemini" / "config"
+    hooks_file = config_dir / "hooks.json"
     hook, roots, locked = _guard_hook(
         turn,
         workdir,
@@ -580,10 +594,12 @@ def install_antigravity_guard(
         protected=[home / ".gemini", *(workdir / name for name in _ANTIGRAVITY_CONFIG_NAMES)],
         names=_ANTIGRAVITY_CONFIG_NAMES,
     )
-    hooks_file.parent.mkdir(parents=True, exist_ok=True)
+    for name, content in _ANTIGRAVITY_CONFIG_SEED.items():
+        (config_dir / name).parent.mkdir(parents=True, exist_ok=True)
+        (config_dir / name).write_text(content, encoding="utf-8")
     hooks = {"skynet-guard": {"PreToolUse": [{"matcher": "*", "hooks": [hook]}]}}
     hooks_file.write_text(json.dumps(hooks), encoding="utf-8")
-    return roots, [str(hooks_file), *(str(workdir / name) for name in _ANTIGRAVITY_CONFIG_NAMES), *locked]
+    return roots, [str(config_dir), *(str(workdir / name) for name in _ANTIGRAVITY_CONFIG_DIRS), *locked]
 
 
 def host_refusals(
@@ -1740,7 +1756,7 @@ def run_host_agent(
         strip_agent_config(workdir)
         if cli == "antigravity":
             for path in workdir.iterdir():
-                if path.name.casefold() != _ANTIGRAVITY_PROJECT_CONFIG:
+                if path.name.casefold() not in _ANTIGRAVITY_CONFIG_DIRS:
                     continue
                 if path.is_dir() and not path.is_symlink():
                     shutil.rmtree(path)

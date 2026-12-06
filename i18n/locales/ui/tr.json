@@ -3770,7 +3770,7 @@
   "subscription.mode": "Yerel",
   "subscription.budget_note": "Aboneliğinizdeki modeller bu limite değil, CLI planınıza faturalanır. Burada $0 sayılır.",
   "subscription.state.failed": "Bu bilgisayardaki CLI'lar denetlenemedi",
-  "subscription.state.none": "Bu bilgisayarda oturum açılmış bir CLI yok. Codex veya Claude Code'da oturum açın, ardından bunu yeniden açın.",
+  "subscription.state.none": "Bu bilgisayarda oturum açılmış bir CLI yok. Codex, Claude Code veya Antigravity'de oturum açın, ardından bunu yeniden açın.",
   "host_agent.cli.label": "Önericiyi kendi CLI'ımda çalıştır",
   "host_agent.cli.default": "Ajan motoru (varsayılan)",
   "host_agent.cli.off": "Kapalı (yalıtılmış önerici)",

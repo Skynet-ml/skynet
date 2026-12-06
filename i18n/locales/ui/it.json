@@ -3770,7 +3770,7 @@
   "subscription.mode": "Locale",
   "subscription.budget_note": "I modelli sul tuo abbonamento sono addebitati al tuo piano CLI, non a questo limite. Qui contano come 0 $.",
   "subscription.state.failed": "Impossibile controllare le CLI su questo computer",
-  "subscription.state.none": "Nessuna CLI ha effettuato l'accesso su questo computer. Accedi a Codex o a Claude Code, poi riapri questa finestra.",
+  "subscription.state.none": "Nessuna CLI ha effettuato l'accesso su questo computer. Accedi a Codex, a Claude Code o ad Antigravity, poi riapri questa finestra.",
   "host_agent.cli.label": "Esegui il proponente sulla mia CLI",
   "host_agent.cli.default": "Motore dell'agente (predefinito)",
   "host_agent.cli.off": "Disattivato (proponente isolato)",

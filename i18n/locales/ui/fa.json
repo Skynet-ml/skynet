@@ -3770,7 +3770,7 @@
   "subscription.mode": "محلی",
   "subscription.budget_note": "مدل‌های روی اشتراک شما به طرح CLI شما صورت‌حساب می‌شوند، نه به این سقف. اینجا $0 حساب می‌شوند.",
   "subscription.state.failed": "بررسی CLIهای این رایانه ممکن نشد",
-  "subscription.state.none": "هیچ CLI واردشده‌ای روی این رایانه نیست. وارد Codex یا Claude Code شوید، سپس دوباره این را باز کنید.",
+  "subscription.state.none": "هیچ CLI واردشده‌ای روی این رایانه نیست. وارد Codex، Claude Code یا Antigravity شوید، سپس دوباره این را باز کنید.",
   "host_agent.cli.label": "اجرای پیشنهاددهنده روی CLI من",
   "host_agent.cli.default": "موتور عامل (پیش‌فرض)",
   "host_agent.cli.off": "خاموش (پیشنهاددهندهٔ ایزوله)",

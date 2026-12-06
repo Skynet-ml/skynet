@@ -3770,7 +3770,7 @@
   "subscription.mode": "Local",
   "subscription.budget_note": "Os modelos na sua subscrição são cobrados ao seu plano da CLI, não a este limite. Aqui contam como 0 $.",
   "subscription.state.failed": "Não foi possível verificar as CLI neste computador",
-  "subscription.state.none": "Nenhuma CLI tem sessão iniciada neste computador. Inicie sessão no Codex ou no Claude Code e abra isto novamente.",
+  "subscription.state.none": "Nenhuma CLI tem sessão iniciada neste computador. Inicie sessão no Codex, no Claude Code ou no Antigravity e abra isto novamente.",
   "host_agent.cli.label": "Executar o proponente na minha CLI",
   "host_agent.cli.default": "Motor do agente (padrão)",
   "host_agent.cli.off": "Desligado (proponente isolado)",

@@ -3770,7 +3770,7 @@
   "subscription.mode": "ローカル",
   "subscription.budget_note": "サブスクリプションのモデルはこの上限ではなく CLI のプランに請求されます。ここでは $0 として数えます。",
   "subscription.state.failed": "このコンピューターの CLI を確認できませんでした",
-  "subscription.state.none": "このコンピューターでサインイン済みの CLI がありません。Codex または Claude Code にサインインしてから、もう一度開いてください。",
+  "subscription.state.none": "このコンピューターでサインイン済みの CLI がありません。Codex、Claude Code、または Antigravity にサインインしてから、もう一度開いてください。",
   "host_agent.cli.label": "提案エージェントを自分の CLI で実行",
   "host_agent.cli.default": "エージェントエンジン（既定）",
   "host_agent.cli.off": "オフ（サンドボックスの提案エージェント）",

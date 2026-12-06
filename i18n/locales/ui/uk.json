@@ -3770,7 +3770,7 @@
   "subscription.mode": "Локально",
   "subscription.budget_note": "Моделі за вашою підпискою оплачуються за тарифом CLI, а не з цього ліміту. Тут вони рахуються як $0.",
   "subscription.state.failed": "Не вдалося перевірити CLI на цьому комп'ютері",
-  "subscription.state.none": "На цьому комп'ютері немає CLI з виконаним входом. Увійдіть у Codex або Claude Code, а потім відкрийте це вікно знову.",
+  "subscription.state.none": "На цьому комп'ютері немає CLI з виконаним входом. Увійдіть у Codex, Claude Code або Antigravity, а потім відкрийте це вікно знову.",
   "host_agent.cli.label": "Запускати генератор пропозицій у моєму CLI",
   "host_agent.cli.default": "Рушій агента (за замовчуванням)",
   "host_agent.cli.off": "Вимк. (ізольований генератор)",
