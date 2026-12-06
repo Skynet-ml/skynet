@@ -8,6 +8,7 @@ import { CLI_PROVIDERS, isCliProvider } from "../lib/subscription-model";
 const CLI_LABEL_KEYS: Record<CliProvider, MessageKey> = {
   codex: "subscription.cli.codex",
   claude: "subscription.cli.claude",
+  antigravity: "subscription.cli.antigravity",
 };
 
 export function cliLabel(cli: CliProvider): string {

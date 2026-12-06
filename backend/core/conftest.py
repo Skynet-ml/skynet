@@ -20,7 +20,7 @@ import pytest
 
 from core.api import interview_model
 from core.billing import mcp_oauth_client, openrouter_prices
-from core.config import app_env
+from core.config import app_env, settings
 
 _DURATION_FILE = Path(__file__).with_name("test_durations.json")
 # xdist reports reach the controller, so only it may write the shared artifacts.
@@ -162,6 +162,22 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
             json.dumps(dict(sorted(_file_durations.items())), indent=2) + "\n",
             encoding="utf-8",
         )
+
+
+@pytest.fixture(autouse=True)
+def _no_real_antigravity(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Point the ``agy`` command at a missing file, so no test runs a real Antigravity CLI.
+
+    The default ``agy`` resolves on PATH, and a probe or quota read would then
+    run the developer's own agy. Tests that need agy pass a fake script.
+
+    Args:
+        monkeypatch: Pytest's patch fixture.
+        tmp_path_factory: Pytest's factory for a directory with no ``agy`` in it.
+    """
+    missing = str(tmp_path_factory.getbasetemp() / "no-real-agy")
+    monkeypatch.setenv("APP_ANTIGRAVITY_BIN", missing)
+    monkeypatch.setattr(settings, "antigravity_bin", missing)
 
 
 @pytest.fixture(autouse=True)

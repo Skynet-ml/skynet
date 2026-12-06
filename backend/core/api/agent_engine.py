@@ -20,7 +20,7 @@ from .model_router import _RETIRED_AUTO_ID
 
 # Droid has no flag that skips the user's own config, hooks and MCP servers,
 # so it cannot run like the hosted setup and is never an engine.
-AgentEngine = Literal["openrouter", "codex", "claude"]
+AgentEngine = Literal["openrouter", "codex", "claude", "antigravity"]
 AGENT_ENGINES: tuple[AgentEngine, ...] = get_args(AgentEngine)
 OPENROUTER_ENGINE: AgentEngine = "openrouter"
 

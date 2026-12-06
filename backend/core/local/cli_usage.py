@@ -1,8 +1,8 @@
 """Sum the local CLI subscription usage that Skynet's own runs caused.
 
-Skynet runs ``claude`` with ``--no-session-persistence`` and ``codex`` with
-``--ephemeral`` (see :mod:`.cli_isolation`), so the CLIs' own session logs
-never hold Skynet's calls. The reliable record is Skynet's usage evidence:
+Skynet runs ``claude`` with ``--no-session-persistence``, ``codex`` with
+``--ephemeral`` and ``agy`` in a temporary home (see :mod:`.cli_isolation`),
+so the CLIs' own session logs never hold Skynet's calls. The reliable record is Skynet's usage evidence:
 each CLI call inside a run settles a zero-cent row in
 ``execution_usage_evidence`` with the CLI, its status and its token counts.
 

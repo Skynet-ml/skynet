@@ -91,7 +91,7 @@ class ModelConfig(BaseModel):
     name: str
     token_source: Literal["managed", "byok", "subscription"] | None = None
     byok_provider: str | None = None
-    cli_provider: Literal["codex", "claude"] | None = None
+    cli_provider: Literal["codex", "claude", "antigravity"] | None = None
     base_url: str | None = None
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     max_tokens: int | None = Field(default=None, ge=1)
@@ -112,7 +112,7 @@ class ModelConfig(BaseModel):
                 ``cli_provider`` is unset.
         """
         if self.token_source == "subscription" and self.cli_provider is None:
-            raise ValueError("A subscription model needs cli_provider (codex or claude).")
+            raise ValueError("A subscription model needs cli_provider (codex, claude or antigravity).")
         return self
 
     def normalized_identifier(self) -> str:

@@ -1,7 +1,7 @@
 """Read how much of each local CLI subscription window is used.
 
 Claude Code and Codex both report a used percent for their 5-hour and weekly
-windows. This is the whole account's use, not only Skynet's.
+windows, and Antigravity for each of its model groups. This is the whole account's use, not only Skynet's.
 
 - Claude: the module reads the Claude Code sign-in from
   ``~/.claude/.credentials.json`` or, on macOS, the Keychain item for the
@@ -15,8 +15,13 @@ windows. This is the whole account's use, not only Skynet's.
 - Codex: a short ``codex app-server`` session answers ``account/rateLimits/read``.
   :func:`use_codex_reset` uses one of the account's limit resets with
   ``account/rateLimitResetCredit/consume``, only when the user asks for it.
+- Antigravity: ``agy usage`` in an isolated home (see
+  :func:`.cli_probe.antigravity_home`). It prints one tab-separated row for
+  each model group and window: group, window label, percent remaining, reset
+  time. The first group gives the windows; each other group shows as a model
+  limit with its tightest window, like Codex's per-model limits.
 
-Neither read starts a model turn, so neither uses the subscription. The
+No read starts a model turn, so no read uses the subscription. The
 token never leaves this module and never goes into a log or an answer.
 Each answer also names the signed-in account (email and plan), so the user
 sees which subscription the bars belong to.
@@ -43,12 +48,16 @@ from typing import Any
 import httpx
 
 from ..config import Settings
-from .cli_probe import CLI_IDS, cli_binary, cli_env
+from .cli_probe import CLI_IDS, antigravity_home, antigravity_signed_out, cli_binary, cli_env
 
 CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 _CLAUDE_KEYCHAIN_SERVICE = "Claude Code-credentials"
 _CLAUDE_WINDOWS = (("5h", "five_hour"), ("7d", "seven_day"))
 _CODEX_WINDOWS = {300: "5h", 10080: "7d"}
+_ANTIGRAVITY_WINDOWS = {"Five Hour Limit Remaining": "5h", "Weekly Limit Remaining": "7d"}
+_ANTIGRAVITY_PERCENT = re.compile(r"(\d+(?:\.\d+)?)%")
+# agy prints the Unix epoch when a window has no reset time, for example an unused window.
+_ANTIGRAVITY_NO_RESET = "1970-01-01T00:00:00Z"
 _TIMEOUT_SECONDS = 10.0
 _CACHE_SECONDS = 30.0
 # An ``unavailable`` read shows the last good quota only this long after
@@ -633,6 +642,76 @@ def _codex_window(entry: Any) -> dict[str, Any] | None:
     return _window(window, entry.get("usedPercent"), _iso(entry.get("resetsAt"))) if window else None
 
 
+def parse_antigravity_usage(text: str) -> dict[str, list[dict[str, Any]]]:
+    """Read the used percent of each window from ``agy usage`` output.
+
+    Args:
+        text: agy's stdout, such as
+            ``Gemini Models\tFive Hour Limit Remaining\t98%\t2026-12-06T01:37:58Z``.
+
+    Returns:
+        ``{"windows": [...], "models": [...]}``. The windows come from the
+        first group; each other group gives one model limit named after the
+        group, at its tightest window. Rows of another shape are skipped, so
+        both lists are empty when no row matches.
+    """
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for line in text.splitlines():
+        cells = [cell.strip() for cell in line.split("\t")]
+        if len(cells) != 4:
+            continue
+        group, label, remaining, resets_at = cells
+        window = _ANTIGRAVITY_WINDOWS.get(label)
+        percent = _ANTIGRAVITY_PERCENT.fullmatch(remaining)
+        if not group or window is None or percent is None:
+            continue
+        reset = None if resets_at == _ANTIGRAVITY_NO_RESET or not resets_at else resets_at
+        entry = _window(window, 100.0 - float(percent.group(1)), reset)
+        if entry is not None:
+            groups.setdefault(group, []).append(entry)
+    if not groups:
+        return {"windows": [], "models": []}
+    (_, first), *others = groups.items()
+    windows = sorted(first, key=lambda item: item["window"] != "5h")
+    models = []
+    for name, entries in others:
+        tightest = max(entries, key=lambda item: item["used_percent"])
+        models.append({"name": name, "used_percent": tightest["used_percent"], "resets_at": tightest["resets_at"]})
+    return {"windows": windows, "models": models}
+
+
+def read_antigravity_quota(settings: Settings) -> dict[str, Any]:
+    """Read Antigravity's used percent for each window from ``agy usage``.
+
+    Args:
+        settings: Settings with ``antigravity_bin``.
+
+    Returns:
+        The quota document; ``reconnect`` when agy asks for a sign-in, and
+        ``unavailable`` when agy cannot answer or prints no known row.
+    """
+    with antigravity_home(os.environ) as env:
+        try:
+            result = subprocess.run(
+                [cli_binary("antigravity", settings), "usage"],
+                capture_output=True,
+                text=True,
+                timeout=_TIMEOUT_SECONDS,
+                env=env,
+                cwd=env["HOME"],
+                stdin=subprocess.DEVNULL,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return _quota("unavailable")
+    if antigravity_signed_out(result.stdout + result.stderr):
+        return _quota("reconnect")
+    parsed = parse_antigravity_usage(result.stdout) if result.returncode == 0 else {"windows": [], "models": []}
+    if not parsed["windows"]:
+        return _quota("unavailable")
+    return _quota("ok", parsed["windows"], models=parsed["models"])
+
+
 def _cached_quota(cli: str, reader: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     """Return one CLI's cached quota, or read it once and cache it.
 
@@ -709,6 +788,7 @@ def read_cli_quotas(settings: Settings) -> dict[str, dict[str, Any]]:
     readers: dict[str, Callable[[], dict[str, Any]]] = {
         "claude": lambda: read_claude_quota(refresh=lambda: refresh_claude_sign_in(settings)),
         "codex": lambda: read_codex_quota(settings),
+        "antigravity": lambda: read_antigravity_quota(settings),
     }
     with ThreadPoolExecutor(max_workers=len(CLI_IDS), thread_name_prefix="cli-quota") as pool:
         futures = {cli: pool.submit(_cached_quota, cli, readers[cli]) for cli in CLI_IDS}

@@ -432,7 +432,7 @@ test("the default agent CLI prefers ready, then installed, then Claude Code", ()
 
 test("Droid is not a CLI choice, even when an older backend still reports it", () => {
   const now = new Date("2026-10-21T10:00:00Z");
-  assert.deepEqual(CLI_PROVIDERS, ["codex", "claude"]);
+  assert.deepEqual(CLI_PROVIDERS, ["codex", "claude", "antigravity"]);
   assert.equal(isCliProvider("droid"), false);
   const droid = { ...cli(), id: "droid" } as unknown as Cli;
   assert.equal(defaultAgentCli(status([droid]), now), "claude");
@@ -477,6 +477,20 @@ test("the proposer host CLI select starts at workspace only, sends null for off 
     JSON.stringify(withSupportedHostCli({ harness: "codex", ...engineDefault })),
     '{"harness":"codex"}',
   );
+});
+test("Antigravity runs subscription models and hosts the proposer (SKY-1145)", () => {
+  assert.equal(isCliProvider("antigravity"), true);
+  assert.deepEqual(parseSubscriptionModelId("subscription/antigravity/google/gemini-4-neon"), {
+    cli: "antigravity",
+    slug: "google/gemini-4-neon",
+  });
+  assert.deepEqual(hostCliPatch("antigravity", "full_access"), {
+    host_cli: "antigravity",
+    host_permission: "full_access",
+    host_cli_auto: undefined,
+  });
+  const picked = { harness: "codex", host_cli: "antigravity", host_permission: "full_access" } as const;
+  assert.deepEqual(withSupportedHostCli(picked), picked);
 });
 test("picking a host CLI clears the server's filled-in mark, so the server keeps the pick", () => {
   // A proposer that still holds the mark, as a stored run or an old draft has it (SKY-753).

@@ -69,6 +69,9 @@ REQUEST_SHAPES: dict[int, dict[str, str]] = {
     32: {"blackbox": "9dcbc207e40156b3"},
     # plan_shares left the request: local runs cap at API list price instead (SKY-1144).
     33: {"blackbox": "3891d5ff08b013de"},
+    # model cli_provider and proposer host_cli "antigravity": the Antigravity CLI runs a
+    # This Mac model and the host proposer (SKY-1145).
+    34: {"blackbox": "696c3e16d9723a70"},
 }
 
 

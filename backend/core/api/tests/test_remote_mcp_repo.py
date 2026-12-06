@@ -975,7 +975,7 @@ def test_models_step_refuses_a_source_this_server_cannot_run(harness: Any, monke
     body = _step(
         client, "repo_draft_set_models", draft_id=draft_id, reflection_model="openai/gpt-5", token_source="subscription"
     )
-    assert "subscription/<codex|claude>/<model>" in body["issues"][0]
+    assert "subscription/<codex|claude|antigravity>/<model>" in body["issues"][0]
 
 
 def test_subscription_draft_is_ready_in_the_mac_app(harness: Any, monkeypatch: pytest.MonkeyPatch) -> None:
