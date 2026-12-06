@@ -6,9 +6,28 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { Pulse } from "@/shared/ui/icons";
 
 import { JobsTab } from "../components/JobsTab";
-import type { TabProps, TabView } from "./registry";
+import type { TabContext, TabProps, TabView } from "./registry";
 
-/** The Tasks tab: the chat's jobs and runs, with a dot when one ends unseen (SKY-1069). */
+/**
+ * Send a prompt to the chat's agent and show the chat, for an empty tab's action.
+ *
+ * Args:
+ *   ctx: The pane's context.
+ *   prompt: The prompt for the agent.
+ *
+ * Returns:
+ *   The action, or undefined when the pane cannot reach the agent.
+ */
+export function askAgent(ctx: TabContext, prompt: () => string): (() => void) | undefined {
+  const send = ctx.onSendError;
+  if (!send) return undefined;
+  return () => {
+    send(prompt());
+    ctx.onShowChat?.();
+  };
+}
+
+/** The Tasks tab: the chat's jobs and runs in one list, with a dot when one ends unseen (SKY-1069, SKY-1154). */
 export const tasksTab: TabView = {
   name: () => msg("artifacts.jobs_tab.label"),
   Label: ({ ctx, active }: TabProps) => (
@@ -32,6 +51,7 @@ export const tasksTab: TabView = {
         detailId={ctx.jobDetail}
         onDetail={ctx.setJobDetail}
         onChanged={ctx.background.refresh}
+        onAskAgent={askAgent(ctx, () => msg("artifacts.jobs_tab.empty.ask_prompt"))}
       />
     </div>
   ),

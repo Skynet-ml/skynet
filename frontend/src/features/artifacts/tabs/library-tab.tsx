@@ -4,12 +4,17 @@ import * as React from "react";
 
 import { msg } from "@/shared/lib/messages";
 import { Books } from "@/shared/ui/icons";
+import { Button } from "@/shared/ui/primitives/button";
 
 import { LibraryList } from "../components/LibraryList";
 import { ShareNotice } from "../components/ShareNotice";
 import type { TabProps, TabView } from "./registry";
+import { askAgent } from "./tasks-tab";
 
-/** The Library tab: the user's UI library and received shares, with a dot for a new share (SKY-1057). */
+/**
+ * The Library tab: the user's UI library and received shares, with a dot for a
+ * new share (SKY-1057), and one line with one action when all are empty (SKY-1154).
+ */
 export const libraryTab: TabView = {
   name: () => msg("artifacts.library.tab"),
   Label: ({ ctx, active }: TabProps) => (
@@ -23,16 +28,32 @@ export const libraryTab: TabView = {
       )}
     </>
   ),
-  Body: ({ ctx }: TabProps) => (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <LibraryList
-        entries={ctx.library.entries}
-        artifacts={ctx.library.artifacts}
-        conversationId={ctx.conversationId}
-        notices={ctx.library.shares.map((share) => (
-          <ShareNotice key={share.id} share={share} />
-        ))}
-      />
-    </div>
-  ),
+  Body: ({ ctx }: TabProps) => {
+    const { entries, artifacts, shares } = ctx.library;
+    if (entries.length === 0 && artifacts.length === 0 && shares.length === 0) {
+      const ask = askAgent(ctx, () => msg("artifacts.library.empty_all.ask_prompt"));
+      return (
+        <div data-empty className="flex flex-col items-start gap-2 p-4">
+          <p className="text-sm text-muted-foreground">{msg("artifacts.library.empty_all.text")}</p>
+          {ask && (
+            <Button variant="outline" size="xs" onClick={ask}>
+              {msg("artifacts.library.empty_all.ask")}
+            </Button>
+          )}
+        </div>
+      );
+    }
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <LibraryList
+          entries={ctx.library.entries}
+          artifacts={ctx.library.artifacts}
+          conversationId={ctx.conversationId}
+          notices={ctx.library.shares.map((share) => (
+            <ShareNotice key={share.id} share={share} />
+          ))}
+        />
+      </div>
+    );
+  },
 };
