@@ -83,6 +83,8 @@ class FakeServer {
   release: () => void = () => undefined;
   /** Another writer saves just before the next delete lands. */
   saveBeforeDelete: string | null = null;
+  /** The highest count that each chat's writer sent; the server keeps max(seq, last) (SKY-1148). */
+  seqs = new Map<string, number>();
 
   row(chat: string): Row {
     return this.rows.get(chat) ?? { revision: 0, draft: null, writer: null, seq: null };
@@ -135,7 +137,10 @@ class FakeServer {
     this.puts.push({ chat, objective: chatDraftState(ACCOUNT, draft)?.task.objective, keepalive });
     const row = this.row(chat);
     if (row.revision !== base) return this.slot(chat, false);
-    this.rows.set(chat, { revision: row.revision + 1, draft, writer: mark.writer, seq: mark.seq });
+    const key = `${chat} ${mark.writer}`;
+    const seq = Math.max(mark.seq, this.seqs.get(key) ?? 0);
+    this.seqs.set(key, seq);
+    this.rows.set(chat, { revision: row.revision + 1, draft, writer: mark.writer, seq });
     const answer = this.slot(chat, true);
     if (this.holdNextAnswer) {
       this.holdNextAnswer = false;
@@ -180,6 +185,7 @@ interface Seen {
 function Harness({
   server,
   chat,
+  account = ACCOUNT,
   pulse,
   timing,
   onRender,
@@ -187,6 +193,7 @@ function Harness({
 }: {
   server: FakeServer;
   chat: string | null;
+  account?: string;
   pulse: number;
   timing: ChatDraftTiming;
   onRender: (seen: Seen) => void;
@@ -206,7 +213,7 @@ function Harness({
   const draft = useChatDraft({
     server,
     conversationId: chat,
-    accountId: ACCOUNT,
+    accountId: account,
     state,
     loadDraft,
     editedRef,
@@ -251,13 +258,14 @@ async function mount(server: FakeServer, chat: string | null, { pulse = 0, timin
   const onRender = (next: Seen) => {
     seen.current = next;
   };
-  const show = (props: { chat: string | null; pulse: number; key?: string }) =>
+  const show = (props: { chat: string | null; pulse: number; key?: string; account?: string }) =>
     React.act(async () =>
       root.render(
         <Harness
           key={props.key ?? "mount"}
           server={server}
           chat={props.chat}
+          account={props.account}
           pulse={props.pulse}
           timing={timing}
           onRender={onRender}
@@ -602,7 +610,7 @@ void test("the delete after a launch reads again when a save lands first", async
   await page.unmount();
 });
 
-void test("the delete after a launch stops its tries when the page unmounts", async () => {
+void test("the delete after a launch lands after the page unmounts, once the agent's lease ends", async () => {
   const server = new FakeServer();
   server.seed("chat-a", "launched");
   server.holder.set("chat-a", AGENT);
@@ -610,10 +618,25 @@ void test("the delete after a launch stops its tries when the page unmounts", as
   await waitFor(() => page.now.draft.synced, "synced");
   await React.act(async () => page.now.draft.remove());
   await waitFor(() => server.deletes > 0, "first delete try");
+  // The launch moves the page on, then the agent's turn ends.
   await page.unmount();
+  server.holder.delete("chat-a");
+  await waitFor(() => server.row("chat-a").draft === null, "draft deleted after unmount");
+});
+
+void test("the delete after a launch stops when the account changes", async () => {
+  const server = new FakeServer();
+  server.seed("chat-a", "launched");
+  server.holder.set("chat-a", AGENT);
+  const page = await mount(server, "chat-a");
+  await waitFor(() => page.now.draft.synced, "synced");
+  await React.act(async () => page.now.draft.remove());
+  await waitFor(() => server.deletes > 0, "first delete try");
+  await page.show({ chat: null, pulse: 0, key: "other", account: "bob" });
   const tries = server.deletes;
   await settle(100);
   assert.equal(server.deletes, tries);
+  await page.unmount();
 });
 
 void test("the first load tells whether the agent made the chat's setup", async () => {

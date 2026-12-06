@@ -196,7 +196,11 @@ export function newPageWriter(): string {
 // read, so a duplicated tab, which copies sessionStorage, makes its own id.
 const TAB_WRITER_KEY = "skynet.setup-draft.writer.v1";
 const WRITER_PATTERN = /^page-[A-Za-z0-9_-]{1,59}$/;
+// The tab writer's last save count. The server answers with the highest count
+// a writer ever sent, so the next page in the tab must count on from it.
+const TAB_SEQ_KEY = "skynet.setup-draft.seq.v1";
 let tabWriter: string | null = null;
+let tabStore: Pick<Storage, "getItem" | "setItem"> | null = null;
 
 /**
  * This browser tab's writer id. Every chat view in the tab, and the page
@@ -212,6 +216,7 @@ export function tabWriterId(): string {
   const tab = window;
   let kept: string | null = null;
   try {
+    tabStore = tab.sessionStorage;
     kept = tab.sessionStorage.getItem(TAB_WRITER_KEY);
     tab.sessionStorage.removeItem(TAB_WRITER_KEY);
   } catch {}
@@ -236,9 +241,28 @@ export function tabWriterId(): string {
 // writer id, so their counts must keep rising across views.
 const lastSeqs = new Map<string, number>();
 
+/**
+ * The next save count of a writer. The tab writer's count also lives in
+ * sessionStorage, so a reloaded page, or one back from the back-forward cache
+ * after another page in the tab saved, counts on above every earlier save.
+ *
+ * Args:
+ *   writer: The writer id.
+ *
+ * Returns:
+ *   A count above every earlier one of the writer.
+ */
 function nextSeq(writer: string): number {
-  const seq = (lastSeqs.get(writer) ?? 0) + 1;
+  const store = writer === tabWriter ? tabStore : null;
+  let last = lastSeqs.get(writer) ?? 0;
+  try {
+    last = Math.max(last, Number(store?.getItem(TAB_SEQ_KEY)) || 0);
+  } catch {}
+  const seq = last + 1;
   lastSeqs.set(writer, seq);
+  try {
+    store?.setItem(TAB_SEQ_KEY, String(seq));
+  } catch {}
   return seq;
 }
 
@@ -248,16 +272,22 @@ function nextSeq(writer: string): number {
  *
  * Args:
  *   state: The agent's setup.
- *   prefs: The user's level (null while it loads), scorer-run cap and engine.
+ *   prefs: The user's level (null while it loads), scorer-run cap and engine,
+ *     and whether the Optimizer step must stay (SKY-450).
  *
  * Returns:
  *   The setup with the Settings applied.
  */
 export function withAgentDraftPrefs(
   state: WizardV2State,
-  prefs: { level: ExperienceLevel | null; maxRuns: number | null; engine: OptimizerChoice },
+  prefs: {
+    level: ExperienceLevel | null;
+    maxRuns: number | null;
+    engine: OptimizerChoice;
+    optimizerBlocked: boolean;
+  },
 ): WizardV2State {
-  let next = prefs.level ? withLevel(state, prefs.level, false) : state;
+  let next = prefs.level ? withLevel(state, prefs.level, prefs.optimizerBlocked) : state;
   const { budget, choice } = next.optimizer;
   const engine = presetEngine(choice, prefs.engine);
   const maxRuns = budget.max_scorer_runs ?? prefs.maxRuns;

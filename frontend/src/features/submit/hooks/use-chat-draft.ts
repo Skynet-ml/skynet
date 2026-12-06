@@ -83,6 +83,25 @@ export interface ChatDraft {
   prepareLaunch: () => Promise<LaunchReady>;
 }
 
+// The deletes after a launch, by account. A launch moves the page on while
+// the agent's turn still holds the lease, so a delete outlives its page and
+// keeps its bounded tries; only a change of account stops it.
+const removes = new Map<AbortController, string>();
+
+/**
+ * Stop the deletes that another account started.
+ *
+ * Args:
+ *   accountId: The signed-in account.
+ */
+function stopRemovesOfOtherAccounts(accountId: string): void {
+  for (const [stop, account] of removes) {
+    if (account === accountId) continue;
+    stop.abort();
+    removes.delete(stop);
+  }
+}
+
 /**
  * Keep a chat's setup in step with its server draft (SKY-1148): load it once
  * the chat exists, save each pause after an edit, hold the edit lease while
@@ -133,9 +152,6 @@ export function useChatDraft({
     syncedRef.current = synced;
   });
 
-  // Stops the delete after a launch when the page unmounts.
-  const removeAbortRef = useRef<AbortController | null>(null);
-
   const flush = useCallback(
     (sync: ChatDraftSync, keepalive: boolean) => {
       if (!editedRef.current || submittedRef.current) return;
@@ -155,6 +171,7 @@ export function useChatDraft({
   );
 
   useEffect(() => {
+    stopRemovesOfOtherAccounts(accountId);
     setLock(null);
     setConflict(false);
     setSyncedChat(null);
@@ -190,8 +207,6 @@ export function useChatDraft({
     window.addEventListener("pagehide", hide);
     return () => {
       controller.abort();
-      removeAbortRef.current?.abort();
-      removeAbortRef.current = null;
       window.removeEventListener("pagehide", hide);
       flush(sync, false);
       if (syncRef.current === sync) syncRef.current = null;
@@ -277,9 +292,10 @@ export function useChatDraft({
   const remove = useCallback(() => {
     const sync = syncRef.current;
     if (!sync) return;
-    removeAbortRef.current ??= new AbortController();
-    void sync.remove(removeAbortRef.current.signal);
-  }, []);
+    const stop = new AbortController();
+    removes.set(stop, accountId);
+    void sync.remove(stop.signal).finally(() => removes.delete(stop));
+  }, [accountId]);
 
   // A pulse's writes show in the next render; the read after it counts them
   // as unsent fields, and moves the base revision past the agent's save.

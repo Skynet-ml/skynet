@@ -903,8 +903,10 @@ export function WizardV2Provider({
   const loadedPresetRef = useRef(false);
   const [draftLoaded, setDraftLoaded] = useState(false);
   const levelRef = useRef<ExperienceLevel | null>(null);
+  const holdOptimizerRef = useRef(holdOptimizer);
   useLayoutEffect(() => {
     levelRef.current = levelLoaded ? level : null;
+    holdOptimizerRef.current = holdOptimizer;
   });
   const loadDraft = useCallback(
     (loaded: WizardV2State, fromAgent?: boolean) => {
@@ -916,6 +918,7 @@ export function WizardV2Provider({
             level: levelRef.current,
             maxRuns: readPref("optimizerMaxRuns"),
             engine: readPref("optimizerEngine"),
+            optimizerBlocked: holdOptimizerRef.current,
           })
         : loaded;
       dispatch({ type: "load", state: next });

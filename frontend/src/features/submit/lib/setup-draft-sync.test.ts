@@ -53,6 +53,10 @@ class FakeServer {
   >();
   holder = new Map<string, string>();
   puts: { chat: string; mark: SetupDraftSaveMark }[] = [];
+  /** The highest count that each chat's writer sent; the server keeps max(seq, last) (SKY-1148). */
+  seqs = new Map<string, number>();
+  /** The next put lands, but its answer never reaches the page. */
+  loseNextAnswer = false;
 
   row(chat: string) {
     return this.rows.get(chat) ?? { revision: 0, draft: null };
@@ -73,7 +77,14 @@ class FakeServer {
     this.puts.push({ chat, mark });
     const row = this.row(chat);
     if (row.revision !== base) return this.slot(chat, false);
-    this.rows.set(chat, { revision: row.revision + 1, draft, mark });
+    const key = `${chat} ${mark.writer}`;
+    const seq = Math.max(mark.seq, this.seqs.get(key) ?? 0);
+    this.seqs.set(key, seq);
+    this.rows.set(chat, { revision: row.revision + 1, draft, mark: { writer: mark.writer, seq } });
+    if (this.loseNextAnswer) {
+      this.loseNextAnswer = false;
+      throw new Error("network");
+    }
     return this.slot(chat, true);
   };
   delete = async (chat: string, revision: number, writer: string) => {
@@ -496,14 +507,44 @@ function fakeTab(storage = new Map<string, string>()) {
 
 /** A fresh copy of the module, as a new page in the tab loads it. */
 let pages = 0;
-async function newPage(tab: ReturnType<typeof fakeTab>) {
+async function loadPage(tab: ReturnType<typeof fakeTab>) {
   Object.assign(globalThis, { window: tab });
   pages += 1;
-  const mod = (await import(
+  return (await import(
     `${new URL("./setup-draft-sync.ts", import.meta.url).href}?page=${pages}`
   )) as typeof import("./setup-draft-sync.ts");
-  return mod.tabWriterId();
 }
+
+async function newPage(tab: ReturnType<typeof fakeTab>) {
+  return (await loadPage(tab)).tabWriterId();
+}
+
+test("a reloaded page counts its saves on from the last page's, so its lost save is no conflict", async () => {
+  const before = (globalThis as { window?: unknown }).window;
+  try {
+    const server = new FakeServer();
+    const blank = initialWizardV2State("guided");
+    const tab = fakeTab();
+    const first = await loadPage(tab);
+    const id = first.tabWriterId();
+    const old = new first.ChatDraftSync(server, "chat-1", ACCOUNT, id);
+    for (const objective of ["a", "b", "c"]) {
+      assert.equal(await old.save(named(blank, objective)), "saved");
+    }
+    tab.dispatchEvent(new Event("pagehide"));
+    const second = await loadPage(fakeTab(tab.storage));
+    assert.equal(second.tabWriterId(), id);
+    const sync = new second.ChatDraftSync(server, "chat-1", ACCOUNT, id);
+    await sync.load();
+    // The save lands, but the page never hears back.
+    server.loseNextAnswer = true;
+    assert.equal(await sync.save(named(blank, "lost")), "failed");
+    assert.equal(await sync.save(named(blank, "next")), "saved");
+    assert.equal(sync.stale, false);
+  } finally {
+    Object.assign(globalThis, { window: before });
+  }
+});
 
 test("a tab keeps its writer id across a reload, and a duplicated tab makes its own", async () => {
   const before = (globalThis as { window?: unknown }).window;
@@ -539,7 +580,12 @@ test("a page back from the back-forward cache takes its id out of storage again"
 
 test("the agent's setup takes the user's level, scorer-run cap and engine", () => {
   const agent = initialWizardV2State("expert");
-  const next = withAgentDraftPrefs(agent, { level: "standard", maxRuns: 40, engine: "gepa" });
+  const next = withAgentDraftPrefs(agent, {
+    level: "standard",
+    maxRuns: 40,
+    engine: "gepa",
+    optimizerBlocked: false,
+  });
   assert.equal(next.level, "standard");
   assert.equal(next.optimizer.budget.max_scorer_runs, 40);
   assert.equal(next.optimizer.choice, "gepa");
@@ -552,10 +598,22 @@ test("the agent's setup takes the user's level, scorer-run cap and engine", () =
       budget: { ...agent.optimizer.budget, max_scorer_runs: 7 },
     },
   };
-  const kept = withAgentDraftPrefs(set, { level: null, maxRuns: 40, engine: "gepa" });
+  const kept = withAgentDraftPrefs(set, {
+    level: null,
+    maxRuns: 40,
+    engine: "gepa",
+    optimizerBlocked: false,
+  });
   assert.equal(kept.level, "expert");
   assert.equal(kept.optimizer.budget.max_scorer_runs, 7);
   assert.equal(kept.optimizer.choice, "best_of_n");
+});
+
+test("a Guided user's blocked optimizer keeps the agent's setup on the Optimizer step", () => {
+  const agent = { ...initialWizardV2State("expert"), step: "optimizer" as const };
+  const prefs = { level: "guided" as const, maxRuns: null, engine: "auto" as const };
+  assert.equal(withAgentDraftPrefs(agent, { ...prefs, optimizerBlocked: true }).step, "optimizer");
+  assert.notEqual(withAgentDraftPrefs(agent, { ...prefs, optimizerBlocked: false }).step, "optimizer");
 });
 
 test("a closing page's save goes out at once on the revision of the save in flight", async () => {
