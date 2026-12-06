@@ -42,6 +42,31 @@ export function notePaneTabs(chatKey: string, paneTabs: unknown): void {
 }
 
 /**
+ * Note the tabs of a save that has not finished, so a return to the chat restores them.
+ *
+ * Args:
+ *   chatKey: The chat's source key.
+ *   paneTabs: The raw `pane_tabs` value that the save sends.
+ *
+ * Returns:
+ *   A function that puts the chat's entry from before back, for a failed save. It
+ *   does nothing when a later load or save replaced the entry.
+ */
+export function notePendingPaneTabs(chatKey: string, paneTabs: unknown): () => void {
+  const known = store.tabs.has(chatKey);
+  const before = store.tabs.get(chatKey);
+  notePaneTabs(chatKey, paneTabs);
+  const noted = store.tabs.get(chatKey);
+  return () => {
+    if (store.tabs.get(chatKey) !== noted) return;
+    const tabs = new Map(store.tabs);
+    if (known) tabs.set(chatKey, before);
+    else tabs.delete(chatKey);
+    setStore({ ...store, tabs });
+  };
+}
+
+/**
  * Note that a new, blank chat became `chatKey` on its first turn, so its pane keeps its tabs.
  *
  * Args:

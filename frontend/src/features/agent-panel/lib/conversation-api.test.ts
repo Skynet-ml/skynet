@@ -76,21 +76,38 @@ test("toSummary reads a missing, null or malformed workspace as no workspace", (
 });
 
 const { savePaneTabs } = await import("./conversation-api.ts");
-const { adoptPaneTabs, readPaneTabs, takeAdopted } = await import("./pane-tabs-api.ts");
+const { adoptPaneTabs, notePaneTabs, readPaneTabs, takeAdopted } = await import("./pane-tabs-api.ts");
 
-test("savePaneTabs notes the tabs only after the server saved them", async () => {
+test("savePaneTabs notes the tabs while the save runs and drops them if it fails", async () => {
   const realFetch = globalThis.fetch;
-  const tabs = { tabs: [], active: "library" };
+  const older = { tabs: [], active: "library" };
+  const newer = { tabs: [], active: "tasks" };
   try {
     globalThis.fetch = async () => new Response("no", { status: 500 });
-    assert.equal(await savePaneTabs("c-save", tabs), false);
+    assert.equal(await savePaneTabs("c-save", older), false);
     assert.equal(readPaneTabs().tabs.has("c-save"), false);
     globalThis.fetch = async (_url, init) => {
-      assert.deepEqual(JSON.parse(String(init?.body)), { pane_tabs: tabs });
+      assert.deepEqual(JSON.parse(String(init?.body)), { pane_tabs: older });
       return Response.json(ROW);
     };
-    assert.equal(await savePaneTabs("c-save", tabs), true);
-    assert.deepEqual(readPaneTabs().tabs.get("c-save"), tabs);
+    assert.equal(await savePaneTabs("c-save", older), true);
+    assert.deepEqual(readPaneTabs().tabs.get("c-save"), older);
+
+    // A return to the chat before the server answers reads the newer tabs.
+    let answer: (response: Response) => void = () => {};
+    globalThis.fetch = () => new Promise<Response>((resolve) => (answer = resolve));
+    const failing = savePaneTabs("c-save", newer);
+    assert.deepEqual(readPaneTabs().tabs.get("c-save"), newer);
+    answer(new Response("no", { status: 500 }));
+    assert.equal(await failing, false);
+    assert.deepEqual(readPaneTabs().tabs.get("c-save"), older);
+
+    // A failed save does not undo a later note.
+    const later = savePaneTabs("c-save", newer);
+    notePaneTabs("c-save", { tabs: [], active: null });
+    answer(new Response("no", { status: 500 }));
+    assert.equal(await later, false);
+    assert.deepEqual(readPaneTabs().tabs.get("c-save"), { tabs: [], active: null });
   } finally {
     globalThis.fetch = realFetch;
   }
