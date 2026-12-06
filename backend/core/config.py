@@ -316,6 +316,11 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("APP_CLAUDE_BIN", "SKYNET_CLAUDE_BIN"),
         description="Claude Code CLI used for subscription calls in local mode.",
     )
+    antigravity_bin: str = Field(
+        default="agy",
+        validation_alias=AliasChoices("APP_ANTIGRAVITY_BIN", "SKYNET_ANTIGRAVITY_BIN"),
+        description="Antigravity CLI (agy) used for subscription calls in local mode.",
+    )
     cli_max_concurrency: int = Field(
         default=2,
         ge=1,

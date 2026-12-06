@@ -23,6 +23,7 @@ from core.local.cli_catalog import (
         ("subscription/claude/anthropic/claude-sonnet-4.6", ("claude", "anthropic/claude-sonnet-4.6")),
         ("subscription/codex/openai/gpt-6-sol", ("codex", "openai/gpt-6-sol")),
         ("subscription/codex/openai/gpt-6-sol/", ("codex", "openai/gpt-6-sol")),
+        ("subscription/antigravity/google/gemini-4-neon", ("antigravity", "google/gemini-4-neon")),
     ],
 )
 def test_parse_subscription_model_id_splits_cli_and_slug(model_id: str, expected: tuple[str, str]) -> None:
@@ -74,8 +75,8 @@ def test_cli_model_arg_rejects_unmapped_slug() -> None:
 
 
 def test_every_cli_has_models_and_a_minimum_version() -> None:
-    """The catalog and the version table cover the same two CLIs, and Droid is not one."""
-    assert set(CLI_MODELS) == set(MIN_VERSIONS) == {"codex", "claude"}
+    """The catalog and the version table cover the same three CLIs, and Droid is not one."""
+    assert set(CLI_MODELS) == set(MIN_VERSIONS) == {"codex", "claude", "antigravity"}
     assert all(CLI_MODELS[cli] for cli in CLI_MODELS)
 
 
@@ -104,6 +105,10 @@ def test_every_cli_model_has_an_effort_row() -> None:
         ("codex", "openai/gpt-6-luna", ("low", "medium", "high", "xhigh", "max")),
         ("claude", "anthropic/claude-opus-4.7", ("low", "medium", "high", "xhigh", "max")),
         ("claude", "anthropic/claude-unknown", ()),
+        ("antigravity", "google/gemini-4-neon", ("low", "medium", "high", "xhigh")),
+        ("antigravity", "google/gemini-4-carbon", ("low", "medium", "high")),
+        ("antigravity", "anthropic/claude-opus-5.5", ("low", "medium", "high")),
+        ("antigravity", "google/gemini-3.8-flash", ()),
         ("droid", "anthropic/claude-opus-5.5", ()),
     ],
 )
@@ -135,6 +140,7 @@ def test_no_cli_model_offers_a_retired_level() -> None:
         ("codex", "openai/gpt-6.1-sol", True),
         ("codex", "openai/gpt-5.6-luna", True),
         ("codex", "openai/gpt-unknown", False),
+        ("antigravity", "google/gemini-4-neon", False),
         ("droid", "anthropic/claude-opus-5.5", False),
     ],
 )
@@ -164,3 +170,23 @@ def test_a_removed_cli_model_runs_the_default(slug: str) -> None:
     assert current_cli_slug("claude", "anthropic/claude-unknown-1") is None
     with pytest.raises(ValueError):
         cli_model_arg("claude", "anthropic/claude-unknown-1")
+
+
+@pytest.mark.parametrize(
+    ("slug", "model_arg"),
+    [
+        ("google/gemini-4-neon", "gemini-4-neon"),
+        ("google/gemini-4-carbon", "gemini-4-carbon"),
+        ("google/gemini-4-hydrogen", "gemini-4-hydrogen"),
+        ("anthropic/claude-opus-5.5", "claude-opus-5-5"),
+        ("anthropic/claude-sonnet-5.5", "claude-sonnet-5-5"),
+    ],
+)
+def test_antigravity_runs_the_gemini_model_without_an_effort_suffix(slug: str, model_arg: str) -> None:
+    """agy takes the ``agy models`` family name; the effort goes in its own ``--effort`` flag.
+
+    Args:
+        slug: The catalog slug.
+        model_arg: The ``--model`` value agy takes.
+    """
+    assert cli_model_arg("antigravity", slug) == model_arg

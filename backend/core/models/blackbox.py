@@ -615,8 +615,8 @@ class BlackboxTarget(BaseModel):
 # Auto lanes built from it). Any harness
 # Skynet offers for agent targets can be the proposer; the engine knobs mirror
 # the upstream engine configs and are ignored by engines that lack them.
-# ``host_cli`` offers only Codex and Claude Code: Droid has no flag that skips
-# the user's own config, hooks and MCP servers, so it cannot run isolated.
+# ``host_cli`` offers Codex, Claude Code and Antigravity (SKY-1145): Droid has no
+# flag that skips the user's own config, hooks and MCP servers, so it cannot run isolated.
 class BlackboxProposer(BaseModel):
     # Pi is the default coding agent of the harness step (SKY-1090).
     harness: str = BLACKBOX_HARNESS_PI
@@ -624,7 +624,7 @@ class BlackboxProposer(BaseModel):
     run_command: str | None = None
     max_candidates_per_iter: int | None = Field(default=None, ge=1, le=8)
     ralph: bool = True
-    host_cli: Literal["codex", "claude"] | None = None
+    host_cli: Literal["codex", "claude", "antigravity"] | None = None
     host_permission: Literal["workspace_only", "full_access"] = "workspace_only"
     # Input only: the serializer below writes the mark from ``model_fields_set``.
     host_cli_auto: bool = Field(

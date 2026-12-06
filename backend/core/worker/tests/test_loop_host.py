@@ -1640,6 +1640,42 @@ def test_a_subscription_call_runs_on_the_users_cli_and_costs_nothing(monkeypatch
     client.close()
 
 
+def test_an_antigravity_subscription_model_runs_on_agy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine loop sends an Antigravity subscription model to the agy CLI.
+
+    Args:
+        monkeypatch: The test's patcher.
+    """
+    routes: list[tuple[str, str, str]] = []
+
+    def dispatcher(_runtime: Any, cli: str, model: str, role: str, _settings: Any) -> object:
+        """Keep the route the client asks for.
+
+        Args:
+            _runtime: Unused spending authority.
+            cli: The CLI.
+            model: The model slug.
+            role: The usage role.
+            _settings: Unused settings.
+
+        Returns:
+            A stand-in dispatcher.
+        """
+        routes.append((cli, model, role))
+        return object()
+
+    monkeypatch.setattr(loop_host, "CliDispatcher", dispatcher)
+
+    client = LeaseModelClient(
+        {"name": "subscription/antigravity/google/gemini-4-neon", "token_source": "subscription"},
+        payload_token_source=None,
+        managed_key="",
+    )
+
+    assert routes == [("antigravity", "google/gemini-4-neon", "optimization")]
+    assert client.max_cents == 0
+
+
 class _StopService:
     """Stand in for the budget service and keep each admission stop."""
 

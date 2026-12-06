@@ -7,7 +7,7 @@ import type { ModelConfig } from "@/shared/types/api";
 
 export type CliProvider = NonNullable<ModelConfig["cli_provider"]>;
 
-export const CLI_PROVIDERS: readonly CliProvider[] = ["codex", "claude"];
+export const CLI_PROVIDERS: readonly CliProvider[] = ["codex", "claude", "antigravity"];
 
 export function isCliProvider(value: unknown): value is CliProvider {
   return typeof value === "string" && (CLI_PROVIDERS as readonly string[]).includes(value);

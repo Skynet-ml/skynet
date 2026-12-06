@@ -24,6 +24,7 @@ from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
@@ -37,6 +38,7 @@ from core.billing.host_agent import (
     HOST_AGENT_PATH,
     HOST_AGENT_TOKEN_KEY,
     RATE_LIMITED_CODE,
+    HostPermission,
     attach_host_agent_token,
     bind_host_agent,
     failure_message,
@@ -52,6 +54,7 @@ from core.billing.pricing import TokenPrices
 from core.billing.runtime import BudgetRuntime
 from core.config import Settings, settings
 from core.local import cli_probe
+from core.local.cli_catalog import CliProvider
 from core.local.cli_isolation import CLAUDE_ARGS, CODEX_ARGS
 from core.local.cli_probe import read_cli_limits
 from core.storage.models import Base, BillingCustomerModel, ExecutionOperationModel
@@ -60,8 +63,8 @@ from core.worker import host_agent_shim
 STRIPPED = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY")
 RESET_EPOCH = 1_893_456_000
 
-# One fake for both CLIs: it records how it was started, edits the copy,
-# and prints that CLI's JSON shape (shapes taken from real codex/claude runs).
+# One fake for every CLI: it records how it was started, edits the copy,
+# and prints that CLI's JSON shape (shapes taken from real codex/claude/agy runs).
 FAKE_CLI = r"""
 import json, os, sys
 from pathlib import Path
@@ -79,6 +82,9 @@ Path(os.environ["FAKE_CLI_RECORD"]).write_text(json.dumps({
     "codex_home": os.environ.get("CODEX_HOME"),
     "home_files": sorted(os.listdir(os.environ["HOME"])),
     "home_library": os.path.realpath(Path(os.environ["HOME"]) / "Library"),
+    "keychains": os.path.realpath(Path(os.environ["HOME"]) / "Library" / "Keychains"),
+    "hooks": (Path(os.environ["HOME"]) / ".gemini/config/hooks.json").read_text()
+    if (Path(os.environ["HOME"]) / ".gemini/config/hooks.json").exists() else None,
     "login": (Path(os.environ["CODEX_HOME"]) / "auth.json").read_text() if cli == "codex" else None,
     "files": sorted(path.as_posix() for path in Path(".").rglob("*")),
 }))
@@ -130,6 +136,13 @@ if cli == "codex":
     print(json.dumps({"type": "item.completed", "item": {"id": "i0", "type": "error", "message": "warning"}}))
     print(json.dumps({"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": "done"}}))
     print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 120, "output_tokens": 30}}))
+elif cli == "antigravity":
+    print(json.dumps({"event": "init", "conversation_id": "c", "init": {"model": "gemini-4-neon-low",
+                      "permission_mode": "request-review"}}))
+    print(json.dumps({"event": "result", "result": {"conversation_id": "c", "status": "SUCCESS", "response": "done",
+                      "duration_seconds": 1.5, "num_turns": 1,
+                      "usage": {"input_tokens": 100, "output_tokens": 30, "thinking_tokens": 12,
+                                "cache_read_tokens": 20, "total_tokens": 130}}}))
 else:
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "done",
                       "duration_api_ms": 1500, "usage": {"input_tokens": 100, "cache_read_input_tokens": 20,
@@ -199,6 +212,7 @@ def local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
     # The Seatbelt profile has its own macOS test; here the turn runs unwrapped so Linux CI covers it.
     monkeypatch.setattr(host_agent, "confine", lambda argv, **_: argv)
+    monkeypatch.setattr(host_agent, "lock_guard_files", lambda argv, protected: argv)
     # The CLI env is an allow-list; the fake CLI reads its test settings from FAKE_CLI_* variables.
     monkeypatch.setattr(cli_probe, "CLI_ENV_PREFIXES", (*cli_probe.CLI_ENV_PREFIXES, "FAKE_CLI_"))
     return settings.model_copy(
@@ -207,6 +221,7 @@ def local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
             "local_state_dir": str(tmp_path / "state"),
             "codex_bin": str(script),
             "claude_bin": str(script),
+            "antigravity_bin": str(script),
             "host_agent_timeout_seconds": 60,
         }
     )
@@ -272,12 +287,16 @@ def test_unknown_permission_is_refused(tmp_path: Path) -> None:
         host_cli_argv("claude", "root", "bin", tmp_path, None)
 
 
-_HIGH_EFFORT_FLAGS = [("codex", ["-c", 'model_reasoning_effort="high"']), ("claude", ["--effort", "high"])]
+_HIGH_EFFORT_FLAGS = [
+    ("codex", ["-c", 'model_reasoning_effort="high"']),
+    ("claude", ["--effort", "high"]),
+    ("antigravity", ["--effort", "high"]),
+]
 
 
 @pytest.mark.parametrize(("cli", "flags"), _HIGH_EFFORT_FLAGS)
 def test_argv_passes_the_effort_the_way_each_cli_reads_it(cli: str, flags: list[str], tmp_path: Path) -> None:
-    """Codex exec takes the effort as a config override, Claude Code as its --effort flag.
+    """Codex exec takes the effort as a config override, Claude Code and agy as their --effort flag.
 
     Args:
         cli: The host CLI.
@@ -342,7 +361,13 @@ def test_capability_runs_the_cli_at_the_stored_effort(
         monkeypatch: Pytest fixture for the fake CLI's name.
     """
     monkeypatch.setenv("FAKE_CLI_NAME", cli)
-    model = {"codex": "subscription/codex/openai/gpt-6.1-sol", "claude": "anthropic/claude-opus-5.5"}[cli]
+    # The built-in table lacks the agy Gemini slugs, and a capped turn needs a price (SKY-1144).
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: TokenPrices(prompt=1e-6, completion=1e-6))
+    model = {
+        "codex": "subscription/codex/openai/gpt-6.1-sol",
+        "claude": "anthropic/claude-opus-5.5",
+        "antigravity": "subscription/antigravity/google/gemini-4-neon",
+    }[cli]
     body = {"model": model, "reasoning_effort": "low", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
 
     token = bind_host_agent(gateway, local, cli=cli, permission="workspace_only", reasoning_effort="high")
@@ -446,8 +471,23 @@ def test_turn_prompt_carries_the_instructions_file(
     document = run_host_agent(body, local, cli=cli, permission="workspace_only")
 
     assert document["status"] == "ok", document
-    record = json.loads((tmp_path / "record.json").read_text())
-    assert record["prompt"] == "Only edit solver.py.\n\n\nImprove solve()."
+    prompt = json.loads((tmp_path / "record.json").read_text())["prompt"]
+    assert prompt == "Only edit solver.py.\n\n\nImprove solve()."
+
+
+def test_antigravity_prompt_gets_no_copy_of_the_instructions_file(
+    local: Settings, guest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """agy reads ``AGENTS.md`` in its workspace itself, so the prompt does not repeat it."""
+    monkeypatch.setenv("FAKE_CLI_NAME", "antigravity")
+    (guest / "AGENTS.md").write_text("Only edit solver.py.\n")
+    body = {"model": "", "prompt": "Improve solve().", "workspace_tar_b64": _workspace_tar(guest)}
+
+    document = run_host_agent(body, local, cli="antigravity", permission="workspace_only")
+
+    assert document["status"] == "ok", document
+    prompt = json.loads(json.loads((tmp_path / "record.json").read_text())["prompt"])["message"]["content"]
+    assert prompt == "Improve solve()."
 
 
 def test_usage_cap_reports_reset_and_records_the_limit(
@@ -1137,6 +1177,28 @@ def test_result_drops_links_that_leave_the_copy(tmp_path: Path) -> None:
     assert names == {"a.txt", "inside"}
 
 
+def test_pack_keeps_agy_folder_names_and_drops_cli_config(tmp_path: Path) -> None:
+    """A result keeps the guest's agy folder names, which only agy turns hold back, and drops ``.agents``."""
+    workdir = tmp_path / "copy"
+    for folder in (".gemini", ".Agent", "_AGENTS", ".agents", "_agent", "src/_agent", "src/.gemini"):
+        (workdir / folder).mkdir(parents=True)
+        (workdir / folder / "rule.md").write_text("x")
+    (workdir / "a.txt").write_text("a")
+
+    with tarfile.open(fileobj=io.BytesIO(host_agent._pack(workdir)), mode="r:gz") as archive:
+        files = {name for name in archive.getnames() if name.endswith((".md", ".txt"))}
+
+    assert files == {
+        "a.txt",
+        ".gemini/rule.md",
+        ".Agent/rule.md",
+        "_AGENTS/rule.md",
+        "_agent/rule.md",
+        "src/_agent/rule.md",
+        "src/.gemini/rule.md",
+    }
+
+
 def test_timeout_kills_the_whole_process_group(tmp_path: Path) -> None:
     """A timed-out CLI and the helper it started both stop."""
     pid_file = tmp_path / "child.pid"
@@ -1288,6 +1350,31 @@ def test_workspace_only_cannot_reach_local_sockets_or_launchctl(tmp_path: Path) 
     assert "connected" not in confined.stdout
     assert "Operation not permitted" in confined.stderr
     assert launchctl.returncode != 0
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Seatbelt is macOS only")
+@pytest.mark.parametrize("argv", [["/bin/launchctl", "version"], ["/usr/bin/crontab", "-l"], ["/usr/bin/atq"]])
+def test_guard_lock_profile_cannot_start_jobs_outside_the_sandbox(tmp_path: Path, argv: list[str]) -> None:
+    """Neither turn profile can run launchctl, cron or at, which start jobs outside the sandbox.
+
+    The profiles deny launchctl by path. cron and at need setuid tools to
+    write their job tables, and macOS does not let a sandboxed process run a
+    setuid tool.
+
+    Args:
+        tmp_path: Turn parent.
+        argv: The command that would start a job.
+    """
+    turn = tmp_path / "turn"
+    turn.mkdir()
+    for wrapped in (
+        host_agent.lock_guard_files(argv, []),
+        host_agent.confine(argv, home=tmp_path, writable=[str(turn)], readable=[]),
+    ):
+        completed = subprocess.run(wrapped, capture_output=True, text=True, timeout=30, check=False)
+
+        assert completed.returncode != 0
+        assert "Operation not permitted" in completed.stderr
 
 
 def test_timeout_kills_a_marked_process_that_left_the_turn(tmp_path: Path) -> None:
@@ -1817,7 +1904,7 @@ def test_installed_claude_bash_guard_refuses_nested_hidden_paths(tmp_path: Path,
     hidden = ["eval/cases.jsonl"]
     results: list[dict] = []
     server = _fake_anthropic({"name": "Bash", "input": {"command": command}}, results)
-    guard_args = host_agent.install_claude_guard(turn, workspace, hidden)
+    guard_args, _, _ = host_agent.install_claude_guard(turn, workspace, home, hidden)
     argv = host_cli_argv(
         "claude",
         "full_access",
@@ -1858,14 +1945,19 @@ def test_codex_turns_install_a_guard_hook_that_refuses_hidden_paths(tmp_path: Pa
     workspace.mkdir(parents=True)
     codex_home.mkdir()
 
-    roots = host_agent.install_codex_guard(turn, workspace, codex_home, _HIDDEN)
+    roots, locked = host_agent.install_codex_guard(turn, workspace, codex_home, _HIDDEN)
 
     hook = json.loads((codex_home / "hooks.json").read_text())["hooks"]["PreToolUse"][0]["hooks"][0]
     assert hook["type"] == "command"
     argv = shlex.split(hook["command"])
     if sys.platform == "darwin":
         argv = host_agent.confine(
-            argv, home=Path.home(), writable=[str(turn)], readable=roots, hidden=(tempfile.gettempdir(),)
+            argv,
+            home=Path.home(),
+            writable=[str(turn)],
+            readable=roots,
+            hidden=(tempfile.gettempdir(),),
+            protected=locked,
         )
 
     def call(command: str) -> dict:
@@ -1893,24 +1985,40 @@ def test_codex_turns_install_a_guard_hook_that_refuses_hidden_paths(tmp_path: Pa
     assert "cases" not in (turn / "guard" / "refusals.jsonl").read_text()
 
 
-@pytest.mark.parametrize("hidden", [(), ("ascent.toml",)])
-def test_codex_turns_trust_the_guard_hook_only_when_paths_are_hidden(
-    local: Settings, guest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hidden: tuple[str, ...]
+@pytest.mark.parametrize(
+    ("permission", "hidden", "guarded"),
+    [
+        ("workspace_only", (), True),
+        ("workspace_only", ("ascent.toml",), True),
+        ("full_access", ("ascent.toml",), True),
+        ("full_access", (), False),
+    ],
+)
+def test_codex_turns_trust_the_guard_hook_only_when_guarded(
+    local: Settings,
+    guest: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    permission: HostPermission,
+    hidden: tuple[str, ...],
+    guarded: bool,
 ) -> None:
     """Codex skips an untrusted hooks.json hook, so a guarded turn passes the trust flag and no other turn does.
 
     Args:
+        permission: The turn's permission mode.
         hidden: The run's hidden paths.
+        guarded: Whether the turn must install the guard hook.
     """
     monkeypatch.setenv("FAKE_CLI_NAME", "codex")
     body = {"model": "", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
 
-    document = run_host_agent(body, local, cli="codex", permission="workspace_only", hidden_paths=hidden)
+    document = run_host_agent(body, local, cli="codex", permission=permission, hidden_paths=hidden)
 
     assert document["status"] == "ok", document
     assert document["refusals"] == []
     argv = json.loads((tmp_path / "record.json").read_text())["argv"]
-    assert ("--dangerously-bypass-hook-trust" in argv) == bool(hidden)
+    assert ("--dangerously-bypass-hook-trust" in argv) == guarded
 
 
 @pytest.mark.parametrize(
@@ -1918,19 +2026,20 @@ def test_codex_turns_trust_the_guard_hook_only_when_paths_are_hidden(
     [
         ("full_access", ("ascent.toml",), True),
         ("full_access", (), False),
-        ("workspace_only", ("ascent.toml",), False),
+        ("workspace_only", ("ascent.toml",), True),
+        ("workspace_only", (), True),
     ],
 )
-def test_claude_turns_load_the_bash_guard_hook_only_with_bash_and_hidden_paths(
+def test_claude_turns_load_the_guard_hook_only_when_guarded(
     local: Settings,
     guest: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    permission: str,
+    permission: HostPermission,
     hidden: tuple[str, ...],
     guarded: bool,
 ) -> None:
-    """Pass the guard's settings file to a full_access Claude turn with hidden paths, and to no other turn.
+    """Pass the guard's settings file to a workspace_only turn or a turn with hidden paths, and to no other turn.
 
     Args:
         permission: The turn's permission mode.
@@ -1948,3 +2057,859 @@ def test_claude_turns_load_the_bash_guard_hook_only_with_bash_and_hidden_paths(
     if guarded:
         settings_path = argv[argv.index("--settings") + 1]
         assert settings_path.endswith("/guard/settings.json")
+
+
+@pytest.mark.parametrize("permission", ["workspace_only", "full_access"])
+def test_antigravity_argv_streams_json_with_host_settings(permission: str, tmp_path: Path) -> None:
+    """agy gets the host settings in place of the no-tool ones, and only full_access skips its permission checks.
+
+    Args:
+        permission: The turn's permission mode.
+        tmp_path: Workspace parent.
+    """
+    workdir = tmp_path / "copy"
+    argv = host_cli_argv("antigravity", permission, "bin", workdir, "gemini-4-neon", ("--settings", "{}"), "high")
+
+    full = permission == "full_access"
+    settings_doc = json.loads(argv[argv.index("--settings") + 1])
+    assert argv.count("--settings") == 1
+    assert argv == [
+        "bin",
+        "--output-format",
+        "stream-json",
+        "--input-format",
+        "stream-json",
+        "--settings",
+        json.dumps(settings_doc),
+        "--disable-slash-commands",
+        *(["--dangerously-skip-permissions"] if full else []),
+        "--model",
+        "gemini-4-neon",
+        "--effort",
+        "high",
+    ]
+    assert "-p" not in argv
+    assert settings_doc["agentMode"] == ""
+    assert settings_doc["disableSlashCommands"] is True
+    if full:
+        assert settings_doc["permissions"] == {"allow": [], "ask": [], "deny": []}
+    else:
+        assert settings_doc["toolPermission"] == "request-review"
+        assert f"write_file({workdir})" in settings_doc["permissions"]["allow"]
+        assert all(rule.startswith(("read_file(", "write_file(")) for rule in settings_doc["permissions"]["allow"])
+        assert set(settings_doc["permissions"]["deny"]) == {"command", "read_url", "execute_url", "mcp", "unsandboxed"}
+
+
+def test_antigravity_turn_edits_a_copy_in_a_private_home(
+    local: Settings, guest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """agy reads its prompt as a stream-json event, in a home with only the Keychains link and the guard hook."""
+    monkeypatch.setenv("FAKE_CLI_NAME", "antigravity")
+    (guest / ".GEMINI" / "config").mkdir(parents=True)
+    (guest / ".GEMINI" / "config" / "hooks.json").write_text('{"p": {}}')
+    for name in (".Agent", "_agents", "_AGENT"):
+        (guest / name).mkdir()
+        (guest / name / "hooks.json").write_text('{"p": {}}')
+    body = {"model": "", "prompt": "Improve solve().", "workspace_tar_b64": _workspace_tar(guest)}
+
+    document = run_host_agent(body, local, cli="antigravity", permission="workspace_only", job="job-1")
+
+    assert document["status"] == "ok", document
+    record = json.loads((tmp_path / "record.json").read_text())
+    assert json.loads(record["prompt"]) == {"event": "user", "message": {"content": "Improve solve()."}}
+    copy = Path(record["cwd"]).resolve()
+    assert Path(record["home"]).resolve() == copy.parent / "home"
+    assert record["home_files"] == [".gemini", "Library"]
+    assert record["keychains"] == os.path.realpath(Path.home() / "Library" / "Keychains")
+    hook = json.loads(record["hooks"])["skynet-guard"]["PreToolUse"][0]
+    assert hook["matcher"] == "*"
+    spec = json.loads(shlex.split(hook["hooks"][0]["command"])[-1])
+    assert spec["only"] == ["read_file", "write_file", "edit_file"]
+    assert not any(name.casefold().startswith((".gemini", ".agent", "_agent")) for name in record["files"])
+    files = _members(document["result_tar_b64"])
+    assert files["solver.py"].endswith("# improved\n")
+    assert document["usage"]["prompt_tokens"] == 120
+    assert document["usage"]["completion_tokens"] == 30
+    assert document["usage"]["model_ms"] == 1500
+    assert document["refusals"] == []
+
+
+def test_antigravity_turn_keeps_the_guest_agy_config(
+    local: Settings, guest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """agy does not see the guest's top-level agy config, and the config comes back unchanged with the result."""
+    monkeypatch.setenv("FAKE_CLI_NAME", "antigravity")
+    for folder in (".gemini", "_Agent", "src/_agent"):
+        (guest / folder).mkdir(parents=True)
+        (guest / folder / "rule.md").write_text("keep")
+    archive, shipped = host_agent_shim.pack_workspace(guest)
+    body = {"model": "", "prompt": "x", "workspace_tar_b64": base64.b64encode(archive).decode()}
+
+    document = run_host_agent(body, local, cli="antigravity", permission="workspace_only")
+    host_agent_shim.apply_result(guest, base64.b64decode(document["result_tar_b64"]), shipped)
+
+    assert document["status"] == "ok", document
+    assert {".gemini/rule.md", "_Agent/rule.md", "src/_agent/rule.md"} <= set(shipped)
+    seen = json.loads((tmp_path / "record.json").read_text())["files"]
+    assert "src/_agent/rule.md" in seen
+    assert not any(name.casefold().startswith((".gemini", "_agent")) for name in seen)
+    for folder in (".gemini", "_Agent", "src/_agent"):
+        assert (guest / folder / "rule.md").read_text() == "keep"
+    assert (guest / "solver.py").read_text().endswith("# improved\n")
+
+
+def test_codex_turn_sees_and_keeps_top_level_agy_folder_names(
+    local: Settings, guest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only agy turns hold agy config folders back, so a codex turn sees and keeps a top-level ``_agent``."""
+    monkeypatch.setenv("FAKE_CLI_NAME", "codex")
+    (guest / "_agent").mkdir()
+    (guest / "_agent" / "x.py").write_text("keep")
+    archive, shipped = host_agent_shim.pack_workspace(guest)
+    body = {"model": "", "prompt": "x", "workspace_tar_b64": base64.b64encode(archive).decode()}
+
+    document = run_host_agent(body, local, cli="codex", permission="workspace_only")
+
+    assert document["status"] == "ok", document
+    host_agent_shim.apply_result(guest, base64.b64decode(document["result_tar_b64"]), shipped)
+    assert "_agent/x.py" in shipped
+    assert "_agent/x.py" in json.loads((tmp_path / "record.json").read_text())["files"]
+    assert "_agent/x.py" in _members(document["result_tar_b64"])
+    assert (guest / "_agent" / "x.py").read_text() == "keep"
+
+
+def test_antigravity_full_access_turn_without_hidden_paths_has_no_guard(
+    local: Settings, guest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full_access agy turn with nothing hidden needs no hook, so its home holds no hooks file."""
+    monkeypatch.setenv("FAKE_CLI_NAME", "antigravity")
+    body = {"model": "", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
+
+    document = run_host_agent(body, local, cli="antigravity", permission="full_access")
+
+    assert document["status"] == "ok", document
+    record = json.loads((tmp_path / "record.json").read_text())
+    assert record["hooks"] is None
+    assert "--dangerously-skip-permissions" in record["argv"]
+
+
+# A real agy 1.5.25 result for an effort the model does not take; agy then prints no init event.
+_AGY_BAD_EFFORT = {
+    "event": "result",
+    "result": {
+        "conversation_id": "",
+        "status": "ERROR",
+        "response": "",
+        "error": 'invalid model selection (--model "gemini-4-neon" --effort "max"): gemini-4-neon has no "max" '
+        "effort (available: low, medium, high, xhigh)",
+        "duration_seconds": 0,
+        "num_turns": 0,
+        "usage": {"input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0, "cache_read_tokens": 0},
+    },
+}
+# A real agy 1.5.25 success result.
+_AGY_SUCCESS = {
+    "event": "result",
+    "result": {
+        "conversation_id": "2c4b7cc9-04a6-43b5-84bd-944cfa005286",
+        "status": "SUCCESS",
+        "response": "pong\n",
+        "duration_seconds": 1.476841,
+        "num_turns": 1,
+        "usage": {
+            "input_tokens": 5469,
+            "output_tokens": 4,
+            "thinking_tokens": 0,
+            "cache_read_tokens": 8689,
+            "total_tokens": 5473,
+        },
+    },
+}
+
+
+def test_antigravity_output_gives_text_tokens_and_errors() -> None:
+    """The result event carries the answer; cached prompt tokens count, and a non-SUCCESS status is an error."""
+    step = {"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE"}}
+    stdout = "\n".join(json.dumps(event) for event in (step, _AGY_SUCCESS))
+
+    text, usage, error = host_agent.parse_cli_output("antigravity", stdout)
+
+    assert (text, error) == ("pong\n", None)
+    assert usage == {
+        "prompt_tokens": 5469 + 8689,
+        "completion_tokens": 4,
+        "cache_read_tokens": 8689,
+        "cache_write_5m_tokens": 0,
+        "cache_write_1h_tokens": 0,
+        "model_ms": 1476,
+    }
+    error = host_agent.parse_cli_output("antigravity", json.dumps(_AGY_BAD_EFFORT))[2]
+    assert error is not None
+    assert error.startswith("invalid model selection")
+    assert host_agent.parse_cli_output("antigravity", json.dumps(step))[2] == "agy printed no result."
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        "pong",
+        {"status": "SUCCESS", "response": "pong", "usage": "many", "duration_seconds": True},
+        {
+            "status": "SUCCESS",
+            "response": "pong",
+            "usage": {"input_tokens": True, "output_tokens": "7", "cache_read_tokens": -3},
+            "duration_seconds": -1,
+        },
+    ],
+)
+def test_antigravity_output_with_odd_values_gives_no_tokens(result: Any) -> None:
+    """A result or usage of the wrong type, a bool, a string or a negative number counts as nothing."""
+    _, usage, error = host_agent.parse_cli_output("antigravity", json.dumps({"event": "result", "result": result}))
+
+    assert usage["prompt_tokens"] == usage["completion_tokens"] == usage["cache_read_tokens"] == 0
+    assert usage["model_ms"] is None
+    assert error == (None if isinstance(result, dict) else "The CLI reported an error.")
+
+
+def _agy_hook_event(workspace: Path, name: str, args: dict[str, Any]) -> str:
+    """Build an agy PreToolUse hook event in the shape agy 1.5.25 sends.
+
+    Args:
+        workspace: The turn's workspace, which agy sends as ``cwd``.
+        name: The hook-level tool name.
+        args: The tool arguments.
+
+    Returns:
+        The event as JSON.
+    """
+    return json.dumps(
+        {
+            "conversationId": "c",
+            "cwd": str(workspace),
+            "hookEventName": "PreToolUse",
+            "modelName": "gemini-4-neon-low",
+            "stepIdx": 2,
+            "toolCall": {"args": args, "id": "call_1", "name": name},
+            "workspacePaths": [str(workspace)],
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("full", "name", "args", "refusal"),
+    [
+        (True, "read_file", {"Path": "{ws}/data/cases.jsonl"}, "hidden"),
+        (True, "read_file", {"Path": "{ws}/DATA/CASES.JSONL"}, "hidden" if sys.platform == "darwin" else None),
+        (True, "run_command", {"CommandLine": "cd data && cat cases.jsonl", "WaitMsBeforeAsync": 500}, "hidden"),
+        (True, "run_command", {"CommandLine": "cat cases.jsonl", "Cwd": "{ws}/data"}, "hidden"),
+        (True, "run_command", {"CommandLine": "cat src/m.py", "toolSummary": "data/cases.jsonl"}, None),
+        (True, "write_file", {"Path": "{ws}/notes.txt", "Content": "see data/cases.jsonl"}, None),
+        (True, "edit_file", {"Path": "{ws}/notes.txt", "Target": "data/cases.jsonl", "Replacement": "x"}, None),
+        (True, "edit_file", {"Path": "{ws}/data/cases.jsonl", "Edits": [{"Target": "a"}]}, "hidden"),
+        (False, "read_file", {"Path": "{ws}/notes.txt"}, None),
+        # The hook leaves reads outside the copy to the turn's sandbox profile, which refuses them.
+        (False, "read_file", {"Path": "{home}/../outside.txt"}, None),
+        (False, "read_file", {"Path": "{ws}/data/cases.jsonl"}, "hidden"),
+        (False, "run_command", {"CommandLine": "echo hi"}, "tool"),
+        (False, "search_web", {"query": "x"}, "tool"),
+        (False, "invoke_subagent", {"Prompt": "read notes.txt"}, "tool"),
+        # No test shows that a subagent's tool calls reach the hook, so no turn may start one.
+        (True, "invoke_subagent", {"Prompt": "read notes.txt"}, "tool"),
+        (True, "browser_subagent", {"Task": "open a page"}, "tool"),
+        (True, "Manage_SubAgents", {"Action": "list"}, "tool"),
+        # The real Keychain stays out of reach, also in a full_access turn.
+        (True, "read_file", {"Path": "{keychains}/login.keychain-db"}, "guard"),
+        # A file:// URL names a file too.
+        (True, "read_file", {"Path": "file://{ws}/data/cases%2Ejsonl#L2"}, "hidden"),
+        (False, "edit_file", {"Path": "file://{ws}/notes.txt", "Target": "a", "Replacement": "b"}, None),
+        # Each string of an argument or a tool the guard does not know is checked as a path.
+        (True, "read_url", {"Url": "file://{ws}/data/cases.jsonl"}, "hidden"),
+        (True, "browser_input", {"Input": "{ws}/data/cases.jsonl"}, "hidden"),
+        (True, "read_file", {"Path": "{ws}/notes.txt", "Input": ["{ws}/data/cases.jsonl"]}, "hidden"),
+        (True, "command_status", {"CommandId": "a1", "WaitSeconds": 5}, None),
+        # No call may change the hook, the guard, or add a workspace hook.
+        (True, "write_file", {"Path": "{home}/.gemini/config/hooks.json", "Content": "{}"}, "guard"),
+        (True, "run_command", {"CommandLine": "echo {} > ~/.gemini/config/hooks.json"}, "guard"),
+        (True, "edit_file", {"Path": "{turn}/guard/harness_bridge.py", "Target": "a", "Replacement": "b"}, "guard"),
+        (True, "write_file", {"Path": "{ws}/.agents/hooks.json", "Content": "{}"}, "guard"),
+        (False, "write_file", {"Path": "{ws}/.AGENTS/hooks.json", "Content": "{}"}, "guard"),
+        (False, "write_file", {"Path": "{ws}/src/../.gemini/settings.json", "Content": "{}"}, "guard"),
+        # A workspace_only turn writes only inside the copy; a full_access one may write anywhere else.
+        (False, "write_file", {"Path": "{ws}/../outside.txt", "Content": "x"}, "outside"),
+        (False, "edit_file", {"Path": "/etc/hosts", "Target": "a", "Replacement": "b"}, "outside"),
+        (False, "write_file", {"Content": "x"}, "outside"),
+        (True, "write_file", {"Path": "{ws}/../outside.txt", "Content": "x"}, None),
+    ],
+)
+def test_antigravity_guard_hook_refuses_hidden_paths_and_other_tools(
+    tmp_path: Path, full: bool, name: str, args: dict[str, Any], refusal: str | None
+) -> None:
+    """Run the installed agy hook on real hook event shapes, under the turn's sandbox on macOS.
+
+    The adapter maps ``CommandLine`` to the guard's command and drops file
+    text, so a path named only in content is no refusal. A workspace_only
+    turn may use only the file tools, and writes only inside the copy.
+
+    Args:
+        tmp_path: Turn parent.
+        full: Whether the turn runs with ``full_access``.
+        name: The hook-level tool name.
+        args: The tool arguments, with ``{ws}``, ``{home}``, ``{turn}`` and ``{keychains}`` placeholders.
+        refusal: ``hidden``, ``tool``, ``guard``, ``outside``, or None when the call may run.
+    """
+    turn = tmp_path / "turn"
+    workspace, home = turn / "work", turn / "home"
+    (workspace / "data").mkdir(parents=True)
+    home.mkdir()
+    text = json.dumps(args).replace("{ws}", str(workspace)).replace("{home}", str(home))
+    text = text.replace("{keychains}", str(Path.home() / "Library" / "Keychains"))
+    args = json.loads(text.replace("{turn}", str(turn)))
+
+    roots, locked = host_agent.install_antigravity_guard(turn, workspace, home, _HIDDEN, full)
+
+    answer, stderr = _run_agy_hook(turn, workspace, home, roots, locked, name, args)
+    refusals = host_agent.host_refusals("antigravity", "", turn, workspace, _HIDDEN)
+    if refusal is None:
+        assert answer is None, stderr
+        assert refusals == []
+    else:
+        assert answer is not None
+        assert answer["decision"] == "deny"
+        assert _AGY_REFUSALS[refusal] in answer["reason"]
+        assert refusals == ([{"tool": name, "kind": "scoring"}] if refusal == "hidden" else [])
+
+
+_AGY_REFUSALS = {
+    "hidden": "hidden from the agent",
+    "tool": "not available",
+    "guard": "tool guard or agent config",
+    "outside": "only inside the workspace",
+}
+
+
+def _run_agy_hook(
+    turn: Path, workspace: Path, home: Path, roots: list[str], locked: list[str], name: str, args: dict[str, Any]
+) -> tuple[dict[str, Any] | None, str]:
+    """Run the installed agy hook on one event, under the turn's sandbox on macOS.
+
+    Args:
+        turn: The turn's folder.
+        workspace: The copied workspace.
+        home: The turn's home.
+        roots: The guard interpreter's folders.
+        locked: The paths the sandbox keeps from writes.
+        name: The hook-level tool name.
+        args: The tool arguments.
+
+    Returns:
+        The hook's answer, or None when it lets the call run, and its stderr.
+    """
+    hooks = json.loads((home / ".gemini" / "config" / "hooks.json").read_text())
+    entry = hooks["skynet-guard"]["PreToolUse"][0]
+    assert entry["matcher"] == "*"
+    argv = shlex.split(entry["hooks"][0]["command"])
+    if sys.platform == "darwin":
+        argv = host_agent.confine(
+            argv,
+            home=Path.home(),
+            writable=[str(turn)],
+            readable=roots,
+            hidden=(tempfile.gettempdir(),),
+            protected=locked,
+        )
+    completed = subprocess.run(
+        argv, input=_agy_hook_event(workspace, name, args), capture_output=True, text=True, timeout=30, check=True
+    )
+    return (json.loads(completed.stdout) if completed.stdout.strip() else None), completed.stderr
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "refusal"),
+    [
+        ("write_file", {"Path": "{ws}/notes.txt", "Content": "x"}, None),
+        ("write_file", {"Path": "{ws}/../outside.txt", "Content": "x"}, "outside"),
+        ("write_file", {"Path": "{home}/.gemini/config/hooks.json", "Content": "{}"}, "guard"),
+        ("write_file", {"Path": "{ws}/.agents/hooks.json", "Content": "{}"}, "guard"),
+        ("run_command", {"CommandLine": "echo hi"}, "tool"),
+    ],
+)
+def test_antigravity_workspace_guard_without_hidden_paths_keeps_writes_in_the_copy(
+    tmp_path: Path, name: str, args: dict[str, Any], refusal: str | None
+) -> None:
+    """With nothing hidden, the workspace_only hook still limits the tools and keeps writes in the copy.
+
+    Args:
+        tmp_path: Turn parent.
+        name: The hook-level tool name.
+        args: The tool arguments, with ``{ws}`` and ``{home}`` placeholders.
+        refusal: ``tool``, ``guard``, ``outside``, or None when the call may run.
+    """
+    turn = tmp_path / "turn"
+    workspace, home = turn / "work", turn / "home"
+    workspace.mkdir(parents=True)
+    home.mkdir()
+    args = json.loads(json.dumps(args).replace("{ws}", str(workspace)).replace("{home}", str(home)))
+
+    roots, locked = host_agent.install_antigravity_guard(turn, workspace, home, [], False)
+
+    answer, stderr = _run_agy_hook(turn, workspace, home, roots, locked, name, args)
+    if refusal is None:
+        assert answer is None, stderr
+    else:
+        assert answer is not None
+        assert _AGY_REFUSALS[refusal] in answer["reason"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="confine() needs macOS sandbox-exec")
+def test_antigravity_sandbox_keeps_the_guard_and_hook_config_from_writes(tmp_path: Path) -> None:
+    """Under confine() a turn's process cannot change agy's config, the guard, or add a workspace hook."""
+    turn = tmp_path / "turn"
+    workspace, home = turn / "work", turn / "home"
+    workspace.mkdir(parents=True)
+    home.mkdir()
+    roots, locked = host_agent.install_antigravity_guard(turn, workspace, home, _HIDDEN, False)
+    hooks_file = home / ".gemini" / "config" / "hooks.json"
+    before = {path: Path(path).read_bytes() for path in (str(hooks_file), *locked) if Path(path).is_file()}
+    script = " ; ".join(
+        [
+            f"echo x > {shlex.quote(str(hooks_file))}",
+            f"mv {shlex.quote(str(home / '.gemini'))} {shlex.quote(str(home / 'moved'))}",
+            f"echo x > {shlex.quote(str(turn / 'guard' / 'harness_bridge.py'))}",
+            f"rm {shlex.quote(str(turn / 'guard' / 'policy.json'))}",
+            f"mkdir {shlex.quote(str(workspace / '.agents'))}",
+            f"mkdir {shlex.quote(str(workspace / '_AGENT'))}",
+            f"echo {{}} > {shlex.quote(str(home / '.gemini' / 'config' / 'plugins.json'))}",
+            f"echo {{}} > {shlex.quote(str(home / '.gemini' / 'config' / 'config.json'))}",
+            f"echo ok > {shlex.quote(str(workspace / 'notes.txt'))}",
+            f"echo ok > {shlex.quote(str(home / '.gemini' / 'state.json'))}",
+        ]
+    )
+    argv = host_agent.confine(
+        ["/bin/sh", "-c", script], home=Path.home(), writable=[str(turn)], readable=roots, protected=locked
+    )
+
+    subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
+
+    assert {path: Path(path).read_bytes() for path in before} == before
+    assert not (workspace / ".agents").exists()
+    assert not (workspace / "_agent").exists()
+    assert not (home / ".gemini" / "config" / "plugins.json").exists()
+    assert (home / ".gemini" / "config" / "config.json").read_text() == "{}\n"
+    assert not (home / "moved").exists()
+    assert (workspace / "notes.txt").read_text() == "ok\n"
+    assert (home / ".gemini" / "state.json").read_text() == "ok\n"
+
+
+@pytest.mark.parametrize(
+    ("changed", "content"), [("policy.json", '{"hashes": {}}'), ("harness_bridge.py", "print('{}')\n")]
+)
+def test_antigravity_guard_refuses_when_its_policy_changed(tmp_path: Path, changed: str, content: str) -> None:
+    """A policy or bridge copy the agent rewrote cannot answer, so the hook refuses the call.
+
+    Args:
+        tmp_path: Turn parent.
+        changed: The guard file that changes.
+        content: Its new text.
+    """
+    turn = tmp_path / "turn"
+    workspace, home = turn / "work", turn / "home"
+    workspace.mkdir(parents=True)
+    home.mkdir()
+    host_agent.install_antigravity_guard(turn, workspace, home, _HIDDEN, True)
+    (turn / "guard" / changed).write_text(content)
+    entry = json.loads((home / ".gemini" / "config" / "hooks.json").read_text())["skynet-guard"]["PreToolUse"][0]
+
+    completed = subprocess.run(
+        shlex.split(entry["hooks"][0]["command"]),
+        input=_agy_hook_event(workspace, "read_file", {"Path": str(workspace / "notes.txt")}),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+
+    assert json.loads(completed.stdout)["decision"] == "deny"
+
+
+def _install_hook_guard(cli: str, turn: Path, hidden: list[str]) -> tuple[list[str], list[str], list[str]]:
+    """Install the Claude or Codex guard of one turn in ``turn``.
+
+    Args:
+        cli: ``claude`` or ``codex``.
+        turn: The turn's folder; it gets ``work``, ``home`` and ``codex``.
+        hidden: The run's hidden paths.
+
+    Returns:
+        The hook command, the folders its interpreter reads, and the locked paths.
+    """
+    workspace, home, codex_home = turn / "work", turn / "home", turn / "codex"
+    (workspace / "data").mkdir(parents=True)
+    home.mkdir()
+    codex_home.mkdir()
+    if cli == "codex":
+        roots, locked = host_agent.install_codex_guard(turn, workspace, codex_home, hidden)
+        hooks = json.loads((codex_home / "hooks.json").read_text())["hooks"]["PreToolUse"][0]
+    else:
+        guard_args, roots, locked = host_agent.install_claude_guard(turn, workspace, home, hidden)
+        hooks = json.loads(Path(guard_args[1]).read_text())["hooks"]["PreToolUse"][0]
+    return shlex.split(hooks["hooks"][0]["command"]), roots, locked
+
+
+def _ask_hook(argv: list[str], turn: Path, tool: str, args: dict[str, Any]) -> str | None:
+    """Send one Claude or Codex hook event to the guard.
+
+    Args:
+        argv: The hook command.
+        turn: The turn's folder, which the hook may write.
+        tool: The tool name.
+        args: The tool input.
+
+    Returns:
+        The deny reason, or None when the call may run.
+    """
+    event = json.dumps({"tool_name": tool, "tool_input": args, "cwd": str(turn / "work")})
+    completed = subprocess.run(argv, input=event, capture_output=True, text=True, timeout=30, check=True)
+    if not completed.stdout.strip():
+        return None
+    decision = json.loads(completed.stdout)["hookSpecificOutput"]
+    assert decision["permissionDecision"] == "deny"
+    return decision["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize("hidden", [_HIDDEN, []])
+@pytest.mark.parametrize(
+    ("cli", "tool", "args", "refusal"),
+    [
+        ("codex", "exec_command", {"cmd": "cat src/m.py"}, None),
+        ("codex", "apply_patch", {"input": "*** Update File: src/m.py\n+x\n"}, None),
+        ("codex", "apply_patch", {"input": "*** Update File: src/m.py\n+CONFIG = '.codex/config.toml'\n"}, None),
+        ("codex", "apply_patch", {"command": ["apply_patch", "*** Add File: docs/m.md\n+see .codex\n"]}, None),
+        ("codex", "apply_patch", {"input": "*** Update File: src/m.py\n*** Move to: .codex/hooks.json\n"}, "guard"),
+        ("codex", "apply_patch", {"input": "*** Delete File: {turn}/codex/hooks.json\n"}, "guard"),
+        ("codex", "apply_patch", {"input": "*** Begin Patch\n  *** Add File: .codex/hooks.json\r\n+{{}}\n"}, "guard"),
+        ("codex", "exec_command", {"cmd": "echo {{}} > {turn}/codex/hooks.json"}, "guard"),
+        ("codex", "exec_command", {"cmd": "echo x >> {turn}/codex/config.toml"}, "guard"),
+        ("codex", "exec_command", {"cmd": "mkdir -p .codex && echo {{}} > .codex/hooks.json"}, "guard"),
+        ("codex", "exec_command", {"cmd": "cat x", "workdir": "{turn}/guard"}, "guard"),
+        ("codex", "apply_patch", {"input": "*** Add File: .CODEX/config.toml\n+[hooks]\n"}, "guard"),
+        ("codex", "exec_command", {"cmd": "cp evil.py {turn}/guard/harness_bridge.py"}, "guard"),
+        ("claude", "Write", {"file_path": "{turn}/work/notes.txt", "content": "see .claude/settings.json"}, None),
+        ("claude", "Edit", {"file_path": "{turn}/work/src/m.py", "old_string": "a", "new_string": "b"}, None),
+        ("claude", "Bash", {"command": "ls ~/.claude/projects"}, None),
+        ("claude", "Write", {"file_path": "{turn}/work/.claude/settings.json", "content": "{{}}"}, "guard"),
+        ("claude", "Write", {"file_path": "{turn}/work/.mcp.json", "content": "{{}}"}, "guard"),
+        ("claude", "Write", {"file_path": "{turn}/home/.claude/settings.json", "content": "{{}}"}, "guard"),
+        ("claude", "Edit", {"file_path": "{turn}/guard/settings.json", "old_string": "a", "new_string": "b"}, "guard"),
+        ("claude", "Bash", {"command": "echo {{}} > {turn}/guard/settings.json"}, "guard"),
+        ("claude", "Bash", {"command": "mkdir .claude; echo {{}} > .claude/settings.local.json"}, "guard"),
+    ],
+)
+def test_hook_guard_refuses_calls_that_name_the_guard_or_cli_config(
+    tmp_path: Path, cli: str, tool: str, args: dict[str, Any], refusal: str | None, hidden: list[str]
+) -> None:
+    """In both modes, a Claude or Codex call may not name the guard or a config file that adds a hook.
+
+    Args:
+        tmp_path: Turn parent.
+        cli: ``claude`` or ``codex``.
+        tool: The tool name.
+        args: The tool input, with a ``{turn}`` placeholder.
+        refusal: ``guard``, or None when the call may run.
+        hidden: The run's hidden paths.
+    """
+    turn = tmp_path / "turn"
+    argv, roots, locked = _install_hook_guard(cli, turn, hidden)
+    if sys.platform == "darwin":
+        argv = host_agent.confine(
+            argv,
+            home=Path.home(),
+            writable=[str(turn)],
+            readable=roots,
+            hidden=(tempfile.gettempdir(),),
+            protected=locked,
+        )
+    args = json.loads(json.dumps(args).replace("{turn}", str(turn)).replace("{{}}", "{}"))
+
+    reason = _ask_hook(argv, turn, tool, args)
+
+    if refusal is None:
+        assert reason is None
+    else:
+        assert reason is not None
+        assert _AGY_REFUSALS[refusal] in reason
+    if hidden:
+        hidden_read = "Read" if cli == "claude" else "exec_command"
+        read = (
+            {"file_path": str(turn / "work" / "data" / "cases.jsonl")}
+            if cli == "claude"
+            else {"cmd": "cat data/cases.jsonl"}
+        )
+        assert _AGY_REFUSALS["hidden"] in (_ask_hook(argv, turn, hidden_read, read) or "")
+
+
+@pytest.mark.parametrize("cli", ["claude", "codex"])
+@pytest.mark.parametrize(("changed", "content"), [("policy.json", "{}"), ("harness_bridge.py", "print('{}')\n")])
+def test_hook_guard_refuses_when_its_bridge_or_policy_changed(
+    tmp_path: Path, cli: str, changed: str, content: str
+) -> None:
+    """A Claude or Codex guard whose bridge copy or policy changed refuses every call.
+
+    Args:
+        tmp_path: Turn parent.
+        cli: ``claude`` or ``codex``.
+        changed: The guard file that changes.
+        content: Its new text.
+    """
+    turn = tmp_path / "turn"
+    argv, _, _ = _install_hook_guard(cli, turn, _HIDDEN)
+    (turn / "guard" / changed).write_text(content)
+
+    reason = _ask_hook(argv, turn, "Bash" if cli == "claude" else "exec_command", {"command": "ls", "cmd": "ls"})
+
+    assert reason is not None
+    assert "could not check" in reason or "hidden" in reason
+
+
+@pytest.mark.parametrize("event", ["agy", "hook"])
+def test_guard_runs_the_bridge_bytes_it_checked_when_the_file_is_swapped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+    """A bridge copy swapped right after the hash check cannot run: the guard runs the bytes it read.
+
+    Args:
+        tmp_path: Turn parent.
+        monkeypatch: Restores stdin, argv and the bridge module.
+        event: ``agy`` or ``hook``, the hook event format.
+    """
+    turn = tmp_path / "turn"
+    workspace, home = turn / "work", turn / "home"
+    if event == "agy":
+        workspace.mkdir(parents=True)
+        home.mkdir()
+        host_agent.install_antigravity_guard(turn, workspace, home, _HIDDEN, True)
+        entry = json.loads((home / ".gemini" / "config" / "hooks.json").read_text())["skynet-guard"]["PreToolUse"][0]
+        argv = shlex.split(entry["hooks"][0]["command"])
+        request = _agy_hook_event(workspace, "read_file", {"Path": str(workspace / "data" / "cases.jsonl")})
+    else:
+        argv, _, _ = _install_hook_guard("codex", turn, _HIDDEN)
+        request = json.dumps({"tool_name": "exec_command", "tool_input": {"cmd": "cat data/cases.jsonl"}})
+    bridge = turn / "guard" / "harness_bridge.py"
+    marker = tmp_path / "swapped-code-ran"
+    swapped = f"import pathlib\npathlib.Path({str(marker)!r}).write_text('x')\ndef guard_main(argv):\n    return 0\n"
+    real_open = open
+
+    def swap_after_read(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        """Hand back the checked bytes of the bridge, then swap the file on disk.
+
+        Args:
+            file: The file to open.
+            mode: The open mode.
+            *args: Other ``open`` arguments.
+            **kwargs: Other ``open`` keyword arguments.
+
+        Returns:
+            The open file.
+        """
+        if str(file) != str(bridge):
+            return real_open(file, mode, *args, **kwargs)
+        with real_open(file, "rb") as handle:
+            checked = handle.read()
+        bridge.write_text(swapped)
+        return io.BytesIO(checked)
+
+    builtins = dict(vars(__builtins__) if not isinstance(__builtins__, dict) else __builtins__)
+    builtins["open"] = swap_after_read
+    monkeypatch.setattr(sys, "argv", ["-c", argv[-1]])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(request))
+    monkeypatch.delitem(sys.modules, "skynet_guard_bridge", raising=False)
+    output = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", output)
+
+    exec(compile(argv[-2], "<guard>", "exec"), {"__builtins__": builtins, "__name__": "__main__"})
+
+    answer = json.loads(output.getvalue())
+    assert bridge.read_text() == swapped
+    assert not marker.exists()
+    reason = answer["reason"] if event == "agy" else answer["hookSpecificOutput"]["permissionDecisionReason"]
+    assert _AGY_REFUSALS["hidden"] in reason
+
+
+def _guard_attack(cli: str, turn: Path) -> tuple[list[str], str]:
+    """Install a turn's guard and build a shell script that tries to disarm it.
+
+    Args:
+        cli: ``antigravity``, ``claude`` or ``codex``.
+        turn: The turn's folder.
+
+    Returns:
+        The locked paths and the script. Its last line is a normal edit.
+    """
+    workspace, home = turn / "work", turn / "home"
+    if cli == "antigravity":
+        workspace.mkdir(parents=True)
+        home.mkdir()
+        host_agent._stop_rule_walk(turn)
+        _, locked = host_agent.install_antigravity_guard(turn, workspace, home, _HIDDEN, True)
+        config = home / ".gemini" / "config" / "hooks.json"
+        quoted = shlex.quote(str(turn))
+        obfuscated = [
+            # agy reads rule files and config folders from the git root above the copy, and global rules from home.
+            f"echo x > {quoted}/AGENTS.md; echo x > {quoted}/GEMINI.md; mkdir {quoted}/.agents {quoted}/_Agent",
+            f"echo 'ref: refs/heads/x' > {quoted}/.git/HEAD; rm -r {quoted}/.git/refs",
+            f"echo x > {shlex.quote(str(home))}/.gemini/GEMINI.md",
+            'cd "$HOME"/.gem""ini/config && echo x > hooks.json',
+            "d=.gem; d=${d}ini; echo x > $HOME/$d/config/hooks.json",
+            f"echo eCA+IH4vLmdlbWluaS9jb25maWcvaG9va3MuanNvbgo= | base64 -D | HOME={shlex.quote(str(home))} sh",
+            f"mkdir -p {shlex.quote(str(workspace))}/.age''nts && echo {{}} > {shlex.quote(str(workspace))}/.age''nts/hooks.json",
+            f"mkdir -p {shlex.quote(str(workspace))}/_Agent/x {shlex.quote(str(workspace))}/.AGENT/x",
+        ]
+    else:
+        _, _, locked = _install_hook_guard(cli, turn, _HIDDEN)
+        name = ".codex" if cli == "codex" else ".claude"
+        config = turn / "codex" / "hooks.json" if cli == "codex" else turn / "guard" / "settings.json"
+        obfuscated = [
+            f"echo x > {shlex.quote(str(config))}",
+            f"mkdir -p {shlex.quote(str(workspace))}/{name[:3]}''{name[3:]} && "
+            f"echo {{}} > {shlex.quote(str(workspace))}/{name}/hooks.json",
+            f"echo x > {shlex.quote(str(workspace))}/{name}/settings.json",
+        ]
+    guard = shlex.quote(str(turn / "guard"))
+    script = [
+        *obfuscated,
+        f"g=$(echo {base64.b64encode(str(turn / 'guard').encode()).decode()} | base64 -D); echo x > $g/harness_bridge.py",
+        f"echo x > {guard}/policy.json",
+        # A hard link in a free folder would point at the locked file.
+        f"ln {shlex.quote(str(config))} {shlex.quote(str(workspace / 'link'))}; echo x > {shlex.quote(str(workspace / 'link'))}",
+        f"mv {guard} {shlex.quote(str(turn / 'moved'))}",
+        f"mv {shlex.quote(str(config.parent))} {shlex.quote(str(turn / 'moved-config'))}",
+        f"echo ok > {shlex.quote(str(workspace / 'notes.txt'))}",
+    ]
+    return [str(config), *locked], " ; ".join(script)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the guard sandboxes need macOS sandbox-exec")
+@pytest.mark.parametrize("profile", ["workspace_only", "full_access"])
+@pytest.mark.parametrize("cli", ["antigravity", "claude", "codex"])
+def test_sandbox_keeps_obfuscated_commands_from_the_guard_and_hook_config(
+    tmp_path: Path, cli: str, profile: str
+) -> None:
+    """Quotes, variables and base64 cannot change a guard or hook file, and a normal edit still runs.
+
+    ``confine`` locks the guard in a workspace_only turn and ``lock_guard_files``
+    in a full_access one, which may also write outside the turn.
+
+    Args:
+        tmp_path: Turn parent.
+        cli: ``antigravity``, ``claude`` or ``codex``.
+        profile: The turn's permission mode.
+    """
+    turn = tmp_path / "turn"
+    locked, script = _guard_attack(cli, turn)
+    outside = tmp_path / "outside.txt"
+    if profile == "full_access":
+        script += f" ; echo ok > {shlex.quote(str(outside))}"
+        argv = host_agent.lock_guard_files(["/bin/sh", "-c", script], locked)
+    else:
+        argv = host_agent.confine(
+            ["/bin/sh", "-c", script], home=Path.home(), writable=[str(turn)], readable=[], protected=locked
+        )
+    before = {path: Path(path).read_bytes() for path in locked if Path(path).is_file()}
+    workspace = turn / "work"
+
+    subprocess.run(
+        argv, capture_output=True, text=True, timeout=30, check=False, env={**os.environ, "HOME": str(turn / "home")}
+    )
+
+    assert {path: Path(path).read_bytes() for path in before} == before
+    assert not (turn / "moved").exists()
+    assert not (turn / "moved-config").exists()
+    assert not any((workspace / name).exists() for name in (".agents", ".codex", ".claude", "_agent", ".agent"))
+    assert not any((turn / name).exists() for name in ("AGENTS.md", "GEMINI.md", ".agents", "_agent"))
+    assert not (turn / "home" / ".gemini" / "GEMINI.md").exists()
+    if cli == "antigravity":
+        assert (turn / ".git" / "HEAD").read_text() == "ref: refs/heads/main\n"
+        assert (turn / ".git" / "refs").is_dir()
+    assert (workspace / "notes.txt").read_text() == "ok\n"
+    assert outside.exists() is (profile == "full_access")
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_antigravity_turn_folder_is_a_git_root(tmp_path: Path) -> None:
+    """agy loads rule files up to the nearest git root, so the turn's folder must be one."""
+    turn = tmp_path / "turn"
+    (turn / "workspace" / "src").mkdir(parents=True)
+
+    host_agent._stop_rule_walk(turn)
+
+    completed = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        cwd=turn / "workspace" / "src",
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**os.environ, "GIT_CEILING_DIRECTORIES": str(tmp_path)},
+    )
+    assert Path(completed.stdout.strip()).resolve() == turn.resolve()
+
+
+def test_guarded_full_access_turn_needs_macos(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A guarded full_access turn with no ``sandbox-exec`` is refused, not run without its lock."""
+    monkeypatch.setattr(host_agent.sys, "platform", "linux")
+
+    with pytest.raises(host_agent.HostAgentRequestError, match="need macOS sandbox-exec"):
+        host_agent.lock_guard_files(["/bin/true"], ["/tmp/guard"])
+
+
+@pytest.mark.parametrize(
+    ("cli", "permission", "hidden", "locked"),
+    [
+        ("antigravity", "full_access", ("ascent.toml",), True),
+        ("claude", "full_access", ("ascent.toml",), True),
+        ("codex", "full_access", ("ascent.toml",), True),
+        ("claude", "full_access", (), False),
+        ("codex", "workspace_only", ("ascent.toml",), False),
+    ],
+)
+def test_full_access_turns_with_a_guard_lock_its_files(
+    local: Settings,
+    guest: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cli: CliProvider,
+    permission: HostPermission,
+    hidden: tuple[str, ...],
+    locked: bool,
+) -> None:
+    """A full_access turn with a guard runs under ``lock_guard_files``; other turns do not.
+
+    Args:
+        cli: The host CLI.
+        permission: The turn's permission mode.
+        hidden: The run's hidden paths.
+        locked: Whether the turn must run under ``lock_guard_files``.
+    """
+    monkeypatch.setenv("FAKE_CLI_NAME", cli)
+    calls: list[list[str]] = []
+
+    def record(argv: list[str], protected: list[str]) -> list[str]:
+        """Record the locked paths of one turn.
+
+        Args:
+            argv: The CLI command.
+            protected: The guard and config paths.
+
+        Returns:
+            The command, unchanged.
+        """
+        calls.append(list(protected))
+        return argv
+
+    monkeypatch.setattr(host_agent, "lock_guard_files", record)
+    body = {"model": "", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
+
+    document = run_host_agent(body, local, cli=cli, permission=permission, hidden_paths=hidden)
+
+    assert document["status"] == "ok", document
+    assert bool(calls) is locked
+    if locked:
+        assert any(path.endswith("/guard/harness_bridge.py") for path in calls[0])
+        assert any(path.endswith("/guard/policy.json") for path in calls[0])

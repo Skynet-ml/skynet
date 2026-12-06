@@ -1,7 +1,7 @@
 """Guest side of a host-CLI proposer turn: ship the workspace out, apply the result.
 
-In local mode a proposer can run on the user's own coding CLI (Codex or Claude
-Code) instead of inside the sandbox. This shim is the proposer
+In local mode a proposer can run on the user's own coding CLI (Codex, Claude
+Code or Antigravity) instead of inside the sandbox. This shim is the proposer
 command the sandbox runs. It packs the current workspace, sends it to the
 parent's ``/v1/_host_agent`` capability with the token the parent minted for
 this proposer, and writes the tree that comes back over the workspace. The parent runs the CLI in a copy,
@@ -37,8 +37,10 @@ EXCLUDED_TOP_LEVEL = frozenset({".app", ".app-bridge"})
 # Project config the host CLIs load (settings, hooks, MCP servers, skills).
 # It never leaves the sandbox, so guest code cannot run on the Mac through it.
 AGENT_CONFIG_NAMES = frozenset({".claude", ".codex", ".factory", ".agents", ".mcp.json", "CLAUDE.local.md"})
-# The rendered system context of each CLI's turn. The host CLIs run with their own
-# project-file loading off, so the parent puts this file into the prompt instead.
+# The rendered system context of each CLI's turn. Codex and Claude Code run with
+# their project-file loading off, so the parent puts this file into the prompt
+# instead. agy has no flag that turns it off: it reads AGENTS.md (and GEMINI.md)
+# in the workspace itself, so its prompt gets no copy.
 INSTRUCTIONS_FILES = {"codex": "AGENTS.md", "claude": "CLAUDE.md"}
 # Skill folders that an engine can write. They are agent
 # config, so they stay here, but the prompt points the proposer at them.

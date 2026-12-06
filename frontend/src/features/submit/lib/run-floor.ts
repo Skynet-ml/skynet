@@ -683,9 +683,9 @@ export function runModels(
     ...extraReflectionModels,
   ].find((model) => model?.name === name);
   const cli = isLocalMode()
-    ? name?.replace(/^\/+|\/+$/g, "").match(/^subscription\/(codex|claude)\/+[^/]/)?.[1]
+    ? name?.replace(/^\/+|\/+$/g, "").match(/^subscription\/(codex|claude|antigravity)\/+[^/]/)?.[1]
     : undefined;
-  const subscriptionCli = cli === "codex" || cli === "claude" ? cli : undefined;
+  const subscriptionCli = cli === "codex" || cli === "claude" || cli === "antigravity" ? cli : undefined;
   const metric =
     legacyMetricModel ??
     (name

@@ -25,7 +25,7 @@ export interface ModelConfig {
   byok_provider?: string | null;
   // The CLI whose subscription runs the model; required when token_source is
   // "subscription" (local desktop build only).
-  cli_provider?: "codex" | "claude" | null;
+  cli_provider?: "codex" | "claude" | "antigravity" | null;
   base_url?: string | null;
   temperature?: number | null;
   max_tokens?: number | null;
@@ -451,7 +451,7 @@ export interface BlackboxProposer {
   ralph?: boolean;
   // Local desktop build only: run the proposer as this signed-in CLI on the
   // host, confined to the run workspace unless the user grants full access.
-  host_cli?: "codex" | "claude" | null;
+  host_cli?: "codex" | "claude" | "antigravity" | null;
   // True when the server filled in host_cli, so a repository's [proposer]
   // entry still applies. A picked host_cli replaces it.
   host_cli_auto?: boolean;

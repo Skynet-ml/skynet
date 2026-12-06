@@ -9,6 +9,7 @@ import stat
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -136,7 +137,10 @@ def test_login_that_exits_cleanly_without_a_url_is_an_error(tmp_path: Path) -> N
 
 
 def test_login_commands_are_a_fixed_allowlist() -> None:
-    """Only the two known CLIs have a sign-in command, and each command has fixed arguments."""
+    """Only Claude Code and Codex have a sign-in command, and each command has fixed arguments.
+
+    agy has no login command, and its sign-in screen needs a real terminal.
+    """
     assert cli_login.LOGIN_ARGS == {"claude": ["auth", "login"], "codex": ["login"]}
 
 
@@ -160,8 +164,15 @@ def test_codex_login_runs_codex_login_only(tmp_path: Path) -> None:
     assert [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] == [["login"]]
 
 
-def test_an_unknown_cli_starts_nothing(tmp_path: Path) -> None:
-    """A CLI id outside the allowlist raises before any process starts."""
-    with pytest.raises(KeyError):
-        cli_login.start_cli_login("sh", Settings(), url_wait=0)  # type: ignore[arg-type]
+def test_a_cli_with_no_login_command_starts_nothing(tmp_path: Path) -> None:
+    """agy, or a CLI id outside the allowlist, gets an error before any process starts."""
+    log = tmp_path / "agy.log"
+    script = tmp_path / "agy"
+    script.write_text(f"#!{sys.executable}\nopen({str(log)!r}, 'w').write('ran')\n", encoding="utf-8")
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    error = {"status": "error", "url": None, "seconds_left": None}
+    assert cli_login.start_cli_login("antigravity", Settings(antigravity_bin=str(script)), url_wait=0) == error
+    unknown: Any = "sh"
+    assert cli_login.start_cli_login(unknown, Settings(), url_wait=0) == error
     assert cli_login._logins == {}
+    assert not log.exists()

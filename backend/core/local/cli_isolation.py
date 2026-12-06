@@ -12,6 +12,15 @@ the subscription login:
 * ``claude``: the real config directory (its macOS Keychain login does not work
   from another one), with flags that load no settings, MCP servers or slash
   commands. Never ``--bare``: it ignores the subscription login.
+* ``antigravity``: a temporary ``HOME`` (see :func:`.cli_probe.antigravity_home`)
+  that holds only a link to the macOS keychains with the Google sign-in, plus
+  inline ``--settings`` that put agy in ``strict`` tool permission with every
+  action denied, and ``--disable-slash-commands``. agy has no flag that skips
+  user rules, hooks or MCP servers; they all live under ``~/.gemini``, so the
+  new home leaves them out. agy always lists its built-in tools in the
+  ``init`` event, so the runner checks the permission mode there and stops
+  the call at the first tool step (see
+  :func:`core.billing.cli_runners.run_antigravity`).
 
 Any other CLI is refused. Droid was removed (SKY-144): it has no flag that skips
 the user's hooks, MCP servers, config or rules, and it always keeps one tool on.
@@ -31,6 +40,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import json
 import os
 import shutil
 import tempfile
@@ -39,7 +49,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .cli_catalog import CliProvider
-from .cli_probe import cli_child_env
+from .cli_probe import ANTIGRAVITY_SETTINGS, antigravity_home, cli_child_env
 
 CLAUDE_ARGS = (
     "--strict-mcp-config",
@@ -62,6 +72,9 @@ CODEX_ARGS = (
     "skills.include_instructions=false",
 )
 """``codex exec`` flags: no ``config.toml``, rules, session files, MCP servers, ``AGENTS.md`` or skill list."""
+
+ANTIGRAVITY_ARGS = ("--settings", json.dumps(ANTIGRAVITY_SETTINGS), "--disable-slash-commands")
+"""``agy`` print-mode flags: every tool denied, and no slash commands, so a prompt never runs a CLI command."""
 
 CODEX_AUTH_FILE = "auth.json"
 _LOCK_SUFFIX = ".skynet.lock"
@@ -189,23 +202,31 @@ def _codex(root: Path, env: dict[str, str]) -> list[_Credential]:
 
 
 @contextlib.contextmanager
-def isolated_cli(cli: CliProvider, *, base_env: Mapping[str, str] | None = None) -> Iterator[CliIsolation]:
+def isolated_cli(
+    cli: CliProvider, *, base_env: Mapping[str, str] | None = None, antigravity_root: Path | None = None
+) -> Iterator[CliIsolation]:
     """Give one CLI call an environment and flags without the user's personal setup.
 
     Args:
         cli: The CLI that runs inside the block.
         base_env: The environment to start from; ``os.environ`` by default.
+        antigravity_root: For ``antigravity``, a new folder to make the home
+            in, which the caller removes; a temporary folder by default.
 
     Yields:
         The allow-listed environment and the flags to add to the
         CLI's command. Temporary homes exist until the block ends.
 
     Raises:
-        ValueError: If ``cli`` is not ``claude`` or ``codex``.
+        ValueError: If ``cli`` is not ``claude``, ``codex`` or ``antigravity``.
     """
-    if cli not in ("claude", "codex"):
-        raise ValueError(f"No isolated setup for CLI {cli!r}; only claude and codex are supported")
+    if cli not in ("claude", "codex", "antigravity"):
+        raise ValueError(f"No isolated setup for CLI {cli!r}; only claude, codex and antigravity are supported")
     source = os.environ if base_env is None else base_env
+    if cli == "antigravity":
+        with antigravity_home(source, antigravity_root) as env:
+            yield CliIsolation(env=env, args=ANTIGRAVITY_ARGS)
+        return
     env = cli_child_env(source)
     if cli == "claude":
         yield CliIsolation(env=env, args=CLAUDE_ARGS)
