@@ -330,7 +330,9 @@ def _locked_chat(session: Session, conversation_id: str) -> AgentConversationMod
     Returns:
         The chat, or ``None`` when it does not exist.
     """
-    return session.get(AgentConversationModel, conversation_id, with_for_update={"key_share": True})
+    # ``read`` is needed: ``key_share`` alone compiles to FOR NO KEY UPDATE,
+    # which blocks every plain update of the chat.
+    return session.get(AgentConversationModel, conversation_id, with_for_update={"read": True, "key_share": True})
 
 
 def _own_chat(session: Session, username: str, conversation_id: str) -> None:
