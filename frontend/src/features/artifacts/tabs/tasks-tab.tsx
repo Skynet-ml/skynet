@@ -16,16 +16,13 @@ import type { TabContext, TabProps, TabView } from "./registry";
  *   prompt: The prompt for the agent.
  *
  * Returns:
- *   The action, or undefined when the pane cannot reach the agent. The action sends
- *   once; a second call does nothing, so a double click sends one paid turn.
+ *   The action, or undefined when the pane cannot reach the agent. Each call sends a
+ *   paid agent turn, so the caller disables its button after the first click.
  */
 export function askAgent(ctx: TabContext, prompt: () => string): (() => void) | undefined {
   const send = ctx.onSendError;
   if (!send) return undefined;
-  let sent = false;
   return () => {
-    if (sent) return;
-    sent = true;
     send(prompt());
     ctx.onShowChat?.();
   };
@@ -50,6 +47,8 @@ export const tasksTab: TabView = {
   Body: ({ ctx }: TabProps) => (
     <div className="flex min-h-0 flex-1 flex-col">
       <JobsTab
+        // A new chat gets a fresh filter and a fresh ask button.
+        key={ctx.conversationId ?? "new"}
         jobs={ctx.background.jobs}
         runs={ctx.background.runs}
         detailId={ctx.jobDetail}

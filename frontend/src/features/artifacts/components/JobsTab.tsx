@@ -538,9 +538,19 @@ function TasksHeader({
   );
 }
 
-function EmptyState({ text, action, onAction }: { text: string; action: string; onAction?: () => void }) {
-  // The ask action sends a paid agent turn, so one empty state sends it once.
+/**
+ * Show one line and an optional action, which runs once and then disables its button.
+ *
+ * Args:
+ *   text: The line.
+ *   action: The button label.
+ *   onAction: The action; without it no button shows.
+ */
+export function EmptyState({ text, action, onAction }: { text: string; action: string; onAction?: () => void }) {
+  // The ask action sends a paid agent turn, so one empty state sends it once. The ref also stops
+  // a second click that arrives before React renders the disabled button.
   const [used, setUsed] = React.useState(false);
+  const sent = React.useRef(false);
   return (
     <div data-empty className="flex flex-col items-start gap-2 p-1">
       <p className="text-sm text-muted-foreground">{text}</p>
@@ -550,6 +560,8 @@ function EmptyState({ text, action, onAction }: { text: string; action: string; 
           size="xs"
           disabled={used}
           onClick={() => {
+            if (sent.current) return;
+            sent.current = true;
             setUsed(true);
             onAction();
           }}

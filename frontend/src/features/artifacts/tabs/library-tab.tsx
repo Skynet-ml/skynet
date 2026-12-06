@@ -6,39 +6,11 @@ import { msg } from "@/shared/lib/messages";
 import { Books } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 
+import { EmptyState } from "../components/JobsTab";
 import { LibraryList } from "../components/LibraryList";
 import { ShareNotice } from "../components/ShareNotice";
 import type { TabProps, TabView } from "./registry";
 import { askAgent } from "./tasks-tab";
-
-/**
- * Show the empty library line and its ask action.
- *
- * Args:
- *   ask: The ask action, or undefined when the pane cannot reach the agent.
- */
-function LibraryEmpty({ ask }: { ask?: () => void }) {
-  // The ask action sends a paid agent turn, so one empty state sends it once.
-  const [used, setUsed] = React.useState(false);
-  return (
-    <div data-empty className="flex flex-col items-start gap-2 p-4">
-      <p className="text-sm text-muted-foreground">{msg("artifacts.library.empty_all.text")}</p>
-      {ask && (
-        <Button
-          variant="outline"
-          size="xs"
-          disabled={used}
-          onClick={() => {
-            setUsed(true);
-            ask();
-          }}
-        >
-          {msg("artifacts.library.empty_all.ask")}
-        </Button>
-      )}
-    </div>
-  );
-}
 
 /**
  * The Library tab: the user's UI library and received shares, with a dot for a
@@ -79,7 +51,15 @@ export const libraryTab: TabView = {
     }
     if (none)
       return (
-        <LibraryEmpty ask={askAgent(ctx, () => msg("artifacts.library.empty_all.ask_prompt"))} />
+        <div className="p-3">
+          <EmptyState
+            // A new chat gets a fresh ask button.
+            key={ctx.conversationId ?? "new"}
+            text={msg("artifacts.library.empty_all.text")}
+            action={msg("artifacts.library.empty_all.ask")}
+            onAction={askAgent(ctx, () => msg("artifacts.library.empty_all.ask_prompt"))}
+          />
+        </div>
       );
     return (
       <div className="flex min-h-0 flex-1 flex-col">

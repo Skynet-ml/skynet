@@ -400,6 +400,55 @@ void it("shows one line and one action for a chat with no tasks and for an empty
   await view.unmount();
 });
 
+void it("gives a new chat a fresh ask button and resets the filter to All", async () => {
+  libraryReads = "ok";
+  const prompts: string[] = [];
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const show = async (chat: string) => {
+    await act(async () =>
+      root.render(
+        <PaneHost changes={<p>{CHANGES}</p>} conversationId={chat} onSendError={(p) => prompts.push(p)} />,
+      ),
+    );
+    await flush();
+    await flush();
+  };
+  const askButton = () => host.querySelector<HTMLButtonElement>("[data-empty] button");
+  await show("c1");
+  await act(async () => tabButton(host)!.click());
+  await act(async () => askButton()!.click());
+  assert.equal(askButton()?.disabled, true);
+  await show("c2");
+  assert.equal(tabButton(host)?.getAttribute("aria-current"), "true", "the Tasks tab stays open");
+  assert.equal(askButton()?.disabled, false, "the new chat's ask button is enabled");
+
+  const library = () =>
+    [...host.querySelectorAll<HTMLButtonElement>('[role="group"] button')].find((b) =>
+      b.textContent?.startsWith(msg("artifacts.library.tab")),
+    )!;
+  await act(async () => library().click());
+  await act(async () => askButton()!.click());
+  assert.equal(askButton()?.disabled, true);
+  await show("c3");
+  assert.equal(askButton()?.disabled, false, "the library ask button is enabled for the new chat");
+  assert.equal(prompts.length, 2);
+
+  jobs = [job("j1")];
+  runs = [run("r1")];
+  await show("c4");
+  await act(async () => tabButton(host)!.click());
+  await flush();
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-filter="jobs"]')!.click());
+  assert.deepEqual(rowIds(host), ["job:j1"]);
+  await show("c5");
+  assert.equal(host.querySelector('[data-filter="all"]')?.getAttribute("aria-pressed"), "true");
+  assert.deepEqual(rowIds(host).sort(), ["job:j1", "run:r1"]);
+  await act(async () => root.unmount());
+  host.remove();
+});
+
 void it("shows no ask action until the lists load, and a Retry when a read fails", async () => {
   listsFail = true;
   const prompts: string[] = [];

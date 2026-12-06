@@ -537,7 +537,7 @@ export function useUiLibrary(enabled = true): UiLibrary {
     return () => {
       live = false;
     };
-  }, [enabled, tick, artifactTick]);
+  }, [enabled, tick, artifactTick, failed]);
   React.useEffect(() => {
     if (!enabled) return;
     // A share from another account arrives with no event here, so a return to the tab reads again.
