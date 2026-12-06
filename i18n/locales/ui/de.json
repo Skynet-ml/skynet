@@ -1122,6 +1122,7 @@
   "agent.tool.launch_optimization.confirm": "Starten",
   "agent.tool.chat_tab.error.chat_not_found": "Dieser Chat ist noch nicht gespeichert und hat daher keine Tabs.",
   "agent.tool.chat_tab.error.unknown_tab_kind": "Diesen Tab gibt es nicht.",
+  "agent.tool.chat_tab.error.unexpected_ref": "Dieser Tab nimmt keine Referenz an.",
   "agent.tool.chat_tab.error.dataset_not_found": "Sie haben keinen Zugriff auf diesen Datensatz.",
   "agent.tool.chat_tab.error.artifact_not_found": "Dieses Artefakt ist nicht in Ihrem Arbeitsbereich.",
   "agent.tool.chat_tab.error.clone_not_found": "Der zu kopierende Lauf wurde nicht gefunden.",

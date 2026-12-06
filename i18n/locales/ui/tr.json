@@ -1122,6 +1122,7 @@
   "agent.tool.launch_optimization.confirm": "Başlat",
   "agent.tool.chat_tab.error.chat_not_found": "Bu sohbet henüz kaydedilmedi, bu yüzden sekmesi yok.",
   "agent.tool.chat_tab.error.unknown_tab_kind": "Bu sekme yok.",
+  "agent.tool.chat_tab.error.unexpected_ref": "Bu sekme bir referans almaz.",
   "agent.tool.chat_tab.error.dataset_not_found": "Bu veri kümesine erişiminiz yok.",
   "agent.tool.chat_tab.error.artifact_not_found": "Bu yapıt çalışma alanınızda değil.",
   "agent.tool.chat_tab.error.clone_not_found": "Kopyalanacak çalıştırma bulunamadı.",

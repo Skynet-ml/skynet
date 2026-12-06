@@ -1122,6 +1122,7 @@
   "agent.tool.launch_optimization.confirm": "启动",
   "agent.tool.chat_tab.error.chat_not_found": "此对话尚未保存，因此没有标签页。",
   "agent.tool.chat_tab.error.unknown_tab_kind": "此标签页不存在。",
+  "agent.tool.chat_tab.error.unexpected_ref": "此标签页不接受引用。",
   "agent.tool.chat_tab.error.dataset_not_found": "你无权访问此数据集。",
   "agent.tool.chat_tab.error.artifact_not_found": "此工件不在你的工作区中。",
   "agent.tool.chat_tab.error.clone_not_found": "未找到要复制的运行。",

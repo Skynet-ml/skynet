@@ -21,6 +21,7 @@ import { StatusBadge, StatusDot } from "@/shared/ui/status-badge";
 import { resultErrorText, resultObject } from "../lib/setup-tool-results";
 import { getCallLabel, getToolMeta } from "../lib/tool-meta";
 import {
+  chatTabAction,
   flatPairs,
   githubFile,
   githubItem,
@@ -29,7 +30,6 @@ import {
   linkHref,
   logLines,
   numberedFile,
-  chatTabAction,
   openedTarget,
   plainLines,
   registryGroups,
@@ -1133,6 +1133,7 @@ export function OpenPageCard({ call }: { call: AgentToolCall }) {
 const CHAT_TAB_ERRORS: Record<string, () => string> = {
   chat_not_found: () => msg("agent.tool.chat_tab.error.chat_not_found"),
   unknown_tab_kind: () => msg("agent.tool.chat_tab.error.unknown_tab_kind"),
+  unexpected_ref: () => msg("agent.tool.chat_tab.error.unexpected_ref"),
   dataset_not_found: () => msg("agent.tool.chat_tab.error.dataset_not_found"),
   artifact_not_found: () => msg("agent.tool.chat_tab.error.artifact_not_found"),
   clone_not_found: () => msg("agent.tool.chat_tab.error.clone_not_found"),

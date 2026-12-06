@@ -1470,6 +1470,7 @@
   "agent.tool.launch_optimization.confirm": "啟動",
   "agent.tool.chat_tab.error.chat_not_found": "呢個對話仲未儲存，所以冇分頁。",
   "agent.tool.chat_tab.error.unknown_tab_kind": "呢個分頁唔存在。",
+  "agent.tool.chat_tab.error.unexpected_ref": "呢個分頁唔接受引用。",
   "agent.tool.chat_tab.error.dataset_not_found": "你冇權限存取呢個數據集。",
   "agent.tool.chat_tab.error.artifact_not_found": "呢個工件唔喺你嘅工作區。",
   "agent.tool.chat_tab.error.clone_not_found": "搵唔到要複製嘅執行。",

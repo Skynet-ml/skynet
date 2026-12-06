@@ -1122,6 +1122,7 @@
   "agent.tool.launch_optimization.confirm": "Запустити",
   "agent.tool.chat_tab.error.chat_not_found": "Цей чат ще не збережено, тому в нього немає вкладок.",
   "agent.tool.chat_tab.error.unknown_tab_kind": "Такої вкладки немає.",
+  "agent.tool.chat_tab.error.unexpected_ref": "Ця вкладка не приймає посилання.",
   "agent.tool.chat_tab.error.dataset_not_found": "У вас немає доступу до цього набору даних.",
   "agent.tool.chat_tab.error.artifact_not_found": "Цього артефакту немає у вашому робочому просторі.",
   "agent.tool.chat_tab.error.clone_not_found": "Запуск для копіювання не знайдено.",

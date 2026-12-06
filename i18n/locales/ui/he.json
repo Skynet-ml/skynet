@@ -650,6 +650,7 @@
   "agent.tool.launch_optimization.confirm": "הרצה",
   "agent.tool.chat_tab.error.chat_not_found": "הצ'אט הזה עוד לא נשמר, ולכן אין לו לשוניות.",
   "agent.tool.chat_tab.error.unknown_tab_kind": "הלשונית הזו לא קיימת.",
+  "agent.tool.chat_tab.error.unexpected_ref": "הלשונית הזו לא מקבלת הפניה.",
   "agent.tool.chat_tab.error.dataset_not_found": "אין לך גישה למאגר הנתונים הזה.",
   "agent.tool.chat_tab.error.artifact_not_found": "התוצר הזה לא נמצא בסביבת העבודה שלך.",
   "agent.tool.chat_tab.error.clone_not_found": "ההרצה להעתקה לא נמצאה.",

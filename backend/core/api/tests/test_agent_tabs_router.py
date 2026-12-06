@@ -197,6 +197,12 @@ def test_open_tab_refuses_unknown_kind_unread_data_and_foreign_artifact(client: 
     assert _open(client, kind="artifact", ref="bad\x00id") == {"status": "error", "code": "artifact_not_found"}
 
 
+@pytest.mark.parametrize("kind", ["setup", "tasks", "changes", "library"])
+def test_open_tab_refuses_a_ref_on_a_kind_that_takes_none(client: TestClient, kind: str) -> None:
+    """A kind with no ref cannot carry an id the tool never checked, such as another user's run."""
+    assert _open(client, kind=kind, ref="run-of-bob") == {"status": "error", "code": "unexpected_ref"}
+
+
 def test_every_tool_refuses_a_chat_the_user_does_not_own(client: TestClient) -> None:
     """Another user's chat gets no tab, no draft and no launch."""
     for path, body in (

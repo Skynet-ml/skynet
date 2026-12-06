@@ -1122,6 +1122,7 @@
   "agent.tool.launch_optimization.confirm": "Lanzar",
   "agent.tool.chat_tab.error.chat_not_found": "Este chat aún no está guardado, así que no tiene pestañas.",
   "agent.tool.chat_tab.error.unknown_tab_kind": "Esta pestaña no existe.",
+  "agent.tool.chat_tab.error.unexpected_ref": "Esta pestaña no admite una referencia.",
   "agent.tool.chat_tab.error.dataset_not_found": "No tienes acceso a este conjunto de datos.",
   "agent.tool.chat_tab.error.artifact_not_found": "Este artefacto no está en tu espacio de trabajo.",
   "agent.tool.chat_tab.error.clone_not_found": "No se encontró la ejecución que se va a copiar.",

@@ -1122,6 +1122,7 @@
   "agent.tool.launch_optimization.confirm": "Lançar",
   "agent.tool.chat_tab.error.chat_not_found": "Esta conversa ainda não foi guardada, por isso não tem separadores.",
   "agent.tool.chat_tab.error.unknown_tab_kind": "Este separador não existe.",
+  "agent.tool.chat_tab.error.unexpected_ref": "Este separador não aceita uma referência.",
   "agent.tool.chat_tab.error.dataset_not_found": "Não tem acesso a este conjunto de dados.",
   "agent.tool.chat_tab.error.artifact_not_found": "Este artefacto não está no seu espaço de trabalho.",
   "agent.tool.chat_tab.error.clone_not_found": "A execução a copiar não foi encontrada.",

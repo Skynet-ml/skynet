@@ -1122,6 +1122,7 @@
   "agent.tool.launch_optimization.confirm": "起動",
   "agent.tool.chat_tab.error.chat_not_found": "このチャットはまだ保存されていないため、タブがありません。",
   "agent.tool.chat_tab.error.unknown_tab_kind": "このタブは存在しません。",
+  "agent.tool.chat_tab.error.unexpected_ref": "このタブは参照を受け付けません。",
   "agent.tool.chat_tab.error.dataset_not_found": "このデータセットへのアクセス権がありません。",
   "agent.tool.chat_tab.error.artifact_not_found": "このアーティファクトはワークスペースにありません。",
   "agent.tool.chat_tab.error.clone_not_found": "コピーする実行が見つかりません。",

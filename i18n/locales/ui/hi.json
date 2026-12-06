@@ -1122,6 +1122,7 @@
   "agent.tool.launch_optimization.confirm": "लॉन्च करें",
   "agent.tool.chat_tab.error.chat_not_found": "यह चैट अभी सेव नहीं हुई है, इसलिए इसमें कोई टैब नहीं है।",
   "agent.tool.chat_tab.error.unknown_tab_kind": "यह टैब मौजूद नहीं है।",
+  "agent.tool.chat_tab.error.unexpected_ref": "यह टैब कोई संदर्भ नहीं लेता।",
   "agent.tool.chat_tab.error.dataset_not_found": "आपके पास इस डेटासेट की पहुँच नहीं है।",
   "agent.tool.chat_tab.error.artifact_not_found": "यह आर्टिफ़ैक्ट आपके वर्कस्पेस में नहीं है।",
   "agent.tool.chat_tab.error.clone_not_found": "कॉपी करने के लिए रन नहीं मिला।",

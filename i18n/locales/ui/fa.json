@@ -1122,6 +1122,7 @@
   "agent.tool.launch_optimization.confirm": "اجرا",
   "agent.tool.chat_tab.error.chat_not_found": "این گفتگو هنوز ذخیره نشده است، پس زبانه‌ای ندارد.",
   "agent.tool.chat_tab.error.unknown_tab_kind": "این زبانه وجود ندارد.",
+  "agent.tool.chat_tab.error.unexpected_ref": "این زبانه مرجعی نمی‌پذیرد.",
   "agent.tool.chat_tab.error.dataset_not_found": "به این مجموعه‌داده دسترسی ندارید.",
   "agent.tool.chat_tab.error.artifact_not_found": "این مصنوع در فضای کاری شما نیست.",
   "agent.tool.chat_tab.error.clone_not_found": "اجرایی که باید کپی شود پیدا نشد.",

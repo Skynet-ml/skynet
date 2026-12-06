@@ -799,6 +799,7 @@
   "agent.tool.launch_optimization.confirm": "Launch",
   "agent.tool.chat_tab.error.chat_not_found": "This chat is not saved yet, so it has no tabs.",
   "agent.tool.chat_tab.error.unknown_tab_kind": "This tab does not exist.",
+  "agent.tool.chat_tab.error.unexpected_ref": "This tab takes no reference.",
   "agent.tool.chat_tab.error.dataset_not_found": "You have no access to this dataset.",
   "agent.tool.chat_tab.error.artifact_not_found": "This artifact is not in your workspace.",
   "agent.tool.chat_tab.error.clone_not_found": "The run to copy was not found.",

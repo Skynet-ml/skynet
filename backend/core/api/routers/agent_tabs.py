@@ -42,6 +42,7 @@ from .optimizations_meta import _sanitize_payload
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
 TAB_KINDS = ("setup", "data", "tasks", "changes", "library", "artifact")
+_REF_KINDS = ("data", "artifact")
 # The setup draft keys of ``frontend/src/features/submit/lib/session-state.ts``.
 WIZARD_SESSION_KEY = "skynet.wizard.session.v1"
 WIZARD_SCREEN_KEY = "skynet.wizard.screen.v1"
@@ -56,7 +57,9 @@ class OpenTabRequest(BaseModel):
     conversation_id: str = Field(min_length=1, max_length=36, description="The chat that opens the tab.")
     kind: str = Field(max_length=40, description="The tab: setup, data, tasks, changes, library or artifact.")
     ref: str | None = Field(
-        default=None, max_length=200, description="What the tab shows: a dataset id for data, an artifact id."
+        default=None,
+        max_length=200,
+        description="What the tab shows: a dataset id for data, an artifact id for artifact.",
     )
     preview: bool = Field(default=False, description="Open it as a preview tab that the next tab replaces.")
 
@@ -601,14 +604,17 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
 
         Returns:
             ``{"status": "queued", "tab": {...}}``, or ``{"status": "error",
-            "code": ...}`` for an unknown kind, a dataset the caller cannot
-            read, or an artifact outside the caller's workspace.
+            "code": ...}`` for an unknown kind, a ref on a kind that takes
+            none, a dataset the caller cannot read, or an artifact outside the
+            caller's workspace.
         """
         if not owns_chat(job_store.engine, user.username, req.conversation_id):
             return _error("chat_not_found")
         if req.kind not in TAB_KINDS:
             return _error("unknown_tab_kind", kinds=list(TAB_KINDS))
         ref = req.ref.strip() if req.ref and req.ref.strip() else None
+        if ref is not None and req.kind not in _REF_KINDS:
+            return _error("unexpected_ref")
         if req.kind == "data" and ref is not None and not _can_read_dataset(ref, user):
             return _error("dataset_not_found")
         if req.kind == "artifact" and ref is not None and not _in_workspace(ref, user.username):

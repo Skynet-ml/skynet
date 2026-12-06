@@ -1122,6 +1122,7 @@
   "agent.tool.launch_optimization.confirm": "Avvia",
   "agent.tool.chat_tab.error.chat_not_found": "Questa chat non è ancora salvata, quindi non ha schede.",
   "agent.tool.chat_tab.error.unknown_tab_kind": "Questa scheda non esiste.",
+  "agent.tool.chat_tab.error.unexpected_ref": "Questa scheda non accetta un riferimento.",
   "agent.tool.chat_tab.error.dataset_not_found": "Non hai accesso a questo dataset.",
   "agent.tool.chat_tab.error.artifact_not_found": "Questo artefatto non è nel tuo spazio di lavoro.",
   "agent.tool.chat_tab.error.clone_not_found": "L'esecuzione da copiare non è stata trovata.",
