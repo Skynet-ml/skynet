@@ -1311,7 +1311,7 @@ export function ReviewPane({
                   </button>
                 ) : (
                   <p className="max-w-80 text-[13px] text-muted-foreground">
-                    {msg("submit.agentic_ide.empty_hint")}
+                    {msg("submit.agentic_ide.chat_empty_hint")}
                   </p>
                 )}
               </div>

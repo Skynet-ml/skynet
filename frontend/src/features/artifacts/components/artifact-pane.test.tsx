@@ -2036,6 +2036,8 @@ const { clickDatasetLink, dataTab } = await import("../tabs/data-tab");
 // The real Data body loads the datasets feature, which jsdom cannot run; these tests check tabs only.
 dataTab.Body = () => null;
 // Data tab refs must be dataset ids; the library read gives each its label.
+// Other keys still read as themselves; this one needs its {ref} to show the dataset name.
+Object.assign(window, { __APP_MESSAGES__: { "artifacts.data_tab.named": "Data {ref}" } });
 const D1 = "0f8e2c4a9b1d4e6f8a2b3c4d5e6f7a81";
 const D2 = "0f8e2c4a9b1d4e6f8a2b3c4d5e6f7a82";
 const D9 = "0f8e2c4a9b1d4e6f8a2b3c4d5e6f7a89";
@@ -2218,5 +2220,116 @@ void it("a plain click on a dataset link opens the tab in the pane; a modified c
   assert.equal(plain.prevented(), true);
   assert.match(currentText(view.host), /Beta/);
   respond = RESPOND;
+  await view.unmount();
+});
+
+// Click the close button of the opened tab at `index`.
+const closeRow = (host: HTMLElement, index: number) =>
+  act(async () =>
+    host
+      .querySelectorAll<HTMLButtonElement>('[role="group"] > div > button:last-child')
+      [index]?.click(),
+  );
+
+void it("closing the artifact under a Setup selection keeps Setup on screen", async () => {
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await act(async () => {
+    openArtifact({ id: "a1", title: "Plan", kind: "markdown" });
+  });
+  await open({ kind: "setup", ref: null, preview: false });
+  assert.equal(currentText(view.host), msg("artifacts.setup_tab"));
+  await closeRow(view.host, 0);
+  await flush();
+  assert.equal(rows(view.host).length, 1);
+  assert.equal(currentText(view.host), msg("artifacts.setup_tab"));
+  await view.unmount();
+});
+
+void it("closing the shown artifact selects its Setup neighbor", async () => {
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await open({ kind: "setup", ref: null, preview: false });
+  await act(async () => {
+    openArtifact({ id: "a1", title: "Plan", kind: "markdown" });
+  });
+  assert.match(currentText(view.host), /Plan/);
+  await closeRow(view.host, 1);
+  await flush();
+  assert.equal(currentText(view.host), msg("artifacts.setup_tab"));
+  await view.unmount();
+});
+
+void it("a new artifact preview takes the old preview's place in the row", async () => {
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await open({ kind: "artifact", ref: "x1", preview: true });
+  await open({ kind: "setup", ref: null, preview: false });
+  await open({ kind: "artifact", ref: "x2", preview: true });
+  await flush();
+  assert.deepEqual(
+    rows(view.host).map((r) => r.preview),
+    [true, false],
+  );
+  await view.unmount();
+});
+
+void it("a card click on an artifact preview keeps it; an agent save does not", async () => {
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await open({ kind: "artifact", ref: "x1", preview: true });
+  await act(async () => {
+    openArtifact({ id: "x1", title: "X", kind: "markdown", callId: "c-save" });
+  });
+  assert.deepEqual(
+    rows(view.host).map((r) => r.preview),
+    [true],
+  );
+  await act(async () => {
+    openArtifact({ id: "x1", title: "X", kind: "markdown" });
+  });
+  assert.deepEqual(
+    rows(view.host).map((r) => r.preview),
+    [false],
+  );
+  await view.unmount();
+});
+
+void it("a blank chat that becomes a chat keeps its tabs and saves them at once", async () => {
+  const saves: unknown[] = [];
+  const pane = (chatKey: string | null, adopted: string | null, saved: unknown) => (
+    <PaneHost
+      changes={<p>{CHANGES_TEXT}</p>}
+      chatKey={chatKey}
+      adoptedChatKey={adopted}
+      saved={saved as never}
+      onTabsChange={(tabs) => saves.push(tabs)}
+    />
+  );
+  const view = await mount(pane(null, null, null));
+  await open({ kind: "data", ref: D1, preview: false });
+  await view.render(pane("N", "N", { tabs: [], active: null }));
+  await flush();
+  assert.equal(rows(view.host).length, 1);
+  assert.deepEqual(saves.at(-1), { tabs: [tab("data", D1)], active: tabId("data", D1) });
+
+  // A pick of another chat from a blank chat still closes the blank chat's tabs.
+  await view.render(pane(null, "N", null));
+  await open({ kind: "data", ref: D2, preview: false });
+  await view.render(pane("N", "N", null));
+  await flush();
+  assert.equal(rows(view.host).length, 0);
+  await view.unmount();
+});
+
+void it("a chat change does not hide a writing draft on the return", async () => {
+  const pane = (chatKey: string) => <PaneHost changes={<p>{CHANGES_TEXT}</p>} chatKey={chatKey} />;
+  const view = await mount(pane("A"));
+  const draft = (content: string) =>
+    act(async () =>
+      publishArtifactDraft({ callId: "c-w", artifactId: null, title: "Draft", kind: "html", content }),
+    );
+  await draft("<p>");
+  assert.equal(rows(view.host).length, 1);
+  await view.render(pane("B"));
+  await view.render(pane("A"));
+  await draft("<p>more");
+  assert.equal(rows(view.host).length, 1);
   await view.unmount();
 });

@@ -107,6 +107,7 @@ import { latestCompactionIndex } from "../lib/compaction";
 import { expandOnAttention } from "../lib/float-attention";
 import { forkPoints } from "../lib/fork";
 import { modelChanges } from "../lib/model-changes";
+import { adoptPaneTabs } from "../lib/pane-tabs-api";
 import { railItemsOf } from "../lib/rail-items";
 import { sessionStats } from "../lib/session-stats";
 import { toolStepLabel } from "../lib/tool-meta";
@@ -470,12 +471,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     };
   });
 
+  const shownChatRef = React.useRef<string | null>(null);
   const handleConversationMeta = React.useCallback(
     (id: string, title: string, ctx: SessionEventContext) => {
       store.upsertFromMeta(id, title);
       const adopted = adoptedSetupChatId(setupChatRef.current, id, ctx.isActive);
       if (adopted) keepSetupChat(adopted);
       if (!ctx.isActive) return;
+      // A blank chat on screen became this chat, so the pane keeps the tabs it opened (SKY-1150).
+      if (shownChatRef.current === null) adoptPaneTabs(id);
       store.setActiveId(id);
       // The first turn sent the draft binding, and the server saved it with the new chat.
       if (draftWorkspaceRef.current) {
@@ -957,6 +961,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const railItems = React.useMemo(() => railItemsOf(agent.messages), [agent.messages]);
   const changedModels = React.useMemo(() => modelChanges(agent.messages), [agent.messages]);
   const shownChatId = agent.conversationId ?? store.activeId;
+  React.useEffect(() => {
+    shownChatRef.current = shownChatId;
+  }, [shownChatId]);
   React.useEffect(() => {
     reportChats(shownChatId, agent.busyConversationIds, agent.waitingConversationIds);
   }, [reportChats, shownChatId, agent.busyConversationIds, agent.waitingConversationIds]);

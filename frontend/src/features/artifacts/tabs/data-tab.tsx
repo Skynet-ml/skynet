@@ -3,7 +3,7 @@
 import * as React from "react";
 
 import { listDatasets, type DatasetSummary } from "@/shared/lib/api";
-import { msg } from "@/shared/lib/messages";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { Table } from "@/shared/ui/icons";
 
 import { isDatasetId, openPaneTab, type TabProps, type TabRequest, type TabView } from "./registry";
@@ -130,18 +130,28 @@ function useDatasetName(id: string | null): string | null {
   return name;
 }
 
+/**
+ * Give a Data tab's label: "Data <name>" once the dataset's name is known, else "Data".
+ *
+ * Args:
+ *   name: The dataset's name, or null.
+ *
+ * Returns:
+ *   The label text.
+ */
+function dataLabel(name: string | null | undefined): string {
+  // The isolates keep a name in another script from reordering the label around it.
+  return name
+    ? formatMsg("artifacts.data_tab.named", { ref: `\u2068${name}\u2069` })
+    : msg("artifacts.data_tab");
+}
+
 function DataLabel({ tab }: TabProps) {
   const name = useDatasetName(tab.ref);
   return (
     <>
       <Table className="size-3.5 shrink-0" aria-hidden />
-      {name ? (
-        <bdi className="min-w-0 truncate" dir="auto">
-          {name}
-        </bdi>
-      ) : (
-        <span className="min-w-0 truncate">{msg("artifacts.data_tab")}</span>
-      )}
+      <span className="min-w-0 truncate">{dataLabel(name)}</span>
     </>
   );
 }
@@ -179,7 +189,7 @@ function DataBody({ tab }: TabProps) {
  * the pane's width. An upload or an import opens the new dataset's tab.
  */
 export const dataTab: TabView = {
-  name: ({ tab }: TabProps) => (tab.ref && names.get(tab.ref)) || msg("artifacts.data_tab"),
+  name: ({ tab }: TabProps) => dataLabel(tab.ref && names.get(tab.ref)),
   Label: DataLabel,
   Body: DataBody,
 };

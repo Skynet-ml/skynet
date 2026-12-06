@@ -27,7 +27,7 @@ export {
   getConversation,
   listConversations,
 } from "./lib/conversation-api";
-export { loadPaneTabs, savePaneTabs } from "./lib/pane-tabs-api";
+export { readPaneTabs, savePaneTabs, subscribePaneTabs } from "./lib/pane-tabs-api";
 export { ConversationList } from "./components/ConversationDrawer";
 export {
   parseWorkspace,
