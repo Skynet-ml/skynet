@@ -52,3 +52,25 @@ test("the screen moves' rows keep their receipt titles", () => {
   assert.equal(getToolTitle("continue_to_next_screen"), "agent.screen_nav.continued");
   assert.equal(getToolTitle("go_back_to_screen"), "agent.screen_nav.back_running");
 });
+
+test("the chat's optimization tools ask with their own cards, and open_tab has a title (SKY-1149)", () => {
+  const cases = [
+    ["start_optimization", "info", "FlowArrow"],
+    ["launch_optimization", "warning", "RocketLaunch"],
+  ] as const;
+  for (const [tool, severity, icon] of cases) {
+    const meta = getToolMeta(tool);
+    const prefix = `agent.tool.${tool}`;
+    assert.equal(meta.title, `${prefix}.title`);
+    assert.equal(meta.description, `${prefix}.description`);
+    assert.equal(meta.confirmLabel, `${prefix}.confirm`);
+    assert.equal(meta.severity, severity);
+    assert.equal(meta.icon, icon);
+    for (const key of [meta.title, meta.description, meta.confirmLabel]) {
+      for (const catalog of catalogs) assert.ok(catalog[key], `${key} is missing from a UI catalog`);
+    }
+  }
+  assert.equal(getToolTitle("open_tab"), "agent.tool.open_tab.title");
+  assert.equal(getToolMeta("open_tab").icon, "ArrowSquareOut");
+  for (const catalog of catalogs) assert.ok(catalog["agent.tool.open_tab.title"]);
+});

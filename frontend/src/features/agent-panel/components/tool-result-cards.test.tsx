@@ -14,6 +14,7 @@ import type { AgentToolCall } from "@/shared/ui/agent/types";
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
 const {
+  ChatTabCard,
   CreatedRepoCard,
   GithubToolCard,
   JobListCard,
@@ -675,6 +676,33 @@ void describe("tool result cards", () => {
     );
     assert.match(opened, /<span class="min-w-0 truncate">\/docs<\/span>/);
     assert.doesNotMatch(opened, />keys</);
+  });
+
+  void it("a chat tab card shows the queued tab, or the refusal and its missing fields (SKY-1149)", () => {
+    const messages = {
+      "agent.tool.chat_tab.error.setup_incomplete": "Missing: {fields}",
+      "agent.tool.chat_tab.error.dataset_not_found": "No access",
+    };
+    const tab = { kind: "data", ref: "ds-1", preview: false };
+    const queued = withMessages(messages, () =>
+      renderOpen(<ChatTabCard call={call("open_tab", { status: "queued", tab })} />),
+    );
+    assert.match(queued, />data: ds-1<\/span>/);
+    const missing = ["job_name", "metric_code"];
+    const incomplete = withMessages(messages, () =>
+      renderOpen(
+        <ChatTabCard
+          call={call("launch_optimization", { status: "error", code: "setup_incomplete", missing })}
+        />,
+      ),
+    );
+    assert.match(incomplete, />Missing: job_name, metric_code</);
+    const refused = withMessages(messages, () =>
+      renderOpen(
+        <ChatTabCard call={call("open_tab", { status: "error", code: "dataset_not_found" })} />,
+      ),
+    );
+    assert.match(refused, />No access</);
   });
 
   void it("a registry kind with more than 24 names shows 24 and a more row", () => {
