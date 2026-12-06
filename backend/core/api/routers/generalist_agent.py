@@ -1308,8 +1308,8 @@ async def _wrap_with_persistence(
     def _release_lease_sync() -> None:
         """Release the agent's setup lease once; later renews write nothing.
 
-        It runs also when the first hold failed, because the tool's own draft
-        write takes the agent's lease too.
+        It runs also when the first hold failed: it frees only an agent lease,
+        so it never moves a page's lease.
         """
         nonlocal lease_closed
         with lease_lock:
@@ -1464,8 +1464,8 @@ async def _wrap_with_persistence(
                     event = {**event, "data": {**data, "message_id": steer_id}}
             elif name == "tool_start":
                 tid = str(data.get("id", ""))
-                # The tool's thread may write before this hold lands; its write
-                # takes the agent's lease too, and this turn renews and frees it.
+                # The tool's thread may write before this hold lands; the draft's
+                # revision then makes an open page's older save stale.
                 if data.get("tool") in SETUP_DRAFT_WRITE_TOOLS and not lease_started and job_store is not None:
                     lease_started = True
                     await _hold_lease()

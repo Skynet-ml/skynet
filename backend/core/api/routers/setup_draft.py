@@ -367,6 +367,10 @@ def _insert_empty_row(session: Session, username: str, conversation_id: str) -> 
         session: Open ORM session.
         username: The chat's owner.
         conversation_id: The chat.
+
+    Raises:
+        DomainError: ``agent.conversation.not_found`` (404) when the chat is
+            deleted after the caller checked it, so the row's foreign key fails.
     """
     insert = postgres_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
     empty = _empty_row(username, conversation_id)
@@ -376,7 +380,13 @@ def _insert_empty_row(session: Session, username: str, conversation_id: str) -> 
         for column in SetupDraftModel.__table__.columns
         if (value := getattr(empty, column.key)) is not None
     }
-    session.execute(insert(SetupDraftModel).values(values).on_conflict_do_nothing())
+    try:
+        session.execute(insert(SetupDraftModel).values(values).on_conflict_do_nothing())
+    except IntegrityError:
+        # ON CONFLICT covers only the duplicate key; a chat deleted since the
+        # ownership check fails the foreign key instead.
+        session.rollback()
+        raise DomainError("agent.conversation.not_found", status=404) from None
 
 
 def _take_lease(
@@ -750,10 +760,10 @@ def save_chat_setup_draft(session: Session, username: str, conversation_id: str,
     """Store an agent's setup as the chat's draft and raise its revision.
 
     This checks no lease and no base revision: an open page's next save from
-    the older revision is stale and reloads. The same write gives the edit
-    lease to the agent for ``AGENT_SETUP_LEASE_SECONDS``, so an open page
-    cannot write over the agent's setup. The turn that calls a tool in
-    ``SETUP_DRAFT_WRITE_TOOLS`` renews that lease and frees it when it ends.
+    the older revision is stale and reloads. This write leaves the edit lease
+    alone. The turn that calls a tool in ``SETUP_DRAFT_WRITE_TOOLS`` takes the
+    lease for the agent, renews it and frees it when it ends. A tool thread
+    that outlives a cancelled turn so cannot take a lease that no turn frees.
     The caller commits the session.
 
     Args:
@@ -792,10 +802,7 @@ def save_chat_setup_draft(session: Session, username: str, conversation_id: str,
     row.chat = chat
     row.staged_dataset_id = body.staged_dataset_id
     row.deleted = False
-    now = datetime.now(UTC)
-    row.updated_at = now
-    row.lock_client_id = AGENT_CLIENT_ID
-    row.lock_expires_at = now + timedelta(seconds=AGENT_SETUP_LEASE_SECONDS)
+    row.updated_at = datetime.now(UTC)
     session.flush()
     return row.revision
 
