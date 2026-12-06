@@ -9,7 +9,7 @@ const stubs: Record<string, string> = {
   "@/shared/lib/thinking-segments": "export const parseThinkingRows = () => undefined;",
   "@/shared/lib/runtime-env": "export const getRuntimeEnv = () => ({});",
   "@/shared/lib/api":
-    "export const apiUrl = (p) => p; export const fetchWithAuthRetry = fetch;" +
+    "export const apiUrl = (p) => p; export const fetchWithAuthRetry = (...a) => fetch(...a);" +
     "export const hostedRunsAvailable = () => false; export const webPicked = () => false;",
   "@/shared/lib/api-route":
     "export const sourceKey = (s, id) => (s === 'hosted' ? 'hosted:' + id : id);" +
@@ -73,4 +73,33 @@ test("toSummary reads a missing, null or malformed workspace as no workspace", (
     toSummary({ ...ROW, workspace: { repo_provider: "local", repository: null, repo_path: null } }).workspace,
     null,
   );
+});
+
+const { savePaneTabs } = await import("./conversation-api.ts");
+const { adoptPaneTabs, readPaneTabs, takeAdopted } = await import("./pane-tabs-api.ts");
+
+test("savePaneTabs notes the tabs only after the server saved them", async () => {
+  const realFetch = globalThis.fetch;
+  const tabs = { tabs: [], active: "library" };
+  try {
+    globalThis.fetch = async () => new Response("no", { status: 500 });
+    assert.equal(await savePaneTabs("c-save", tabs), false);
+    assert.equal(readPaneTabs().tabs.has("c-save"), false);
+    globalThis.fetch = async (_url, init) => {
+      assert.deepEqual(JSON.parse(String(init?.body)), { pane_tabs: tabs });
+      return Response.json(ROW);
+    };
+    assert.equal(await savePaneTabs("c-save", tabs), true);
+    assert.deepEqual(readPaneTabs().tabs.get("c-save"), tabs);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("an adoption holds until the pane takes it", () => {
+  adoptPaneTabs("c-new");
+  assert.equal(readPaneTabs().adopted, "c-new");
+  assert.equal(readPaneTabs().tabs.has("c-new"), true);
+  takeAdopted();
+  assert.equal(readPaneTabs().adopted, null);
 });

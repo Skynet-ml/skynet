@@ -41,6 +41,14 @@ export interface PaneTabs {
   tabs: readonly OpenTab[];
   /** A fixed tab's kind or an opened tab's id; null selects Changes. */
   active: string | null;
+  /** Saved entries of tab kinds that this client does not know; a save keeps them. */
+  unknown?: readonly unknown[];
+}
+
+/** The tabs in the shape that `pane_tabs` stores. */
+export interface PaneTabsSnapshot {
+  tabs: unknown[];
+  active: string | null;
 }
 
 /** A request to open or focus a tab. */
@@ -54,6 +62,9 @@ export interface TabRequest {
 export type PaneTabAction = { type: "open"; tab: TabRequest } | { type: "launch" };
 
 export const EMPTY_TABS: PaneTabs = { tabs: [], active: null };
+
+// The backend keeps at most this many saved tabs (`pane_tabs` max_length, SKY-1148).
+const MAX_SAVED_TABS = 50;
 
 /** Sent by `openPaneTab`; the pane on screen opens or focuses the tab. */
 export const PANE_TAB_OPEN_EVENT = "skynet:pane-tab-open";
@@ -275,9 +286,16 @@ export function paneTabAction(
  */
 export function parsePaneTabs(raw: unknown): PaneTabs {
   const value = asRecord(raw);
-  if (!value || !Array.isArray(value.tabs)) return EMPTY_TABS;
+  // A new object for each chat, so a pane that restores one chat's empty tabs restores the next one's too.
+  if (!value || !Array.isArray(value.tabs)) return { tabs: [], active: null };
   let state = EMPTY_TABS;
+  const unknown: unknown[] = [];
   for (const item of value.tabs) {
+    // A newer client's kind stays in the save, so this client does not delete it.
+    if (isRecord(item) && typeof item.kind === "string" && !isTabKind(item.kind)) {
+      unknown.push(item);
+      continue;
+    }
     const request = parseTabRequest(item);
     if (!request || FIXED_KINDS.includes(request.kind)) continue;
     const pinned = isRecord(item) && item.pinned === true;
@@ -285,29 +303,32 @@ export function parsePaneTabs(raw: unknown): PaneTabs {
     if (pinned) state = pinTab(state, tabId(request.kind, request.ref));
   }
   const active = typeof value.active === "string" ? value.active : null;
-  return { tabs: state.tabs, active: selectTab(state, active).active === active ? active : null };
+  const tabs = { tabs: state.tabs, active: selectTab(state, active).active === active ? active : null };
+  return unknown.length ? { ...tabs, unknown } : tabs;
 }
 
 /**
  * Give the tabs in the shape that `pane_tabs` stores.
  *
  * Args:
- *   state: The opened tabs and the selection.
+ *   state: The opened tabs, the selection and the saved entries of unknown kinds.
  *
  * Returns:
- *   A plain copy for the conversation PATCH.
+ *   A plain copy for the conversation PATCH, with at most 50 tabs. Over the cap,
+ *   the oldest tabs that are not pinned and not selected go first.
  */
-export function paneTabsSnapshot(state: PaneTabs): PaneTabs {
-  return {
-    tabs: state.tabs.map(({ id, kind, ref, pinned, preview }) => ({
-      id,
-      kind,
-      ref,
-      pinned,
-      preview,
-    })),
-    active: state.active,
-  };
+export function paneTabsSnapshot(state: PaneTabs): PaneTabsSnapshot {
+  const tabs: unknown[] = [
+    ...state.tabs.map(({ id, kind, ref, pinned, preview }) => ({ id, kind, ref, pinned, preview })),
+    ...(state.unknown ?? []),
+  ];
+  while (tabs.length > MAX_SAVED_TABS) {
+    const at = tabs.findIndex(
+      (t) => !isRecord(t) || (t.pinned !== true && t.id !== state.active),
+    );
+    tabs.splice(Math.max(at, 0), 1);
+  }
+  return { tabs, active: state.active };
 }
 
 /**

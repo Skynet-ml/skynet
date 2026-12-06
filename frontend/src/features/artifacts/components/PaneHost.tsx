@@ -33,6 +33,7 @@ import {
   tabId,
   type OpenTab,
   type PaneTabs,
+  type PaneTabsSnapshot,
   type TabContext,
   type TabKind,
   type TabRequest,
@@ -142,6 +143,7 @@ export function PaneHost({
   conversationId = null,
   chatKey = null,
   adoptedChatKey = null,
+  onAdopted,
   saved = null,
   onTabsChange,
 }: {
@@ -158,10 +160,12 @@ export function PaneHost({
   chatKey?: string | null;
   /** The chat that a blank chat on screen became; its change from null keeps the opened tabs. */
   adoptedChatKey?: string | null;
+  /** Called on the chat change that follows an adoption, so the adoption applies once. */
+  onAdopted?: () => void;
   /** The chat's saved tabs; they join the tabs opened since the chat changed. */
   saved?: PaneTabs | null;
   /** Called with the tabs to save after each change that follows `saved`. */
-  onTabsChange?: (tabs: PaneTabs) => void;
+  onTabsChange?: (tabs: PaneTabsSnapshot) => void;
 }) {
   const root = React.useRef<HTMLDivElement>(null);
   const [state, dispatch] = useArtifactPane(onOpen, root);
@@ -258,10 +262,20 @@ export function PaneHost({
     },
     [dispatch, dropArtifactPreview, opened.tabs, state.tabs],
   );
-  const openRef = React.useRef(openRequest);
-  React.useEffect(() => {
-    openRef.current = openRequest;
-  }, [openRequest]);
+  // Two tool results in one stream chunk open two tabs in the same tick. The opens
+  // wait here and apply one for each commit, so each open sees the tabs, the
+  // artifacts and the preview that the open before it left.
+  const [requests, setRequests] = React.useState<readonly TabRequest[]>([]);
+  const enqueue = React.useCallback((request: TabRequest) => {
+    touched.current = true;
+    setRequests((q) => [...q, request]);
+  }, []);
+  React.useLayoutEffect(() => {
+    const [next] = requests;
+    if (!next) return;
+    openRequest(next);
+    setRequests((q) => q.slice(1));
+  }, [requests, openRequest]);
   // The agent's queued launches wait here, as only the selected tab's body mounts (SKY-1152).
   const [setupLaunch, setSetupLaunch] = React.useState(0);
   const onOpenRef = React.useRef(onOpen);
@@ -273,13 +287,13 @@ export function PaneHost({
     const onScreen = () => !root.current?.closest("[hidden]");
     const open = (e: Event) => {
       if (!onScreen()) return;
-      openRef.current((e as CustomEvent<TabRequest>).detail);
+      enqueue((e as CustomEvent<TabRequest>).detail);
       onOpenRef.current?.();
     };
     const launch = () => {
       if (!onScreen()) return;
       setSetupLaunch((n) => n + 1);
-      openRef.current({ kind: "setup", ref: null, preview: false });
+      enqueue({ kind: "setup", ref: null, preview: false });
       onOpenRef.current?.();
     };
     // A card click on the artifact that already shows still leaves Setup or Data. A
@@ -303,9 +317,13 @@ export function PaneHost({
       window.removeEventListener(SETUP_LAUNCH_EVENT, launch);
       window.removeEventListener(ARTIFACT_OPEN_EVENT, artifact);
     };
-  }, []);
+  }, [enqueue]);
 
-  const [restored, setRestored] = React.useState<PaneTabs | null>(null);
+  // The saved tabs that the pane restored, and the chat they belong to. Two chats can
+  // give the same object (two empty saves), so the chat makes the restore count.
+  const [restored, setRestored] = React.useState<{ chat: string | null; tabs: PaneTabs } | null>(
+    null,
+  );
   // The last snapshot sent to `onTabsChange`; null takes the next snapshot as the base.
   const reported = React.useRef<string | null>(null);
   const paneNow = React.useRef(state);
@@ -315,20 +333,16 @@ export function PaneHost({
 
   // A chat change closes the tabs of the chat before it, so they never save into the new chat.
   // A blank chat that becomes a chat on its first turn keeps its tabs: the restore
-  // then merges the new chat's empty saved tabs and saves at once. Each adoption
-  // applies once, so a later pick of that chat from a blank chat resets.
+  // then merges the new chat's empty saved tabs and saves at once. An adoption
+  // applies only to the chat change that follows it, so a later pick of that chat
+  // from a blank chat resets.
   const chatNow = React.useRef(chatKey);
-  const adoptedNow = React.useRef<string | null>(null);
   React.useLayoutEffect(() => {
     if (chatNow.current === chatKey) return;
-    const adopt =
-      chatNow.current === null &&
-      chatKey !== null &&
-      chatKey === adoptedChatKey &&
-      adoptedNow.current !== chatKey;
+    const adopt = chatNow.current === null && chatKey !== null && chatKey === adoptedChatKey;
     chatNow.current = chatKey;
+    if (adoptedChatKey !== null) onAdopted?.();
     if (adopt) {
-      adoptedNow.current = chatKey;
       touched.current = true;
       return;
     }
@@ -341,7 +355,7 @@ export function PaneHost({
     dispatch({ type: "reset" });
     // The restore can run in this same commit, before the render that follows the reset.
     paneNow.current = { ...paneNow.current, tabs: [], selected: CHANGES_TAB };
-  }, [chatKey, adoptedChatKey, dispatch]);
+  }, [chatKey, adoptedChatKey, onAdopted, dispatch]);
 
   // A chat's saved tabs join the tabs that the agent opened before the load ended.
   React.useLayoutEffect(() => {
@@ -371,8 +385,8 @@ export function PaneHost({
     dispatch({ type: "select", key: target });
     // A merge differs from the saved tabs, so it saves at once; a plain restore does not.
     reported.current = keepSelection ? "" : null;
-    setRestored(saved);
-  }, [saved, dispatch]);
+    setRestored({ chat: chatKey, tabs: saved });
+  }, [saved, chatKey, dispatch]);
 
   // The saved shape names an artifact tab by its artifact; a draft not saved yet is left out.
   const snapshot = React.useMemo(
@@ -385,12 +399,13 @@ export function PaneHost({
           current.startsWith("artifact:") && selectedArtifact
             ? selectedArtifact.id && tabId("artifact", selectedArtifact.id)
             : current,
+        unknown: restored?.tabs.unknown,
       }),
-    [opened.tabs, current, selectedArtifact],
+    [opened.tabs, current, selectedArtifact, restored],
   );
   const snapshotText = JSON.stringify(snapshot);
   React.useEffect(() => {
-    if (!saved || restored !== saved) return;
+    if (!saved || restored?.tabs !== saved || restored.chat !== chatKey) return;
     if (reported.current === null) {
       reported.current = snapshotText;
       return;
@@ -398,7 +413,7 @@ export function PaneHost({
     if (reported.current === snapshotText) return;
     reported.current = snapshotText;
     onTabsChange?.(snapshot);
-  }, [saved, restored, snapshot, snapshotText, onTabsChange]);
+  }, [saved, chatKey, restored, snapshot, snapshotText, onTabsChange]);
 
   // A close removes the focused button with its tab, so focus moves to the tab selected after it.
   const refocus = React.useRef(false);
@@ -439,6 +454,8 @@ export function PaneHost({
   };
   const close = (tab: OpenTab) => {
     refocus.current = true;
+    // A closed Setup tab drops the launch it did not take.
+    if (tab.kind === "setup") setSetupLaunch(0);
     const artifact = artifactOf(tab);
     if (artifact) {
       // The neighbor comes from the whole row, so it can be a Setup or Data tab.
@@ -521,6 +538,10 @@ export function PaneHost({
                 className="flex min-w-0 items-center gap-1.5"
                 onClick={() => select(tab)}
                 onDoubleClick={() => setOpened((s) => keepTab(s, tab.id))}
+                // The keyboard's way to keep a preview, as a double-click does.
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && tab.preview) setOpened((s) => keepTab(s, tab.id));
+                }}
               >
                 <view.Label {...props} />
               </button>

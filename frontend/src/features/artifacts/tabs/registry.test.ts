@@ -145,3 +145,27 @@ test("saved pane tabs restore; a missing or broken value is empty", () => {
   assert.equal(parsePaneTabs({ tabs: [], active: "library" }).active, "library");
   assert.deepEqual(parsePaneTabs(paneTabsSnapshot(saved)), saved);
 });
+
+test("each chat's empty saved tabs are a new object", () => {
+  assert.notEqual(parsePaneTabs(null), parsePaneTabs(null));
+});
+
+test("a save keeps the saved tabs of kinds that this client does not know", () => {
+  const future = { id: "board:b1", kind: "board", ref: "b1", pinned: false, preview: false };
+  const saved = parsePaneTabs({ tabs: [future, { id: "setup", kind: "setup", ref: null }] });
+  assert.deepEqual(ids(saved), ["setup"]);
+  assert.deepEqual(paneTabsSnapshot(saved).tabs.at(-1), future);
+});
+
+test("a save keeps at most 50 tabs and drops the oldest tabs that are not pinned or selected", () => {
+  let state: PaneTabs = { tabs: [], active: null };
+  for (let i = 0; i < 52; i++) state = openTab(state, { kind: "data", ref: `d${i}`, preview: false });
+  state = pinTab(state, "data:d0");
+  state = { ...state, active: "data:d1" };
+  const tabs = paneTabsSnapshot(state).tabs as { id: string }[];
+  assert.equal(tabs.length, 50);
+  assert.deepEqual(
+    tabs.slice(0, 3).map((t) => t.id),
+    ["data:d0", "data:d1", "data:d4"],
+  );
+});

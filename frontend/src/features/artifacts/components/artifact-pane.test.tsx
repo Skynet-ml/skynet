@@ -2212,11 +2212,13 @@ void it("a card click on an artifact preview keeps it; an agent save does not", 
 
 void it("a blank chat that becomes a chat keeps its tabs and saves them at once", async () => {
   const saves: unknown[] = [];
+  let taken = 0;
   const pane = (chatKey: string | null, adopted: string | null, saved: unknown) => (
     <PaneHost
       changes={<p>{CHANGES_TEXT}</p>}
       chatKey={chatKey}
       adoptedChatKey={adopted}
+      onAdopted={() => taken++}
       saved={saved as never}
       onTabsChange={(tabs) => saves.push(tabs)}
     />
@@ -2227,11 +2229,12 @@ void it("a blank chat that becomes a chat keeps its tabs and saves them at once"
   await flush();
   assert.equal(rows(view.host).length, 1);
   assert.deepEqual(saves.at(-1), { tabs: [tab("data", "d1")], active: tabId("data", "d1") });
+  assert.equal(taken, 1, "the pane takes the adoption, so it applies once");
 
   // A pick of another chat from a blank chat still closes the blank chat's tabs.
-  await view.render(pane(null, "N", null));
+  await view.render(pane(null, null, null));
   await open({ kind: "data", ref: "d2", preview: false });
-  await view.render(pane("N", "N", null));
+  await view.render(pane("N", null, null));
   await flush();
   assert.equal(rows(view.host).length, 0);
   await view.unmount();
@@ -2250,5 +2253,96 @@ void it("a chat change does not hide a writing draft on the return", async () =>
   await view.render(pane("A"));
   await draft("<p>more");
   assert.equal(rows(view.host).length, 1);
+  await view.unmount();
+});
+
+void it("two chats with no saved tabs both save after a return", async () => {
+  const saves: unknown[] = [];
+  // One object for both chats, as an empty save once parsed to.
+  const empty = { tabs: [], active: null };
+  const pane = (chatKey: string) => (
+    <PaneHost
+      changes={<p>{CHANGES_TEXT}</p>}
+      chatKey={chatKey}
+      saved={empty}
+      onTabsChange={(tabs) => saves.push(tabs)}
+    />
+  );
+  const view = await mount(pane("A"));
+  await view.render(pane("B"));
+  await view.render(pane("A"));
+  await flush();
+  await open({ kind: "data", ref: "d1", preview: false });
+  await flush();
+  assert.deepEqual(saves.at(-1), { tabs: [tab("data", "d1")], active: tabId("data", "d1") });
+  await view.unmount();
+});
+
+void it("two previews opened in the same tick leave one preview", async () => {
+  const saves: Array<{ tabs: Array<{ ref: string | null }>; active: string | null }> = [];
+  const view = await mount(
+    <PaneHost
+      changes={<p>{CHANGES_TEXT}</p>}
+      chatKey="A"
+      saved={{ tabs: [], active: null }}
+      onTabsChange={(tabs) => saves.push(tabs as (typeof saves)[number])}
+    />,
+  );
+  await flush();
+  await act(async () => {
+    openPaneTab({ kind: "artifact", ref: "x1", preview: true });
+    openPaneTab({ kind: "data", ref: "d1", preview: true });
+  });
+  await flush();
+  assert.deepEqual(
+    rows(view.host).map((r) => r.preview),
+    [true],
+  );
+  assert.deepEqual(saves.at(-1)?.tabs.map((t) => t.ref), ["d1"]);
+
+  await act(async () => {
+    openPaneTab({ kind: "artifact", ref: "x2", preview: true });
+    openPaneTab({ kind: "artifact", ref: "x3", preview: true });
+  });
+  await flush();
+  assert.deepEqual(
+    rows(view.host).map((r) => r.preview),
+    [true],
+  );
+  assert.deepEqual(saves.at(-1)?.tabs.map((t) => t.ref), ["x3"]);
+  await view.unmount();
+});
+
+void it("Enter on a preview tab keeps it", async () => {
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await open({ kind: "data", ref: "d1", preview: true });
+  const button = view.host.querySelector<HTMLButtonElement>('[role="group"] > div > button');
+  assert.ok(button);
+  await act(async () => {
+    button.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  assert.deepEqual(
+    rows(view.host).map((r) => r.preview),
+    [false],
+  );
+  await view.unmount();
+});
+
+void it("a save keeps the saved tabs of a kind that this client does not know", async () => {
+  const saves: unknown[] = [];
+  const future = { id: "board:b1", kind: "board", ref: "b1", pinned: false, preview: false };
+  const saved = { tabs: [], active: null, unknown: [future] };
+  const view = await mount(
+    <PaneHost
+      changes={<p>{CHANGES_TEXT}</p>}
+      chatKey="A"
+      saved={saved}
+      onTabsChange={(tabs) => saves.push(tabs)}
+    />,
+  );
+  await flush();
+  await open({ kind: "setup", ref: null, preview: false });
+  await flush();
+  assert.deepEqual(saves.at(-1), { tabs: [tab("setup", null), future], active: "setup" });
   await view.unmount();
 });
