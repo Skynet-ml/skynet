@@ -16,6 +16,7 @@ import { parseSourceKey, sourceKey } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
 import { parseWorkspace, rawWorkspace, type ChatWorkspace } from "./chat-workspace";
 import { parseCompaction } from "./compaction";
+import { beginPaneTabsSave, notePaneTabs, paneTabsLoadMark } from "./pane-tabs-api";
 import { parseStoredMedia } from "./stored-media";
 
 // Resolve lazily — a module-load const races the injected window.__APP_ENV__
@@ -229,6 +230,7 @@ export async function loadConversation(
   // An unlinked Mac would send a web id to the local backend.
   if (source === "hosted" && !hostedRunsAvailable()) return { detail: null, missing: false };
   const path = `/agent/conversations/${encodeURIComponent(id)}`;
+  const mark = paneTabsLoadMark(conversationId);
   try {
     const res = await fetchWithAuthRetry(
       source === "hosted" ? apiUrl(path, "hosted") : `${apiBase()}${path}`,
@@ -236,6 +238,8 @@ export async function loadConversation(
     );
     if (!res.ok) return { detail: null, missing: res.status === 404 };
     const raw = (await res.json()) as RawDetail;
+    // The pane restores its tabs from this load, so a chat switch reads the history once (SKY-1150).
+    notePaneTabs(conversationId, (raw as { pane_tabs?: unknown }).pane_tabs, mark);
     return {
       detail: { ...toSummary(raw, source), messages: raw.messages.map(toMessage) },
       missing: false,
@@ -250,6 +254,8 @@ export interface ConversationPatch {
   pinned?: boolean;
   /** A workspace binds the chat to it; null clears the binding. */
   workspace?: ChatWorkspace | null;
+  /** The chat pane's tabs (SKY-1150). */
+  pane_tabs?: unknown;
 }
 
 export async function patchConversation(
@@ -271,6 +277,24 @@ export async function patchConversation(
   } catch {
     return null;
   }
+}
+
+/**
+ * Save a chat's pane tabs (SKY-1150). The save is best effort: a failure keeps the tabs on screen.
+ *
+ * Args:
+ *   conversationId: The chat's source key.
+ *   paneTabs: The tabs in their saved shape.
+ *
+ * Returns:
+ *   True when the server saved them.
+ */
+export async function savePaneTabs(conversationId: string, paneTabs: unknown): Promise<boolean> {
+  // A return to the chat before the server answers restores these tabs, not an older copy.
+  const settle = beginPaneTabsSave(conversationId, paneTabs);
+  const saved = (await patchConversation(conversationId, { pane_tabs: paneTabs })) !== null;
+  settle(saved);
+  return saved;
 }
 
 /** Tell the server the user read a chat now, so every tab and device clears its unread mark. */

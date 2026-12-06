@@ -1,0 +1,171 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  closeTab,
+  EMPTY_TABS,
+  keepTab,
+  openTab,
+  paneTabAction,
+  paneTabsSnapshot,
+  parsePaneTabs,
+  pinTab,
+  tabId,
+  TAB_KINDS,
+  type PaneTabs,
+} from "./registry.ts";
+
+const ids = (state: PaneTabs) => state.tabs.map((t) => t.id);
+
+test("the registry lists every tab kind", () => {
+  assert.deepEqual([...TAB_KINDS].sort(), [
+    "artifact",
+    "changes",
+    "data",
+    "library",
+    "setup",
+    "tasks",
+  ]);
+});
+
+test("each tab has a fixed id", () => {
+  assert.equal(tabId("setup", "ignored"), "setup");
+  assert.equal(tabId("data", "ds1"), "data:ds1");
+  assert.equal(tabId("artifact", "a1"), "artifact:a1");
+  assert.equal(tabId("tasks", null), "tasks");
+});
+
+test("an open of an id that is open focuses its tab and opens no second one", () => {
+  let state = openTab(EMPTY_TABS, { kind: "setup", ref: null, preview: false });
+  state = openTab(state, { kind: "data", ref: "ds1", preview: false });
+  state = openTab(state, { kind: "setup", ref: null, preview: false });
+  assert.deepEqual(ids(state), ["setup", "data:ds1"]);
+  assert.equal(state.active, "setup");
+});
+
+test("a fixed kind only selects; it never joins the opened tabs", () => {
+  const state = openTab(EMPTY_TABS, { kind: "tasks", ref: null, preview: true });
+  assert.deepEqual(state.tabs, []);
+  assert.equal(state.active, "tasks");
+});
+
+test("a new preview replaces the old preview in its place", () => {
+  let state = openTab(EMPTY_TABS, { kind: "data", ref: "ds1", preview: true });
+  state = openTab(state, { kind: "setup", ref: null, preview: false });
+  state = openTab(state, { kind: "data", ref: "ds2", preview: true });
+  assert.deepEqual(ids(state), ["data:ds2", "setup"]);
+  assert.equal(state.tabs.filter((t) => t.preview).length, 1);
+  assert.equal(state.active, "data:ds2");
+});
+
+test("a double-click, a pin or a normal open keeps a preview tab", () => {
+  const preview = openTab(EMPTY_TABS, { kind: "data", ref: "ds1", preview: true });
+  assert.equal(keepTab(preview, "data:ds1").tabs[0]?.preview, false);
+  const pinned = pinTab(preview, "data:ds1");
+  assert.equal(pinned.tabs[0]?.preview, false);
+  assert.equal(pinned.tabs[0]?.pinned, true);
+  assert.equal(
+    openTab(preview, { kind: "data", ref: "ds1", preview: false }).tabs[0]?.preview,
+    false,
+  );
+  // A kept tab stays when the next preview opens.
+  const next = openTab(keepTab(preview, "data:ds1"), { kind: "data", ref: "ds2", preview: true });
+  assert.deepEqual(ids(next), ["data:ds1", "data:ds2"]);
+});
+
+test("a close moves the selection to the neighbor, then to Changes", () => {
+  let state = openTab(EMPTY_TABS, { kind: "setup", ref: null, preview: false });
+  state = openTab(state, { kind: "data", ref: "ds1", preview: false });
+  state = closeTab(state, "data:ds1");
+  assert.equal(state.active, "setup");
+  state = closeTab(state, "setup");
+  assert.deepEqual(state, EMPTY_TABS);
+});
+
+test("a live queued tab result opens the tab", () => {
+  assert.deepEqual(
+    paneTabAction(
+      "open_tab",
+      "ok",
+      { status: "queued", tab: { kind: "data", ref: "ds1", preview: true } },
+      true,
+    ),
+    { type: "open", tab: { kind: "data", ref: "ds1", preview: true } },
+  );
+  assert.deepEqual(
+    paneTabAction(
+      "start_optimization",
+      "ok",
+      JSON.stringify({ status: "queued", tab: { kind: "setup" } }),
+      true,
+    ),
+    { type: "open", tab: { kind: "setup", ref: null, preview: false } },
+  );
+});
+
+test("the queued launch goes to the Setup tab", () => {
+  assert.deepEqual(
+    paneTabAction("launch_optimization", "ok", { status: "queued", action: "launch" }, true),
+    {
+      type: "launch",
+    },
+  );
+});
+
+test("a history replay, an error or another tool opens nothing", () => {
+  const result = { status: "queued", tab: { kind: "setup" } };
+  assert.equal(paneTabAction("open_tab", "ok", result, false), null);
+  assert.equal(paneTabAction("open_tab", "error", result, true), null);
+  assert.equal(paneTabAction("open_tab", "ok", { error: "no such tab" }, true), null);
+  assert.equal(paneTabAction("read_file", "ok", result, true), null);
+  assert.equal(
+    paneTabAction("open_tab", "ok", { status: "queued", tab: { kind: "data" } }, true),
+    null,
+  );
+});
+
+test("saved pane tabs restore; a missing or broken value is empty", () => {
+  assert.deepEqual(parsePaneTabs(undefined), EMPTY_TABS);
+  assert.deepEqual(parsePaneTabs({ tabs: "x" }), EMPTY_TABS);
+  const saved = parsePaneTabs({
+    tabs: [
+      { id: "tasks", kind: "tasks", ref: null },
+      { id: "data:ds1", kind: "data", ref: "ds1", preview: true },
+      { id: "data:ds2", kind: "data", ref: "ds2", preview: true },
+      { id: "setup", kind: "setup", ref: null, pinned: true, preview: true },
+      { kind: "bogus" },
+    ],
+    active: "setup",
+  });
+  assert.deepEqual(ids(saved), ["data:ds2", "setup"]);
+  assert.equal(saved.tabs[1]?.pinned, true);
+  assert.equal(saved.tabs[1]?.preview, false);
+  assert.equal(saved.active, "setup");
+  assert.equal(parsePaneTabs({ tabs: [], active: "data:gone" }).active, null);
+  assert.equal(parsePaneTabs({ tabs: [], active: "library" }).active, "library");
+  assert.deepEqual(parsePaneTabs(paneTabsSnapshot(saved)), saved);
+});
+
+test("each chat's empty saved tabs are a new object", () => {
+  assert.notEqual(parsePaneTabs(null), parsePaneTabs(null));
+});
+
+test("a save keeps the saved tabs of kinds that this client does not know", () => {
+  const future = { id: "board:b1", kind: "board", ref: "b1", pinned: false, preview: false };
+  const saved = parsePaneTabs({ tabs: [future, { id: "setup", kind: "setup", ref: null }] });
+  assert.deepEqual(ids(saved), ["setup"]);
+  assert.deepEqual(paneTabsSnapshot(saved).tabs.at(-1), future);
+});
+
+test("a save keeps at most 50 tabs and drops the oldest tabs that are not pinned or selected", () => {
+  let state: PaneTabs = { tabs: [], active: null };
+  for (let i = 0; i < 52; i++) state = openTab(state, { kind: "data", ref: `d${i}`, preview: false });
+  state = pinTab(state, "data:d0");
+  state = { ...state, active: "data:d1" };
+  const tabs = paneTabsSnapshot(state).tabs as { id: string }[];
+  assert.equal(tabs.length, 50);
+  assert.deepEqual(
+    tabs.slice(0, 3).map((t) => t.id),
+    ["data:d0", "data:d1", "data:d4"],
+  );
+});

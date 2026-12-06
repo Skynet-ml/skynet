@@ -207,7 +207,6 @@
   "settings.code.markers.color": "Cor",
   "settings.code.markers.signs": "+/−",
   "settings.code.reset": "Restaurar padrão",
-  "submit.agentic_ide.review.open_on_host": "Abrir no {host}",
   "shared.agent.media_open": "Abrir {name}",
   "shared.agent.media_play": "Reproduzir {name}",
   "shared.agent.media_pause": "Pausar {name}",
