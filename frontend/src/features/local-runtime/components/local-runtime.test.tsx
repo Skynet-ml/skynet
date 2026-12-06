@@ -18,13 +18,14 @@ const { MagicWand, TerminalWindow } = await import("@/shared/ui/icons");
 const { HostAgentPermissionField } = await import("./HostAgentPermissionField");
 
 void describe("proposer host CLI picker", () => {
-  void it("lists the agent engine default, off, Codex and Claude Code only", () => {
+  void it("lists the agent engine default, off, Codex, Claude Code and Antigravity", () => {
     setClientLocale("en");
     assert.deepEqual(hostCliChoices(), [
       { value: "default", label: "host_agent.cli.default" },
       { value: "off", label: "host_agent.cli.off" },
       { value: "codex", label: "subscription.cli.codex" },
       { value: "claude", label: "subscription.cli.claude" },
+      { value: "antigravity", label: "subscription.cli.antigravity" },
     ]);
   });
 
@@ -33,8 +34,7 @@ void describe("proposer host CLI picker", () => {
     assert.equal(hostCliValue(undefined), "default");
     assert.equal(hostCliValue(null), "off");
     assert.equal(hostCliValue("claude"), "claude");
-    // agy runs only plain model calls, so it is never a host CLI.
-    assert.equal(hostCliValue("antigravity"), "default");
+    assert.equal(hostCliValue("antigravity"), "antigravity");
   });
 
   void it("shows the default-choice wand on the default, the terminal on each CLI, and none on off", () => {
@@ -55,6 +55,7 @@ void describe("proposer host CLI picker", () => {
       off: [],
       codex: terminal,
       claude: terminal,
+      antigravity: terminal,
     });
   });
 

@@ -101,8 +101,8 @@ SANDBOX_PROTOCOL = 34
 # image reads, so an image at 32 runs the request the same way and stays
 # readable.
 # Protocol 34 (SKY-1145) adds ``antigravity`` to each model config's
-# ``cli_provider``. An image at 33 refuses that value at validation, so the
-# worker reads no image before 34.
+# ``cli_provider`` and to the proposer's ``host_cli``. An image at 33 refuses
+# that value at validation, so the worker reads no image before 34.
 READABLE_PROTOCOLS = frozenset({SANDBOX_PROTOCOL})
 
 # The first protocol whose image writes the run end verdict of ``[outcome]``.

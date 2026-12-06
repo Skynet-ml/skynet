@@ -3912,7 +3912,7 @@
   "subscription.cli.claude": "Claude Code",
   "subscription.cli.antigravity": "Antigravity",
   "subscription.state.failed": "Could not check the CLIs on this computer",
-  "subscription.state.none": "No CLI is signed in on this computer. Sign in to Codex or Claude Code, then open this again.",
+  "subscription.state.none": "No CLI is signed in on this computer. Sign in to Codex, Claude Code or Antigravity, then open this again.",
   "host_agent.cli.label": "Run the proposer on my CLI",
   "host_agent.cli.default": "Agent engine (default)",
   "host_agent.cli.off": "Off (sandboxed proposer)",

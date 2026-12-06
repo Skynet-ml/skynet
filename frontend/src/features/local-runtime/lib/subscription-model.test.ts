@@ -478,19 +478,19 @@ test("the proposer host CLI select starts at workspace only, sends null for off 
     '{"harness":"codex"}',
   );
 });
-test("Antigravity runs subscription models but never hosts the proposer", () => {
+test("Antigravity runs subscription models and hosts the proposer (SKY-1145)", () => {
   assert.equal(isCliProvider("antigravity"), true);
   assert.deepEqual(parseSubscriptionModelId("subscription/antigravity/google/gemini-4-neon"), {
     cli: "antigravity",
     slug: "google/gemini-4-neon",
   });
   assert.deepEqual(hostCliPatch("antigravity", "full_access"), {
-    host_cli: undefined,
-    host_permission: undefined,
+    host_cli: "antigravity",
+    host_permission: "full_access",
     host_cli_auto: undefined,
   });
-  const stale = { harness: "codex", host_cli: "antigravity", host_permission: "full_access" } as const;
-  assert.deepEqual(withSupportedHostCli(stale as never), { harness: "codex" });
+  const picked = { harness: "codex", host_cli: "antigravity", host_permission: "full_access" } as const;
+  assert.deepEqual(withSupportedHostCli(picked), picked);
 });
 test("picking a host CLI clears the server's filled-in mark, so the server keeps the pick", () => {
   // A proposer that still holds the mark, as a stored run or an old draft has it (SKY-753).

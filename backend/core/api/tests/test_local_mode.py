@@ -481,7 +481,7 @@ def test_droid_is_not_a_host_cli_option(monkeypatch: pytest.MonkeyPatch) -> None
     assert "Droid is no longer supported" in issue["msg"]
     assert store.created_ids() == []
     schema = client.get("/openapi.json").json()["components"]["schemas"]["BlackboxProposer"]
-    assert schema["properties"]["host_cli"]["anyOf"][0]["enum"] == ["codex", "claude"]
+    assert schema["properties"]["host_cli"]["anyOf"][0]["enum"] == ["codex", "claude", "antigravity"]
 
 
 @pytest.mark.parametrize("field", ["execution_runtime", "proposer_runtime"])
@@ -911,19 +911,21 @@ def test_local_execution_check_fills_the_proposer_cli(monkeypatch: pytest.Monkey
     assert payload["proposer"]["host_cli"] == "claude"
 
 
-def test_blackbox_proposer_follows_the_agent_engine(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A black-box request's top-level proposer follows the engine too.
+@pytest.mark.parametrize("cli", ["claude", "antigravity"])
+def test_blackbox_proposer_follows_the_agent_engine(monkeypatch: pytest.MonkeyPatch, cli: str) -> None:
+    """A black-box request's top-level proposer follows the engine too, Antigravity included (SKY-1145).
 
     Args:
         monkeypatch: Pytest fixture used to set local mode and the probe.
+        cli: The only ready CLI, so the engine.
     """
     monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(agent_engine, "probe_clis", lambda _settings: [_status("claude")])
+    monkeypatch.setattr(agent_engine, "probe_clis", lambda _settings: [_status(cli)])
     request = SimpleNamespace(proposer=BlackboxProposer())
 
     fill_proposer_host_cli(None, "alice", request)
 
-    assert request.proposer.host_cli == "claude"
+    assert request.proposer.host_cli == cli
 
 
 def test_a_filled_in_proposer_cli_is_not_the_runs_own_proposer(monkeypatch: pytest.MonkeyPatch) -> None:

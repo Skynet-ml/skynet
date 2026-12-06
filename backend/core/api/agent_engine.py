@@ -24,10 +24,6 @@ from .model_router import _RETIRED_AUTO_ID
 AgentEngine = Literal["openrouter", "codex", "claude", "antigravity"]
 AGENT_ENGINES: tuple[AgentEngine, ...] = get_args(AgentEngine)
 OPENROUTER_ENGINE: AgentEngine = "openrouter"
-# The host proposer can run agy, but BlackboxProposer.host_cli does not take
-# "antigravity" yet (SKY-1145): an Antigravity engine leaves the proposer's
-# CLI empty.
-_HOST_PROPOSER_CLIS: tuple[CliProvider, ...] = ("codex", "claude")
 
 
 def _ready(status: CliStatus) -> bool:
@@ -140,7 +136,7 @@ def fill_proposer_host_cli(job_store: object | None, username: str, payload: Any
     ):
         return
     engine = _turn_engine(job_store, username)
-    if engine in _HOST_PROPOSER_CLIS:
+    if engine is not None and engine != OPENROUTER_ENGINE:
         proposer.host_cli = engine
         # Filled in, not picked: the stored request marks it, so a repository's
         # [proposer] entry still applies (SKY-753).

@@ -131,7 +131,7 @@ class WizardPreflightResponse(BaseModel):
     # server pick another CLI and refuse the evidence. Without the mark it is
     # a picked CLI, which replaces a repository's [proposer] entry (SKY-753).
     # The web wizard does not send it back; the submit fills the CLI again.
-    proposer_host_cli: Literal["codex", "claude"] | None = None
+    proposer_host_cli: Literal["codex", "claude", "antigravity"] | None = None
 
     @model_serializer(mode="wrap")
     def _keep_proposer_host_cli(self, handler: SerializerFunctionWrapHandler):
