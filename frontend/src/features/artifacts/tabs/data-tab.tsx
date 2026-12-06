@@ -2,11 +2,11 @@
 
 import * as React from "react";
 
-import { listDatasets } from "@/shared/lib/api";
+import { listDatasets, type DatasetSummary } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { Table } from "@/shared/ui/icons";
 
-import { openPaneTab, type TabProps, type TabRequest, type TabView } from "./registry";
+import { isDatasetId, openPaneTab, type TabProps, type TabRequest, type TabView } from "./registry";
 
 // Loaded on first render: the datasets feature pulls in the connectors and their
 // UI kit, which every importer of `@/features/artifacts` would otherwise load.
@@ -63,22 +63,22 @@ export function clickDatasetLink(event: React.MouseEvent, id: string): void {
 /**
  * Open the Data tab that a `/chat?dataset=<id>` link asks for (an empty id is the
  * list), once, and take the parameter out of the URL so a reload does not open
- * it again.
+ * it again. The pane keeps it when the chat's saved tabs load later.
  *
  * Args:
  *   open: Opens the tab in this pane.
- *   ready: The chat's saved tabs are in, so the restore does not drop the new tab.
  */
-export function useDatasetLink(open: (request: TabRequest) => void, ready: boolean): void {
+export function useDatasetLink(open: (request: TabRequest) => void): void {
   React.useEffect(() => {
-    if (!ready) return;
     const url = new URL(window.location.href);
     if (!url.searchParams.has(DATASET_PARAM)) return;
     const id = url.searchParams.get(DATASET_PARAM) || null;
     url.searchParams.delete(DATASET_PARAM);
     window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+    // The id goes into API paths; a link with anything but a dataset id opens nothing.
+    if (id !== null && !isDatasetId(id)) return;
     open({ kind: "data", ref: id, preview: false });
-  }, [open, ready]);
+  }, [open]);
 }
 
 // Tab labels show dataset names; one shared read of the library fills them.
@@ -96,6 +96,21 @@ function readNames(): void {
     .finally(() => {
       reading = null;
     });
+}
+
+function rememberName(id: string, name: string): void {
+  if (names.get(id) === name) return;
+  names.set(id, name);
+  for (const listener of listeners) listener();
+}
+
+function rememberNames(datasets: DatasetSummary[]): void {
+  for (const d of datasets) rememberName(d.id, d.name);
+}
+
+function openDataset(dataset: DatasetSummary): void {
+  rememberName(dataset.id, dataset.name);
+  openDatasetTab(dataset.id);
 }
 
 function subscribe(listener: () => void): () => void {
@@ -138,7 +153,7 @@ function DataBody({ tab }: TabProps) {
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
         {/* The lazy view, and its read of the URL's search params, need a Suspense boundary. */}
         <React.Suspense fallback={null}>
-          <DatasetsView onOpen={(dataset) => openDatasetTab(dataset.id)} />
+          <DatasetsView onOpen={openDataset} onListed={rememberNames} />
         </React.Suspense>
       </div>
     );
@@ -151,6 +166,7 @@ function DataBody({ tab }: TabProps) {
           datasetId={ref}
           onBack={() => openDatasetTab(null)}
           onEdit={() => openDatasetTab(ref)}
+          onName={(name) => rememberName(ref, name)}
         />
       </React.Suspense>
     </div>

@@ -326,6 +326,7 @@ export function ConnectorImportDialog({
       setPreviewExpanded(false);
       setName("");
       setImporting(false);
+      setFailure(null);
     }
   }, [open]);
 

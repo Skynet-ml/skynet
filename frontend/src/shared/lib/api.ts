@@ -3050,7 +3050,7 @@ export function listDatasets() {
 
 /** Fetch one saved dataset's rows and saved column schema (viewer+). */
 export function getDatasetRows(datasetId: string) {
-  return request<DatasetRowsResponse>(`/datasets/library/${datasetId}/rows`);
+  return request<DatasetRowsResponse>(`/datasets/library/${encodeURIComponent(datasetId)}/rows`);
 }
 
 /** Save rows as a new library entry the caller owns. */
@@ -3075,7 +3075,7 @@ export function editDatasetRows(
   columnSchema?: DatasetColumnSchema,
 ) {
   return changesStorage(
-    request<DatasetSummary>(`/datasets/library/${datasetId}/rows`, {
+    request<DatasetSummary>(`/datasets/library/${encodeURIComponent(datasetId)}/rows`, {
       method: "PUT",
       body: JSON.stringify({ rows, column_schema: columnSchema }),
     }),
@@ -3085,7 +3085,7 @@ export function editDatasetRows(
 /** Clone a dataset shared with the caller into their own library (viewer+). */
 export function cloneDataset(datasetId: string) {
   return changesStorage(
-    request<SaveDatasetResponse>(`/datasets/library/${datasetId}/clone`, {
+    request<SaveDatasetResponse>(`/datasets/library/${encodeURIComponent(datasetId)}/clone`, {
       method: "POST",
     }),
   );
@@ -3146,7 +3146,7 @@ export function deleteStagedUpload(stagedId: string) {
 
 /** Rename a saved dataset (owner only). */
 export function renameDataset(datasetId: string, name: string) {
-  return request<DatasetSummary>(`/datasets/library/${datasetId}`, {
+  return request<DatasetSummary>(`/datasets/library/${encodeURIComponent(datasetId)}`, {
     method: "PATCH",
     body: JSON.stringify({ name }),
   });
@@ -3155,7 +3155,7 @@ export function renameDataset(datasetId: string, name: string) {
 /** Delete a saved dataset and its bytes (owner only). */
 export function deleteDataset(datasetId: string) {
   return changesStorage(
-    request<{ deleted: boolean }>(`/datasets/library/${datasetId}`, {
+    request<{ deleted: boolean }>(`/datasets/library/${encodeURIComponent(datasetId)}`, {
       method: "DELETE",
     }),
   );
@@ -3163,12 +3163,12 @@ export function deleteDataset(datasetId: string) {
 
 /** List the runs the caller can see that were submitted from a dataset. */
 export function listDatasetOptimizations(datasetId: string) {
-  return request<DatasetOptimizationsResponse>(`/datasets/library/${datasetId}/optimizations`);
+  return request<DatasetOptimizationsResponse>(`/datasets/library/${encodeURIComponent(datasetId)}/optimizations`);
 }
 
 /** Fetch the current sharing config (general access + members) for a dataset. */
 export function getDatasetSharing(datasetId: string) {
-  return request<DatasetSharingState>(`/datasets/library/${datasetId}/sharing`);
+  return request<DatasetSharingState>(`/datasets/library/${encodeURIComponent(datasetId)}/sharing`);
 }
 
 /** Set the dataset link policy (general access + optional anyone-link role). */
@@ -3176,7 +3176,7 @@ export function putDatasetSharing(
   datasetId: string,
   body: { general_access: GeneralAccess; general_role?: LinkRole },
 ) {
-  return request<DatasetSharingState>(`/datasets/library/${datasetId}/sharing`, {
+  return request<DatasetSharingState>(`/datasets/library/${encodeURIComponent(datasetId)}/sharing`, {
     method: "PUT",
     body: JSON.stringify(body),
   });
@@ -3187,7 +3187,7 @@ export function addDatasetShareMember(
   datasetId: string,
   body: { username: string; role: MemberRole },
 ) {
-  return request<DatasetSharingState>(`/datasets/library/${datasetId}/sharing/members`, {
+  return request<DatasetSharingState>(`/datasets/library/${encodeURIComponent(datasetId)}/sharing/members`, {
     method: "POST",
     body: JSON.stringify(body),
   });
@@ -3200,7 +3200,7 @@ export function updateDatasetShareMember(
   body: { role: MemberRole },
 ) {
   return request<DatasetSharingState>(
-    `/datasets/library/${datasetId}/sharing/members/${encodeURIComponent(username)}`,
+    `/datasets/library/${encodeURIComponent(datasetId)}/sharing/members/${encodeURIComponent(username)}`,
     { method: "PATCH", body: JSON.stringify(body) },
   );
 }
@@ -3208,14 +3208,14 @@ export function updateDatasetShareMember(
 /** Remove a member's grant from a dataset. */
 export function removeDatasetShareMember(datasetId: string, username: string) {
   return request<DatasetSharingState>(
-    `/datasets/library/${datasetId}/sharing/members/${encodeURIComponent(username)}`,
+    `/datasets/library/${encodeURIComponent(datasetId)}/sharing/members/${encodeURIComponent(username)}`,
     { method: "DELETE" },
   );
 }
 
 /** Transfer dataset ownership to an existing member (owner-only). */
 export function transferDatasetOwnership(datasetId: string, username: string) {
-  return request<DatasetSharingState>(`/datasets/library/${datasetId}/sharing/transfer`, {
+  return request<DatasetSharingState>(`/datasets/library/${encodeURIComponent(datasetId)}/sharing/transfer`, {
     method: "POST",
     body: JSON.stringify({ username }),
   });

@@ -165,12 +165,19 @@ type HistEntry = { snap: Snap; anchor?: CellRef };
  *     With it set, the undo keys act only inside the editor, so the chat's
  *     own text fields keep theirs.
  *   onEdit: Called once, on the first edit (the Data tab keeps a preview tab).
+ *   onName: Gets the dataset's current name when it loads (the Data tab's label).
  */
 export function DatasetEditorView({
   datasetId,
   onBack,
   onEdit,
-}: { datasetId?: string; onBack?: () => void; onEdit?: () => void } = {}) {
+  onName,
+}: {
+  datasetId?: string;
+  onBack?: () => void;
+  onEdit?: () => void;
+  onName?: (name: string) => void;
+} = {}) {
   const params = useParams<{ id?: string }>();
   const id = datasetId ?? params?.id ?? "";
   const rootRef = React.useRef<HTMLDivElement | null>(null);
@@ -230,6 +237,10 @@ export function DatasetEditorView({
     (typeof window !== "undefined"
       ? new URLSearchParams(window.location.search).get("name")
       : null);
+  const savedName = summary?.name;
+  React.useEffect(() => {
+    if (savedName) onName?.(savedName);
+  }, [savedName, onName]);
   const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
   const runSave = React.useCallback(async () => {

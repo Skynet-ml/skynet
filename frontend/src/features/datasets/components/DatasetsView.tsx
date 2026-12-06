@@ -48,11 +48,19 @@ import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
  * Args:
  *   onOpen: Opens a dataset in place of its page (the Data tab, SKY-1153). An
  *     upload or an import then opens the new dataset too.
+ *   onListed: Gets each loaded list, so the Data tab's labels follow renames.
  */
 export function DatasetsView({
   onOpen,
-}: { onOpen?: (dataset: DatasetSummary) => void } = {}) {
+  onListed,
+}: {
+  onOpen?: (dataset: DatasetSummary) => void;
+  onListed?: (datasets: DatasetSummary[]) => void;
+} = {}) {
   const { datasets, loading, error, refetch } = useDatasets();
+  React.useEffect(() => {
+    if (datasets) onListed?.(datasets);
+  }, [datasets, onListed]);
   const handleImported = (dataset: DatasetSummary, provider: ConnectorProvider) => {
     track(TelemetryEvent.DatasetCreated, { source: provider, rows: dataset.row_count });
     refetch();

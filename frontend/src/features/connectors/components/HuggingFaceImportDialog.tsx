@@ -138,6 +138,7 @@ export function HuggingFaceImportDialog({
       setPreviewExpanded(false);
       setName("");
       setImporting(false);
+      setFailure(null);
     }
   }, [open]);
 

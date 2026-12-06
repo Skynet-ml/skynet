@@ -2032,6 +2032,22 @@ const rows = (host: HTMLElement) =>
 const currentText = (host: HTMLElement) =>
   host.querySelector('[role="group"] [aria-current="true"]')?.textContent ?? "";
 const open = (request: Parameters<typeof openPaneTab>[0]) => act(async () => openPaneTab(request));
+const { dataTab } = await import("../tabs/data-tab");
+// The real Data body loads the datasets feature, which jsdom cannot run; these tests check tabs only.
+dataTab.Body = () => null;
+// Data tab refs must be dataset ids; the library read gives each its label.
+const D1 = "0f8e2c4a9b1d4e6f8a2b3c4d5e6f7a81";
+const D2 = "0f8e2c4a9b1d4e6f8a2b3c4d5e6f7a82";
+const D9 = "0f8e2c4a9b1d4e6f8a2b3c4d5e6f7a89";
+const DATASETS = [
+  { id: D1, name: "Alpha" },
+  { id: D2, name: "Beta" },
+  { id: D9, name: "Omega" },
+];
+const respondDatasets = (url: string) =>
+  url.endsWith("/datasets/library")
+    ? Promise.resolve(Response.json({ datasets: DATASETS }))
+    : RESPOND(url);
 const tab = (kind: "setup" | "data", ref: string | null) => ({
   id: tabId(kind, ref),
   kind,
@@ -2085,22 +2101,25 @@ void it("a closed artifact preview opens again from a card as a normal tab", asy
 });
 
 void it("a new Setup or Data preview takes the old preview's place", async () => {
+  respond = respondDatasets;
   const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
-  await open({ kind: "data", ref: "d1", preview: true });
+  await open({ kind: "data", ref: D1, preview: true });
   await open({ kind: "setup", ref: null, preview: false });
-  await open({ kind: "data", ref: "d2", preview: true });
+  await open({ kind: "data", ref: D2, preview: true });
   const now = rows(view.host);
   assert.equal(now.length, 2);
-  assert.match(now[0]?.text ?? "", /d2/);
+  assert.match(now[0]?.text ?? "", /Beta/);
   assert.equal(now[0]?.preview, true);
   assert.equal(now[1]?.text, msg("artifacts.setup_tab"));
+  respond = RESPOND;
   await view.unmount();
 });
 
 void it("a chat change closes the old chat's tabs, saves nothing before the restore, then merges", async () => {
+  respond = respondDatasets;
   const saves: unknown[] = [];
   const onTabsChange = (tabs: unknown) => saves.push(tabs);
-  const savedA = { tabs: [tab("data", "d1")], active: tabId("data", "d1") };
+  const savedA = { tabs: [tab("data", D1)], active: tabId("data", D1) };
   const pane = (chatKey: string, saved: typeof savedA | null) => (
     <PaneHost
       changes={<p>{CHANGES_TEXT}</p>}
@@ -2112,7 +2131,7 @@ void it("a chat change closes the old chat's tabs, saves nothing before the rest
   const view = await mount(pane("A", null));
   await view.render(pane("A", savedA));
   await flush();
-  assert.match(currentText(view.host), /d1/);
+  assert.match(currentText(view.host), /Alpha/);
   assert.equal(saves.length, 0, "a restore sends no save");
 
   await open({ kind: "setup", ref: null, preview: false });
@@ -2126,18 +2145,19 @@ void it("a chat change closes the old chat's tabs, saves nothing before the rest
   await view.render(pane("B", null));
   await flush();
   assert.equal(rows(view.host).length, 0);
-  await open({ kind: "data", ref: "d9", preview: false });
+  await open({ kind: "data", ref: D9, preview: false });
   await flush();
   assert.equal(saves.length, savedInA, "no save before the new chat's restore");
 
   const savedB = { tabs: [tab("setup", null)], active: "changes" };
   await view.render(pane("B", savedB));
   await flush();
-  assert.match(currentText(view.host), /d9/);
+  assert.match(currentText(view.host), /Omega/);
   assert.equal(saves.length, savedInA + 1);
   assert.deepEqual(saves.at(-1), {
-    tabs: [tab("data", "d9"), tab("setup", null)],
-    active: tabId("data", "d9"),
+    tabs: [tab("data", D9), tab("setup", null)],
+    active: tabId("data", D9),
   });
+  respond = RESPOND;
   await view.unmount();
 });

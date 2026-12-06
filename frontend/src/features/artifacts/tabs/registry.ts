@@ -235,7 +235,25 @@ export function parseTabRequest(raw: unknown): TabRequest | null {
   const ref = typeof tab.ref === "string" && tab.ref ? tab.ref : null;
   // A Data tab with no ref is the dataset list (SKY-1153); an Artifact tab needs its artifact.
   if (tab.kind === "artifact" && !ref) return null;
+  // A Data tab's ref goes into API paths, so only a dataset id's shape gets through.
+  if (tab.kind === "data" && ref !== null && !isDatasetId(ref)) return null;
   return { kind: tab.kind, ref, preview: tab.preview === true };
+}
+
+// Dataset ids are UUIDs (the backend writes `uuid4().hex`; the dashed form is also accepted).
+const DATASET_ID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
+
+/**
+ * Check that a value has the shape of a dataset id, so it is safe in an API path.
+ *
+ * Args:
+ *   value: A dataset id from a link, a tool result or saved tabs.
+ *
+ * Returns:
+ *   True for a UUID, with or without dashes.
+ */
+export function isDatasetId(value: string): boolean {
+  return DATASET_ID.test(value);
 }
 
 /**

@@ -336,13 +336,12 @@ export function PaneHost({
     setRestored(saved);
   }, [saved, dispatch]);
 
-  // A `/chat?dataset=<id>` link opens its Data tab after the chat's saved tabs are in, so the restore keeps it.
+  // A `/chat?dataset=<id>` link opens its Data tab at once; the saved tabs merge with it when they load.
   useDatasetLink(
     React.useCallback((request: TabRequest) => {
       openRef.current(request);
       onOpenRef.current?.();
     }, []),
-    saved ? restored === saved : conversationId === null,
   );
 
   // The saved shape names an artifact tab by its artifact; a draft not saved yet is left out.
