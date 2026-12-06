@@ -1937,6 +1937,9 @@ class AgentConversationModel(Base):
     activity: Mapped[str | None] = mapped_column(String(16), nullable=True)
     activity_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The chat pane's open tabs as {"tabs": [{id, kind, ref, pinned, preview}], "active": id}
+    # (SKY-1148). A kind this server does not know stays, so a newer client keeps its tabs.
+    pane_tabs: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
@@ -2117,15 +2120,19 @@ class ChatMediaModel(Base):
     __table_args__ = (Index("ix_chat_media_user_created", "username", "created_at"),)
 
 
-# One left run-wizard setup per account, offered back on any device until the
-# user submits or starts new. ``staged_dataset_id`` names the upload the setup
-# uses, so the staged-dataset sweep keeps that upload while the draft exists.
+# One left run-wizard setup per chat (SKY-1148), offered back on any device
+# until the user submits or starts new. ``staged_dataset_id`` names the upload
+# the setup uses, so the staged-dataset sweep keeps that upload while the
+# draft exists. Deleting the chat deletes its draft.
 class SetupDraftModel(Base):
     """Server copy of the run-wizard setup an account left."""
 
     __tablename__ = "setup_drafts"
 
     username: Mapped[str] = mapped_column(String(255), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_conversations.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
     left_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
     draft_values: Mapped[dict[str, str]] = mapped_column(JSON_STORE, nullable=False)
     chat: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
@@ -2144,6 +2151,10 @@ class SetupDraftModel(Base):
     # The revision of the last delete. A later save clears ``deleted`` but keeps
     # this, so a copy older than a submit cannot bring the submitted setup back.
     deleted_revision: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    # The edit lease: one browser page or the agent's turn edits the setup until
+    # ``lock_expires_at``; a save from any other client fails until then.
+    lock_client_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    lock_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )

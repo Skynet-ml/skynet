@@ -7,7 +7,8 @@ Covers the per-id outcomes of ``POST /agent/conversations/bulk-delete``: owned
 rows delete, duplicates collapse, unknown and other-users' ids are skipped, and
 an empty request is a no-op. Also covers ``POST /agent/conversations/{id}/fork``
 and the chat's repository or local folder binding (``workspace``), which the
-agent turn reads and the agent's ``set_environment`` tool changes.
+agent turn reads and the agent's ``set_environment`` tool changes, and the
+chat pane's saved tabs (``pane_tabs``).
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ from ...config import settings
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...service_gateway.agents.generalist import WizardState
 from ...service_gateway.agents.scratch_tools import scratch_tools
-from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatMediaModel
+from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatMediaModel, SetupDraftModel
 from ...storage.remote import RemoteDBJobStore
 from ...storage.scratch_files import ScratchFiles
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -818,3 +819,107 @@ def test_a_repository_pick_keeps_the_scratch_files_and_a_delete_drops_them() -> 
     assert _scratch(store, "c-1") == {"a.txt": "a\n"}
     assert client.delete("/agent/conversations/c-1").status_code in (200, 204)
     assert _scratch(store, "c-1") == {}
+
+
+_TABS = {
+    "tabs": [
+        {"id": "setup", "kind": "setup", "ref": None, "pinned": True, "preview": False},
+        {"id": "a-1", "kind": "artifact", "ref": "art-1", "pinned": False, "preview": True},
+        {"id": "x-1", "kind": "kind-from-a-newer-client", "ref": "r", "pinned": False, "preview": False},
+    ],
+    "active": "a-1",
+}
+
+
+def test_patch_saves_the_pane_tabs_and_the_detail_reads_them_back() -> None:
+    """The tabs round-trip with an unknown kind kept, a title patch keeps them, and null clears them."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    assert client.get("/agent/conversations/c-1").json()["pane_tabs"] is None
+
+    assert client.patch("/agent/conversations/c-1", json={"pane_tabs": _TABS}).status_code == 200
+    assert client.get("/agent/conversations/c-1").json()["pane_tabs"] == _TABS
+    client.patch("/agent/conversations/c-1", json={"title": "Renamed"})
+    assert client.get("/agent/conversations/c-1").json()["pane_tabs"] == _TABS
+
+    client.patch("/agent/conversations/c-1", json={"pane_tabs": None})
+    assert client.get("/agent/conversations/c-1").json()["pane_tabs"] is None
+
+
+def test_a_pane_tabs_patch_does_not_move_the_chat_or_its_read_state() -> None:
+    """Saving tabs is not chat activity: ``updated_at`` and ``last_seen_at`` stay."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    old = datetime(2026, 1, 1, tzinfo=UTC)
+    _set_row(store, "c-1", updated_at=old, last_seen_at=old - timedelta(hours=1))
+
+    body = client.patch("/agent/conversations/c-1", json={"pane_tabs": _TABS}).json()
+
+    assert datetime.fromisoformat(body["updated_at"]).replace(tzinfo=UTC) == old
+    assert datetime.fromisoformat(body["last_seen_at"]).replace(tzinfo=UTC) == old - timedelta(hours=1)
+
+
+@pytest.mark.parametrize(
+    "pane_tabs",
+    [
+        {"tabs": [{"id": "", "kind": "setup"}], "active": None},
+        {"tabs": [{"id": "a", "kind": ""}], "active": None},
+        {"tabs": [{"id": "a", "kind": "k" * 33}], "active": None},
+        {"tabs": [{"id": f"t{n}", "kind": "artifact"} for n in range(51)], "active": None},
+        {"tabs": "setup", "active": None},
+    ],
+)
+def test_patch_rejects_a_bad_pane_tabs_shape(pane_tabs: object) -> None:
+    """A tab without an id or kind, an overlong kind, too many tabs or a non-list is a 422."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    assert client.patch("/agent/conversations/c-1", json={"pane_tabs": pane_tabs}).status_code == 422
+
+
+def test_another_account_cannot_patch_the_pane_tabs() -> None:
+    """The tabs belong to the chat's owner."""
+    client, store = _client(_ALICE)
+    _seed(store, ("bob-chat", "bob"))
+    assert client.patch("/agent/conversations/bob-chat", json={"pane_tabs": _TABS}).status_code == 403
+
+
+def test_an_unreadable_stored_pane_tabs_value_reads_as_none() -> None:
+    """A stored value that no longer fits the shape must not break the chat's read."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _set_row(store, "c-1", pane_tabs={"tabs": "bad"})
+    resp = client.get("/agent/conversations/c-1")
+    assert (resp.status_code, resp.json()["pane_tabs"]) == (200, None)
+
+
+def _draft_row(conversation_id: str) -> SetupDraftModel:
+    """Build a saved setup draft of ``alice`` for one chat.
+
+    Args:
+        conversation_id: The chat.
+
+    Returns:
+        The row, not yet added to a session.
+    """
+    return SetupDraftModel(
+        username="alice",
+        conversation_id=conversation_id,
+        left_at=1,
+        draft_values={"k": conversation_id},
+        revision=1,
+    )
+
+
+def test_deleting_a_chat_deletes_only_its_setup_draft() -> None:
+    """A single delete and a bulk delete drop the chat's draft; another chat's draft stays."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"), ("c-2", "alice"), ("c-3", "alice"))
+    with store._session_factory() as session:
+        session.add_all(_draft_row(cid) for cid in ("c-1", "c-2", "c-3"))
+        session.commit()
+
+    assert client.delete("/agent/conversations/c-1").status_code in (200, 204)
+    assert client.post("/agent/conversations/bulk-delete", json={"ids": ["c-2"]}).status_code == 200
+
+    with store._session_factory() as session:
+        assert {row.conversation_id for row in session.query(SetupDraftModel)} == {"c-3"}

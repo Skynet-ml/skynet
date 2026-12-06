@@ -38,28 +38,48 @@ import { rememberLayout } from "@/shared/lib/layout-hint";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 
 /**
- * Top-level /datasets page: the personal dataset library. Lists owned and
- * shared-in datasets as searchable cards over a usage meter, with a drag-in /
- * click upload that parses CSV/JSON/XLSX and saves a new entry. Clicking a card
- * (or arriving with ``?open=<id>``) opens that dataset's page, where it can be
- * viewed, edited, exported, tagged and traced to the optimizations that used it.
+ * The personal dataset library: the /datasets page and the chat pane's Data tab.
+ * Lists owned and shared-in datasets as searchable cards over a usage meter, with
+ * a drag-in / click upload that parses CSV/JSON/XLSX and saves a new entry.
+ * Clicking a card (or arriving with ``?open=<id>``) opens that dataset, where it
+ * can be viewed, edited, exported, tagged and traced to the optimizations that
+ * used it.
+ *
+ * Args:
+ *   onOpen: Opens a dataset in place of its page (the Data tab, SKY-1153). An
+ *     upload or an import then opens the new dataset too.
+ *   onListed: Gets each loaded list, so the Data tab's labels follow renames.
  */
-export function DatasetsView() {
+export function DatasetsView({
+  onOpen,
+  onListed,
+}: {
+  onOpen?: (dataset: DatasetSummary) => void;
+  onListed?: (datasets: DatasetSummary[]) => void;
+} = {}) {
   const { datasets, loading, error, refetch } = useDatasets();
+  React.useEffect(() => {
+    if (datasets) onListed?.(datasets);
+  }, [datasets, onListed]);
   const handleImported = (dataset: DatasetSummary, provider: ConnectorProvider) => {
     track(TelemetryEvent.DatasetCreated, { source: provider, rows: dataset.row_count });
     refetch();
+    onOpen?.(dataset);
   };
   const searchParams = useSearchParams();
   const router = useRouter();
   const [search, setSearch] = React.useState("");
   const openDataset = React.useCallback(
     (dataset: DatasetSummary, replace = false) => {
+      if (onOpen) {
+        onOpen(dataset);
+        return;
+      }
       const href = `/datasets/${dataset.id}/edit?name=${encodeURIComponent(dataset.name)}`;
       if (replace) router.replace(href);
       else router.push(href);
     },
-    [router],
+    [router, onOpen],
   );
   const [dragging, setDragging] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
@@ -172,7 +192,7 @@ export function DatasetsView() {
       try {
         const parsed = await parseDatasetFile(file);
         const name = file.name.replace(/\.[^.]+$/, "") || file.name;
-        await saveDataset({
+        const saved = await saveDataset({
           name,
           source: "upload",
           dataset: parsed.rows,
@@ -181,6 +201,7 @@ export function DatasetsView() {
         track(TelemetryEvent.DatasetCreated, { source: "upload", rows: parsed.rows.length });
         toast.success(msg("datasets.toast.uploaded"));
         refetch();
+        onOpen?.(saved.dataset);
       } catch (err) {
         // The storage-budget 409 opens the shared quota modal centrally, so
         // suppress the redundant toast here (and at the other save producers).
@@ -191,7 +212,7 @@ export function DatasetsView() {
         setUploading(false);
       }
     },
-    [uploading, refetch],
+    [uploading, refetch, onOpen],
   );
 
   const datasetCount = loading || error ? null : datasets.length;
@@ -266,7 +287,11 @@ export function DatasetsView() {
         )}
       >
         {error ? (
-          <EmptyState icon={Database} title={msg("datasets.error")} />
+          <EmptyState
+            icon={Database}
+            title={msg("datasets.error")}
+            action={{ label: msg("datasets.retry"), onClick: refetch }}
+          />
         ) : datasets.length === 0 ? (
           <EmptyState
             icon={Database}
@@ -317,11 +342,7 @@ export function DatasetsView() {
           <>
             <SelectionAction
               label={msg("datasets.action.edit")}
-              onClick={() =>
-                router.push(
-                  `/datasets/${soleSelected.id}/edit?name=${encodeURIComponent(soleSelected.name)}`,
-                )
-              }
+              onClick={() => openDataset(soleSelected)}
             >
               <Table className="size-4" />
             </SelectionAction>
