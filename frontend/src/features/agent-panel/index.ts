@@ -4,10 +4,7 @@ export { AgentChatPage } from "./components/AgentChatPage";
 export { MinimizedPill } from "./components/MinimizedPill";
 export { ToolCallRow } from "./components/ToolCallRow";
 export { Carousel, CarouselNav } from "./components/Carousel";
-export {
-  GeneralistPanelProvider,
-  useGeneralistPanelStateOptional,
-} from "./hooks/use-panel-state";
+export { GeneralistPanelProvider, useGeneralistPanelStateOptional } from "./hooks/use-panel-state";
 export {
   WizardStateProvider,
   useAgentFieldLock,
@@ -29,7 +26,9 @@ export {
   forkConversation,
   getConversation,
   listConversations,
+  savePaneTabs,
 } from "./lib/conversation-api";
+export { readPaneTabs, subscribePaneTabs, takeAdopted } from "./lib/pane-tabs-api";
 export { ConversationList } from "./components/ConversationDrawer";
 export {
   parseWorkspace,

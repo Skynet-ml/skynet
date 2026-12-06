@@ -62,6 +62,122 @@ export function orderItems<T extends { created_at: string }>(items: readonly T[]
   });
 }
 
+/** One row of the Tasks tab (SKY-1154): a background job or an optimization run. */
+export type TaskItem = { kind: "job"; id: string; job: ArtifactJob } | { kind: "run"; id: string; run: ChatRun };
+
+/** Which kinds the Tasks tab shows. */
+export type TaskFilter = "all" | "optimizations" | "jobs";
+
+/** How the Tasks tab orders its rows. */
+export type TaskSort = "active" | "newest" | "oldest" | "cost";
+
+export const TASK_SORTS: readonly TaskSort[] = ["active", "newest", "oldest", "cost"];
+
+// The sort is a per-browser choice; no other device needs it.
+export const TASK_SORT_KEY = "skynet:tasks-sort";
+
+const taskCreated = (item: TaskItem) => Date.parse(item.kind === "job" ? item.job.created_at : item.run.created_at);
+const taskActive = (item: TaskItem) => (item.kind === "job" ? isActiveJob(item.job) : isActiveRun(item.run));
+// The runs list carries no cost, so a run sorts with the jobs of unknown cost.
+const taskCost = (item: TaskItem) => (item.kind === "job" ? item.job.cost_cents : null);
+
+/**
+ * Mix the chat's jobs and runs into one list of rows.
+ *
+ * Args:
+ *   jobs: The chat's jobs.
+ *   runs: The chat's runs.
+ *
+ * Returns:
+ *   One row for each job and each run, in no set order.
+ */
+export function taskItems(jobs: readonly ArtifactJob[], runs: readonly ChatRun[]): TaskItem[] {
+  return [
+    ...jobs.map((job): TaskItem => ({ kind: "job", id: job.id, job })),
+    ...runs.map((run): TaskItem => ({ kind: "run", id: run.id, run })),
+  ];
+}
+
+/**
+ * Keep the rows of the kinds that the filter shows.
+ *
+ * Args:
+ *   items: The rows.
+ *   filter: The kinds to show.
+ *
+ * Returns:
+ *   A new list with the rows of those kinds.
+ */
+export function filterTasks(items: readonly TaskItem[], filter: TaskFilter): TaskItem[] {
+  if (filter === "all") return [...items];
+  const kind = filter === "jobs" ? "job" : "run";
+  return items.filter((item) => item.kind === kind);
+}
+
+/**
+ * Order the rows of the Tasks tab.
+ *
+ * Args:
+ *   items: The rows.
+ *   sort: Active first (then newest), newest, oldest, or highest cost (unknown cost last, then newest).
+ *
+ * Returns:
+ *   A new, sorted list. No row is removed.
+ */
+export function sortTasks(items: readonly TaskItem[], sort: TaskSort): TaskItem[] {
+  const newest = (a: TaskItem, b: TaskItem) => taskCreated(b) - taskCreated(a);
+  return [...items].sort((a, b) => {
+    if (sort === "oldest") return -newest(a, b);
+    if (sort === "active") return Number(taskActive(b)) - Number(taskActive(a)) || newest(a, b);
+    if (sort === "cost") {
+      const ca = taskCost(a);
+      const cb = taskCost(b);
+      if (ca !== cb) return ca === null ? 1 : cb === null ? -1 : cb - ca;
+    }
+    return newest(a, b);
+  });
+}
+
+// A sort chosen while storage is blocked (private mode, a strict policy) lasts for this page only.
+let unsavedSort: TaskSort | null = null;
+const sortSubscribers = new Set<() => void>();
+const subscribeSort = (f: () => void) => {
+  sortSubscribers.add(f);
+  return () => sortSubscribers.delete(f);
+};
+
+function readTaskSort(): TaskSort {
+  if (unsavedSort) return unsavedSort;
+  try {
+    const saved = window.localStorage.getItem(TASK_SORT_KEY);
+    return TASK_SORTS.find((s) => s === saved) ?? "active";
+  } catch {
+    return "active";
+  }
+}
+
+function saveTaskSort(sort: TaskSort): void {
+  try {
+    window.localStorage.setItem(TASK_SORT_KEY, sort);
+    unsavedSort = null;
+  } catch {
+    unsavedSort = sort;
+  }
+  sortSubscribers.forEach((f) => f());
+}
+
+/**
+ * Hold the Tasks tab's sort, saved for this browser.
+ *
+ * Returns:
+ *   The sort (Active first until the browser saves another) and its setter, which saves it.
+ */
+export function useTaskSort(): [TaskSort, (sort: TaskSort) => void] {
+  // The server render has no storage, so it uses the default order.
+  const sort = React.useSyncExternalStore(subscribeSort, readTaskSort, () => "active" as const);
+  return [sort, saveTaskSort];
+}
+
 /**
  * Find the items that ended since the last read.
  *
@@ -136,6 +252,10 @@ export interface ArtifactJobsState {
   running: number;
   /** An item ended while the tab was not selected. */
   dot: boolean;
+  /** A read of this chat's lists succeeded, so empty lists mean no tasks. */
+  loaded: boolean;
+  /** The last read failed. */
+  error: boolean;
   /** Read the lists again. */
   refresh: () => void;
 }
@@ -163,6 +283,8 @@ export function useArtifactJobs(
   const [jobs, setJobs] = React.useState<ArtifactJob[]>([]);
   const [runs, setRuns] = React.useState<ChatRun[]>([]);
   const [dot, setDot] = React.useState(false);
+  const [loaded, setLoaded] = React.useState(false);
+  const [error, setError] = React.useState(false);
   const chat = enabled ? conversationId : null;
   // A read sent for the last chat, or before a newer read, must not overwrite the lists.
   const reads = React.useRef(0);
@@ -187,9 +309,13 @@ export function useArtifactJobs(
         activeIds.current = new Set(states.filter((s) => s.active).map((s) => s.id));
         setJobs(orderItems(nextJobs, isActiveJob));
         setRuns(orderItems(nextRuns, isActiveRun));
+        setLoaded(true);
+        setError(false);
       },
       // A failed read keeps the last lists; the next tick tries again.
-      () => {},
+      () => {
+        if (sent === reads.current) setError(true);
+      },
     );
   }, [chat]);
 
@@ -199,6 +325,8 @@ export function useArtifactJobs(
     setJobs([]);
     setRuns([]);
     setDot(false);
+    setLoaded(false);
+    setError(false);
     refresh();
   }, [refresh]);
 
@@ -253,5 +381,6 @@ export function useArtifactJobs(
     };
   }, [chat, refresh, root]);
 
-  return { jobs, runs, running, dot, refresh };
+  // With no chat there is nothing to read, so the empty lists are final.
+  return { jobs, runs, running, dot, loaded: loaded || chat === null, error, refresh };
 }

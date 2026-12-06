@@ -5,6 +5,7 @@ import { Fragment, type ReactElement, type ReactNode } from "react";
 import Link from "next/link";
 import { CaretRight, Coins, Database } from "@/shared/ui/icons";
 import { formatCentsUsd, LinkAccountPrompt, useBalance } from "@/features/billing";
+import { datasetHref } from "@/features/artifacts";
 import { useSettingsModal } from "@/features/settings";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
 import { formatBytes } from "@/shared/lib/formatters";
@@ -196,7 +197,7 @@ export function WorkspaceStrip() {
         icon={<Database className="size-3.5" aria-hidden="true" />}
         title={msg("dashboard.workspace.datasets.title")}
         count={datasets.total}
-        href="/datasets"
+        href={datasetHref(null)}
       >
         {datasets.recent.length === 0 ? (
           <EmptyHint text={msg("dashboard.workspace.datasets.cta")} />
@@ -204,7 +205,7 @@ export function WorkspaceStrip() {
           datasets.recent.map((d) => (
             <ItemRow
               key={d.id}
-              href={`/datasets/${d.id}/edit?name=${encodeURIComponent(d.name)}`}
+              href={datasetHref(d.id)}
               name={d.name}
               meta={formatMsg("datasets.count.rows", { count: d.row_count })}
             />

@@ -113,7 +113,8 @@ export type PaneAction =
   | { type: "close"; key: string }
   | { type: "select"; key: string }
   | { type: "title"; key: string; title: string }
-  | { type: "version"; key: string; version: number | null };
+  | { type: "version"; key: string; version: number | null }
+  | { type: "reset" };
 
 export const EMPTY_PANE: PaneState = { tabs: [], selected: CHANGES_TAB, closed: [] };
 
@@ -138,6 +139,8 @@ function freeSlot(tabs: readonly PaneTab[], key: string): string {
  *   The new state. Closing a tab never deletes its artifact.
  */
 export function paneReducer(state: PaneState, action: PaneAction): PaneState {
+  // A chat change drops the closed writing calls too, so a return to the chat shows their drafts.
+  if (action.type === "reset") return EMPTY_PANE;
   const inner = action.type === "record" ? action.action : action;
   let closed = state.closed;
   let lifted: PaneState["closed"][number] | undefined;
@@ -156,7 +159,7 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
       return { ...state, closed: closed.map((c) => (c.callId === callId ? { ...c, draft: content } : c)) };
     if (!state.tabs.some((t) => t.key === key) && closed.some((c) => c.key === key)) {
       // The call's placeholder tab goes, as no later event of the call names it. As with a
-      // row the turn takes away, the view goes back to Changes, so a phone opens no dialog.
+      // row the turn takes away, the view goes back to Changes, not to another artifact.
       const gone = replaces ? draftKey(replaces) : null;
       const next = gone ? reduceTabs(state, { type: "close", key: gone }) : state;
       const selected = state.selected === gone ? CHANGES_TAB : next.selected;
@@ -192,6 +195,8 @@ export function paneReducer(state: PaneState, action: PaneAction): PaneState {
 /** Apply one change to the tabs and the selection; `paneReducer` keeps the closed calls. */
 function reduceTabs(state: TabState, action: PaneAction): TabState {
   switch (action.type) {
+    case "reset":
+      return { tabs: [], selected: CHANGES_TAB };
     case "open": {
       const replaced = action.callId ? draftKey(action.callId) : null;
       const existing = state.tabs.find((t) => t.key === action.id);
@@ -317,13 +322,12 @@ function reduceTabs(state: TabState, action: PaneAction): TabState {
             t.key === key ? { ...t, writing: false, callId: null, draft: null, failed: true } : t,
           ),
         };
-      // On a phone the dialog shows the selected tab, so a row the turn took away
-      // gives the view back to Changes, not to another artifact.
+      // A row the turn took away gives the view back to Changes, not to another artifact.
       const next = reduceTabs(state, { type: "close", key });
       return state.selected === key ? { ...next, selected: CHANGES_TAB } : next;
     }
     case "record": {
-      // A pane off screen keeps its tabs current, but its selection stays, so a phone opens no dialog.
+      // A pane off screen keeps its tabs current, but its selection stays, so no tab comes to the front.
       const next = reduceTabs(state, action.action);
       const kept = FIXED_TABS.has(state.selected) || next.tabs.some((t) => t.key === state.selected);
       return { ...next, selected: kept ? state.selected : next.selected };
@@ -472,6 +476,10 @@ export interface UiLibrary {
   shares: readonly ReceivedShare[];
   /** The artifacts of every chat in the workspace. */
   artifacts: readonly ArtifactSummary[];
+  /** Every list read succeeded at least once, so empty lists mean an empty library. */
+  loaded: boolean;
+  /** The last read of a list failed, and no later read of that list succeeded. */
+  error: boolean;
   /** Read the lists again. */
   reload: () => void;
 }
@@ -483,7 +491,8 @@ export interface UiLibrary {
  *   enabled: False reads nothing, so the lists stay empty.
  *
  * Returns:
- *   The entries, the pending shares, the artifacts and a reload. A failed read keeps the last lists.
+ *   The entries, the pending shares, the artifacts, the load state and a reload. A failed read
+ *   keeps the last lists.
  */
 export function useUiLibrary(enabled = true): UiLibrary {
   const [entries, setEntries] = React.useState<readonly LibraryEntry[]>([]);
@@ -491,25 +500,51 @@ export function useUiLibrary(enabled = true): UiLibrary {
   const [artifacts, setArtifacts] = React.useState<readonly ArtifactSummary[]>([]);
   const [tick, setTick] = React.useState(0);
   const [artifactTick, setArtifactTick] = React.useState(0);
-  const reload = React.useCallback(() => setTick((n) => n + 1), []);
+  const [done, setDone] = React.useState({ entries: false, shares: false, artifacts: false });
+  // Each list keeps its own error, so a later good read of one list clears only that list's error.
+  const [failedLists, setFailedLists] = React.useState({ entries: false, shares: false, artifacts: false });
+  const reload = React.useCallback(() => {
+    setFailedLists({ entries: false, shares: false, artifacts: false });
+    setTick((n) => n + 1);
+  }, []);
   const reloadArtifacts = React.useCallback(() => setArtifactTick((n) => n + 1), []);
+  const failed = React.useCallback(
+    (list: "entries" | "shares" | "artifacts", value: boolean) =>
+      setFailedLists((f) => (f[list] === value ? f : { ...f, [list]: value })),
+    [],
+  );
   React.useEffect(() => {
     if (!enabled) return;
     let live = true;
-    void listLibrary().then((list) => live && setEntries(list), () => undefined);
-    void listReceivedShares().then((list) => live && setShares(list), () => undefined);
+    void listLibrary().then((list) => {
+      if (!live) return;
+      setEntries(list);
+      setDone((d) => (d.entries ? d : { ...d, entries: true }));
+      failed("entries", false);
+    }, () => live && failed("entries", true));
+    void listReceivedShares().then((list) => {
+      if (!live) return;
+      setShares(list);
+      setDone((d) => (d.shares ? d : { ...d, shares: true }));
+      failed("shares", false);
+    }, () => live && failed("shares", true));
     return () => {
       live = false;
     };
-  }, [enabled, tick]);
+  }, [enabled, tick, failed]);
   React.useEffect(() => {
     if (!enabled) return;
     let live = true;
-    void listWorkspaceArtifacts().then((list) => live && setArtifacts(list), () => undefined);
+    void listWorkspaceArtifacts().then((list) => {
+      if (!live) return;
+      setArtifacts(list);
+      setDone((d) => (d.artifacts ? d : { ...d, artifacts: true }));
+      failed("artifacts", false);
+    }, () => live && failed("artifacts", true));
     return () => {
       live = false;
     };
-  }, [enabled, tick, artifactTick]);
+  }, [enabled, tick, artifactTick, failed]);
   React.useEffect(() => {
     if (!enabled) return;
     // A share from another account arrives with no event here, so a return to the tab reads again.
@@ -526,5 +561,7 @@ export function useUiLibrary(enabled = true): UiLibrary {
       window.removeEventListener("focus", reload);
     };
   }, [enabled, reload, reloadArtifacts]);
-  return { entries, shares, artifacts, reload };
+  const loaded = done.entries && done.shares && done.artifacts;
+  const error = failedLists.entries || failedLists.shares || failedLists.artifacts;
+  return { entries, shares, artifacts, loaded, error, reload };
 }

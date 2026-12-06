@@ -37,7 +37,6 @@ import {
   getConnectorPicker,
   getConnectors,
   importConnectorRef,
-  isStorageQuotaError,
   previewConnectorRef,
   type ConnectorEntry,
   type ConnectorProvider,
@@ -47,6 +46,7 @@ import {
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
+import { importFailure, type ImportFailure } from "./import-failure";
 import { useSettingsModal } from "@/features/settings";
 import { DatasetPreviewPanel } from "@/features/datasets";
 import { BROWSE_CARET_CLASS, BROWSE_LIST_CLASS, BROWSE_ROW_CLASS } from "./browse-list";
@@ -125,6 +125,36 @@ function entryDetail(provider: ConnectorProvider, entry: ConnectorEntry) {
 }
 
 /**
+ * The import error, in line above the dialog's buttons, with "Reconnect" when
+ * the connector's link expired.
+ *
+ * Args:
+ *   failure: The failure to show.
+ *   onReconnect: Opens the connector's settings.
+ */
+export function ImportFailureNotice({
+  failure,
+  onReconnect,
+}: {
+  failure: ImportFailure;
+  onReconnect: () => void;
+}) {
+  return (
+    <div
+      role="alert"
+      className="mx-5 flex items-center gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+    >
+      <span className="min-w-0 flex-1">{failure.message}</span>
+      {failure.reconnect && (
+        <Button size="sm" variant="outline" onClick={onReconnect}>
+          {msg("connector_import.reconnect")}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/**
  * Two-step picker for the browse-style connectors: walk the account's
  * buckets, repositories or spreadsheets down to one file, then glance at its
  * first rows, name it and import it. Everything goes through the caller's
@@ -197,6 +227,8 @@ export function ConnectorImportDialog({
   );
   const [name, setName] = React.useState("");
   const [importing, setImporting] = React.useState(false);
+  // Tied to the entry that failed, so picking another entry clears it.
+  const [failure, setFailure] = React.useState<(ImportFailure & { ref: string }) | null>(null);
 
   const location = path.at(-1)?.ref ?? "";
   const trimmedQuery = query.trim();
@@ -262,6 +294,7 @@ export function ConnectorImportDialog({
       setPreviewExpanded(false);
       setName("");
       setImporting(false);
+      setFailure(null);
     }
   }, [open]);
 
@@ -398,6 +431,7 @@ export function ConnectorImportDialog({
       return;
     }
     setImporting(true);
+    setFailure(null);
     try {
       const res = await importConnectorRef(provider, selected.ref, name.trim() || undefined);
       toast.success(
@@ -408,9 +442,8 @@ export function ConnectorImportDialog({
       onImported?.(res.dataset);
       onOpenChange(false);
     } catch (err) {
-      if (!isStorageQuotaError(err)) {
-        toast.error(userErrorMessage(err, msg("connector_import.toast.failed")));
-      }
+      const shown = importFailure(err, msg("connector_import.toast.failed"));
+      if (shown) setFailure({ ...shown, ref: selected.ref });
     } finally {
       setImporting(false);
     }
@@ -703,6 +736,15 @@ export function ConnectorImportDialog({
               </div>
             </div>
 
+            {failure && failure.ref === selected.ref && (
+              <ImportFailureNotice
+                failure={failure}
+                onReconnect={() => {
+                  onOpenChange(false);
+                  openTo("connectors", provider);
+                }}
+              />
+            )}
             <DialogFooter className="mx-0 mt-0 mb-0 shrink-0 px-5">
               <Button variant="outline" onClick={() => onOpenChange(false)}>
                 {msg("connector_import.cancel")}
