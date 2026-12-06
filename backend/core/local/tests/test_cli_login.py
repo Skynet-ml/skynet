@@ -9,6 +9,7 @@ import stat
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -171,6 +172,7 @@ def test_a_cli_with_no_login_command_starts_nothing(tmp_path: Path) -> None:
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
     error = {"status": "error", "url": None, "seconds_left": None}
     assert cli_login.start_cli_login("antigravity", Settings(antigravity_bin=str(script)), url_wait=0) == error
-    assert cli_login.start_cli_login("sh", Settings(), url_wait=0) == error  # type: ignore[arg-type]
+    unknown: Any = "sh"
+    assert cli_login.start_cli_login(unknown, Settings(), url_wait=0) == error
     assert cli_login._logins == {}
     assert not log.exists()

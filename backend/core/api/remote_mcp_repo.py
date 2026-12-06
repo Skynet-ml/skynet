@@ -766,7 +766,7 @@ def model_issues(models: dict[str, Any], http_client: Callable[[], httpx.Client]
     if not settings.local_mode and "subscription" in sources:
         return ["A subscription model runs only in the Mac app. Use token_source 'managed' or 'byok'."], []
     issues = [
-        f"Name the subscription model '{name}' as subscription/<codex|claude>/<model>, so Skynet knows the CLI."
+        f"Name the subscription model '{name}' as subscription/<codex|claude|antigravity>/<model>, so Skynet knows the CLI."
         for name, source, cli in entries
         if source == "subscription" and cli is None
     ]

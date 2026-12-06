@@ -1162,6 +1162,25 @@ def test_result_drops_links_that_leave_the_copy(tmp_path: Path) -> None:
     assert names == {"a.txt", "inside"}
 
 
+def test_pack_leaves_out_top_level_agy_config_in_any_case(tmp_path: Path) -> None:
+    """An agy result drops the top-level config folders agy reads, in any letter case, and keeps nested ones."""
+    workdir = tmp_path / "copy"
+    for folder in (".gemini", ".Agent", "_AGENTS", ".agents", "_agent", "src/_agent", "src/.gemini"):
+        (workdir / folder).mkdir(parents=True)
+        (workdir / folder / "rule.md").write_text("x")
+    (workdir / "a.txt").write_text("a")
+
+    with tarfile.open(
+        fileobj=io.BytesIO(host_agent._pack(workdir, config_roots=host_agent._ANTIGRAVITY_CONFIG_DIRS)), mode="r:gz"
+    ) as archive:
+        agy_files = {name for name in archive.getnames() if name.endswith((".md", ".txt"))}
+    with tarfile.open(fileobj=io.BytesIO(host_agent._pack(workdir)), mode="r:gz") as archive:
+        other_files = {name for name in archive.getnames() if name.endswith((".md", ".txt"))}
+
+    assert agy_files == {"a.txt", "src/_agent/rule.md", "src/.gemini/rule.md"}
+    assert {"_agent/rule.md", ".Agent/rule.md"} <= other_files
+
+
 def test_timeout_kills_the_whole_process_group(tmp_path: Path) -> None:
     """A timed-out CLI and the helper it started both stop."""
     pid_file = tmp_path / "child.pid"
@@ -2141,6 +2160,28 @@ def test_antigravity_output_gives_text_tokens_and_errors() -> None:
     assert error is not None
     assert error.startswith("invalid model selection")
     assert host_agent.parse_cli_output("antigravity", json.dumps(step))[2] == "agy printed no result."
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        "pong",
+        {"status": "SUCCESS", "response": "pong", "usage": "many", "duration_seconds": True},
+        {
+            "status": "SUCCESS",
+            "response": "pong",
+            "usage": {"input_tokens": True, "output_tokens": "7", "cache_read_tokens": -3},
+            "duration_seconds": -1,
+        },
+    ],
+)
+def test_antigravity_output_with_odd_values_gives_no_tokens(result: Any) -> None:
+    """A result or usage of the wrong type, a bool, a string or a negative number counts as nothing."""
+    _, usage, error = host_agent.parse_cli_output("antigravity", json.dumps({"event": "result", "result": result}))
+
+    assert usage["prompt_tokens"] == usage["completion_tokens"] == usage["cache_read_tokens"] == 0
+    assert usage["model_ms"] is None
+    assert error == (None if isinstance(result, dict) else "The CLI reported an error.")
 
 
 def _agy_hook_event(workspace: Path, name: str, args: dict[str, Any]) -> str:

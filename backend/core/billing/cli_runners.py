@@ -930,6 +930,10 @@ def run_antigravity(
         if cli_probe.antigravity_signed_out(error):
             raise CliRunError("antigravity", "antigravity authentication required", transient=False)
         raise _failure("antigravity", error)
+    if not initialized:
+        # No init check ran, so the answer's isolation is unknown. A failed call
+        # can end before init (a bad effort), so only a success needs one.
+        raise CliRunError("antigravity", "antigravity sent no init event", transient=False)
     structured = raw.get("structured_output")
     if json_schema is not None and structured is None:
         raise CliRunError(

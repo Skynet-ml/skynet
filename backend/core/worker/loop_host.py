@@ -191,7 +191,7 @@ class LeaseModelClient:
             self.max_cents = 0
             name = str(config.get("name") or extra.get("model") or "").strip("/").removeprefix("openrouter/")
             cli, slug = parse_subscription_model_id(name) or (config.get("cli_provider"), name)
-            if cli not in ("codex", "claude"):
+            if cli not in ("codex", "claude", "antigravity"):
                 raise UnpricedOperationError(f"No CLI can run the subscription model {name!r}.")
             self._cli = CliDispatcher(budget, cli, slug, "optimization", settings)
             self._model = slug

@@ -854,7 +854,11 @@ def _holds_secret(path: Path, forms: set[bytes]) -> bool:
     return any(form in data or form in joined for form in forms)
 
 
-def _pack(workdir: Path, secret_values: set[str] | frozenset[str] = frozenset()) -> bytes:
+def _pack(
+    workdir: Path,
+    secret_values: set[str] | frozenset[str] = frozenset(),
+    config_roots: tuple[str, ...] = (),
+) -> bytes:
     """Archive the edited copy without following links.
 
     Launch files, agent config, login files, files that hold a login token (plain or encoded),
@@ -864,6 +868,8 @@ def _pack(workdir: Path, secret_values: set[str] | frozenset[str] = frozenset())
     Args:
         workdir: The CLI's workspace after the turn.
         secret_values: Token values of the CLI's login.
+        config_roots: Extra top-level folder names, in lower case, that this
+            CLI reads config from. They stay out in any letter case.
 
     Returns:
         Gzip tar bytes.
@@ -873,7 +879,7 @@ def _pack(workdir: Path, secret_values: set[str] | frozenset[str] = frozenset())
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         for path in sorted(workdir.rglob("*")):
             relative = path.relative_to(workdir)
-            if excluded_path(relative):
+            if excluded_path(relative) or relative.parts[0].casefold() in config_roots:
                 continue
             if path.is_symlink():
                 if not _safe_link(workdir, path):
@@ -1410,6 +1416,11 @@ def _json_documents(stdout: str) -> list[dict[str, Any]]:
     return documents
 
 
+def _token_count(value: Any) -> int:
+    """Return a non-negative token count, or 0 when ``value`` is not a number."""
+    return int(value) if isinstance(value, int | float) and not isinstance(value, bool) and value > 0 else 0
+
+
 def parse_cli_output(cli: CliProvider, stdout: str) -> tuple[str, dict[str, Any], str | None]:
     """Pull the final text, token usage and any error out of a CLI's JSON output.
 
@@ -1449,15 +1460,21 @@ def parse_cli_output(cli: CliProvider, stdout: str) -> tuple[str, dict[str, Any]
                 error = str(event.get("message") or "The CLI reported an error.")
     elif cli == "antigravity":
         event = next((doc for doc in reversed(documents) if doc.get("event") == "result"), None)
-        result = (event or {}).get("result") or {}
+        found = (event or {}).get("result")
+        result: dict[str, Any] = found if isinstance(found, dict) else {}
         text = str(result.get("response") or "")
-        usage = result.get("usage") or {}
+        found_usage = result.get("usage")
+        usage = found_usage if isinstance(found_usage, dict) else {}
         # agy's ``input_tokens`` leaves out the cached part; ``output_tokens`` holds the thinking.
-        cache_read = int(usage.get("cache_read_tokens") or 0)
-        prompt_tokens = int(usage.get("input_tokens") or 0) + cache_read
-        completion_tokens = int(usage.get("output_tokens") or 0)
+        cache_read = _token_count(usage.get("cache_read_tokens"))
+        prompt_tokens = _token_count(usage.get("input_tokens")) + cache_read
+        completion_tokens = _token_count(usage.get("output_tokens"))
         duration = result.get("duration_seconds")
-        model_ms = int(duration * 1000) if isinstance(duration, int | float) else None
+        model_ms = (
+            int(duration * 1000)
+            if isinstance(duration, int | float) and not isinstance(duration, bool) and duration > 0
+            else None
+        )
         if event is None:
             error = "agy printed no result."
         elif result.get("status") != "SUCCESS":
@@ -1867,7 +1884,9 @@ def run_host_agent(
             return _error(FAILED_KEY, detail, transcript=transcript)
         return {
             "status": "ok",
-            "result_tar_b64": base64.b64encode(_pack(workdir, secret_values)).decode("ascii"),
+            "result_tar_b64": base64.b64encode(
+                _pack(workdir, secret_values, _ANTIGRAVITY_CONFIG_DIRS if cli == "antigravity" else ()),
+            ).decode("ascii"),
             "usage": {**usage, "model_ms": usage["model_ms"] or elapsed_ms, "cost": 0.0},
             "transcript_tail": transcript[-_TRANSCRIPT_TAIL_CHARS:],
             # The proposer side writes these to the run log.

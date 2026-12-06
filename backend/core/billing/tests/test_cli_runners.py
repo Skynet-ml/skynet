@@ -1111,6 +1111,15 @@ def test_antigravity_stops_on_a_step_before_init(tmp_path: Path) -> None:
     assert caught.value.message == "antigravity sent no init event"
 
 
+def test_antigravity_result_without_init_is_refused(tmp_path: Path) -> None:
+    """Refuse a successful result when no init event showed the call's isolation."""
+    fake_cli(tmp_path, "agy", agy_events(agy_result()))
+    with pytest.raises(CliRunError) as caught:
+        cli_runners.run_antigravity("m", "q", None, local_settings(tmp_path), tmp_path)
+    assert caught.value.message == "antigravity sent no init event"
+    assert not caught.value.transient
+
+
 def test_only_isolated_clis_have_runners() -> None:
     """Keep droid out: it cannot run without the user's hooks, MCP servers, config or rules."""
     assert set(cli_runners.RUNNERS) == {"claude", "codex", "antigravity"}
