@@ -32,8 +32,9 @@ CAPABILITY_PATH = "/v1/_host_agent"
 # The guest relay and the parent gateway both refuse larger request bodies.
 MAX_REQUEST_BYTES = 32 * 1024 * 1024
 # Launch-generated config (this shim included) and bridge session state stay
-# in the sandbox; the host CLI never needs them.
-EXCLUDED_TOP_LEVEL = frozenset({".app", ".app-bridge"})
+# in the sandbox; the host CLI never needs them. agy reads its project config
+# only from these top-level folders; a nested ``_agent`` is a user package.
+EXCLUDED_TOP_LEVEL = frozenset({".app", ".app-bridge", ".gemini", ".agent", "_agents", "_agent"})
 # Project config the host CLIs load (settings, hooks, MCP servers, skills).
 # It never leaves the sandbox, so guest code cannot run on the Mac through it.
 AGENT_CONFIG_NAMES = frozenset({".claude", ".codex", ".factory", ".agents", ".mcp.json", "CLAUDE.local.md"})

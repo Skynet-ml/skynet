@@ -12,12 +12,3 @@ export const CLI_PROVIDERS: readonly CliProvider[] = ["codex", "claude", "antigr
 export function isCliProvider(value: unknown): value is CliProvider {
   return typeof value === "string" && (CLI_PROVIDERS as readonly string[]).includes(value);
 }
-
-/** A CLI that the proposer's `host_cli` field takes: every CLI that runs a model (SKY-1145). */
-export type HostCliProvider = CliProvider;
-
-export const HOST_CLI_PROVIDERS: readonly HostCliProvider[] = CLI_PROVIDERS;
-
-export function isHostCliProvider(value: unknown): value is HostCliProvider {
-  return typeof value === "string" && (HOST_CLI_PROVIDERS as readonly string[]).includes(value);
-}

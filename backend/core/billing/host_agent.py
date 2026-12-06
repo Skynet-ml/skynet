@@ -255,7 +255,8 @@ _HOOK_TOOL_ARGS: dict[str, dict[str, str]] = {
     "WebSearch": {"query": "text"},
     "exec_command": {"cmd": "command", "workdir": "cwd", "justification": "text"},
     "shell": {"command": "command", "workdir": "cwd", "justification": "text"},
-    "apply_patch": {"command": "command", "input": "command"},
+    # A patch changes only the files its headers name; its body is file text.
+    "apply_patch": {"command": "patch", "input": "patch"},
 }
 # Names of the Claude and Codex config files and folders that could change or
 # add a hook. Claude keeps its own state in ``~/.claude``, so only its settings count.
@@ -308,6 +309,15 @@ try:
         elif role == "path":
             paths += [local(text) for text in strings(value)]
             named += strings(value)
+        elif role == "patch":
+            headers = [
+                line.split(":", 1)[1].strip()
+                for text in strings(value)
+                for line in text.splitlines()
+                if line.startswith(("*** Add File:", "*** Update File:", "*** Delete File:", "*** Move to:"))
+            ]
+            paths += [local(text) for text in headers]
+            named += headers
     args["paths"] = paths
     named = [text.casefold() for text in named]
     # A command that names a guard path in full could change it.
@@ -854,11 +864,7 @@ def _holds_secret(path: Path, forms: set[bytes]) -> bool:
     return any(form in data or form in joined for form in forms)
 
 
-def _pack(
-    workdir: Path,
-    secret_values: set[str] | frozenset[str] = frozenset(),
-    config_roots: tuple[str, ...] = (),
-) -> bytes:
+def _pack(workdir: Path, secret_values: set[str] | frozenset[str] = frozenset()) -> bytes:
     """Archive the edited copy without following links.
 
     Launch files, agent config, login files, files that hold a login token (plain or encoded),
@@ -868,8 +874,6 @@ def _pack(
     Args:
         workdir: The CLI's workspace after the turn.
         secret_values: Token values of the CLI's login.
-        config_roots: Extra top-level folder names, in lower case, that this
-            CLI reads config from. They stay out in any letter case.
 
     Returns:
         Gzip tar bytes.
@@ -879,7 +883,7 @@ def _pack(
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         for path in sorted(workdir.rglob("*")):
             relative = path.relative_to(workdir)
-            if excluded_path(relative) or relative.parts[0].casefold() in config_roots:
+            if excluded_path(relative):
                 continue
             if path.is_symlink():
                 if not _safe_link(workdir, path):
@@ -1771,14 +1775,6 @@ def run_host_agent(
     try:
         _extract(archive, workdir)
         strip_agent_config(workdir)
-        if cli == "antigravity":
-            for path in workdir.iterdir():
-                if path.name.casefold() not in _ANTIGRAVITY_CONFIG_DIRS:
-                    continue
-                if path.is_dir() and not path.is_symlink():
-                    shutil.rmtree(path)
-                else:
-                    path.unlink()
         # The isolation flags stop the CLI from loading project files, this one included.
         instructions_file = INSTRUCTIONS_FILES.get(cli)
         instructions = _read_no_follow(workdir / instructions_file) if instructions_file else None
@@ -1884,9 +1880,7 @@ def run_host_agent(
             return _error(FAILED_KEY, detail, transcript=transcript)
         return {
             "status": "ok",
-            "result_tar_b64": base64.b64encode(
-                _pack(workdir, secret_values, _ANTIGRAVITY_CONFIG_DIRS if cli == "antigravity" else ()),
-            ).decode("ascii"),
+            "result_tar_b64": base64.b64encode(_pack(workdir, secret_values)).decode("ascii"),
             "usage": {**usage, "model_ms": usage["model_ms"] or elapsed_ms, "cost": 0.0},
             "transcript_tail": transcript[-_TRANSCRIPT_TAIL_CHARS:],
             # The proposer side writes these to the run log.

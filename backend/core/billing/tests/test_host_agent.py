@@ -1163,22 +1163,17 @@ def test_result_drops_links_that_leave_the_copy(tmp_path: Path) -> None:
 
 
 def test_pack_leaves_out_top_level_agy_config_in_any_case(tmp_path: Path) -> None:
-    """An agy result drops the top-level config folders agy reads, in any letter case, and keeps nested ones."""
+    """A result drops the top-level config folders agy reads, in any letter case, and keeps nested ones."""
     workdir = tmp_path / "copy"
     for folder in (".gemini", ".Agent", "_AGENTS", ".agents", "_agent", "src/_agent", "src/.gemini"):
         (workdir / folder).mkdir(parents=True)
         (workdir / folder / "rule.md").write_text("x")
     (workdir / "a.txt").write_text("a")
 
-    with tarfile.open(
-        fileobj=io.BytesIO(host_agent._pack(workdir, config_roots=host_agent._ANTIGRAVITY_CONFIG_DIRS)), mode="r:gz"
-    ) as archive:
-        agy_files = {name for name in archive.getnames() if name.endswith((".md", ".txt"))}
     with tarfile.open(fileobj=io.BytesIO(host_agent._pack(workdir)), mode="r:gz") as archive:
-        other_files = {name for name in archive.getnames() if name.endswith((".md", ".txt"))}
+        files = {name for name in archive.getnames() if name.endswith((".md", ".txt"))}
 
-    assert agy_files == {"a.txt", "src/_agent/rule.md", "src/.gemini/rule.md"}
-    assert {"_agent/rule.md", ".Agent/rule.md"} <= other_files
+    assert files == {"a.txt", "src/_agent/rule.md", "src/.gemini/rule.md"}
 
 
 def test_timeout_kills_the_whole_process_group(tmp_path: Path) -> None:
@@ -2091,6 +2086,28 @@ def test_antigravity_turn_edits_a_copy_in_a_private_home(
     assert document["refusals"] == []
 
 
+def test_antigravity_turn_keeps_the_guest_agy_config(
+    local: Settings, guest: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The guest's top-level agy config stays out of the turn and is still there after the result is applied."""
+    monkeypatch.setenv("FAKE_CLI_NAME", "antigravity")
+    for folder in (".gemini", "_Agent", "src/_agent"):
+        (guest / folder).mkdir(parents=True)
+        (guest / folder / "rule.md").write_text("keep")
+    archive, shipped = host_agent_shim.pack_workspace(guest)
+    body = {"model": "", "prompt": "x", "workspace_tar_b64": base64.b64encode(archive).decode()}
+
+    document = run_host_agent(body, local, cli="antigravity", permission="workspace_only")
+    host_agent_shim.apply_result(guest, base64.b64decode(document["result_tar_b64"]), shipped)
+
+    assert document["status"] == "ok", document
+    assert "src/_agent/rule.md" in shipped
+    assert not any(name.casefold().startswith((".gemini", "_agent")) for name in shipped)
+    for folder in (".gemini", "_Agent", "src/_agent"):
+        assert (guest / folder / "rule.md").read_text() == "keep"
+    assert (guest / "solver.py").read_text().endswith("# improved\n")
+
+
 def test_antigravity_full_access_turn_without_hidden_paths_has_no_guard(
     local: Settings, guest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2486,6 +2503,10 @@ def _ask_hook(argv: list[str], turn: Path, tool: str, args: dict[str, Any]) -> s
     [
         ("codex", "exec_command", {"cmd": "cat src/m.py"}, None),
         ("codex", "apply_patch", {"input": "*** Update File: src/m.py\n+x\n"}, None),
+        ("codex", "apply_patch", {"input": "*** Update File: src/m.py\n+CONFIG = '.codex/config.toml'\n"}, None),
+        ("codex", "apply_patch", {"command": ["apply_patch", "*** Add File: docs/m.md\n+see .codex\n"]}, None),
+        ("codex", "apply_patch", {"input": "*** Update File: src/m.py\n*** Move to: .codex/hooks.json\n"}, "guard"),
+        ("codex", "apply_patch", {"input": "*** Delete File: {turn}/codex/hooks.json\n"}, "guard"),
         ("codex", "exec_command", {"cmd": "echo {{}} > {turn}/codex/hooks.json"}, "guard"),
         ("codex", "exec_command", {"cmd": "echo x >> {turn}/codex/config.toml"}, "guard"),
         ("codex", "exec_command", {"cmd": "mkdir -p .codex && echo {{}} > .codex/hooks.json"}, "guard"),
