@@ -38,6 +38,8 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import update
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -134,12 +136,11 @@ class SetupDraftSlot(BaseModel):
     seq: int | None = Field(default=None, description="That page's count for the save, or null when unknown.")
 
 
-# A page sends this to take, renew or take over the edit lease of a chat's setup.
 class SetupDraftLockRequest(BaseModel):
     """Take or renew the edit lease on a chat's setup draft."""
 
     conversation_id: str = Field(min_length=1, max_length=36, description="The chat whose setup the page edits.")
-    client_id: str = Field(
+    writer: str = Field(
         min_length=1,
         max_length=CLIENT_ID_MAX_LENGTH,
         pattern=CLIENT_ID_PATTERN,
@@ -356,6 +357,28 @@ def _empty_row(username: str, conversation_id: str) -> SetupDraftModel:
     )
 
 
+def _insert_empty_row(session: Session, username: str, conversation_id: str) -> None:
+    """Insert the chat's empty slot row unless a row exists, also one that another write inserts now.
+
+    The insert waits for a concurrent insert of the same row and then does
+    nothing, so the locked read after it always finds the row.
+
+    Args:
+        session: Open ORM session.
+        username: The chat's owner.
+        conversation_id: The chat.
+    """
+    insert = postgres_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
+    empty = _empty_row(username, conversation_id)
+    # A None leaves the column to its default, so ``updated_at`` gets the time.
+    values = {
+        column.key: value
+        for column in SetupDraftModel.__table__.columns
+        if (value := getattr(empty, column.key)) is not None
+    }
+    session.execute(insert(SetupDraftModel).values(values).on_conflict_do_nothing())
+
+
 def _take_lease(
     session: Session, username: str, conversation_id: str, client_id: str, seconds: float, *, take_over: bool
 ) -> tuple[SetupDraftModel | None, bool]:
@@ -375,16 +398,15 @@ def _take_lease(
     Returns:
         The row, not yet committed, and whether the client holds the lease now.
     """
+    _insert_empty_row(session, username, conversation_id)
     # populate_existing: the session may hold an older copy of the row, and the
     # holder check must read the row as the lock found it.
     row = session.get(SetupDraftModel, (username, conversation_id), with_for_update=True, populate_existing=True)
+    assert row is not None
     now = datetime.now(UTC)
     holder = _holder(row, now)
     if holder is not None and holder != client_id and (not take_over or holder == AGENT_CLIENT_ID):
         return row, False
-    if row is None:
-        row = _empty_row(username, conversation_id)
-        session.add(row)
     row.lock_client_id = client_id
     row.lock_expires_at = now + timedelta(seconds=seconds)
     return row, True
@@ -684,12 +706,12 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
                 session,
                 user.username,
                 body.conversation_id,
-                body.client_id,
+                body.writer,
                 SETUP_DRAFT_LOCK_SECONDS,
                 take_over=body.take_over,
             )
 
-        return _commit(job_store.engine, write, lambda row, _changed: _lock_state(row, body.client_id))
+        return _commit(job_store.engine, write, lambda row, _changed: _lock_state(row, body.writer))
 
     return router
 
@@ -756,13 +778,14 @@ def save_chat_setup_draft(session: Session, username: str, conversation_id: str,
     chat = _fit_chat(body.values, body.chat)
     new_size = _stored_size(body.values, chat)
     _own_chat(session, username, conversation_id)
+    # The turn's lease hold can insert the row at the same moment; this insert
+    # waits for it instead of failing the save on a duplicate key.
+    _insert_empty_row(session, username, conversation_id)
     row = session.get(SetupDraftModel, (username, conversation_id), with_for_update=True, populate_existing=True)
-    old_size = 0 if row is None or row.deleted else _stored_size(row.draft_values, row.chat)
+    assert row is not None
+    old_size = 0 if row.deleted else _stored_size(row.draft_values, row.chat)
     if new_size > old_size:
         enforce_storage_quota(job_store, username, incoming_bytes=new_size - old_size)
-    if row is None:
-        row = _empty_row(username, conversation_id)
-        session.add(row)
     row.revision = row.revision + 1
     row.left_at = body.left_at
     row.draft_values = body.values

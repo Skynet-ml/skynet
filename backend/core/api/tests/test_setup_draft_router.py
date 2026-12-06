@@ -296,14 +296,17 @@ def test_a_stale_save_changes_nothing_whatever_its_clock() -> None:
 
 
 def test_draft_is_scoped_to_the_caller() -> None:
-    """Another account cannot read, save or delete a draft of the caller's chat."""
-    client, _, caller = _harness()
+    """Another account cannot read, save, delete or lock a draft of the caller's chat."""
+    client, engine, caller = _harness()
     _put(client, _draft())
+    lease = _lease(engine)
 
     caller["user"] = "bob"
     assert client.get(_PATH).status_code == 404
     assert client.put(_PATH, json=_draft(), params={"base_revision": 1}).status_code == 404
     assert client.delete(_PATH, params={"revision": 1}).status_code == 404
+    assert client.post(_LOCK, json={"conversation_id": _CHAT, "writer": "page-b", "take_over": True}).status_code == 404
+    assert _lease(engine) == lease
 
     caller["user"] = "alice"
     assert _stored(client) == _draft()
@@ -334,7 +337,7 @@ def test_an_unknown_chat_is_not_found() -> None:
     caller["chat"] = "missing"
     assert client.get(_PATH).status_code == 404
     assert client.put(_PATH, json=_draft(), params={"base_revision": 0}).status_code == 404
-    assert client.post(_LOCK, json={"conversation_id": "missing", "client_id": "page-a"}).status_code == 404
+    assert client.post(_LOCK, json={"conversation_id": "missing", "writer": "page-a"}).status_code == 404
     with Session(engine) as session:
         assert session.query(SetupDraftModel).count() == 0
 
@@ -362,7 +365,7 @@ def _lock(client: TestClient, client_id: str, *, take_over: bool = False, chat: 
     Returns:
         The lease JSON.
     """
-    body = {"conversation_id": chat, "client_id": client_id, "take_over": take_over}
+    body = {"conversation_id": chat, "writer": client_id, "take_over": take_over}
     resp = client.post(_LOCK, json=body)
     assert resp.status_code == 200
     return resp.json()
@@ -451,10 +454,10 @@ def test_a_lock_call_on_a_chat_with_no_draft_keeps_the_slot_empty() -> None:
     assert client.put(_PATH, json=_draft(), params={"base_revision": 0, "writer": "page-a"}).json()["revision"] == 1
 
 
-def test_a_lock_body_with_a_bad_client_id_is_refused() -> None:
+def test_a_lock_body_with_a_bad_writer_is_refused() -> None:
     """A page id may not hold a ':', so no page can pose as the agent."""
     client, _, _ = _harness()
-    body = {"conversation_id": _CHAT, "client_id": AGENT_CLIENT_ID}
+    body = {"conversation_id": _CHAT, "writer": AGENT_CLIENT_ID}
     assert client.post(_LOCK, json=body).status_code == 422
 
 
