@@ -14,6 +14,11 @@ IMAGE_CONTEXT_ATTRIBUTE_HASHES=()
 IMAGE_KEY_BUILD_FLAGS=()
 IMAGE_KEY_BUILD_DRIVER=""
 
+# GNU stat takes -c; macOS (BSD) stat takes -f. Local deploys run on macOS.
+_file_mode() {
+  stat -c %a -- "$1" 2>/dev/null || stat -f %Lp -- "$1"
+}
+
 _clear_image_inputs() {
   IMAGE_KEY_TREE=""
   IMAGE_BUILD_CONTEXT_ARGS=()
@@ -129,7 +134,7 @@ _check_context_modes() {
   if ((status == 0)); then
     while IFS= read -r -d '' path; do
       [[ ! -L "$path" ]] || continue
-      mode="$(stat -c %a -- "$path")" || {
+      mode="$(_file_mode "$path")" || {
         status=1
         break
       }

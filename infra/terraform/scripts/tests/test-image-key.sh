@@ -143,7 +143,7 @@ case "${0##*/}" in
       [[ "$arg" != *request-token-secret* ]] || exit 5
       [[ "$arg" == @* ]] && header_file="${arg#@}"
     done
-    [[ -n "$header_file" && "$(stat -c '%a' "$header_file")" == 600 ]] || exit 6
+    [[ -n "$header_file" && "$(stat -c '%a' "$header_file" 2>/dev/null || stat -f '%Lp' "$header_file")" == 600 ]] || exit 6
     [[ "$(cat "$header_file")" == 'Authorization: bearer request-token-secret' ]] || exit 7
     [[ -z "${CREDENTIAL_REFRESH_COUNT_OUT:-}" ]] ||
       printf '%s\n' refresh >>"$CREDENTIAL_REFRESH_COUNT_OUT"
@@ -158,7 +158,7 @@ case "${0##*/}" in
           [[ "$arg" != *oidc-token-secret* ]] || exit 8
           [[ "$arg" == file://* ]] && token_file="${arg#file://}"
         done
-        [[ -n "$token_file" && "$(stat -c '%a' "$token_file")" == 600 ]] || exit 9
+        [[ -n "$token_file" && "$(stat -c '%a' "$token_file" 2>/dev/null || stat -f '%Lp' "$token_file")" == 600 ]] || exit 9
         [[ "$(cat "$token_file")" == oidc-token-secret ]] || exit 10
         printf '%s\n' "$token_file" >"$OIDC_TOKEN_PATH_OUT"
         printf '%s\n' '{"Credentials":{"AccessKeyId":"test-access","SecretAccessKey":"test-secret","SessionToken":"test-session"}}'
