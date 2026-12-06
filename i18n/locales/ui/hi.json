@@ -4699,12 +4699,13 @@
   "submit.agentic_ide.review.restore": "वापस लाएँ",
   "submit.agentic_ide.review.restore_file": "{path} वापस लाएँ",
   "submit.setup_tab.starting": "शुरू हो रहा है…",
-  "submit.setup_tab.conflict": "यह सेटअप कहीं और बदला गया। देखने के लिए फिर से लोड करें। आपका बिना सहेजा फ़ील्ड बना रहेगा।",
+  "submit.setup_tab.conflict": "यह सेटअप कहीं और बदला गया। देखने के लिए फिर से लोड करें। आपके बिना सहेजे बदलाव बने रहेंगे।",
   "submit.setup_tab.reload": "फिर से लोड करें",
   "submit.setup_tab.other_tab": "एक और टैब यह सेटअप संपादित कर रहा है।",
   "submit.setup_tab.take_over": "नियंत्रण लें",
   "submit.setup_tab.agent_writing": "एजेंट सेटअप लिख रहा है…",
   "submit.setup_tab.loading": "इस चैट का सेटअप लोड हो रहा है…",
+  "submit.setup_tab.save_failed": "इस चैट का सेटअप सहेजा नहीं गया। आपका अगला बदलाव फिर से कोशिश करेगा।",
   "submit.setup_tab.empty": "इस चैट में अभी कोई सेटअप नहीं है।",
   "submit.setup_tab.start": "सेटअप शुरू करें"
 }

@@ -108,7 +108,7 @@ function arrowsBelongElsewhere(target: EventTarget | null): boolean {
  */
 function SetupDraftBar() {
   const w = useWizardV2Shell();
-  const { lock, agentWriting, conflict, syncing, reload, takeOver } = w.draft;
+  const { lock, agentWriting, conflict, syncing, saveFailed, reload, takeOver } = w.draft;
   const line =
     "flex shrink-0 items-center gap-3 rounded-md border border-border/60 bg-muted/40 px-3 py-1.5 text-sm";
   if (w.submitPhase === "sending")
@@ -145,6 +145,12 @@ function SetupDraftBar() {
     return (
       <p role="status" className={`${line} text-muted-foreground`}>
         {msg("submit.setup_tab.loading")}
+      </p>
+    );
+  if (saveFailed)
+    return (
+      <p role="alert" className={line}>
+        {msg("submit.setup_tab.save_failed")}
       </p>
     );
   return null;
@@ -648,12 +654,14 @@ export function ChatSetup({ launches, onLaunched }: { launches: number; onLaunch
   useEffect(() => {
     if (shown && !chat?.started) start?.();
   }, [shown, chat?.started, start]);
+  // A launch waits for the chat's draft to load, so it never submits a blank setup.
+  const syncing = w.draft.syncing;
   useEffect(() => {
-    if (launches <= 0) return;
+    if (launches <= 0 || syncing) return;
     onLaunched();
     start?.();
     void submit();
-  }, [launches, onLaunched, submit, start]);
+  }, [launches, syncing, onLaunched, submit, start]);
   if (!chat || !shown)
     return (
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-sm text-muted-foreground">

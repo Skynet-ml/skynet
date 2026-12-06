@@ -4699,12 +4699,13 @@
   "submit.agentic_ide.review.restore": "還原",
   "submit.agentic_ide.review.restore_file": "還原 {path}",
   "submit.setup_tab.starting": "開始緊…",
-  "submit.setup_tab.conflict": "呢個設定喺第二度改咗。重新載入就睇到。你未儲存嘅欄位會保留。",
+  "submit.setup_tab.conflict": "呢個設定喺第二度改咗。重新載入就睇到。你未儲存嘅更改會保留。",
   "submit.setup_tab.reload": "重新載入",
   "submit.setup_tab.other_tab": "另一個分頁正在編輯呢個設定。",
   "submit.setup_tab.take_over": "接手",
   "submit.setup_tab.agent_writing": "代理正在寫設定…",
   "submit.setup_tab.loading": "載入緊呢個對話嘅設定…",
+  "submit.setup_tab.save_failed": "呢個對話嘅設定儲存唔到。你下次改嘢會再試。",
   "submit.setup_tab.empty": "呢個對話仲未有設定。",
   "submit.setup_tab.start": "開始設定"
 }

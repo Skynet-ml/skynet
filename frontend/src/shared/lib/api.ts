@@ -3531,6 +3531,7 @@ export const setupDraftApi = {
     draft: ServerSetupDraft,
     baseRevision: number,
     mark: SetupDraftSaveMark,
+    keepalive = false,
   ) => {
     const params = new URLSearchParams({
       conversation_id: conversationId,
@@ -3538,9 +3539,11 @@ export const setupDraftApi = {
       writer: mark.writer,
       seq: String(mark.seq),
     });
+    // keepalive lets the save of a closing page land.
     return request<ServerSetupDraftSlot>(`/wizard/setup-draft?${params}`, {
       method: "PUT",
       body: JSON.stringify(draft),
+      keepalive,
     });
   },
   delete: (conversationId: string, revision: number, writer: string) => {

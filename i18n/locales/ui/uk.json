@@ -4699,12 +4699,13 @@
   "submit.agentic_ide.review.restore": "Відновити",
   "submit.agentic_ide.review.restore_file": "Відновити {path}",
   "submit.setup_tab.starting": "Запуск…",
-  "submit.setup_tab.conflict": "Це налаштування змінилося в іншому місці. Перезавантажте, щоб його побачити. Незбережене поле залишиться.",
+  "submit.setup_tab.conflict": "Це налаштування змінилося в іншому місці. Перезавантажте, щоб його побачити. Незбережені зміни залишаться.",
   "submit.setup_tab.reload": "Перезавантажити",
   "submit.setup_tab.other_tab": "Інша вкладка редагує це налаштування.",
   "submit.setup_tab.take_over": "Перехопити",
   "submit.setup_tab.agent_writing": "Агент пише налаштування…",
   "submit.setup_tab.loading": "Завантаження налаштування цього чату…",
+  "submit.setup_tab.save_failed": "Налаштування цього чату не збереглося. Наступна зміна спробує знову.",
   "submit.setup_tab.empty": "У цьому чаті ще немає налаштування.",
   "submit.setup_tab.start": "Почати налаштування"
 }

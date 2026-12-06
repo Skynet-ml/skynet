@@ -4699,12 +4699,13 @@
   "submit.agentic_ide.review.restore": "復元",
   "submit.agentic_ide.review.restore_file": "{path} を復元",
   "submit.setup_tab.starting": "開始中…",
-  "submit.setup_tab.conflict": "このセットアップは別の場所で変更されました。再読み込みして確認してください。未保存の項目は残ります。",
+  "submit.setup_tab.conflict": "このセットアップは別の場所で変更されました。再読み込みして確認してください。未保存の変更は残ります。",
   "submit.setup_tab.reload": "再読み込み",
   "submit.setup_tab.other_tab": "別のタブがこのセットアップを編集しています。",
   "submit.setup_tab.take_over": "引き継ぐ",
   "submit.setup_tab.agent_writing": "エージェントがセットアップを書いています…",
   "submit.setup_tab.loading": "このチャットのセットアップを読み込んでいます…",
+  "submit.setup_tab.save_failed": "このチャットのセットアップを保存できませんでした。次の変更で再試行します。",
   "submit.setup_tab.empty": "このチャットにはまだセットアップがありません。",
   "submit.setup_tab.start": "セットアップを開始"
 }

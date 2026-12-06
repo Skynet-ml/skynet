@@ -4699,12 +4699,13 @@
   "submit.agentic_ide.review.restore": "Restaurar",
   "submit.agentic_ide.review.restore_file": "Restaurar {path}",
   "submit.setup_tab.starting": "Iniciando…",
-  "submit.setup_tab.conflict": "Esta configuración cambió en otro lugar. Recarga para verla. Tu campo sin guardar se mantiene.",
+  "submit.setup_tab.conflict": "Esta configuración cambió en otro lugar. Recarga para verla. Tus cambios sin guardar se mantienen.",
   "submit.setup_tab.reload": "Recargar",
   "submit.setup_tab.other_tab": "Otra pestaña está editando esta configuración.",
   "submit.setup_tab.take_over": "Tomar el control",
   "submit.setup_tab.agent_writing": "El agente está escribiendo la configuración…",
   "submit.setup_tab.loading": "Cargando la configuración de este chat…",
+  "submit.setup_tab.save_failed": "La configuración de este chat no se guardó. Tu próximo cambio lo intentará de nuevo.",
   "submit.setup_tab.empty": "Este chat aún no tiene configuración.",
   "submit.setup_tab.start": "Iniciar configuración"
 }

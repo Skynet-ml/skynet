@@ -4699,12 +4699,13 @@
   "submit.agentic_ide.review.restore": "Wiederherstellen",
   "submit.agentic_ide.review.restore_file": "{path} wiederherstellen",
   "submit.setup_tab.starting": "Wird gestartet…",
-  "submit.setup_tab.conflict": "Dieses Setup wurde an anderer Stelle geändert. Neu laden, um es zu sehen. Dein nicht gespeichertes Feld bleibt.",
+  "submit.setup_tab.conflict": "Dieses Setup wurde an anderer Stelle geändert. Neu laden, um es zu sehen. Deine nicht gespeicherten Änderungen bleiben.",
   "submit.setup_tab.reload": "Neu laden",
   "submit.setup_tab.other_tab": "Ein anderer Tab bearbeitet dieses Setup.",
   "submit.setup_tab.take_over": "Übernehmen",
   "submit.setup_tab.agent_writing": "Der Agent schreibt das Setup…",
   "submit.setup_tab.loading": "Das Setup dieses Chats wird geladen…",
+  "submit.setup_tab.save_failed": "Das Setup dieses Chats wurde nicht gespeichert. Deine nächste Änderung versucht es erneut.",
   "submit.setup_tab.empty": "Dieser Chat hat noch kein Setup.",
   "submit.setup_tab.start": "Setup starten"
 }

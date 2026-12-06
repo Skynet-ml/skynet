@@ -16,6 +16,7 @@ export interface ChatDraftServer {
     draft: ServerSetupDraft,
     baseRevision: number,
     mark: SetupDraftSaveMark,
+    keepalive?: boolean,
   ) => Promise<ServerSetupDraftSlot>;
   delete: (conversationId: string, revision: number, writer: string) => Promise<ServerSetupDraftSlot>;
   lock: (conversationId: string, writer: string, takeOver?: boolean) => Promise<SetupDraftLock>;
@@ -41,6 +42,23 @@ export const SETUP_OPEN_RETRY_MAX_MS = 30_000;
 /** A delete that meets an agent turn's lease tries again this often, this many times. */
 export const SETUP_REMOVE_RETRY_MS = 5000;
 export const SETUP_REMOVE_TRIES = 60;
+/** A save that failed (a network drop) tries again after this wait, doubled each time, this many times. */
+export const SETUP_SAVE_RETRY_MS = 1000;
+export const SETUP_SAVE_TRIES = 5;
+
+/**
+ * The wait before the next try after failures, doubled each time up to the cap.
+ *
+ * Args:
+ *   failures: The failures so far, at least 1.
+ *   firstMs: The wait after the first failure.
+ *
+ * Returns:
+ *   The wait in ms.
+ */
+export function retryDelay(failures: number, firstMs: number): number {
+  return Math.min(firstMs * 2 ** Math.max(0, failures - 1), SETUP_OPEN_RETRY_MAX_MS);
+}
 
 /**
  * Wait, or stop early when the signal aborts.
@@ -320,20 +338,21 @@ export class ChatDraftSync {
    *
    * Args:
    *   state: The state to save.
+   *   keepalive: Send it so that it still lands when the page closes.
    *
    * Returns:
    *   What the save did.
    */
-  save(state: WizardV2State): Promise<SaveResult> {
+  save(state: WizardV2State, keepalive = false): Promise<SaveResult> {
     // A save timed after the run started must not bring the draft back. A
     // save queued before remove() still runs, and remove() deletes after it.
     if (this.closed) return Promise.resolve("closed");
-    const run = this.queue.then(() => this.write(state));
+    const run = this.queue.then(() => this.write(state, keepalive));
     this.queue = run.catch(() => undefined);
     return run;
   }
 
-  private async write(state: WizardV2State): Promise<SaveResult> {
+  private async write(state: WizardV2State, keepalive: boolean): Promise<SaveResult> {
     if (this.stale) return "conflict";
     if (this.lock !== null && this.lock !== "edit") return "locked";
     this.seq += 1;
@@ -343,6 +362,7 @@ export class ChatDraftSync {
         chatDraftOf(this.account, state),
         this.revision,
         { writer: this.writer, seq: this.seq },
+        keepalive,
       );
       if (!slot.changed) {
         this.stale = true;
@@ -371,6 +391,8 @@ export class ChatDraftSync {
    *   The state to show, or null when the chat has no draft now.
    */
   async reload(local: WizardV2State): Promise<WizardV2State | null> {
+    // A save in flight first: its fields then count as sent, not as the page's unsent edits.
+    await this.queue;
     const unsentFrom = this.sent;
     const server = await this.load();
     return server ? keepUnsent(server, unsentFrom, local) : null;

@@ -4699,12 +4699,13 @@
   "submit.agentic_ide.review.restore": "استعادة",
   "submit.agentic_ide.review.restore_file": "استعادة {path}",
   "submit.setup_tab.starting": "جارٍ البدء…",
-  "submit.setup_tab.conflict": "تغيّر هذا الإعداد في مكان آخر. أعد التحميل لرؤيته. يبقى الحقل غير المحفوظ.",
+  "submit.setup_tab.conflict": "تغيّر هذا الإعداد في مكان آخر. أعد التحميل لرؤيته. تبقى تغييراتك غير المحفوظة.",
   "submit.setup_tab.reload": "إعادة التحميل",
   "submit.setup_tab.other_tab": "علامة تبويب أخرى تحرر هذا الإعداد.",
   "submit.setup_tab.take_over": "تولَّ التحرير",
   "submit.setup_tab.agent_writing": "الوكيل يكتب الإعداد…",
   "submit.setup_tab.loading": "جارٍ تحميل إعداد هذه المحادثة…",
+  "submit.setup_tab.save_failed": "لم يُحفظ إعداد هذه المحادثة. سيُعاد الحفظ مع تغييرك التالي.",
   "submit.setup_tab.empty": "لا يوجد إعداد في هذه المحادثة بعد.",
   "submit.setup_tab.start": "بدء الإعداد"
 }

@@ -4699,12 +4699,13 @@
   "submit.agentic_ide.review.restore": "שחזור",
   "submit.agentic_ide.review.restore_file": "שחזור {path}",
   "submit.setup_tab.starting": "מתחיל…",
-  "submit.setup_tab.conflict": "ההגדרה השתנתה במקום אחר. טענו מחדש כדי לראות אותה. השדה שלא נשמר יישאר.",
+  "submit.setup_tab.conflict": "ההגדרה השתנתה במקום אחר. טענו מחדש כדי לראות אותה. השינויים שלא נשמרו יישארו.",
   "submit.setup_tab.reload": "טעינה מחדש",
   "submit.setup_tab.other_tab": "לשונית אחרת עורכת את ההגדרה.",
   "submit.setup_tab.take_over": "השתלטות",
   "submit.setup_tab.agent_writing": "הסוכן כותב את ההגדרה…",
   "submit.setup_tab.loading": "טוען את ההגדרה של הצ׳אט הזה…",
+  "submit.setup_tab.save_failed": "ההגדרה של הצ׳אט הזה לא נשמרה. השינוי הבא שלכם ינסה שוב.",
   "submit.setup_tab.empty": "לצ׳אט הזה אין עדיין הגדרה.",
   "submit.setup_tab.start": "התחלת הגדרה"
 }

@@ -577,7 +577,7 @@ test("the wizard keeps its setup on the server only, under the chat's id", () =>
   const text = source(wizard);
   assert.doesNotMatch(text, /sessionStorage\.setItem\(\s*WIZARD_SESSION_KEY/);
   assert.doesNotMatch(text, /writeSetupDraft|saveSetupDraft|SETUP_CHAT_KEPT_EVENT/);
-  assert.match(text, /new ChatDraftSync\(setupDraftApi, conversationId, accountId\)/);
+  assert.match(text, /useChatDraft\(\{\n\s+server: setupDraftApi,\n\s+conversationId,\n\s+accountId,/);
   assert.match(text, /const chatId = runOn === "local" \? conversationId : null;/);
   assert.match(text, /const agentSubmitted = \(\) => \{\n\s+submittedRef\.current = true;/);
   assert.match(text, /window\.addEventListener\(SETUP_SUBMITTED_EVENT, agentSubmitted\);/);

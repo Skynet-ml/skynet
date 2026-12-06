@@ -4699,12 +4699,13 @@
   "submit.agentic_ide.review.restore": "Восстановить",
   "submit.agentic_ide.review.restore_file": "Восстановить {path}",
   "submit.setup_tab.starting": "Запуск…",
-  "submit.setup_tab.conflict": "Эта настройка изменилась в другом месте. Перезагрузите, чтобы увидеть её. Несохранённое поле останется.",
+  "submit.setup_tab.conflict": "Эта настройка изменилась в другом месте. Перезагрузите, чтобы увидеть её. Несохранённые изменения останутся.",
   "submit.setup_tab.reload": "Перезагрузить",
   "submit.setup_tab.other_tab": "Другая вкладка редактирует эту настройку.",
   "submit.setup_tab.take_over": "Перехватить",
   "submit.setup_tab.agent_writing": "Агент пишет настройку…",
   "submit.setup_tab.loading": "Загрузка настройки этого чата…",
+  "submit.setup_tab.save_failed": "Настройка этого чата не сохранилась. Следующее изменение попробует снова.",
   "submit.setup_tab.empty": "В этом чате ещё нет настройки.",
   "submit.setup_tab.start": "Начать настройку"
 }

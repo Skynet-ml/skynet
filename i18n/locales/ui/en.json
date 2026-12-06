@@ -4699,12 +4699,13 @@
   "submit.agentic_ide.review.restore": "Restore",
   "submit.agentic_ide.review.restore_file": "Restore {path}",
   "submit.setup_tab.starting": "Starting…",
-  "submit.setup_tab.conflict": "This setup changed in another place. Reload to see it. Your unsaved field stays.",
+  "submit.setup_tab.conflict": "This setup changed in another place. Reload to see it. Your unsaved changes stay.",
   "submit.setup_tab.reload": "Reload",
   "submit.setup_tab.other_tab": "Another tab is editing this setup.",
   "submit.setup_tab.take_over": "Take over",
   "submit.setup_tab.agent_writing": "The agent is writing the setup…",
   "submit.setup_tab.loading": "Loading this chat’s setup…",
+  "submit.setup_tab.save_failed": "This chat’s setup did not save. Your next change tries again.",
   "submit.setup_tab.empty": "This chat has no setup yet.",
   "submit.setup_tab.start": "Start setup"
 }

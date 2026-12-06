@@ -37,6 +37,7 @@ const {
   newPageWriter,
   openChatDraft,
   openedDraft,
+  retryDelay,
 } = await import("./setup-draft-sync.ts");
 
 const ACCOUNT = "ada";
@@ -305,4 +306,33 @@ test("the setup is read-only while it loads, while another client holds the leas
   assert.equal(draftReadOnly({ lock: "other", conflict: false, syncing: false }), true);
   assert.equal(draftReadOnly({ lock: "agent", conflict: false, syncing: false }), true);
   assert.equal(draftReadOnly({ lock: "edit", conflict: true, syncing: false }), true);
+});
+
+test("a reload waits for the save in flight, so its fields count as sent", async () => {
+  const server = new FakeServer();
+  const keepalives: boolean[] = [];
+  const put = server.put;
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  server.put = async (chat, draft, base, mark, keepalive = false) => {
+    keepalives.push(keepalive);
+    await gate;
+    return put(chat, draft, base, mark);
+  };
+  const mine = new ChatDraftSync(server, "chat-1", ACCOUNT);
+  await mine.renew();
+  const edited = named(initialWizardV2State(), "in flight");
+  const saving = mine.save(edited, true);
+  const reloading = mine.reload(edited);
+  release();
+  assert.equal(await saving, "saved");
+  assert.equal((await reloading)?.task.objective, "in flight");
+  assert.equal(mine.sent?.task.objective, "in flight");
+  assert.deepEqual(keepalives, [true]);
+});
+
+test("a failed save waits longer each try, up to the cap", () => {
+  assert.equal(retryDelay(1, 1000), 1000);
+  assert.equal(retryDelay(3, 1000), 4000);
+  assert.equal(retryDelay(20, 1000), 30_000);
 });

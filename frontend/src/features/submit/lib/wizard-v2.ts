@@ -757,6 +757,8 @@ export interface WizardV2Context {
   tokenSource: TokenSourceMode;
   maxCostCents: number | null;
   setMaxCostCents(v: number | null): void;
+  /** Set the limit without counting it as an edit: the card's default fill. */
+  fillMaxCostCents?(v: number | null): void;
   budgetUncapped: boolean;
   setBudgetUncapped(v: boolean): void;
   /** The account balance that funds the run, in cents; null while it has not loaded. */

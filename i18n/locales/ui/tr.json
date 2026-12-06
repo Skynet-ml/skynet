@@ -4699,12 +4699,13 @@
   "submit.agentic_ide.review.restore": "Geri yükle",
   "submit.agentic_ide.review.restore_file": "{path} dosyasını geri yükle",
   "submit.setup_tab.starting": "Başlatılıyor…",
-  "submit.setup_tab.conflict": "Bu kurulum başka bir yerde değişti. Görmek için yeniden yükleyin. Kaydedilmemiş alanınız kalır.",
+  "submit.setup_tab.conflict": "Bu kurulum başka bir yerde değişti. Görmek için yeniden yükleyin. Kaydedilmemiş değişiklikleriniz kalır.",
   "submit.setup_tab.reload": "Yeniden yükle",
   "submit.setup_tab.other_tab": "Başka bir sekme bu kurulumu düzenliyor.",
   "submit.setup_tab.take_over": "Devral",
   "submit.setup_tab.agent_writing": "Ajan kurulumu yazıyor…",
   "submit.setup_tab.loading": "Bu sohbetin kurulumu yükleniyor…",
+  "submit.setup_tab.save_failed": "Bu sohbetin kurulumu kaydedilmedi. Bir sonraki değişikliğiniz yeniden dener.",
   "submit.setup_tab.empty": "Bu sohbette henüz kurulum yok.",
   "submit.setup_tab.start": "Kurulumu başlat"
 }

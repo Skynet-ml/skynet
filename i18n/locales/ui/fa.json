@@ -4699,12 +4699,13 @@
   "submit.agentic_ide.review.restore": "بازگردانی",
   "submit.agentic_ide.review.restore_file": "بازگردانی {path}",
   "submit.setup_tab.starting": "در حال شروع…",
-  "submit.setup_tab.conflict": "این تنظیمات در جای دیگری تغییر کرد. برای دیدن آن دوباره بارگذاری کنید. فیلد ذخیره‌نشده شما می‌ماند.",
+  "submit.setup_tab.conflict": "این تنظیمات در جای دیگری تغییر کرد. برای دیدن آن دوباره بارگذاری کنید. تغییرات ذخیره‌نشده شما می‌مانند.",
   "submit.setup_tab.reload": "بارگذاری دوباره",
   "submit.setup_tab.other_tab": "زبانه دیگری این تنظیمات را ویرایش می‌کند.",
   "submit.setup_tab.take_over": "در دست گرفتن",
   "submit.setup_tab.agent_writing": "عامل در حال نوشتن تنظیمات است…",
   "submit.setup_tab.loading": "در حال بارگیری تنظیمات این گفتگو…",
+  "submit.setup_tab.save_failed": "تنظیمات این گفتگو ذخیره نشد. تغییر بعدی شما دوباره تلاش می‌کند.",
   "submit.setup_tab.empty": "این گفتگو هنوز تنظیماتی ندارد.",
   "submit.setup_tab.start": "شروع تنظیمات"
 }
