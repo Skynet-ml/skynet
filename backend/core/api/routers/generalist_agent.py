@@ -1358,27 +1358,43 @@ async def _wrap_with_persistence(
             if lease_started:
                 await _hold_lease()
 
+    def _settle_sync(release: bool, end_activity: bool, final: str | None, beats: list[datetime]) -> None:
+        """Free the agent's setup lease and store the turn's end activity; never raise.
+
+        Args:
+            release: Whether the turn took the lease.
+            end_activity: Whether the turn still owns the chat's activity.
+            final: The end state to store.
+            beats: The heartbeats this turn wrote.
+        """
+        if release:
+            try:
+                _release_lease_sync()
+            except Exception:
+                logger.exception("Failed to release the agent's setup lease")
+        if end_activity and conversation_id is not None:
+            try:
+                _write_activity(job_store, conversation_id, final, datetime.now(UTC), beats)
+            except Exception:
+                logger.exception("Failed to store the chat's end activity")
+
     async def _settle() -> None:
-        """Stop the heartbeat and store the turn's end state; runs also when the stream is cancelled."""
+        """Stop the heartbeat, free the setup lease and store the turn's end state; runs also when cancelled."""
         nonlocal tracking
         if beat_task is not None:
             beat_task.cancel()
         # A cancel can land while the first hold still runs in its thread, so
         # the release keys on the start: it waits for that hold, then frees it.
-        if lease_started and not lease_closed:
-            try:
-                await _finish_in_thread(_release_lease_sync)
-            except Exception:
-                logger.exception("Failed to release the agent's setup lease")
-        if not tracking:
-            return
+        release = lease_started and not lease_closed
+        end_activity = tracking
         tracking = False
+        if not (release or end_activity):
+            return
         final = ACTIVITY_QUESTION if _asked_question([tool_calls[t] for t in tool_order if t in tool_calls]) else None
         beats = [*written_beats, *([pending_beat] if pending_beat else [])]
-        try:
-            await _finish_in_thread(_write_activity, job_store, conversation_id, final, datetime.now(UTC), beats)
-        except Exception:
-            logger.exception("Failed to store the chat's end activity")
+        # One awaited call: a disconnect cancels the stream's anyio scope again
+        # at every await, so a second await here would never run.
+        await _finish_in_thread(_settle_sync, release, end_activity, final, beats)
 
     async def _do_persist(content: str) -> None:
         """Write the accumulated turn exactly once; never raise.
@@ -1392,9 +1408,12 @@ async def _wrap_with_persistence(
         nonlocal persisted, saved_message_id
         if persisted or not (conversation_id and job_store is not None):
             return
+        # Set first: a cancel that lands during the write must not let the
+        # salvage in ``finally`` write the turn a second time.
+        persisted = True
         ordered_tools = [tool_calls[tid] for tid in tool_order if tid in tool_calls]
         try:
-            saved_message_id = await asyncio.to_thread(
+            saved_message_id = await _finish_in_thread(
                 _persist_assistant_turn,
                 job_store,
                 conversation_id,
@@ -1419,7 +1438,6 @@ async def _wrap_with_persistence(
             )
         except Exception:
             logger.exception("Failed to persist assistant turn")
-        persisted = True
 
     await _mark(ACTIVITY_WORKING)
     if tracking:
@@ -1508,24 +1526,27 @@ async def _wrap_with_persistence(
                 late_stats = data["stats"]
             yield event
     finally:
-        late: dict[str, Any] = {}
-        if late_labels:
-            late["thinking"] = _labelled(thinking.rows())
-        if late_stats:
-            late["stats"] = late_stats
-        if late and saved_message_id is not None and job_store is not None:
-            try:
-                await asyncio.to_thread(_save_late_metadata, job_store, saved_message_id, late)
-            except Exception:
-                logger.exception("Failed to save the turn's late labels and stats")
-        # The frontend tears down the SSE stream the moment ``submit_job_run_post``
-        # succeeds, so ``done`` often never arrives and the wrapped generator is
-        # closed (GeneratorExit / CancelledError). Salvage the turn here when it
-        # carries real content; an empty greeting turn writes nothing.
-        if not persisted and (assistant_buf or any(c["status"] in ("done", "error") for c in tool_calls.values())):
-            await _do_persist("".join(assistant_buf))
-        # Last: on a cancelled stream it re-raises the cancel once it ends.
-        await _settle()
+        try:
+            late: dict[str, Any] = {}
+            if late_labels:
+                late["thinking"] = _labelled(thinking.rows())
+            if late_stats:
+                late["stats"] = late_stats
+            if late and saved_message_id is not None and job_store is not None:
+                try:
+                    await asyncio.to_thread(_save_late_metadata, job_store, saved_message_id, late)
+                except Exception:
+                    logger.exception("Failed to save the turn's late labels and stats")
+            # The frontend tears down the SSE stream the moment ``submit_job_run_post``
+            # succeeds, so ``done`` often never arrives and the wrapped generator is
+            # closed (GeneratorExit / CancelledError). Salvage the turn here when it
+            # carries real content; an empty greeting turn writes nothing.
+            if not persisted and (assistant_buf or any(c["status"] in ("done", "error") for c in tool_calls.values())):
+                await _do_persist("".join(assistant_buf))
+        finally:
+            # Last, and also when a cancel stops the steps above: on a cancelled
+            # stream it re-raises the cancel once it ends.
+            await _settle()
 
 
 def _context_window(model_name: str) -> int:
