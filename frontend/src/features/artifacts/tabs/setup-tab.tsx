@@ -2,12 +2,38 @@
 
 import * as React from "react";
 
-// A deep import: the submit feature index imports the artifacts feature back.
-import { ChatSetup } from "@/features/submit/components/v2/UnifiedWizard";
 import { msg } from "@/shared/lib/messages";
 import { SlidersHorizontal } from "@/shared/ui/icons";
 
-import type { TabView } from "./registry";
+import type { TabProps, TabView } from "./registry";
+
+/**
+ * The chat setup above the pane: whether the user or the agent started it.
+ * Null outside a chat, for example in the pane of the /submit wizard.
+ */
+export const ChatSetupContext = React.createContext<{ started: boolean; start: () => void } | null>(
+  null,
+);
+
+// Loaded on first use: the wizard is large, and the submit feature imports the artifacts feature back.
+const ChatSetup = React.lazy(() =>
+  import("@/features/submit/components/v2/UnifiedWizard").then((m) => ({ default: m.ChatSetup })),
+);
+
+function SetupBody({ ctx }: TabProps) {
+  // Outside a chat no wizard loads, so the /submit wizard never nests one.
+  if (!React.useContext(ChatSetupContext))
+    return (
+      <p className="flex min-h-0 flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
+        {msg("submit.setup_tab.empty")}
+      </p>
+    );
+  return (
+    <React.Suspense fallback={null}>
+      <ChatSetup launches={ctx.setupLaunch} onLaunched={ctx.takeSetupLaunch} />
+    </React.Suspense>
+  );
+}
 
 /**
  * The Setup tab, one per chat (id `setup`): the wizard of the chat's draft.
@@ -23,5 +49,5 @@ export const setupTab: TabView = {
       <span className="min-w-0 truncate">{msg("artifacts.setup_tab")}</span>
     </>
   ),
-  Body: ({ ctx }) => <ChatSetup launches={ctx.setupLaunch} onLaunched={ctx.takeSetupLaunch} />,
+  Body: SetupBody,
 };

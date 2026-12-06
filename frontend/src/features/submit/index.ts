@@ -5,3 +5,6 @@ export { RepoPicker } from "./components/v2/RepoPicker";
 export { desktopFolderBridge } from "./components/v2/RepoTargetCard";
 export { optimizerLabel } from "./components/v2/OptimizerPicker";
 export { useNewOptimization } from "./hooks/use-new-optimization";
+export { ChatSetupProvider } from "./components/v2/UnifiedWizard";
+export { useTaskRepoFiles } from "./components/v2/MetricStep";
+export { useWizardV2 } from "./hooks/use-unified-wizard";

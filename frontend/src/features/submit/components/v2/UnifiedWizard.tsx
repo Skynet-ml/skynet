@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  createContext,
   useCallback,
   useContext,
   useEffect,
@@ -15,6 +14,7 @@ import { motion } from "motion/react";
 import { toast } from "react-toastify";
 
 import { useWizardStateOptional } from "@/features/agent-panel";
+import { ChatSetupContext } from "@/features/artifacts";
 import { useAddFundsAction } from "@/features/billing";
 import { useSettingsModal } from "@/features/settings";
 import { ascentTomlDiagnosticLines, checkAscentToml } from "@/shared/lib/api";
@@ -24,12 +24,7 @@ import { Button } from "@/shared/ui/primitives/button";
 
 import { slideVariants } from "../../constants";
 import { ExecutionBudgetProvider } from "../../hooks/use-execution-budget";
-import {
-  WizardV2Provider,
-  useWizardV2Shell,
-  useWizardV2ShellOptional,
-  v2Text,
-} from "../../hooks/use-unified-wizard";
+import { WizardV2Provider, useWizardV2Shell, v2Text } from "../../hooks/use-unified-wizard";
 import {
   budgetContinueBlock,
   limitHoldsContinue,
@@ -112,7 +107,8 @@ function arrowsBelongElsewhere(target: EventTarget | null): boolean {
 function SetupDraftBar() {
   const w = useWizardV2Shell();
   const { lock, agentWriting, conflict, reload, takeOver } = w.draft;
-  const line = "flex shrink-0 items-center gap-3 rounded-md border border-border/60 bg-muted/40 px-3 py-1.5 text-sm";
+  const line =
+    "flex shrink-0 items-center gap-3 rounded-md border border-border/60 bg-muted/40 px-3 py-1.5 text-sm";
   if (w.submitPhase === "sending")
     return (
       <p role="status" className={line}>
@@ -149,7 +145,8 @@ function SetupDraftBar() {
 function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   const w = useWizardV2Shell();
   // In a chat, the fields wait while the agent or another tab holds the setup.
-  const readOnly = pane && (w.draft.lock === "other" || w.draft.lock === "agent" || w.draft.conflict);
+  const readOnly =
+    pane && (w.draft.lock === "other" || w.draft.lock === "agent" || w.draft.conflict);
   const current = w.state.step;
   const index = WIZARD_STAGE[current];
   const { steps } = w;
@@ -624,9 +621,6 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   );
 }
 
-/** The chat setup above the pane: whether the user or the agent started it. Null outside a chat. */
-const ChatSetupCtx = createContext<{ started: boolean; start: () => void } | null>(null);
-
 /**
  * A chat's Setup tab: the wizard of the chat's draft, which `ChatSetupProvider`
  * holds above the pane. The agent's queued launch runs the same submit as Run.
@@ -636,41 +630,28 @@ const ChatSetupCtx = createContext<{ started: boolean; start: () => void } | nul
  *   launches: The agent's queued launches that no submit took yet.
  *   onLaunched: Called once the queued launches are taken.
  */
-export function ChatSetup({
-  launches,
-  onLaunched,
-}: {
-  launches: number;
-  onLaunched: () => void;
-}) {
-  const chat = useContext(ChatSetupCtx);
-  const w = useWizardV2ShellOptional();
-  const submit = w?.submit;
+export function ChatSetup({ launches, onLaunched }: { launches: number; onLaunched: () => void }) {
+  const chat = useContext(ChatSetupContext);
+  const w = useWizardV2Shell();
+  const { submit } = w;
   const shown = Boolean(
-    chat && w && (chat.started || w.restored || w.draft.agentWriting || w.draft.lock === "agent"),
+    chat?.started || w.restored || w.draft.agentWriting || w.draft.lock === "agent",
   );
   const start = chat?.start;
   useEffect(() => {
     if (shown && !chat?.started) start?.();
   }, [shown, chat?.started, start]);
   useEffect(() => {
-    if (launches <= 0 || !submit) return;
+    if (launches <= 0) return;
     onLaunched();
     start?.();
     void submit();
   }, [launches, onLaunched, submit, start]);
-  // The pane of the /submit wizard has no chat setup, so it never nests a wizard.
-  if (!chat || !w)
-    return (
-      <p className="flex min-h-0 flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
-        {msg("submit.setup_tab.empty")}
-      </p>
-    );
-  if (!shown)
+  if (!chat || !shown)
     return (
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-sm text-muted-foreground">
         <p>{msg("submit.setup_tab.empty")}</p>
-        <Button size="sm" onClick={chat.start}>
+        <Button size="sm" onClick={start}>
           {msg("submit.setup_tab.start")}
         </Button>
       </div>
@@ -701,13 +682,13 @@ export function ChatSetupProvider({
   const start = useCallback(() => setStarted(true), []);
   const chat = useMemo(() => ({ started, start }), [started, start]);
   return (
-    <ChatSetupCtx.Provider value={chat}>
+    <ChatSetupContext.Provider value={chat}>
       <ExecutionBudgetProvider>
         <WizardV2Provider accountId={accountId} conversationId={conversationId} cloneId={cloneId}>
           {children}
         </WizardV2Provider>
       </ExecutionBudgetProvider>
-    </ChatSetupCtx.Provider>
+    </ChatSetupContext.Provider>
   );
 }
 

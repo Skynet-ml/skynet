@@ -2,6 +2,7 @@
 
 export { PaneHost } from "./components/PaneHost";
 export { ArtifactDialog } from "./tabs/artifact-tab";
+export { ChatSetupContext } from "./tabs/setup-tab";
 export {
   openPaneTab,
   PANE_TAB_OPEN_EVENT,

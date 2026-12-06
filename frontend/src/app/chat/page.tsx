@@ -13,9 +13,7 @@ import {
 } from "@/features/agent-panel";
 import { openPaneTab } from "@/features/artifacts";
 import { AgenticIde } from "@/features/submit/agentic-ide/AgenticIde";
-import { useTaskRepoFiles } from "@/features/submit/components/v2/MetricStep";
-import { ChatSetupProvider } from "@/features/submit/components/v2/UnifiedWizard";
-import { useWizardV2 } from "@/features/submit/hooks/use-unified-wizard";
+import { ChatSetupProvider, useTaskRepoFiles, useWizardV2 } from "@/features/submit";
 import { parseSourceKey } from "@/shared/lib/api-route";
 import { sessionIdentity } from "@/shared/lib/session-identity";
 
@@ -76,7 +74,8 @@ function ChatSetupHost({ chat }: { chat: React.ReactNode }) {
   });
   if (mount.chatKey !== chatKey) {
     // Read in render: the pane clears the adoption in its own effect, after this render.
-    const adopted = mount.chatKey === null && chatKey !== null && readPaneTabs().adopted === chatKey;
+    const adopted =
+      mount.chatKey === null && chatKey !== null && readPaneTabs().adopted === chatKey;
     const takeClone = !adopted && chatKey === null && mount.pending !== null;
     setMount({
       chatKey,
@@ -95,7 +94,16 @@ function ChatSetupHost({ chat }: { chat: React.ReactNode }) {
   }, [mount.cloneId, mount.n]);
 
   if (accountId === null)
-    return <AgenticIde chat={chat} texts={NO_TEXTS} repo={null} busy={false} onWrite={noWrite} defaultPaneOpen />;
+    return (
+      <AgenticIde
+        chat={chat}
+        texts={NO_TEXTS}
+        repo={null}
+        busy={false}
+        onWrite={noWrite}
+        defaultPaneOpen
+      />
+    );
   return (
     // Keyed by account and mount, so no setup moves to another user or another chat.
     <ChatSetupProvider
