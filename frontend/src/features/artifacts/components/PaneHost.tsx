@@ -19,13 +19,14 @@ import {
 } from "../hooks/use-artifacts";
 import { artifactTab } from "../tabs/artifact-tab";
 import { changesTab } from "../tabs/changes-tab";
-import { dataTab } from "../tabs/data-tab";
+import { dataTab, useDatasetLink, useDatasetNames } from "../tabs/data-tab";
 import { libraryTab } from "../tabs/library-tab";
 import {
   closeTab,
   EMPTY_TABS,
   FIXED_KINDS,
   keepTab,
+  markPaneTabShown,
   openTab,
   PANE_TAB_OPEN_EVENT,
   paneTabsSnapshot,
@@ -287,6 +288,7 @@ export function PaneHost({
     const onScreen = () => !root.current?.closest("[hidden]");
     const open = (e: Event) => {
       if (!onScreen()) return;
+      markPaneTabShown();
       enqueue((e as CustomEvent<TabRequest>).detail);
       onOpenRef.current?.();
     };
@@ -389,6 +391,19 @@ export function PaneHost({
     reported.current = keepSelection ? "" : null;
     setRestored({ chat: chatKey, tabs: saved });
   }, [saved, chatKey, dispatch]);
+
+  // A `/chat?dataset=<id>` link opens its Data tab at once; the saved tabs merge with it when they load.
+  useDatasetLink(
+    React.useCallback(
+      (request: TabRequest) => {
+        enqueue(request);
+        onOpenRef.current?.();
+      },
+      [enqueue],
+    ),
+  );
+  // The close buttons' labels read dataset names, which load after the tabs.
+  useDatasetNames();
 
   // The saved shape names an artifact tab by its artifact; a draft not saved yet is left out.
   const snapshot = React.useMemo(

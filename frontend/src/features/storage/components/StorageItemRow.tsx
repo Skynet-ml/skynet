@@ -23,6 +23,7 @@ import { cn } from "@/shared/lib/utils";
 import { formatStorageSize } from "@/shared/lib/formatters";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import type { StorageItem } from "@/shared/lib/api";
+import { clickDatasetLink, datasetHref } from "@/features/artifacts";
 
 /** Per-type icon, in-app jump target, and label key for a ranked storage item. */
 const TYPE_META: Record<
@@ -37,7 +38,7 @@ const TYPE_META: Record<
   dataset: {
     icon: Database,
     label: "storage.type.dataset",
-    href: (id) => `/datasets?open=${id}`,
+    href: datasetHref,
   },
   chat: {
     icon: ChatText,
@@ -122,7 +123,13 @@ export function StorageItemRow({
             aria-label={msg("storage.item.open")}
             className="text-muted-foreground hover:text-foreground"
           >
-            <Link href={href} onClick={() => onNavigate?.()}>
+            <Link
+              href={href}
+              onClick={(event) => {
+                if (item.type === "dataset") clickDatasetLink(event, item.id);
+                onNavigate?.();
+              }}
+            >
               <ArrowSquareOut className="size-4" />
             </Link>
           </Button>

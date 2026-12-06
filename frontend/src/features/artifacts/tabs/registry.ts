@@ -238,14 +238,33 @@ function asRecord(value: unknown): Record<string, unknown> | null {
  *   raw: The `tab` value: `{kind, ref, preview}`.
  *
  * Returns:
- *   The request, or null when the kind is unknown or a Data or Artifact tab has no ref.
+ *   The request, or null when the kind is unknown or an Artifact tab has no ref.
  */
 export function parseTabRequest(raw: unknown): TabRequest | null {
   const tab = asRecord(raw);
   if (!tab || !isTabKind(tab.kind)) return null;
   const ref = typeof tab.ref === "string" && tab.ref ? tab.ref : null;
-  if ((tab.kind === "data" || tab.kind === "artifact") && !ref) return null;
+  // A Data tab with no ref is the dataset list (SKY-1153); an Artifact tab needs its artifact.
+  if (tab.kind === "artifact" && !ref) return null;
+  // A Data tab's ref goes into API paths, so only a dataset id's shape gets through.
+  if (tab.kind === "data" && ref !== null && !isDatasetId(ref)) return null;
   return { kind: tab.kind, ref, preview: tab.preview === true };
+}
+
+// Dataset ids are UUIDs (the backend writes `uuid4().hex`; the dashed form is also accepted).
+const DATASET_ID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
+
+/**
+ * Check that a value has the shape of a dataset id, so it is safe in an API path.
+ *
+ * Args:
+ *   value: A dataset id from a link, a tool result or saved tabs.
+ *
+ * Returns:
+ *   True for a UUID, with or without dashes.
+ */
+export function isDatasetId(value: string): boolean {
+  return DATASET_ID.test(value);
 }
 
 /**
@@ -331,14 +350,27 @@ export function paneTabsSnapshot(state: PaneTabs): PaneTabsSnapshot {
   return { tabs, active: state.active };
 }
 
+// A pane on screen sets this while `openPaneTab` dispatches.
+let paneTabShown = false;
+
+/** Tell `openPaneTab` that a pane on screen took its request. */
+export function markPaneTabShown(): void {
+  paneTabShown = true;
+}
+
 /**
  * Ask the pane on screen to open or focus a tab.
  *
  * Args:
  *   request: The tab to open.
+ *
+ * Returns:
+ *   False when no pane on screen took the request.
  */
-export function openPaneTab(request: TabRequest): void {
+export function openPaneTab(request: TabRequest): boolean {
+  paneTabShown = false;
   window.dispatchEvent(new CustomEvent<TabRequest>(PANE_TAB_OPEN_EVENT, { detail: request }));
+  return paneTabShown;
 }
 
 /** Pass the agent's queued launch to the Setup tab; the pane holds it until that tab takes it. */

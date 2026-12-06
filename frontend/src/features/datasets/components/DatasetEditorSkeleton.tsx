@@ -36,9 +36,13 @@ const COARSE_44 = "any-pointer-coarse:h-[44px]";
  * the same horizontally scrolling card, with the header, cell and add-row
  * heights the real table renders. A revisit draws the dataset's own column
  * and row counts, and its pager, as the editor last showed them.
+ *
+ * Args:
+ *   datasetId: The dataset; the route's id when left out (the chat pane's Data tab passes it).
  */
-export function DatasetEditorSkeleton() {
-  const { id } = useParams<{ id?: string }>() ?? {};
+export function DatasetEditorSkeleton({ datasetId }: { datasetId?: string } = {}) {
+  const params = useParams<{ id?: string }>();
+  const id = datasetId ?? params?.id;
   const layout = useLayoutHint<EditorLayout>(id ? editorLayoutKey(id) : undefined);
   const COLUMNS = hintedCount(layout?.cols, 3, 12);
   const ROWS = hintedCount(layout?.rows, 8, EDITOR_PAGE_SIZE);
