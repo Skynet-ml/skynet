@@ -96,18 +96,37 @@ function notify(): void {
   for (const listener of listeners) listener();
 }
 
-function readNames(id: string): void {
-  asked.add(id);
-  reading ??= listDatasets()
-    .then((res) => {
-      for (const d of res.datasets) names.set(d.id, d.name);
-      for (const a of asked) if (!names.has(a)) missing.add(a);
-      asked.clear();
-      notify();
-    })
-    .catch(() => {})
+/**
+ * Read the library for the names of the asked ids. One read runs at a time.
+ *
+ * Args:
+ *   id: An id to ask for; none starts a read for the ids already asked.
+ */
+function readNames(id?: string): void {
+  if (id) asked.add(id);
+  if (reading) return;
+  // Only the ids asked before the request left can be missing from its answer.
+  const batch = [...asked].filter((a) => !names.has(a) && !missing.has(a));
+  asked.clear();
+  if (batch.length === 0) return;
+  let read = false;
+  reading = listDatasets()
+    .then(
+      (res) => {
+        read = true;
+        for (const d of res.datasets) names.set(d.id, d.name);
+        for (const a of batch) if (!names.has(a)) missing.add(a);
+        notify();
+      },
+      // A failed read retries on the next label mount, not in a loop.
+      () => {
+        for (const a of batch) asked.add(a);
+      },
+    )
     .finally(() => {
       reading = null;
+      // Ids asked during this read get their own read.
+      if (read) readNames();
     });
 }
 
