@@ -184,7 +184,7 @@ export function useChatDraft({
     const sync = syncRef.current;
     if (!sync) return;
     sync
-      .reload(stateRef.current)
+      .reload(stateRef.current, savedStateRef.current)
       .then((joined) => {
         if (syncRef.current !== sync) return;
         setConflict(false);
@@ -266,7 +266,7 @@ export function useChatDraft({
     if (!syncedRef.current) return "syncing";
     try {
       // The agent, or the tab that holds the lease, may have saved after this page's last read.
-      const joined = await sync.reload(stateRef.current);
+      const joined = await sync.reload(stateRef.current, savedStateRef.current);
       if (syncRef.current !== sync) return "failed";
       setConflict(false);
       savedStateRef.current = sync.sent;

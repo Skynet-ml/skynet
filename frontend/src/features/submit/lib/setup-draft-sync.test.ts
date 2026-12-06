@@ -46,16 +46,20 @@ const AGENT = "agent:turn";
 
 /** One server row per chat, with a revision and a 30 s edit lease, as SKY-1148 keeps it. */
 class FakeServer {
-  rows = new Map<string, { revision: number; draft: ServerSetupDraft | null }>();
+  rows = new Map<
+    string,
+    { revision: number; draft: ServerSetupDraft | null; mark?: SetupDraftSaveMark }
+  >();
   holder = new Map<string, string>();
   puts: { chat: string; mark: SetupDraftSaveMark }[] = [];
 
   row(chat: string) {
     return this.rows.get(chat) ?? { revision: 0, draft: null };
   }
+  /** The slot with the page and count of the save that made it, as SKY-1148 answers. */
   slot(chat: string, changed: boolean): ServerSetupDraftSlot {
-    const { revision, draft } = this.row(chat);
-    return { revision, changed, draft };
+    const { revision, draft, mark } = this.row(chat);
+    return { revision, changed, draft, writer: mark?.writer ?? null, seq: mark?.seq ?? null };
   }
   check(chat: string, writer: string) {
     const holder = this.holder.get(chat);
@@ -68,7 +72,7 @@ class FakeServer {
     this.puts.push({ chat, mark });
     const row = this.row(chat);
     if (row.revision !== base) return this.slot(chat, false);
-    this.rows.set(chat, { revision: row.revision + 1, draft });
+    this.rows.set(chat, { revision: row.revision + 1, draft, mark });
     return this.slot(chat, true);
   };
   delete = async (chat: string, revision: number, writer: string) => {
@@ -412,4 +416,67 @@ test("a hung draft call times out, so it blocks no later call", async () => {
   assert.equal(await sync.remove(), false, "a hung delete fails");
   hangDelete = false;
   assert.equal(await sync.remove(), true);
+});
+
+test("a save whose answer was lost but that the server took is no conflict", async () => {
+  const server = new FakeServer();
+  const put = server.put;
+  let dropAnswer = true;
+  server.put = async (chat, draft, base, mark) => {
+    const slot = await put(chat, draft, base, mark);
+    // The server committed, but the answer never reached the page (a timeout).
+    if (dropAnswer) throw new Error("timed out");
+    return slot;
+  };
+  const sync = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-a");
+  await sync.renew();
+  assert.equal(await sync.save(named(initialWizardV2State(), "lost answer")), "failed");
+  dropAnswer = false;
+  assert.equal(await sync.save(named(initialWizardV2State(), "next")), "saved");
+  assert.equal(sync.stale, false);
+  assert.equal((await new ChatDraftSync(server, "chat-1", ACCOUNT).load())?.task.objective, "next");
+
+  // Another page's newer save is still a conflict.
+  const other = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-b");
+  server.holder.clear();
+  await other.load();
+  await other.save(named(initialWizardV2State(), "other page"));
+  server.holder.set("chat-1", "page-a");
+  assert.equal(await sync.save(named(initialWizardV2State(), "mine")), "conflict");
+});
+
+test("a save made while a reload reads waits for the read, so no old read moves the revision back", async () => {
+  const server = new FakeServer();
+  const sync = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-a");
+  await sync.renew();
+  assert.equal(await sync.save(named(initialWizardV2State(), "first")), "saved");
+  const get = server.get;
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  server.get = async (chat: string) => {
+    const slot = await get(chat);
+    await gate;
+    return slot;
+  };
+  const local = named(initialWizardV2State(), "first");
+  const reloading = sync.reload(local);
+  // A debounced save fires while the read is on the wire.
+  const saving = sync.save(named(initialWizardV2State(), "second"));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  release();
+  await reloading;
+  assert.equal(await saving, "saved");
+  server.get = get;
+  assert.equal(await sync.save(named(initialWizardV2State(), "third")), "saved");
+  assert.equal(sync.stale, false);
+});
+
+test("a reload with no draft read or saved yet keeps the server's fields the page did not change", async () => {
+  const server = new FakeServer();
+  const sync = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-a");
+  const blank = initialWizardV2State();
+  assert.equal(await sync.load(), null);
+  // Another writer saves the chat's first draft.
+  await new ChatDraftSync(server, "chat-1", ACCOUNT, "agent").save(named(blank, "agent's setup"));
+  assert.equal((await sync.reload(blank, blank))?.task.objective, "agent's setup");
 });

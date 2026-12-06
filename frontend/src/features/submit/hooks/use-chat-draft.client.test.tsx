@@ -417,3 +417,35 @@ void test("a launch waits while the chat's draft has not loaded", async () => {
   assert.equal(await blank.now.draft.prepareLaunch(), "ready");
   await blank.unmount();
 });
+
+void test("a take over in a chat that had no draft shows the other tab's setup, and an edit keeps it", async () => {
+  const server = new FakeServer();
+  server.holder.set("chat-a", "page-other");
+  const page = await mount(server, "chat-a");
+  await waitFor(() => page.now.draft.synced, "synced");
+  assert.equal(page.now.draft.lock, "other");
+  // The other tab saves the chat's first draft.
+  server.seed("chat-a", "other tab setup", "other tab name");
+  await React.act(async () => page.now.draft.takeOver());
+  await waitFor(() => page.now.state.task.objective === "other tab setup", "other tab's draft shown");
+  assert.equal(page.now.draft.lock, "edit");
+  await page.edit("my edit");
+  await waitFor(() => server.objective("chat-a") === "my edit", "edit saved");
+  assert.equal(server.name("chat-a"), "other tab name");
+  await page.unmount();
+});
+
+void test("a launch in a chat that had no draft shows the agent's first draft", async () => {
+  const server = new FakeServer();
+  server.holder.set("chat-a", AGENT);
+  const page = await mount(server, "chat-a");
+  await waitFor(() => page.now.draft.synced, "synced");
+  server.seed("chat-a", "agent's setup");
+  let ready: string | undefined;
+  await React.act(async () => {
+    ready = await page.now.draft.prepareLaunch();
+  });
+  assert.equal(ready, "ready");
+  assert.equal(page.now.state.task.objective, "agent's setup");
+  await page.unmount();
+});

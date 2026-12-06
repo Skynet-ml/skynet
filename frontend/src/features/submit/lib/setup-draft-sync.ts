@@ -117,7 +117,6 @@ export function draftReadOnly(draft: {
   return draft.syncing || draft.conflict || (draft.lock !== null && draft.lock !== "edit");
 }
 
-/** The error code of a write from a page that does not hold the edit lease. */
 /**
  * Whether a request body is small enough to send with keepalive.
  *
@@ -176,6 +175,7 @@ function withTimeout<T>(
   });
 }
 
+/** The error code of a write from a page that does not hold the edit lease. */
 export const SETUP_DRAFT_LOCKED_CODE = "wizard.setup_draft.locked";
 
 /**
@@ -367,6 +367,9 @@ export class ChatDraftSync {
   /** The run started: saves stop, and the draft goes. */
   closed = false;
   private seq = 0;
+  // Saves whose answer never came (a timeout, a network drop). The server may
+  // still have taken one; a later save that meets it must not see a conflict.
+  private lostSeqs = new Set<number>();
   private queue: Promise<unknown> = Promise.resolve();
 
   private readonly server: ChatDraftServer;
@@ -420,6 +423,7 @@ export class ChatDraftSync {
     this.revision = slot.revision;
     this.sent = state;
     this.stale = false;
+    this.lostSeqs.clear();
     return state;
   }
 
@@ -457,11 +461,18 @@ export class ChatDraftSync {
         this.server.put(this.conversationId, draft, this.revision, mark, outlivesPage, s),
       );
       if (!slot.changed) {
+        if (slot.writer === this.writer && slot.seq != null && this.lostSeqs.has(slot.seq)) {
+          // The newer revision is this page's own lost save: build on it and send again.
+          this.lostSeqs.clear();
+          this.revision = slot.revision;
+          return this.write(state, keepalive);
+        }
         this.stale = true;
         return "conflict";
       }
       this.revision = slot.revision;
       this.sent = state;
+      this.lostSeqs.clear();
       return "saved";
     } catch (err) {
       if (errorCode(err) === SETUP_DRAFT_LOCKED_CODE) {
@@ -469,6 +480,7 @@ export class ChatDraftSync {
         await this.renew().catch(() => undefined);
         return "locked";
       }
+      this.lostSeqs.add(this.seq);
       return "failed";
     }
   }
@@ -478,16 +490,22 @@ export class ChatDraftSync {
    *
    * Args:
    *   local: The state on screen.
+   *   shown: The state the page showed as the chat's setup, used when the
+   *     page neither saved nor loaded a draft yet (the chat had none).
    *
    * Returns:
    *   The state to show, or null when the chat has no draft now.
    */
-  async reload(local: WizardV2State): Promise<WizardV2State | null> {
-    // A save in flight first: its fields then count as sent, not as the page's unsent edits.
-    await this.queue;
-    const unsentFrom = this.sent;
-    const server = await this.load();
-    return server ? keepUnsent(server, unsentFrom, local) : null;
+  reload(local: WizardV2State, shown: WizardV2State | null = null): Promise<WizardV2State | null> {
+    // The read runs in the save queue: a save in flight lands first, so its
+    // fields count as sent, and no save overlaps the read.
+    const run = this.queue.then(async () => {
+      const unsentFrom = this.sent ?? shown;
+      const server = await this.load();
+      return server ? keepUnsent(server, unsentFrom, local) : null;
+    });
+    this.queue = run.catch(() => undefined);
+    return run;
   }
 
   /**
