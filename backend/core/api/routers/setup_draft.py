@@ -21,8 +21,9 @@ older revision is refused, as its save may have landed.
 One client edits a chat's setup at a time. A browser page takes a short edit
 lease and renews it while it is open; a save or delete from any other client
 fails while the lease is live, so a second page stays read-only until the
-user takes over. An agent turn that writes setup fields holds the lease under
-``AGENT_CLIENT_ID`` for the turn, and a page cannot take it over. The
+user takes over. A page's lease id is its ``writer`` id. An agent turn that
+calls a tool in ``SETUP_DRAFT_WRITE_TOOLS`` holds the lease under
+``AGENT_CLIENT_ID`` until the turn ends, and a page cannot take it over. The
 revision check stays as the backstop.
 """
 
@@ -46,6 +47,7 @@ from ...storage.usage import json_byte_size
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ._helpers import enforce_storage_quota
+from .agent_history import ACTIVITY_BEAT_SECONDS
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
@@ -60,17 +62,26 @@ SETUP_DRAFT_LOCK_SECONDS = 30
 AGENT_CLIENT_ID = "agent:turn"
 CLIENT_ID_PATTERN = r"^[A-Za-z0-9_-]+$"
 CLIENT_ID_MAX_LENGTH = 64
+# The agent tools that write the chat's setup draft on the server. A turn that
+# calls one holds the edit lease, so no page writes over the agent's setup. A
+# tool that only returns a wizard_state patch does not: the page saves that patch.
+SETUP_DRAFT_WRITE_TOOLS = frozenset({"start_optimization"})
+# The turn's heartbeat renews the agent's lease; the margin covers one late beat.
+AGENT_SETUP_LEASE_SECONDS = ACTIVITY_BEAT_SECONDS + 30
 
 ConversationQuery = Annotated[
     str, Query(min_length=1, max_length=36, description="The chat whose setup draft the call reads or changes.")
 ]
-ClientQuery = Annotated[
+WriterQuery = Annotated[
     str | None,
     Query(
         min_length=1,
         max_length=CLIENT_ID_MAX_LENGTH,
         pattern=CLIENT_ID_PATTERN,
-        description="The page that writes; it must hold the live edit lease when there is one.",
+        description=(
+            "A random id of the browser page that writes. It is also the page's edit lease id, so it must"
+            " hold the live edit lease when there is one."
+        ),
     ),
 ]
 
@@ -132,7 +143,7 @@ class SetupDraftLockRequest(BaseModel):
         min_length=1,
         max_length=CLIENT_ID_MAX_LENGTH,
         pattern=CLIENT_ID_PATTERN,
-        description="A random id of the browser page that edits.",
+        description="A random id of the browser page that edits; the page sends the same id as `writer` on its saves.",
     )
     take_over: bool = Field(
         default=False, description="Move a live lease of another page to this page; an agent turn's lease stays."
@@ -351,6 +362,7 @@ def _take_lease(
     """Give ``client_id`` the chat's edit lease when it is free, its own, or may be taken over.
 
     The row lock holds to the commit, so two pages cannot both take a free lease.
+    No client takes over an agent turn's lease; only the agent renews it.
 
     Args:
         session: Open ORM session.
@@ -358,15 +370,17 @@ def _take_lease(
         conversation_id: The chat.
         client_id: The client that asks.
         seconds: How long the lease lasts unless renewed.
-        take_over: Whether to move another client's live lease.
+        take_over: Whether to move another page's live lease.
 
     Returns:
         The row, not yet committed, and whether the client holds the lease now.
     """
-    row = session.get(SetupDraftModel, (username, conversation_id), with_for_update=True)
+    # populate_existing: the session may hold an older copy of the row, and the
+    # holder check must read the row as the lock found it.
+    row = session.get(SetupDraftModel, (username, conversation_id), with_for_update=True, populate_existing=True)
     now = datetime.now(UTC)
     holder = _holder(row, now)
-    if holder is not None and holder != client_id and not take_over:
+    if holder is not None and holder != client_id and (not take_over or holder == AGENT_CLIENT_ID):
         return row, False
     if row is None:
         row = _empty_row(username, conversation_id)
@@ -497,9 +511,7 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
         user: AuthenticatedUserDep,
         conversation_id: ConversationQuery,
         base_revision: Annotated[int, Query(ge=0, description="The slot revision the caller last read.")],
-        writer: Annotated[
-            str | None, Query(min_length=1, max_length=64, description="A random id of the browser page that saves.")
-        ] = None,
+        writer: WriterQuery = None,
         seq: Annotated[
             int | None, Query(ge=1, description="The page's count of saves; a later save counts higher.")
         ] = None,
@@ -507,7 +519,6 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
             int | None,
             Query(ge=0, description="Set when the save is a browser copy sent again: the revision the copy builds on."),
         ] = None,
-        client_id: ClientQuery = None,
     ) -> SetupDraftSlot:
         """Store the chat's draft when ``base_revision`` is still current.
 
@@ -516,10 +527,9 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
             user: Authenticated caller.
             conversation_id: The caller's chat.
             base_revision: The revision the caller last read.
-            writer: The page that saves, or ``None``.
+            writer: The page that saves and its edit lease id, or ``None``.
             seq: The page's count for this save, or ``None``.
             copy_base: The revision a browser copy builds on, or ``None`` for a normal save.
-            client_id: The page that saves, or ``None``.
 
         Returns:
             The slot after the call; ``changed`` is false when the revision
@@ -550,7 +560,7 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
             """
             _own_chat(session, user.username, conversation_id)
             row = session.get(SetupDraftModel, (user.username, conversation_id), with_for_update=True)
-            _check_lock(row, client_id)
+            _check_lock(row, writer)
             if _revision(row) != base_revision:
                 return row, False
             if copy_base is not None and _copy_is_stale(row, writer, seq, copy_base):
@@ -585,7 +595,7 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
         user: AuthenticatedUserDep,
         conversation_id: ConversationQuery,
         revision: Annotated[int, Query(ge=0, description="The slot revision the caller last read.")],
-        client_id: ClientQuery = None,
+        writer: WriterQuery = None,
     ) -> SetupDraftSlot:
         """Delete the chat's draft when ``revision`` is still current.
 
@@ -597,7 +607,7 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
             user: Authenticated caller.
             conversation_id: The caller's chat.
             revision: The revision the caller last read.
-            client_id: The page that deletes, or ``None``.
+            writer: The page that deletes and its edit lease id, or ``None``.
 
         Returns:
             The slot after the call; ``changed`` is false when it was stale.
@@ -619,7 +629,7 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
             """
             _own_chat(session, user.username, conversation_id)
             row = session.get(SetupDraftModel, (user.username, conversation_id), with_for_update=True)
-            _check_lock(row, client_id)
+            _check_lock(row, writer)
             if _revision(row) != revision:
                 return row, False
             if row is None:
@@ -670,15 +680,13 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
                 The row, not yet committed, and whether the page holds the lease.
             """
             _own_chat(session, user.username, body.conversation_id)
-            row = session.get(SetupDraftModel, (user.username, body.conversation_id))
-            take_over = body.take_over and _holder(row, datetime.now(UTC)) != AGENT_CLIENT_ID
             return _take_lease(
                 session,
                 user.username,
                 body.conversation_id,
                 body.client_id,
                 SETUP_DRAFT_LOCK_SECONDS,
-                take_over=take_over,
+                take_over=body.take_over,
             )
 
         return _commit(job_store.engine, write, lambda row, _changed: _lock_state(row, body.client_id))
@@ -716,12 +724,15 @@ def _commit(
         return render(row, changed)
 
 
-def save_chat_setup_draft(session: Session, username: str, conversation_id: str, draft: dict) -> int:
+def save_chat_setup_draft(session: Session, username: str, conversation_id: str, draft: dict, *, job_store: Any) -> int:
     """Store an agent's setup as the chat's draft and raise its revision.
 
-    The agent's turn holds the edit lease, so this checks no lease and no base
-    revision: an open page's next save from the older revision is stale and
-    reloads. The caller commits the session.
+    This checks no lease and no base revision: an open page's next save from
+    the older revision is stale and reloads. The same write gives the edit
+    lease to the agent for ``AGENT_SETUP_LEASE_SECONDS``, so an open page
+    cannot write over the agent's setup. The turn that calls a tool in
+    ``SETUP_DRAFT_WRITE_TOOLS`` renews that lease and frees it when it ends.
+    The caller commits the session.
 
     Args:
         session: Open ORM session; the caller commits it.
@@ -729,19 +740,26 @@ def save_chat_setup_draft(session: Session, username: str, conversation_id: str,
         conversation_id: The chat.
         draft: The setup in the ``SetupDraft`` shape (``left_at``, ``values``,
             ``chat``, ``staged_dataset_id``).
+        job_store: The store that resolves the owner's storage budget.
 
     Returns:
         The draft's new revision.
 
     Raises:
         DomainError: 404 when ``username`` does not own the chat; 413 when the
-            setup is too large even with no chat messages.
+            setup is too large even with no chat messages;
+            ``user.storage.quota_exceeded`` (409) when a larger draft would
+            push the owner past their storage budget.
         pydantic.ValidationError: When ``draft`` is not a valid setup.
     """
     body = SetupDraft.model_validate(draft)
     chat = _fit_chat(body.values, body.chat)
+    new_size = _stored_size(body.values, chat)
     _own_chat(session, username, conversation_id)
-    row = session.get(SetupDraftModel, (username, conversation_id), with_for_update=True)
+    row = session.get(SetupDraftModel, (username, conversation_id), with_for_update=True, populate_existing=True)
+    old_size = 0 if row is None or row.deleted else _stored_size(row.draft_values, row.chat)
+    if new_size > old_size:
+        enforce_storage_quota(job_store, username, incoming_bytes=new_size - old_size)
     if row is None:
         row = _empty_row(username, conversation_id)
         session.add(row)
@@ -751,7 +769,10 @@ def save_chat_setup_draft(session: Session, username: str, conversation_id: str,
     row.chat = chat
     row.staged_dataset_id = body.staged_dataset_id
     row.deleted = False
-    row.updated_at = datetime.now(UTC)
+    now = datetime.now(UTC)
+    row.updated_at = now
+    row.lock_client_id = AGENT_CLIENT_ID
+    row.lock_expires_at = now + timedelta(seconds=AGENT_SETUP_LEASE_SECONDS)
     session.flush()
     return row.revision
 

@@ -309,6 +309,7 @@
     "user.storage.quota_exceeded": "Перевищено квоту сховища (використано {used_mb} МБ з {quota_mb} МБ). Звільніть місце і спробуйте ще раз.",
     "wizard.column_roles_not_object": "column_roles має бути об'єктом.",
     "wizard.setup_draft.too_large": "Чернетка налаштування завелика для збереження, навіть без чату.",
+    "wizard.setup_draft.locked": "Це налаштування редагує інше вікно. Щоб редагувати його тут, перехопіть редагування.",
     "wizard.field_must_be_list": "{field} має бути списком.",
     "wizard.field_non_empty_string": "{field} має бути непорожнім рядком.",
     "wizard.invalid_role_values": "Недійсні значення ролей (мають бути одним із {allowed}): {bad}",

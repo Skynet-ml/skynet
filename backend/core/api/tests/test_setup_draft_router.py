@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -22,10 +25,12 @@ from ...storage.models import AgentConversationModel, AgentStagedDatasetModel, B
 from ...storage.usage import compute_user_storage, purge_expired_staged_datasets
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
+from ..routers import generalist_agent as agent_mod
 from ..routers.setup_draft import (
     AGENT_CLIENT_ID,
     SETUP_DRAFT_KEPT_WRITERS,
     SETUP_DRAFT_MAX_BYTES,
+    _take_lease,
     create_setup_draft_router,
     hold_agent_setup_lock,
     load_chat_setup_draft,
@@ -75,6 +80,23 @@ def _enable_foreign_keys(dbapi_connection: Any, _record: object) -> None:
     dbapi_connection.execute("PRAGMA foreign_keys=ON")
 
 
+def _store(engine: Engine, quota_bytes: int = 10**12) -> SimpleNamespace:
+    """Return a job-store double with the engine and a storage budget.
+
+    Args:
+        engine: The test engine.
+        quota_bytes: The owner's storage budget.
+
+    Returns:
+        The store.
+    """
+    return SimpleNamespace(
+        engine=engine,
+        get_effective_user_storage_quota=lambda _username: quota_bytes,
+        compute_user_storage=lambda username: compute_user_storage(engine, username),
+    )
+
+
 def _harness(quota_bytes: int = 10**12) -> tuple[_ChatClient, Engine, dict[str, str]]:
     """Build a setup draft client over an in-memory database with the test chats.
 
@@ -94,12 +116,7 @@ def _harness(quota_bytes: int = 10**12) -> tuple[_ChatClient, Engine, dict[str, 
             session.add(AgentConversationModel(id=chat_id, username=owner, title="", created_at=now, updated_at=now))
         session.commit()
     app = FastAPI()
-    job_store = SimpleNamespace(
-        engine=engine,
-        get_effective_user_storage_quota=lambda _username: quota_bytes,
-        compute_user_storage=lambda username: compute_user_storage(engine, username),
-    )
-    app.include_router(create_setup_draft_router(job_store=job_store))
+    app.include_router(create_setup_draft_router(job_store=_store(engine, quota_bytes)))
     caller = {"user": "alice", "chat": _CHAT}
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
         username=caller["user"], role="user", groups=()
@@ -351,6 +368,21 @@ def _lock(client: TestClient, client_id: str, *, take_over: bool = False, chat: 
     return resp.json()
 
 
+def _lease(engine: Engine, chat: str = _CHAT) -> tuple[str | None, datetime | None]:
+    """Return the stored lease holder and end of Alice's chat, live or not.
+
+    Args:
+        engine: The test engine.
+        chat: The chat.
+
+    Returns:
+        The holder and the lease end, both ``None`` when the chat has no row.
+    """
+    with Session(engine) as session:
+        row = session.get(SetupDraftModel, ("alice", chat))
+        return (None, None) if row is None else (row.lock_client_id, row.lock_expires_at)
+
+
 def _expire_lease(engine: Engine, chat: str = _CHAT) -> None:
     """Move the chat's lease end into the past, as if its page closed.
 
@@ -376,12 +408,12 @@ def test_a_page_takes_and_renews_the_lease_and_another_page_cannot_write() -> No
     second = _lock(client, "page-b")
     assert (second["held"], second["holder"]) == (False, "page-a")
 
-    refused = client.put(_PATH, json=_draft(), params={"base_revision": 0, "client_id": "page-b"})
+    refused = client.put(_PATH, json=_draft(), params={"base_revision": 0, "writer": "page-b"})
     assert refused.status_code == 409
     assert refused.json()["detail"] == ENGLISH_MESSAGES["wizard.setup_draft.locked"]
     assert client.put(_PATH, json=_draft(), params={"base_revision": 0}).status_code == 409
-    assert client.delete(_PATH, params={"revision": 0, "client_id": "page-b"}).status_code == 409
-    saved = client.put(_PATH, json=_draft(), params={"base_revision": 0, "client_id": "page-a"})
+    assert client.delete(_PATH, params={"revision": 0, "writer": "page-b"}).status_code == 409
+    saved = client.put(_PATH, json=_draft(), params={"base_revision": 0, "writer": "page-a"})
     assert saved.json()["changed"] is True
 
 
@@ -392,10 +424,10 @@ def test_take_over_moves_the_lease_and_an_ended_lease_is_free() -> None:
 
     moved = _lock(client, "page-b", take_over=True)
     assert (moved["held"], moved["holder"]) == (True, "page-b")
-    assert client.put(_PATH, json=_draft(), params={"base_revision": 0, "client_id": "page-a"}).status_code == 409
+    assert client.put(_PATH, json=_draft(), params={"base_revision": 0, "writer": "page-a"}).status_code == 409
 
     _expire_lease(engine)
-    assert client.put(_PATH, json=_draft(), params={"base_revision": 0, "client_id": "page-a"}).json()["changed"]
+    assert client.put(_PATH, json=_draft(), params={"base_revision": 0, "writer": "page-a"}).json()["changed"]
     assert _lock(client, "page-c")["held"] is True
 
 
@@ -403,9 +435,9 @@ def test_a_stale_save_from_the_lease_holder_still_changes_nothing() -> None:
     """The lease does not replace the revision check."""
     client, _, _ = _harness()
     _lock(client, "page-a")
-    client.put(_PATH, json=_draft(), params={"base_revision": 0, "client_id": "page-a"})
+    client.put(_PATH, json=_draft(), params={"base_revision": 0, "writer": "page-a"})
 
-    stale = client.put(_PATH, json=_draft(values={"k": "stale"}), params={"base_revision": 0, "client_id": "page-a"})
+    stale = client.put(_PATH, json=_draft(values={"k": "stale"}), params={"base_revision": 0, "writer": "page-a"})
 
     assert (stale.status_code, stale.json()["changed"], stale.json()["revision"]) == (200, False, 1)
 
@@ -416,7 +448,7 @@ def test_a_lock_call_on_a_chat_with_no_draft_keeps_the_slot_empty() -> None:
     _lock(client, "page-a")
 
     assert _stored(client) is None
-    assert client.put(_PATH, json=_draft(), params={"base_revision": 0, "client_id": "page-a"}).json()["revision"] == 1
+    assert client.put(_PATH, json=_draft(), params={"base_revision": 0, "writer": "page-a"}).json()["revision"] == 1
 
 
 def test_a_lock_body_with_a_bad_client_id_is_refused() -> None:
@@ -435,7 +467,7 @@ def test_the_agent_lease_blocks_pages_until_the_turn_releases_it() -> None:
 
     blocked = _lock(client, "page-a", take_over=True)
     assert (blocked["held"], blocked["holder"], blocked["agent"]) == (False, AGENT_CLIENT_ID, True)
-    assert client.put(_PATH, json=_draft(), params={"base_revision": 0, "client_id": "page-a"}).status_code == 409
+    assert client.put(_PATH, json=_draft(), params={"base_revision": 0, "writer": "page-a"}).status_code == 409
 
     release_agent_setup_lock(engine, _CHAT)
     release_agent_setup_lock(engine, _CHAT)
@@ -458,22 +490,79 @@ def test_save_chat_setup_draft_raises_the_revision_and_reads_back() -> None:
     _put(client, _draft())
 
     with Session(engine) as session:
-        assert save_chat_setup_draft(session, "alice", _CHAT, _draft(values={"k": "agent"})) == 2
+        assert (
+            save_chat_setup_draft(session, "alice", _CHAT, _draft(values={"k": "agent"}), job_store=_store(engine)) == 2
+        )
         session.commit()
     with Session(engine) as session:
         loaded = load_chat_setup_draft(session, "alice", _CHAT)
         assert load_chat_setup_draft(session, "alice", "chat-b") is None
 
     assert loaded == {**_draft(values={"k": "agent"}), "revision": 2}
+    release_agent_setup_lock(engine, _CHAT)
     assert _put(client, _draft(values={"k": "page"}), base=1)["changed"] is False
     assert (_stored(client) or {}).get("values") == {"k": "agent"}
+
+
+def test_save_chat_setup_draft_takes_the_agent_lease_from_a_page() -> None:
+    """The agent's write takes the lease in the same commit, so a page cannot write over it or take it back."""
+    client, engine, _ = _harness()
+    _lock(client, "page-a")
+
+    with Session(engine) as session:
+        save_chat_setup_draft(session, "alice", _CHAT, _draft(values={"k": "agent"}), job_store=_store(engine))
+        session.commit()
+
+    assert _lease(engine)[0] == AGENT_CLIENT_ID
+    refused = client.put(_PATH, json=_draft(), params={"base_revision": 1, "writer": "page-a"})
+    assert refused.status_code == 409
+    assert _lock(client, "page-a", take_over=True)["holder"] == AGENT_CLIENT_ID
+
+
+def test_save_chat_setup_draft_keeps_to_the_storage_budget() -> None:
+    """The agent's larger draft past the budget gets the shared quota error and changes nothing."""
+    client, engine, _ = _harness()
+    _put(client, _draft(values={"k": "x" * 3000}, chat=None))
+
+    with Session(engine) as session, pytest.raises(DomainError) as refused:
+        save_chat_setup_draft(
+            session, "alice", _CHAT, _draft(values={"k": "x" * 5000}, chat=None), job_store=_store(engine, 4000)
+        )
+
+    assert (refused.value.code, refused.value.status_code) == ("user.storage.quota_exceeded", 409)
+    assert (_stored(client) or {}).get("values") == {"k": "x" * 3000}
+    with Session(engine) as session:
+        assert (
+            save_chat_setup_draft(
+                session, "alice", _CHAT, _draft(values={"k": "small"}, chat=None), job_store=_store(engine, 4000)
+            )
+            == 2
+        )
+
+
+def test_a_page_take_over_on_a_cached_row_cannot_move_the_agent_lease() -> None:
+    """The lease check reads the row as the lock finds it, not an older copy the session holds."""
+    client, engine, _ = _harness()
+    _put(client, _draft())
+    with Session(engine) as session:
+        cached = session.get(SetupDraftModel, ("alice", _CHAT))
+        assert cached is not None
+        assert cached.lock_client_id is None
+        hold_agent_setup_lock(engine, _CHAT, 60)
+
+        row, held = _take_lease(session, "alice", _CHAT, "page-a", 30, take_over=True)
+
+        assert held is False
+        assert row is not None
+        assert row.lock_client_id == AGENT_CLIENT_ID
+    assert _lease(engine)[0] == AGENT_CLIENT_ID
 
 
 def test_save_chat_setup_draft_refuses_another_accounts_chat() -> None:
     """The agent helper keeps drafts inside the chat owner's account."""
     _, engine, _ = _harness()
     with Session(engine) as session, pytest.raises(DomainError):
-        save_chat_setup_draft(session, "bob", _CHAT, _draft())
+        save_chat_setup_draft(session, "bob", _CHAT, _draft(), job_store=_store(engine))
 
 
 def test_load_chat_setup_draft_reads_a_deleted_draft_as_none() -> None:
@@ -748,3 +837,140 @@ def test_a_save_over_the_storage_budget_is_refused() -> None:
     assert over.json()["detail"] == ENGLISH_MESSAGES["user.storage.quota_exceeded"].format(used_mb=0.0, quota_mb=0.0)
     assert _stored(client)["values"] == {"k": "x" * 3000}
     assert _put(client, _draft(values={"k": "small"}, chat=None), base=1)["changed"] is True
+
+
+async def _run_turn(engine: Engine, source: AsyncIterator[dict[str, Any]]) -> None:
+    """Run an agent turn on Alice's chat through the generalist persistence wrapper.
+
+    Args:
+        engine: The test engine.
+        source: The turn's upstream events.
+    """
+    wrapped = agent_mod._wrap_with_persistence(source, job_store=_store(engine), conversation_id=_CHAT, title="t")
+    async for _event in wrapped:
+        pass
+
+
+@pytest.fixture
+def no_embed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turn off the chat embedding that a persisted turn queues.
+
+    Args:
+        monkeypatch: Pytest fixture.
+    """
+    monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_a_setup_write_tool_holds_the_agent_lease_until_the_turn_ends() -> None:
+    """A tool in SETUP_DRAFT_WRITE_TOOLS takes the agent's lease for the turn; the turn's end frees it."""
+    client, engine, _ = _harness()
+    _lock(client, "page-a")
+    seen: list[str | None] = []
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """Start a setup write tool, record the lease, then end the turn."""
+        yield {"event": "tool_start", "data": {"id": "t1", "tool": "start_optimization", "input": {}}}
+        seen.append(_lease(engine)[0])
+        yield {"event": "done", "data": {"assistant_message": "ok"}}
+
+    await _run_turn(engine, _turn())
+
+    assert seen == [AGENT_CLIENT_ID]
+    assert _lease(engine) == (None, None)
+    assert _lock(client, "page-a")["held"] is True
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_a_tool_that_writes_no_draft_takes_no_lease() -> None:
+    """A tool outside SETUP_DRAFT_WRITE_TOOLS, also one with a wizard_state patch, leaves a page's lease."""
+    client, engine, _ = _harness()
+    _lock(client, "page-a")
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """Run a tool that only returns a wizard_state patch."""
+        yield {"event": "tool_start", "data": {"id": "t1", "tool": "set_wizard_fields", "input": {}}}
+        yield {"event": "tool_end", "data": {"id": "t1", "result": {"wizard_state": {"k": "v"}}}}
+        yield {"event": "done", "data": {"assistant_message": "ok"}}
+
+    await _run_turn(engine, _turn())
+
+    assert _lease(engine)[0] == "page-a"
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_the_turn_heartbeat_renews_the_agent_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each heartbeat after the first hold renews the agent's lease.
+
+    Args:
+        monkeypatch: Pytest fixture.
+    """
+    _, engine, _ = _harness()
+    holds: list[datetime | None] = []
+    real_hold = agent_mod.hold_agent_setup_lock
+
+    def _hold(*args: Any) -> None:
+        """Hold the lease, then record its end.
+
+        Args:
+            *args: The real hold's arguments.
+        """
+        real_hold(*args)
+        holds.append(_lease(engine)[1])
+
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.02)
+    monkeypatch.setattr(agent_mod, "hold_agent_setup_lock", _hold)
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """Start a setup write tool, wait for some heartbeats, then end the turn."""
+        yield {"event": "tool_start", "data": {"id": "t1", "tool": "start_optimization", "input": {}}}
+        await asyncio.sleep(0.2)
+        yield {"event": "done", "data": {"assistant_message": "ok"}}
+
+    await _run_turn(engine, _turn())
+
+    assert len(holds) >= 2
+    assert holds[-1] is not None
+    assert holds[0] is not None
+    assert holds[-1] > holds[0]
+    assert _lease(engine) == (None, None)
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_a_cancel_during_the_first_hold_still_frees_the_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cancel that lands while the first hold runs in its thread waits for that hold, then frees the lease.
+
+    Args:
+        monkeypatch: Pytest fixture.
+    """
+    _, engine, _ = _harness()
+    started = threading.Event()
+    gate = threading.Event()
+    real_hold = agent_mod.hold_agent_setup_lock
+
+    def _slow_hold(*args: Any) -> None:
+        """Hold the lease only after the test opens the gate.
+
+        Args:
+            *args: The real hold's arguments.
+        """
+        started.set()
+        gate.wait(5)
+        real_hold(*args)
+
+    monkeypatch.setattr(agent_mod, "hold_agent_setup_lock", _slow_hold)
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """Start a setup write tool, then never end."""
+        yield {"event": "tool_start", "data": {"id": "t1", "tool": "start_optimization", "input": {}}}
+        await asyncio.Event().wait()
+
+    task = asyncio.create_task(_run_turn(engine, _turn()))
+    assert await asyncio.to_thread(started.wait, 5)
+    task.cancel()
+    await asyncio.sleep(0.05)
+    gate.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert _lease(engine) == (None, None)
