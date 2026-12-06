@@ -94,6 +94,7 @@ import {
 } from "@/features/settings";
 import { I18N_KEY } from "@/shared/lib/i18n";
 import { isColorTheme } from "@/shared/lib/color-theme";
+import { openPaneTab, paneTabAction, requestSetupLaunch } from "@/features/artifacts";
 import { isLocale } from "@/shared/lib/locale";
 import { useLocale } from "@/shared/providers/locale-provider";
 import { useColorTheme } from "@/shared/providers/theme-provider";
@@ -106,6 +107,7 @@ import { latestCompactionIndex } from "../lib/compaction";
 import { expandOnAttention } from "../lib/float-attention";
 import { forkPoints } from "../lib/fork";
 import { modelChanges } from "../lib/model-changes";
+import { adoptPaneTabs } from "../lib/pane-tabs-api";
 import { railItemsOf } from "../lib/rail-items";
 import { sessionStats } from "../lib/session-stats";
 import { toolStepLabel } from "../lib/tool-meta";
@@ -198,10 +200,7 @@ const REQUEST_LIBRARY_TOOL = "request_user_dataset_from_library";
 
 // Tools that keep their own interactive card instead of folding into the
 // turn's activity line as a plain step.
-const RICH_CARD_TOOLS = new Set<string>([
-  REQUEST_DATASET_TOOL,
-  REQUEST_LIBRARY_TOOL,
-]);
+const RICH_CARD_TOOLS = new Set<string>([REQUEST_DATASET_TOOL, REQUEST_LIBRARY_TOOL]);
 
 // Submit tools whose success should mirror the manual wizard submit button:
 // play the splash banner, then route to the new optimization's details.
@@ -403,6 +402,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         }
       }
       if (!ctx.isActive) return;
+      // Live events only: a history replay does not reach this handler, so it opens no tabs.
+      const tabAction = paneTabAction(ev.tool, ev.status, ev.result, ctx.isActive);
+      if (tabAction?.type === "open") openPaneTab(tabAction.tab);
+      else if (tabAction?.type === "launch") requestSetupLaunch();
       if (ev.status === "ok" && ev.tool === "update_user_preferences") {
         const patch = parseAgentPreferencePatch(ev.result);
         if (Object.keys(patch).length > 0) updatePrefs(patch);
@@ -468,12 +471,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     };
   });
 
+  const shownChatRef = React.useRef<string | null>(null);
   const handleConversationMeta = React.useCallback(
     (id: string, title: string, ctx: SessionEventContext) => {
       store.upsertFromMeta(id, title);
       const adopted = adoptedSetupChatId(setupChatRef.current, id, ctx.isActive);
       if (adopted) keepSetupChat(adopted);
       if (!ctx.isActive) return;
+      // A blank chat on screen became this chat, so the pane keeps the tabs it opened (SKY-1150).
+      if (shownChatRef.current === null) adoptPaneTabs(id);
       store.setActiveId(id);
       // The first turn sent the draft binding, and the server saved it with the new chat.
       if (draftWorkspaceRef.current) {
@@ -955,6 +961,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const railItems = React.useMemo(() => railItemsOf(agent.messages), [agent.messages]);
   const changedModels = React.useMemo(() => modelChanges(agent.messages), [agent.messages]);
   const shownChatId = agent.conversationId ?? store.activeId;
+  React.useEffect(() => {
+    shownChatRef.current = shownChatId;
+  }, [shownChatId]);
   React.useEffect(() => {
     reportChats(shownChatId, agent.busyConversationIds, agent.waitingConversationIds);
   }, [reportChats, shownChatId, agent.busyConversationIds, agent.waitingConversationIds]);

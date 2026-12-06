@@ -197,22 +197,17 @@ void it("finds an item that ended since the last read", () => {
   assert.equal(endedSince(new Set(), [{ id: "b", active: false }]), false);
 });
 
-void it("shows no tab with no job and no run, and none without a chat or at phone width", async () => {
+void it("always shows the Tasks tab as a fixed tab; with no chat it lists nothing", async () => {
   const empty = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
-  assert.equal(tabButton(empty.host), undefined);
-  assert.equal(empty.host.querySelector('[role="group"]'), null);
+  assert.ok(tabButton(empty.host));
   await empty.unmount();
 
   jobs = [job("j1")];
   calls = [];
   const noChat = await mount(<PaneHost changes={<p>{CHANGES}</p>} />);
-  assert.equal(tabButton(noChat.host), undefined);
+  assert.ok(tabButton(noChat.host));
   assert.equal(lists(), 0);
   await noChat.unmount();
-
-  const phone = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" phone />);
-  assert.equal(tabButton(phone.host), undefined);
-  await phone.unmount();
 });
 
 void it("lists the chat's jobs and runs in their own sections, with the running count", async () => {
@@ -343,7 +338,6 @@ void it("reads at a slow pace with nothing active, so a job that starts elsewher
   await act(async () => mock.timers.tick(JOBS_POLL_MS * 3));
   await flush();
   assert.equal(lists(), first);
-  assert.equal(tabButton(view.host), undefined);
 
   // An agent turn starts a job; the next slow read shows it, and the fast reads start.
   jobs = [job("j9")];

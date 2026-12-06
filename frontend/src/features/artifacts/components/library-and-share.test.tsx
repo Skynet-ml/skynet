@@ -20,7 +20,9 @@ registerHooks({
   },
 });
 
-const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://example.test/",
+});
 Object.assign(globalThis, {
   React,
   window: dom.window,
@@ -107,16 +109,22 @@ async function route(url: string, init: RequestInit): Promise<Response> {
   const method = init.method ?? "GET";
   const parsed = new URL(url, "https://example.test");
   const path = parsed.pathname + parsed.search;
-  calls.push({ path, method, body: typeof init.body === "string" ? JSON.parse(init.body) : undefined });
+  calls.push({
+    path,
+    method,
+    body: typeof init.body === "string" ? JSON.parse(init.body) : undefined,
+  });
   const answer = answers[`${method} ${parsed.pathname}`];
   if (answer) return answer();
-  if (method === "GET" && parsed.pathname.endsWith("/artifact-library")) return Response.json(entries);
+  if (method === "GET" && parsed.pathname.endsWith("/artifact-library"))
+    return Response.json(entries);
   if (method === "GET" && parsed.pathname.endsWith("/artifacts")) return Response.json(workspace);
   if (parsed.pathname.endsWith("/artifact-library/shares/received")) return Response.json(shares);
   if (parsed.pathname.endsWith("/artifact-library/shares/sent")) return Response.json(sent);
   return new Promise<Response>(() => {});
 }
-const called = (method: string, suffix: string) => calls.filter((c) => c.method === method && c.path.endsWith(suffix));
+const called = (method: string, suffix: string) =>
+  calls.filter((c) => c.method === method && c.path.endsWith(suffix));
 
 after(() => dom.window.close());
 afterEach(() => {
@@ -137,7 +145,9 @@ const { ShareNotice } = await import("./ShareNotice");
 const { SetupStage, setupLines } = await import("./SetupStage");
 const { ArtifactApiError } = await import("../lib/api");
 const { isShareable } = await import("../lib/types");
-const { ARTIFACT_OPEN_EVENT, CONVERSATIONS_CHANGED_EVENT, LIBRARY_CHANGED_EVENT } = await import("../hooks/use-artifacts");
+const { ARTIFACT_OPEN_EVENT, CONVERSATIONS_CHANGED_EVENT, LIBRARY_CHANGED_EVENT } = await import(
+  "../hooks/use-artifacts"
+);
 const { formatMsg, msg } = await import("@/shared/lib/messages");
 
 const CHANGES = "changes-pane";
@@ -172,7 +182,10 @@ async function click(label: string, scope: ParentNode = document) {
 }
 
 async function type(input: HTMLInputElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!;
+  const setter = Object.getOwnPropertyDescriptor(
+    dom.window.HTMLInputElement.prototype,
+    "value",
+  )!.set!;
   await act(async () => {
     setter.call(input, value);
     input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
@@ -188,7 +201,9 @@ const status = () => document.querySelector('[role="status"]')?.textContent ?? n
 
 void it("shares only UI kinds", () => {
   assert.deepEqual(
-    (["component_view", "html", "react", "app", "markdown", "code"] as const).map((k) => isShareable(k)),
+    (["component_view", "html", "react", "app", "markdown", "code"] as const).map((k) =>
+      isShareable(k),
+    ),
     [true, true, true, true, false, false],
   );
 });
@@ -198,18 +213,30 @@ void it("names a rate limit with its wait, a missing item, and any other failure
     libraryErrorText(new ArtifactApiError(429, "rate_limit.exceeded", { retry_after: 30 })),
     formatMsg("artifacts.share.rate_limited", { seconds: 30 }),
   );
-  assert.equal(libraryErrorText(new ArtifactApiError(404, "artifacts.not_found")), msg("artifacts.library.gone"));
+  assert.equal(
+    libraryErrorText(new ArtifactApiError(404, "artifacts.not_found")),
+    msg("artifacts.library.gone"),
+  );
   assert.equal(libraryErrorText(new Error("x")), msg("artifacts.library.failed"));
 });
 
-void it("shows no Artifacts tab with an empty library and no share", async () => {
+void it("always shows the Artifacts tab as a fixed tab, also with an empty library", async () => {
   const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
-  assert.equal(libraryTab(view.host), undefined);
+  const tab = libraryTab(view.host);
+  assert.ok(tab);
+  assert.equal(
+    tab.parentElement?.getAttribute("role"),
+    "group",
+    "a fixed tab has no close button beside it",
+  );
   await view.unmount();
 });
 
 void it("lists each entry with its name, kind and last change, and a dot for a waiting share", async () => {
-  entries = [entry("e1", { title: "Labeler" }), entry("e2", { kind: "react", shared_by: "owner@example.test" })];
+  entries = [
+    entry("e1", { title: "Labeler" }),
+    entry("e2", { kind: "react", shared_by: "owner@example.test" }),
+  ];
   shares = [received("s1")];
   const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
   const tab = libraryTab(view.host);
@@ -224,7 +251,11 @@ void it("lists each entry with its name, kind and last change, and a dot for a w
     ["e1", "e2"],
   );
   assert.ok(rows[0]!.textContent?.includes("Labeler"));
-  assert.ok(rows[1]!.textContent?.includes(formatMsg("artifacts.library.shared_by", { email: "owner@example.test" })));
+  assert.ok(
+    rows[1]!.textContent?.includes(
+      formatMsg("artifacts.library.shared_by", { email: "owner@example.test" }),
+    ),
+  );
   assert.ok(button(msg("artifacts.library.open"), rows[0]!));
   assert.ok(button(formatMsg("artifacts.library.rename", { title: "Labeler" }), rows[0]!));
   assert.ok(button(formatMsg("artifacts.library.delete", { title: "Labeler" }), rows[0]!));
@@ -233,7 +264,7 @@ void it("lists each entry with its name, kind and last change, and a dot for a w
   await view.unmount();
 });
 
-void it("makes the Changes tab current when the selected Artifacts tab goes away", async () => {
+void it("keeps the Artifacts tab selected when the library becomes empty", async () => {
   entries = [entry("e1")];
   const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
   await act(async () => libraryTab(view.host)!.click());
@@ -243,17 +274,8 @@ void it("makes the Changes tab current when the selected Artifacts tab goes away
   await act(async () => window.dispatchEvent(new CustomEvent(LIBRARY_CHANGED_EVENT)));
   await flush();
   await flush();
-  assert.equal(libraryTab(view.host), undefined);
-  assert.ok(view.host.textContent?.includes(CHANGES));
-  // When the tab comes back, the Changes tab stays the current one.
-  entries = [entry("e2")];
-  await act(async () => window.dispatchEvent(new CustomEvent(LIBRARY_CHANGED_EVENT)));
-  await flush();
-  await flush();
-  assert.ok(libraryTab(view.host));
-  assert.equal(libraryTab(view.host)?.getAttribute("aria-current"), null);
-  const current = view.host.querySelector('[role="group"] [aria-current="true"]');
-  assert.equal(current?.textContent, msg("submit.agentic_ide.changes_tab"));
+  assert.equal(libraryTab(view.host)?.getAttribute("aria-current"), "true");
+  assert.equal(view.host.querySelector("[data-entry]"), null);
   await view.unmount();
 });
 
@@ -262,10 +284,16 @@ void it("deletes an entry only after one confirm", async () => {
   let changed = 0;
   const onChange = () => changed++;
   window.addEventListener(LIBRARY_CHANGED_EVENT, onChange);
-  const view = await mount(<LibraryList entries={[entry("e1", { title: "Labeler" })] as never} conversationId="c1" />);
+  const view = await mount(
+    <LibraryList entries={[entry("e1", { title: "Labeler" })] as never} conversationId="c1" />,
+  );
   await click(formatMsg("artifacts.library.delete", { title: "Labeler" }));
   assert.equal(called("DELETE", "/artifact-library/e1").length, 0, "the first click only asks");
-  assert.ok(document.body.textContent?.includes(formatMsg("artifacts.library.delete_title", { title: "Labeler" })));
+  assert.ok(
+    document.body.textContent?.includes(
+      formatMsg("artifacts.library.delete_title", { title: "Labeler" }),
+    ),
+  );
   await click(msg("artifacts.library.delete_confirm"));
   assert.equal(called("DELETE", "/artifact-library/e1").length, 1);
   assert.equal(changed, 1);
@@ -275,7 +303,9 @@ void it("deletes an entry only after one confirm", async () => {
 
 void it("renames an entry", async () => {
   answers["PATCH /artifact-library/e1"] = () => Response.json(entry("e1", { title: "New" }));
-  const view = await mount(<LibraryList entries={[entry("e1", { title: "Old" })] as never} conversationId="c1" />);
+  const view = await mount(
+    <LibraryList entries={[entry("e1", { title: "Old" })] as never} conversationId="c1" />,
+  );
   await click(formatMsg("artifacts.library.rename", { title: "Old" }));
   const input = view.host.querySelector<HTMLInputElement>("form input");
   assert.ok(input);
@@ -290,11 +320,24 @@ void it("opens an entry in this chat, and names the columns that do not fit", as
   const onOpen = (e: Event) => opened.push((e as CustomEvent).detail);
   window.addEventListener(ARTIFACT_OPEN_EVENT, onOpen);
   answers["POST /artifact-library/e1/open"] = () =>
-    Response.json({ result: "opened", missing_columns: [], artifact: { id: "a9", title: "Labeler", kind: "html" }, setup: null });
+    Response.json({
+      result: "opened",
+      missing_columns: [],
+      artifact: { id: "a9", title: "Labeler", kind: "html" },
+      setup: null,
+    });
   answers["POST /artifact-library/e2/open"] = () =>
-    Response.json({ result: "columns_do_not_fit", missing_columns: ["label", "score"], artifact: null, setup: null });
+    Response.json({
+      result: "columns_do_not_fit",
+      missing_columns: ["label", "score"],
+      artifact: null,
+      setup: null,
+    });
   const view = await mount(
-    <LibraryList entries={[entry("e1", { title: "Labeler" }), entry("e2", { title: "Other" })] as never} conversationId="c1" />,
+    <LibraryList
+      entries={[entry("e1", { title: "Labeler" }), entry("e2", { title: "Other" })] as never}
+      conversationId="c1"
+    />,
   );
   const [first, second] = [...view.host.querySelectorAll<HTMLElement>("[data-entry]")];
   await click(msg("artifacts.library.open"), first!);
@@ -310,7 +353,10 @@ void it("opens an entry in this chat, and names the columns that do not fit", as
 });
 
 void it("shows the Artifacts tab with the artifacts of other chats, and opens the same artifact", async () => {
-  workspace = [summary("a1", { title: "Report" }), summary("a2", { conversation_id: null, conversation_title: null })];
+  workspace = [
+    summary("a1", { title: "Report" }),
+    summary("a2", { conversation_id: null, conversation_title: null }),
+  ];
   const opened: unknown[] = [];
   const onOpen = (e: Event) => opened.push((e as CustomEvent).detail);
   window.addEventListener(ARTIFACT_OPEN_EVENT, onOpen);
@@ -320,19 +366,41 @@ void it("shows the Artifacts tab with the artifacts of other chats, and opens th
   await act(async () => tab.click());
   await flush();
   const rows = [...view.host.querySelectorAll<HTMLElement>("[data-artifact]")];
-  assert.deepEqual(rows.map((r) => r.dataset.artifact), ["a1", "a2"]);
-  assert.ok(rows[0]!.textContent?.includes(formatMsg("artifacts.library.from_chat", { title: "Other chat" })));
+  assert.deepEqual(
+    rows.map((r) => r.dataset.artifact),
+    ["a1", "a2"],
+  );
+  assert.ok(
+    rows[0]!.textContent?.includes(
+      formatMsg("artifacts.library.from_chat", { title: "Other chat" }),
+    ),
+  );
   assert.ok(rows[1]!.textContent?.includes(msg("artifacts.library.chat_deleted")));
-  assert.ok(view.host.textContent?.includes(msg("artifacts.library.empty")), "the saved UIs keep their own list");
+  assert.ok(
+    view.host.textContent?.includes(msg("artifacts.library.empty")),
+    "the saved UIs keep their own list",
+  );
   const artifactReads = called("GET", "/artifacts").length;
   const libraryReads = called("GET", "/artifact-library").length;
   const shareReads = called("GET", "/artifact-library/shares/received").length;
   await click(msg("artifacts.library.open"), rows[0]!);
   assert.deepEqual(opened, [{ id: "a1", title: "Report", kind: "markdown" }]);
   assert.equal(calls.filter((c) => c.method === "POST").length, 0, "open makes no copy");
-  assert.equal(called("GET", "/artifacts").length, artifactReads + 1, "an open reads the list again");
-  assert.equal(called("GET", "/artifact-library").length, libraryReads, "an open does not read the library");
-  assert.equal(called("GET", "/artifact-library/shares/received").length, shareReads, "an open does not read the shares");
+  assert.equal(
+    called("GET", "/artifacts").length,
+    artifactReads + 1,
+    "an open reads the list again",
+  );
+  assert.equal(
+    called("GET", "/artifact-library").length,
+    libraryReads,
+    "an open does not read the library",
+  );
+  assert.equal(
+    called("GET", "/artifact-library/shares/received").length,
+    shareReads,
+    "an open does not read the shares",
+  );
   window.removeEventListener(ARTIFACT_OPEN_EVENT, onOpen);
   await view.unmount();
 });
@@ -350,13 +418,24 @@ void it("reads the workspace artifacts again after a chat delete or rename", asy
   const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
   await act(async () => libraryTab(view.host)!.click());
   await flush();
-  assert.ok(view.host.textContent?.includes(formatMsg("artifacts.library.from_chat", { title: "Other chat" })));
+  assert.ok(
+    view.host.textContent?.includes(
+      formatMsg("artifacts.library.from_chat", { title: "Other chat" }),
+    ),
+  );
   workspace = [summary("a1", { title: "Report", conversation_id: null, conversation_title: null })];
   const libraryReads = called("GET", "/artifact-library").length;
   await act(async () => window.dispatchEvent(new CustomEvent(CONVERSATIONS_CHANGED_EVENT)));
   await flush();
-  assert.ok(view.host.textContent?.includes(msg("artifacts.library.chat_deleted")), "the deleted chat shows at once");
-  assert.equal(called("GET", "/artifact-library").length, libraryReads, "a chat change does not read the library");
+  assert.ok(
+    view.host.textContent?.includes(msg("artifacts.library.chat_deleted")),
+    "the deleted chat shows at once",
+  );
+  assert.equal(
+    called("GET", "/artifact-library").length,
+    libraryReads,
+    "a chat change does not read the library",
+  );
   await view.unmount();
 });
 
@@ -380,7 +459,10 @@ void it("saves a version under a name, and says when the library is full", async
   assert.equal(input?.value, "Labeler");
   await type(input!, "My labeler");
   await click(msg("artifacts.library.save_confirm"));
-  assert.deepEqual(called("POST", "/artifact-library")[0]?.body, { artifact_id: "a1", title: "My labeler" });
+  assert.deepEqual(called("POST", "/artifact-library")[0]?.body, {
+    artifact_id: "a1",
+    title: "My labeler",
+  });
   assert.equal(status(), formatMsg("artifacts.library.saved", { n: 2 }));
   full = true;
   await click(msg("artifacts.library.save_confirm"));
@@ -406,23 +488,48 @@ void it("shows no share control for a kind that cannot be shared", async () => {
 
 void it("shares by email, lists the sent shares, and stops a pending one", async () => {
   answers["POST /artifact-library/shares"] = () => Response.json({ result: "sent" });
-  answers["POST /artifact-library/shares/s1/stop"] = () => Response.json({ ...sent[0], status: "stopped" });
+  answers["POST /artifact-library/shares/s1/stop"] = () =>
+    Response.json({ ...sent[0], status: "stopped" });
   sent = [
-    { id: "s1", recipient_email: "a@example.test", version_number: 1, status: "pending", created_at: "", responded_at: null },
-    { id: "s2", recipient_email: "b@example.test", version_number: 1, status: "accepted", created_at: "", responded_at: "" },
+    {
+      id: "s1",
+      recipient_email: "a@example.test",
+      version_number: 1,
+      status: "pending",
+      created_at: "",
+      responded_at: null,
+    },
+    {
+      id: "s2",
+      recipient_email: "b@example.test",
+      version_number: 1,
+      status: "accepted",
+      created_at: "",
+      responded_at: "",
+    },
   ];
   const view = await mount(<ShareUiButton artifactId="a1" kind="react" />);
   await click(msg("artifacts.share.open"));
   assert.ok(called("GET", "/artifact-library/shares/sent?artifact_id=a1").length >= 1);
   assert.equal(button(msg("artifacts.share.send"))?.disabled, true, "send waits for an email");
-  await type(document.querySelector<HTMLInputElement>('[role="dialog"] input[type="email"]')!, " c@example.test ");
+  await type(
+    document.querySelector<HTMLInputElement>('[role="dialog"] input[type="email"]')!,
+    " c@example.test ",
+  );
   await click(msg("artifacts.share.send"));
-  assert.deepEqual(called("POST", "/artifact-library/shares")[0]?.body, { artifact_id: "a1", email: "c@example.test" });
+  assert.deepEqual(called("POST", "/artifact-library/shares")[0]?.body, {
+    artifact_id: "a1",
+    email: "c@example.test",
+  });
   assert.equal(status(), msg("artifacts.share.sent"));
   const rows = [...document.querySelectorAll<HTMLElement>('[role="dialog"] [data-share]')];
   assert.equal(rows.length, 2);
   assert.ok(rows[1]!.textContent?.includes(msg("artifacts.share.status.accepted")));
-  assert.equal(button(msg("artifacts.share.stop"), rows[1]!), undefined, "only a pending share stops");
+  assert.equal(
+    button(msg("artifacts.share.stop"), rows[1]!),
+    undefined,
+    "only a pending share stops",
+  );
   await click(msg("artifacts.share.stop"), rows[0]!);
   assert.equal(called("POST", "/artifact-library/shares/s1/stop").length, 1);
   await view.unmount();
@@ -433,7 +540,10 @@ void it("shows the rate limit when the owner shares too often", async () => {
     Response.json({ code: "rate_limit.exceeded", params: { retry_after: 120 } }, { status: 429 });
   const view = await mount(<ShareUiButton artifactId="a1" kind="html" />);
   await click(msg("artifacts.share.open"));
-  await type(document.querySelector<HTMLInputElement>('[role="dialog"] input[type="email"]')!, "c@example.test");
+  await type(
+    document.querySelector<HTMLInputElement>('[role="dialog"] input[type="email"]')!,
+    "c@example.test",
+  );
   await click(msg("artifacts.share.send"));
   assert.equal(status(), formatMsg("artifacts.share.rate_limited", { seconds: 120 }));
   await view.unmount();
@@ -461,10 +571,17 @@ void it("shows a received share with the sender, the name and a warning, and acc
   assert.ok(first!.textContent?.includes(msg("artifacts.share.warning")));
   assert.ok(
     second!.textContent?.includes(
-      formatMsg("artifacts.share.notice_update", { email: "owner@example.test", title: "Labeler", n: 3 }),
+      formatMsg("artifacts.share.notice_update", {
+        email: "owner@example.test",
+        title: "Labeler",
+        n: 3,
+      }),
     ),
   );
-  assert.ok(button(msg("artifacts.share.accept_update"), second!), "an update offers to take the update");
+  assert.ok(
+    button(msg("artifacts.share.accept_update"), second!),
+    "an update offers to take the update",
+  );
   await click(msg("artifacts.share.accept"), first!);
   await click(msg("artifacts.share.decline"), second!);
   assert.equal(called("POST", "/artifact-library/shares/s1/accept").length, 1);
@@ -481,7 +598,8 @@ void it("drops a stale notice when its share is gone", async () => {
     Response.json({ code: "artifacts.not_found" }, { status: 404 });
   answers["POST /artifact-library/shares/s2/decline"] = () =>
     Response.json({ code: "artifacts.not_found" }, { status: 404 });
-  answers["POST /artifact-library/shares/s3/decline"] = () => Response.json({ code: "x" }, { status: 500 });
+  answers["POST /artifact-library/shares/s3/decline"] = () =>
+    Response.json({ code: "x" }, { status: 500 });
   let changed = 0;
   const onChange = () => changed++;
   window.addEventListener(LIBRARY_CHANGED_EVENT, onChange);
@@ -498,7 +616,10 @@ void it("drops a stale notice when its share is gone", async () => {
   assert.equal(changed, 2, "each 404 reads the lists again");
   await click(msg("artifacts.share.decline"), third!);
   assert.equal(changed, 2, "another failure keeps the notice");
-  assert.equal(third!.querySelector('[role="status"]')?.textContent, msg("artifacts.library.failed"));
+  assert.equal(
+    third!.querySelector('[role="status"]')?.textContent,
+    msg("artifacts.library.failed"),
+  );
   window.removeEventListener(LIBRARY_CHANGED_EVENT, onChange);
   await view.unmount();
 });
@@ -524,7 +645,15 @@ void it("lists what the shared code does, or that it does nothing", () => {
     msg("artifacts.setup.network"),
     formatMsg("artifacts.setup.connectors", { connectors: "github" }),
   ]);
-  const none = { ...report, reads_data: false, writes_data: false, columns: [], model_calls: false, network: false, connectors: [] };
+  const none = {
+    ...report,
+    reads_data: false,
+    writes_data: false,
+    columns: [],
+    model_calls: false,
+    network: false,
+    connectors: [],
+  };
   assert.deepEqual(setupLines(none), [msg("artifacts.setup.nothing")]);
   assert.deepEqual(setupLines({ ...none, dynamic: true }), [msg("artifacts.setup.dynamic")]);
 });
@@ -550,7 +679,13 @@ void it("keeps the network off until the receiver turns it on, then confirms", a
 void it("shows the setup stage in place of a shared UI until the receiver confirms", async () => {
   let state: "pending" | "confirmed" = "pending";
   answers["GET /artifacts/a1"] = () =>
-    Response.json({ id: "a1", title: "Labeler", kind: "html", content: "<p>ui</p>", latest_version: 1 });
+    Response.json({
+      id: "a1",
+      title: "Labeler",
+      kind: "html",
+      content: "<p>ui</p>",
+      latest_version: 1,
+    });
   answers["GET /artifacts/a1/versions"] = () => Response.json([]);
   answers["GET /artifacts/a1/setup"] = () =>
     Response.json({ artifact_id: "a1", state, network_enabled: false, report });
@@ -563,9 +698,14 @@ void it("shows the setup stage in place of a shared UI until the receiver confir
   await act(async () => void openArtifact({ id: "a1", title: "Labeler", kind: "html" }));
   await flush();
   await flush();
-  const stage = () => view.host.querySelector(`section[aria-label="${msg("artifacts.setup.title")}"]`);
+  const stage = () =>
+    view.host.querySelector(`section[aria-label="${msg("artifacts.setup.title")}"]`);
   assert.ok(stage(), "the stage shows before the first render");
-  assert.equal(view.host.querySelector("iframe"), null, "the UI does not render before the confirm");
+  assert.equal(
+    view.host.querySelector("iframe"),
+    null,
+    "the UI does not render before the confirm",
+  );
   // A UI that waits for its setup is not the receiver's yet, so the header has no Save and no Share.
   assert.equal(button(msg("artifacts.library.save"), view.host), undefined);
   assert.equal(button(msg("artifacts.share.open"), view.host), undefined);

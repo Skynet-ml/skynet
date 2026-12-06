@@ -107,15 +107,23 @@ test("the setup chat takes the server's id from its first saved turn", () => {
   assert.equal(adoptedSetupChatId(null, "c1", true), null);
   const kept: (string | null)[] = [];
   const seen: string[] = [];
+  const adopted: string[] = [];
+  const shownChatRef = { current: null as string | null };
   const meta = expression(panel, "handleConversationMeta", {
     store: { upsertFromMeta: () => {}, setActiveId: () => {}, markSeen: (id: string) => seen.push(id) },
     setupChatRef: { current: "setup-1" }, adoptedSetupChatId, keepSetupChat: (id: string | null) => kept.push(id),
     draftWorkspaceRef: { current: null }, setDraftWorkspace: () => {}, setWorkspaceOverride: () => {},
+    shownChatRef, adoptPaneTabs: (id: string) => adopted.push(id),
   });
   meta("c1", "Title", { isActive: true, conversationId: "c1" });
   meta("c2", "Other", { isActive: false, conversationId: "c2" });
   assert.deepEqual(kept, ["c1"]);
   assert.deepEqual(seen, ["c1"]);
+  // Only a blank chat on screen hands its pane tabs to the new chat (SKY-1150).
+  assert.deepEqual(adopted, ["c1"]);
+  shownChatRef.current = "c1";
+  meta("c1", "Title", { isActive: true, conversationId: "c1" });
+  assert.deepEqual(adopted, ["c1"]);
 });
 
 test("only a setup chat with a server id counts as saved", () => {
@@ -461,11 +469,13 @@ test("a setup chat turn the server refuses as not found moves the chat to a new 
 });
 
 test("only a 404 marks a conversation as gone", async () => {
+  const noted: unknown[][] = [];
   const load = (respond: () => Promise<any>) =>
     expression(conversationApi, "loadConversation", {
       parseSourceKey: (id: string) => ({ source: "local", id }), hostedRunsAvailable: () => true,
       apiUrl: () => "", apiBase: () => "", fetchWithAuthRetry: respond,
       toSummary: (raw: any) => ({ id: raw.id }), toMessage: (m: unknown) => m,
+      notePaneTabs: (...args: unknown[]) => noted.push(args),
     })("c1");
   assert.deepEqual(await load(async () => ({ ok: false, status: 404 })), { detail: null, missing: true });
   assert.deepEqual(await load(async () => ({ ok: false, status: 502 })), { detail: null, missing: false });
@@ -474,6 +484,8 @@ test("only a 404 marks a conversation as gone", async () => {
     await load(async () => ({ ok: true, status: 200, json: async () => ({ id: "c1", messages: server }) })),
     { detail: { id: "c1", messages: server }, missing: false },
   );
+  // Only a load that answers notes the chat's pane tabs (SKY-1150).
+  assert.deepEqual(noted, [["c1", undefined]]);
 });
 
 function keepWith(
@@ -710,6 +722,7 @@ function toolEnd(wizardScreen: string | null) {
     router: { push: (path: string) => pushed.push(path) },
     SUBMIT_TOOLS: new Set(), wizardCtx: wizardScreen === null ? null : { wizardScreen },
     extractWizardPatch: () => ({}), parseScreenNav: () => null,
+    paneTabAction: () => null, openPaneTab: () => {}, requestSetupLaunch: () => {},
   });
   return { handle, pushed, setupHandoffRef };
 }
