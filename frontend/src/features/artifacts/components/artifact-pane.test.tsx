@@ -2293,16 +2293,22 @@ void it("a deleted dataset's tab shows a short id, and its label reads the libra
     if (url.endsWith("/datasets/library")) reads += 1;
     return respondDatasets(url);
   };
-  for (let i = 0; i < 2; i += 1) {
-    const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
-    await open({ kind: "data", ref: D5, preview: false });
-    await flush();
-    assert.equal(currentText(view.host), dataName("5e5e5e5e"));
-    assert.notEqual(currentText(view.host), msg("artifacts.data_tab"));
-    await view.unmount();
+  let view: Awaited<ReturnType<typeof mount>> | null = null;
+  try {
+    for (let i = 0; i < 2; i += 1) {
+      view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+      await open({ kind: "data", ref: D5, preview: false });
+      await flush();
+      assert.equal(currentText(view.host), dataName("5e5e5e5e"));
+      assert.notEqual(currentText(view.host), msg("artifacts.data_tab"));
+      await view.unmount();
+      view = null;
+    }
+    assert.equal(reads, 1);
+  } finally {
+    respond = RESPOND;
+    await view?.unmount();
   }
-  assert.equal(reads, 1);
-  respond = RESPOND;
 });
 
 void it("a dataset asked during a read gets its own read, not a missing mark", async () => {
