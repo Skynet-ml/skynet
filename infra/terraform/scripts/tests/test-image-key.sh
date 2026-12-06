@@ -277,7 +277,14 @@ cat >"$tmp/bin/stat" <<'SH'
 set -euo pipefail
 target="${@: -1}"
 if [[ -d "$target" ]]; then
-  printf '755\n'
+  # Answer as the real flavor does, so image-key.sh probes the host's branch.
+  if [[ "$1" == -f ]]; then
+    printf '40755\n'
+  elif "$TEST_REAL_STAT" -c %a -- / >/dev/null 2>&1; then
+    printf '755\n'
+  else
+    exec "$TEST_REAL_STAT" "$@"
+  fi
 else
   exec "$TEST_REAL_STAT" "$@"
 fi
@@ -811,4 +818,23 @@ export ATTR_FAIL
 image_inputs "$test_context" "$test_week" GIT_SHA=abc
 [[ -z "$IMAGE_KEY_TREE" && ${#IMAGE_BUILD_CONTEXT_ARGS[@]} -eq 0 ]] ||
   fail "check-attr failure kept image inputs"
+# CI runs GNU stat, so test the BSD (macOS) branch of _file_mode with a fake.
+mkdir -p "$tmp/bsd-bin"
+cat >"$tmp/bsd-bin/stat" <<'SH'
+#!/usr/bin/env bash
+[[ "$1" == -c ]] && { printf 'stat: illegal option -- c\n' >&2; exit 1; }
+case "${@: -1}" in
+  */setgid) printf '106044\n' ;;
+  */sticky) printf '41755\n' ;;
+  *) printf 'stat: No such file or directory\n' >&2; exit 1 ;;
+esac
+SH
+chmod +x "$tmp/bsd-bin/stat"
+bsd_modes="$(PATH="$tmp/bsd-bin:$PATH" bash -c '
+  source "$1"
+  _file_mode /x/setgid
+  _file_mode /x/sticky
+  if _file_mode /x/missing; then echo missing-ok; else echo missing-failed; fi
+' _ "$repo_root/infra/terraform/scripts/image-key.sh" 2>/dev/null)"
+[[ "$bsd_modes" == $'6044\n1755\nmissing-failed' ]] || fail "BSD stat modes: $bsd_modes"
 printf '%s\n' 'image-key tests passed'
