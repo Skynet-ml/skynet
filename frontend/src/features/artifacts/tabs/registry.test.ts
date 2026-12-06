@@ -188,7 +188,8 @@ test("openPaneTab tells the caller whether a pane on screen took the request", (
     target.removeEventListener(PANE_TAB_OPEN_EVENT, onOpen);
     assert.equal(openPaneTab(request), false);
   } finally {
-    Object.assign(globalThis, { window: previous });
+    if (previous === undefined) delete (globalThis as { window?: unknown }).window;
+    else Object.assign(globalThis, { window: previous });
   }
 });
 

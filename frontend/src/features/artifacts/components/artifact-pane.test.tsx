@@ -2223,6 +2223,64 @@ void it("a plain click on a dataset link opens the tab in the pane; a modified c
   await view.unmount();
 });
 
+void it("a /chat?dataset= link with no id opens the dataset list and leaves the URL", async () => {
+  window.history.replaceState(null, "", "/chat?dataset=");
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await flush();
+  assert.equal(currentText(view.host), msg("artifacts.data_tab"));
+  assert.equal(window.location.search, "");
+  await view.unmount();
+});
+
+const closeLabel = (host: HTMLElement) =>
+  host.querySelector('[role="group"] > div > button:last-child')?.getAttribute("aria-label");
+const dataName = (name: string) => formatMsg("artifacts.data_tab.named", { ref: `\u2068${name}\u2069` });
+
+void it("a Data tab's close button label takes the dataset name when it loads", async () => {
+  const messages = (window as unknown as { __APP_MESSAGES__: Record<string, string> }).__APP_MESSAGES__;
+  messages["artifacts.close_tab"] = "Close {title}";
+  const D4 = "4d4d4d4d9b1d4e6f8a2b3c4d5e6f7a84";
+  let answer: (res: Response) => void = () => {};
+  respond = (url) =>
+    url.endsWith("/datasets/library")
+      ? new Promise<Response>((r) => {
+          answer = r;
+        })
+      : RESPOND(url);
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  try {
+    await open({ kind: "data", ref: D4, preview: false });
+    await flush();
+    assert.equal(closeLabel(view.host), `Close ${dataName("4d4d4d4d")}`);
+    await act(async () => answer(Response.json({ datasets: [{ id: D4, name: "Gamma" }] })));
+    await flush();
+    assert.equal(closeLabel(view.host), `Close ${dataName("Gamma")}`);
+  } finally {
+    delete messages["artifacts.close_tab"];
+    respond = RESPOND;
+    await view.unmount();
+  }
+});
+
+void it("a deleted dataset's tab shows a short id, and its label reads the library once", async () => {
+  const D5 = "5e5e5e5e9b1d4e6f8a2b3c4d5e6f7a85";
+  let reads = 0;
+  respond = (url) => {
+    if (url.endsWith("/datasets/library")) reads += 1;
+    return respondDatasets(url);
+  };
+  for (let i = 0; i < 2; i += 1) {
+    const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+    await open({ kind: "data", ref: D5, preview: false });
+    await flush();
+    assert.equal(currentText(view.host), dataName("5e5e5e5e"));
+    assert.notEqual(currentText(view.host), msg("artifacts.data_tab"));
+    await view.unmount();
+  }
+  assert.equal(reads, 1);
+  respond = RESPOND;
+});
+
 // Click the close button of the opened tab at `index`.
 const closeRow = (host: HTMLElement, index: number) =>
   act(async () =>

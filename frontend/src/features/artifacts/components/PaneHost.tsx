@@ -19,7 +19,7 @@ import {
 } from "../hooks/use-artifacts";
 import { artifactTab } from "../tabs/artifact-tab";
 import { changesTab } from "../tabs/changes-tab";
-import { dataTab, useDatasetLink } from "../tabs/data-tab";
+import { dataTab, useDatasetLink, useDatasetNames } from "../tabs/data-tab";
 import { libraryTab } from "../tabs/library-tab";
 import {
   closeTab,
@@ -383,6 +383,8 @@ export function PaneHost({
       onOpenRef.current?.();
     }, []),
   );
+  // The close buttons' labels read dataset names, which load after the tabs.
+  useDatasetNames();
 
   // The saved shape names an artifact tab by its artifact; a draft not saved yet is left out.
   const snapshot = React.useMemo(

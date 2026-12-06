@@ -83,14 +83,27 @@ export function useDatasetLink(open: (request: TabRequest) => void): void {
 
 // Tab labels show dataset names; one shared read of the library fills them.
 const names = new Map<string, string>();
+// Ids that a finished read did not find (a deleted dataset): no new read for them.
+const missing = new Set<string>();
+const asked = new Set<string>();
 const listeners = new Set<() => void>();
+// Changes with each name change, so a subscriber sees a new snapshot.
+let version = 0;
 let reading: Promise<void> | null = null;
 
-function readNames(): void {
+function notify(): void {
+  version += 1;
+  for (const listener of listeners) listener();
+}
+
+function readNames(id: string): void {
+  asked.add(id);
   reading ??= listDatasets()
     .then((res) => {
       for (const d of res.datasets) names.set(d.id, d.name);
-      for (const listener of listeners) listener();
+      for (const a of asked) if (!names.has(a)) missing.add(a);
+      asked.clear();
+      notify();
     })
     .catch(() => {})
     .finally(() => {
@@ -101,7 +114,7 @@ function readNames(): void {
 function rememberName(id: string, name: string): void {
   if (names.get(id) === name) return;
   names.set(id, name);
-  for (const listener of listeners) listener();
+  notify();
 }
 
 function rememberNames(datasets: DatasetSummary[]): void {
@@ -125,33 +138,46 @@ function useDatasetName(id: string | null): string | null {
     () => null,
   );
   React.useEffect(() => {
-    if (id && !names.has(id)) readNames();
+    if (id && !names.has(id) && !missing.has(id)) readNames(id);
   }, [id]);
   return name;
 }
 
 /**
- * Give a Data tab's label: "Data <name>" once the dataset's name is known, else "Data".
+ * Re-render the caller when a dataset name changes, so the text it builds with
+ * `dataTab.name` (such as a close button's label) stays current.
+ */
+export function useDatasetNames(): void {
+  React.useSyncExternalStore(
+    subscribe,
+    () => version,
+    () => version,
+  );
+}
+
+/**
+ * Give a Data tab's label: "Data <name>" once the dataset's name is known,
+ * "Data <short id>" while it is not, and "Data" for the dataset list.
  *
  * Args:
- *   name: The dataset's name, or null.
+ *   ref: The dataset id, or null for the list.
  *
  * Returns:
  *   The label text.
  */
-function dataLabel(name: string | null | undefined): string {
+function dataLabel(ref: string | null): string {
+  if (!ref) return msg("artifacts.data_tab");
+  const name = names.get(ref) ?? ref.slice(0, 8);
   // The isolates keep a name in another script from reordering the label around it.
-  return name
-    ? formatMsg("artifacts.data_tab.named", { ref: `\u2068${name}\u2069` })
-    : msg("artifacts.data_tab");
+  return formatMsg("artifacts.data_tab.named", { ref: `\u2068${name}\u2069` });
 }
 
 function DataLabel({ tab }: TabProps) {
-  const name = useDatasetName(tab.ref);
+  useDatasetName(tab.ref);
   return (
     <>
       <Table className="size-3.5 shrink-0" aria-hidden />
-      <span className="min-w-0 truncate">{dataLabel(name)}</span>
+      <span className="min-w-0 truncate">{dataLabel(tab.ref)}</span>
     </>
   );
 }
@@ -189,7 +215,7 @@ function DataBody({ tab }: TabProps) {
  * the pane's width. An upload or an import opens the new dataset's tab.
  */
 export const dataTab: TabView = {
-  name: ({ tab }: TabProps) => dataLabel(tab.ref && names.get(tab.ref)),
+  name: ({ tab }: TabProps) => dataLabel(tab.ref),
   Label: DataLabel,
   Body: DataBody,
 };
