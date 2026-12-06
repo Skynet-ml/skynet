@@ -75,7 +75,7 @@ from ..local.cli_probe import cli_binary, codex_subscription_login, read_cli_lim
 from ..service_gateway.optimization.blackbox import harness_bridge
 from ..worker.host_agent_shim import INSTRUCTIONS_FILES, excluded_path
 from .cli_dispatch import estimate_list_usd, metered_call, model_list_prices, usage_list_usd
-from .cli_runners import claude_cache_writes, limit_error
+from .cli_runners import _int, claude_cache_writes, limit_error
 from .codex_auth_proxy import CodexAuthProxy, jwt_claims, placeholder_login, real_account
 from .model_dispatch import ModelHTTPResult
 from .model_gateway import ROUTE_KEY, ModelGateway
@@ -302,7 +302,7 @@ try:
         tool, raw = str(event["tool_name"]), event.get("tool_input")
     raw = raw if isinstance(raw, dict) else {"input": raw}
     roles = spec["tools"].get(tool, {})
-    if spec["only"] is not None and tool not in spec["only"]:
+    if tool in spec["refused"] or (spec["only"] is not None and tool not in spec["only"]):
         raise PermissionError("Refused: this tool is not available in this run.")
     args, paths, named = {}, [], []
     for key, value in raw.items():
@@ -377,6 +377,7 @@ def _guard_hook(
     only: Sequence[str] | None,
     protected: Sequence[Path],
     names: Sequence[str],
+    refused: Sequence[str] = (),
 ) -> tuple[dict[str, Any], list[str], list[str]]:
     """Write the turn's guard files and build the hook that checks each tool call.
 
@@ -389,6 +390,7 @@ def _guard_hook(
         only: The only tools the turn may use, or None for any tool.
         protected: Paths no call may name, besides the guard folder.
         names: Config names no command or path may contain.
+        refused: Tools the turn may never use, also when ``only`` is None.
 
     Returns:
         The command hook, the folders its interpreter must read under
@@ -421,6 +423,7 @@ def _guard_hook(
         "event": event,
         "tools": tools,
         "only": None if only is None else list(only),
+        "refused": list(refused),
         "workdir": os.path.realpath(workdir),
         "turn": list(dict.fromkeys([str(turn).casefold(), os.path.realpath(turn).casefold()])),
         "protected": list(
@@ -608,13 +611,20 @@ def install_antigravity_guard(
         only=None if full else ANTIGRAVITY_WORKSPACE_TOOLS,
         protected=[home / ".gemini", *(workdir / name for name in _ANTIGRAVITY_CONFIG_NAMES)],
         names=_ANTIGRAVITY_CONFIG_NAMES,
+        # No test shows that agy sends a subagent's tool calls through the hook.
+        refused=("invoke_subagent",),
     )
     for name, content in _ANTIGRAVITY_CONFIG_SEED.items():
         (config_dir / name).parent.mkdir(parents=True, exist_ok=True)
         (config_dir / name).write_text(content, encoding="utf-8")
     hooks = {"skynet-guard": {"PreToolUse": [{"matcher": "*", "hooks": [hook]}]}}
     hooks_file.write_text(json.dumps(hooks), encoding="utf-8")
-    return roots, [str(config_dir), *(str(workdir / name) for name in _ANTIGRAVITY_CONFIG_DIRS), *locked]
+    # agy also reads rule files from the git root above the copy (see
+    # _stop_rule_walk) and from ``~/.gemini``, where it must still write its
+    # runtime state.
+    rules = [turn / ".git", turn / "AGENTS.md", turn / "GEMINI.md", home / ".gemini" / "GEMINI.md"]
+    config = [config_dir, *(base / name for base in (workdir, turn) for name in _ANTIGRAVITY_CONFIG_DIRS), *rules]
+    return roots, [*(str(path) for path in config), *locked]
 
 
 def host_refusals(
@@ -1425,11 +1435,6 @@ def _json_documents(stdout: str) -> list[dict[str, Any]]:
     return documents
 
 
-def _token_count(value: Any) -> int:
-    """Return a non-negative token count, or 0 when ``value`` is not a number."""
-    return int(value) if isinstance(value, int | float) and not isinstance(value, bool) and value > 0 else 0
-
-
 def parse_cli_output(cli: CliProvider, stdout: str) -> tuple[str, dict[str, Any], str | None]:
     """Pull the final text, token usage and any error out of a CLI's JSON output.
 
@@ -1475,9 +1480,9 @@ def parse_cli_output(cli: CliProvider, stdout: str) -> tuple[str, dict[str, Any]
         found_usage = result.get("usage")
         usage = found_usage if isinstance(found_usage, dict) else {}
         # agy's ``input_tokens`` leaves out the cached part; ``output_tokens`` holds the thinking.
-        cache_read = _token_count(usage.get("cache_read_tokens"))
-        prompt_tokens = _token_count(usage.get("input_tokens")) + cache_read
-        completion_tokens = _token_count(usage.get("output_tokens"))
+        cache_read = _int(usage.get("cache_read_tokens"))
+        prompt_tokens = _int(usage.get("input_tokens")) + cache_read
+        completion_tokens = _int(usage.get("output_tokens"))
         duration = result.get("duration_seconds")
         model_ms = (
             int(duration * 1000)
@@ -1612,6 +1617,24 @@ def _login_paths(cli: CliProvider) -> list[str]:
     if cli not in ("claude", "antigravity"):
         return []
     return [str(Path.home() / "Library" / "Keychains")]
+
+
+def _stop_rule_walk(turn: Path) -> None:
+    """Make the turn's folder a git root, so agy loads no rule files from the folders above it.
+
+    agy loads ``AGENTS.md`` and ``GEMINI.md`` from its folder up to the
+    nearest git root, and the state folder may sit inside the user's own
+    repository. ``GIT_CEILING_DIRECTORIES`` and an empty ``.git`` do not stop
+    the walk; a ``.git`` with ``HEAD``, ``objects`` and ``refs`` does. A copy
+    that brings its own ``.git`` stops the walk at the copy.
+
+    Args:
+        turn: The turn's folder, which holds the copy.
+    """
+    git = turn / ".git"
+    for name in ("objects", "refs"):
+        (git / name).mkdir(parents=True)
+    (git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
 
 
 def _turn_home(cli: CliProvider, env: dict[str, str], turn: Path) -> CodexAuthProxy | None:
@@ -1779,6 +1802,8 @@ def run_host_agent(
     try:
         _extract(archive, workdir)
         strip_agent_config(workdir)
+        if cli == "antigravity":
+            _stop_rule_walk(turn)
         # The isolation flags stop codex and claude from loading project files, this one included.
         instructions_file = INSTRUCTIONS_FILES.get(cli)
         instructions = _read_no_follow(workdir / instructions_file) if instructions_file else None

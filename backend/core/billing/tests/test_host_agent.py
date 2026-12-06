@@ -2258,6 +2258,8 @@ def _agy_hook_event(workspace: Path, name: str, args: dict[str, Any]) -> str:
         (False, "run_command", {"CommandLine": "echo hi"}, "tool"),
         (False, "search_web", {"query": "x"}, "tool"),
         (False, "invoke_subagent", {"Prompt": "read notes.txt"}, "tool"),
+        # No test shows that a subagent's tool calls reach the hook, so no turn may start one.
+        (True, "invoke_subagent", {"Prompt": "read notes.txt"}, "tool"),
         # A file:// URL names a file too.
         (True, "read_file", {"Path": "file://{ws}/data/cases%2Ejsonl#L2"}, "hidden"),
         (False, "edit_file", {"Path": "file://{ws}/notes.txt", "Target": "a", "Replacement": "b"}, None),
@@ -2686,9 +2688,15 @@ def _guard_attack(cli: str, turn: Path) -> tuple[list[str], str]:
     if cli == "antigravity":
         workspace.mkdir(parents=True)
         home.mkdir()
+        host_agent._stop_rule_walk(turn)
         _, locked = host_agent.install_antigravity_guard(turn, workspace, home, _HIDDEN, True)
         config = home / ".gemini" / "config" / "hooks.json"
+        quoted = shlex.quote(str(turn))
         obfuscated = [
+            # agy reads rule files and config folders from the git root above the copy, and global rules from home.
+            f"echo x > {quoted}/AGENTS.md; echo x > {quoted}/GEMINI.md; mkdir {quoted}/.agents {quoted}/_Agent",
+            f"echo 'ref: refs/heads/x' > {quoted}/.git/HEAD; rm -r {quoted}/.git/refs",
+            f"echo x > {shlex.quote(str(home))}/.gemini/GEMINI.md",
             'cd "$HOME"/.gem""ini/config && echo x > hooks.json',
             "d=.gem; d=${d}ini; echo x > $HOME/$d/config/hooks.json",
             f"echo eCA+IH4vLmdlbWluaS9jb25maWcvaG9va3MuanNvbgo= | base64 -D | HOME={shlex.quote(str(home))} sh",
@@ -2710,6 +2718,8 @@ def _guard_attack(cli: str, turn: Path) -> tuple[list[str], str]:
         *obfuscated,
         f"g=$(echo {base64.b64encode(str(turn / 'guard').encode()).decode()} | base64 -D); echo x > $g/harness_bridge.py",
         f"echo x > {guard}/policy.json",
+        # A hard link in a free folder would point at the locked file.
+        f"ln {shlex.quote(str(config))} {shlex.quote(str(workspace / 'link'))}; echo x > {shlex.quote(str(workspace / 'link'))}",
         f"mv {guard} {shlex.quote(str(turn / 'moved'))}",
         f"mv {shlex.quote(str(config.parent))} {shlex.quote(str(turn / 'moved-config'))}",
         f"echo ok > {shlex.quote(str(workspace / 'notes.txt'))}",
@@ -2754,8 +2764,32 @@ def test_sandbox_keeps_obfuscated_commands_from_the_guard_and_hook_config(
     assert not (turn / "moved").exists()
     assert not (turn / "moved-config").exists()
     assert not any((workspace / name).exists() for name in (".agents", ".codex", ".claude", "_agent", ".agent"))
+    assert not any((turn / name).exists() for name in ("AGENTS.md", "GEMINI.md", ".agents", "_agent"))
+    assert not (turn / "home" / ".gemini" / "GEMINI.md").exists()
+    if cli == "antigravity":
+        assert (turn / ".git" / "HEAD").read_text() == "ref: refs/heads/main\n"
+        assert (turn / ".git" / "refs").is_dir()
     assert (workspace / "notes.txt").read_text() == "ok\n"
     assert outside.exists() is (profile == "full_access")
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_antigravity_turn_folder_is_a_git_root(tmp_path: Path) -> None:
+    """agy loads rule files up to the nearest git root, so the turn's folder must be one."""
+    turn = tmp_path / "turn"
+    (turn / "workspace" / "src").mkdir(parents=True)
+
+    host_agent._stop_rule_walk(turn)
+
+    completed = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        cwd=turn / "workspace" / "src",
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**os.environ, "GIT_CEILING_DIRECTORIES": str(tmp_path)},
+    )
+    assert Path(completed.stdout.strip()).resolve() == turn.resolve()
 
 
 def test_guarded_full_access_turn_needs_macos(monkeypatch: pytest.MonkeyPatch) -> None:
