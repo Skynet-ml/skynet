@@ -653,7 +653,15 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
                 # The chat's setup in progress stays as it is.
                 return _queued_tab("setup")
             draft = setup_draft_payload(user.username, state, previous)
-            setup_draft.save_chat_setup_draft(session, user.username, req.conversation_id, draft, job_store=job_store)
+            try:
+                setup_draft.save_chat_setup_draft(
+                    session, user.username, req.conversation_id, draft, job_store=job_store
+                )
+            except DomainError as exc:
+                # The chat was deleted after the ownership check.
+                if exc.code != "agent.conversation.not_found":
+                    raise
+                return _error("chat_not_found")
             session.commit()
         return _queued_tab("setup")
 

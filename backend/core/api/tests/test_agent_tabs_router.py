@@ -242,6 +242,22 @@ def test_start_with_clone_from_fills_the_setup_from_the_run(client: TestClient, 
     assert missing_launch_fields(state) == []
 
 
+def test_start_refuses_a_chat_deleted_before_the_write(
+    client: TestClient, stores: _Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chat deleted after the ownership check is a refusal, not a 404."""
+
+    def deleted(*_args: Any, **_kwargs: Any) -> int:
+        """Fail as the real writer does when the chat row is gone."""
+        raise DomainError("agent.conversation.not_found", status=404)
+
+    monkeypatch.setattr(agent_tabs.setup_draft, "save_chat_setup_draft", deleted)
+    response = client.post("/agent/optimization/start", json={"conversation_id": _CHAT})
+    assert response.status_code == 200
+    assert response.json() == {"status": "error", "code": "chat_not_found"}
+    assert stores.drafts == {}
+
+
 def test_start_refuses_a_run_the_user_cannot_read(client: TestClient, stores: _Stores) -> None:
     """An unknown run writes no draft."""
     response = client.post("/agent/optimization/start", json={"conversation_id": _CHAT, "clone_from": "run-x"})
