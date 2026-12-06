@@ -89,17 +89,18 @@ def _app(engine: Engine) -> FastAPI:
     return app
 
 
-@pytest.mark.parametrize("second", ["put", "delete"])
-def test_two_calls_from_one_revision_cannot_both_change_the_slot(
-    database: Engine, monkeypatch: pytest.MonkeyPatch, second: str
-) -> None:
-    """Two calls that read the same revision at the same moment: one changes the slot, the other is stale."""
-    app = _app(database)
-    assert (
-        TestClient(app).put(_PATH, json=_BODY, params={"base_revision": 0, "conversation_id": _CHAT}).json()["revision"]
-        == 1
-    )
-    # Both calls wait here after their locked read; without the lock both pass the check.
+def _gate_locked_reads(monkeypatch: pytest.MonkeyPatch) -> type[Session]:
+    """Make each locked read of the router wait until two calls made one, or for one second.
+
+    A call whose insert waits on the other call's new row cannot reach its
+    read in time; the other call then holds its row lock open for that second.
+
+    Args:
+        monkeypatch: Swaps the router's ``Session``.
+
+    Returns:
+        The gated session class, for direct calls that open their own session.
+    """
     barrier = threading.Barrier(2, timeout=1)
 
     class GatedSession(Session):
@@ -122,6 +123,21 @@ def test_two_calls_from_one_revision_cannot_both_change_the_slot(
             return row
 
     monkeypatch.setattr(setup_draft, "Session", GatedSession)
+    return GatedSession
+
+
+@pytest.mark.parametrize("second", ["put", "delete"])
+def test_two_calls_from_one_revision_cannot_both_change_the_slot(
+    database: Engine, monkeypatch: pytest.MonkeyPatch, second: str
+) -> None:
+    """Two calls that read the same revision at the same moment: one changes the slot, the other is stale."""
+    app = _app(database)
+    assert (
+        TestClient(app).put(_PATH, json=_BODY, params={"base_revision": 0, "conversation_id": _CHAT}).json()["revision"]
+        == 1
+    )
+    # Both calls wait here after their locked read; without the lock both pass the check.
+    _gate_locked_reads(monkeypatch)
     results: dict[str, dict] = {}
 
     def put() -> None:
@@ -155,22 +171,21 @@ def test_two_calls_from_one_revision_cannot_both_change_the_slot(
         assert row.revision == 2
 
 
-def test_two_pages_that_lock_a_new_chat_at_once_get_one_lease(database: Engine) -> None:
-    """Two first lock calls race the row insert; the retry gives the lease to one page only."""
+def test_two_pages_that_lock_a_new_chat_at_once_get_one_lease(
+    database: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two first lock calls race the row insert; the later insert waits, and one page only gets the lease."""
     app = _app(database)
-    barrier = threading.Barrier(2, timeout=5)
+    _gate_locked_reads(monkeypatch)
     results: dict[str, dict] = {}
 
     def lock(client_id: str) -> None:
-        """Ask for the lease once both threads are ready.
+        """Ask for the lease.
 
         Args:
             client_id: The page.
         """
-        client = TestClient(app)
-        with contextlib.suppress(threading.BrokenBarrierError):
-            barrier.wait()
-        results[client_id] = client.post(_LOCK, json={"conversation_id": _CHAT, "client_id": client_id}).json()
+        results[client_id] = TestClient(app).post(_LOCK, json={"conversation_id": _CHAT, "writer": client_id}).json()
 
     threads = [threading.Thread(target=lock, args=(page,)) for page in ("page-a", "page-b")]
     for thread in threads:
@@ -196,28 +211,7 @@ def test_two_pages_that_lock_an_existing_free_row_at_once_get_one_lease(
         TestClient(app).put(_PATH, json=_BODY, params={"base_revision": 0, "conversation_id": _CHAT}).status_code == 200
     )
     # Without the row lock both calls read a free lease here and both take it.
-    barrier = threading.Barrier(2, timeout=1)
-
-    class GatedSession(Session):
-        """Session that holds each locked read until both calls made one."""
-
-        def get(self, *args, **kwargs):
-            """Read the row, then wait for the other call's read.
-
-            Args:
-                *args: Passed to ``Session.get``.
-                **kwargs: Passed to ``Session.get``.
-
-            Returns:
-                The row, or ``None``.
-            """
-            row = super().get(*args, **kwargs)
-            if "with_for_update" in kwargs:
-                with contextlib.suppress(threading.BrokenBarrierError):
-                    barrier.wait()
-            return row
-
-    monkeypatch.setattr(setup_draft, "Session", GatedSession)
+    _gate_locked_reads(monkeypatch)
     results: dict[str, dict] = {}
 
     def lock(client_id: str) -> None:
@@ -226,7 +220,7 @@ def test_two_pages_that_lock_an_existing_free_row_at_once_get_one_lease(
         Args:
             client_id: The page.
         """
-        results[client_id] = TestClient(app).post(_LOCK, json={"conversation_id": _CHAT, "client_id": client_id}).json()
+        results[client_id] = TestClient(app).post(_LOCK, json={"conversation_id": _CHAT, "writer": client_id}).json()
 
     threads = [threading.Thread(target=lock, args=(page,)) for page in ("page-a", "page-b")]
     for thread in threads:
@@ -260,3 +254,49 @@ def test_a_page_take_over_on_a_cached_row_cannot_move_the_agent_lease(database: 
         stored = session.get(SetupDraftModel, ("alice", _CHAT))
         assert stored is not None
         assert stored.lock_client_id == setup_draft.AGENT_CLIENT_ID
+
+
+def test_an_agent_save_and_a_lease_hold_on_a_new_chat_at_once_both_land(
+    database: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The save and the turn's first hold both try to insert the missing row; neither fails on the duplicate."""
+    job_store = SimpleNamespace(
+        engine=database,
+        get_effective_user_storage_quota=lambda _username: 10**12,
+        compute_user_storage=lambda _username: StorageUsage(total=0, breakdown={}),
+    )
+    # The first write inserts the row; the other's ON CONFLICT insert waits for
+    # its commit, then does nothing and locks the row, so both writes land.
+    gated_session = _gate_locked_reads(monkeypatch)
+    errors: list[BaseException] = []
+    revisions: list[int] = []
+
+    def save() -> None:
+        """Save the agent's setup."""
+        try:
+            with gated_session(database) as session:
+                revisions.append(setup_draft.save_chat_setup_draft(session, "alice", _CHAT, _BODY, job_store=job_store))
+                session.commit()
+        except BaseException as error:
+            errors.append(error)
+
+    def hold() -> None:
+        """Take the agent's lease."""
+        try:
+            setup_draft.hold_agent_setup_lock(database, _CHAT, 60)
+        except BaseException as error:
+            errors.append(error)
+
+    threads = [threading.Thread(target=save), threading.Thread(target=hold)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    assert revisions == [1]
+    with Session(database) as session:
+        row = session.get(SetupDraftModel, ("alice", _CHAT))
+        assert row is not None
+        assert (row.revision, row.deleted, row.draft_values) == (1, False, {"k": "seed"})
+        assert row.lock_client_id == setup_draft.AGENT_CLIENT_ID

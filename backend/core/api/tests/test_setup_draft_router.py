@@ -22,10 +22,11 @@ from sqlalchemy.pool import StaticPool
 
 from ...i18n_en import ENGLISH_MESSAGES
 from ...storage.models import AgentConversationModel, AgentStagedDatasetModel, Base, SetupDraftModel
-from ...storage.usage import compute_user_storage, purge_expired_staged_datasets
+from ...storage.usage import StorageUsage, compute_user_storage, purge_expired_staged_datasets
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import generalist_agent as agent_mod
+from ..routers import setup_draft as setup_draft_mod
 from ..routers.setup_draft import (
     AGENT_CLIENT_ID,
     SETUP_DRAFT_KEPT_WRITERS,
@@ -296,14 +297,17 @@ def test_a_stale_save_changes_nothing_whatever_its_clock() -> None:
 
 
 def test_draft_is_scoped_to_the_caller() -> None:
-    """Another account cannot read, save or delete a draft of the caller's chat."""
-    client, _, caller = _harness()
+    """Another account cannot read, save, delete or lock a draft of the caller's chat."""
+    client, engine, caller = _harness()
     _put(client, _draft())
+    lease = _lease(engine)
 
     caller["user"] = "bob"
     assert client.get(_PATH).status_code == 404
     assert client.put(_PATH, json=_draft(), params={"base_revision": 1}).status_code == 404
     assert client.delete(_PATH, params={"revision": 1}).status_code == 404
+    assert client.post(_LOCK, json={"conversation_id": _CHAT, "writer": "page-b", "take_over": True}).status_code == 404
+    assert _lease(engine) == lease
 
     caller["user"] = "alice"
     assert _stored(client) == _draft()
@@ -334,7 +338,21 @@ def test_an_unknown_chat_is_not_found() -> None:
     caller["chat"] = "missing"
     assert client.get(_PATH).status_code == 404
     assert client.put(_PATH, json=_draft(), params={"base_revision": 0}).status_code == 404
-    assert client.post(_LOCK, json={"conversation_id": "missing", "client_id": "page-a"}).status_code == 404
+    assert client.post(_LOCK, json={"conversation_id": "missing", "writer": "page-a"}).status_code == 404
+    with Session(engine) as session:
+        assert session.query(SetupDraftModel).count() == 0
+
+
+def test_a_chat_deleted_after_the_ownership_check_is_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A lock or an agent save whose chat goes away after the check gets a 404, not a 500."""
+    client, engine, _ = _harness()
+    monkeypatch.setattr(setup_draft_mod, "_own_chat", lambda *_args: None)
+
+    assert client.post(_LOCK, json={"conversation_id": "missing", "writer": "page-a"}).status_code == 404
+    with Session(engine) as session, pytest.raises(DomainError) as refused:
+        save_chat_setup_draft(session, "alice", "missing", _draft(), job_store=_store(engine))
+
+    assert (refused.value.code, refused.value.status_code) == ("agent.conversation.not_found", 404)
     with Session(engine) as session:
         assert session.query(SetupDraftModel).count() == 0
 
@@ -362,7 +380,7 @@ def _lock(client: TestClient, client_id: str, *, take_over: bool = False, chat: 
     Returns:
         The lease JSON.
     """
-    body = {"conversation_id": chat, "client_id": client_id, "take_over": take_over}
+    body = {"conversation_id": chat, "writer": client_id, "take_over": take_over}
     resp = client.post(_LOCK, json=body)
     assert resp.status_code == 200
     return resp.json()
@@ -451,10 +469,10 @@ def test_a_lock_call_on_a_chat_with_no_draft_keeps_the_slot_empty() -> None:
     assert client.put(_PATH, json=_draft(), params={"base_revision": 0, "writer": "page-a"}).json()["revision"] == 1
 
 
-def test_a_lock_body_with_a_bad_client_id_is_refused() -> None:
+def test_a_lock_body_with_a_bad_writer_is_refused() -> None:
     """A page id may not hold a ':', so no page can pose as the agent."""
     client, _, _ = _harness()
-    body = {"conversation_id": _CHAT, "client_id": AGENT_CLIENT_ID}
+    body = {"conversation_id": _CHAT, "writer": AGENT_CLIENT_ID}
     assert client.post(_LOCK, json=body).status_code == 422
 
 
@@ -504,8 +522,8 @@ def test_save_chat_setup_draft_raises_the_revision_and_reads_back() -> None:
     assert (_stored(client) or {}).get("values") == {"k": "agent"}
 
 
-def test_save_chat_setup_draft_takes_the_agent_lease_from_a_page() -> None:
-    """The agent's write takes the lease in the same commit, so a page cannot write over it or take it back."""
+def test_save_chat_setup_draft_leaves_the_lease_and_makes_a_page_save_stale() -> None:
+    """The agent's write takes no lease, so no lease outlives the turn; the page's older save is stale."""
     client, engine, _ = _harness()
     _lock(client, "page-a")
 
@@ -513,10 +531,11 @@ def test_save_chat_setup_draft_takes_the_agent_lease_from_a_page() -> None:
         save_chat_setup_draft(session, "alice", _CHAT, _draft(values={"k": "agent"}), job_store=_store(engine))
         session.commit()
 
-    assert _lease(engine)[0] == AGENT_CLIENT_ID
-    refused = client.put(_PATH, json=_draft(), params={"base_revision": 1, "writer": "page-a"})
-    assert refused.status_code == 409
-    assert _lock(client, "page-a", take_over=True)["holder"] == AGENT_CLIENT_ID
+    assert _lease(engine)[0] == "page-a"
+    stale = client.put(_PATH, json=_draft(values={"k": "page"}), params={"base_revision": 0, "writer": "page-a"})
+    assert stale.status_code == 200
+    assert stale.json()["changed"] is False
+    assert (_stored(client) or {}).get("values") == {"k": "agent"}
 
 
 def test_save_chat_setup_draft_keeps_to_the_storage_budget() -> None:
@@ -538,6 +557,25 @@ def test_save_chat_setup_draft_keeps_to_the_storage_budget() -> None:
             )
             == 2
         )
+
+
+def test_a_refused_agent_save_on_a_chat_with_no_row_leaves_no_row() -> None:
+    """The empty row the save inserts goes away with the refused save's session."""
+    _, engine, _ = _harness()
+    # The real usage query shares the one in-memory connection and would commit
+    # the save's open insert, which a real database keeps apart.
+    store = SimpleNamespace(
+        engine=engine,
+        get_effective_user_storage_quota=lambda _username: 10,
+        compute_user_storage=lambda _username: StorageUsage(total=0, breakdown={}),
+    )
+
+    with Session(engine) as session, pytest.raises(DomainError) as refused:
+        save_chat_setup_draft(session, "alice", "chat-b", _draft(), job_store=store)
+
+    assert refused.value.code == "user.storage.quota_exceeded"
+    with Session(engine) as session:
+        assert session.get(SetupDraftModel, ("alice", "chat-b")) is None
 
 
 def test_a_page_take_over_on_a_cached_row_cannot_move_the_agent_lease() -> None:
