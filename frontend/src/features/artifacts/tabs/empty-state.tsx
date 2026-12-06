@@ -27,9 +27,12 @@ export function askAgent(
 ): (() => void) | undefined {
   const send = ctx.onSendError;
   if (!send) return undefined;
+  // Two clicks before the next render share this closure, so the flag stops the second one.
+  let sent = false;
   return () => {
-    // The pane's set changes at once, so a second click before the next render sends nothing.
-    if (!ctx.markAsked(id)) return;
+    if (sent || ctx.asked.has(id)) return;
+    sent = true;
+    ctx.markAsked(id);
     send(prompt());
     ctx.onShowChat?.();
   };

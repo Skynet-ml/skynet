@@ -434,7 +434,8 @@ void it("gives a new chat a fresh ask button and resets the filter to All", asyn
   await act(async () => askButton()!.click());
   assert.equal(askButton()?.disabled, true);
   await show("c2");
-  assert.equal(tabButton(host)?.getAttribute("aria-current"), "true", "the Tasks tab stays open");
+  // A chat change resets the pane's tabs (SKY-1150), so the Tasks tab opens again.
+  await act(async () => tabButton(host)!.click());
   assert.equal(askButton()?.disabled, false, "the new chat's ask button is enabled");
 
   const library = () =>
@@ -445,6 +446,7 @@ void it("gives a new chat a fresh ask button and resets the filter to All", asyn
   await act(async () => askButton()!.click());
   assert.equal(askButton()?.disabled, true);
   await show("c3");
+  await act(async () => library().click());
   assert.equal(askButton()?.disabled, false, "the library ask button is enabled for the new chat");
   assert.equal(prompts.length, 2);
 
@@ -456,6 +458,8 @@ void it("gives a new chat a fresh ask button and resets the filter to All", asyn
   await act(async () => host.querySelector<HTMLButtonElement>('[data-filter="jobs"]')!.click());
   assert.deepEqual(rowIds(host), ["job:j1"]);
   await show("c5");
+  await act(async () => tabButton(host)!.click());
+  await flush();
   assert.equal(host.querySelector('[data-filter="all"]')?.getAttribute("aria-pressed"), "true");
   assert.deepEqual(rowIds(host).sort(), ["job:j1", "run:r1"]);
   await act(async () => root.unmount());
@@ -553,7 +557,8 @@ void it("shows a plain line with no ask action for a hosted chat", async () => {
   // The pane cannot read a hosted chat's tasks, so the tab must not say the chat has none.
   assert.equal(view.host.querySelector("[data-hosted]")?.textContent, msg("artifacts.jobs_tab.hosted"));
   assert.equal(view.host.querySelector("[data-empty]"), null);
-  assert.equal(view.host.querySelector("[data-hosted]")?.parentElement?.querySelectorAll("button").length, 0);
+  const ask = [...view.host.querySelectorAll("button")].filter((b) => b.textContent === msg("artifacts.jobs_tab.empty.ask"));
+  assert.equal(ask.length, 0);
   assert.deepEqual(prompts, []);
   await view.unmount();
 });

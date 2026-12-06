@@ -358,8 +358,8 @@ export interface TabContext {
   paneChat: number;
   /** The empty-tab ask actions that already sent their agent turn in this chat. */
   asked: ReadonlySet<string>;
-  /** Mark one ask action as sent; false when it was sent before. */
-  markAsked: (id: string) => boolean;
+  /** Mark one ask action as sent in this chat. */
+  markAsked: (id: string) => void;
   background: ArtifactJobsState;
   /** The job whose details the Tasks tab shows. */
   jobDetail: string | null;
