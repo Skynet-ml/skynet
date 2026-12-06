@@ -16,7 +16,7 @@ import { parseSourceKey, sourceKey } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
 import { parseWorkspace, rawWorkspace, type ChatWorkspace } from "./chat-workspace";
 import { parseCompaction } from "./compaction";
-import { notePaneTabs } from "./pane-tabs-api";
+import { notePaneTabs, notePendingPaneTabs } from "./pane-tabs-api";
 import { parseStoredMedia } from "./stored-media";
 
 // Resolve lazily — a module-load const races the injected window.__APP_ENV__
@@ -289,9 +289,10 @@ export async function patchConversation(
  *   True when the server saved them.
  */
 export async function savePaneTabs(conversationId: string, paneTabs: unknown): Promise<boolean> {
+  // A return to the chat before the server answers restores these tabs, not an older copy.
+  const undo = notePendingPaneTabs(conversationId, paneTabs);
   const saved = (await patchConversation(conversationId, { pane_tabs: paneTabs })) !== null;
-  // Only tabs the server holds restore on a return to the chat.
-  if (saved) notePaneTabs(conversationId, paneTabs);
+  if (!saved) undo();
   return saved;
 }
 

@@ -9,6 +9,7 @@ import * as React from "react";
 import { JSDOM } from "jsdom";
 import { act } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import type { PaneTabs } from "../tabs/registry";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -2485,6 +2486,30 @@ void it("two chats with no saved tabs both save after a return", async () => {
   await open({ kind: "data", ref: "d1", preview: false });
   await flush();
   assert.deepEqual(saves.at(-1), { tabs: [tab("data", "d1")], active: tabId("data", "d1") });
+  await view.unmount();
+});
+
+void it("a switch from Tasks to a chat whose saved selection is Setup shows Setup", async () => {
+  const saves: unknown[] = [];
+  const savedB = { tabs: [tab("setup", null)], active: "setup" };
+  const pane = (chatKey: string, saved: PaneTabs) => (
+    <PaneHost
+      changes={<p>{CHANGES_TEXT}</p>}
+      chatKey={chatKey}
+      saved={saved}
+      onTabsChange={(tabs) => saves.push(tabs)}
+    />
+  );
+  const view = await mount(pane("A", { tabs: [], active: null }));
+  await flush();
+  await open({ kind: "tasks", ref: null, preview: false });
+  await flush();
+  saves.length = 0;
+  await view.render(pane("B", savedB));
+  await flush();
+  await flush();
+  assert.equal(currentText(view.host), msg("artifacts.setup_tab"));
+  assert.deepEqual(saves, []);
   await view.unmount();
 });
 

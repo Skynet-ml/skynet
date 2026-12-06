@@ -81,7 +81,8 @@ function localFolderSource(folder: string): RepoSource {
 
 /**
  * Step 4. First the code, in VS Code's workbench: the agent in the chat
- * writes run.py and metric.py, and the user can open and edit each one. Then hardening, where an attacker model tries to game the metric. Then
+ * writes run.py and metric.py, and the user can open and edit each one.
+ * Then hardening, where an attacker model tries to game the metric. Then
  * the overview, which holds Run, so the run button never covers the editors.
  */
 export function MetricStep({ page, onBack }: { page: number; onBack: () => void }) {
