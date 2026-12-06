@@ -1,17 +1,32 @@
 /** Artifacts (SKY-1048): the right pane's tabs, the viewer and the chat's open channel. */
 
-export { ArtifactDialog, PaneHost } from "./components/PaneHost";
+export { PaneHost } from "./components/PaneHost";
+export { ArtifactDialog } from "./tabs/artifact-tab";
+export {
+  openPaneTab,
+  PANE_TAB_OPEN_EVENT,
+  paneTabAction,
+  paneTabsSnapshot,
+  parsePaneTabs,
+  requestSetupLaunch,
+  SETUP_LAUNCH_EVENT,
+  type OpenTab,
+  type PaneTabs,
+  type TabKind,
+  type TabRequest,
+  type TabView,
+} from "./tabs/registry";
 export { cardKey, useChatCard } from "./components/VersionSwitcher";
 export { kindLabel, titleDir } from "./components/ArtifactHeader";
 export { HardeningViewFrame } from "./components/ArtifactPane";
 export { JobStatusIcon, jobReasonLabel, jobStatusLabel, jobTitle } from "./components/JobsTab";
 export { HardeningVerdictBar } from "./components/HardeningVerdictBar";
+export { endArtifactDraft, openArtifact, publishArtifactDraft } from "./hooks/use-artifacts";
 export {
-  endArtifactDraft,
-  openArtifact,
-  publishArtifactDraft,
-} from "./hooks/use-artifacts";
-export { openArtifactJob, refreshArtifactJobs, useJobsPaneListening } from "./hooks/use-artifact-jobs";
+  openArtifactJob,
+  refreshArtifactJobs,
+  useJobsPaneListening,
+} from "./hooks/use-artifact-jobs";
 export { getArtifactJob, setArtifactBudget, stopArtifactJob } from "./lib/api";
 export {
   ARTIFACT_BUDGET_EVENT,

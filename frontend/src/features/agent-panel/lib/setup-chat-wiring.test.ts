@@ -710,6 +710,7 @@ function toolEnd(wizardScreen: string | null) {
     router: { push: (path: string) => pushed.push(path) },
     SUBMIT_TOOLS: new Set(), wizardCtx: wizardScreen === null ? null : { wizardScreen },
     extractWizardPatch: () => ({}), parseScreenNav: () => null,
+    paneTabAction: () => null, openPaneTab: () => {}, requestSetupLaunch: () => {},
   });
   return { handle, pushed, setupHandoffRef };
 }

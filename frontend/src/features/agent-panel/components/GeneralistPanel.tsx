@@ -94,6 +94,7 @@ import {
 } from "@/features/settings";
 import { I18N_KEY } from "@/shared/lib/i18n";
 import { isColorTheme } from "@/shared/lib/color-theme";
+import { openPaneTab, paneTabAction, requestSetupLaunch } from "@/features/artifacts";
 import { isLocale } from "@/shared/lib/locale";
 import { useLocale } from "@/shared/providers/locale-provider";
 import { useColorTheme } from "@/shared/providers/theme-provider";
@@ -198,10 +199,7 @@ const REQUEST_LIBRARY_TOOL = "request_user_dataset_from_library";
 
 // Tools that keep their own interactive card instead of folding into the
 // turn's activity line as a plain step.
-const RICH_CARD_TOOLS = new Set<string>([
-  REQUEST_DATASET_TOOL,
-  REQUEST_LIBRARY_TOOL,
-]);
+const RICH_CARD_TOOLS = new Set<string>([REQUEST_DATASET_TOOL, REQUEST_LIBRARY_TOOL]);
 
 // Submit tools whose success should mirror the manual wizard submit button:
 // play the splash banner, then route to the new optimization's details.
@@ -403,6 +401,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         }
       }
       if (!ctx.isActive) return;
+      // Live events only: a history replay does not reach this handler, so it opens no tabs.
+      const tabAction = paneTabAction(ev.tool, ev.status, ev.result, ctx.isActive);
+      if (tabAction?.type === "open") openPaneTab(tabAction.tab);
+      else if (tabAction?.type === "launch") requestSetupLaunch();
       if (ev.status === "ok" && ev.tool === "update_user_preferences") {
         const patch = parseAgentPreferencePatch(ev.result);
         if (Object.keys(patch).length > 0) updatePrefs(patch);

@@ -1,0 +1,361 @@
+/**
+ * The chat pane's tab model (SKY-1150). Changes, Tasks and Library are fixed tabs:
+ * always shown, never closed. Setup, Data and Artifact tabs open on request, each
+ * with a fixed id, so a second open of the same thing focuses its tab. At most one
+ * opened tab is a preview: the next preview replaces it, and a pin, an edit or a
+ * double-click keeps it. The model is pure, so the pane, the chat and the saved
+ * `pane_tabs` of a chat all read it the same way.
+ */
+
+import type * as React from "react";
+
+import type { ArtifactJobsState } from "../hooks/use-artifact-jobs";
+import type { PaneTab, UiLibrary } from "../hooks/use-artifacts";
+
+export type TabKind = "changes" | "tasks" | "library" | "artifact" | "setup" | "data";
+
+export const TAB_KINDS: readonly TabKind[] = [
+  "changes",
+  "tasks",
+  "library",
+  "artifact",
+  "setup",
+  "data",
+];
+
+/** The fixed tabs, in their order at the row's start. */
+export const FIXED_KINDS: readonly TabKind[] = ["changes", "tasks", "library"];
+
+/** One opened tab, as `pane_tabs` stores it. */
+export interface OpenTab {
+  id: string;
+  kind: TabKind;
+  /** The artifact or dataset the tab shows; null for a tab with one instance (Setup). */
+  ref: string | null;
+  pinned: boolean;
+  preview: boolean;
+}
+
+/** The opened tabs in the order they opened, and the selected tab's id. */
+export interface PaneTabs {
+  tabs: readonly OpenTab[];
+  /** A fixed tab's kind or an opened tab's id; null selects Changes. */
+  active: string | null;
+}
+
+/** A request to open or focus a tab. */
+export interface TabRequest {
+  kind: TabKind;
+  ref: string | null;
+  preview: boolean;
+}
+
+/** What a tool result asks of the pane. */
+export type PaneTabAction = { type: "open"; tab: TabRequest } | { type: "launch" };
+
+export const EMPTY_TABS: PaneTabs = { tabs: [], active: null };
+
+/** Sent by `openPaneTab`; the pane on screen opens or focuses the tab. */
+export const PANE_TAB_OPEN_EVENT = "skynet:pane-tab-open";
+
+/** Sent by `requestSetupLaunch`; the Setup tab starts the run that the agent queued. */
+export const SETUP_LAUNCH_EVENT = "skynet:setup-launch";
+
+// The tools whose results carry a tab or the launch action (SKY-1149).
+const TAB_TOOLS: ReadonlySet<string> = new Set([
+  "open_tab",
+  "start_optimization",
+  "launch_optimization",
+]);
+
+/**
+ * Check that a value names a tab kind.
+ *
+ * Args:
+ *   value: Any value.
+ *
+ * Returns:
+ *   True for one of `TAB_KINDS`.
+ */
+export function isTabKind(value: unknown): value is TabKind {
+  return typeof value === "string" && (TAB_KINDS as readonly string[]).includes(value);
+}
+
+/**
+ * Give the fixed id of a tab, so one thing has one tab.
+ *
+ * Args:
+ *   kind: The tab's kind.
+ *   ref: The artifact or dataset id; ignored for the fixed tabs and Setup.
+ *
+ * Returns:
+ *   The kind for a fixed tab and Setup, `data:<ref>` and `artifact:<ref>` for the others.
+ */
+export function tabId(kind: TabKind, ref: string | null): string {
+  if (kind === "data" || kind === "artifact") return ref ? `${kind}:${ref}` : kind;
+  return kind;
+}
+
+/**
+ * Open a tab, or focus it when its id is open already.
+ *
+ * Args:
+ *   state: The opened tabs and the selection.
+ *   request: The tab to open.
+ *
+ * Returns:
+ *   The new state, with the tab selected. A new preview takes the old preview's place.
+ */
+export function openTab(state: PaneTabs, request: TabRequest): PaneTabs {
+  const id = tabId(request.kind, request.ref);
+  if (FIXED_KINDS.includes(request.kind))
+    return state.active === id ? state : { ...state, active: id };
+  const existing = state.tabs.find((t) => t.id === id);
+  if (existing) {
+    // An open that is not a preview keeps a preview tab, as a double-click does.
+    const tabs =
+      existing.preview && !request.preview
+        ? state.tabs.map((t) => (t.id === id ? { ...t, preview: false } : t))
+        : state.tabs;
+    return { tabs, active: id };
+  }
+  const tab: OpenTab = {
+    id,
+    kind: request.kind,
+    ref: request.ref,
+    pinned: false,
+    preview: request.preview,
+  };
+  const at = request.preview ? state.tabs.findIndex((t) => t.preview) : -1;
+  if (at < 0) return { tabs: [...state.tabs, tab], active: id };
+  const tabs = [...state.tabs];
+  tabs[at] = tab;
+  return { tabs, active: id };
+}
+
+/**
+ * Make a preview tab a normal tab: the user edited it or double-clicked it.
+ *
+ * Args:
+ *   state: The opened tabs and the selection.
+ *   id: The tab to keep.
+ *
+ * Returns:
+ *   The new state; the same state when the tab is not a preview.
+ */
+export function keepTab(state: PaneTabs, id: string): PaneTabs {
+  if (!state.tabs.some((t) => t.id === id && t.preview)) return state;
+  return { ...state, tabs: state.tabs.map((t) => (t.id === id ? { ...t, preview: false } : t)) };
+}
+
+/**
+ * Pin or unpin a tab. A pinned tab is never a preview.
+ *
+ * Args:
+ *   state: The opened tabs and the selection.
+ *   id: The tab to pin.
+ *   pinned: The new pin.
+ *
+ * Returns:
+ *   The new state.
+ */
+export function pinTab(state: PaneTabs, id: string, pinned = true): PaneTabs {
+  if (!state.tabs.some((t) => t.id === id)) return state;
+  return {
+    ...state,
+    tabs: state.tabs.map((t) =>
+      t.id === id ? { ...t, pinned, preview: pinned ? false : t.preview } : t,
+    ),
+  };
+}
+
+/**
+ * Close an opened tab. A closed selected tab gives the selection to its neighbor.
+ *
+ * Args:
+ *   state: The opened tabs and the selection.
+ *   id: The tab to close.
+ *
+ * Returns:
+ *   The new state; the same state for a fixed tab or an id that is not open.
+ */
+export function closeTab(state: PaneTabs, id: string): PaneTabs {
+  const at = state.tabs.findIndex((t) => t.id === id);
+  if (at < 0) return state;
+  const tabs = state.tabs.filter((t) => t.id !== id);
+  if (state.active !== id) return { tabs, active: state.active };
+  return { tabs, active: tabs[Math.min(at, tabs.length - 1)]?.id ?? null };
+}
+
+/**
+ * Select a fixed tab or an opened tab.
+ *
+ * Args:
+ *   state: The opened tabs and the selection.
+ *   id: A fixed kind or an opened tab's id; null selects Changes.
+ *
+ * Returns:
+ *   The new state; the same state for an id that is not a tab.
+ */
+export function selectTab(state: PaneTabs, id: string | null): PaneTabs {
+  if (state.active === id) return state;
+  const known =
+    id === null || FIXED_KINDS.includes(id as TabKind) || state.tabs.some((t) => t.id === id);
+  return known ? { ...state, active: id } : state;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// Tool results arrive as objects or as JSON text.
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (typeof value === "string") {
+    try {
+      return asRecord(JSON.parse(value));
+    } catch {
+      return null;
+    }
+  }
+  return isRecord(value) ? value : null;
+}
+
+/**
+ * Read a tab request from a tool's `tab` object.
+ *
+ * Args:
+ *   raw: The `tab` value: `{kind, ref, preview}`.
+ *
+ * Returns:
+ *   The request, or null when the kind is unknown or a Data or Artifact tab has no ref.
+ */
+export function parseTabRequest(raw: unknown): TabRequest | null {
+  const tab = asRecord(raw);
+  if (!tab || !isTabKind(tab.kind)) return null;
+  const ref = typeof tab.ref === "string" && tab.ref ? tab.ref : null;
+  if ((tab.kind === "data" || tab.kind === "artifact") && !ref) return null;
+  return { kind: tab.kind, ref, preview: tab.preview === true };
+}
+
+/**
+ * Read what a live tool result asks of the pane.
+ *
+ * Args:
+ *   tool: The tool's name.
+ *   status: The tool call's end status.
+ *   result: The tool's result: `{status: "queued", tab}` or `{status: "queued", action: "launch"}`.
+ *   live: The result came from the chat on screen while it streamed. A chat's
+ *     history and a chat in the background open no tabs.
+ *
+ * Returns:
+ *   The tab to open, the launch, or null.
+ */
+export function paneTabAction(
+  tool: string,
+  status: string,
+  result: unknown,
+  live: boolean,
+): PaneTabAction | null {
+  if (!live || status !== "ok" || !TAB_TOOLS.has(tool)) return null;
+  const body = asRecord(result);
+  if (body?.status !== "queued") return null;
+  if (body.action === "launch") return { type: "launch" };
+  const tab = parseTabRequest(body.tab);
+  return tab ? { type: "open", tab } : null;
+}
+
+/**
+ * Read a chat's saved `pane_tabs`. A missing or broken value is empty.
+ *
+ * Args:
+ *   raw: The conversation's `pane_tabs` field.
+ *
+ * Returns:
+ *   The opened tabs with their fixed ids, at most one preview, and a known selection.
+ */
+export function parsePaneTabs(raw: unknown): PaneTabs {
+  const value = asRecord(raw);
+  if (!value || !Array.isArray(value.tabs)) return EMPTY_TABS;
+  let state = EMPTY_TABS;
+  for (const item of value.tabs) {
+    const request = parseTabRequest(item);
+    if (!request || FIXED_KINDS.includes(request.kind)) continue;
+    const pinned = isRecord(item) && item.pinned === true;
+    state = openTab(state, { ...request, preview: request.preview && !pinned });
+    if (pinned) state = pinTab(state, tabId(request.kind, request.ref));
+  }
+  const active = typeof value.active === "string" ? value.active : null;
+  return { tabs: state.tabs, active: selectTab(state, active).active === active ? active : null };
+}
+
+/**
+ * Give the tabs in the shape that `pane_tabs` stores.
+ *
+ * Args:
+ *   state: The opened tabs and the selection.
+ *
+ * Returns:
+ *   A plain copy for the conversation PATCH.
+ */
+export function paneTabsSnapshot(state: PaneTabs): PaneTabs {
+  return {
+    tabs: state.tabs.map(({ id, kind, ref, pinned, preview }) => ({
+      id,
+      kind,
+      ref,
+      pinned,
+      preview,
+    })),
+    active: state.active,
+  };
+}
+
+/**
+ * Ask the pane on screen to open or focus a tab.
+ *
+ * Args:
+ *   request: The tab to open.
+ */
+export function openPaneTab(request: TabRequest): void {
+  window.dispatchEvent(new CustomEvent<TabRequest>(PANE_TAB_OPEN_EVENT, { detail: request }));
+}
+
+/** Pass the agent's queued launch to the Setup tab. */
+export function requestSetupLaunch(): void {
+  window.dispatchEvent(new Event(SETUP_LAUNCH_EVENT));
+}
+
+/** What every tab's label and body get from the pane. */
+export interface TabContext {
+  /** The Changes pane, from the host. */
+  changes: React.ReactNode;
+  /** The chat whose jobs and runs the Tasks tab lists. */
+  conversationId: string | null;
+  background: ArtifactJobsState;
+  /** The job whose details the Tasks tab shows. */
+  jobDetail: string | null;
+  setJobDetail: (id: string | null) => void;
+  library: UiLibrary;
+  onVersion: (key: string, version: number | null) => void;
+  onTitle: (key: string, title: string) => void;
+  onSendError?: (prompt: string) => void;
+  onShowChat?: () => void;
+}
+
+export interface TabProps {
+  ctx: TabContext;
+  tab: OpenTab;
+  /** The artifact the tab shows; set only for an Artifact tab. */
+  artifact?: PaneTab;
+  active: boolean;
+}
+
+/** How one tab kind draws: each kind's file exports one, and the pane's map holds them all. */
+export interface TabView {
+  /** The tab's name, for the close button's label. */
+  name: (props: TabProps) => string;
+  /** The button's content: icon, name and any signal dot. */
+  Label: React.ComponentType<TabProps>;
+  /** What the pane shows while the tab is selected. */
+  Body: React.ComponentType<TabProps>;
+}

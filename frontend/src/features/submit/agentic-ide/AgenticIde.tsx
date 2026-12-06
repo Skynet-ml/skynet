@@ -3,18 +3,19 @@
 import * as React from "react";
 
 import {
+  loadPaneTabs,
   queueAgentPrompt,
+  savePaneTabs,
   turnState,
   useGeneralistPanelStateOptional,
   useWizardStateOptional,
   type DraftFiles,
 } from "@/features/agent-panel";
-import { PaneHost } from "@/features/artifacts";
+import { PaneHost, parsePaneTabs, type PaneTabs } from "@/features/artifacts";
 import { parseSourceKey } from "@/shared/lib/api-route";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { lineCommentId } from "@/shared/ui/agent/line-comments";
-import { GitDiff } from "@/shared/ui/icons";
 
 import type { RepoSource } from "../ide/repo-files";
 import { repoBaseText } from "../lib/repo-run";
@@ -28,10 +29,10 @@ import { clampShare, shareRange, snapAt, type Snap } from "./split";
 const ASCENT_TOML = "ascent.toml";
 // The entry files are new in the draft; the repository never holds them.
 const DRAFT_ONLY = new Set([RUN_FILE, METRIC_FILE]);
-// Below this width the chat and the Changes pane become two tabs.
+// Below this width the chat and the pane become two tabs.
 const TABS_BELOW_PX = 1024;
-// Below this width an artifact opens full screen, over the chat.
-const PHONE_BELOW_PX = 640;
+// The pane saves its tabs this long after the last change, so a burst of changes saves once.
+const SAVE_TABS_MS = 600;
 
 type RepoRead = { text: string } | { issue: "binary" | "too_large" | "missing" };
 const NO_READS: ReadonlyMap<string, RepoRead | null> = new Map();
@@ -159,6 +160,7 @@ export function AgenticIde({
   onWrite,
   onRestore,
   host,
+  defaultPaneOpen = false,
 }: {
   /** The setup agent's chat, docked here. */
   chat: React.ReactNode;
@@ -175,6 +177,8 @@ export function AgenticIde({
   onRestore?: (path: string) => void;
   /** The repository's page on its host, or null when the run has none. */
   host?: RepoHostLink | null;
+  /** The pane shows from the start, not only from the draft's first change. */
+  defaultPaneOpen?: boolean;
 }) {
   const agent = useWizardStateOptional();
   const chatKey = useGeneralistPanelStateOptional()?.activeChatId ?? null;
@@ -196,9 +200,8 @@ export function AgenticIde({
   const [setRoot, width] = useWidth();
   const rootRef = React.useRef<HTMLDivElement | null>(null);
   const tabs = width > 0 && width < TABS_BELOW_PX;
-  const phone = width > 0 && width < PHONE_BELOW_PX;
-  const [tab, setTab] = React.useState<"chat" | "changes">("chat");
-  const [paneOpen, setPaneOpen] = React.useState(false);
+  const [tab, setTab] = React.useState<"chat" | "pane">("chat");
+  const [paneOpen, setPaneOpen] = React.useState(defaultPaneOpen);
   const [chatShare, setChatShare] = React.useState(0.45);
   const [focus, setFocus] = React.useState<{
     path: string;
@@ -233,8 +236,7 @@ export function AgenticIde({
 
   const draftPaths = React.useMemo(() => Object.keys(texts).sort(), [texts]);
   const basePaths = React.useMemo(
-    () =>
-      repo && !draftPaths.includes(ASCENT_TOML) ? [...draftPaths, ASCENT_TOML] : draftPaths,
+    () => (repo && !draftPaths.includes(ASCENT_TOML) ? [...draftPaths, ASCENT_TOML] : draftPaths),
     [repo, draftPaths],
   );
   // A file of the tree that the draft does not hold is read when its tab opens.
@@ -321,7 +323,7 @@ export function AgenticIde({
   const showChanges = React.useCallback(
     (path?: string, paths?: readonly string[], comment?: string) => {
       setPaneOpen(true);
-      setTab("changes");
+      setTab("pane");
       if (path) setFocus({ path, paths, comment });
     },
     [setTab],
@@ -349,7 +351,7 @@ export function AgenticIde({
       // The wizard keeps a step it left mounted and hidden; its shortcut must not act unseen.
       if (rootRef.current?.checkVisibility?.({ opacityProperty: true }) === false) return;
       e.preventDefault();
-      if (tabs) setTab((t) => (t === "chat" ? "changes" : "chat"));
+      if (tabs) setTab((t) => (t === "chat" ? "pane" : "chat"));
       else setPaneOpen((open) => !open);
     };
     window.addEventListener("keydown", onKey);
@@ -477,12 +479,48 @@ export function AgenticIde({
     else setPaneOpen(false);
   }, [tabs, setTab]);
 
-  // An artifact the agent opens shows the pane; at phone width it opens over the chat.
+  // A tab or an artifact the agent opens shows the pane; under the tabs width it takes the screen.
   const revealArtifact = React.useCallback(() => {
-    if (phone) return;
-    if (tabs) setTab("changes");
+    if (tabs) setTab("pane");
     else setPaneOpen(true);
-  }, [phone, tabs, setTab]);
+  }, [tabs, setTab]);
+
+  // Each chat keeps its pane tabs (SKY-1150). A chat whose load failed saves none,
+  // so a server error does not wipe the saved tabs.
+  const [savedTabs, setSavedTabs] = React.useState<{ key: string; tabs: PaneTabs } | null>(null);
+  React.useEffect(() => {
+    if (!chatKey) return;
+    const abort = new AbortController();
+    void loadPaneTabs(chatKey, abort.signal).then((loaded) => {
+      if (loaded && !abort.signal.aborted)
+        setSavedTabs({ key: chatKey, tabs: parsePaneTabs(loaded.paneTabs) });
+    });
+    return () => abort.abort();
+  }, [chatKey]);
+  const saved = savedTabs?.key === chatKey ? savedTabs : null;
+  const pendingSave = React.useRef<{ key: string; tabs: PaneTabs; timer: number } | null>(null);
+  const flushSave = React.useCallback(() => {
+    const pending = pendingSave.current;
+    if (!pending) return;
+    pendingSave.current = null;
+    window.clearTimeout(pending.timer);
+    void savePaneTabs(pending.key, pending.tabs);
+  }, []);
+  const saveTabs = React.useCallback(
+    (next: PaneTabs) => {
+      if (!saved) return;
+      if (pendingSave.current?.key !== saved.key) flushSave();
+      else window.clearTimeout(pendingSave.current.timer);
+      pendingSave.current = {
+        key: saved.key,
+        tabs: next,
+        timer: window.setTimeout(flushSave, SAVE_TABS_MS),
+      };
+    },
+    [saved, flushSave],
+  );
+  // A chat switch or an unmount saves the last change at once.
+  React.useEffect(() => flushSave, [chatKey, flushSave]);
   const chatTab = React.useRef<HTMLButtonElement>(null);
   const showChat = React.useCallback(() => {
     // A minimized floating chat hides its messages, so the card or the sent message shows only when it opens.
@@ -516,11 +554,12 @@ export function AgenticIde({
   const pane = (
     <PaneHost
       changes={review}
-      phone={phone}
       onOpen={revealArtifact}
       onSendError={queueAgentPrompt}
       onShowChat={showChat}
       conversationId={conversationId}
+      saved={saved?.tabs ?? null}
+      onTabsChange={saveTabs}
     />
   );
 
@@ -573,7 +612,7 @@ export function AgenticIde({
       "flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
       active ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground",
     );
-  const showPane = tabs ? tab === "changes" : paneOpen;
+  const showPane = tabs ? tab === "pane" : paneOpen;
   // The step docks the chat here only while the IDE is on screen. Off screen the
   // chat docks on another step, which must not get the floating bar.
   const floating = full && showPane && !tabs && chat != null;
@@ -654,12 +693,11 @@ export function AgenticIde({
           <button
             type="button"
             role="tab"
-            aria-selected={tab === "changes"}
-            className={tabClass(tab === "changes")}
-            onClick={() => setTab("changes")}
+            aria-selected={tab === "pane"}
+            className={tabClass(tab === "pane")}
+            onClick={() => setTab("pane")}
           >
-            <GitDiff className="size-3.5" aria-hidden />
-            {msg("submit.agentic_ide.changes_tab")}
+            {msg("submit.agentic_ide.pane_tab")}
           </button>
         </div>
       )}

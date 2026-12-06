@@ -11,7 +11,6 @@ import { optimizerModelsReady } from "../../lib/wizard-v2";
 import { AgentFieldLock } from "./AgentFieldLock";
 import { v2Msg } from "./ArtifactConfirmCard";
 import { BudgetSection } from "./BudgetSection";
-import { GeneralistAgentShell } from "./GeneralistAgentShell";
 import { ModelsSection } from "./ModelsSection";
 import { OptimizerPicker } from "./OptimizerPicker";
 import { WizardScreen } from "./WizardScreen";
@@ -44,7 +43,7 @@ export function OptimizerStep({ page }: { page: number }) {
   if (!askModels && mode && !optimizerModelsReady(state)) setAskModels(true);
 
   return (
-    <GeneralistAgentShell active={state.step === "optimizer"}>
+    <div className="flex h-full min-h-0 flex-col overflow-y-auto rounded-2xl border border-border/50 bg-card/80 backdrop-blur-xl">
       <div className="flex min-h-0 flex-1 flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6">
         <header className="flex shrink-0 flex-col gap-1">
           <h3 className="text-base font-semibold text-foreground">
@@ -107,6 +106,6 @@ export function OptimizerStep({ page }: { page: number }) {
           </p>
         )}
       </div>
-    </GeneralistAgentShell>
+    </div>
   );
 }

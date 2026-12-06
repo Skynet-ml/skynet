@@ -6,24 +6,20 @@ import { ExpandableTextarea } from "@/shared/ui/expandable-textarea";
 import { PingDot } from "@/shared/ui/ping-dot";
 import { Label } from "@/shared/ui/primitives/label";
 import { TEXTAREA_SURFACE_CLASS } from "@/shared/ui/primitives/textarea";
-import {
-  AgentPanelDock,
-  isGeneralistAgentEnabled,
-  useAgentFieldLock,
-} from "@/features/agent-panel";
+import { HelpTip } from "@/shared/ui/help-tip";
+import { useAgentFieldLock } from "@/features/agent-panel";
 import { takeLandingGoal } from "@/features/landing";
 
 import { useWizardV2, useWizardV2ShellOptional } from "../../hooks/use-unified-wizard";
 import { taskIssue } from "../../lib/wizard-v2";
-import { AuthoringShell } from "../steps/AuthoringShell";
 import { v2Msg } from "./ArtifactConfirmCard";
 import { RepoTargetCard } from "./RepoTargetCard";
 import { RunPlaceCard } from "./RunPlaceCard";
 import { WizardScreen } from "./WizardScreen";
 
 /**
- * Step 1, Task + Artifact: the setup agent in the side panel writes the
- * objective and background; the main pane shows them editable. Screen 0
+ * Step 1, Task + Artifact: the agent in the chat writes the objective and
+ * background; the step shows them editable. Screen 0
  * holds the objective and background, screen 1 the repository. Every run
  * optimizes a repository.
  */
@@ -43,57 +39,56 @@ export function TaskStep({ page }: { page: number }) {
   }, []);
 
   return (
-    <AuthoringShell
-      title={t("submit.v2.task.title")}
-      description={t("submit.v2.task.desc")}
-      sidePanel={
-        isGeneralistAgentEnabled() && state.step === "task" ? (
-          <AgentPanelDock className="absolute inset-0" />
-        ) : null
-      }
-    >
-      <WizardScreen
-        active={page === 0}
-        className="relative flex flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6"
-      >
-        <RunPlaceCard />
-        <TaskField
-          id="v2-objective"
-          field="task_objective"
-          label={t("submit.v2.task.objective_label")}
-          placeholder={t("submit.v2.task.objective_placeholder")}
-          value={task.objective}
-          onChange={(objective) => patchTask({ objective })}
-          rows={3}
-        />
-        <TaskField
-          id="v2-background"
-          field="task_background"
-          label={t("submit.v2.task.background_label")}
-          placeholder={t("submit.v2.task.background_placeholder")}
-          value={task.background}
-          onChange={(background) => patchTask({ background })}
-          rows={4}
-        />
-      </WizardScreen>
-      <WizardScreen
-        active={page === 1}
-        className="relative flex flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6"
-      >
-        <RepoTargetCard
-          repo={task.repo}
-          onChange={(repo) => patchTask({ repo })}
-          issue={taskIssue(task)}
-          guided={guided}
-          localFolders={runsHere}
-          seed={{
-            objective: task.objective,
-            scorerCode: state.workspace.metricCode,
-            cases: state.inputs.cases,
-          }}
-        />
-      </WizardScreen>
-    </AuthoringShell>
+    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-border/50 bg-card/80 backdrop-blur-xl">
+      <div className="shrink-0 border-b border-border/30 px-4 py-3 sm:px-6">
+        <h3 className="inline-flex text-lg font-semibold tracking-tight text-foreground">
+          <HelpTip text={t("submit.v2.task.desc")}>{t("submit.v2.task.title")}</HelpTip>
+        </h3>
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        <WizardScreen
+          active={page === 0}
+          className="relative flex flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6"
+        >
+          <RunPlaceCard />
+          <TaskField
+            id="v2-objective"
+            field="task_objective"
+            label={t("submit.v2.task.objective_label")}
+            placeholder={t("submit.v2.task.objective_placeholder")}
+            value={task.objective}
+            onChange={(objective) => patchTask({ objective })}
+            rows={3}
+          />
+          <TaskField
+            id="v2-background"
+            field="task_background"
+            label={t("submit.v2.task.background_label")}
+            placeholder={t("submit.v2.task.background_placeholder")}
+            value={task.background}
+            onChange={(background) => patchTask({ background })}
+            rows={4}
+          />
+        </WizardScreen>
+        <WizardScreen
+          active={page === 1}
+          className="relative flex flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6"
+        >
+          <RepoTargetCard
+            repo={task.repo}
+            onChange={(repo) => patchTask({ repo })}
+            issue={taskIssue(task)}
+            guided={guided}
+            localFolders={runsHere}
+            seed={{
+              objective: task.objective,
+              scorerCode: state.workspace.metricCode,
+              cases: state.inputs.cases,
+            }}
+          />
+        </WizardScreen>
+      </div>
+    </div>
   );
 }
 
