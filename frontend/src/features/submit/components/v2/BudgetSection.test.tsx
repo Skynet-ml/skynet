@@ -31,7 +31,7 @@ createRequire(import.meta.url).cache[wizardHook] = fakeHook;
 const { ExecutionBudgetProvider } = await import("../../hooks/use-execution-budget");
 const { BudgetSection } = await import("./BudgetSection");
 
-function render(state: WizardV2State, plan: Record<string, unknown> = {}): string {
+function render(state: WizardV2State, extra: Record<string, unknown> = {}): string {
   setClientLocale("en");
   (globalThis as { __budgetWizard?: unknown }).__budgetWizard = {
     state,
@@ -43,13 +43,8 @@ function render(state: WizardV2State, plan: Record<string, unknown> = {}): strin
     budgetUncapped: state.optimizer.budgetUncapped,
     setBudgetUncapped: () => {},
     balanceCents: null,
-    planBudget: false,
-    planShares: [],
-    setPlanShares: () => {},
-    planRemainders: [],
-    planShareUncapped: false,
-    setPlanShareUncapped: () => {},
-    ...plan,
+    localRun: false,
+    ...extra,
   };
   return renderToStaticMarkup(
     <TooltipProvider>
@@ -90,14 +85,9 @@ void describe("BudgetSection", () => {
     assert.ok(html.indexOf("totalBudgetInput") < html.indexOf("submit.budget.advanced"));
   });
 
-  void it("shows the plan-share card, not the spending limit, for a This Mac run", () => {
-    const html = render(initialWizardV2State("expert"), {
-      planBudget: true,
-      planShares: [{ cli: "codex", limit: "weekly", percent: 5 }],
-      planRemainders: [{ cli: "codex", limit: "weekly", remaining_percent: 60 }],
-    });
-    assert.match(html, /submit\.budget\.plan_share\.title</);
-    assert.match(html, /type="range"/);
-    assert.doesNotMatch(html, /id="totalBudgetInput"/);
+  void it("shows the usage limit card for a This Mac run", () => {
+    const html = render(initialWizardV2State("expert"), { localRun: true });
+    assert.match(html, /submit\.budget\.local_label</);
+    assert.match(html, /id="totalBudgetInput"/);
   });
 });

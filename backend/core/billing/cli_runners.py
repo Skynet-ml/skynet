@@ -226,6 +226,25 @@ def _int(value: Any) -> int:
     return int(value) if isinstance(value, int | float) and not isinstance(value, bool) and value > 0 else 0
 
 
+def claude_cache_writes(usage: Mapping[str, Any]) -> tuple[int, int]:
+    """Split a Claude Code usage block's cache writes into 5-minute and 1-hour writes.
+
+    Args:
+        usage: The ``usage`` object of a Claude Code ``result`` event.
+
+    Returns:
+        ``(write_5m, write_1h)`` token counts.
+    """
+    # Claude Code splits cache writes by lifetime when it can; else it gives one total.
+    creation = found if isinstance(found := usage.get("cache_creation"), dict) else {}
+    write_5m = _int(creation.get("ephemeral_5m_input_tokens"))
+    write_1h = _int(creation.get("ephemeral_1h_input_tokens"))
+    if write_5m + write_1h == 0:
+        # The total counts as 1-hour writes, since Skynet marks its prompt with ttl 1h.
+        write_1h = _int(usage.get("cache_creation_input_tokens"))
+    return write_5m, write_1h
+
+
 def _start(provider: str, argv: list[str], env: Mapping[str, str], cwd: Path) -> subprocess.Popen[str]:
     """Start a CLI in its own process group, with pipes for all three streams.
 
@@ -512,19 +531,13 @@ def run_claude(
         # with success and free text; that text does not match the schema.
         raise CliRunError("claude", "claude returned no structured output for the JSON schema", transient=True)
     text = json.dumps(structured) if structured is not None else str(raw.get("result") or "")
-    usage = raw.get("usage") if isinstance(raw.get("usage"), dict) else {}
+    usage = found if isinstance(found := raw.get("usage"), dict) else {}
     prompt_tokens = (
         _int(usage.get("input_tokens"))
         + _int(usage.get("cache_read_input_tokens"))
         + _int(usage.get("cache_creation_input_tokens"))
     )
-    # Claude Code splits cache writes by lifetime when it can; else it gives one total.
-    creation = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
-    write_5m = _int(creation.get("ephemeral_5m_input_tokens"))
-    write_1h = _int(creation.get("ephemeral_1h_input_tokens"))
-    if write_5m + write_1h == 0:
-        # The total counts as 1-hour writes, since Skynet marks its prompt with ttl 1h.
-        write_1h = _int(usage.get("cache_creation_input_tokens"))
+    write_5m, write_1h = claude_cache_writes(usage)
     api_ms = raw.get("duration_api_ms")
     return CliCompletion(
         text=text,

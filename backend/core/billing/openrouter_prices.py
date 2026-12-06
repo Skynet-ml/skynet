@@ -281,25 +281,28 @@ def _slug_candidates(model_id: str) -> list[str]:
     return candidates
 
 
-def live_prices(model_id: str) -> TokenPrices | None:
+def live_prices(model_id: str, *, stored: bool = True) -> TokenPrices | None:
     """Return a model's current OpenRouter prices, refreshing the cache if stale.
 
     Args:
         model_id: The model id as billed (LiteLLM or bare OpenRouter slug).
+        stored: Fall back to the stored list prices.
 
     Returns:
         The model's prices, else its stored list prices, or ``None`` when
         neither prices it.
     """
     _refresh_if_stale()
-    return cached_prices(model_id)
+    return cached_prices(model_id, stored=stored)
 
 
-def cached_prices(model_id: str) -> TokenPrices | None:
+def cached_prices(model_id: str, *, stored: bool = True) -> TokenPrices | None:
     """Read cached or listed prices without refreshing the provider catalog.
 
     Args:
         model_id: The model id as billed.
+        stored: Fall back to the stored list prices when the downloaded
+            listing does not price the model.
 
     Returns:
         The known token prices, or None.
@@ -310,6 +313,8 @@ def cached_prices(model_id: str) -> TokenPrices | None:
             prices = _prices.get(slug)
             if prices is not None:
                 return prices
+    if not stored:
+        return None
     for slug in candidates:
         if slug in _LISTED:
             return prices_from_pricing(_LISTED[slug])

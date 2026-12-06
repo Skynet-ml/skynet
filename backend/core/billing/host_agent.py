@@ -57,18 +57,24 @@ from typing import Any, Literal, cast
 
 from ..config import Settings
 from ..i18n import t_locale
-from ..local.cli_catalog import CliProvider, cli_efforts, cli_model_arg, parse_subscription_model_id
+from ..local.cli_catalog import (
+    CLI_MODELS,
+    CliProvider,
+    cli_efforts,
+    cli_model_arg,
+    current_cli_slug,
+    parse_subscription_model_id,
+)
 from ..local.cli_isolation import CODEX_AUTH_FILE, isolated_cli
 from ..local.cli_probe import cli_binary, codex_subscription_login, read_cli_limits, write_cli_limit
-from ..local.plan_share import enforce_call
 from ..service_gateway.optimization.blackbox import harness_bridge
 from ..worker.host_agent_shim import INSTRUCTIONS_FILES, excluded_path
-from .cli_runners import limit_error
+from .cli_dispatch import estimate_list_usd, metered_call, model_list_prices, usage_list_usd
+from .cli_runners import claude_cache_writes, limit_error
 from .codex_auth_proxy import CodexAuthProxy, jwt_claims, placeholder_login, real_account
 from .model_dispatch import ModelHTTPResult
 from .model_gateway import ROUTE_KEY, ModelGateway
-from .operation_pricing import ChargePolicy, operation_quote
-from .runtime import PaidResult
+from .operation_pricing import ChargePolicy
 
 logger = logging.getLogger(__name__)
 
@@ -355,6 +361,26 @@ def _catalog_slug(cli: CliProvider, model: str) -> str | None:
     except ValueError:
         return None
     return slug
+
+
+def priced_host_slug(cli: CliProvider, model: str) -> str:
+    """Return the catalog slug whose list price meters a host turn.
+
+    A removed slug runs on the CLI's default model, and the run's price
+    snapshot keys it the same way (SKY-1144). A turn with no model the CLI
+    knows runs on the CLI's own default, which Skynet cannot see, so it is
+    priced as the catalog's default (first) model. Submit snapshots and checks
+    this same slug, so a capped run that passes submit can price every turn.
+
+    Args:
+        cli: The CLI that runs the turn.
+        model: ``subscription/<cli>/<slug>``, a plain catalog slug, or empty.
+
+    Returns:
+        A slug from :data:`~core.local.cli_catalog.CLI_MODELS`.
+    """
+    slug = _catalog_slug(cli, model)
+    return (current_cli_slug(cli, slug) if slug else None) or next(iter(CLI_MODELS[cli]))
 
 
 def _model_arg(cli: CliProvider, model: str) -> str | None:
@@ -1035,12 +1061,13 @@ def parse_cli_output(cli: CliProvider, stdout: str) -> tuple[str, dict[str, Any]
         stdout: Captured CLI output.
 
     Returns:
-        ``(text, usage, error)``. ``usage`` has ``prompt_tokens``,
-        ``completion_tokens`` and ``model_ms``; ``error`` is the CLI's own
+        ``(text, usage, error)``. ``usage`` has ``prompt_tokens`` (cache
+        tokens included), ``completion_tokens``, ``cache_read_tokens``,
+        ``cache_write_5m_tokens``, ``cache_write_1h_tokens`` and ``model_ms``; ``error`` is the CLI's own
         failure message, or None.
     """
     text, error = "", None
-    prompt_tokens = completion_tokens = 0
+    prompt_tokens = completion_tokens = cache_read = write_5m = write_1h = 0
     model_ms: int | None = None
     documents = _json_documents(stdout)
     if cli == "codex":
@@ -1053,7 +1080,10 @@ def parse_cli_output(cli: CliProvider, stdout: str) -> tuple[str, dict[str, Any]
                 text = str(item.get("text") or "")
             elif kind == "turn.completed":
                 usage = event.get("usage") or {}
-                prompt_tokens += int(usage.get("input_tokens") or 0)
+                turn_input = int(usage.get("input_tokens") or 0)
+                prompt_tokens += turn_input
+                # Codex counts cached input inside input_tokens.
+                cache_read += min(int(usage.get("cached_input_tokens") or 0), turn_input)
                 completion_tokens += int(usage.get("output_tokens") or 0)
                 error = None
             elif kind == "turn.failed":
@@ -1067,14 +1097,23 @@ def parse_cli_output(cli: CliProvider, stdout: str) -> tuple[str, dict[str, Any]
         result = result or {}
         text = str(result.get("result") or "")
         usage = result.get("usage") or {}
-        prompt_tokens = int(usage.get("input_tokens") or 0) + int(usage.get("cache_read_input_tokens") or 0)
-        prompt_tokens += int(usage.get("cache_creation_input_tokens") or 0)
+        cache_read = int(usage.get("cache_read_input_tokens") or 0)
+        write_5m, write_1h = claude_cache_writes(usage)
+        prompt_tokens = int(usage.get("input_tokens") or 0) + cache_read + write_5m + write_1h
         completion_tokens = int(usage.get("output_tokens") or 0)
         duration = result.get("duration_api_ms", result.get("duration_ms"))
         model_ms = int(duration) if isinstance(duration, int | float) else None
         if result.get("is_error") or result.get("subtype", "success") != "success":
             error = text or str(result.get("subtype") or "The CLI reported an error.")
-    return text, {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens, "model_ms": model_ms}, error
+    usage_block = {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "cache_read_tokens": cache_read,
+        "cache_write_5m_tokens": write_5m,
+        "cache_write_1h_tokens": write_1h,
+        "model_ms": model_ms,
+    }
+    return text, usage_block, error
 
 
 def _recorded_cap(settings: Settings, cli: str) -> datetime | None:
@@ -1619,7 +1658,8 @@ def bind_host_agent(
 
         Returns:
             The JSON response; 403 for any other token, 429 for a usage cap,
-            413 for an oversized workspace.
+            413 for an oversized workspace, 502 for a turn of a capped run
+            with no list price.
         """
         if not secrets.compare_digest(_bearer(headers), token):
             return _reply(403, _error("forbidden", "This capability needs the host proposer's token."))
@@ -1632,17 +1672,24 @@ def bind_host_agent(
         if not isinstance(body, dict):
             return _reply(400, _error(FAILED_KEY, "The host agent request is not a JSON object."))
         request = {"cli": trusted_cli, "model": body.get("model"), "permission": trusted_permission}
-        # The bare slug the CLI ran, as a CLI dispatcher records it; None for the CLI's default.
-        model = _catalog_slug(trusted_cli, str(body.get("model") or ""))
-        quote = operation_quote(
-            {**request, "path": HOST_AGENT_PATH, "nonce": uuid.uuid4().hex},
-            Decimal(0),
-            policy,
-            {"source": "host_agent", "cli": trusted_cli, "model": model},
-        )
+        requested = str(body.get("model") or "")
+        # The bare slug the CLI ran, as a CLI dispatcher records it; None for the CLI's own default.
+        slug = _catalog_slug(trusted_cli, requested)
+        model = current_cli_slug(trusted_cli, slug) if slug else None
+        priced = priced_host_slug(trusted_cli, requested)
+        prices = model_list_prices(runtime, settings, priced)
+        if prices is None and not runtime.service.get(runtime.budget_id, runtime.username).uncapped:
+            # A capped run must not meter a turn at zero, so the run ends as submit refuses an unknown price.
+            failure = HostAgentFailure(
+                code=FAILED_KEY, message=f"No list price is known for {priced}.", cli=trusted_cli
+            )
+            with _failures_lock:
+                _failures.setdefault(gateway, failure)
+            return _reply(502, _error(FAILED_KEY, failure.message))
+        estimate = estimate_list_usd(priced, str(body.get("prompt") or ""), prices)
 
-        def dispatch() -> PaidResult[dict[str, Any]]:
-            """Run the CLI; the subscription pays, so the settled cost is zero."""
+        def dispatch() -> tuple[dict[str, Any], Decimal, dict[str, Any]]:
+            """Run the CLI and return its document, its list price and its evidence."""
             document = run_host_agent(
                 body,
                 settings,
@@ -1663,29 +1710,29 @@ def bind_host_agent(
                 "model_ms": usage["model_ms"],
                 # The run's Usage tab reads these three, as for a CLI dispatcher call.
                 "model": model,
-                "usage": {"prompt_tokens": usage["prompt_tokens"], "completion_tokens": usage["completion_tokens"]},
+                "usage": {
+                    "prompt_tokens": usage["prompt_tokens"],
+                    "completion_tokens": usage["completion_tokens"],
+                    "cache_read_tokens": usage.get("cache_read_tokens", 0),
+                    "cache_write_5m_tokens": usage.get("cache_write_5m_tokens", 0),
+                    "cache_write_1h_tokens": usage.get("cache_write_1h_tokens", 0),
+                },
                 "latency_ms": usage["model_ms"],
             }
             if not started:
                 # The local usage panel must not count a turn that no CLI ran (SKY-341).
                 evidence["dispatched"] = False
-            return PaidResult(document, Decimal(0), evidence)
+            return document, usage_list_usd(priced, usage, prices), evidence
 
-        document = runtime.execute(
-            quote,
+        document = metered_call(
+            runtime,
             policy,
             dispatch,
+            estimate,
+            {**request, "path": HOST_AGENT_PATH, "nonce": uuid.uuid4().hex},
+            {"source": "host_agent", "cli": trusted_cli, "model": model},
             operation_key=f"host_agent:{uuid.uuid4().hex}",
-            cost_kind="model",
             role="proposer",
-        )
-        usage = document.get("usage") or {}
-        enforce_call(
-            runtime,
-            settings,
-            cli=trusted_cli,
-            model=model,
-            tokens=int(usage.get("prompt_tokens") or 0) + int(usage.get("completion_tokens") or 0),
         )
         error = document.get("error") or {}
         status = 200

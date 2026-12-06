@@ -7,7 +7,8 @@
  * budget left can fund; until then it is still calibrating.
  */
 
-import type { JobExecutionBudget, PlanShare } from "@/shared/types/execution-budget";
+import type { ApiSource } from "@/shared/lib/api-route";
+import type { OptimizationSummaryResponse } from "@/shared/types/api";
 
 export type BudgetPaceLine =
   | { kind: "calibrating" }
@@ -29,31 +30,28 @@ export function budgetPaceLine(metrics: Record<string, unknown>): BudgetPaceLine
 }
 
 /**
- * How a run's budget block reads. A This Mac run draws on the user's CLI plan,
- * so it shows its plan shares, or "No limit" when it has none, and never a
- * money limit. Every other run keeps its money limit.
+ * How a run's budget block reads. A This Mac run with no limit shows "No
+ * limit". Every other run, also a capped This Mac run, keeps its money limit.
+ * A capped This Mac run (`apiValue`) counts its calls at API value, since
+ * the user's plan pays and the wallet charges nothing (SKY-1144).
  */
-export type RunBudgetMode =
-  | { kind: "plan"; shares: PlanShare[] }
-  | { kind: "no_limit" }
-  | { kind: "money" };
+export type RunBudgetMode = { kind: "no_limit" } | { kind: "money"; apiValue: boolean };
 
 /**
- * Pick the budget block for a run.
+ * Pick the budget block for a run. The Mac app also shows hosted runs, and
+ * those keep their money limit, also with no limit set. The run page passes
+ * its `source`, since it does not tag its job with one.
  *
- * @param budget The run's execution budget, or none.
- * @param localRun Whether the run runs on this Mac.
+ * @param job The run.
+ * @param localMode Whether the app runs on this Mac.
+ * @param source Where the run lives; the run page always knows it.
  */
 export function runBudgetMode(
-  budget: Pick<JobExecutionBudget, "plan_shares"> | null | undefined,
-  localRun: boolean,
+  job: Pick<OptimizationSummaryResponse, "source" | "execution_budget" | "terminal_evidence">,
+  localMode: boolean,
+  source?: ApiSource,
 ): RunBudgetMode {
-  const shares = budget?.plan_shares ?? [];
-  if (shares.length > 0) return { kind: "plan", shares };
-  return localRun ? { kind: "no_limit" } : { kind: "money" };
-}
-
-/** The model a share limits, or null for the plan's whole weekly limit. */
-export function planShareModel(share: Pick<PlanShare, "limit">): string | null {
-  return share.limit.startsWith("model:") ? share.limit.slice("model:".length) || null : null;
+  if ((source ?? job.source) === "hosted" || !localMode) return { kind: "money", apiValue: false };
+  const budget = job.execution_budget ?? job.terminal_evidence?.execution_budget;
+  return budget == null || budget.uncapped ? { kind: "no_limit" } : { kind: "money", apiValue: true };
 }

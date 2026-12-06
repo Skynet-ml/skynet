@@ -8,7 +8,6 @@ import type {
   TaskSlice,
   WorkspaceSlice,
 } from "./wizard-v2";
-import { normalizePlanShares } from "./plan-share";
 import { scanMetricDeclarations, scanMetricModel, storedMetricModel } from "./run-floor";
 
 /**
@@ -26,6 +25,8 @@ export interface CloneSlices {
   optimizer: Partial<OptimizerSlice>;
   workspace: Partial<WorkspaceSlice>;
   meta: Partial<MetaSlice>;
+  /** The source run's spending limit: null for its "No limit", absent when it stored none. */
+  limit?: number | null;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -224,11 +225,11 @@ export function cloneToSlices(payload: ClonePayload, jobName?: string | null): C
   const body = cloneLegacyBlackbox(payload);
   if (typeof payload.max_cost_cents === "number")
     body.optimizer = { ...body.optimizer, maxCostCents: payload.max_cost_cents };
-  const planShares = normalizePlanShares(payload.plan_shares);
-  if (planShares)
-    body.optimizer = { ...body.optimizer, planShares, planShareUncapped: false };
   if (payload.economy_mode === true) runEconomyToModels(body);
-  return { ...body, meta: cloneMeta(payload, jobName) };
+  const slices: CloneSlices = { ...body, meta: cloneMeta(payload, jobName) };
+  if (typeof payload.max_cost_cents === "number" || payload.max_cost_cents === null)
+    slices.limit = payload.max_cost_cents;
+  return slices;
 }
 
 /**

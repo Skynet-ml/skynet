@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from decimal import Decimal
 from pathlib import Path
 
 import dspy
@@ -15,6 +14,7 @@ from core.api.errors import DomainError
 from core.api.model_catalog import CatalogModel, ModelCatalogResponse
 from core.billing import cli_dispatch
 from core.billing.metering import estimate_run_cents
+from core.billing.openrouter_prices import TokenPrices
 from core.billing.tests.test_cli_runners import CLAUDE_SUCCESS, calls, fake_cli, local_settings, printing
 from core.exceptions import ServiceError
 from core.models import ModelConfig
@@ -118,7 +118,7 @@ def test_subscription_model_answers_through_dspy() -> None:
 
 
 # Haiku 4.5's public price per token, so the gateway reports a non-zero list price.
-LIST_PRICES = (Decimal("0.000001"), Decimal("0.000005"))
+LIST_PRICES = TokenPrices(prompt=1e-6, completion=5e-6)
 
 
 def _priced_subscription_lm(monkeypatch: pytest.MonkeyPatch) -> MeteredLM:

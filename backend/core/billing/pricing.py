@@ -20,15 +20,21 @@ measured one (the post-run charge), so the two reconcile by construction.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
+import tempfile
+import time
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, fields, replace
+from dataclasses import asdict, dataclass, fields, replace
+from pathlib import Path
 
+import httpx
 import litellm
 
 from ..config import settings
-from .openrouter_prices import TokenPrices, cached_prices, live_prices
+from . import openrouter_prices
+from .openrouter_prices import MODELS_URL, TokenPrices, cached_prices, live_prices, prices_from_pricing, remember
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +53,12 @@ FALLBACK_INPUT_COST_PER_TOKEN = 15e-6
 FALLBACK_OUTPUT_COST_PER_TOKEN = 75e-6
 
 _warned_unpriced: set[str] = set()
+
+# Waits before each retry of the listing download at submit. A capped local run
+# with an unpriced model is refused, so one network blip must not refuse it (SKY-1144).
+LISTING_RETRY_DELAYS_SECONDS = (1.0, 3.0)
+_LISTING_TIMEOUT_SECONDS = 10.0
+RUN_PRICES_DIRNAME = "run_prices"
 
 
 def usage_markup() -> float:
@@ -321,3 +333,123 @@ def combine_usages(usages: Iterable[ModelUsage]) -> list[ModelUsage]:
             },
         )
     return list(merged.values())
+
+
+def _listing_prices() -> dict[str, TokenPrices] | None:
+    """Download the OpenRouter listing, with retries, and read every model's prices.
+
+    Returns:
+        The listed prices by OpenRouter slug, or ``None`` when fetching is
+        off or every attempt fails.
+    """
+    if not openrouter_prices.fetch_enabled:
+        return None
+    for delay in (0.0, *LISTING_RETRY_DELAYS_SECONDS):
+        time.sleep(delay)
+        try:
+            response = httpx.get(MODELS_URL, timeout=_LISTING_TIMEOUT_SECONDS)
+            response.raise_for_status()
+            rows = response.json().get("data", [])
+        except (httpx.HTTPError, ValueError, AttributeError) as exc:
+            logger.warning("OpenRouter price listing unavailable: %s", exc)
+            continue
+        remember(rows)
+        listed: dict[str, TokenPrices] = {}
+        for row in rows:
+            if isinstance(row, Mapping) and isinstance(row.get("id"), str):
+                prices = prices_from_pricing(row.get("pricing"))
+                if prices is not None:
+                    listed[row["id"]] = prices
+        return listed
+    return None
+
+
+def list_token_prices(model_ids: Iterable[str], *, retry: bool) -> dict[str, TokenPrices]:
+    """Look up the list prices of a run's models for its price snapshot.
+
+    Args:
+        model_ids: The model ids as billed.
+        retry: Download the listing once for all models, retried with backoff.
+            Only a capped run needs that; an uncapped run is never refused, so
+            it reads the in-process listing cache and waits on no retry.
+
+    Returns:
+        Each priced model's prices: the downloaded OpenRouter listing's, else
+        LiteLLM's static prices, else the stored listed prices. Both values of
+        ``retry`` use this order, so a capped and an uncapped run price the
+        same model the same way. A model with no price is left out.
+    """
+    listing = (_listing_prices() if retry else None) or {}
+    found: dict[str, TokenPrices] = {}
+    for model_id in model_ids:
+        if retry:
+            listed = listing.get(model_id) or listing.get(model_id.removeprefix("openrouter/"))
+            fetched = listed or cached_prices(model_id, stored=False)
+        else:
+            fetched = live_prices(model_id, stored=False)
+        prices = fetched or _static_prices(model_id) or cached_prices(model_id)
+        if prices is not None:
+            found[model_id] = prices
+    return found
+
+
+def _run_prices_path(state_dir: str | None, budget_id: str) -> Path | None:
+    """Return the file that holds one run's price snapshot.
+
+    Args:
+        state_dir: The local state directory, or ``None``.
+        budget_id: The run's execution budget id.
+
+    Returns:
+        ``<state_dir>/run_prices/<budget_id>.json``, or ``None`` without a state directory.
+    """
+    if not state_dir:
+        return None
+    return Path(state_dir) / RUN_PRICES_DIRNAME / f"{Path(budget_id).name}.json"
+
+
+def save_run_prices(state_dir: str | None, budget_id: str, prices: Mapping[str, TokenPrices]) -> None:
+    """Store a run's model list prices, so its meter needs no network.
+
+    Args:
+        state_dir: The local state directory; nothing is stored without one.
+        budget_id: The run's execution budget id.
+        prices: The list prices of each model slug the run uses.
+    """
+    path = _run_prices_path(state_dir, budget_id)
+    if path is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({model: asdict(value) for model, value in prices.items()}, sort_keys=True)
+    # A reader must never see half a file, so the write goes through a temporary file.
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, suffix=".tmp") as handle:
+        handle.write(payload)
+    Path(handle.name).replace(path)
+
+
+def load_run_prices(state_dir: str | None, budget_id: str) -> dict[str, TokenPrices]:
+    """Read a run's price snapshot.
+
+    Args:
+        state_dir: The local state directory, or ``None``.
+        budget_id: The run's execution budget id.
+
+    Returns:
+        The stored prices by model slug; empty when there is no readable snapshot.
+    """
+    path = _run_prices_path(state_dir, budget_id)
+    if path is None:
+        return {}
+    try:
+        stored = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(stored, dict):
+        return {}
+    prices: dict[str, TokenPrices] = {}
+    for model, value in stored.items():
+        try:
+            prices[model] = TokenPrices(**value)
+        except TypeError:
+            continue
+    return prices

@@ -252,42 +252,7 @@ void describe("BlackboxConfigCard budget slide for a This Mac run", () => {
     }
   }
 
-  const shares = [
-    { cli: "codex", limit: "weekly", percent: 20, used_percent: 5, stopped: false },
-    { cli: "claude", limit: "model:opus", percent: 10, used_percent: 10, stopped: true },
-  ];
-
-  void it("shows one bar for each plan share and no money", () => {
-    const html = renderBudget({ execution_budget: budget({ plan_shares: shares }) as never });
-    assert.equal(html.match(/role="progressbar"/g)?.length, 2);
-    assert.match(html, /usage_tab\.plan_share\.weekly/);
-    assert.match(html, /usage_tab\.plan_share\.model_weekly/);
-    assert.doesNotMatch(html, /\$1,000,000/);
-    assert.doesNotMatch(html, /submit\.budget\.label/);
-    assert.doesNotMatch(html, /usage_tab\.summary\.spent/);
-  });
-
-  void it("marks the share that stopped the run", () => {
-    const stopped = renderBudget({ execution_budget: budget({ plan_shares: shares }) as never });
-    assert.equal(stopped.match(/usage_tab\.plan_share\.stopped_badge/g)?.length, 1);
-    assert.equal(stopped.match(/usage_tab\.plan_share\.stopped</g)?.length, 1);
-    assert.match(stopped, /bg-destructive/);
-
-    const running = renderBudget({
-      execution_budget: budget({ plan_shares: [shares[0]] }) as never,
-    });
-    assert.doesNotMatch(running, /usage_tab\.plan_share\.stopped/);
-  });
-
-  void it("reads the shares from the terminal evidence when the job has no budget", () => {
-    const html = renderBudget({
-      execution_budget: null,
-      terminal_evidence: { execution_budget: budget({ plan_shares: shares }) } as never,
-    });
-    assert.equal(html.match(/role="progressbar"/g)?.length, 2);
-  });
-
-  void it("shows No limit once and no money for a run without plan shares", () => {
+  void it("shows No limit once and no money for a This Mac run with no limit", () => {
     // A scorer-run cap keeps that row from also saying No limit.
     const html = renderBudget(
       { execution_budget: budget() as never },
@@ -321,7 +286,6 @@ void describe("BlackboxConfigCard budget slide for a This Mac run", () => {
       assert.match(html, /\$5\.00/);
       assert.match(html, /usage_tab\.pace\.spent_of_limit/);
       assert.equal(html.match(/role="progressbar"/g)?.length, 1);
-      assert.doesNotMatch(html, /usage_tab\.plan_share/);
     }
   });
 });

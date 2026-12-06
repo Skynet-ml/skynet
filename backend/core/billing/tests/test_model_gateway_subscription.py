@@ -18,6 +18,7 @@ from core.billing.budgets import BudgetService
 from core.billing.model_dispatch import ModelHTTPResult
 from core.billing.model_gateway import ROUTE_KEY, ModelGateway
 from core.billing.operation_pricing import UnpricedOperationError
+from core.billing.pricing import TokenPrices
 from core.billing.runtime import BudgetRuntime
 from core.billing.tests.test_cli_runners import CLAUDE_SUCCESS, fake_cli, local_settings, printing
 from core.storage.models import Base, BillingCustomerModel, ExecutionOperationModel, WalletLedgerModel
@@ -56,7 +57,8 @@ def local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Turn local mode on with a fake claude and fixed list prices."""
     fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
     monkeypatch.setattr(config, "settings", local_settings(tmp_path))
-    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: None)
+    # A known zero price: a capped budget refuses a model with no price at all (SKY-1144).
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: TokenPrices(prompt=0, completion=0))
 
 
 def _post(url: str, token: str, path: str, body: dict) -> httpx.Response:

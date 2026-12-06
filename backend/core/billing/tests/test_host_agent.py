@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import functools
 import io
 import json
 import os
@@ -21,17 +20,17 @@ import time
 import urllib.parse
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
+from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
 import httpx
 import pytest
 from sqlalchemy import Engine, create_engine, select
 from sqlalchemy.orm import Session
 
-from core.billing import host_agent, run_usage
+from core.billing import cli_dispatch, host_agent, run_usage
 from core.billing.budgets import BudgetService
 from core.billing.codex_auth_proxy import PLACEHOLDER_ACCOUNT
 from core.billing.host_agent import (
@@ -49,13 +48,12 @@ from core.billing.host_agent import (
 )
 from core.billing.model_gateway import ModelGateway
 from core.billing.operation_pricing import UnpricedOperationError
+from core.billing.pricing import TokenPrices
 from core.billing.runtime import BudgetRuntime
-from core.billing.signals import BudgetReached
 from core.config import Settings, settings
-from core.local import cli_probe, plan_share
+from core.local import cli_probe
 from core.local.cli_isolation import CLAUDE_ARGS, CODEX_ARGS
 from core.local.cli_probe import read_cli_limits
-from core.local.plan_share import PLAN_SHARES_FILENAME, meter_call, read_run, register_run
 from core.storage.models import Base, BillingCustomerModel, ExecutionOperationModel
 from core.worker import host_agent_shim
 
@@ -495,6 +493,56 @@ def test_codex_stream_retry_before_a_completed_turn_is_ok() -> None:
     assert (text, usage["prompt_tokens"], error) == ("done", 10, None)
 
 
+def test_turn_usage_keeps_the_cache_split() -> None:
+    """Each CLI's cache reads and writes stay apart, so the meter prices each at its own rate (SKY-1144)."""
+    codex = _codex_events(
+        {"type": "turn.completed", "usage": {"input_tokens": 100, "cached_input_tokens": 60, "output_tokens": 5}},
+    )
+    claude = json.dumps(
+        {
+            "type": "result",
+            "subtype": "success",
+            "result": "done",
+            "usage": {
+                "input_tokens": 2,
+                "cache_read_input_tokens": 30,
+                "cache_creation_input_tokens": 8,
+                "output_tokens": 4,
+            },
+        }
+    )
+
+    codex_usage = host_agent.parse_cli_output("codex", codex)[1]
+    claude_usage = host_agent.parse_cli_output("claude", claude)[1]
+
+    keys = ("prompt_tokens", "cache_read_tokens", "cache_write_5m_tokens", "cache_write_1h_tokens")
+    assert [codex_usage[key] for key in keys] == [100, 60, 0, 0]
+    # With no lifetime split, the total counts as 1-hour writes, as for a CLI dispatcher call.
+    assert [claude_usage[key] for key in keys] == [40, 30, 0, 8]
+
+
+@pytest.mark.parametrize(
+    ("creation", "expected_usd"),
+    [
+        ({"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 1000}, 0.002),
+        ({"ephemeral_5m_input_tokens": 400, "ephemeral_1h_input_tokens": 600}, 0.0017),
+        (None, 0.002),
+    ],
+)
+def test_claude_turn_prices_1h_cache_writes_at_the_1h_rate(creation: dict | None, expected_usd: float) -> None:
+    """A Claude host turn's 1-hour cache writes cost 2x input at the meter, not the 5-minute rate (SKY-1144)."""
+    usage: dict = {"input_tokens": 0, "cache_creation_input_tokens": 1000, "output_tokens": 0}
+    if creation is not None:
+        usage["cache_creation"] = creation
+    stdout = json.dumps({"type": "result", "subtype": "success", "result": "done", "usage": usage})
+    prices = TokenPrices(prompt=1e-6, completion=1e-5, cache_read=1e-7, cache_write=1.25e-6)
+
+    turn_usage = host_agent.parse_cli_output("claude", stdout)[1]
+
+    cost = cli_dispatch.usage_list_usd("anthropic/claude-sonnet-4.5", turn_usage, prices)
+    assert float(cost) == pytest.approx(expected_usd)
+
+
 @pytest.mark.parametrize(
     "last",
     [
@@ -784,8 +832,12 @@ def _model_token(gateway: ModelGateway) -> str:
 def test_capability_records_a_zero_cost_turn(
     gateway: ModelGateway, local: Settings, guest: Path, database: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A bound capability answers the contract shape and settles the turn at zero cost."""
+    """A bound capability answers the contract shape and settles a turn with no model at the default's price."""
     monkeypatch.setenv("FAKE_CLI_NAME", "codex")
+    asked: list[str] = []
+    monkeypatch.setattr(
+        cli_dispatch, "_list_prices", lambda model: asked.append(model) or TokenPrices(prompt=0, completion=0)
+    )
     token = bind_host_agent(gateway, local, cli="codex", permission="workspace_only")
     body = {"model": "", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
 
@@ -802,6 +854,26 @@ def test_capability_records_a_zero_cost_turn(
     assert operations[0].actual_units == 0
     assert operations[0].actual_wallet_units == 0
     assert host_agent_failure(gateway) is None
+    # The CLI runs its own default, so a capped run prices the turn at the catalog default (SKY-1144).
+    assert asked == ["openai/gpt-6.1-sol"]
+
+
+def test_capped_run_refuses_a_turn_it_cannot_price(
+    gateway: ModelGateway, local: Settings, guest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A capped run with no list price for the turn answers 502, records the failure and runs no CLI."""
+    monkeypatch.setenv("FAKE_CLI_NAME", "claude")
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: None)
+    token = bind_host_agent(gateway, local, cli="claude", permission="workspace_only")
+    body = {"model": "", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
+
+    response = _post(gateway, token, body)
+
+    assert response.status_code == 502
+    failure = host_agent_failure(gateway)
+    assert failure is not None
+    assert failure.code == host_agent.FAILED_KEY
+    assert not (tmp_path / "record.json").exists()
 
 
 @pytest.mark.parametrize(
@@ -844,6 +916,7 @@ def test_capped_turn_fails_the_run_with_its_reset_time(
 ) -> None:
     """A usage cap answers 429 and leaves the run's failure: blackbox.host_agent_rate_limited with reset_at."""
     monkeypatch.setenv("FAKE_CLI_NAME", "claude")
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: TokenPrices(prompt=1e-6, completion=1e-6))
     monkeypatch.setenv("FAKE_CLI_MODE", "limit")
     token = bind_host_agent(gateway, local, cli="claude", permission="workspace_only")
     body = {"model": "", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
@@ -861,176 +934,23 @@ def test_capped_turn_fails_the_run_with_its_reset_time(
     assert "claude" in message
 
 
-_WEEK = "2026-12-01T00:00:00+00:00"
-# The fake codex turn reports 120 prompt and 30 completion tokens.
-_CODEX_TURN_TOKENS = 150
-
-
-def _plan_quota(weekly: float | None, models: dict[str, float] | None = None) -> dict[str, Any]:
-    """Build one CLI's quota document in ``read_cli_quotas`` shape.
-
-    Args:
-        weekly: The 7-day window's used percent, or ``None`` for an unavailable read.
-        models: ``{name: used percent}`` model limits.
-
-    Returns:
-        The quota document.
-    """
-    if weekly is None:
-        return {"status": "unavailable", "windows": [], "models": []}
-    return {
-        "status": "ok",
-        "windows": [{"window": "7d", "used_percent": weekly, "resets_at": _WEEK}],
-        "models": [{"name": name, "used_percent": used, "resets_at": _WEEK} for name, used in (models or {}).items()],
-    }
-
-
-class _QuotaReader:
-    """Serve fixed plan quotas in place of the real CLI quota read, and count the reads."""
-
-    def __init__(self, quotas: dict[str, dict[str, Any]]) -> None:
-        """Hold the quotas.
-
-        Args:
-            quotas: ``{cli: quota}`` to answer every read with.
-        """
-        self.quotas = quotas
-        self.reads = 0
-
-    def __call__(self, settings: Settings) -> dict[str, dict[str, Any]]:
-        """Return the quotas.
-
-        Args:
-            settings: Unused.
-
-        Returns:
-            ``{cli: quota}``.
-        """
-        del settings
-        self.reads += 1
-        return self.quotas
-
-
-def _meter_with(monkeypatch: pytest.MonkeyPatch, quotas: dict[str, dict[str, Any]]) -> _QuotaReader:
-    """Make the host-agent hook's meter read fixed quotas, never a real CLI.
-
-    ``meter_call`` binds the real reader as a default argument, so the test
-    replaces the function that ``enforce_call`` looks up.
-
-    Args:
-        monkeypatch: Pytest fixture.
-        quotas: ``{cli: quota}`` for every read.
-
-    Returns:
-        The reader, to count its reads.
-    """
-    reader = _QuotaReader(quotas)
-    monkeypatch.setattr(plan_share, "meter_call", functools.partial(meter_call, read_quotas=reader))
-    return reader
-
-
-def _codex_turn(gateway: ModelGateway, local: Settings, guest: Path, model: str) -> httpx.Response:
-    """Run one fake codex proposer turn through the bound capability.
-
-    Args:
-        gateway: The parent gateway.
-        local: Local-mode settings.
-        guest: Guest workspace.
-        model: The proposer model id the guest sends.
-
-    Returns:
-        The HTTP response.
-    """
-    token = bind_host_agent(gateway, local, cli="codex", permission="workspace_only")
-    body = {"model": model, "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
-    return _post(gateway, token, body)
-
-
-def test_host_turn_counts_its_tokens_against_the_plan_share_of_its_cli(
+def test_host_turn_settles_its_list_price_and_leaves_the_wallet_alone(
     gateway: ModelGateway, local: Settings, guest: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A turn adds its prompt and completion tokens to the share of the CLI that ran it, not another CLI's."""
+    """A priced turn moves the budget's settled total by its list price; the subscription pays, not the wallet."""
     monkeypatch.setenv("FAKE_CLI_NAME", "codex")
-    budget_id = str(gateway.runtime.budget_id)
-    shares = [
-        {"cli": "codex", "limit": "weekly", "percent": 50.0},
-        {"cli": "claude", "limit": "weekly", "percent": 50.0},
-    ]
-    register_run(local, budget_id, shares, {"codex": _plan_quota(40.0), "claude": _plan_quota(10.0)})
-    reader = _meter_with(monkeypatch, {"codex": _plan_quota(41.0), "claude": _plan_quota(None)})
-
-    response = _codex_turn(gateway, local, guest, "subscription/codex/openai/gpt-5.6-sol")
-
-    assert response.status_code == 200, response.text
-    run = read_run(local, budget_id)
-    assert [state["tokens"] for state in run["shares"]] == [_CODEX_TURN_TOKENS, 0]
-    assert reader.reads == 1
-    assert run["stopped_share"] is None
-    assert not gateway.runtime.stop.stopped
-
-
-def test_host_turn_on_the_cli_default_model_counts_only_toward_the_weekly_share(
-    gateway: ModelGateway, local: Settings, guest: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A turn with no model runs the CLI's default, which no model limit can claim."""
-    monkeypatch.setenv("FAKE_CLI_NAME", "codex")
-    budget_id = str(gateway.runtime.budget_id)
-    shares = [
-        {"cli": "codex", "limit": "weekly", "percent": 50.0},
-        {"cli": "codex", "limit": "model:GPT-5.6-Sol", "percent": 50.0},
-    ]
-    register_run(local, budget_id, shares, {"codex": _plan_quota(40.0, {"GPT-5.6-Sol": 5.0})})
-    _meter_with(monkeypatch, {"codex": _plan_quota(41.0, {"GPT-5.6-Sol": 5.0})})
-
-    assert _codex_turn(gateway, local, guest, "").status_code == 200
-
-    run = read_run(local, budget_id)
-    assert [state["tokens"] for state in run["shares"]] == [_CODEX_TURN_TOKENS, 0]
-
-
-def test_reached_plan_share_stops_the_run_and_the_turn_keeps_its_result(
-    gateway: ModelGateway, local: Settings, guest: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The turn that reaches the share closes admission and trips the stop, yet still answers its edits."""
-    monkeypatch.setenv("FAKE_CLI_NAME", "codex")
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: TokenPrices(prompt=1e-4, completion=1e-3))
     runtime = gateway.runtime
-    budget_id = str(runtime.budget_id)
-    register_run(local, budget_id, [{"cli": "codex", "limit": "weekly", "percent": 1.0}], {"codex": _plan_quota(40.0)})
-    # The meter learns a rate only between two changes of the reading, so an
-    # earlier call sets the first change.
-    first_change = _QuotaReader({"codex": _plan_quota(41.0)})
-    assert meter_call(local, budget_id, cli="codex", model=None, tokens=150, read_quotas=first_change) is None
-    _meter_with(monkeypatch, {"codex": _plan_quota(42.0)})
+    token = bind_host_agent(gateway, local, cli="codex", permission="workspace_only")
+    body = {"model": "subscription/codex/openai/gpt-5.6-sol", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
 
-    response = _codex_turn(gateway, local, guest, "")
+    assert _post(gateway, token, body).status_code == 200
 
-    assert response.status_code == 200, response.text
-    document = response.json()
-    assert document["status"] == "ok"
-    assert "# improved" in _members(document["result_tar_b64"])["solver.py"]
     budget = runtime.service.get(runtime.budget_id, "alice")
-    assert (budget.state, budget.blocked_reason) == ("closed", "budget_reached")
-    assert runtime.stop.stopped
-    with pytest.raises(BudgetReached, match="1% share of the codex weekly limit"):
-        runtime.stop.check()
-    assert read_run(local, budget_id)["stopped_share"] == 0
-
-
-def test_host_turn_without_plan_shares_leaves_the_meter_alone(
-    gateway: ModelGateway, local: Settings, guest: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A run with no share reads no quota, writes no state file and never stops for a plan."""
-    monkeypatch.setenv("FAKE_CLI_NAME", "codex")
-    reader = _meter_with(monkeypatch, {"codex": _plan_quota(99.0)})
-
-    assert _codex_turn(gateway, local, guest, "").status_code == 200
-
-    assert reader.reads == 0
-    assert not (Path(local.local_state_dir) / PLAN_SHARES_FILENAME).exists()
-    assert read_run(local, str(gateway.runtime.budget_id)) is None
-    budget = gateway.runtime.service.get(gateway.runtime.budget_id, "alice")
-    assert budget.blocked_reason is None
-    assert not gateway.runtime.stop.stopped
+    # 120 prompt and 30 completion tokens: 0.012 + 0.03 USD, so 4.2 cents.
+    assert budget.setup_spent_cents + budget.run_spent_cents == Decimal("4.2")
+    assert budget.wallet_setup_spent_cents + budget.wallet_run_spent_cents == 0
+    assert budget.billed_cents == 0
 
 
 def test_turn_that_no_cli_started_is_marked_for_the_usage_panel(
@@ -1038,6 +958,7 @@ def test_turn_that_no_cli_started_is_marked_for_the_usage_panel(
 ) -> None:
     """A turn that a saved cap stops before the CLI starts records ``dispatched: false``; the guest never sees the marker."""
     monkeypatch.setenv("FAKE_CLI_NAME", "claude")
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: TokenPrices(prompt=1e-6, completion=1e-6))
     monkeypatch.setenv("FAKE_CLI_MODE", "limit")
     token = bind_host_agent(gateway, local, cli="claude", permission="workspace_only")
     body = {"model": "", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
@@ -1108,6 +1029,7 @@ def test_guest_cannot_choose_the_cli_or_its_permission(
 ) -> None:
     """A guest that asks for another CLI or full_access still gets the stored CLI in workspace_only."""
     monkeypatch.setenv("FAKE_CLI_NAME", "claude")
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: TokenPrices(prompt=1e-6, completion=1e-6))
     token = bind_host_agent(gateway, local, cli="claude", permission="workspace_only")
     body = {"cli": "codex", "permission": "full_access", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
 

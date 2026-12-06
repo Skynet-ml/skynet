@@ -38,6 +38,7 @@ from core.billing.budgets import (
     BudgetService,
 )
 from core.billing.operation_pricing import ChargePolicy, operation_quote
+from core.billing.pricing import TokenPrices
 from core.billing.protected_credentials import scrub_execution_credentials
 from core.billing.runtime import BudgetRuntime, PaidResult
 from core.billing.service import StripeBillingService
@@ -974,12 +975,60 @@ def test_a_one_lease_limit_submits_after_a_paid_setup_check(
     payload = {**_payload(), "execution_budget_id": budget.id, "execution_budget_revision": budget.revision}
     if local_mode:
         payload["reflection_model_config"] = _SUBSCRIPTION
+        # A capped local run needs a list price, and the tests run offline (SKY-1144).
+        monkeypatch.setattr(
+            submissions,
+            "list_token_prices",
+            lambda model_ids, *, retry: dict.fromkeys(model_ids, TokenPrices(prompt=3e-6, completion=15e-6)),
+        )
     checked = _check(harness, payload, budget.id, budget.revision).json()
     assert checked["status"] == "succeeded", checked
     assert checked["budget"]["setup_spent_cents"] == "1"
     assert checked["budget"]["available_cents"] == str(budgets.CHUNK_CENTS)
 
     response = harness.client.post(
+        ROUTE,
+        json={
+            **payload,
+            "execution_budget_revision": checked["budget"]["revision"],
+            "preflight_id": checked["id"],
+            "preflight_fingerprint": checked["fingerprint"],
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    assert harness.count(JobModel) == 1
+
+
+def test_a_local_subscription_limit_under_one_lease_passes_the_check_and_submits(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check and submit a 50-cent local subscription limit, as the wizard allows (SKY-1144).
+
+    A subscription run settles each call on its limit and takes no lease, so neither gate asks for one.
+
+    Args:
+        harness: Real submission routes and spending authority.
+        monkeypatch: Restores the real lease size, sets local mode and fixes the list price.
+    """
+    monkeypatch.setattr(execution_budgets, "CHUNK_CENTS", budgets.CHUNK_CENTS)
+    monkeypatch.setattr(submissions.settings, "local_mode", True)
+    monkeypatch.setattr(
+        submissions,
+        "list_token_prices",
+        lambda model_ids, *, retry: dict.fromkeys(model_ids, TokenPrices(prompt=3e-6, completion=15e-6)),
+    )
+    budget = harness.budgets.create(harness.username, 50, idempotency_key="under-one-lease")
+    payload = {
+        **_payload(),
+        "execution_budget_id": budget.id,
+        "execution_budget_revision": budget.revision,
+        "reflection_model_config": _SUBSCRIPTION,
+    }
+    checked = _check(harness, payload, budget.id, budget.revision).json()
+    assert checked["status"] == "succeeded", checked
+
+    response = harness.client.post(  # ty: ignore[missing-union-attribute]
         ROUTE,
         json={
             **payload,

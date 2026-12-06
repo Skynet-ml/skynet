@@ -102,6 +102,7 @@ from .routers.submissions import (
     _execution_overview,
     _materialize_repo_cases,
     _persistable_payload,
+    run_budget_uncapped,
 )
 
 logger = logging.getLogger(__name__)
@@ -329,7 +330,7 @@ def open_session(
                 username,
                 int(payload.max_cost_cents or 0),
                 idempotency_key=budget_key or key,
-                uncapped=settings.local_mode,
+                uncapped=run_budget_uncapped(payload.max_cost_cents),
             )
     except BudgetError as error:
         raise budget_http_error(error) from error

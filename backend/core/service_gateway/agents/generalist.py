@@ -724,7 +724,6 @@ _FORM_SYNCED_FIELDS = frozenset(
         "optimizer_choice",
         "run_code",
         "metric_code",
-        "plan_shares",
     }
 )
 
@@ -989,10 +988,6 @@ class _ApprovalGatedTool:
                     order_error = validate_wizard_patch_order(
                         kwargs, cast(WizardState, {**self._wizard_state, **self._authoring_flag.wizard_patch})
                     )
-                if order_error is None and "plan_shares" in kwargs:
-                    problems = plan_share_problems(kwargs["plan_shares"], self._wizard_state)
-                    if problems:
-                        order_error = "Refused, nothing was saved: " + "; ".join(problems) + "."
                 if order_error:
                     self._emit(
                         {
@@ -1110,14 +1105,8 @@ class _ApprovalGatedTool:
                     return declined
             stream = ToolOutputStream(call_id, self._emit)
             token = tool_stream.set(stream)
-            # The wizard route has no plan-share field, so the shares, checked
-            # above, join its patch here and skip the route when sent alone.
-            shares = kwargs.get("plan_shares") if self._tool_name == "update_wizard_state" else None
-            sent = (
-                {key: value for key, value in kwargs.items() if key != "plan_shares"} if shares is not None else kwargs
-            )
             try:
-                result = await self._original(*args, **sent) if sent or shares is None else {"wizard_state": {}}
+                result = await self._original(*args, **kwargs)
             except Exception as exc:
                 # A 404 carries only a message key; the agent needs the steer to the Data screen.
                 if self._tool_name == DATASET_ROWS_TOOL and "HTTP error 404" in str(exc):
@@ -1127,9 +1116,6 @@ class _ApprovalGatedTool:
                 tool_stream.reset(token)
                 stream.close()
             shown = self._keep_existing_job_name(_serialize_tool_result(result))
-            if shares is not None and isinstance(shown, dict):
-                shown = {**shown, "wizard_state": {**(shown.get("wizard_state") or {}), "plan_shares": shares}}
-                result = shown
             if self._tool_name == "update_wizard_state":
                 self._note_source_change(kwargs.get("repository"))
                 if isinstance(shown, dict):
@@ -1409,15 +1395,6 @@ class WizardState(TypedDict, total=False):
     max_cost_cents: int | None
     # The least the spending limit may be: the boxes' opening hold plus spare for the first calls.
     spending_floor_cents: int | None
-    # A This Mac run spends the user's CLI plans, not dollars: each entry is
-    # ``{"cli", "limit", "percent"}``, the share of one weekly limit the run
-    # may use. Empty when the user chose no limit.
-    plan_shares: list[dict[str, Any]]
-    # Every plan limit the run uses and what is left of it now:
-    # ``{"cli", "limit", "remaining_percent"}``, with ``remaining_percent`` None
-    # when the CLI gives no reading. The client sends it only for a This Mac
-    # run; the agent only reads it.
-    plan_remainders: list[dict[str, Any]]
     run_code: str
     metric_code: str
     # The repository's ascent.toml in the setup draft; only the Metric screen's workspace tools write it (SKY-184).
@@ -1686,7 +1663,6 @@ _FIELD_STEP: dict[str, int] = {
     "model_config": 3,
     "reflection_model_config": 3,
     "spending_limit_usd": 3,
-    "plan_shares": 3,
 }
 _PREREQ_STEPS = (0, 1, 2)
 # What the agent must DO to satisfy each gating step (used in the error hint).
@@ -1792,8 +1768,7 @@ _SCREEN_FIELDS: dict[str, frozenset[str]] = {
     "plan": frozenset({"optimizer_choice", "model_config", "reflection_model_config"}),
     "optimizer": frozenset({"optimizer_choice"}),
     "models": frozenset({"model_config", "reflection_model_config"}),
-    # ``screen_fields`` keeps one of the two: dollars on Remote, plan shares on This Mac.
-    "budget": frozenset({"spending_limit_usd", "plan_shares"}),
+    "budget": frozenset({"spending_limit_usd"}),
     # metric.py goes only through ``write_workspace_file``, never through
     # ``update_wizard_state``.
     "metric": frozenset(),
@@ -1803,37 +1778,18 @@ _SCREEN_FIELDS: dict[str, frozenset[str]] = {
 # The run's name, description and privacy show on no screen, and naming the
 # run gates every later step, so they stay editable from any screen.
 _SCREENLESS_FIELDS = frozenset({"job_name", "job_description", "is_private"})
-# The budget field that does not apply to a run of each kind.
-_PLAN_RUN_HIDDEN = frozenset({"spending_limit_usd"})
-_DOLLAR_RUN_HIDDEN = frozenset({"plan_shares"})
-# A This Mac budget is a share of a CLI plan; its money values would only mislead the agent.
-_PLAN_RUN_UNSHOWN = frozenset({"max_cost_cents", "spending_floor_cents"})
 
 
-def is_plan_run(state: WizardState) -> bool:
-    """Tell whether the run spends the user's CLI plans (This Mac) instead of dollars.
-
-    Args:
-        state: The wizard snapshot.
-
-    Returns:
-        True when the client sent plan shares or plan remainders.
-    """
-    return "plan_shares" in state or "plan_remainders" in state
-
-
-def screen_fields(screen: str, state: WizardState) -> frozenset[str]:
-    """Name the ``update_wizard_state`` fields a screen shows for this run.
+def screen_fields(screen: str) -> frozenset[str]:
+    """Name the ``update_wizard_state`` fields a screen shows.
 
     Args:
         screen: The screen on view.
-        state: The wizard snapshot.
 
     Returns:
-        ``_SCREEN_FIELDS[screen]`` without the budget field of the other run kind.
+        ``_SCREEN_FIELDS[screen]``, or no field for an unknown screen.
     """
-    hidden = _PLAN_RUN_HIDDEN if is_plan_run(state) else _DOLLAR_RUN_HIDDEN
-    return _SCREEN_FIELDS.get(screen, frozenset()) - hidden
+    return _SCREEN_FIELDS.get(screen, frozenset())
 
 
 def _field_home(field: str) -> str:
@@ -1882,7 +1838,7 @@ def validate_wizard_screen(
             f"{', '.join(sorted(kwargs))}."
         )
     screen = state.get("wizard_screen") or ""
-    visible = screen_fields(screen, state)
+    visible = screen_fields(screen)
     allowed = visible | _SCREENLESS_FIELDS
     outside = sorted(field for field in kwargs if field not in allowed)
     if not outside:
@@ -1913,7 +1869,6 @@ _SCREEN_SNAPSHOT_EXTRAS: dict[str, frozenset[str]] = {
             "reflection_model_config",
             "max_cost_cents",
             "spending_floor_cents",
-            "plan_remainders",
         }
     ),
     "metric": frozenset(
@@ -2047,16 +2002,14 @@ def screen_snapshot(state: WizardState) -> dict[str, Any]:
         snapshot = {key: value for key, value in state.items() if key not in skipped}
     else:
         screen = state.get("wizard_screen") or ""
-        keep = screen_fields(screen, state) | _SCREEN_SNAPSHOT_EXTRAS.get(screen, frozenset()) | {"wizard_screen"}
-        if is_plan_run(state):
-            keep -= _PLAN_RUN_UNSHOWN
+        keep = screen_fields(screen) | _SCREEN_SNAPSHOT_EXTRAS.get(screen, frozenset()) | {"wizard_screen"}
         snapshot = {key: value for key, value in state.items() if key in keep}
         # Every wizard write is refused until the run has a name, and no screen
         # shows it, so the agent must see when it is still missing.
         snapshot["job_name"] = state.get("job_name") or None
         # Agents tried to write fields of later screens; the list in the
         # snapshot names what this screen takes before the first call.
-        snapshot["editable_fields"] = sorted(screen_fields(screen, state) | _SCREENLESS_FIELDS)
+        snapshot["editable_fields"] = sorted(screen_fields(screen) | _SCREENLESS_FIELDS)
     notes = earlier_screen_notes(state)
     if notes:
         snapshot["notes_from_earlier_screens"] = notes
@@ -2200,12 +2153,7 @@ def _screen_problems(screen: str, state: WizardState) -> list[str]:
         return ["data_mode must be set, and pairs need a dataset attached"]
     if screen in ("plan", "models") and not _model_ready(state):
         return ["reflection_model_config needs a model"]
-    if screen == "budget" and is_plan_run(state):
-        shares = state.get("plan_shares")
-        problems = plan_share_problems(shares, state) if shares else []
-        if problems:
-            return problems
-    elif screen == "budget":
+    if screen == "budget":
         short = _limit_below_floor(state)
         if short:
             return [short]
@@ -2269,86 +2217,6 @@ def _limit_below_floor(state: WizardState) -> str | None:
         f"the spending limit ${limit / 100:.2f} is below this run's minimum ${floor / 100:.2f}; "
         "set at least that, or ask the user to raise it"
     )
-
-
-_PLAN_CLIS = frozenset({"codex", "claude"})
-# The same rule as ``BlackboxPlanShare.limit``: ``weekly`` or ``model:<name>``, 200 characters at most.
-_PLAN_LIMIT_RE = re.compile(r"weekly|model:(?=[^\n]*\S)[^\n]{1,194}")
-
-
-def _plan_limit_name(cli: object, limit: object) -> str:
-    """Name one plan limit in the agent's text.
-
-    Args:
-        cli: The share's ``cli``.
-        limit: The share's ``limit``: ``weekly`` or ``model:<name>``.
-
-    Returns:
-        E.g. ``"the codex weekly limit"`` or ``"the claude weekly limit for opus"``.
-    """
-    text = str(limit)
-    if text.startswith("model:"):
-        return f"the {cli} weekly limit for {text.removeprefix('model:')}"
-    return f"the {cli} weekly limit"
-
-
-def plan_share_problems(shares: object, state: WizardState) -> list[str]:
-    """Check the plan shares of a This Mac run against the run's limits and their remainders.
-
-    Args:
-        shares: The ``plan_shares`` list, as the client or the agent sent it.
-        state: The wizard snapshot; its ``plan_remainders`` list every limit
-            of the run and what is left of it (``None`` with no reading).
-
-    Returns:
-        English lines naming what to fix; empty when every share fits. An empty
-        list of shares means no limit, which always fits.
-    """
-    if not isinstance(shares, list):
-        return ['plan_shares must be a list of {"cli", "limit", "percent"} objects; send [] for no limit']
-    # An older client sends no list; then any well-formed limit passes, as before.
-    listed = "plan_remainders" in state
-    left: dict[tuple[str, str], float | None] = {}
-    for entry in state.get("plan_remainders") or []:
-        if not isinstance(entry, dict):
-            continue
-        remaining = entry.get("remaining_percent")
-        known = isinstance(remaining, int | float) and not isinstance(remaining, bool)
-        left[(str(entry.get("cli")), str(entry.get("limit")))] = float(remaining) if known else None
-    problems: list[str] = []
-    for entry in shares:
-        cli = entry.get("cli") if isinstance(entry, dict) else None
-        limit = entry.get("limit") if isinstance(entry, dict) else None
-        percent = entry.get("percent") if isinstance(entry, dict) else None
-        if (
-            cli not in _PLAN_CLIS
-            or not isinstance(limit, str)
-            or not _PLAN_LIMIT_RE.fullmatch(limit)
-            or not isinstance(percent, int | float)
-            or isinstance(percent, bool)
-        ):
-            problems.append(
-                f"plan_shares entry {entry!r} is not valid: send cli (codex or claude), "
-                'limit ("weekly" or "model:<name>") and percent (a number)'
-            )
-            continue
-        name = _plan_limit_name(cli, limit)
-        if not 0 < percent <= 100:
-            problems.append(f"the share of {name} is {percent:g}%; it must be more than 0% and at most 100%")
-            continue
-        if listed and (cli, limit) not in left:
-            valid = "; ".join(f'{_plan_limit_name(c, lim)} (cli "{c}", limit "{lim}")' for c, lim in left)
-            problems.append(
-                f"{name} does not apply to this run; set a share only for a limit in plan_remainders: {valid or 'none'}"
-            )
-            continue
-        remaining = left.get((cli, limit))
-        if remaining is not None and percent > remaining:
-            problems.append(
-                f"the share of {name} is {percent:g}%, but only {remaining:g}% of it is left; "
-                f"propose at most {remaining:g}% to the user"
-            )
-    return problems
 
 
 def _note_too_long(note: str) -> str | None:
@@ -2470,7 +2338,7 @@ def screen_turn_guard(
         # The issue predates this turn's writes, and a write to this screen can
         # fix it (a lower limit fixes "limit above balance"); drop it then. A
         # write to another field, such as job_description, cannot fix it.
-        if issue and not turn.wizard_patch.keys() & screen_fields(screen, current):
+        if issue and not turn.wizard_patch.keys() & screen_fields(screen):
             problems.append(issue)
         # On a complete screen the Continue button is the next step, so a forced
         # question would only be filler (SKY-754).
@@ -2873,26 +2741,6 @@ def screen_nav_tools(state: WizardState, turn: _TurnAuthoringFlag) -> list[dspy.
     ]
 
 
-_PLAN_SHARES_SCHEMA: dict[str, Any] = {
-    "type": "array",
-    "items": {
-        "type": "object",
-        "properties": {
-            "cli": {"type": "string", "enum": sorted(_PLAN_CLIS)},
-            "limit": {"type": "string"},
-            "percent": {"type": "number", "exclusiveMinimum": 0, "maximum": 100},
-        },
-        "required": ["cli", "limit", "percent"],
-    },
-}
-_PLAN_SHARES_DESC = (
-    "This Mac run only: the whole list of plan shares, one per limit in plan_remainders; a limit not "
-    'listed there is refused. Each is {"cli": "codex" or "claude", "limit": "weekly" or "model:<name>", '
-    '"percent": the share of that weekly limit the run may use, more than 0 and at most its '
-    "remaining_percent (at most 100 when remaining_percent is null)}. Send [] for no limit."
-)
-
-
 def scope_wizard_tool(tool: dspy.Tool, state: WizardState) -> dspy.Tool:
     """Narrow ``update_wizard_state`` to the fields on the screen on view.
 
@@ -2910,13 +2758,8 @@ def scope_wizard_tool(tool: dspy.Tool, state: WizardState) -> dspy.Tool:
     if tool.name != "update_wizard_state" or "wizard_screen" not in state:
         return tool
     screen = state.get("wizard_screen") or ""
-    visible = screen_fields(screen, state)
+    visible = screen_fields(screen)
     keep = visible | _SCREENLESS_FIELDS
-    if "plan_shares" in visible:
-        # The wizard route has no such field, so the MCP schema lacks it; the approval wrapper applies it.
-        tool.args = {**tool.args, "plan_shares": _PLAN_SHARES_SCHEMA}
-        tool.arg_types = {**(tool.arg_types or {}), "plan_shares": list[dict[str, Any]]}
-        tool.arg_desc = {**(tool.arg_desc or {}), "plan_shares": _PLAN_SHARES_DESC}
     # dspy rejects a key outside ``args`` with a generic error before the
     # approval wrapper runs; let it through so validate_wizard_screen refuses
     # it and names the field's screen (SKY-744).
@@ -3310,10 +3153,7 @@ Capabilities worth knowing about:
   task_objective, task_background,
   repository, data_mode, staged_dataset_id, split_fractions, shuffle, seed,
   optimizer_choice, model_config (task model), reflection_model_config,
-  plus spending_limit_usd (dollars; send null to remove the limit). A This
-  Mac run (``plan_remainders`` or ``plan_shares`` in the wizard state) has
-  no dollar limit: set plan_shares instead, the share of each CLI plan's
-  weekly limit the run may use (send [] for no limit).
+  plus spending_limit_usd (dollars; send null to remove the limit).
   Supply only the fields you want to change; everything else is left
   alone. Do NOT patch ``run_code`` / ``metric_code`` here — they are
   written on the wizard's Metric screen, where they are checked (see below).
@@ -3768,25 +3608,10 @@ _ASK_FOR_BUDGET = (
     "above the minimum, set it and call ``continue_to_next_screen`` in the same turn; do not ask whether to "
     "continue."
 )
-# A This Mac run uses the user's Codex or Claude CLI plan, so its budget is a share of each weekly limit.
-_ASK_FOR_PLAN_SHARE = (
-    "This run runs on This Mac and uses the user's own Codex or Claude plan, not money: never ask for or "
-    "set a dollar amount. ``plan_shares`` is the share of each weekly plan limit the run may use, and only "
-    "the user decides it. ``plan_remainders`` lists every limit that applies to this run with its "
-    "``remaining_percent``, what is left of it now, or null when the CLI gives no reading; set a share "
-    "only for a limit in that list. Unless the user already named a share (in this chat or "
-    "in ``notes_from_earlier_screens``), ask what share of the weekly plan this run may use: name each "
-    "limit, propose 5% of it, and say how much of it is left (or that it is not known). Say once that other sessions on the same "
-    "plan also draw from it, so the share is an estimate. The user may also choose no limit; then send "
-    "``plan_shares`` as []. Never propose or set a share above that limit's ``remaining_percent``; if the "
-    "user wants more, say how much is left and propose that. Once the user names their shares, set the whole "
-    "``plan_shares`` list and call ``continue_to_next_screen`` in the same turn; do not ask whether to "
-    "continue."
-)
 # The wizard refuses a value it cannot run with, and ``continue_blocked_by`` says why.
 _BUDGET_REFUSED = (
-    "When ``continue_blocked_by`` or a tool result refuses the budget (a share above what is left of a "
-    "plan limit, or a spending limit above the balance), tell the user plainly what was refused and why, "
+    "When ``continue_blocked_by`` or a tool result refuses the budget (a spending "
+    "limit above the balance), tell the user plainly what was refused and why, "
     "and propose a value that fits."
 )
 # Agents told users a cheap task model was "for scoring many versions" and
@@ -3956,7 +3781,6 @@ def screen_signature(
     screen: str,
     reply_language: str = "English",
     cloned: bool = False,
-    plan_run: bool = False,
     tool_names: Collection[str] | None = None,
     complete: bool = False,
 ) -> type[dspy.Signature]:
@@ -3966,8 +3790,6 @@ def screen_signature(
         screen: The screen on view.
         reply_language: English name of the language the agent writes in.
         cloned: The setup is a cloned run's, so the agent only answers.
-        plan_run: The run uses the user's CLI plans on This Mac, so its
-            budget is a share of each weekly limit, not dollars.
         tool_names: Names of the tools the turn offers; the rules for a
             tool it lacks leave the prompt. ``None`` keeps every rule.
         complete: The screen passes its checks at the start of the turn, so
@@ -3981,8 +3803,6 @@ def screen_signature(
     focus = SCREEN_FOCUS.get(screen, f"{screen}: help the user with this screen.")
     if screen == "artifact":
         focus = f"{focus}\n* {_GITHUB_READ_RULE}"
-    if plan_run and screen == "budget":
-        focus = "Budget: " + _ASK_FOR_PLAN_SHARE + " " + _BUDGET_REFUSED
     if settings.local_mode and screen in _LOCAL_FOLDER_SCREENS:
         focus = f"{focus}\n{_LOCAL_FOLDER}"
     if cloned:
@@ -5121,7 +4941,6 @@ async def _drive_generalist_agent(
                 screen or "",
                 reply_language,
                 cloned=bool(wizard_state.get("cloned_run")),
-                plan_run=is_plan_run(wizard_state),
                 tool_names=turn_tools,
                 complete=_screen_complete(wizard_state),
             )

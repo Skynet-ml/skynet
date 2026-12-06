@@ -24,7 +24,6 @@ const {
   liveValues,
   lockedCodeFiles,
   mergedPatch,
-  parsePlanShares,
   rolesFields,
   wizardWriteChanges,
   writeSummary,
@@ -148,47 +147,6 @@ test("a running budget write holds the form's budget field", () => {
   assert.deepEqual(writingFields([running("update_wizard_state", { spending_limit_usd: 5 })]), [
     "max_cost_cents",
   ]);
-});
-
-test("a running plan-share write holds the form's plan shares", () => {
-  const shares = [{ cli: "codex", limit: "weekly", percent: 5 }];
-  assert.deepEqual(writingFields([running("update_wizard_state", { plan_shares: shares })]), ["plan_shares"]);
-});
-
-// The same cases as the submit feature's normalizePlanShares test, so both parsers keep one rule.
-const GOOD_SHARES = [
-  { cli: "codex", limit: "weekly", percent: 5 },
-  { cli: "claude", limit: "model:Opus 4.1", percent: 2.5 },
-  { cli: "codex", limit: "model:gpt", percent: 100 },
-];
-const BAD_SHARES = [
-  { cli: "gemini", limit: "weekly", percent: 5 },
-  { cli: "codex", limit: "daily", percent: 5 },
-  { cli: "codex", limit: "model:", percent: 5 },
-  { cli: "codex", limit: `model:${"x".repeat(200)}`, percent: 5 },
-  { cli: "codex", limit: "weekly", percent: "5" },
-  { cli: "codex", limit: "weekly", percent: Number.NaN },
-  { cli: "codex", limit: "weekly", percent: Number.POSITIVE_INFINITY },
-  { cli: "codex", limit: "weekly", percent: 0 },
-  { cli: "codex", limit: "weekly", percent: -1 },
-  { cli: "codex", limit: "weekly", percent: 100.5 },
-  null,
-];
-
-test("plan shares parse whole, and an empty list means no limit", () => {
-  assert.deepEqual(
-    parsePlanShares(GOOD_SHARES.map((share) => ({ ...share, extra: 1 }))),
-    GOOD_SHARES,
-  );
-  assert.deepEqual(parsePlanShares([]), []);
-});
-
-test("one malformed plan share drops the whole list", () => {
-  for (const bad of BAD_SHARES) {
-    assert.equal(parsePlanShares([GOOD_SHARES[0], bad]), null);
-  }
-  assert.equal(parsePlanShares({ cli: "codex" }), null);
-  assert.equal(parsePlanShares(undefined), null);
 });
 
 test("a running column-role write holds the roles card's fields", () => {

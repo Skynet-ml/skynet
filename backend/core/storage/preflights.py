@@ -34,6 +34,7 @@ _COSMETIC_FIELDS = {
     "execution_budget_revision",
     "execution_budget_generation",
     "max_cost_cents",
+    # A removed field (SKY-1144). An old client may still send it, and the run ignores it.
     "plan_shares",
     "dataset_filename",
     "recipe",

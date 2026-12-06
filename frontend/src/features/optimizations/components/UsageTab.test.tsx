@@ -53,27 +53,6 @@ void describe("UsageTabSkeleton", () => {
     assert.equal(tiles(html), 3);
   });
 
-  void it("draws the plan share card and no money tiles or columns of a plan run", () => {
-    const hosted = renderToStaticMarkup(
-      <UsageTabSkeleton budgeted={false} shape={shape({ cache: true, splitCost: true })} summary />,
-    );
-    const plan = renderToStaticMarkup(
-      <UsageTabSkeleton
-        budgeted={false}
-        planShares={2}
-        shape={shape({ cache: true, splitCost: true })}
-        summary
-      />,
-    );
-    assert.equal(count(plan, /<li\b/g), 2);
-    assert.equal(count(hosted, /<li\b/g), 0);
-    // Calls and tokens only; a hosted run adds spent so far and provider.
-    assert.equal(tiles(plan), 2);
-    assert.equal(tiles(hosted), 4);
-    // No cost, provider or cache savings column.
-    assert.equal(count(plan, /<th\b/g), count(hosted, /<th\b/g) - 3);
-  });
-
   void it("draws no money tiles or columns of a This Mac run with no limit", () => {
     const html = renderToStaticMarkup(
       <UsageTabSkeleton budgeted={false} noLimit shape={shape({ splitCost: true })} summary />,
@@ -149,7 +128,7 @@ void describe("Summary budget tiles", () => {
 
   void it("keeps a hosted run's limit, spent, provider, reserved and available tiles", () => {
     for (const local of [false, true]) {
-      const html = renderSummary({ execution_budget: budget() }, local);
+      const html = renderSummary({ execution_budget: budget() }, local, local ? "hosted" : undefined);
       assert.equal(tiles(html), 7);
       assert.match(html, /usage_tab\.summary\.spent_so_far/);
       assert.match(html, /\$1\.23/);
@@ -158,6 +137,37 @@ void describe("Summary budget tiles", () => {
       assert.match(html, /\$5\.00/);
       assert.match(html, /usage_tab\.summary\.reserved/);
       assert.match(html, /usage_tab\.summary\.available/);
+    }
+  });
+
+  void it("shows the usage limit tiles of a capped This Mac run", () => {
+    const html = renderSummary({ execution_budget: budget() }, true, "local");
+    assert.equal(tiles(html), 7);
+    assert.match(html, /\$5\.00/);
+    assert.doesNotMatch(html, /submit\.v2\.optimizer\.budget\.no_limit/);
+  });
+
+  void it("counts a capped This Mac run's spend at API value, not the wallet's 0", () => {
+    const plan = { ...row, billing: "subscription", charged_cents: 0, provider_cents: null, api_rate_cents: 275 };
+    const before = process.env.APP_LOCAL_MODE;
+    process.env.APP_LOCAL_MODE = "1";
+    try {
+      const html = renderToStaticMarkup(
+        <TooltipProvider>
+          <Summary
+            job={{ optimization_id: "run-1", status: "running", execution_budget: budget() } as never}
+            usage={{ ...usage, rows: [plan] } as never}
+            splitCost={false}
+            apiRatesNote={false}
+            source="local"
+          />
+        </TooltipProvider>,
+      );
+      assert.match(html, /\$2\.75/);
+      assert.doesNotMatch(html, /\$0\.00/);
+    } finally {
+      if (before === undefined) delete process.env.APP_LOCAL_MODE;
+      else process.env.APP_LOCAL_MODE = before;
     }
   });
 
@@ -174,26 +184,7 @@ void describe("Summary budget tiles", () => {
     assert.match(local, /submit\.v2\.optimizer\.budget\.no_limit/);
   });
 
-  void it("shows no money limit, hold or balance for a plan run", () => {
-    const shares = [
-      { cli: "codex", limit: "weekly", percent: 20, used_percent: 5, stopped: false },
-    ];
-    const html = renderSummary(
-      {
-        execution_budget: budget({ uncapped: true, total_cents: 100_000_000, plan_shares: shares }),
-      },
-      true,
-    );
-    assert.doesNotMatch(html, /\$/);
-    assert.doesNotMatch(
-      html,
-      /usage_tab\.summary\.(limit|spent_so_far|reserved|available)|usage_tab\.provider/,
-    );
-    assert.match(html, /usage_tab\.summary\.calls/);
-    assert.match(html, /usage_tab\.summary\.tokens/);
-  });
-
-  void it("shows No limit once for a This Mac run without plan shares", () => {
+  void it("shows No limit once for a This Mac run with no limit", () => {
     const html = renderSummary(
       { execution_budget: budget({ uncapped: true, total_cents: 100_000_000 }) },
       true,
@@ -203,24 +194,5 @@ void describe("Summary budget tiles", () => {
     assert.equal(html.match(/submit\.v2\.optimizer\.budget\.no_limit/g)?.length, 1);
     assert.doesNotMatch(html, /submit\.budget\.uncapped_short/);
     assert.doesNotMatch(html, /usage_tab\.summary\.(reserved|available)/);
-  });
-});
-
-void describe("PlanShareBars", () => {
-  void it("draws one bar per share and marks the share that stopped the run", async () => {
-    const { PlanShareBars } = await import("./PlanShareBars");
-    const html = renderToStaticMarkup(
-      <PlanShareBars
-        shares={[
-          { cli: "codex", limit: "weekly", percent: 20, used_percent: 5, stopped: false },
-          { cli: "claude", limit: "model:opus", percent: 10, used_percent: 12, stopped: true },
-        ]}
-      />,
-    );
-    assert.equal(count(html, /role="progressbar"/g), 2);
-    assert.match(html, /aria-valuemax="20" aria-valuenow="5"/);
-    assert.equal(count(html, /usage_tab\.plan_share\.stopped_badge/g), 1);
-    assert.equal(count(html, /usage_tab\.plan_share\.stopped</g), 1);
-    assert.equal(count(html, /bg-destructive/g), 1);
   });
 });

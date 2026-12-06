@@ -8,7 +8,7 @@ bare ``python3 -c`` before it sends the image a request it might not understand.
 # carries the optimizer itself, so this is the only contract the two share; bump
 # it whenever either shape changes, even by an added field: the image silently
 # drops a field its models do not know (``test_sandbox_protocol`` pins the shapes).
-SANDBOX_PROTOCOL = 32
+SANDBOX_PROTOCOL = 33
 
 # Only the current protocol is readable: every older image must be rebuilt. The
 # notes below record what each older protocol added. Protocol 13 added
@@ -96,7 +96,11 @@ SANDBOX_PROTOCOL = 32
 # Protocol 32 (SKY-1121) removes the ShinkaEvolve ``editor`` setting. An image
 # at 31 still carries the old settings model with ``editor``, so the worker
 # reads no image before 32.
-READABLE_PROTOCOLS = frozenset({SANDBOX_PROTOCOL})
+# Protocol 33 (SKY-1144) removes ``plan_shares``. A request without it
+# validates on an image at 32, whose field defaults to no share and which no
+# image reads, so an image at 32 runs the request the same way and stays
+# readable.
+READABLE_PROTOCOLS = frozenset({32, SANDBOX_PROTOCOL})
 
 # The first protocol whose image writes the run end verdict of ``[outcome]``.
 # A later bump that keeps the verdict must not refuse the images at this one.
