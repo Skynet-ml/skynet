@@ -834,7 +834,8 @@ bsd_modes="$(PATH="$tmp/bsd-bin:$PATH" bash -c '
   source "$1"
   _file_mode /x/setgid
   _file_mode /x/sticky
-  if _file_mode /x/missing; then echo missing-ok; else echo missing-failed; fi
-' _ "$repo_root/infra/terraform/scripts/image-key.sh" 2>/dev/null)"
-[[ "$bsd_modes" == $'6044\n1755\nmissing-failed' ]] || fail "BSD stat modes: $bsd_modes"
+  if err="$(_file_mode /x/missing 2>&1 >/dev/null)"; then echo missing-ok; else echo "missing-failed:$err"; fi
+' _ "$repo_root/infra/terraform/scripts/image-key.sh")"
+[[ "$bsd_modes" == $'6044\n1755\nmissing-failed:stat: No such file or directory' ]] ||
+  fail "BSD stat modes: $bsd_modes"
 printf '%s\n' 'image-key tests passed'
