@@ -185,3 +185,78 @@ def test_two_pages_that_lock_a_new_chat_at_once_get_one_lease(database: Engine) 
         row = session.get(SetupDraftModel, ("alice", _CHAT))
         assert row is not None
         assert row.lock_client_id in holders
+
+
+def test_two_pages_that_lock_an_existing_free_row_at_once_get_one_lease(
+    database: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both lock calls wait after their locked read; the row lock lets only one page take the free lease."""
+    app = _app(database)
+    assert (
+        TestClient(app).put(_PATH, json=_BODY, params={"base_revision": 0, "conversation_id": _CHAT}).status_code == 200
+    )
+    # Without the row lock both calls read a free lease here and both take it.
+    barrier = threading.Barrier(2, timeout=1)
+
+    class GatedSession(Session):
+        """Session that holds each locked read until both calls made one."""
+
+        def get(self, *args, **kwargs):
+            """Read the row, then wait for the other call's read.
+
+            Args:
+                *args: Passed to ``Session.get``.
+                **kwargs: Passed to ``Session.get``.
+
+            Returns:
+                The row, or ``None``.
+            """
+            row = super().get(*args, **kwargs)
+            if "with_for_update" in kwargs:
+                with contextlib.suppress(threading.BrokenBarrierError):
+                    barrier.wait()
+            return row
+
+    monkeypatch.setattr(setup_draft, "Session", GatedSession)
+    results: dict[str, dict] = {}
+
+    def lock(client_id: str) -> None:
+        """Ask for the lease.
+
+        Args:
+            client_id: The page.
+        """
+        results[client_id] = TestClient(app).post(_LOCK, json={"conversation_id": _CHAT, "client_id": client_id}).json()
+
+    threads = [threading.Thread(target=lock, args=(page,)) for page in ("page-a", "page-b")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert sorted(result["held"] for result in results.values()) == [False, True]
+    assert len({result["holder"] for result in results.values()}) == 1
+
+
+def test_a_page_take_over_on_a_cached_row_cannot_move_the_agent_lease(database: Engine) -> None:
+    """The locked read refreshes a row the session already holds, so it sees the agent's new lease."""
+    app = _app(database)
+    assert (
+        TestClient(app).put(_PATH, json=_BODY, params={"base_revision": 0, "conversation_id": _CHAT}).status_code == 200
+    )
+    with Session(database) as session:
+        cached = session.get(SetupDraftModel, ("alice", _CHAT))
+        assert cached is not None
+        assert cached.lock_client_id is None
+        setup_draft.hold_agent_setup_lock(database, _CHAT, 60)
+
+        row, held = setup_draft._take_lease(session, "alice", _CHAT, "page-a", 30, take_over=True)
+
+        assert held is False
+        assert row is not None
+        assert row.lock_client_id == setup_draft.AGENT_CLIENT_ID
+        session.commit()
+    with Session(database) as session:
+        stored = session.get(SetupDraftModel, ("alice", _CHAT))
+        assert stored is not None
+        assert stored.lock_client_id == setup_draft.AGENT_CLIENT_ID

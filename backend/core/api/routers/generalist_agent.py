@@ -112,7 +112,12 @@ from .chat_media import (
     media_copy_bytes,
 )
 from .connectors import connector_secret
-from .setup_draft import hold_agent_setup_lock, release_agent_setup_lock
+from .setup_draft import (
+    AGENT_SETUP_LEASE_SECONDS,
+    SETUP_DRAFT_WRITE_TOOLS,
+    hold_agent_setup_lock,
+    release_agent_setup_lock,
+)
 
 logger = logging.getLogger(__name__)
 # A suggestion has a larger prompt than a thinking label, and on a CLI engine a
@@ -125,8 +130,6 @@ _SUGGEST_TIMEOUT_SECONDS = 30.0
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
 TITLE_MAX_CHARS = 40
-# The heartbeat renews the agent's setup lease; the margin covers one late beat.
-AGENT_SETUP_LEASE_SECONDS = ACTIVITY_BEAT_SECONDS + 30
 # Composer blocks for attached files and long pastes (frontend
 # ``shared/ui/agent/pasted-text.ts``); their bodies are not the user's words.
 _COMPOSER_BLOCK_RE = re.compile(
@@ -1292,24 +1295,26 @@ async def _wrap_with_persistence(
     # threads that a cancel does not stop, so this lock orders them, and a renew
     # that starts after the release writes nothing.
     lease_lock = threading.Lock()
-    lease_held = False
+    lease_started = False
     lease_closed = False
 
     def _hold_lease_sync() -> None:
         """Take or renew the agent's setup lease unless the turn released it."""
-        nonlocal lease_held
         with lease_lock:
             if lease_closed or conversation_id is None:
                 return
             hold_agent_setup_lock(job_store.engine, conversation_id, AGENT_SETUP_LEASE_SECONDS)
-            lease_held = True
 
     def _release_lease_sync() -> None:
-        """Release the agent's setup lease once; later renews write nothing."""
+        """Release the agent's setup lease once; later renews write nothing.
+
+        It runs also when the first hold failed, because the tool's own draft
+        write takes the agent's lease too.
+        """
         nonlocal lease_closed
         with lease_lock:
             lease_closed = True
-            if lease_held and conversation_id is not None:
+            if conversation_id is not None:
                 release_agent_setup_lock(job_store.engine, conversation_id)
 
     async def _hold_lease() -> None:
@@ -1350,7 +1355,7 @@ async def _wrap_with_persistence(
         while True:
             await asyncio.sleep(ACTIVITY_BEAT_SECONDS)
             await _mark(activity_state)
-            if lease_held:
+            if lease_started:
                 await _hold_lease()
 
     async def _settle() -> None:
@@ -1358,7 +1363,9 @@ async def _wrap_with_persistence(
         nonlocal tracking
         if beat_task is not None:
             beat_task.cancel()
-        if lease_held and not lease_closed:
+        # A cancel can land while the first hold still runs in its thread, so
+        # the release keys on the start: it waits for that hold, then frees it.
+        if lease_started and not lease_closed:
             try:
                 await _finish_in_thread(_release_lease_sync)
             except Exception:
@@ -1457,6 +1464,11 @@ async def _wrap_with_persistence(
                     event = {**event, "data": {**data, "message_id": steer_id}}
             elif name == "tool_start":
                 tid = str(data.get("id", ""))
+                # The tool's thread may write before this hold lands; its write
+                # takes the agent's lease too, and this turn renews and frees it.
+                if data.get("tool") in SETUP_DRAFT_WRITE_TOOLS and not lease_started and job_store is not None:
+                    lease_started = True
+                    await _hold_lease()
                 if tid:
                     tool_calls[tid] = {
                         "id": tid,
@@ -1479,9 +1491,6 @@ async def _wrap_with_persistence(
                     payload["result"] = result
                     existing["payload"] = payload
                     _merge_wizard_patch(wizard_state_after, result)
-                    patch = result.get("wizard_state") if isinstance(result, dict) else None
-                    if patch and isinstance(patch, dict) and not lease_held and job_store is not None:
-                        await _hold_lease()
             elif name == "done":
                 final_text = data.get("assistant_message")
                 content = final_text if isinstance(final_text, str) and final_text else "".join(assistant_buf)
