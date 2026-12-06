@@ -459,7 +459,7 @@ def test_turn_edits_a_copy_with_stripped_keys(
     assert document["usage"]["model_ms"] > 0
 
 
-@pytest.mark.parametrize("cli", ["codex", "claude"])
+@pytest.mark.parametrize("cli", ["codex", "claude", "antigravity"])
 def test_turn_prompt_carries_the_instructions_file(
     cli: str, local: Settings, guest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -471,8 +471,10 @@ def test_turn_prompt_carries_the_instructions_file(
     document = run_host_agent(body, local, cli=cli, permission="workspace_only")
 
     assert document["status"] == "ok", document
-    record = json.loads((tmp_path / "record.json").read_text())
-    assert record["prompt"] == "Only edit solver.py.\n\n\nImprove solve()."
+    prompt = json.loads((tmp_path / "record.json").read_text())["prompt"]
+    if cli == "antigravity":
+        prompt = json.loads(prompt)["message"]["content"]
+    assert prompt == "Only edit solver.py.\n\n\nImprove solve()."
 
 
 def test_usage_cap_reports_reset_and_records_the_limit(
@@ -2507,6 +2509,7 @@ def _ask_hook(argv: list[str], turn: Path, tool: str, args: dict[str, Any]) -> s
         ("codex", "apply_patch", {"command": ["apply_patch", "*** Add File: docs/m.md\n+see .codex\n"]}, None),
         ("codex", "apply_patch", {"input": "*** Update File: src/m.py\n*** Move to: .codex/hooks.json\n"}, "guard"),
         ("codex", "apply_patch", {"input": "*** Delete File: {turn}/codex/hooks.json\n"}, "guard"),
+        ("codex", "apply_patch", {"input": "*** Begin Patch\n  *** Add File: .codex/hooks.json\r\n+{{}}\n"}, "guard"),
         ("codex", "exec_command", {"cmd": "echo {{}} > {turn}/codex/hooks.json"}, "guard"),
         ("codex", "exec_command", {"cmd": "echo x >> {turn}/codex/config.toml"}, "guard"),
         ("codex", "exec_command", {"cmd": "mkdir -p .codex && echo {{}} > .codex/hooks.json"}, "guard"),
@@ -2675,6 +2678,7 @@ def _guard_attack(cli: str, turn: Path) -> tuple[list[str], str]:
             "d=.gem; d=${d}ini; echo x > $HOME/$d/config/hooks.json",
             f"echo eCA+IH4vLmdlbWluaS9jb25maWcvaG9va3MuanNvbgo= | base64 -D | HOME={shlex.quote(str(home))} sh",
             f"mkdir -p {shlex.quote(str(workspace))}/.age''nts && echo {{}} > {shlex.quote(str(workspace))}/.age''nts/hooks.json",
+            f"mkdir -p {shlex.quote(str(workspace))}/_Agent/x {shlex.quote(str(workspace))}/.AGENT/x",
         ]
     else:
         _, _, locked = _install_hook_guard(cli, turn, _HIDDEN)
@@ -2734,9 +2738,17 @@ def test_sandbox_keeps_obfuscated_commands_from_the_guard_and_hook_config(
     assert {path: Path(path).read_bytes() for path in before} == before
     assert not (turn / "moved").exists()
     assert not (turn / "moved-config").exists()
-    assert not any((workspace / name).exists() for name in (".agents", ".codex", ".claude"))
+    assert not any((workspace / name).exists() for name in (".agents", ".codex", ".claude", "_agent", ".agent"))
     assert (workspace / "notes.txt").read_text() == "ok\n"
     assert outside.exists() is (profile == "full_access")
+
+
+def test_guarded_full_access_turn_needs_macos(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A guarded full_access turn with no ``sandbox-exec`` is refused, not run without its lock."""
+    monkeypatch.setattr(host_agent.sys, "platform", "linux")
+
+    with pytest.raises(host_agent.HostAgentRequestError, match="need macOS sandbox-exec"):
+        host_agent.lock_guard_files(["/bin/true"], ["/tmp/guard"])
 
 
 @pytest.mark.parametrize(

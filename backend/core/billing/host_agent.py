@@ -1,7 +1,7 @@
 """Parent side of a host-CLI proposer turn, run on the user's own subscription.
 
-In local mode a black-box proposer can be the user's own coding CLI (Codex
-or Claude Code). The sandbox never reaches the CLI itself. Its shim
+In local mode a black-box proposer can be the user's own coding CLI (Codex,
+Claude Code or Antigravity). The sandbox never reaches the CLI itself. Its shim
 (:mod:`core.worker.host_agent_shim`) sends the workspace to the gateway's
 ``/v1/_host_agent`` capability. This module unpacks that archive into a fresh
 copy under ``local_state_dir``, runs the CLI there with provider API keys
@@ -14,7 +14,11 @@ only the token minted for that proposer reaches the capability. Agent config
 in the copy (``.claude/``, ``.codex/``, ``.factory/``, MCP files) is removed
 before the CLI starts, and a ``workspace_only`` turn runs under a macOS
 ``sandbox-exec`` profile that denies reads and writes in the user's home
-except the turn's own directory and the CLI's install paths. A codex turn's
+except the turn's own directory and the CLI's install paths. A guarded
+``full_access`` turn runs under a profile that keeps only the guard and config
+files from writes; with no ``sandbox-exec`` it is refused, not run unguarded.
+The case-insensitive macOS volume makes those rules hold for every spelling
+of a name. A codex turn's
 login copy holds only placeholders; its model calls go through a per-turn
 loopback proxy (:mod:`core.billing.codex_auth_proxy`) that adds the real token.
 
@@ -313,7 +317,7 @@ try:
             headers = [
                 line.split(":", 1)[1].strip()
                 for text in strings(value)
-                for line in text.splitlines()
+                for line in (raw_line.strip() for raw_line in text.splitlines())
                 if line.startswith(("*** Add File:", "*** Update File:", "*** Delete File:", "*** Move to:"))
             ]
             paths += [local(text) for text in headers]
@@ -325,6 +329,7 @@ try:
     # The turn's own folder may hold a config name, so only the part below it counts.
     for root in sorted(spec["turn"], key=len, reverse=True):
         named = [text.replace(root, "/") for text in named]
+    # A substring match on purpose: ``-t.codex`` names the folder with no separator before it.
     if spelled or any(under(path, spec["protected"]) for path in paths) or any(
         name in text for text in named for name in spec["names"]
     ):

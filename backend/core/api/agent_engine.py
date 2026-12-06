@@ -4,8 +4,7 @@ Hosted mode always runs on OpenRouter. Local mode runs agent turns on the
 first ready subscription CLI. With no ready CLI, the turn keeps its empty
 pick, and the model router runs it on an available OpenRouter route or
 refuses it. A CLI engine never falls back to OpenRouter. In local mode an
-optimization proposer with no CLI pick follows the same engine CLI when that
-CLI can run a host proposer.
+optimization proposer with no CLI pick follows the same engine CLI.
 """
 
 from __future__ import annotations
