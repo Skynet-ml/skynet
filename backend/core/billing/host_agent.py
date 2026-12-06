@@ -75,7 +75,7 @@ from ..local.cli_probe import cli_binary, codex_subscription_login, read_cli_lim
 from ..service_gateway.optimization.blackbox import harness_bridge
 from ..worker.host_agent_shim import INSTRUCTIONS_FILES, excluded_path
 from .cli_dispatch import estimate_list_usd, metered_call, model_list_prices, usage_list_usd
-from .cli_runners import _int, claude_cache_writes, limit_error
+from .cli_runners import claude_cache_writes, limit_error, token_count
 from .codex_auth_proxy import CodexAuthProxy, jwt_claims, placeholder_login, real_account
 from .model_dispatch import ModelHTTPResult
 from .model_gateway import ROUTE_KEY, ModelGateway
@@ -1498,9 +1498,9 @@ def parse_cli_output(cli: CliProvider, stdout: str) -> tuple[str, dict[str, Any]
         found_usage = result.get("usage")
         usage = found_usage if isinstance(found_usage, dict) else {}
         # agy's ``input_tokens`` leaves out the cached part; ``output_tokens`` holds the thinking.
-        cache_read = _int(usage.get("cache_read_tokens"))
-        prompt_tokens = _int(usage.get("input_tokens")) + cache_read
-        completion_tokens = _int(usage.get("output_tokens"))
+        cache_read = token_count(usage.get("cache_read_tokens"))
+        prompt_tokens = token_count(usage.get("input_tokens")) + cache_read
+        completion_tokens = token_count(usage.get("output_tokens"))
         duration = result.get("duration_seconds")
         model_ms = (
             int(duration * 1000)

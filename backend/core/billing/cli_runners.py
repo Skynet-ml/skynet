@@ -223,7 +223,7 @@ def _failure(provider: str, text: str) -> Exception:
     return CliRunError(provider, message, transient=bool(_TRANSIENT_TEXT.search(text)))
 
 
-def _int(value: Any) -> int:
+def token_count(value: Any) -> int:
     """Return a non-negative token count, or 0 when ``value`` is not one."""
     return int(value) if isinstance(value, int | float) and not isinstance(value, bool) and value > 0 else 0
 
@@ -239,11 +239,11 @@ def claude_cache_writes(usage: Mapping[str, Any]) -> tuple[int, int]:
     """
     # Claude Code splits cache writes by lifetime when it can; else it gives one total.
     creation = found if isinstance(found := usage.get("cache_creation"), dict) else {}
-    write_5m = _int(creation.get("ephemeral_5m_input_tokens"))
-    write_1h = _int(creation.get("ephemeral_1h_input_tokens"))
+    write_5m = token_count(creation.get("ephemeral_5m_input_tokens"))
+    write_1h = token_count(creation.get("ephemeral_1h_input_tokens"))
     if write_5m + write_1h == 0:
         # The total counts as 1-hour writes, since Skynet marks its prompt with ttl 1h.
-        write_1h = _int(usage.get("cache_creation_input_tokens"))
+        write_1h = token_count(usage.get("cache_creation_input_tokens"))
     return write_5m, write_1h
 
 
@@ -535,19 +535,19 @@ def run_claude(
     text = json.dumps(structured) if structured is not None else str(raw.get("result") or "")
     usage = found if isinstance(found := raw.get("usage"), dict) else {}
     prompt_tokens = (
-        _int(usage.get("input_tokens"))
-        + _int(usage.get("cache_read_input_tokens"))
-        + _int(usage.get("cache_creation_input_tokens"))
+        token_count(usage.get("input_tokens"))
+        + token_count(usage.get("cache_read_input_tokens"))
+        + token_count(usage.get("cache_creation_input_tokens"))
     )
     write_5m, write_1h = claude_cache_writes(usage)
     api_ms = raw.get("duration_api_ms")
     return CliCompletion(
         text=text,
         prompt_tokens=prompt_tokens,
-        completion_tokens=_int(usage.get("output_tokens")),
-        model_ms=_int(api_ms) if isinstance(api_ms, int | float) and api_ms > 0 else None,
+        completion_tokens=token_count(usage.get("output_tokens")),
+        model_ms=token_count(api_ms) if isinstance(api_ms, int | float) and api_ms > 0 else None,
         raw=raw,
-        cache_read_tokens=_int(usage.get("cache_read_input_tokens")),
+        cache_read_tokens=token_count(usage.get("cache_read_input_tokens")),
         cache_write_5m_tokens=write_5m,
         cache_write_1h_tokens=write_1h,
     )
@@ -680,10 +680,10 @@ class _CodexTurn:
             elif self.stream_answer:
                 self._send("content", str(params.get("delta") or ""))
         elif method == "item/reasoning/summaryTextDelta":
-            part = ("summary", str(params.get("itemId")), _int(params.get("summaryIndex")))
+            part = ("summary", str(params.get("itemId")), token_count(params.get("summaryIndex")))
             self._send_reasoning(part, str(params.get("delta") or ""))
         elif method == "item/reasoning/textDelta":
-            part = ("text", str(params.get("itemId")), _int(params.get("contentIndex")))
+            part = ("text", str(params.get("itemId")), token_count(params.get("contentIndex")))
             self._send_reasoning(part, str(params.get("delta") or ""))
         elif method == "item/completed" and item.get("type") == "agentMessage":
             if str(item.get("id")) not in self.commentary:
@@ -801,12 +801,12 @@ def _codex_turn(
     usage = state.usage
     return CliCompletion(
         text=state.answer,
-        prompt_tokens=_int(usage.get("inputTokens")),
-        completion_tokens=_int(usage.get("outputTokens")),
+        prompt_tokens=token_count(usage.get("inputTokens")),
+        completion_tokens=token_count(usage.get("outputTokens")),
         model_ms=round((times["finished"] - times.get("started", times["finished"])) * 1000),
         raw={"usage": usage},
         # inputTokens already counts the cached part; the app server reports no cache writes.
-        cache_read_tokens=min(_int(usage.get("cachedInputTokens")), _int(usage.get("inputTokens"))),
+        cache_read_tokens=min(token_count(usage.get("cachedInputTokens")), token_count(usage.get("inputTokens"))),
     )
 
 
@@ -944,13 +944,13 @@ def run_antigravity(
     usage: Mapping[str, Any] = usage_event if isinstance(usage_event, dict) else {}
     # agy's ``input_tokens`` leaves out the cached part (``total_tokens`` is
     # input plus output), and ``output_tokens`` already holds the thinking tokens.
-    cache_read = _int(usage.get("cache_read_tokens"))
-    prompt_tokens = _int(usage.get("input_tokens")) + cache_read
+    cache_read = token_count(usage.get("cache_read_tokens"))
+    prompt_tokens = token_count(usage.get("input_tokens")) + cache_read
     seconds = raw.get("duration_seconds")
     return CliCompletion(
         text=text,
         prompt_tokens=prompt_tokens,
-        completion_tokens=_int(usage.get("output_tokens")),
+        completion_tokens=token_count(usage.get("output_tokens")),
         model_ms=int(seconds * 1000)
         if isinstance(seconds, int | float) and not isinstance(seconds, bool) and seconds > 0
         else None,

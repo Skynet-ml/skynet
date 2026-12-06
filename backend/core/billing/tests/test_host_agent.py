@@ -1353,17 +1353,28 @@ def test_workspace_only_cannot_reach_local_sockets_or_launchctl(tmp_path: Path) 
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Seatbelt is macOS only")
-def test_guard_lock_profile_cannot_run_launchctl() -> None:
-    """The profile that locks the guard files also keeps launchd out of reach, as the turn profile does."""
-    launchctl = subprocess.run(
-        host_agent.lock_guard_files(["/bin/launchctl", "version"], []),
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
+@pytest.mark.parametrize("argv", [["/bin/launchctl", "version"], ["/usr/bin/crontab", "-l"], ["/usr/bin/atq"]])
+def test_guard_lock_profile_cannot_start_jobs_outside_the_sandbox(tmp_path: Path, argv: list[str]) -> None:
+    """Neither turn profile can run launchctl, cron or at, which start jobs outside the sandbox.
 
-    assert launchctl.returncode != 0
+    The profiles deny launchctl by path. cron and at need setuid tools to
+    write their job tables, and macOS does not let a sandboxed process run a
+    setuid tool.
+
+    Args:
+        tmp_path: Turn parent.
+        argv: The command that would start a job.
+    """
+    turn = tmp_path / "turn"
+    turn.mkdir()
+    for wrapped in (
+        host_agent.lock_guard_files(argv, []),
+        host_agent.confine(argv, home=tmp_path, writable=[str(turn)], readable=[]),
+    ):
+        completed = subprocess.run(wrapped, capture_output=True, text=True, timeout=30, check=False)
+
+        assert completed.returncode != 0
+        assert "Operation not permitted" in completed.stderr
 
 
 def test_timeout_kills_a_marked_process_that_left_the_turn(tmp_path: Path) -> None:
