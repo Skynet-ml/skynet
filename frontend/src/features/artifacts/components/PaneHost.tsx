@@ -319,6 +319,11 @@ export function PaneHost({
   // applies once, so a later pick of that chat from a blank chat resets.
   const chatNow = React.useRef(chatKey);
   const adoptedNow = React.useRef<string | null>(null);
+  // The empty-tab ask actions that already sent their paid agent turn in this chat. The pane
+  // keeps them, so a tab switch or the chat's adoption does not enable a button again (SKY-1154).
+  const askedNow = React.useRef<ReadonlySet<string>>(new Set());
+  const [asked, setAsked] = React.useState(askedNow.current);
+  const [paneChat, setPaneChat] = React.useState(0);
   React.useLayoutEffect(() => {
     if (chatNow.current === chatKey) return;
     const adopt =
@@ -338,6 +343,9 @@ export function PaneHost({
     setPreviewId(null);
     setRestored(null);
     setSetupLaunch(0);
+    askedNow.current = new Set();
+    setAsked(askedNow.current);
+    setPaneChat((n) => n + 1);
     dispatch({ type: "reset" });
     // The restore can run in this same commit, before the render that follows the reset.
     paneNow.current = { ...paneNow.current, tabs: [], selected: CHANGES_TAB };
@@ -416,6 +424,15 @@ export function PaneHost({
   const ctx: TabContext = {
     changes,
     conversationId,
+    chatKey,
+    paneChat,
+    asked,
+    markAsked: (id) => {
+      if (askedNow.current.has(id)) return false;
+      askedNow.current = new Set(askedNow.current).add(id);
+      setAsked(askedNow.current);
+      return true;
+    },
     background,
     jobDetail,
     setJobDetail,

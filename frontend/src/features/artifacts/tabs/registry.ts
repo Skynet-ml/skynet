@@ -331,6 +331,14 @@ export interface TabContext {
   changes: React.ReactNode;
   /** The chat whose jobs and runs the Tasks tab lists. */
   conversationId: string | null;
+  /** The chat that the pane shows, local or hosted; null for a blank chat. */
+  chatKey: string | null;
+  /** Changes on each chat change, but not when a blank chat becomes a chat on its first turn. */
+  paneChat: number;
+  /** The empty-tab ask actions that already sent their agent turn in this chat. */
+  asked: ReadonlySet<string>;
+  /** Mark one ask action as sent; false when it was sent before. */
+  markAsked: (id: string) => boolean;
   background: ArtifactJobsState;
   /** The job whose details the Tasks tab shows. */
   jobDetail: string | null;

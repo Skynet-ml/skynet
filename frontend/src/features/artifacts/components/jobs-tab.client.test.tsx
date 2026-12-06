@@ -99,12 +99,15 @@ let messageStatus = 200;
 // The library reads stay pending unless a test sets this; a failed read answers 500.
 let libraryReads: "pending" | "ok" | "fail" = "pending";
 let listsFail = false;
+// Only the workspace artifacts read fails; the library and shares reads follow libraryReads.
+let artifactsFail = false;
 let output = { text: "", offset: 0, next_offset: 0, total: 0 };
 async function route(url: string, init: RequestInit): Promise<Response> {
   const method = init.method ?? "GET";
   calls.push({ url, method, body: typeof init.body === "string" ? init.body : undefined });
   const path = new URL(url, "https://example.test").pathname;
   const fail = () => Response.json({ code: "internal" }, { status: 500 });
+  if (artifactsFail && /\/artifacts$/.test(path) && !path.includes("/conversations/")) return fail();
   if (/\/(artifact-library|artifact-library\/shares\/received|artifacts)$/.test(path) && !path.includes("/conversations/")) {
     if (libraryReads === "ok") return Response.json([]);
     if (libraryReads === "fail") return fail();
@@ -134,6 +137,7 @@ afterEach(() => {
   messageStatus = 200;
   libraryReads = "pending";
   listsFail = false;
+  artifactsFail = false;
   output = { text: "", offset: 0, next_offset: 0, total: 0 };
   mock.timers.reset();
 });
@@ -153,6 +157,7 @@ const {
   JOBS_POLL_MS,
   TASK_SORT_KEY,
 } = await import("../hooks/use-artifact-jobs");
+const { useUiLibrary, CONVERSATIONS_CHANGED_EVENT } = await import("../hooks/use-artifacts");
 const { ArtifactJobCard } = await import("../../agent-panel/components/ArtifactJobCard");
 const { formatMsg, msg } = await import("@/shared/lib/messages");
 const { getActiveIntlLocale } = await import("@/shared/lib/runtime-locale");
@@ -257,6 +262,9 @@ void it("lists the chat's jobs and runs in one list, each with a kind chip, and 
   const chip = (sel: string) => view.host.querySelector(`${sel} [data-kind-chip]`)?.textContent;
   assert.equal(chip('[data-job="j1"]'), msg("artifacts.jobs_tab.chip.job"));
   assert.equal(chip('[data-run="r1"]'), msg("artifacts.jobs_tab.chip.optimization"));
+  // Only an agent job takes a message, so each job row also says Agent or Script.
+  assert.equal(view.host.querySelector('[data-job="j1"] [data-job-kind]')?.textContent, msg("artifacts.jobs_tab.chip.script"));
+  assert.equal(view.host.querySelector("[data-run=\"r1\"] [data-job-kind]"), null);
   // A run's title opens its detail; a job's title opens the job's details.
   assert.equal(view.host.querySelector('[data-run="r1"] a')?.getAttribute("href"), "/optimizations/r1");
   await act(async () => view.host.querySelector<HTMLButtonElement>('[data-job="j1"] button')!.click());
@@ -409,7 +417,12 @@ void it("gives a new chat a fresh ask button and resets the filter to All", asyn
   const show = async (chat: string) => {
     await act(async () =>
       root.render(
-        <PaneHost changes={<p>{CHANGES}</p>} conversationId={chat} onSendError={(p) => prompts.push(p)} />,
+        <PaneHost
+          changes={<p>{CHANGES}</p>}
+          chatKey={`local:${chat}`}
+          conversationId={chat}
+          onSendError={(p) => prompts.push(p)}
+        />,
       ),
     );
     await flush();
@@ -483,6 +496,84 @@ void it("shows no ask action until the lists load, and a Retry when a read fails
   await flush();
   assert.equal(view.host.querySelector("[data-empty] p")?.textContent, msg("artifacts.library.empty_all.text"));
   assert.deepEqual(prompts, [], "no read state sends a prompt");
+  await view.unmount();
+});
+
+void it("keeps a used ask button disabled when a blank chat becomes a chat and across tab switches", async () => {
+  libraryReads = "ok";
+  const prompts: string[] = [];
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const show = async (chat: string | null) => {
+    await act(async () =>
+      root.render(
+        <PaneHost
+          changes={<p>{CHANGES}</p>}
+          chatKey={chat && `local:${chat}`}
+          adoptedChatKey={chat && `local:${chat}`}
+          conversationId={chat}
+          onSendError={(p) => prompts.push(p)}
+        />,
+      ),
+    );
+    await flush();
+    await flush();
+  };
+  const askButton = () => host.querySelector<HTMLButtonElement>("[data-empty] button");
+  const library = () =>
+    [...host.querySelectorAll<HTMLButtonElement>('[role="group"] button')].find((b) =>
+      b.textContent?.startsWith(msg("artifacts.library.tab")),
+    )!;
+  await show(null);
+  await act(async () => tabButton(host)!.click());
+  await act(async () => askButton()!.click());
+  // The ask creates the chat: the blank chat becomes c1, and it is the same chat.
+  await show("c1");
+  assert.equal(tabButton(host)?.getAttribute("aria-current"), "true");
+  assert.equal(askButton()?.disabled, true, "the adopted chat keeps the used ask button");
+  await act(async () => askButton()!.click());
+  await act(async () => library().click());
+  assert.equal(askButton()?.disabled, false, "the library ask is a separate action");
+  await act(async () => tabButton(host)!.click());
+  assert.equal(askButton()?.disabled, true, "a tab switch does not enable the used ask button");
+  await act(async () => askButton()!.click());
+  assert.deepEqual(prompts, [msg("artifacts.jobs_tab.empty.ask_prompt")]);
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+void it("shows a plain line with no ask action for a hosted chat", async () => {
+  libraryReads = "ok";
+  const prompts: string[] = [];
+  const view = await mount(
+    <PaneHost changes={<p>{CHANGES}</p>} chatKey="hosted:h1" conversationId={null} onSendError={(p) => prompts.push(p)} />,
+  );
+  await act(async () => tabButton(view.host)!.click());
+  // The pane cannot read a hosted chat's tasks, so the tab must not say the chat has none.
+  assert.equal(view.host.querySelector("[data-hosted]")?.textContent, msg("artifacts.jobs_tab.hosted"));
+  assert.equal(view.host.querySelector("[data-empty]"), null);
+  assert.equal(view.host.querySelector("[data-hosted]")?.parentElement?.querySelectorAll("button").length, 0);
+  assert.deepEqual(prompts, []);
+  await view.unmount();
+});
+
+void it("clears a library list's error when a later read of that list succeeds", async () => {
+  libraryReads = "ok";
+  artifactsFail = true;
+  let state: { error: boolean; loaded: boolean } = { error: false, loaded: false };
+  const Probe = () => {
+    const lib = useUiLibrary();
+    state = { error: lib.error, loaded: lib.loaded };
+    return null;
+  };
+  const view = await mount(<Probe />);
+  assert.deepEqual(state, { error: true, loaded: false });
+  artifactsFail = false;
+  // This event reads only the artifacts list again.
+  await act(async () => window.dispatchEvent(new Event(CONVERSATIONS_CHANGED_EVENT)));
+  await flush();
+  assert.deepEqual(state, { error: false, loaded: true });
   await view.unmount();
 });
 

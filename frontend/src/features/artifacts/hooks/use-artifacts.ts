@@ -479,7 +479,7 @@ export interface UiLibrary {
   artifacts: readonly ArtifactSummary[];
   /** Every list read succeeded at least once, so empty lists mean an empty library. */
   loaded: boolean;
-  /** A read failed since the last reload. */
+  /** The last read of a list failed, and no later read of that list succeeded. */
   error: boolean;
   /** Read the lists again. */
   reload: () => void;
@@ -502,13 +502,18 @@ export function useUiLibrary(enabled = true): UiLibrary {
   const [tick, setTick] = React.useState(0);
   const [artifactTick, setArtifactTick] = React.useState(0);
   const [done, setDone] = React.useState({ entries: false, shares: false, artifacts: false });
-  const [error, setError] = React.useState(false);
+  // Each list keeps its own error, so a later good read of one list clears only that list's error.
+  const [failedLists, setFailedLists] = React.useState({ entries: false, shares: false, artifacts: false });
   const reload = React.useCallback(() => {
-    setError(false);
+    setFailedLists({ entries: false, shares: false, artifacts: false });
     setTick((n) => n + 1);
   }, []);
   const reloadArtifacts = React.useCallback(() => setArtifactTick((n) => n + 1), []);
-  const failed = React.useCallback(() => setError(true), []);
+  const failed = React.useCallback(
+    (list: "entries" | "shares" | "artifacts", value: boolean) =>
+      setFailedLists((f) => (f[list] === value ? f : { ...f, [list]: value })),
+    [],
+  );
   React.useEffect(() => {
     if (!enabled) return;
     let live = true;
@@ -516,12 +521,14 @@ export function useUiLibrary(enabled = true): UiLibrary {
       if (!live) return;
       setEntries(list);
       setDone((d) => (d.entries ? d : { ...d, entries: true }));
-    }, () => live && failed());
+      failed("entries", false);
+    }, () => live && failed("entries", true));
     void listReceivedShares().then((list) => {
       if (!live) return;
       setShares(list);
       setDone((d) => (d.shares ? d : { ...d, shares: true }));
-    }, () => live && failed());
+      failed("shares", false);
+    }, () => live && failed("shares", true));
     return () => {
       live = false;
     };
@@ -533,7 +540,8 @@ export function useUiLibrary(enabled = true): UiLibrary {
       if (!live) return;
       setArtifacts(list);
       setDone((d) => (d.artifacts ? d : { ...d, artifacts: true }));
-    }, () => live && failed());
+      failed("artifacts", false);
+    }, () => live && failed("artifacts", true));
     return () => {
       live = false;
     };
@@ -555,5 +563,6 @@ export function useUiLibrary(enabled = true): UiLibrary {
     };
   }, [enabled, reload, reloadArtifacts]);
   const loaded = done.entries && done.shares && done.artifacts;
+  const error = failedLists.entries || failedLists.shares || failedLists.artifacts;
   return { entries, shares, artifacts, loaded, error, reload };
 }

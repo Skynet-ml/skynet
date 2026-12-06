@@ -6,11 +6,10 @@ import { msg } from "@/shared/lib/messages";
 import { Books } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 
-import { EmptyState } from "../components/JobsTab";
 import { LibraryList } from "../components/LibraryList";
 import { ShareNotice } from "../components/ShareNotice";
+import { askAgent, EmptyState } from "./empty-state";
 import type { TabProps, TabView } from "./registry";
-import { askAgent } from "./tasks-tab";
 
 /**
  * The Library tab: the user's UI library and received shares, with a dot for a
@@ -49,18 +48,23 @@ export const libraryTab: TabView = {
         </p>
       );
     }
-    if (none)
+    if (none) {
+      const ask = askAgent(ctx, "library", () => msg("artifacts.library.empty_all.ask_prompt"));
       return (
         <div className="p-3">
-          <EmptyState
-            // A new chat gets a fresh ask button.
-            key={ctx.conversationId ?? "new"}
-            text={msg("artifacts.library.empty_all.text")}
-            action={msg("artifacts.library.empty_all.ask")}
-            onAction={askAgent(ctx, () => msg("artifacts.library.empty_all.ask_prompt"))}
-          />
+          {ask ? (
+            <EmptyState
+              text={msg("artifacts.library.empty_all.text")}
+              action={msg("artifacts.library.empty_all.ask")}
+              onAction={ask}
+              disabled={ctx.asked.has("library")}
+            />
+          ) : (
+            <EmptyState text={msg("artifacts.library.empty_all.text")} />
+          )}
         </div>
       );
+    }
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <LibraryList

@@ -52,6 +52,7 @@ import {
   type ArtifactJob,
   type ChatRun,
 } from "../lib/api";
+import { EmptyState } from "../tabs/empty-state";
 
 type JobStatus = ArtifactJob["status"];
 
@@ -219,6 +220,10 @@ function JobRow({
         </button>
         <Badge variant="secondary" size="sm" data-kind-chip>
           {msg("artifacts.jobs_tab.chip.job")}
+        </Badge>
+        {/* Only an agent job accepts a message, so the row says which kind of job it is. */}
+        <Badge variant="meta" size="sm" data-job-kind={job.kind}>
+          {msg(job.kind === "agent" ? "artifacts.jobs_tab.chip.agent" : "artifacts.jobs_tab.chip.script")}
         </Badge>
         {job.network && (
           <Badge variant="meta" size="sm" title={msg("artifacts.job.network")}>
@@ -539,41 +544,6 @@ function TasksHeader({
 }
 
 /**
- * Show one line and an optional action, which runs once and then disables its button.
- *
- * Args:
- *   text: The line.
- *   action: The button label.
- *   onAction: The action; without it no button shows.
- */
-export function EmptyState({ text, action, onAction }: { text: string; action: string; onAction?: () => void }) {
-  // The ask action sends a paid agent turn, so one empty state sends it once. The ref also stops
-  // a second click that arrives before React renders the disabled button.
-  const [used, setUsed] = React.useState(false);
-  const sent = React.useRef(false);
-  return (
-    <div data-empty className="flex flex-col items-start gap-2 p-1">
-      <p className="text-sm text-muted-foreground">{text}</p>
-      {onAction && (
-        <Button
-          variant="outline"
-          size="xs"
-          disabled={used}
-          onClick={() => {
-            if (sent.current) return;
-            sent.current = true;
-            setUsed(true);
-            onAction();
-          }}
-        >
-          {action}
-        </Button>
-      )}
-    </div>
-  );
-}
-
-/**
  * The Tasks tab (SKY-1069, SKY-1154): the chat's background jobs and its
  * optimization runs in one list, with a kind chip on each row, a kind filter
  * and a sort that the browser saves. A job's details show its state, its end
@@ -586,6 +556,7 @@ export function JobsTab({
   onDetail,
   onChanged,
   onAskAgent,
+  askUsed = false,
   loaded,
   error,
 }: {
@@ -598,6 +569,8 @@ export function JobsTab({
   onChanged: () => void;
   /** Ask the chat's agent to start an optimization; without it the empty list shows no action. */
   onAskAgent?: () => void;
+  /** The ask action already sent its agent turn in this chat. */
+  askUsed?: boolean;
   /** A read of the lists succeeded, so empty lists mean the chat has no tasks. */
   loaded: boolean;
   /** The last read failed. */
@@ -633,11 +606,16 @@ export function JobsTab({
   if (all.length === 0)
     return (
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
-        <EmptyState
-          text={msg("artifacts.jobs_tab.empty.none")}
-          action={msg("artifacts.jobs_tab.empty.ask")}
-          onAction={onAskAgent}
-        />
+        {onAskAgent ? (
+          <EmptyState
+            text={msg("artifacts.jobs_tab.empty.none")}
+            action={msg("artifacts.jobs_tab.empty.ask")}
+            onAction={onAskAgent}
+            disabled={askUsed}
+          />
+        ) : (
+          <EmptyState text={msg("artifacts.jobs_tab.empty.none")} />
+        )}
       </div>
     );
   return (
