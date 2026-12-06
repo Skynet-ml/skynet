@@ -24,6 +24,7 @@ from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
@@ -360,6 +361,8 @@ def test_capability_runs_the_cli_at_the_stored_effort(
         monkeypatch: Pytest fixture for the fake CLI's name.
     """
     monkeypatch.setenv("FAKE_CLI_NAME", cli)
+    # The built-in table lacks the agy Gemini slugs, and a capped turn needs a price (SKY-1144).
+    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: TokenPrices(prompt=1e-6, completion=1e-6))
     model = {
         "codex": "subscription/codex/openai/gpt-6.1-sol",
         "claude": "anthropic/claude-opus-5.5",
@@ -2123,7 +2126,14 @@ def test_antigravity_output_gives_text_tokens_and_errors() -> None:
     text, usage, error = host_agent.parse_cli_output("antigravity", stdout)
 
     assert (text, error) == ("pong\n", None)
-    assert usage == {"prompt_tokens": 5469 + 8689, "completion_tokens": 4, "model_ms": 1476}
+    assert usage == {
+        "prompt_tokens": 5469 + 8689,
+        "completion_tokens": 4,
+        "cache_read_tokens": 8689,
+        "cache_write_5m_tokens": 0,
+        "cache_write_1h_tokens": 0,
+        "model_ms": 1476,
+    }
     error = host_agent.parse_cli_output("antigravity", json.dumps(_AGY_BAD_EFFORT))[2]
     assert error is not None
     assert error.startswith("invalid model selection")

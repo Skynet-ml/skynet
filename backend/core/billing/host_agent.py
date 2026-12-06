@@ -1437,7 +1437,8 @@ def parse_cli_output(cli: CliProvider, stdout: str) -> tuple[str, dict[str, Any]
         text = str(result.get("response") or "")
         usage = result.get("usage") or {}
         # agy's ``input_tokens`` leaves out the cached part; ``output_tokens`` holds the thinking.
-        prompt_tokens = int(usage.get("input_tokens") or 0) + int(usage.get("cache_read_tokens") or 0)
+        cache_read = int(usage.get("cache_read_tokens") or 0)
+        prompt_tokens = int(usage.get("input_tokens") or 0) + cache_read
         completion_tokens = int(usage.get("output_tokens") or 0)
         duration = result.get("duration_seconds")
         model_ms = int(duration * 1000) if isinstance(duration, int | float) else None
