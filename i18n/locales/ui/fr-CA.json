@@ -74,7 +74,6 @@
   "settings.code.markers.color": "Couleur",
   "settings.code.markers.signs": "+/−",
   "settings.code.reset": "Rétablir les valeurs par défaut",
-  "submit.agentic_ide.review.open_on_host": "Ouvrir dans {host}",
   "shared.agent.media_open": "Ouvrir {name}",
   "shared.agent.media_play": "Lire {name}",
   "shared.agent.media_pause": "Mettre {name} en pause",

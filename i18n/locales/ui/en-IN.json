@@ -98,7 +98,6 @@
   "settings.code.markers.color": "Color",
   "settings.code.markers.signs": "+/−",
   "settings.code.reset": "Reset to default",
-  "submit.agentic_ide.review.open_on_host": "Open in {host}",
   "shared.agent.media_open": "Open {name}",
   "shared.agent.media_play": "Play {name}",
   "shared.agent.media_pause": "Pause {name}",

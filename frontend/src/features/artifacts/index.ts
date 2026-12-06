@@ -13,6 +13,7 @@ export {
   SETUP_LAUNCH_EVENT,
   type OpenTab,
   type PaneTabs,
+  type PaneTabsSnapshot,
   type TabKind,
   type TabRequest,
   type TabView,
