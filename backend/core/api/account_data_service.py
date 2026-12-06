@@ -605,11 +605,15 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         for connector in connector_rows
     ]
 
-    draft_row = session.get(SetupDraftModel, username)
-    setup_draft = (
-        None
-        if draft_row is None or draft_row.deleted
-        else {
+    # One draft per chat (SKY-1148); a deleted row is only a mark and holds no setup.
+    draft_rows = session.scalars(
+        select(SetupDraftModel)
+        .where(SetupDraftModel.username == username, SetupDraftModel.deleted.is_(False))
+        .order_by(SetupDraftModel.updated_at, SetupDraftModel.conversation_id)
+    ).all()
+    setup_drafts = [
+        {
+            "conversation_id": draft_row.conversation_id,
             "left_at": draft_row.left_at,
             "values": draft_row.draft_values,
             "chat": draft_row.chat,
@@ -617,7 +621,8 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             "revision": draft_row.revision,
             "updated_at": _iso(draft_row.updated_at),
         }
-    )
+        for draft_row in draft_rows
+    ]
 
     # Metadata only: the export is JSON-shaped, and the user can fetch each
     # file's bytes through the media route while the account exists.
@@ -647,7 +652,7 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         "artifacts": artifacts_out,
         "artifact_library": library_out,
         "artifact_shares": shares_out,
-        "setup_draft": setup_draft,
+        "setup_drafts": setup_drafts,
         "chat_media": chat_media,
         "billing": billing,
         "api_token": api_token,
