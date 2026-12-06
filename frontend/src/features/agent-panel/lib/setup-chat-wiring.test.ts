@@ -476,6 +476,7 @@ test("only a 404 marks a conversation as gone", async () => {
       apiUrl: () => "", apiBase: () => "", fetchWithAuthRetry: respond,
       toSummary: (raw: any) => ({ id: raw.id }), toMessage: (m: unknown) => m,
       notePaneTabs: (...args: unknown[]) => noted.push(args),
+      paneTabsLoadMark: () => "mark",
     })("c1");
   assert.deepEqual(await load(async () => ({ ok: false, status: 404 })), { detail: null, missing: true });
   assert.deepEqual(await load(async () => ({ ok: false, status: 502 })), { detail: null, missing: false });
@@ -485,7 +486,7 @@ test("only a 404 marks a conversation as gone", async () => {
     { detail: { id: "c1", messages: server }, missing: false },
   );
   // Only a load that answers notes the chat's pane tabs (SKY-1150).
-  assert.deepEqual(noted, [["c1", undefined]]);
+  assert.deepEqual(noted, [["c1", undefined, "mark"]]);
 });
 
 function keepWith(

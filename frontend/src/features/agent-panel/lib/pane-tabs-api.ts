@@ -29,7 +29,7 @@ function setStore(next: PaneTabsStore): void {
 interface ChatSaves {
   /** The last tabs the server held: from a load or a saved PATCH. */
   confirmed: { value: unknown } | null;
-  /** The number of the save that `confirmed` came from; 0 for a load. */
+  /** The number of the last save that `confirmed` covers. A load covers every save up to `last`. */
   confirmedSeq: number;
   /** The number of the last save that started. */
   last: number;
@@ -80,18 +80,43 @@ function setEntry(chatKey: string, entry: { value: unknown } | null): void {
   setStore({ ...store, tabs: new Map(store.tabs).set(chatKey, entry.value) });
 }
 
+/** The state of a chat's saves when a load starts; see `paneTabsLoadMark`. */
+export interface PaneTabsLoadMark {
+  /** The number of the last save that had started. */
+  last: number;
+  /** Whether a save was running. */
+  running: boolean;
+}
+
+/**
+ * Mark a chat's saves when a load starts, so the load's answer can tell if it is stale.
+ *
+ * Args:
+ *   chatKey: The chat's source key.
+ *
+ * Returns:
+ *   The mark to pass to `notePaneTabs` with the load's answer.
+ */
+export function paneTabsLoadMark(chatKey: string): PaneTabsLoadMark {
+  const chat = savesOf(chatKey);
+  return { last: chat.last, running: chat.running.size > 0 };
+}
+
 /**
  * Note a chat's saved pane tabs from a conversation load.
  *
  * Args:
  *   chatKey: The chat's source key.
  *   paneTabs: The raw `pane_tabs` value.
+ *   mark: The mark that `paneTabsLoadMark` took when the load started.
  */
-export function notePaneTabs(chatKey: string, paneTabs: unknown): void {
+export function notePaneTabs(chatKey: string, paneTabs: unknown, mark: PaneTabsLoadMark): void {
   const chat = savesOf(chatKey);
-  // A save that has not answered is newer than what this read saw.
-  if (chat.running.size > 0) return;
+  // A save that ran during the read can commit before or after it, so the read may be
+  // older than that save. Only a read with no save around it shows what the server holds.
+  if (mark.running || chat.last !== mark.last || chat.running.size > 0) return;
   chat.confirmed = { value: paneTabs };
+  chat.confirmedSeq = chat.last;
   setEntry(chatKey, chat.confirmed);
 }
 
