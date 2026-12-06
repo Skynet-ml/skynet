@@ -34,7 +34,7 @@ from ...storage.artifacts import ArtifactNotFoundError, ArtifactStore, is_storab
 from ...storage.models import SetupDraftModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..converters import parse_overview
-from ..dataset_access import resolve_effective_role
+from ..dataset_access import dataset_owner, resolve_effective_role
 from ..errors import DomainError
 from . import setup_draft
 from ._helpers import load_job_for_user
@@ -185,7 +185,7 @@ def _declared_metric_models(code: str) -> set[str] | None:
     """
     try:
         tree = ast.parse(code)
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
     names: set[str] = set()
     for node in ast.walk(tree):
@@ -582,6 +582,9 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
         if not is_storable(dataset_id):
             return False
         with Session(job_store.engine) as session:
+            # resolve_effective_role answers owner for an admin even when the id is unknown.
+            if dataset_owner(session, dataset_id) is None:
+                return False
             return resolve_effective_role(session, dataset_id, user) is not None
 
     def _in_workspace(artifact_id: str, username: str) -> bool:

@@ -135,6 +135,9 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> _Stores:
         "resolve_effective_role",
         lambda _s, dataset_id, _u: "owner" if dataset_id in data.datasets else None,
     )
+    monkeypatch.setattr(
+        agent_tabs, "dataset_owner", lambda _s, dataset_id: "alice" if dataset_id in data.datasets else None
+    )
     monkeypatch.setattr(agent_tabs, "ArtifactStore", lambda _engine: _FakeArtifacts(data))
     monkeypatch.setattr(agent_tabs, "load_job_for_user", load_job)
     monkeypatch.setattr(agent_tabs, "lock_setup_draft_row", lambda _session, _username, chat: data.locks.append(chat))
@@ -378,6 +381,13 @@ def test_clone_keeps_the_metric_model_the_code_names_or_cannot_be_read() -> None
     assert _metric_slice("def metric(:\n    return 1", judge) == judge
 
 
+def test_clone_keeps_the_metric_model_of_code_too_deep_to_parse() -> None:
+    """Code that overflows the parser cannot be read, so the clone keeps the stored model, not a 500."""
+    judge = {"name": "anthropic/claude-judge"}
+    assert _metric_slice("x = 1" + "+1" * 100_000, judge) == judge
+    assert _metric_slice("x = " + "-" * 1_000_000 + "1", judge) == judge
+
+
 def test_clone_drops_a_metric_model_named_only_in_a_comment() -> None:
     """A name in a comment is not a ``model=`` declaration, so the metric uses the reflection model."""
     judge = {"name": "anthropic/claude-judge"}
@@ -579,3 +589,10 @@ def test_start_on_a_full_storage_budget_stores_nothing() -> None:
     # row; that row reads as no draft, as on Postgres where it rolls back.
     row = _stored_row(store.engine)
     assert row is None or (row.deleted, row.revision) == (True, 0)
+
+
+def test_open_tab_refuses_an_admin_a_dataset_that_does_not_exist() -> None:
+    """An admin may read every dataset, but a missing one still gets no tab."""
+    client = _sqlite_client(_sqlite_store())
+    response = client.post("/agent/tabs/open", json={"conversation_id": _CHAT, "kind": "data", "ref": "ds-missing"})
+    assert response.json() == {"status": "error", "code": "dataset_not_found"}
