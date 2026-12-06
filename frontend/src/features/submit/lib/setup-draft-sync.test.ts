@@ -39,6 +39,7 @@ const {
   openChatDraft,
   openedDraft,
   retryDelay,
+  withAgentDraftPrefs,
 } = await import("./setup-draft-sync.ts");
 
 const ACCOUNT = "ada";
@@ -479,4 +480,105 @@ test("a reload with no draft read or saved yet keeps the server's fields the pag
   // Another writer saves the chat's first draft.
   await new ChatDraftSync(server, "chat-1", ACCOUNT, "agent").save(named(blank, "agent's setup"));
   assert.equal((await sync.reload(blank, blank))?.task.objective, "agent's setup");
+});
+
+/** A browser window with its own sessionStorage, as a tab has. */
+function fakeTab(storage = new Map<string, string>()) {
+  return Object.assign(new EventTarget(), {
+    storage,
+    sessionStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => void storage.set(key, value),
+      removeItem: (key: string) => void storage.delete(key),
+    },
+  });
+}
+
+/** A fresh copy of the module, as a new page in the tab loads it. */
+let pages = 0;
+async function newPage(tab: ReturnType<typeof fakeTab>) {
+  Object.assign(globalThis, { window: tab });
+  pages += 1;
+  const mod = (await import(
+    `${new URL("./setup-draft-sync.ts", import.meta.url).href}?page=${pages}`
+  )) as typeof import("./setup-draft-sync.ts");
+  return mod.tabWriterId();
+}
+
+test("a tab keeps its writer id across a reload, and a duplicated tab makes its own", async () => {
+  const before = (globalThis as { window?: unknown }).window;
+  try {
+    const tab = fakeTab();
+    const id = await newPage(tab);
+    assert.match(id, /^page-[A-Za-z0-9_-]+$/);
+    // A tab duplicated while the page lives copies a storage with no id.
+    const duplicate = fakeTab(new Map(tab.storage));
+    assert.notEqual(await newPage(duplicate), id);
+    // The page closes for a reload; the next page in the tab reads the id back.
+    tab.dispatchEvent(new Event("pagehide"));
+    assert.equal(await newPage(fakeTab(tab.storage)), id);
+    // A duplicate of the reloaded tab finds no id again.
+    assert.notEqual(await newPage(fakeTab(new Map(tab.storage))), id);
+  } finally {
+    Object.assign(globalThis, { window: before });
+  }
+});
+
+test("a page back from the back-forward cache takes its id out of storage again", async () => {
+  const before = (globalThis as { window?: unknown }).window;
+  try {
+    const tab = fakeTab();
+    const id = await newPage(tab);
+    tab.dispatchEvent(new Event("pagehide"));
+    tab.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+    assert.notEqual(await newPage(fakeTab(new Map(tab.storage))), id);
+  } finally {
+    Object.assign(globalThis, { window: before });
+  }
+});
+
+test("the agent's setup takes the user's level, scorer-run cap and engine", () => {
+  const agent = initialWizardV2State("expert");
+  const next = withAgentDraftPrefs(agent, { level: "standard", maxRuns: 40, engine: "gepa" });
+  assert.equal(next.level, "standard");
+  assert.equal(next.optimizer.budget.max_scorer_runs, 40);
+  assert.equal(next.optimizer.choice, "gepa");
+  // A cap or an engine the agent set stays; a level that did not load yet changes nothing.
+  const set = {
+    ...agent,
+    optimizer: {
+      ...agent.optimizer,
+      choice: "best_of_n" as const,
+      budget: { ...agent.optimizer.budget, max_scorer_runs: 7 },
+    },
+  };
+  const kept = withAgentDraftPrefs(set, { level: null, maxRuns: 40, engine: "gepa" });
+  assert.equal(kept.level, "expert");
+  assert.equal(kept.optimizer.budget.max_scorer_runs, 7);
+  assert.equal(kept.optimizer.choice, "best_of_n");
+});
+
+test("a closing page's save goes out at once on the revision of the save in flight", async () => {
+  const server = new FakeServer();
+  const sync = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-close");
+  await sync.renew();
+  const put = server.put;
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  server.put = async (...args: Parameters<FakeServer["put"]>) => {
+    const slot = await put(...args);
+    if (args[3].seq === 1) await gate;
+    return slot;
+  };
+  const first = sync.save(named(initialWizardV2State(), "first"));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  sync.sendNow(named(initialWizardV2State(), "on close"));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal((await new ChatDraftSync(server, "chat-1", ACCOUNT).load())?.task.objective, "on close");
+  release();
+  assert.equal(await first, "saved");
+  server.put = put;
+  // The page lives on: its next save adopts its own closing save, with no conflict.
+  assert.equal(await sync.save(named(initialWizardV2State(), "after")), "saved");
+  assert.equal((await new ChatDraftSync(server, "chat-1", ACCOUNT).load())?.task.objective, "after");
 });

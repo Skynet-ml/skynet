@@ -1,12 +1,14 @@
+import type { ExperienceLevel } from "@/features/experience";
 import type {
   ServerSetupDraft,
   ServerSetupDraftSlot,
   SetupDraftLock,
   SetupDraftSaveMark,
 } from "@/shared/lib/api";
+import type { OptimizerChoice } from "@/shared/types/unified-run";
 
 import { WIZARD_SESSION_KEY, decodeWizardSession, encodeWizardSession } from "./session-state";
-import { WIZARD_V2_STEPS, type WizardV2State } from "./wizard-v2";
+import { WIZARD_V2_STEPS, presetEngine, withLevel, type WizardV2State } from "./wizard-v2";
 
 /** The server's draft calls of one chat; the app passes the API client, tests pass fakes. */
 export interface ChatDraftServer {
@@ -190,6 +192,88 @@ export function newPageWriter(): string {
   return `page-${random.replace(/[^A-Za-z0-9_-]/g, "")}`.slice(0, 64);
 }
 
+// A reload reads this tab's writer id back from here. The page removes it once
+// read, so a duplicated tab, which copies sessionStorage, makes its own id.
+const TAB_WRITER_KEY = "skynet.setup-draft.writer.v1";
+const WRITER_PATTERN = /^page-[A-Za-z0-9_-]{1,59}$/;
+let tabWriter: string | null = null;
+
+/**
+ * This browser tab's writer id. Every chat view in the tab, and the page
+ * after a reload, uses the same id, so the tab keeps its own edit lease. The
+ * server has no lease release, and a new id would meet the old id's lease
+ * for 30 s.
+ *
+ * Returns:
+ *   The tab's id.
+ */
+export function tabWriterId(): string {
+  if (tabWriter) return tabWriter;
+  const tab = window;
+  let kept: string | null = null;
+  try {
+    kept = tab.sessionStorage.getItem(TAB_WRITER_KEY);
+    tab.sessionStorage.removeItem(TAB_WRITER_KEY);
+  } catch {}
+  const id = kept && WRITER_PATTERN.test(kept) ? kept : newPageWriter();
+  tabWriter = id;
+  tab.addEventListener("pagehide", () => {
+    try {
+      tab.sessionStorage.setItem(TAB_WRITER_KEY, id);
+    } catch {}
+  });
+  // A page back from the back-forward cache lives on, so the id leaves storage again.
+  tab.addEventListener("pageshow", (event) => {
+    if (!event.persisted) return;
+    try {
+      tab.sessionStorage.removeItem(TAB_WRITER_KEY);
+    } catch {}
+  });
+  return id;
+}
+
+// The last save count of each writer in this page. Views of one tab share a
+// writer id, so their counts must keep rising across views.
+const lastSeqs = new Map<string, number>();
+
+function nextSeq(writer: string): number {
+  const seq = (lastSeqs.get(writer) ?? 0) + 1;
+  lastSeqs.set(writer, seq);
+  return seq;
+}
+
+/**
+ * Apply the user's Settings to a setup that the agent made. The agent writes
+ * no level of its own choice, no scorer-run cap and the Auto engine.
+ *
+ * Args:
+ *   state: The agent's setup.
+ *   prefs: The user's level (null while it loads), scorer-run cap and engine.
+ *
+ * Returns:
+ *   The setup with the Settings applied.
+ */
+export function withAgentDraftPrefs(
+  state: WizardV2State,
+  prefs: { level: ExperienceLevel | null; maxRuns: number | null; engine: OptimizerChoice },
+): WizardV2State {
+  let next = prefs.level ? withLevel(state, prefs.level, false) : state;
+  const { budget, choice } = next.optimizer;
+  const engine = presetEngine(choice, prefs.engine);
+  const maxRuns = budget.max_scorer_runs ?? prefs.maxRuns;
+  if (engine || maxRuns !== budget.max_scorer_runs) {
+    next = {
+      ...next,
+      optimizer: {
+        ...next.optimizer,
+        choice: engine ?? choice,
+        budget: { ...budget, max_scorer_runs: maxRuns },
+      },
+    };
+  }
+  return next;
+}
+
 /**
  * The chat's draft body for a wizard state. Secret values stay out, as in
  * `encodeWizardSession`.
@@ -327,18 +411,19 @@ export function openedDraft(
  *   retryMs: The first wait after a failure.
  *
  * Returns:
- *   The lease and the draft, or null when the signal aborted first.
+ *   The lease, the draft and whether the agent made it, or null when the
+ *   signal aborted first.
  */
 export async function openChatDraft(
   sync: ChatDraftSync,
   signal: AbortSignal,
   retryMs = SETUP_OPEN_RETRY_MS,
-): Promise<{ lock: LockView; server: WizardV2State | null } | null> {
+): Promise<{ lock: LockView; server: WizardV2State | null; agentMade: boolean } | null> {
   for (let wait = retryMs; !signal.aborted; wait = Math.min(wait * 2, SETUP_OPEN_RETRY_MAX_MS)) {
     try {
-      const lock = await sync.renew();
+      const lock = await sync.renew(false, signal);
       const server = await sync.load(signal);
-      return signal.aborted ? null : { lock, server };
+      return signal.aborted ? null : { lock, server, agentMade: sync.agentMade };
     } catch {
       await pause(wait, signal);
     }
@@ -366,9 +451,13 @@ export class ChatDraftSync {
   lock: LockView | null = null;
   /** The run started: saves stop, and the draft goes. */
   closed = false;
-  private seq = 0;
-  // Saves whose answer never came (a timeout, a network drop). The server may
-  // still have taken one; a later save that meets it must not see a conflict.
+  /** The last read draft came from the agent: no page save made its revision. */
+  agentMade = false;
+  // Saves sent and not answered yet; a save from a closing page builds on them.
+  private putsInFlight = 0;
+  // Saves whose answer never came (a timeout, a network drop, a closing page's
+  // save). The server may still have taken one; a later save that meets it
+  // must not see a conflict.
   private lostSeqs = new Set<number>();
   private queue: Promise<unknown> = Promise.resolve();
 
@@ -384,7 +473,7 @@ export class ChatDraftSync {
    *   server: The draft calls.
    *   conversationId: The chat.
    *   account: The signed-in account.
-   *   writer: This page's id; a new random id by default.
+   *   writer: This tab's id; a new random id by default.
    *   removeRetryMs: The wait before a delete that met an agent's lease tries again.
    *   timeoutMs: The time limit of each server call.
    */
@@ -423,6 +512,8 @@ export class ChatDraftSync {
     this.revision = slot.revision;
     this.sent = state;
     this.stale = false;
+    // The agent's saves record no writer; a page's save always does.
+    this.agentMade = slot.draft !== null && !slot.writer;
     this.lostSeqs.clear();
     return state;
   }
@@ -451,15 +542,18 @@ export class ChatDraftSync {
   private async write(state: WizardV2State, keepalive: boolean): Promise<SaveResult> {
     if (this.stale) return "conflict";
     if (this.lock !== null && this.lock !== "edit") return "locked";
-    this.seq += 1;
+    const seq = nextSeq(this.writer);
+    this.putsInFlight += 1;
     try {
       const draft = chatDraftOf(this.account, state);
       // A body too large for keepalive goes as a normal request, which the closing page may not outlive.
       const outlivesPage = keepalive && fitsKeepalive(JSON.stringify(draft));
-      const mark = { writer: this.writer, seq: this.seq };
+      const mark = { writer: this.writer, seq };
       const slot = await this.call((s) =>
         this.server.put(this.conversationId, draft, this.revision, mark, outlivesPage, s),
-      );
+      ).finally(() => {
+        this.putsInFlight -= 1;
+      });
       if (!slot.changed) {
         if (slot.writer === this.writer && slot.seq != null && this.lostSeqs.has(slot.seq)) {
           // The newer revision is this page's own lost save: build on it and send again.
@@ -472,7 +566,9 @@ export class ChatDraftSync {
       }
       this.revision = slot.revision;
       this.sent = state;
-      this.lostSeqs.clear();
+      this.agentMade = false;
+      // A later lost save (a closing page's) may still land on top of this one.
+      for (const lost of this.lostSeqs) if (lost <= seq) this.lostSeqs.delete(lost);
       return "saved";
     } catch (err) {
       if (errorCode(err) === SETUP_DRAFT_LOCKED_CODE) {
@@ -480,9 +576,34 @@ export class ChatDraftSync {
         await this.renew().catch(() => undefined);
         return "locked";
       }
-      this.lostSeqs.add(this.seq);
+      this.lostSeqs.add(seq);
       return "failed";
     }
+  }
+
+  /**
+   * Send a closing page's state at once with keepalive, outside the save
+   * queue: a save that waits for its answer must not hold it back. It builds
+   * on the revision that the save in flight makes. The page does not wait
+   * for the answer, so a later save that meets this one adopts it.
+   *
+   * Args:
+   *   state: The state on screen.
+   */
+  sendNow(state: WizardV2State): void {
+    if (this.closed || this.stale || (this.lock !== null && this.lock !== "edit")) return;
+    const draft = chatDraftOf(this.account, state);
+    if (!fitsKeepalive(JSON.stringify(draft))) {
+      // A normal request may not outlive the page, so it keeps its place in the queue.
+      void this.save(state);
+      return;
+    }
+    const seq = nextSeq(this.writer);
+    this.lostSeqs.add(seq);
+    const base = this.revision + this.putsInFlight;
+    void this.server
+      .put(this.conversationId, draft, base, { writer: this.writer, seq }, true)
+      .catch(() => undefined);
   }
 
   /**
@@ -514,32 +635,46 @@ export class ChatDraftSync {
    * edit lease until the turn ends, so a delete that meets it tries again.
    * It deletes the newest draft, also one that the agent saved after this
    * page's last read: the run started from the setup, so no copy stays.
+   * It takes over another tab's lease first; an agent turn's lease stays.
+   *
+   * Args:
+   *   signal: Stops the delete and its tries.
    *
    * Returns:
    *   True when the server deleted the draft.
    */
-  remove(): Promise<boolean> {
+  remove(signal?: AbortSignal): Promise<boolean> {
     this.closed = true;
-    const run = this.queue.then(() => this.deleteDraft());
+    const run = this.queue.then(() => this.deleteDraft(signal));
     this.queue = run.catch(() => undefined);
     return run;
   }
 
-  private async deleteDraft(): Promise<boolean> {
-    for (let tries = 1; ; tries++) {
+  private async deleteDraft(signal?: AbortSignal): Promise<boolean> {
+    await this.renew(true, signal).catch(() => undefined);
+    let readAgain = true;
+    for (let tries = 1; !signal?.aborted; tries++) {
       try {
-        this.revision = (await this.call((s) => this.server.get(this.conversationId, s))).revision;
-        const slot = await this.call((s) =>
-          this.server.delete(this.conversationId, this.revision, this.writer, s),
+        const read = await this.call((s) => this.server.get(this.conversationId, s), signal);
+        this.revision = read.revision;
+        const slot = await this.call(
+          (s) => this.server.delete(this.conversationId, this.revision, this.writer, s),
+          signal,
         );
         this.revision = slot.revision;
-        this.sent = null;
+        // A save landed between the read and the delete: read once more.
+        if (!slot.changed && readAgain) {
+          readAgain = false;
+          continue;
+        }
+        if (slot.changed) this.sent = null;
         return slot.changed;
       } catch (err) {
         if (errorCode(err) !== SETUP_DRAFT_LOCKED_CODE || tries >= SETUP_REMOVE_TRIES) return false;
-        await pause(this.removeRetryMs);
+        await pause(this.removeRetryMs, signal);
       }
     }
+    return false;
   }
 
   /**
@@ -547,13 +682,17 @@ export class ChatDraftSync {
    *
    * Args:
    *   takeOver: Move another tab's lease to this page.
+   *   signal: Aborts the call.
    *
    * Returns:
    *   Who may edit now.
    */
-  async renew(takeOver = false): Promise<LockView> {
+  async renew(takeOver = false, signal?: AbortSignal): Promise<LockView> {
     this.lock = lockView(
-      await this.call((s) => this.server.lock(this.conversationId, this.writer, takeOver, s)),
+      await this.call(
+        (s) => this.server.lock(this.conversationId, this.writer, takeOver, s),
+        signal,
+      ),
     );
     return this.lock;
   }

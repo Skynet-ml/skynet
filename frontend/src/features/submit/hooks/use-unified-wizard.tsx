@@ -108,7 +108,7 @@ import {
   readSessionValue,
 } from "../lib/session-state";
 import { scorerCallsModel } from "../lib/scorer-dependencies";
-import type { LockView } from "../lib/setup-draft-sync";
+import { withAgentDraftPrefs, type LockView } from "../lib/setup-draft-sync";
 import { computeStepIssue, runBlockedReason as blockedReason } from "../lib/step-issue";
 import { canEnterStep, canMoveForward } from "../lib/wizard-steps";
 import { createStepViewTracker } from "../lib/wizard-telemetry";
@@ -902,9 +902,22 @@ export function WizardV2Provider({
   });
   const loadedPresetRef = useRef(false);
   const [draftLoaded, setDraftLoaded] = useState(false);
+  const levelRef = useRef<ExperienceLevel | null>(null);
+  useLayoutEffect(() => {
+    levelRef.current = levelLoaded ? level : null;
+  });
   const loadDraft = useCallback(
-    (next: WizardV2State) => {
+    (loaded: WizardV2State, fromAgent?: boolean) => {
       loadedPresetRef.current = true;
+      // The agent's setup does not carry the user's Settings; a level that
+      // loads later reaches it through the level effect.
+      const next = fromAgent
+        ? withAgentDraftPrefs(loaded, {
+            level: levelRef.current,
+            maxRuns: readPref("optimizerMaxRuns"),
+            engine: readPref("optimizerEngine"),
+          })
+        : loaded;
       dispatch({ type: "load", state: next });
       // The draft holds its own "No limit" choice, so the This Mac default does not apply to it.
       markRestored();
@@ -988,6 +1001,7 @@ export function WizardV2Provider({
     reloadDraft,
     takeOver,
     remove: removeDraft,
+    noteAgentWrite,
     prepareLaunch,
   } = draft;
   const wizardCtx = useWizardStateOptional();
@@ -1125,7 +1139,7 @@ export function WizardV2Provider({
   const submit = async () => {
     if (submittingRef.current || busy) return;
     const ready = await prepareLaunch();
-    if (ready === "syncing") toast.error(msg("submit.setup_tab.loading"));
+    if (ready === "syncing") toast.info(msg("submit.setup_tab.loading"));
     else if (ready === "failed") toast.error(msg("submit.submit_failed"));
     else setLaunchTick((tick) => tick + 1);
   };
@@ -1264,6 +1278,7 @@ export function WizardV2Provider({
     const keys = wizardCtx?.agentPulseKeys ?? [];
     if (!shared || keys.length === 0) return;
     editedRef.current = true;
+    noteAgentWrite();
     let rolesWritten = false;
     // Two repository writes can land in one pulse while `state` is still the
     // render's; the draft written first is the base for the second.

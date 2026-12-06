@@ -54,30 +54,49 @@ function named(state: WizardV2State, objective: string): WizardV2State {
   return { ...state, task: { ...state.task, objective } };
 }
 
+// The server's edit lease lasts this long unless the page renews it (SKY-1148).
+const LEASE_MS = 30_000;
+
+interface Row {
+  revision: number;
+  draft: ServerSetupDraft | null;
+  /** The page and count of the save that made the revision; null for the agent's writes. */
+  writer: string | null;
+  seq: number | null;
+}
+
 /** One server row per chat with a revision and an edit lease, as SKY-1148 keeps it. */
 class FakeServer {
-  rows = new Map<string, { revision: number; draft: ServerSetupDraft | null }>();
+  rows = new Map<string, Row>();
+  /** The lease holders; one set here directly (the agent, another tab) never ends. */
   holder = new Map<string, string>();
+  heldUntil = new Map<string, number>();
   puts: Array<{ chat: string; objective: string | undefined; keepalive: boolean }> = [];
   tries = 0;
+  deletes = 0;
   /** The next puts that fail as a network drop. */
   failPuts = 0;
   /** Every lock call fails, so the first load never ends. */
   failLock = false;
+  /** The next put lands at once but its answer waits for `release`. */
+  holdNextAnswer = false;
+  release: () => void = () => undefined;
+  /** Another writer saves just before the next delete lands. */
+  saveBeforeDelete: string | null = null;
 
-  row(chat: string) {
-    return this.rows.get(chat) ?? { revision: 0, draft: null };
+  row(chat: string): Row {
+    return this.rows.get(chat) ?? { revision: 0, draft: null, writer: null, seq: null };
   }
   slot(chat: string, changed: boolean): ServerSetupDraftSlot {
-    const { revision, draft } = this.row(chat);
-    return { revision, changed, draft };
+    const { revision, draft, writer, seq } = this.row(chat);
+    return { revision, changed, draft, writer, seq };
   }
   /** Write a draft as another writer (the agent) does. */
   seed(chat: string, objective: string, name?: string) {
     const state = named(initialWizardV2State(), objective);
     if (name !== undefined) state.meta = { ...state.meta, name };
     const draft = chatDraftOf(ACCOUNT, state);
-    this.rows.set(chat, { revision: this.row(chat).revision + 1, draft });
+    this.rows.set(chat, { revision: this.row(chat).revision + 1, draft, writer: null, seq: null });
   }
   objective(chat: string) {
     return chatDraftState(ACCOUNT, this.row(chat).draft)?.task.objective;
@@ -85,8 +104,17 @@ class FakeServer {
   name(chat: string) {
     return chatDraftState(ACCOUNT, this.row(chat).draft)?.meta.name;
   }
+  /** The live lease holder; a page's lease ends when nobody renews it. */
+  live(chat: string) {
+    const until = this.heldUntil.get(chat);
+    if (until !== undefined && until < Date.now()) {
+      this.holder.delete(chat);
+      this.heldUntil.delete(chat);
+    }
+    return this.holder.get(chat);
+  }
   check(chat: string, writer: string) {
-    const holder = this.holder.get(chat);
+    const holder = this.live(chat);
     if (holder && holder !== writer)
       throw Object.assign(new Error("locked"), { code: SETUP_DRAFT_LOCKED_CODE });
   }
@@ -107,21 +135,36 @@ class FakeServer {
     this.puts.push({ chat, objective: chatDraftState(ACCOUNT, draft)?.task.objective, keepalive });
     const row = this.row(chat);
     if (row.revision !== base) return this.slot(chat, false);
-    this.rows.set(chat, { revision: row.revision + 1, draft });
-    return this.slot(chat, true);
+    this.rows.set(chat, { revision: row.revision + 1, draft, writer: mark.writer, seq: mark.seq });
+    const answer = this.slot(chat, true);
+    if (this.holdNextAnswer) {
+      this.holdNextAnswer = false;
+      await new Promise<void>((resolve) => {
+        this.release = resolve;
+      });
+    }
+    return answer;
   };
   delete = async (chat: string, revision: number, writer: string) => {
+    this.deletes += 1;
     this.check(chat, writer);
+    if (this.saveBeforeDelete !== null) {
+      this.seed(chat, this.saveBeforeDelete);
+      this.saveBeforeDelete = null;
+    }
     const row = this.row(chat);
     if (row.revision !== revision) return this.slot(chat, false);
-    this.rows.set(chat, { revision: row.revision + 1, draft: null });
+    this.rows.set(chat, { revision: row.revision + 1, draft: null, writer: null, seq: null });
     return this.slot(chat, true);
   };
   lock = async (chat: string, writer: string, takeOver = false): Promise<SetupDraftLock> => {
     if (this.failLock) throw new Error("network");
-    const holder = this.holder.get(chat);
+    const holder = this.live(chat);
     const free = !holder || holder === writer || (takeOver && holder !== AGENT);
-    if (free) this.holder.set(chat, writer);
+    if (free) {
+      this.holder.set(chat, writer);
+      this.heldUntil.set(chat, Date.now() + LEASE_MS);
+    }
     const now = this.holder.get(chat)!;
     return { held: now === writer, holder: now, agent: now === AGENT, expires_at: null };
   };
@@ -140,17 +183,26 @@ function Harness({
   pulse,
   timing,
   onRender,
+  loads,
 }: {
   server: FakeServer;
   chat: string | null;
   pulse: number;
   timing: ChatDraftTiming;
   onRender: (seen: Seen) => void;
+  /** Each draft load's agent flag, in order. */
+  loads: Array<boolean | undefined>;
 }) {
   const [state, setState] = React.useState(() => named(initialWizardV2State(), "blank"));
   const editedRef = React.useRef(false);
   const submittedRef = React.useRef(false);
-  const loadDraft = React.useCallback((next: WizardV2State) => setState(next), []);
+  const loadDraft = React.useCallback(
+    (next: WizardV2State, fromAgent?: boolean) => {
+      loads.push(fromAgent);
+      setState(next);
+    },
+    [loads],
+  );
   const draft = useChatDraft({
     server,
     conversationId: chat,
@@ -164,6 +216,7 @@ function Harness({
   // As the agent's pulse: an edit that writes the shared state's objective.
   useAgentPulse(pulse, () => {
     editedRef.current = true;
+    draft.noteAgentWrite();
     setState((prev) => named(prev, `pulse ${pulse}`));
   });
   const edit = React.useCallback((objective: string) => {
@@ -194,6 +247,7 @@ async function settle(ms = 80) {
 async function mount(server: FakeServer, chat: string | null, { pulse = 0, timing = FAST } = {}) {
   const root = createRoot(document.createElement("div"));
   const seen: { current: Seen | null } = { current: null };
+  const loads: Array<boolean | undefined> = [];
   const onRender = (next: Seen) => {
     seen.current = next;
   };
@@ -207,6 +261,7 @@ async function mount(server: FakeServer, chat: string | null, { pulse = 0, timin
           pulse={props.pulse}
           timing={timing}
           onRender={onRender}
+          loads={loads}
         />,
       ),
     );
@@ -216,6 +271,7 @@ async function mount(server: FakeServer, chat: string | null, { pulse = 0, timin
       return seen.current as Seen;
     },
     show,
+    loads,
     edit: (objective: string) => React.act(async () => seen.current?.edit(objective)),
     unmount: () => React.act(async () => root.unmount()),
   };
@@ -272,7 +328,8 @@ void test("an unsent edit goes out on a chat switch, an unmount and a closing pa
   const page = await mount(server, "chat-a", { timing: SLOW });
   await waitFor(() => page.now.draft.synced, "A synced");
   await page.edit("A unsent");
-  await page.show({ chat: "chat-b", pulse: 0 });
+  // The chat page remounts the provider for each chat.
+  await page.show({ chat: "chat-b", pulse: 0, key: "chat-b" });
   await waitFor(() => server.objective("chat-a") === "A unsent", "switch flush");
   assert.deepEqual(server.puts.at(-1), { chat: "chat-a", objective: "A unsent", keepalive: false });
 
@@ -448,4 +505,129 @@ void test("a launch in a chat that had no draft shows the agent's first draft", 
   assert.equal(ready, "ready");
   assert.equal(page.now.state.task.objective, "agent's setup");
   await page.unmount();
+});
+
+void test("a return to a chat soon after leaving it keeps the setup editable", async () => {
+  const server = new FakeServer();
+  server.seed("chat-a", "A setup");
+  const page = await mount(server, "chat-a");
+  await waitFor(() => page.now.draft.synced, "A synced");
+  assert.equal(page.now.draft.lock, "edit");
+  await page.show({ chat: "chat-b", pulse: 0, key: "chat-b" });
+  await waitFor(() => page.now.draft.synced, "B synced");
+  // Back to chat A well within its 30 s lease.
+  await page.show({ chat: "chat-a", pulse: 0, key: "chat-a-again" });
+  await waitFor(() => page.now.draft.synced, "A synced again");
+  assert.equal(page.now.draft.lock, "edit");
+  await page.edit("A edited");
+  await waitFor(() => server.objective("chat-a") === "A edited", "edit saved");
+  await page.unmount();
+});
+
+void test("a reload of the page keeps the chat's setup editable", async () => {
+  const server = new FakeServer();
+  const first = await mount(server, "chat-a");
+  await waitFor(() => first.now.draft.synced, "synced");
+  await first.edit("before reload");
+  await waitFor(() => server.objective("chat-a") === "before reload", "edit saved");
+  await first.unmount();
+  const again = await mount(server, "chat-a");
+  await waitFor(() => again.now.draft.synced, "synced after reload");
+  assert.equal(again.now.draft.lock, "edit");
+  assert.equal(again.now.state.task.objective, "before reload");
+  await again.edit("after reload");
+  await waitFor(() => server.objective("chat-a") === "after reload", "edit saved after reload");
+  await again.unmount();
+});
+
+void test("a short agent turn that writes the setup leaves no conflict", async () => {
+  const server = new FakeServer();
+  server.seed("chat-a", "A setup");
+  const page = await mount(server, "chat-a");
+  await waitFor(() => page.now.draft.synced, "synced");
+  assert.equal(page.now.draft.lock, "edit");
+  // The agent saves the chat's draft, then its pulse writes the same value on the page.
+  server.seed("chat-a", "pulse 1");
+  await page.show({ chat: "chat-a", pulse: 1 });
+  await settle(150);
+  assert.equal(page.now.draft.conflict, false);
+  assert.equal(page.now.state.task.objective, "pulse 1");
+  await page.edit("mine after the turn");
+  await waitFor(() => server.objective("chat-a") === "mine after the turn", "edit saved");
+  assert.equal(page.now.draft.conflict, false);
+  await page.unmount();
+});
+
+void test("a closing page sends its last edit at once, also while a save waits for its answer", async () => {
+  const server = new FakeServer();
+  const page = await mount(server, "chat-a", { timing: { ...FAST, callTimeoutMs: 10_000 } });
+  await waitFor(() => page.now.draft.synced, "synced");
+  server.holdNextAnswer = true;
+  await page.edit("first");
+  await waitFor(() => server.objective("chat-a") === "first", "first save landed");
+  await page.edit("on close");
+  await React.act(async () => {
+    window.dispatchEvent(new window.Event("pagehide"));
+  });
+  await waitFor(() => server.objective("chat-a") === "on close", "pagehide save landed", 500);
+  assert.deepEqual(server.puts.at(-1), { chat: "chat-a", objective: "on close", keepalive: true });
+  server.release();
+  // The page did not close (a back-forward cache): later saves go on without a conflict.
+  await page.edit("after return");
+  await waitFor(() => server.objective("chat-a") === "after return", "next edit saved");
+  assert.equal(page.now.draft.conflict, false);
+  await page.unmount();
+});
+
+void test("the delete after a launch takes over another tab's lease", async () => {
+  const server = new FakeServer();
+  server.seed("chat-a", "launched");
+  server.holder.set("chat-a", "page-other");
+  const page = await mount(server, "chat-a");
+  await waitFor(() => page.now.draft.synced, "synced");
+  assert.equal(page.now.draft.lock, "other");
+  await React.act(async () => page.now.draft.remove());
+  await waitFor(() => server.row("chat-a").draft === null, "draft deleted");
+  await page.unmount();
+});
+
+void test("the delete after a launch reads again when a save lands first", async () => {
+  const server = new FakeServer();
+  server.seed("chat-a", "launched");
+  const page = await mount(server, "chat-a");
+  await waitFor(() => page.now.draft.synced, "synced");
+  server.saveBeforeDelete = "late save";
+  await React.act(async () => page.now.draft.remove());
+  await waitFor(() => server.row("chat-a").draft === null, "draft deleted");
+  await page.unmount();
+});
+
+void test("the delete after a launch stops its tries when the page unmounts", async () => {
+  const server = new FakeServer();
+  server.seed("chat-a", "launched");
+  server.holder.set("chat-a", AGENT);
+  const page = await mount(server, "chat-a");
+  await waitFor(() => page.now.draft.synced, "synced");
+  await React.act(async () => page.now.draft.remove());
+  await waitFor(() => server.deletes > 0, "first delete try");
+  await page.unmount();
+  const tries = server.deletes;
+  await settle(100);
+  assert.equal(server.deletes, tries);
+});
+
+void test("the first load tells whether the agent made the chat's setup", async () => {
+  const server = new FakeServer();
+  server.seed("chat-a", "agent's setup");
+  const agentMade = await mount(server, "chat-a");
+  await waitFor(() => agentMade.now.draft.synced, "synced");
+  assert.deepEqual(agentMade.loads, [true]);
+  await agentMade.edit("mine");
+  await waitFor(() => server.objective("chat-a") === "mine", "edit saved");
+  await agentMade.unmount();
+
+  const pageMade = await mount(server, "chat-a");
+  await waitFor(() => pageMade.now.draft.synced, "synced again");
+  assert.deepEqual(pageMade.loads, [false]);
+  await pageMade.unmount();
 });

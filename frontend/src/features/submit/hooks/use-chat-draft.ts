@@ -14,6 +14,7 @@ import {
   openChatDraft,
   openedDraft,
   retryDelay,
+  tabWriterId,
   type ChatDraftServer,
   type LockView,
 } from "../lib/setup-draft-sync";
@@ -49,8 +50,11 @@ export interface ChatDraftInput {
   accountId: string;
   /** The setup on screen. */
   state: WizardV2State;
-  /** Show a draft from the server. */
-  loadDraft: (state: WizardV2State) => void;
+  /**
+   * Show a draft from the server. `fromAgent` is true on the chat's first
+   * load when the agent made the draft and the page has no edit yet.
+   */
+  loadDraft: (state: WizardV2State, fromAgent?: boolean) => void;
   /** The user or the agent changed the setup; only then does it save. */
   editedRef: RefObject<boolean>;
   /** The run started, so no save may bring the draft back. */
@@ -70,6 +74,11 @@ export interface ChatDraft {
   takeOver: () => void;
   /** Delete the draft after the run started. */
   remove: () => void;
+  /**
+   * The agent wrote the setup and saved it on the server itself: read its
+   * revision after this render, so the next save does not meet a conflict.
+   */
+  noteAgentWrite: () => void;
   /** Show the server's newest draft before a launch, with the page's unsent fields. */
   prepareLaunch: () => Promise<LaunchReady>;
 }
@@ -124,13 +133,21 @@ export function useChatDraft({
     syncedRef.current = synced;
   });
 
+  // Stops the delete after a launch when the page unmounts.
+  const removeAbortRef = useRef<AbortController | null>(null);
+
   const flush = useCallback(
     (sync: ChatDraftSync, keepalive: boolean) => {
       if (!editedRef.current || submittedRef.current) return;
       if (sync.lock !== "edit" || sync.stale) return;
       const now = stateRef.current;
       if (now === savedStateRef.current) return;
-      void sync.save(now, keepalive).then((result) => {
+      // A closing page cannot wait for a save in flight to answer first.
+      if (keepalive) {
+        sync.sendNow(now);
+        return;
+      }
+      void sync.save(now).then((result) => {
         if (result === "saved" && syncRef.current === sync) savedStateRef.current = now;
       });
     },
@@ -148,7 +165,7 @@ export function useChatDraft({
       server,
       conversationId,
       accountId,
-      undefined,
+      tabWriterId(),
       removeRetryMs,
       callTimeoutMs,
     );
@@ -165,7 +182,7 @@ export function useChatDraft({
         cleanRef.current,
       );
       savedStateRef.current = saved;
-      if (load) loadDraft(load);
+      if (load) loadDraft(load, opened.agentMade && !editedRef.current);
       setSyncedChat(conversationId);
     });
     // A closing page runs no timer and no unmount, so its last edit goes out now.
@@ -173,6 +190,8 @@ export function useChatDraft({
     window.addEventListener("pagehide", hide);
     return () => {
       controller.abort();
+      removeAbortRef.current?.abort();
+      removeAbortRef.current = null;
       window.removeEventListener("pagehide", hide);
       flush(sync, false);
       if (syncRef.current === sync) syncRef.current = null;
@@ -256,8 +275,19 @@ export function useChatDraft({
   }, [synced, lock, conflict, state, saveTries, editedRef, submittedRef, saveDelayMs, saveRetryMs]);
 
   const remove = useCallback(() => {
-    void syncRef.current?.remove();
+    const sync = syncRef.current;
+    if (!sync) return;
+    removeAbortRef.current ??= new AbortController();
+    void sync.remove(removeAbortRef.current.signal);
   }, []);
+
+  // A pulse's writes show in the next render; the read after it counts them
+  // as unsent fields, and moves the base revision past the agent's save.
+  const [agentWrites, setAgentWrites] = useState(0);
+  const noteAgentWrite = useCallback(() => setAgentWrites((count) => count + 1), []);
+  useEffect(() => {
+    if (agentWrites > 0 && syncedRef.current) reloadDraft();
+  }, [agentWrites, reloadDraft]);
 
   const prepareLaunch = useCallback(async (): Promise<LaunchReady> => {
     const sync = syncRef.current;
@@ -285,6 +315,7 @@ export function useChatDraft({
     reloadDraft,
     takeOver,
     remove,
+    noteAgentWrite,
     prepareLaunch,
   };
 }
