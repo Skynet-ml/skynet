@@ -135,6 +135,7 @@ export function PaneHost({
   onSendError,
   onShowChat,
   conversationId = null,
+  chatKey = null,
   saved = null,
   onTabsChange,
 }: {
@@ -147,7 +148,9 @@ export function PaneHost({
   onShowChat?: () => void;
   /** The chat whose jobs and runs the Tasks tab lists; null lists none. */
   conversationId?: string | null;
-  /** The chat's saved tabs; a new value replaces the opened Setup and Data tabs. */
+  /** The chat that owns the tabs; a change closes the opened tabs. */
+  chatKey?: string | null;
+  /** The chat's saved tabs; they join the tabs opened since the chat changed. */
   saved?: PaneTabs | null;
   /** Called with the tabs to save after each change that follows `saved`. */
   onTabsChange?: (tabs: PaneTabs) => void;
@@ -159,6 +162,9 @@ export function PaneHost({
   const [previewId, setPreviewId] = React.useState<string | null>(null);
   const synced = syncArtifacts(opened, state.tabs, previewId);
   if (synced !== opened) setOpened(synced);
+  // The preview applies to one open only, so a later card click opens a normal tab.
+  if (previewId && synced.tabs.some((t) => t.kind === "artifact" && t.ref === previewId))
+    setPreviewId(null);
 
   // `opened.active` holds only a Setup or Data selection; the artifact pane holds the rest.
   const own = opened.tabs.find((t) => t.id === opened.active && t.kind !== "artifact");
@@ -200,20 +206,21 @@ export function PaneHost({
   );
   const library = useUiLibrary(true);
 
-  // The only preview tab closes before another preview opens.
-  const dropPreview = React.useCallback(
-    (except: string) => {
-      const old = opened.tabs.find((t) => t.preview && t.id !== except);
-      if (!old) return;
-      if (old.kind === "artifact") {
-        const tab = state.tabs.find((t) => slotId(t) === old.id);
-        if (tab) dispatch({ type: "close", key: tab.key });
-      } else setOpened((s) => closeTab(s, old.id));
-    },
-    [opened.tabs, state.tabs, dispatch],
-  );
+  // The agent opened a tab since the chat changed, so the restore keeps the selection.
+  const touched = React.useRef(false);
+  // An artifact preview closes before another preview opens. A Setup or Data
+  // preview stays, so `openTab` puts the new preview in its place.
+  const dropArtifactPreview = React.useCallback(() => {
+    const old = opened.tabs.find((t) => t.preview && t.kind === "artifact");
+    const tab = old && state.tabs.find((t) => slotId(t) === old.id);
+    if (!tab) return;
+    // The close moves the pane's selection, which must not clear a Setup or Data selection.
+    if (tab.key === state.selected) keepOwn.current = true;
+    dispatch({ type: "close", key: tab.key });
+  }, [opened.tabs, state.tabs, state.selected, dispatch]);
   const openRequest = React.useCallback(
     (request: TabRequest) => {
+      touched.current = true;
       const fixed = PANE_KEYS[request.kind];
       if (fixed) {
         setOpened((s) => (s.active === null ? s : { ...s, active: null }));
@@ -224,19 +231,22 @@ export function PaneHost({
         const existing = state.tabs.find((t) => t.id === request.ref);
         const row = existing && opened.tabs.find((t) => t.id === slotId(existing));
         if (request.preview && !row) {
-          dropPreview("");
+          dropArtifactPreview();
+          setOpened((s) => {
+            const old = s.tabs.find((t) => t.preview);
+            return old ? closeTab(s, old.id) : s;
+          });
           setPreviewId(request.ref);
-        }
+        } else setPreviewId(null);
         if (row?.preview && !request.preview) setOpened((s) => keepTab(s, row.id));
         setOpened((s) => (s.active === null ? s : { ...s, active: null }));
         dispatch({ type: "open", id: request.ref });
         return;
       }
-      if (request.preview) dropPreview(tabId(request.kind, request.ref));
-      keepOwn.current = true;
+      if (request.preview) dropArtifactPreview();
       setOpened((s) => openTab(s, request));
     },
-    [dispatch, dropPreview, opened.tabs, state.tabs],
+    [dispatch, dropArtifactPreview, opened.tabs, state.tabs],
   );
   const openRef = React.useRef(openRequest);
   React.useEffect(() => {
@@ -274,27 +284,55 @@ export function PaneHost({
     };
   }, []);
 
-  // A chat's saved tabs replace the opened Setup and Data tabs and open its artifacts.
   const [restored, setRestored] = React.useState<PaneTabs | null>(null);
+  // The last snapshot sent to `onTabsChange`; null takes the next snapshot as the base.
+  const reported = React.useRef<string | null>(null);
+  const paneNow = React.useRef(state);
+  React.useLayoutEffect(() => {
+    paneNow.current = state;
+  });
+
+  // A chat change closes the tabs of the chat before it, so they never save into the new chat.
+  const chatNow = React.useRef(chatKey);
+  React.useLayoutEffect(() => {
+    if (chatNow.current === chatKey) return;
+    chatNow.current = chatKey;
+    touched.current = false;
+    reported.current = null;
+    setOpened(EMPTY_TABS);
+    setPreviewId(null);
+    setRestored(null);
+    for (const t of paneNow.current.tabs) dispatch({ type: "close", key: t.key });
+  }, [chatKey, dispatch]);
+
+  // A chat's saved tabs join the tabs that the agent opened before the load ended.
   React.useLayoutEffect(() => {
     if (!saved) return;
-    const kept = saved.tabs.filter((t) => t.kind !== "artifact");
-    const ownActive = kept.some((t) => t.id === saved.active) ? saved.active : null;
-    setOpened((s) => ({
-      tabs: [
-        ...s.tabs.filter((t) => t.kind === "artifact"),
-        ...saved.tabs
-          .filter((t) => t.kind !== "artifact" || (t.ref && !s.tabs.some((o) => o.ref === t.ref)))
-          .map((t) => (t.kind === "artifact" ? { ...t, id: `artifact:${t.ref}` } : t)),
-      ],
-      active: ownActive,
-    }));
+    const keepSelection = touched.current;
+    const ownActive = saved.tabs.some((t) => t.kind !== "artifact" && t.id === saved.active)
+      ? saved.active
+      : null;
+    setOpened((s) => {
+      const tabs = [...s.tabs];
+      for (const t of saved.tabs) {
+        if (t.kind !== "artifact") {
+          if (!tabs.some((o) => o.id === t.id)) tabs.push(t);
+        } else if (t.ref && !tabs.some((o) => o.kind === "artifact" && o.ref === t.ref)) {
+          tabs.push({ ...t, id: `artifact:${t.ref}` });
+        }
+      }
+      return { tabs, active: keepSelection ? s.active : ownActive };
+    });
     for (const t of saved.tabs)
       if (t.kind === "artifact" && t.ref) dispatch({ type: "open", id: t.ref });
+    // Each open selects its artifact, so the last select puts the pane's selection where it belongs.
+    const before = paneNow.current.selected;
     const fixed = saved.active ? PANE_KEYS[saved.active as TabKind] : undefined;
     const artifact = saved.tabs.find((t) => t.kind === "artifact" && t.id === saved.active)?.ref;
-    if (ownActive) keepOwn.current = true;
-    dispatch({ type: "select", key: fixed ?? artifact ?? CHANGES_TAB });
+    const target = keepSelection || ownActive ? before : (fixed ?? artifact ?? CHANGES_TAB);
+    dispatch({ type: "select", key: target });
+    // A merge differs from the saved tabs, so it saves at once; a plain restore does not.
+    reported.current = keepSelection ? "" : null;
     setRestored(saved);
   }, [saved, dispatch]);
 
@@ -322,9 +360,13 @@ export function PaneHost({
     [opened.tabs, current, selectedArtifact],
   );
   const snapshotText = JSON.stringify(snapshot);
-  const reported = React.useRef(snapshotText);
   React.useEffect(() => {
-    if (!saved || restored !== saved || reported.current === snapshotText) return;
+    if (!saved || restored !== saved) return;
+    if (reported.current === null) {
+      reported.current = snapshotText;
+      return;
+    }
+    if (reported.current === snapshotText) return;
     reported.current = snapshotText;
     onTabsChange?.(snapshot);
   }, [saved, restored, snapshot, snapshotText, onTabsChange]);
@@ -367,8 +409,18 @@ export function PaneHost({
   const close = (tab: OpenTab) => {
     refocus.current = true;
     const artifact = artifactOf(tab);
-    if (artifact) dispatch({ type: "close", key: artifact.key });
-    else setOpened((s) => closeTab(s, tab.id));
+    if (artifact) {
+      dispatch({ type: "close", key: artifact.key });
+      return;
+    }
+    const next = closeTab(opened, tab.id);
+    // The pane's own state selects an artifact, so a neighbor artifact goes there.
+    const neighbor = next.tabs.find((t) => t.id === next.active && t.kind === "artifact");
+    const pane = neighbor && artifactOf(neighbor);
+    if (pane) {
+      setOpened({ ...next, active: null });
+      dispatch({ type: "select", key: pane.key });
+    } else setOpened(next);
   };
 
   const tabClass = (active: boolean) =>

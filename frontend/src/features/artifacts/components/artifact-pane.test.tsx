@@ -2021,3 +2021,123 @@ void it("a built app shows its bundle in a srcdoc frame with scripts and no same
     respond = RESPOND;
   }
 });
+
+const { openPaneTab, tabId } = await import("../tabs/registry");
+// Each opened tab's row, with its label text and whether it is a preview.
+const rows = (host: HTMLElement) =>
+  [...host.querySelectorAll<HTMLElement>('[role="group"] > div')].map((row) => ({
+    text: row.firstElementChild?.textContent ?? "",
+    preview: row.firstElementChild?.hasAttribute("aria-label") ?? false,
+  }));
+const currentText = (host: HTMLElement) =>
+  host.querySelector('[role="group"] [aria-current="true"]')?.textContent ?? "";
+const open = (request: Parameters<typeof openPaneTab>[0]) => act(async () => openPaneTab(request));
+const tab = (kind: "setup" | "data", ref: string | null) => ({
+  id: tabId(kind, ref),
+  kind,
+  ref,
+  pinned: false,
+  preview: false,
+});
+
+void it("a new artifact draft comes to the front after the agent opens Setup", async () => {
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await open({ kind: "setup", ref: null, preview: false });
+  assert.equal(currentText(view.host), msg("artifacts.setup_tab"));
+  await act(async () =>
+    publishArtifactDraft({
+      callId: "c-front",
+      artifactId: null,
+      title: "Fresh",
+      kind: "html",
+      content: "<p>",
+    }),
+  );
+  assert.match(currentText(view.host), /Fresh/);
+  await view.unmount();
+});
+
+void it("a closed artifact preview opens again from a card as a normal tab", async () => {
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await open({ kind: "artifact", ref: "x1", preview: true });
+  assert.deepEqual(
+    rows(view.host).map((r) => r.preview),
+    [true],
+  );
+  const close = view.host.querySelector<HTMLButtonElement>('[role="group"] > div > button:last-child');
+  assert.ok(close);
+  await act(async () => close.click());
+  assert.equal(rows(view.host).length, 0);
+  await act(async () => {
+    openArtifact({ id: "x1", title: "X", kind: "markdown" });
+  });
+  assert.deepEqual(
+    rows(view.host).map((r) => r.preview),
+    [false],
+  );
+  // The next agent preview does not close the tab that the card opened.
+  await open({ kind: "artifact", ref: "x2", preview: true });
+  assert.deepEqual(
+    rows(view.host).map((r) => r.preview),
+    [false, true],
+  );
+  await view.unmount();
+});
+
+void it("a new Setup or Data preview takes the old preview's place", async () => {
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await open({ kind: "data", ref: "d1", preview: true });
+  await open({ kind: "setup", ref: null, preview: false });
+  await open({ kind: "data", ref: "d2", preview: true });
+  const now = rows(view.host);
+  assert.equal(now.length, 2);
+  assert.match(now[0]?.text ?? "", /d2/);
+  assert.equal(now[0]?.preview, true);
+  assert.equal(now[1]?.text, msg("artifacts.setup_tab"));
+  await view.unmount();
+});
+
+void it("a chat change closes the old chat's tabs, saves nothing before the restore, then merges", async () => {
+  const saves: unknown[] = [];
+  const onTabsChange = (tabs: unknown) => saves.push(tabs);
+  const savedA = { tabs: [tab("data", "d1")], active: tabId("data", "d1") };
+  const pane = (chatKey: string, saved: typeof savedA | null) => (
+    <PaneHost
+      changes={<p>{CHANGES_TEXT}</p>}
+      chatKey={chatKey}
+      saved={saved}
+      onTabsChange={onTabsChange}
+    />
+  );
+  const view = await mount(pane("A", null));
+  await view.render(pane("A", savedA));
+  await flush();
+  assert.match(currentText(view.host), /d1/);
+  assert.equal(saves.length, 0, "a restore sends no save");
+
+  await open({ kind: "setup", ref: null, preview: false });
+  await act(async () => {
+    openArtifact({ id: "a1", title: "Plan", kind: "markdown" });
+  });
+  await flush();
+  const savedInA = saves.length;
+  assert.ok(savedInA > 0);
+
+  await view.render(pane("B", null));
+  await flush();
+  assert.equal(rows(view.host).length, 0);
+  await open({ kind: "data", ref: "d9", preview: false });
+  await flush();
+  assert.equal(saves.length, savedInA, "no save before the new chat's restore");
+
+  const savedB = { tabs: [tab("setup", null)], active: "changes" };
+  await view.render(pane("B", savedB));
+  await flush();
+  assert.match(currentText(view.host), /d9/);
+  assert.equal(saves.length, savedInA + 1);
+  assert.deepEqual(saves.at(-1), {
+    tabs: [tab("data", "d9"), tab("setup", null)],
+    active: tabId("data", "d9"),
+  });
+  await view.unmount();
+});

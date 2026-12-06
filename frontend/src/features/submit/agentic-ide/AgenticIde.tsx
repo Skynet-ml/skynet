@@ -558,6 +558,7 @@ export function AgenticIde({
       onSendError={queueAgentPrompt}
       onShowChat={showChat}
       conversationId={conversationId}
+      chatKey={chatKey}
       saved={saved?.tabs ?? null}
       onTabsChange={saveTabs}
     />
@@ -739,7 +740,7 @@ export function AgenticIde({
           />
         )}
         <section
-          aria-label={msg("submit.agentic_ide.changes_tab")}
+          aria-label={msg("submit.agentic_ide.pane_tab")}
           inert={!showPane}
           onTransitionEnd={(e) => {
             if (e.target === e.currentTarget && !showPane) setPaneGone(true);
