@@ -2,6 +2,7 @@
 
 export { PaneHost } from "./components/PaneHost";
 export { ArtifactDialog } from "./tabs/artifact-tab";
+export { clickDatasetLink, DATASET_PARAM, datasetHref, openDatasetTab } from "./tabs/data-tab";
 export {
   openPaneTab,
   PANE_TAB_OPEN_EVENT,

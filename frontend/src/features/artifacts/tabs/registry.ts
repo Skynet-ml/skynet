@@ -227,13 +227,14 @@ function asRecord(value: unknown): Record<string, unknown> | null {
  *   raw: The `tab` value: `{kind, ref, preview}`.
  *
  * Returns:
- *   The request, or null when the kind is unknown or a Data or Artifact tab has no ref.
+ *   The request, or null when the kind is unknown or an Artifact tab has no ref.
  */
 export function parseTabRequest(raw: unknown): TabRequest | null {
   const tab = asRecord(raw);
   if (!tab || !isTabKind(tab.kind)) return null;
   const ref = typeof tab.ref === "string" && tab.ref ? tab.ref : null;
-  if ((tab.kind === "data" || tab.kind === "artifact") && !ref) return null;
+  // A Data tab with no ref is the dataset list (SKY-1153); an Artifact tab needs its artifact.
+  if (tab.kind === "artifact" && !ref) return null;
   return { kind: tab.kind, ref, preview: tab.preview === true };
 }
 
@@ -310,14 +311,27 @@ export function paneTabsSnapshot(state: PaneTabs): PaneTabs {
   };
 }
 
+// A pane on screen sets this while `openPaneTab` dispatches.
+let paneTabShown = false;
+
+/** Tell `openPaneTab` that a pane on screen took its request. */
+export function markPaneTabShown(): void {
+  paneTabShown = true;
+}
+
 /**
  * Ask the pane on screen to open or focus a tab.
  *
  * Args:
  *   request: The tab to open.
+ *
+ * Returns:
+ *   False when no pane on screen took the request.
  */
-export function openPaneTab(request: TabRequest): void {
+export function openPaneTab(request: TabRequest): boolean {
+  paneTabShown = false;
   window.dispatchEvent(new CustomEvent<TabRequest>(PANE_TAB_OPEN_EVENT, { detail: request }));
+  return paneTabShown;
 }
 
 /** Pass the agent's queued launch to the Setup tab. */

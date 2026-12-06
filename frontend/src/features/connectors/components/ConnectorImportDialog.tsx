@@ -33,6 +33,7 @@ import {
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import {
+  ApiError,
   browseConnector,
   getConnectorPicker,
   getConnectors,
@@ -131,6 +132,67 @@ function entryDetail(provider: ConnectorProvider, entry: ConnectorEntry) {
  * linked account, so when none is linked the dialog hands off to Settings →
  * Connectors with this provider's form open.
  */
+// A failed import with one of these codes needs a new link, not a retry.
+const RECONNECT_CODES = new Set([
+  "connectors.expired",
+  "connectors.hf_expired",
+  "connectors.reconnect_required",
+]);
+
+/** An import failure shown in the dialog: its text, and whether a new link fixes it. */
+export interface ImportFailure {
+  message: string;
+  reconnect: boolean;
+}
+
+/**
+ * Turn a failed import into the error the dialog shows.
+ *
+ * Args:
+ *   err: The caught error.
+ *   fallback: The text when the error has no user-facing message.
+ *
+ * Returns:
+ *   The failure, or null for a storage-quota error (its own notice shows it).
+ */
+export function importFailure(err: unknown, fallback: string): ImportFailure | null {
+  if (isStorageQuotaError(err)) return null;
+  return {
+    message: userErrorMessage(err, fallback),
+    reconnect: err instanceof ApiError && !!err.code && RECONNECT_CODES.has(err.code),
+  };
+}
+
+/**
+ * The import error, in line above the dialog's buttons, with "Reconnect" when
+ * the connector's link expired.
+ *
+ * Args:
+ *   failure: The failure to show.
+ *   onReconnect: Opens the connector's settings.
+ */
+export function ImportFailureNotice({
+  failure,
+  onReconnect,
+}: {
+  failure: ImportFailure;
+  onReconnect: () => void;
+}) {
+  return (
+    <div
+      role="alert"
+      className="mx-5 flex items-center gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+    >
+      <span className="min-w-0 flex-1">{failure.message}</span>
+      {failure.reconnect && (
+        <Button size="sm" variant="outline" onClick={onReconnect}>
+          {msg("connector_import.reconnect")}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export function ConnectorImportDialog({
   provider,
   open,
@@ -197,6 +259,8 @@ export function ConnectorImportDialog({
   );
   const [name, setName] = React.useState("");
   const [importing, setImporting] = React.useState(false);
+  // Tied to the entry that failed, so picking another entry clears it.
+  const [failure, setFailure] = React.useState<(ImportFailure & { ref: string }) | null>(null);
 
   const location = path.at(-1)?.ref ?? "";
   const trimmedQuery = query.trim();
@@ -398,6 +462,7 @@ export function ConnectorImportDialog({
       return;
     }
     setImporting(true);
+    setFailure(null);
     try {
       const res = await importConnectorRef(provider, selected.ref, name.trim() || undefined);
       toast.success(
@@ -408,9 +473,8 @@ export function ConnectorImportDialog({
       onImported?.(res.dataset);
       onOpenChange(false);
     } catch (err) {
-      if (!isStorageQuotaError(err)) {
-        toast.error(userErrorMessage(err, msg("connector_import.toast.failed")));
-      }
+      const shown = importFailure(err, msg("connector_import.toast.failed"));
+      if (shown) setFailure({ ...shown, ref: selected.ref });
     } finally {
       setImporting(false);
     }
@@ -703,6 +767,15 @@ export function ConnectorImportDialog({
               </div>
             </div>
 
+            {failure && failure.ref === selected.ref && (
+              <ImportFailureNotice
+                failure={failure}
+                onReconnect={() => {
+                  onOpenChange(false);
+                  openTo("connectors", provider);
+                }}
+              />
+            )}
             <DialogFooter className="mx-0 mt-0 mb-0 shrink-0 px-5">
               <Button variant="outline" onClick={() => onOpenChange(false)}>
                 {msg("connector_import.cancel")}

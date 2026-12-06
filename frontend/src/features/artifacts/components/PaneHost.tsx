@@ -18,13 +18,14 @@ import {
 } from "../hooks/use-artifacts";
 import { artifactTab } from "../tabs/artifact-tab";
 import { changesTab } from "../tabs/changes-tab";
-import { dataTab } from "../tabs/data-tab";
+import { dataTab, useDatasetLink } from "../tabs/data-tab";
 import { libraryTab } from "../tabs/library-tab";
 import {
   closeTab,
   EMPTY_TABS,
   FIXED_KINDS,
   keepTab,
+  markPaneTabShown,
   openTab,
   PANE_TAB_OPEN_EVENT,
   paneTabsSnapshot,
@@ -250,6 +251,7 @@ export function PaneHost({
     const onScreen = () => !root.current?.closest("[hidden]");
     const open = (e: Event) => {
       if (!onScreen()) return;
+      markPaneTabShown();
       openRef.current((e as CustomEvent<TabRequest>).detail);
       onOpenRef.current?.();
     };
@@ -295,6 +297,15 @@ export function PaneHost({
     dispatch({ type: "select", key: fixed ?? artifact ?? CHANGES_TAB });
     setRestored(saved);
   }, [saved, dispatch]);
+
+  // A `/chat?dataset=<id>` link opens its Data tab after the chat's saved tabs are in, so the restore keeps it.
+  useDatasetLink(
+    React.useCallback((request: TabRequest) => {
+      openRef.current(request);
+      onOpenRef.current?.();
+    }, []),
+    saved ? restored === saved : conversationId === null,
+  );
 
   // The saved shape names an artifact tab by its artifact; a draft not saved yet is left out.
   const snapshot = React.useMemo(

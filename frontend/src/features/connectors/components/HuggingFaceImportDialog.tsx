@@ -36,7 +36,6 @@ import {
 import {
   getHuggingFaceSplits,
   importHuggingFaceDataset,
-  isStorageQuotaError,
   previewHuggingFaceSplit,
   searchHuggingFaceDatasets,
   type DatasetSummary,
@@ -51,6 +50,7 @@ import { useSettingsModal } from "@/features/settings";
 import { DatasetPreviewPanel } from "@/features/datasets";
 import { useConnectors } from "../hooks/use-connectors";
 import { BROWSE_CARET_CLASS, BROWSE_LIST_CLASS, BROWSE_ROW_CLASS } from "./browse-list";
+import { importFailure, ImportFailureNotice, type ImportFailure } from "./ConnectorImportDialog";
 import { SearchInput } from "@/shared/ui/search-input";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
 
@@ -117,6 +117,9 @@ export function HuggingFaceImportDialog({
   );
   const [name, setName] = React.useState("");
   const [importing, setImporting] = React.useState(false);
+  // Tied to the repo and split that failed, so another choice clears it.
+  const [failure, setFailure] = React.useState<(ImportFailure & { key: string }) | null>(null);
+  const failureKey = `${repoId}/${splitKey}`;
 
   const connected = huggingFace?.connected ?? false;
   const trimmedQuery = query.trim();
@@ -232,6 +235,7 @@ export function HuggingFaceImportDialog({
       return;
     }
     setImporting(true);
+    setFailure(null);
     try {
       const res = await importHuggingFaceDataset({
         repo_id: repoId,
@@ -245,9 +249,8 @@ export function HuggingFaceImportDialog({
       onImported?.(res.dataset);
       onOpenChange(false);
     } catch (err) {
-      if (!isStorageQuotaError(err)) {
-        toast.error(userErrorMessage(err, msg("hf_import.toast.failed")));
-      }
+      const shown = importFailure(err, msg("hf_import.toast.failed"));
+      if (shown) setFailure({ ...shown, key: failureKey });
     } finally {
       setImporting(false);
     }
@@ -494,6 +497,9 @@ export function HuggingFaceImportDialog({
               )}
             </div>
 
+            {!splitsLoading && failure && failure.key === failureKey && (
+              <ImportFailureNotice failure={failure} onReconnect={openConnectors} />
+            )}
             {!splitsLoading && (
               <DialogFooter className="mx-0 mt-0 mb-0 shrink-0 px-5">
                 <Button variant="outline" onClick={() => onOpenChange(false)}>

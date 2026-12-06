@@ -5,7 +5,10 @@ import {
   closeTab,
   EMPTY_TABS,
   keepTab,
+  markPaneTabShown,
+  openPaneTab,
   openTab,
+  PANE_TAB_OPEN_EVENT,
   paneTabAction,
   paneTabsSnapshot,
   parsePaneTabs,
@@ -13,6 +16,7 @@ import {
   tabId,
   TAB_KINDS,
   type PaneTabs,
+  type TabRequest,
 } from "./registry.ts";
 
 const ids = (state: PaneTabs) => state.tabs.map((t) => t.id);
@@ -119,9 +123,21 @@ test("a history replay, an error or another tool opens nothing", () => {
   assert.equal(paneTabAction("open_tab", "ok", { error: "no such tab" }, true), null);
   assert.equal(paneTabAction("read_file", "ok", result, true), null);
   assert.equal(
-    paneTabAction("open_tab", "ok", { status: "queued", tab: { kind: "data" } }, true),
+    paneTabAction("open_tab", "ok", { status: "queued", tab: { kind: "artifact" } }, true),
     null,
   );
+});
+
+test("a Data tab with no ref is the dataset list, with its own fixed id", () => {
+  assert.deepEqual(
+    paneTabAction("open_tab", "ok", { status: "queued", tab: { kind: "data" } }, true),
+    { type: "open", tab: { kind: "data", ref: null, preview: false } },
+  );
+  let state = openTab(EMPTY_TABS, { kind: "data", ref: null, preview: false });
+  state = openTab(state, { kind: "data", ref: "ds1", preview: false });
+  state = openTab(state, { kind: "data", ref: null, preview: false });
+  assert.deepEqual(ids(state), ["data", "data:ds1"]);
+  assert.equal(state.active, "data");
 });
 
 test("saved pane tabs restore; a missing or broken value is empty", () => {
@@ -144,4 +160,30 @@ test("saved pane tabs restore; a missing or broken value is empty", () => {
   assert.equal(parsePaneTabs({ tabs: [], active: "data:gone" }).active, null);
   assert.equal(parsePaneTabs({ tabs: [], active: "library" }).active, "library");
   assert.deepEqual(parsePaneTabs(paneTabsSnapshot(saved)), saved);
+});
+
+test("openPaneTab tells the caller whether a pane on screen took the request", () => {
+  const target = new EventTarget();
+  const previous = (globalThis as { window?: unknown }).window;
+  Object.assign(globalThis, { window: target });
+  try {
+    const request: TabRequest = { kind: "data", ref: "ds1", preview: false };
+    // No pane on screen: the caller follows its link instead.
+    assert.equal(openPaneTab(request), false);
+
+    const seen: TabRequest[] = [];
+    const onOpen = (event: Event) => {
+      seen.push((event as CustomEvent<TabRequest>).detail);
+      markPaneTabShown();
+    };
+    target.addEventListener(PANE_TAB_OPEN_EVENT, onOpen);
+    assert.equal(openPaneTab(request), true);
+    assert.deepEqual(seen, [request]);
+
+    // A pane that left the screen no longer takes requests.
+    target.removeEventListener(PANE_TAB_OPEN_EVENT, onOpen);
+    assert.equal(openPaneTab(request), false);
+  } finally {
+    Object.assign(globalThis, { window: previous });
+  }
 });

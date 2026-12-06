@@ -7,6 +7,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 
 import { getDatasetRows, type DatasetSummary } from "@/shared/lib/api";
 import { DatasetPickerDialog } from "@/features/datasets";
+import { openDatasetTab } from "@/features/artifacts";
 
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 
@@ -43,6 +44,7 @@ export function LibraryDatasetCard({ call, alreadyConfirmed, onConfirm }: Librar
   const [open, setOpen] = React.useState(false);
   const [phase, setPhase] = React.useState<Phase>(alreadyConfirmed ? "done" : "idle");
   const [pickedName, setPickedName] = React.useState<string | null>(null);
+  const [pickedId, setPickedId] = React.useState<string | null>(null);
 
   const args = (call.payload?.arguments ?? {}) as Record<string, unknown>;
   const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
@@ -51,6 +53,7 @@ export function LibraryDatasetCard({ call, alreadyConfirmed, onConfirm }: Librar
     async (dataset: DatasetSummary) => {
       setPhase("loading");
       setPickedName(dataset.name);
+      setPickedId(dataset.id);
       try {
         const res = await getDatasetRows(dataset.id);
         const schema = res.column_schema ?? {};
@@ -87,6 +90,17 @@ export function LibraryDatasetCard({ call, alreadyConfirmed, onConfirm }: Librar
               })
             : msg("auto.features.agent.panel.components.librarydatasetcard.title")}
         </span>
+        {pickedId && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 shrink-0 px-2"
+            onClick={() => openDatasetTab(pickedId)}
+          >
+            {msg("auto.features.agent.panel.components.librarydatasetcard.open")}
+          </Button>
+        )}
       </div>
     );
   }

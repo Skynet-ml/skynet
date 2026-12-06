@@ -2,28 +2,168 @@
 
 import * as React from "react";
 
+import { listDatasets } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { Table } from "@/shared/ui/icons";
 
-import type { TabProps, TabView } from "./registry";
+import { openPaneTab, type TabProps, type TabRequest, type TabView } from "./registry";
 
-/** The Data tab, one per dataset (id `data:<id>`). A stub for now: the dataset view comes in a later issue. */
-export const dataTab: TabView = {
-  name: () => msg("artifacts.data_tab"),
-  Label: ({ tab }: TabProps) => (
+// Loaded on first render: the datasets feature pulls in the connectors and their
+// UI kit, which every importer of `@/features/artifacts` would otherwise load.
+const DatasetsView = React.lazy(() =>
+  import("@/features/datasets").then((m) => ({ default: m.DatasetsView })),
+);
+const DatasetEditorView = React.lazy(() =>
+  import("@/features/datasets").then((m) => ({ default: m.DatasetEditorView })),
+);
+
+/** The `/chat` query parameter that opens one dataset's Data tab. */
+export const DATASET_PARAM = "dataset";
+
+/**
+ * Give the link that opens a dataset's Data tab, or the dataset list, in the chat.
+ *
+ * Args:
+ *   id: The dataset; null gives the list.
+ *
+ * Returns:
+ *   `/chat?dataset=<id>`, or `/chat?dataset=` for the list.
+ */
+export function datasetHref(id: string | null): string {
+  return `/chat?${DATASET_PARAM}=${encodeURIComponent(id ?? "")}`;
+}
+
+/**
+ * Open a dataset's Data tab, or the dataset list, in the pane on screen.
+ *
+ * Args:
+ *   id: The dataset; null opens the list.
+ *
+ * Returns:
+ *   False when no pane is on screen; the caller then follows `datasetHref`.
+ */
+export function openDatasetTab(id: string | null): boolean {
+  return openPaneTab({ kind: "data", ref: id, preview: false });
+}
+
+/**
+ * Handle a click on a `datasetHref` link: with a pane on screen, open the tab
+ * there and stay on the page; otherwise let the link go to the chat.
+ *
+ * Args:
+ *   event: The link's click. A modified click (new tab or window) is left alone.
+ *   id: The dataset.
+ */
+export function clickDatasetLink(event: React.MouseEvent, id: string): void {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0)
+    return;
+  if (openDatasetTab(id)) event.preventDefault();
+}
+
+/**
+ * Open the Data tab that a `/chat?dataset=<id>` link asks for (an empty id is the
+ * list), once, and take the parameter out of the URL so a reload does not open
+ * it again.
+ *
+ * Args:
+ *   open: Opens the tab in this pane.
+ *   ready: The chat's saved tabs are in, so the restore does not drop the new tab.
+ */
+export function useDatasetLink(open: (request: TabRequest) => void, ready: boolean): void {
+  React.useEffect(() => {
+    if (!ready) return;
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has(DATASET_PARAM)) return;
+    const id = url.searchParams.get(DATASET_PARAM) || null;
+    url.searchParams.delete(DATASET_PARAM);
+    window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+    open({ kind: "data", ref: id, preview: false });
+  }, [open, ready]);
+}
+
+// Tab labels show dataset names; one shared read of the library fills them.
+const names = new Map<string, string>();
+const listeners = new Set<() => void>();
+let reading: Promise<void> | null = null;
+
+function readNames(): void {
+  reading ??= listDatasets()
+    .then((res) => {
+      for (const d of res.datasets) names.set(d.id, d.name);
+      for (const listener of listeners) listener();
+    })
+    .catch(() => {})
+    .finally(() => {
+      reading = null;
+    });
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function useDatasetName(id: string | null): string | null {
+  const name = React.useSyncExternalStore(
+    subscribe,
+    () => (id ? (names.get(id) ?? null) : null),
+    () => null,
+  );
+  React.useEffect(() => {
+    if (id && !names.has(id)) readNames();
+  }, [id]);
+  return name;
+}
+
+function DataLabel({ tab }: TabProps) {
+  const name = useDatasetName(tab.ref);
+  return (
     <>
       <Table className="size-3.5 shrink-0" aria-hidden />
-      <span className="min-w-0 truncate">{msg("artifacts.data_tab")}</span>
-      {tab.ref && (
-        <bdi className="min-w-0 truncate font-mono text-muted-foreground" dir="ltr">
-          {tab.ref}
+      {name ? (
+        <bdi className="min-w-0 truncate" dir="auto">
+          {name}
         </bdi>
+      ) : (
+        <span className="min-w-0 truncate">{msg("artifacts.data_tab")}</span>
       )}
     </>
-  ),
-  Body: () => (
-    <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
-      {msg("artifacts.data_tab.placeholder")}
+  );
+}
+
+function DataBody({ tab }: TabProps) {
+  const ref = tab.ref;
+  if (!ref) {
+    return (
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        {/* The lazy view, and its read of the URL's search params, need a Suspense boundary. */}
+        <React.Suspense fallback={null}>
+          <DatasetsView onOpen={(dataset) => openDatasetTab(dataset.id)} />
+        </React.Suspense>
+      </div>
+    );
+  }
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-3">
+      <React.Suspense fallback={null}>
+        <DatasetEditorView
+          key={ref}
+          datasetId={ref}
+          onBack={() => openDatasetTab(null)}
+          onEdit={() => openDatasetTab(ref)}
+        />
+      </React.Suspense>
     </div>
-  ),
+  );
+}
+
+/**
+ * The Data tab (SKY-1153). With no ref (id `data`) it lists the datasets, with
+ * Upload and Import; with a ref (id `data:<id>`) it is that dataset's editor at
+ * the pane's width. An upload or an import opens the new dataset's tab.
+ */
+export const dataTab: TabView = {
+  name: ({ tab }: TabProps) => (tab.ref && names.get(tab.ref)) || msg("artifacts.data_tab"),
+  Label: DataLabel,
+  Body: DataBody,
 };
