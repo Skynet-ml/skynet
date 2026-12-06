@@ -52,6 +52,8 @@ export const tasksTab: TabView = {
         onDetail={ctx.setJobDetail}
         onChanged={ctx.background.refresh}
         onAskAgent={askAgent(ctx, () => msg("artifacts.jobs_tab.empty.ask_prompt"))}
+        loaded={ctx.background.loaded}
+        error={ctx.background.error}
       />
     </div>
   ),

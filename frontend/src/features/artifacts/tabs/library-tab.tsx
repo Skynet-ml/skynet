@@ -29,8 +29,26 @@ export const libraryTab: TabView = {
     </>
   ),
   Body: ({ ctx }: TabProps) => {
-    const { entries, artifacts, shares } = ctx.library;
-    if (entries.length === 0 && artifacts.length === 0 && shares.length === 0) {
+    const { entries, artifacts, shares, loaded, error, reload } = ctx.library;
+    const none = entries.length === 0 && artifacts.length === 0 && shares.length === 0;
+    // Empty lists before every read succeeds are unknown, not empty, so they get no ask action.
+    if (none && !loaded) {
+      return error ? (
+        <div data-load-error className="flex flex-col items-start gap-2 p-4">
+          <p role="alert" className="text-sm text-muted-foreground">
+            {msg("artifacts.library.load_failed")}
+          </p>
+          <Button variant="outline" size="xs" onClick={reload}>
+            {msg("artifacts.retry")}
+          </Button>
+        </div>
+      ) : (
+        <p data-loading role="status" className="p-4 text-sm text-muted-foreground">
+          {msg("artifacts.loading")}
+        </p>
+      );
+    }
+    if (none) {
       const ask = askAgent(ctx, () => msg("artifacts.library.empty_all.ask_prompt"));
       return (
         <div data-empty className="flex flex-col items-start gap-2 p-4">

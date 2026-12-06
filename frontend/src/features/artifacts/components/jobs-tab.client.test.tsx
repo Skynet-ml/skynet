@@ -96,11 +96,20 @@ let jobs: Job[] = [];
 let runs: Job[] = [];
 let calls: Array<{ url: string; method: string; body?: string }> = [];
 let messageStatus = 200;
+// The library reads stay pending unless a test sets this; a failed read answers 500.
+let libraryReads: "pending" | "ok" | "fail" = "pending";
+let listsFail = false;
 let output = { text: "", offset: 0, next_offset: 0, total: 0 };
 async function route(url: string, init: RequestInit): Promise<Response> {
   const method = init.method ?? "GET";
   calls.push({ url, method, body: typeof init.body === "string" ? init.body : undefined });
   const path = new URL(url, "https://example.test").pathname;
+  const fail = () => Response.json({ code: "internal" }, { status: 500 });
+  if (/\/(artifact-library|artifact-library\/shares\/received|artifacts)$/.test(path) && !path.includes("/conversations/")) {
+    if (libraryReads === "ok") return Response.json([]);
+    if (libraryReads === "fail") return fail();
+  }
+  if (listsFail && /\/artifact-jobs(\/runs)?$/.test(path)) return fail();
   if (path.endsWith("/artifact-jobs/runs")) return Response.json(runs);
   if (path.endsWith("/artifact-jobs")) return Response.json(jobs);
   if (path.endsWith("/stop")) return Response.json(job("j1", { status: "stopped" }));
@@ -123,6 +132,8 @@ afterEach(() => {
   runs = [];
   calls = [];
   messageStatus = 200;
+  libraryReads = "pending";
+  listsFail = false;
   output = { text: "", offset: 0, next_offset: 0, total: 0 };
   mock.timers.reset();
 });
@@ -327,6 +338,7 @@ void it("sorts from the header menu and saves the sort for this browser", async 
 });
 
 void it("shows one line and one action for a chat with no tasks and for an empty library", async () => {
+  libraryReads = "ok";
   const prompts: string[] = [];
   let shown = 0;
   const view = await mount(
@@ -358,6 +370,53 @@ void it("shows one line and one action for a chat with no tasks and for an empty
   assert.equal(build.length, 1);
   await act(async () => build[0]!.click());
   assert.deepEqual(prompts.at(-1), msg("artifacts.library.empty_all.ask_prompt"));
+  await view.unmount();
+});
+
+void it("shows no ask action until the lists load, and a Retry when a read fails", async () => {
+  listsFail = true;
+  const prompts: string[] = [];
+  const view = await mount(
+    <PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" onSendError={(p) => prompts.push(p)} />,
+  );
+  const buttons = (el: Element | null) => [...(el?.querySelectorAll("button") ?? [])].map((b) => b.textContent);
+  await act(async () => tabButton(view.host)!.click());
+  assert.equal(view.host.querySelector("[data-empty]"), null, "a failed read is not an empty chat");
+  const failed = view.host.querySelector("[data-load-error]");
+  assert.equal(failed?.querySelector("p")?.textContent, msg("artifacts.jobs_tab.load_failed"));
+  assert.deepEqual(buttons(failed), [msg("artifacts.retry")]);
+  listsFail = false;
+  await act(async () => failed!.querySelector("button")!.click());
+  await flush();
+  assert.equal(view.host.querySelector("[data-empty] p")?.textContent, msg("artifacts.jobs_tab.empty.none"));
+
+  const library = [...view.host.querySelectorAll<HTMLButtonElement>('[role="group"] button')].find((b) =>
+    b.textContent?.startsWith(msg("artifacts.library.tab")),
+  );
+  await act(async () => library!.click());
+  assert.equal(view.host.querySelector("[data-empty]"), null, "pending library reads are not an empty library");
+  assert.equal(view.host.querySelector("[data-loading]")?.textContent, msg("artifacts.loading"));
+  libraryReads = "fail";
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await flush();
+  const libraryFailed = view.host.querySelector("[data-load-error]");
+  assert.equal(libraryFailed?.querySelector("p")?.textContent, msg("artifacts.library.load_failed"));
+  assert.deepEqual(buttons(libraryFailed), [msg("artifacts.retry")]);
+  libraryReads = "ok";
+  await act(async () => libraryFailed!.querySelector("button")!.click());
+  await flush();
+  assert.equal(view.host.querySelector("[data-empty] p")?.textContent, msg("artifacts.library.empty_all.text"));
+  assert.deepEqual(prompts, [], "no read state sends a prompt");
+  await view.unmount();
+});
+
+void it("shows a loading line, not the ask action, while the first read of a chat is pending", async () => {
+  const view = await mount(
+    <JobsTab jobs={[]} runs={[]} detailId={null} onDetail={() => {}} onChanged={() => {}} onAskAgent={() => {}} loaded={false} error={false} />,
+  );
+  assert.equal(view.host.querySelector("[data-empty]"), null);
+  assert.equal(view.host.querySelector("[data-loading]")?.textContent, msg("artifacts.loading"));
+  assert.equal(view.host.querySelectorAll("button").length, 0);
   await view.unmount();
 });
 
@@ -401,7 +460,7 @@ void it("stops a job from its menu and reads the lists again", async () => {
 
 void it("sends a message to a running agent job and shows the 409 refusal", async () => {
   const agent = job("j1", { kind: "agent" }) as never;
-  const view = await mount(<JobsTab jobs={[agent]} runs={[]} detailId={null} onDetail={() => {}} onChanged={() => {}} />);
+  const view = await mount(<JobsTab jobs={[agent]} runs={[]} detailId={null} onDetail={() => {}} onChanged={() => {}} loaded error={false} />);
   await openMenu(view.host.querySelector<HTMLElement>('[data-job] [aria-haspopup="menu"]')!);
   await chooseItem(msg("artifacts.jobs_tab.message"));
   const input = view.host.querySelector<HTMLInputElement>("form input")!;
@@ -591,6 +650,8 @@ void it("reads the output once more when the job ends, so the last lines and the
           detailId="j1"
           onDetail={() => {}}
           onChanged={() => {}}
+          loaded
+          error={false}
         />,
       ),
     );

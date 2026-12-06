@@ -472,6 +472,10 @@ export interface UiLibrary {
   shares: readonly ReceivedShare[];
   /** The artifacts of every chat in the workspace. */
   artifacts: readonly ArtifactSummary[];
+  /** Every list read succeeded at least once, so empty lists mean an empty library. */
+  loaded: boolean;
+  /** A read failed since the last reload. */
+  error: boolean;
   /** Read the lists again. */
   reload: () => void;
 }
@@ -483,7 +487,8 @@ export interface UiLibrary {
  *   enabled: False reads nothing, so the lists stay empty.
  *
  * Returns:
- *   The entries, the pending shares, the artifacts and a reload. A failed read keeps the last lists.
+ *   The entries, the pending shares, the artifacts, the load state and a reload. A failed read
+ *   keeps the last lists.
  */
 export function useUiLibrary(enabled = true): UiLibrary {
   const [entries, setEntries] = React.useState<readonly LibraryEntry[]>([]);
@@ -491,21 +496,39 @@ export function useUiLibrary(enabled = true): UiLibrary {
   const [artifacts, setArtifacts] = React.useState<readonly ArtifactSummary[]>([]);
   const [tick, setTick] = React.useState(0);
   const [artifactTick, setArtifactTick] = React.useState(0);
-  const reload = React.useCallback(() => setTick((n) => n + 1), []);
+  const [done, setDone] = React.useState({ entries: false, shares: false, artifacts: false });
+  const [error, setError] = React.useState(false);
+  const reload = React.useCallback(() => {
+    setError(false);
+    setTick((n) => n + 1);
+  }, []);
   const reloadArtifacts = React.useCallback(() => setArtifactTick((n) => n + 1), []);
+  const failed = React.useCallback(() => setError(true), []);
   React.useEffect(() => {
     if (!enabled) return;
     let live = true;
-    void listLibrary().then((list) => live && setEntries(list), () => undefined);
-    void listReceivedShares().then((list) => live && setShares(list), () => undefined);
+    void listLibrary().then((list) => {
+      if (!live) return;
+      setEntries(list);
+      setDone((d) => (d.entries ? d : { ...d, entries: true }));
+    }, () => live && failed());
+    void listReceivedShares().then((list) => {
+      if (!live) return;
+      setShares(list);
+      setDone((d) => (d.shares ? d : { ...d, shares: true }));
+    }, () => live && failed());
     return () => {
       live = false;
     };
-  }, [enabled, tick]);
+  }, [enabled, tick, failed]);
   React.useEffect(() => {
     if (!enabled) return;
     let live = true;
-    void listWorkspaceArtifacts().then((list) => live && setArtifacts(list), () => undefined);
+    void listWorkspaceArtifacts().then((list) => {
+      if (!live) return;
+      setArtifacts(list);
+      setDone((d) => (d.artifacts ? d : { ...d, artifacts: true }));
+    }, () => live && failed());
     return () => {
       live = false;
     };
@@ -526,5 +549,6 @@ export function useUiLibrary(enabled = true): UiLibrary {
       window.removeEventListener("focus", reload);
     };
   }, [enabled, reload, reloadArtifacts]);
-  return { entries, shares, artifacts, reload };
+  const loaded = done.entries && done.shares && done.artifacts;
+  return { entries, shares, artifacts, loaded, error, reload };
 }

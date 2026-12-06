@@ -558,6 +558,8 @@ export function JobsTab({
   onDetail,
   onChanged,
   onAskAgent,
+  loaded,
+  error,
 }: {
   jobs: readonly ArtifactJob[];
   runs: readonly ChatRun[];
@@ -568,6 +570,10 @@ export function JobsTab({
   onChanged: () => void;
   /** Ask the chat's agent to start an optimization; without it the empty list shows no action. */
   onAskAgent?: () => void;
+  /** A read of the lists succeeded, so empty lists mean the chat has no tasks. */
+  loaded: boolean;
+  /** The last read failed. */
+  error: boolean;
 }) {
   const now = useNow(jobs.some(isActiveJob));
   const [filter, setFilter] = React.useState<TaskFilter>("all");
@@ -576,6 +582,26 @@ export function JobsTab({
   const shown = React.useMemo(() => sortTasks(filterTasks(all, filter), sort), [all, filter, sort]);
   const detail = detailId ? jobs.find((j) => j.id === detailId) : undefined;
   if (detail) return <JobDetail key={detail.id} job={detail} onBack={() => onDetail(null)} />;
+  // Empty lists before a good read are unknown, not empty: the ask action there could start a second run.
+  if (all.length === 0 && !loaded)
+    return (
+      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+        {error ? (
+          <div data-load-error className="flex flex-col items-start gap-2 p-1">
+            <p role="alert" className="text-sm text-muted-foreground">
+              {msg("artifacts.jobs_tab.load_failed")}
+            </p>
+            <Button variant="outline" size="xs" onClick={onChanged}>
+              {msg("artifacts.retry")}
+            </Button>
+          </div>
+        ) : (
+          <p data-loading role="status" className="p-1 text-sm text-muted-foreground">
+            {msg("artifacts.loading")}
+          </p>
+        )}
+      </div>
+    );
   if (all.length === 0)
     return (
       <div className="min-h-0 flex-1 overflow-y-auto p-3">

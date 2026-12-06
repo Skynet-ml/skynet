@@ -252,6 +252,10 @@ export interface ArtifactJobsState {
   running: number;
   /** An item ended while the tab was not selected. */
   dot: boolean;
+  /** A read of this chat's lists succeeded, so empty lists mean no tasks. */
+  loaded: boolean;
+  /** The last read failed. */
+  error: boolean;
   /** Read the lists again. */
   refresh: () => void;
 }
@@ -279,6 +283,8 @@ export function useArtifactJobs(
   const [jobs, setJobs] = React.useState<ArtifactJob[]>([]);
   const [runs, setRuns] = React.useState<ChatRun[]>([]);
   const [dot, setDot] = React.useState(false);
+  const [loaded, setLoaded] = React.useState(false);
+  const [error, setError] = React.useState(false);
   const chat = enabled ? conversationId : null;
   // A read sent for the last chat, or before a newer read, must not overwrite the lists.
   const reads = React.useRef(0);
@@ -303,9 +309,13 @@ export function useArtifactJobs(
         activeIds.current = new Set(states.filter((s) => s.active).map((s) => s.id));
         setJobs(orderItems(nextJobs, isActiveJob));
         setRuns(orderItems(nextRuns, isActiveRun));
+        setLoaded(true);
+        setError(false);
       },
       // A failed read keeps the last lists; the next tick tries again.
-      () => {},
+      () => {
+        if (sent === reads.current) setError(true);
+      },
     );
   }, [chat]);
 
@@ -315,6 +325,8 @@ export function useArtifactJobs(
     setJobs([]);
     setRuns([]);
     setDot(false);
+    setLoaded(false);
+    setError(false);
     refresh();
   }, [refresh]);
 
@@ -369,5 +381,5 @@ export function useArtifactJobs(
     };
   }, [chat, refresh, root]);
 
-  return { jobs, runs, running, dot, refresh };
+  return { jobs, runs, running, dot, loaded, error, refresh };
 }
