@@ -341,8 +341,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const startSubmitSplash = React.useCallback(
     (optimizationId: string, conversationId: string | null) => {
       setSubmitSplash(true);
-      // The left setup is gone now: the root deletes the server draft, and an
-      // open wizard keeps no draft when it unmounts.
+      // The run started: a wizard that shows this chat deletes its server
+      // draft, else the root does.
       window.dispatchEvent(
         new CustomEvent(SETUP_SUBMITTED_EVENT, { detail: { account, conversationId } }),
       );

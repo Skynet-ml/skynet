@@ -724,7 +724,11 @@ export function WizardV2Provider({
           });
         })
         // With no answer the wizard asks for metric.py, as for a contract with no command.
-        .catch(() => {});
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            setCheckedContract({ text: contract, command: null, proposer: null });
+          }
+        });
     }, CONTRACT_CHECK_DELAY_MS);
     return () => {
       clearTimeout(timer);
@@ -736,6 +740,8 @@ export function WizardV2Provider({
     contract.trim() && checkedContract?.text === contract ? checkedContract.command : null;
   const proposerCommand =
     contract.trim() && checkedContract?.text === contract ? checkedContract.proposer : null;
+  // The check of the current text has not answered yet: a launch waits for it.
+  const contractPending = Boolean(contract.trim()) && checkedContract?.text !== contract;
   const stepIssue = useCallback(
     (step: WizardStepId) => computeStepIssue(state, step, optimizerCatalog, { metricCommand }),
     [state, optimizerCatalog, metricCommand],
@@ -1147,6 +1153,7 @@ export function WizardV2Provider({
   // the lease may have saved after this page's last read. The loaded draft
   // shows on the next render, and the submit runs from that render.
   const [launchTick, setLaunchTick] = useState(0);
+  const launchedTickRef = useRef(0);
   const submit = async () => {
     if (submittingRef.current || busy) return;
     const ready = await prepareLaunch();
@@ -1157,9 +1164,13 @@ export function WizardV2Provider({
     else setLaunchTick((tick) => tick + 1);
   };
   useEffect(() => {
-    if (launchTick > 0) void submitNow();
+    // A loaded draft or an edit can change the contract: the launch waits until
+    // its check answers, so the metric command judges the current files.
+    if (launchTick === launchedTickRef.current || contractPending) return;
+    launchedTickRef.current = launchTick;
+    void submitNow();
     // Runs once per launch, with the state of the render the draft loaded in.
-  }, [launchTick]);
+  }, [launchTick, contractPending]);
 
   // A submit leaves on purpose: the shared agent state starts the next run clean.
   useEffect(

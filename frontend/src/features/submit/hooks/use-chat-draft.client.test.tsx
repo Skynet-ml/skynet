@@ -34,7 +34,7 @@ const { initialWizardV2State } = await import("../lib/wizard-v2");
 const { SETUP_DRAFT_LOCKED_CODE, SETUP_SAVE_TRIES, chatDraftOf, chatDraftState } = await import(
   "../lib/setup-draft-sync"
 );
-const { useAgentPulse, useChatDraft } = await import("./use-chat-draft");
+const { removeAgentLaunchedDraft, useAgentPulse, useChatDraft } = await import("./use-chat-draft");
 
 after(() => dom.window.close());
 
@@ -464,6 +464,23 @@ void test("a launch shows the agent's newer draft first", async () => {
   assert.equal(page.now.state.task.objective, "agent's setup");
   assert.equal(server.tries, 0);
   await page.unmount();
+});
+
+void test("the root deletes an agent-launched draft only when no wizard shows the chat", async () => {
+  const server = new FakeServer();
+  server.seed("chat-a", "A setup");
+  server.seed("chat-b", "B setup");
+  const page = await mount(server, "chat-a");
+  await waitFor(() => page.now.draft.synced, "synced");
+  // The wizard of chat A deletes its own draft, so the root sends no delete.
+  assert.equal(removeAgentLaunchedDraft(server, "chat-a", ACCOUNT), null);
+  assert.equal(await removeAgentLaunchedDraft(server, "chat-b", ACCOUNT), true);
+  assert.equal(server.objective("chat-b"), undefined);
+  assert.equal(server.objective("chat-a"), "A setup");
+  assert.equal(server.deletes, 1);
+  await page.unmount();
+  assert.equal(await removeAgentLaunchedDraft(server, "chat-a", ACCOUNT), true);
+  assert.equal(server.objective("chat-a"), undefined);
 });
 
 void test("a launch stops when the newer draft changes the files that the screen checked", async () => {

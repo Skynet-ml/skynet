@@ -18144,7 +18144,7 @@ const ui_de: Partial<Record<MessageKey, string>> = {
   "submit.setup_check.warning_at": "Warnung in Zeile {p1}: {p2}",
   "submit.setup_check.warnings": "ascent.toml hat Warnungen. Sie stoppen den Lauf nicht. {p1}",
   "submit.setup_tab.agent_writing": "Der Agent schreibt das Setup…",
-  "submit.setup_tab.changed": "Dieses Setup hat sich vor dem Start des Laufs geändert. Prüfen Sie es und starten Sie den Lauf erneut.",
+  "submit.setup_tab.changed": "Dieses Setup hat sich vor dem Start des Laufs geändert. Prüfe es und starte den Lauf erneut.",
   "submit.setup_tab.conflict": "Dieses Setup wurde an anderer Stelle geändert. Neu laden, um es zu sehen. Deine nicht gespeicherten Änderungen bleiben.",
   "submit.setup_tab.empty": "Dieser Chat hat noch kein Setup.",
   "submit.setup_tab.loading": "Das Setup dieses Chats wird geladen…",

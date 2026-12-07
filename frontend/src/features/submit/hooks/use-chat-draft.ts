@@ -128,6 +128,37 @@ function stopRemovesOfOtherAccounts(accountId: string): void {
   }
 }
 
+// The chats whose setup a mounted wizard syncs, with the number of wizards.
+// That wizard deletes its own draft after the agent's launch, so the root
+// listener leaves those chats alone and no chat gets two deletes.
+const shownChats = new Map<string, number>();
+
+/**
+ * Delete the draft of a chat whose run the agent started, when no wizard
+ * shows that chat. The delete keeps the lease rules and tries of a wizard's
+ * own delete after the agent's launch.
+ *
+ * Args:
+ *   server: The draft calls.
+ *   conversationId: The chat whose run started.
+ *   accountId: The signed-in account.
+ *
+ * Returns:
+ *   The delete, or null when a mounted wizard deletes the draft itself.
+ */
+export function removeAgentLaunchedDraft(
+  server: ChatDraftServer,
+  conversationId: string,
+  accountId: string,
+): Promise<boolean> | null {
+  if (shownChats.has(conversationId)) return null;
+  stopRemovesOfOtherAccounts(accountId);
+  const sync = new ChatDraftSync(server, conversationId, accountId, tabWriterId());
+  const stop = new AbortController();
+  removes.set(stop, accountId);
+  return sync.remove(stop.signal).finally(() => removes.delete(stop));
+}
+
 /**
  * Keep a chat's setup in step with its server draft (SKY-1148): load it once
  * the chat exists, save each pause after an edit, hold the edit lease while
@@ -215,6 +246,7 @@ export function useChatDraft({
       callTimeoutMs,
     );
     syncRef.current = sync;
+    shownChats.set(conversationId, (shownChats.get(conversationId) ?? 0) + 1);
     const controller = new AbortController();
     void openChatDraft(sync, controller.signal, openRetryMs).then((opened) => {
       if (!opened || syncRef.current !== sync) return;
@@ -239,6 +271,9 @@ export function useChatDraft({
       window.removeEventListener("pagehide", hide);
       flush(sync, false);
       if (syncRef.current === sync) syncRef.current = null;
+      const shown = (shownChats.get(conversationId) ?? 1) - 1;
+      if (shown > 0) shownChats.set(conversationId, shown);
+      else shownChats.delete(conversationId);
     };
   }, [
     server,

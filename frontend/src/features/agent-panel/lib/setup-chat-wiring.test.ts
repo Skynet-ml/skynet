@@ -637,6 +637,73 @@ test("an event for another chat must leave this chat's draft and saves alone", (
   assert.equal(removed.length, 1);
 });
 
+test("the root deletes the draft of the chat that the agent submits, by its chat id", () => {
+  const calls: unknown[][] = [];
+  const forget = expression(
+    "src/features/submit/components/PreflightNotifications.tsx",
+    "forgetSubmittedSetup",
+    {
+      setupDraftApi: "api",
+      removeAgentLaunchedDraft: (...args: unknown[]) => calls.push(args),
+    },
+  );
+  const event = (detail: unknown) => ({ detail }) as unknown as Event;
+  forget(event({ account: "alice", conversationId: null }));
+  forget(event({ conversationId: "chat-a" }));
+  assert.deepEqual(calls, []);
+  forget(event({ account: "alice", conversationId: "chat-a" }));
+  assert.deepEqual(calls, [["api", "chat-a", "alice"]]);
+  const root = source("src/features/submit/components/PreflightNotifications.tsx");
+  assert.match(root, /window\.addEventListener\(SETUP_SUBMITTED_EVENT, forgetSubmittedSetup\);/);
+});
+
+/** Run the wizard's submit with a given prepareLaunch answer. */
+async function submitWith(ready: string) {
+  const toasts: string[] = [];
+  let tick = 0;
+  const submit = expression(wizard, "submit", {
+    submittingRef: { current: false },
+    busy: false,
+    prepareLaunch: async () => ready,
+    toast: {
+      info: (text: string) => toasts.push(`info:${text}`),
+      error: (text: string) => toasts.push(`error:${text}`),
+    },
+    msg: (key: string) => key,
+    setLaunchTick: (next: (tick: number) => number) => {
+      tick = next(tick);
+    },
+  });
+  await submit();
+  return { toasts, tick };
+}
+
+test("a launch whose loaded draft changed the files shows a notice and does not start", async () => {
+  assert.deepEqual(await submitWith("changed"), {
+    toasts: ["info:submit.setup_tab.changed"],
+    tick: 0,
+  });
+  assert.deepEqual(await submitWith("ready"), { toasts: [], tick: 1 });
+});
+
+test("a launch waits until the check of the current contract answers", () => {
+  const text = source(wizard);
+  assert.match(
+    text,
+    /const contractPending = Boolean\(contract\.trim\(\)\) && checkedContract\?\.text !== contract;/,
+  );
+  assert.match(
+    text,
+    /if \(launchTick === launchedTickRef\.current \|\| contractPending\) return;\n\s+launchedTickRef\.current = launchTick;\n\s+void submitNow\(\);/,
+  );
+  assert.match(text, /\}, \[launchTick, contractPending\]\);/);
+  // A failed check still answers for its text, so a launch never waits forever.
+  assert.match(
+    text,
+    /if \(!controller\.signal\.aborted\) \{\n\s+setCheckedContract\(\{ text: contract, command: null, proposer: null \}\);/,
+  );
+});
+
 // SKY-631: a chat whose agent opens the setup goes on as the setup chat.
 
 test("only an open_page route to the wizard opens the setup", () => {
