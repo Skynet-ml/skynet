@@ -1222,7 +1222,9 @@ test("in a chat's Setup tab, the user's Back while the agent's continue is held 
 
 test("a chat switch clears a Setup tab's move mark before the move effect can send it", () => {
   const text = source(panel);
-  assert.ok(text.indexOf("if (!inPane) return") < text.indexOf("paneScreenRef.current = paneScreen"));
+  const clear = text.indexOf("if (!inPane) return");
+  const move = text.indexOf("paneScreenRef.current = paneScreen");
+  assert.ok(clear >= 0 && move >= 0 && clear < move);
 });
 
 test("the wizard frame reports only an agent move that it holds for pricing", () => {
@@ -1266,17 +1268,6 @@ test("in a chat's Setup tab, a screen move by the user, or to another screen tha
 });
 
 test("the kickoff for a screen of a chat's Setup tab goes out, though no /submit screen shows", () => {
-  const tree = ts.createSourceFile(panel, source(panel), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  let found: ts.Node | undefined;
-  const visit = (node: ts.Node) => {
-    if (
-      ts.isCallExpression(node) && node.expression.getText(tree) === "React.useEffect" &&
-      node.arguments[0]?.getText(tree).includes("sendToAgent(SCREEN_KICKOFF")
-    ) found = node.arguments[0];
-    ts.forEachChild(node, visit);
-  };
-  visit(tree);
-  assert.ok(found, "kickoff effect");
   const sent: unknown[][] = [];
   const context: Record<string, unknown> = {
     kickoffScreen: "eval", wizardCtx: { wizardScreen: "eval", wizardInPane: true },
@@ -1285,7 +1276,6 @@ test("the kickoff for a screen of a chat's Setup tab goes out, though no /submit
     kickoffTurnRef: { current: null }, liveChatRef: { current: { messages: [] } }, SCREEN_KICKOFF,
     sendToAgent: (text: string, _files: unknown, opts: unknown) => sent.push([text, opts]),
   };
-  const code = ts.transpileModule(`(${found!.getText(tree)})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  new Function(...Object.keys(context), `return ${code}`)(...Object.values(context))();
+  runEffect("sendToAgent(SCREEN_KICKOFF", context);
   assert.deepEqual(sent, [[SCREEN_KICKOFF, { hidden: true }]]);
 });
