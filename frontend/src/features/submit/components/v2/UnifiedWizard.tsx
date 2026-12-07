@@ -250,8 +250,10 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   const pricing =
     !w.costSettled &&
     (beforeMetric || (LIMIT_SCREENS as readonly string[]).includes(visibleScreen));
-  const [waitingOn, setWaitingOn] = useState<string | null>(null);
-  if (waitingOn !== null && waitingOn !== visibleScreen) setWaitingOn(null);
+  // ``agent``: the agent's own Continue started the wait, so the agent panel
+  // keeps its move mark until the move lands.
+  const [waitingOn, setWaitingOn] = useState<{ screen: string; agent: boolean } | null>(null);
+  if (waitingOn !== null && waitingOn.screen !== visibleScreen) setWaitingOn(null);
   // A repository run's ascent.toml must parse before the user leaves the
   // code screen. The server holds the agent's own moves on the same check.
   const setupText =
@@ -340,7 +342,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
     (checkSetup: boolean) => {
       if (!inputsOpen) return;
       if (pricing) {
-        setWaitingOn(visibleScreen);
+        setWaitingOn({ screen: visibleScreen, agent: !checkSetup });
         return;
       }
       const choice = { uncapped: budgetUncapped, limit: maxCostCents, balance };
@@ -478,6 +480,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   const wizardCtx = useWizardStateOptional();
   const setWizardScreen = wizardCtx?.setWizardScreen;
   const setScreenIssue = wizardCtx?.setScreenIssue;
+  const setMoveHeld = wizardCtx?.setMoveHeld;
   const setScreenNavigator = wizardCtx?.setScreenNavigator;
   const setNextScreen = wizardCtx?.setNextScreen;
   const blockedIssue = w.stepIssue("inputs");
@@ -510,11 +513,15 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   // Layout effects: the agent's go-back can arrive right after a Continue,
   // and it must not see the screen before it.
   useLayoutEffect(() => {
-    setWizardScreen?.(visibleScreen);
-  }, [visibleScreen, setWizardScreen]);
+    setWizardScreen?.(visibleScreen, pane);
+  }, [visibleScreen, pane, setWizardScreen]);
   useEffect(() => {
     setScreenIssue?.(blockedText);
   }, [blockedText, setScreenIssue]);
+  const moveHeld = waitingOn?.agent ?? false;
+  useEffect(() => {
+    setMoveHeld?.(moveHeld);
+  }, [moveHeld, setMoveHeld]);
   useLayoutEffect(() => {
     setNextScreen?.(nextScreen);
   }, [nextScreen, setNextScreen]);
@@ -532,10 +539,11 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
     () => () => {
       setWizardScreen?.(null);
       setScreenIssue?.(null);
+      setMoveHeld?.(false);
       setNextScreen?.(null);
       setScreenNavigator?.(null);
     },
-    [setWizardScreen, setScreenIssue, setNextScreen, setScreenNavigator],
+    [setWizardScreen, setScreenIssue, setMoveHeld, setNextScreen, setScreenNavigator],
   );
 
   useEffect(() => {

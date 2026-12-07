@@ -148,6 +148,7 @@ import {
   opensSetup,
   opensWithKickoff,
   parseScreenNav,
+  reachedReturnScreen,
   setupChatGone,
   setupChatLedger,
   setupChatUnchanged,
@@ -267,8 +268,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // again.
   // Each screen the wizard reaches gives the agent a turn of its own; an
   // agent's Back leaves the earlier screen its request.
-  const shownScreen = wizardCtx?.wizardScreen ?? null;
-  const inSetup = shownScreen !== null;
+  // Only the /submit wizard has a setup chat. A chat's Setup tab shows the
+  // wizard of the chat on view, so its screens must not swap the chat (SKY-1160).
+  const inSetup = (wizardCtx?.wizardScreen ?? null) !== null;
+  const shownScreen = wizardCtx?.wizardInPane ? null : (wizardCtx?.wizardScreen ?? null);
+  const setupChat = shownScreen !== null;
   const chatFloat = wizardCtx?.chatFloat ?? null;
   const setupChatRef = React.useRef<string | null>(null);
   // The chat whose agent opened the setup: the wizard keeps it as the setup chat (SKY-631).
@@ -282,6 +286,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const setupMessagesRef = React.useRef<AgentMessage[]>([]);
   const screenOpeningRef = React.useRef<string | null>(null);
   const shownScreenRef = React.useRef<string | null>(null);
+  // The Setup tab's screen. Only the agent's own move there sends it a turn:
+  // a user who moves the tab's wizard has not asked the agent for anything.
+  const paneScreen = wizardCtx?.wizardInPane ? wizardCtx.wizardScreen : null;
+  const paneScreenRef = React.useRef(paneScreen);
+  const paneMoveRef = React.useRef<{ to: string | null } | null>(null);
   const kickedScreensRef = React.useRef(new Set<string>());
   // Counts each setup chat opening, so a late server load can tell it is stale.
   const setupRunRef = React.useRef(0);
@@ -418,7 +427,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         if (nav?.kind === "settings" && Object.hasOwn(SETTINGS_TABS, nav.tab))
           openSettingsTo(nav.tab);
         else if (nav?.kind === "route") {
-          if (!wizardCtx?.wizardScreen && opensSetup(nav.path)) {
+          // A chat's Setup tab is not the /submit setup, so its chat still hands over.
+          if ((wizardCtx?.wizardInPane || !wizardCtx?.wizardScreen) && opensSetup(nav.path)) {
             setupHandoffRef.current = { id: ctx.conversationId };
           }
           router.push(nav.path);
@@ -443,6 +453,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       const nav = ev.status === "ok" ? parseScreenNav(ev.result) : null;
       if (nav) {
         screenOpeningRef.current = nav.action === "back" && nav.request ? nav.request : null;
+        if (wizardCtx.wizardInPane) {
+          // Only a back names the screen for sure: a continue's ``to`` is a
+          // turn-start guess, and a jump can fall back to a plain continue.
+          paneMoveRef.current = { to: nav.action === "back" ? nav.screen : null };
+        }
         wizardCtx.navigateScreen(nav);
       }
     },
@@ -495,7 +510,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const agent = useGeneralistAgent({
     wizardState: effectiveWizard,
     trustMode,
-    workspace: inSetup ? null : draftWorkspace,
+    workspace: setupChat ? null : draftWorkspace,
     onToolEnd: handleToolEnd,
     onConversationMeta: handleConversationMeta,
     onConversationTitle: store.applyTitle,
@@ -573,7 +588,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   useChatDeepLinks({
     pathname,
     searchParams,
-    inSetup,
+    inSetup: setupChat,
     onOpen: openChatLink,
     onNew: handleNewConversation,
     replace: stripChatLink,
@@ -847,6 +862,47 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     }
   }, [agentConversationId, agentErrorCode, retryInNewSetupChat]);
 
+  // A kickoff or a move mark for one chat's Setup tab must not go to the chat
+  // the user opens next. It runs before the move effect, so a mark that lands
+  // in the same commit as the switch is gone first.
+  const inPane = wizardCtx?.wizardInPane ?? false;
+  React.useEffect(() => {
+    if (!inPane) return;
+    setKickoffScreen(null);
+    paneMoveRef.current = null;
+    screenOpeningRef.current = null;
+  }, [agentConversationId, inPane]);
+
+  // In a chat's Setup tab only the agent's own move earns it a turn, as in
+  // /submit: the hidden back request, or the new screen's kickoff. The tab
+  // keeps no list of kicked screens: it has no setup chat to scope one to.
+  React.useEffect(() => {
+    const from = paneScreenRef.current;
+    paneScreenRef.current = paneScreen;
+    if (from === paneScreen) return;
+    const move = paneMoveRef.current;
+    paneMoveRef.current = null;
+    if (!move || from === null || paneScreen === null) return;
+    if (move.to !== null && move.to !== paneScreen) return;
+    // A continue names no screen, so only a forward landing is its own: a held
+    // move can outlast the turn, and the user's Back meanwhile is not it.
+    if (move.to === null && !reachedReturnScreen(from, paneScreen)) return;
+    const opening = screenOpeningRef.current;
+    screenOpeningRef.current = null;
+    if (opening) sendToAgent(backRequest(opening), undefined, { hidden: true });
+    else if (opensWithKickoff(paneScreen)) setKickoffScreen(paneScreen);
+  }, [paneScreen, sendToAgent]);
+  // A move the wizard refused leaves no screen change. Its mark ends with the
+  // turn, so a later move by the user does not answer for it. An agent move
+  // the wizard still holds while pricing loads keeps its mark: it may land
+  // after the turn ends.
+  const moveHeld = wizardCtx?.moveHeld ?? false;
+  React.useEffect(() => {
+    if (activeBusy || moveHeld || !paneMoveRef.current) return;
+    paneMoveRef.current = null;
+    screenOpeningRef.current = null;
+  }, [activeBusy, moveHeld, paneScreen]);
+
   // A screen the agent has not had a turn on (Check aside) opens with one: it fills the
   // screen from what it already knows and continues, or asks the one thing
   // it lacks. It waits for the chat to be on view (Manual hides it) and for
@@ -858,7 +914,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const backgroundBusy = agent.backgroundBusyCount > 0;
   React.useEffect(() => {
     if (kickoffScreen === null) return;
-    if (kickoffScreen !== shownScreen || (cloned && !userSpoke)) {
+    if (kickoffScreen !== (wizardCtx?.wizardScreen ?? null) || (cloned && !userSpoke)) {
       setKickoffScreen(null);
       return;
     }
@@ -873,7 +929,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     sendToAgent(SCREEN_KICKOFF, undefined, { hidden: true });
   }, [
     kickoffScreen,
-    shownScreen,
+    wizardCtx?.wizardScreen,
     cloned,
     userSpoke,
     panelDock,
@@ -984,7 +1040,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     restoreMedia: chatMedia.restore,
   });
   // A fork during a manual /compact would copy the rows without the summary.
-  const canFork = !inSetup && !activeBusy && !compacting && !forking && !!agent.conversationId;
+  const canFork = !setupChat && !activeBusy && !compacting && !forking && !!agent.conversationId;
   const confirmedDatasetCallsRef = React.useRef<Set<string>>(new Set());
   // A confirmed upload card renders nothing, so the turn must drop it, or it
   // splits the steps around it (SKY-743). State, so the turn redraws.
@@ -1345,14 +1401,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       ],
     });
     commands.push(
-      { name: "new", description: msg("agent.slash.new"), icon: Plus, hidden: inSetup },
+      { name: "new", description: msg("agent.slash.new"), icon: Plus, hidden: setupChat },
       {
         name: "name",
         argHint: "<name>",
         description: msg("agent.slash.name"),
         icon: PencilSimple,
         needsText: true,
-        hidden: inSetup || !agent.conversationId,
+        hidden: setupChat || !agent.conversationId,
       },
       {
         name: "copy",
@@ -1411,7 +1467,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     localModels,
     slashModels,
     slashMenuModels,
-    inSetup,
+    setupChat,
     locale,
   ]);
 
@@ -1802,7 +1858,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               contextWindow={contextWindow}
               streaming={streaming}
             />
-            {!inSetup && modelMenuNode}
+            {!setupChat && modelMenuNode}
           </>
         }
         // Dataset files are read into rows first; every file then becomes
@@ -1822,8 +1878,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           <>
             {/* Every agent screen, setup too: in Ask mode the setup agent's file writes wait for approval. */}
             <TrustToggle mode={trustMode} onCycle={cycleTrust} plain />
-            {inSetup && modelMenuNode}
-            {!inSetup && (
+            {setupChat && modelMenuNode}
+            {!setupChat && (
               <WorkspaceChip
                 value={shownWorkspace}
                 onChange={changeWorkspace}
