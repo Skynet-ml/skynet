@@ -90,21 +90,31 @@ Object.assign(globalThis, {
     disconnect() {}
   },
 });
-// Every API call fails as a network drop: /chat must still render.
-globalThis.fetch = (async () => {
-  throw new TypeError("offline");
+// An API call that a test does not answer fails as a network drop: /chat must still render.
+let answer: (url: string, init?: RequestInit) => unknown = () => undefined;
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const body = answer(String(input), init);
+  if (body === undefined) throw new TypeError("offline");
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
 }) as typeof fetch;
 process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT = "1";
 
 const { createRoot } = await import("react-dom/client");
 const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime");
-const { SearchParamsContext } = await import("next/dist/shared/lib/hooks-client-context.shared-runtime");
+const { PathnameContext, SearchParamsContext } = await import(
+  "next/dist/shared/lib/hooks-client-context.shared-runtime"
+);
 const { SessionProvider } = await import("next-auth/react");
 const { WizardStateProvider, GeneralistPanelProvider } = await import("@/features/agent-panel");
 const { BalanceProvider, ByokKeysProvider } = await import("@/features/billing");
-const { UserPrefsProvider } = await import("@/features/settings");
+const { SettingsModalProvider, UserPrefsProvider } = await import("@/features/settings");
 const { ExperienceProvider } = await import("@/features/experience");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+const { LocaleProvider, ThemeProvider } = await import("@/shared/providers");
+const { GeneralistPanel } = await import("@/features/agent-panel/components/GeneralistPanel");
 const { default: ChatPage } = await import("./page");
 
 after(() => dom.window.close());
@@ -118,10 +128,8 @@ const router = {
   forward() {},
 };
 
-// SKY-1158: the wizard's budget setters changed on every render, so the Changes
-// pane sent new draft files to the agent state on every render, which rendered
-// the wizard again: React stopped /chat with "Maximum update depth exceeded".
-void test("/chat renders for a new account without an update loop", async () => {
+/** Render /chat with the app's providers, at the given query string. */
+async function renderChat(search = "") {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container, {
@@ -130,7 +138,8 @@ void test("/chat renders for a new account without an update loop", async () => 
   await React.act(async () =>
     root.render(
       <AppRouterContext.Provider value={router as never}>
-        <SearchParamsContext.Provider value={new URLSearchParams() as never}>
+        <PathnameContext.Provider value="/chat">
+        <SearchParamsContext.Provider value={new URLSearchParams(search) as never}>
           <SessionProvider
             session={{ user: { name: "Test User", email: "t@example.test" }, expires: "2099-01-01" }}
             refetchOnWindowFocus={false}
@@ -138,23 +147,39 @@ void test("/chat renders for a new account without an update loop", async () => 
             <BalanceProvider>
               <ByokKeysProvider>
                 <UserPrefsProvider>
+                  <LocaleProvider initialLocale="en">
+                  <ThemeProvider>
                   <TooltipProvider>
                     <ExperienceProvider>
+                      <SettingsModalProvider>
                       <WizardStateProvider>
                         <GeneralistPanelProvider>
                           <ChatPage />
+                          <GeneralistPanel />
                         </GeneralistPanelProvider>
                       </WizardStateProvider>
+                      </SettingsModalProvider>
                     </ExperienceProvider>
                   </TooltipProvider>
+                  </ThemeProvider>
+                  </LocaleProvider>
                 </UserPrefsProvider>
               </ByokKeysProvider>
             </BalanceProvider>
           </SessionProvider>
         </SearchParamsContext.Provider>
+        </PathnameContext.Provider>
       </AppRouterContext.Provider>,
     ),
   );
+  return { container, root };
+}
+
+// SKY-1158: the wizard's budget setters changed on every render, so the Changes
+// pane sent new draft files to the agent state on every render, which rendered
+// the wizard again: React stopped /chat with "Maximum update depth exceeded".
+void test("/chat renders for a new account without an update loop", async () => {
+  const { container, root } = await renderChat();
   await React.act(async () => new Promise((r) => setTimeout(r, 200)));
   assert.deepEqual(
     pageErrors.splice(0).map((e) => e.stack ?? e.message),
@@ -163,4 +188,59 @@ void test("/chat renders for a new account without an update loop", async () => 
   );
   assert.ok(container.querySelector('[aria-label="Changes options"]'), "the Changes pane shows");
   await React.act(async () => root.unmount());
+});
+
+// SKY-1160: the wizard in a chat's Setup tab reported its screen, and the panel
+// took it for the /submit wizard: it swapped the chat for a new setup chat, so
+// /chat showed a blank chat and the Setup tab closed.
+void test("a chat's Setup tab keeps the chat and its messages on view", async () => {
+  const at = "2026-12-06T10:00:00Z";
+  const chat = {
+    id: "chat-1",
+    title: "Optimize my prompt",
+    pinned: false,
+    archived_at: null,
+    created_at: at,
+    updated_at: at,
+  };
+  answer = (url, init) => {
+    const { pathname } = new URL(url);
+    if (pathname.endsWith("/wizard/setup-draft/lock"))
+      return { held: true, holder: null, agent: false, expires_at: null };
+    if ((init?.method ?? "GET") !== "GET") return undefined;
+    if (pathname.endsWith("/agent/conversations/chat-1"))
+      return {
+        ...chat,
+        messages: [
+          { role: "user", content: "Start an optimization with my dataset", created_at: at },
+          { role: "assistant", content: "The setup draft is ready to review", created_at: at },
+        ],
+        pane_tabs: { tabs: [{ id: "setup", kind: "setup" }], active: "setup" },
+      };
+    if (pathname.endsWith("/agent/conversations")) return [chat];
+    if (pathname.endsWith("/wizard/setup-draft")) return { revision: 1, changed: true, draft: null };
+    return undefined;
+  };
+  const { container, root } = await renderChat("chat=chat-1");
+  try {
+    await React.act(async () => new Promise((r) => setTimeout(r, 300)));
+    const start = [...container.querySelectorAll("button")].find(
+      (b) => b.textContent === "Start setup",
+    );
+    assert.ok(start, "the Setup tab offers Start setup");
+    await React.act(async () => start.click());
+    await React.act(async () => new Promise((r) => setTimeout(r, 500)));
+    assert.deepEqual(
+      pageErrors.splice(0).map((e) => e.stack ?? e.message),
+      [],
+      "no uncaught page errors",
+    );
+    const text = container.textContent ?? "";
+    assert.match(text, /The setup draft is ready to review/, "the chat's messages stay on view");
+    assert.doesNotMatch(text, /Hi, how can I help\?/, "no blank new chat replaces the chat");
+    assert.ok(container.querySelector('[data-tutorial="submit-wizard"]'), "the Setup tab shows the wizard");
+  } finally {
+    await React.act(async () => root.unmount());
+    answer = () => undefined;
+  }
 });

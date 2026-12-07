@@ -267,13 +267,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // again.
   // Each screen the wizard reaches gives the agent a turn of its own; an
   // agent's Back leaves the earlier screen its request.
-  const shownScreen = wizardCtx?.wizardScreen ?? null;
-  const inSetup = shownScreen !== null;
+  // Only the /submit wizard has a setup chat. A chat's Setup tab shows the
+  // wizard of the chat on view, so its screens must not swap the chat (SKY-1160).
+  const pathname = usePathname();
+  const inSetup = (wizardCtx?.wizardScreen ?? null) !== null;
+  const shownScreen = opensSetup(pathname ?? "") ? (wizardCtx?.wizardScreen ?? null) : null;
   const chatFloat = wizardCtx?.chatFloat ?? null;
   const setupChatRef = React.useRef<string | null>(null);
   // The chat whose agent opened the setup: the wizard keeps it as the setup chat (SKY-631).
   const setupHandoffRef = React.useRef<{ id: string | null } | null>(null);
-  const pathname = usePathname();
   // A user who leaves /submit before the wizard mounts (the draft dialog) drops
   // the mark, so a setup opened by hand later starts its own chat.
   React.useEffect(() => {
@@ -573,7 +575,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   useChatDeepLinks({
     pathname,
     searchParams,
-    inSetup,
+    inSetup: shownScreen !== null,
     onOpen: openChatLink,
     onNew: handleNewConversation,
     replace: stripChatLink,
