@@ -510,8 +510,8 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   // Layout effects: the agent's go-back can arrive right after a Continue,
   // and it must not see the screen before it.
   useLayoutEffect(() => {
-    setWizardScreen?.(visibleScreen);
-  }, [visibleScreen, setWizardScreen]);
+    setWizardScreen?.(visibleScreen, pane);
+  }, [visibleScreen, pane, setWizardScreen]);
   useEffect(() => {
     setScreenIssue?.(blockedText);
   }, [blockedText, setScreenIssue]);

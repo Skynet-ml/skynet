@@ -203,8 +203,10 @@ void test("a chat's Setup tab keeps the chat and its messages on view", async ()
     created_at: at,
     updated_at: at,
   };
+  const turns: string[] = [];
   answer = (url, init) => {
     const { pathname } = new URL(url);
+    if (typeof init?.body === "string" && init.body.includes('"user_message"')) turns.push(pathname);
     if (pathname.endsWith("/wizard/setup-draft/lock"))
       return { held: true, holder: null, agent: false, expires_at: null };
     if ((init?.method ?? "GET") !== "GET") return undefined;
@@ -235,6 +237,7 @@ void test("a chat's Setup tab keeps the chat and its messages on view", async ()
       [],
       "no uncaught page errors",
     );
+    assert.deepEqual(turns, [], "opening Setup sends the agent no turn");
     const text = container.textContent ?? "";
     assert.match(text, /The setup draft is ready to review/, "the chat's messages stay on view");
     assert.doesNotMatch(text, /Hi, how can I help\?/, "no blank new chat replaces the chat");

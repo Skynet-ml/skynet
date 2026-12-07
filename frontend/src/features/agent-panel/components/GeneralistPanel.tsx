@@ -269,13 +269,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // agent's Back leaves the earlier screen its request.
   // Only the /submit wizard has a setup chat. A chat's Setup tab shows the
   // wizard of the chat on view, so its screens must not swap the chat (SKY-1160).
-  const pathname = usePathname();
   const inSetup = (wizardCtx?.wizardScreen ?? null) !== null;
-  const shownScreen = opensSetup(pathname ?? "") ? (wizardCtx?.wizardScreen ?? null) : null;
+  const shownScreen = wizardCtx?.wizardInPane ? null : (wizardCtx?.wizardScreen ?? null);
+  const setupChat = shownScreen !== null;
   const chatFloat = wizardCtx?.chatFloat ?? null;
   const setupChatRef = React.useRef<string | null>(null);
   // The chat whose agent opened the setup: the wizard keeps it as the setup chat (SKY-631).
   const setupHandoffRef = React.useRef<{ id: string | null } | null>(null);
+  const pathname = usePathname();
   // A user who leaves /submit before the wizard mounts (the draft dialog) drops
   // the mark, so a setup opened by hand later starts its own chat.
   React.useEffect(() => {
@@ -420,7 +421,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         if (nav?.kind === "settings" && Object.hasOwn(SETTINGS_TABS, nav.tab))
           openSettingsTo(nav.tab);
         else if (nav?.kind === "route") {
-          if (!wizardCtx?.wizardScreen && opensSetup(nav.path)) {
+          // A chat's Setup tab is not the /submit setup, so its chat still hands over.
+          if ((wizardCtx?.wizardInPane || !wizardCtx?.wizardScreen) && opensSetup(nav.path)) {
             setupHandoffRef.current = { id: ctx.conversationId };
           }
           router.push(nav.path);
@@ -497,7 +499,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const agent = useGeneralistAgent({
     wizardState: effectiveWizard,
     trustMode,
-    workspace: inSetup ? null : draftWorkspace,
+    workspace: setupChat ? null : draftWorkspace,
     onToolEnd: handleToolEnd,
     onConversationMeta: handleConversationMeta,
     onConversationTitle: store.applyTitle,
@@ -575,7 +577,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   useChatDeepLinks({
     pathname,
     searchParams,
-    inSetup: shownScreen !== null,
+    inSetup: setupChat,
     onOpen: openChatLink,
     onNew: handleNewConversation,
     replace: stripChatLink,
@@ -986,7 +988,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     restoreMedia: chatMedia.restore,
   });
   // A fork during a manual /compact would copy the rows without the summary.
-  const canFork = !inSetup && !activeBusy && !compacting && !forking && !!agent.conversationId;
+  const canFork = !setupChat && !activeBusy && !compacting && !forking && !!agent.conversationId;
   const confirmedDatasetCallsRef = React.useRef<Set<string>>(new Set());
   // A confirmed upload card renders nothing, so the turn must drop it, or it
   // splits the steps around it (SKY-743). State, so the turn redraws.
@@ -1347,14 +1349,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       ],
     });
     commands.push(
-      { name: "new", description: msg("agent.slash.new"), icon: Plus, hidden: inSetup },
+      { name: "new", description: msg("agent.slash.new"), icon: Plus, hidden: setupChat },
       {
         name: "name",
         argHint: "<name>",
         description: msg("agent.slash.name"),
         icon: PencilSimple,
         needsText: true,
-        hidden: inSetup || !agent.conversationId,
+        hidden: setupChat || !agent.conversationId,
       },
       {
         name: "copy",
@@ -1413,7 +1415,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     localModels,
     slashModels,
     slashMenuModels,
-    inSetup,
+    setupChat,
     locale,
   ]);
 
@@ -1804,7 +1806,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               contextWindow={contextWindow}
               streaming={streaming}
             />
-            {!inSetup && modelMenuNode}
+            {!setupChat && modelMenuNode}
           </>
         }
         // Dataset files are read into rows first; every file then becomes
@@ -1824,8 +1826,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           <>
             {/* Every agent screen, setup too: in Ask mode the setup agent's file writes wait for approval. */}
             <TrustToggle mode={trustMode} onCycle={cycleTrust} plain />
-            {inSetup && modelMenuNode}
-            {!inSetup && (
+            {setupChat && modelMenuNode}
+            {!setupChat && (
               <WorkspaceChip
                 value={shownWorkspace}
                 onChange={changeWorkspace}
