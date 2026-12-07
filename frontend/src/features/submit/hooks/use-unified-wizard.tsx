@@ -1058,6 +1058,7 @@ export function WizardV2Provider({
   }, []);
   const submittingRef = useRef(false);
   const submittedRef = useRef(false);
+  const wizardCtx = useWizardStateOptional();
   // The chat's draft (SKY-1148) lives on the server; the page keeps no copy in the browser.
   const draft = useChatDraft({
     server: setupDraftApi,
@@ -1067,6 +1068,7 @@ export function WizardV2Provider({
     loadDraft,
     editedRef,
     submittedRef,
+    serverWrites: wizardCtx?.setupStartTick ?? 0,
   });
   const {
     lock,
@@ -1080,7 +1082,6 @@ export function WizardV2Provider({
     noteAgentWrite,
     prepareLaunch,
   } = draft;
-  const wizardCtx = useWizardStateOptional();
   const wizardCtxRef = useRef(wizardCtx);
   // The setup agent picks a repository only from a linked account's list.
   const connectors = useConnectors(wizardCtx !== null);

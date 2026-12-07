@@ -81,6 +81,11 @@ export interface ChatDraftInput {
   editedRef: RefObject<boolean>;
   /** The run started, so no save may bring the draft back. */
   submittedRef: RefObject<boolean>;
+  /**
+   * Counts the agent's draft writes that send no field to this page, such as
+   * a start (SKY-1164). A new count reads the chat's draft.
+   */
+  serverWrites?: number;
   timing?: ChatDraftTiming;
 }
 
@@ -181,6 +186,7 @@ export function useChatDraft({
   loadDraft,
   editedRef,
   submittedRef,
+  serverWrites = 0,
   timing = TIMING,
 }: ChatDraftInput): ChatDraft {
   const { saveDelayMs, saveRetryMs, openRetryMs, removeRetryMs, callTimeoutMs } = timing;
@@ -390,6 +396,7 @@ export function useChatDraft({
   useEffect(() => {
     if (agentWrites > 0 && syncedRef.current) reloadDraft();
   }, [agentWrites, reloadDraft]);
+  useAgentPulse(serverWrites, noteAgentWrite);
 
   const prepareLaunch = useCallback(async (): Promise<LaunchReady> => {
     const sync = syncRef.current;

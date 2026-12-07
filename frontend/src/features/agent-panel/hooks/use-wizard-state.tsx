@@ -113,6 +113,9 @@ interface WizardStateContextValue {
   /** The chat setup's title, step progress and budget, for the chat's setup card; null with no chat setup. */
   setupSummary: SetupSummary | null;
   setSetupSummary: (summary: SetupSummary | null) => void;
+  /** Bumped when the agent's start writes the chat's draft; the wizard reads the draft again. */
+  setupStartTick: number;
+  noteSetupStart: () => void;
   /** Comments on diff lines that wait for the next message. */
   lineComments: readonly LineComment[];
   addLineComment: (comment: LineComment) => void;
@@ -235,6 +238,8 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
         : next,
     );
   }, []);
+  const [setupStartTick, setSetupStartTick] = React.useState(0);
+  const noteSetupStart = React.useCallback(() => setSetupStartTick((t) => t + 1), []);
   const [lineComments, setLineComments] = React.useState<readonly LineComment[]>([]);
   const addLineComment = React.useCallback((comment: LineComment) => {
     setLineComments((prev) => [...prev, comment]);
@@ -429,6 +434,8 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       setDraftFiles,
       setupSummary,
       setSetupSummary,
+      setupStartTick,
+      noteSetupStart,
       lineComments,
       addLineComment,
       removeLineComment,
@@ -472,6 +479,8 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       draftFiles,
       setupSummary,
       setSetupSummary,
+      setupStartTick,
+      noteSetupStart,
       lineComments,
       addLineComment,
       removeLineComment,

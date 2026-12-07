@@ -430,6 +430,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         if (optimizationId) startSubmitSplash(optimizationId, ctx.conversationId);
       }
       if (!wizardCtx) return;
+      // A start writes the chat's draft on the server and sends no field, so the wizard reads it (SKY-1164).
+      if (tabAction?.type === "open" && ev.tool === "start_optimization") wizardCtx.noteSetupStart();
       const patch = extractWizardPatch(ev.result);
       if (Object.keys(patch).length > 0) {
         // Every write, not only the form's own tool: the workspace tools' files

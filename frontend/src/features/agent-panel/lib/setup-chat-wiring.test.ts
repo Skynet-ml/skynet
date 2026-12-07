@@ -1114,3 +1114,12 @@ test("a done start with a queued Setup tab is a card; a running or refused start
   assert.equal(isStepCall({ id: "b", tool: "start_optimization", status: "done", payload: queued }), false);
   assert.equal(isStepCall({ id: "c", tool: "start_optimization", status: "done", payload: refused }), true);
 });
+
+test("a live queued start tells the wizard to read the chat's draft (SKY-1164)", () => {
+  // The start sends no field and no pulse; only this call makes the wizard read the draft the start wrote.
+  assert.match(
+    source(panel),
+    /if \(!wizardCtx\) return;\n(?:\s*\/\/.*\n)*\s*if \(tabAction\?\.type === "open" && ev\.tool === "start_optimization"\) wizardCtx\.noteSetupStart\(\);/,
+  );
+  assert.match(source(wizard), /serverWrites: wizardCtx\?\.setupStartTick \?\? 0,/);
+});

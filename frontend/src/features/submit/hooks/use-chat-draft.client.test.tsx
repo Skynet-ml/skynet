@@ -197,6 +197,7 @@ function Harness({
   chat,
   account = ACCOUNT,
   pulse,
+  starts = 0,
   timing,
   onRender,
   loads,
@@ -205,6 +206,8 @@ function Harness({
   chat: string | null;
   account?: string;
   pulse: number;
+  /** The agent's starts, which write the draft on the server and send no field. */
+  starts?: number;
   timing: ChatDraftTiming;
   onRender: (seen: Seen) => void;
   /** Each draft load's agent flag, in order. */
@@ -228,6 +231,7 @@ function Harness({
     loadDraft,
     editedRef,
     submittedRef,
+    serverWrites: starts,
     timing,
   });
   // As the agent's pulse: an edit that writes the shared state's objective.
@@ -268,7 +272,7 @@ async function mount(server: FakeServer, chat: string | null, { pulse = 0, timin
   const onRender = (next: Seen) => {
     seen.current = next;
   };
-  const show = (props: { chat: string | null; pulse: number; key?: string; account?: string }) =>
+  const show = (props: { chat: string | null; pulse: number; key?: string; account?: string; starts?: number }) =>
     React.act(async () =>
       root.render(
         <Harness
@@ -277,6 +281,7 @@ async function mount(server: FakeServer, chat: string | null, { pulse = 0, timin
           chat={props.chat}
           account={props.account}
           pulse={props.pulse}
+          starts={props.starts}
           timing={timing}
           onRender={onRender}
           loads={loads}
@@ -347,6 +352,21 @@ void test("stored tells whether the server holds the chat's draft (SKY-1164)", a
   await waitFor(() => seeded.now.draft.synced, "seeded synced");
   assert.equal(seeded.now.draft.stored, true);
   await seeded.unmount();
+});
+
+void test("an agent start with no pulse reads the draft it wrote (SKY-1164)", async () => {
+  const server = new FakeServer();
+  const page = await mount(server, "chat-start");
+  await waitFor(() => page.now.draft.synced, "synced");
+  assert.equal(page.now.draft.stored, false);
+  // The start writes the draft on the server; its result sends no field to the page.
+  server.seed("chat-start", "started setup");
+  await page.show({ chat: "chat-start", pulse: 0, starts: 1 });
+  await waitFor(() => page.now.draft.stored, "started draft stored");
+  assert.equal(page.now.state.task.objective, "started setup");
+  await settle();
+  assert.equal(server.tries, 0);
+  await page.unmount();
 });
 
 void test("an agent pulse from before the mount does not replay into the next chat", async () => {
