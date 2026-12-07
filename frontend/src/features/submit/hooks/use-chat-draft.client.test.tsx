@@ -353,7 +353,11 @@ void test("an unsent edit goes out on a chat switch, an unmount and a closing pa
     window.dispatchEvent(new window.Event("pagehide"));
   });
   await waitFor(() => server.objective("chat-b") === "B on close", "pagehide flush");
-  assert.deepEqual(server.puts.at(-1), { chat: "chat-b", objective: "B on close", keepalive: true });
+  assert.deepEqual(server.puts.at(-1), {
+    chat: "chat-b",
+    objective: "B on close",
+    keepalive: true,
+  });
 
   await page.edit("B on unmount");
   await page.unmount();
@@ -498,7 +502,10 @@ void test("a take over in a chat that had no draft shows the other tab's setup, 
   // The other tab saves the chat's first draft.
   server.seed("chat-a", "other tab setup", "other tab name");
   await React.act(async () => page.now.draft.takeOver());
-  await waitFor(() => page.now.state.task.objective === "other tab setup", "other tab's draft shown");
+  await waitFor(
+    () => page.now.state.task.objective === "other tab setup",
+    "other tab's draft shown",
+  );
   assert.equal(page.now.draft.lock, "edit");
   await page.edit("my edit");
   await waitFor(() => server.objective("chat-a") === "my edit", "edit saved");

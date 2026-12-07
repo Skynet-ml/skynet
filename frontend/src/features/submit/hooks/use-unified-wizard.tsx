@@ -904,9 +904,11 @@ export function WizardV2Provider({
   const [draftLoaded, setDraftLoaded] = useState(false);
   const levelRef = useRef<ExperienceLevel | null>(null);
   const optimizerCatalogRef = useRef(optimizerCatalog);
+  const limitSeenRef = useRef(limitSeen);
   useLayoutEffect(() => {
     levelRef.current = levelLoaded ? level : null;
     optimizerCatalogRef.current = optimizerCatalog;
+    limitSeenRef.current = limitSeen;
   });
   const loadDraft = useCallback(
     (loaded: WizardV2State, fromAgent?: boolean) => {
@@ -919,6 +921,10 @@ export function WizardV2Provider({
             maxRuns: readPref("optimizerMaxRuns"),
             engine: readPref("optimizerEngine"),
             catalog: optimizerCatalogRef.current,
+            screenLimit: {
+              maxCostCents: budgetRef.current.maxCostCents,
+              seen: limitSeenRef.current,
+            },
           })
         : loaded;
       dispatch({ type: "load", state: next });

@@ -197,7 +197,8 @@ export function useChatDraft({
     void openChatDraft(sync, controller.signal, openRetryMs).then((opened) => {
       if (!opened || syncRef.current !== sync) return;
       setLock(opened.lock);
-      // A setup the user or the agent made before the chat existed (a blank chat, a clone) saves over.
+      // A setup the user or the agent made before the chat existed (a blank
+      // chat, a clone) saves over.
       const { load, saved } = openedDraft(
         opened.server,
         editedRef.current,
@@ -217,7 +218,17 @@ export function useChatDraft({
       flush(sync, false);
       if (syncRef.current === sync) syncRef.current = null;
     };
-  }, [server, conversationId, accountId, loadDraft, flush, editedRef, openRetryMs, removeRetryMs, callTimeoutMs]);
+  }, [
+    server,
+    conversationId,
+    accountId,
+    loadDraft,
+    flush,
+    editedRef,
+    openRetryMs,
+    removeRetryMs,
+    callTimeoutMs,
+  ]);
 
   // Read the newer draft, and keep the fields this page changed since its last save.
   const reloadDraft = useCallback(() => {
@@ -295,15 +306,18 @@ export function useChatDraft({
     return () => window.clearTimeout(timer);
   }, [synced, lock, conflict, state, saveTries, editedRef, submittedRef, saveDelayMs, saveRetryMs]);
 
-  const remove = useCallback((afterOwnLaunch = false) => {
-    const sync = syncRef.current;
-    if (!sync) return;
-    const launch = launchRef.current;
-    const launched = afterOwnLaunch && launch?.sync === sync ? launch.revision : null;
-    const stop = new AbortController();
-    removes.set(stop, accountId);
-    void sync.remove(stop.signal, launched).finally(() => removes.delete(stop));
-  }, [accountId]);
+  const remove = useCallback(
+    (afterOwnLaunch = false) => {
+      const sync = syncRef.current;
+      if (!sync) return;
+      const launch = launchRef.current;
+      const launched = afterOwnLaunch && launch?.sync === sync ? launch.revision : null;
+      const stop = new AbortController();
+      removes.set(stop, accountId);
+      void sync.remove(stop.signal, launched).finally(() => removes.delete(stop));
+    },
+    [accountId],
+  );
 
   // A pulse's writes show in the next render; the read after it counts them
   // as unsent fields, and moves the base revision past the agent's save.

@@ -10,7 +10,13 @@ import type { OptimizerCatalogResponse, OptimizerChoice } from "@/shared/types/u
 import { limitCleared } from "./budget-limit";
 import { WIZARD_SESSION_KEY, decodeWizardSession, encodeWizardSession } from "./session-state";
 import { computeStepIssue } from "./step-issue";
-import { WIZARD_V2_STEPS, presetEngine, withLevel, wizardSteps, type WizardV2State } from "./wizard-v2";
+import {
+  WIZARD_V2_STEPS,
+  presetEngine,
+  withLevel,
+  wizardSteps,
+  type WizardV2State,
+} from "./wizard-v2";
 
 /** The server's draft calls of one chat; the app passes the API client, tests pass fakes. */
 export interface ChatDraftServer {
@@ -65,7 +71,10 @@ export const SETUP_OPEN_RETRY_MAX_MS = 30_000;
 /** A delete that meets an agent turn's lease tries again this often, this many times. */
 export const SETUP_REMOVE_RETRY_MS = 5000;
 export const SETUP_REMOVE_TRIES = 60;
-/** A save that failed (a network drop) tries again after this wait, doubled each time, this many times. */
+/**
+ * A save that failed (a network drop) tries again after this wait, doubled
+ * each time, this many times.
+ */
 export const SETUP_SAVE_RETRY_MS = 1000;
 export const SETUP_SAVE_TRIES = 5;
 
@@ -275,8 +284,10 @@ function nextSeq(writer: string): number {
  * Args:
  *   state: The agent's setup.
  *   prefs: The user's level (null while it loads), scorer-run cap and engine,
- *     and the optimizer catalog. Guided keeps the Optimizer step while the
- *     agent's setup is blocked there or its spending limit is cleared (SKY-450).
+ *     the optimizer catalog (null while it loads), and the screen's spending
+ *     limit and whether it had a value since the page loaded. Guided keeps the
+ *     Optimizer step while the agent's setup is blocked there, while no catalog
+ *     for its data mode loaded, or while its spending limit is cleared (SKY-450).
  *
  * Returns:
  *   The setup with the Settings applied.
@@ -288,6 +299,7 @@ export function withAgentDraftPrefs(
     maxRuns: number | null;
     engine: OptimizerChoice;
     catalog: OptimizerCatalogResponse | null;
+    screenLimit: { maxCostCents: number | null; seen: boolean };
   },
 ): WizardV2State {
   let next = state;
@@ -306,12 +318,18 @@ export function withAgentDraftPrefs(
   }
   if (!prefs.level) return next;
   // Judged on the agent's setup with the engine applied, not on the screen's.
+  // Without a catalog for its mode, an engine that is not available looks ready.
+  const mode = next.inputs.mode;
   const issue =
-    Boolean(next.inputs.mode) && computeStepIssue(next, "optimizer", prefs.catalog) !== null;
+    Boolean(mode) &&
+    (prefs.catalog?.data_mode !== mode ||
+      computeStepIssue(next, "optimizer", prefs.catalog) !== null);
+  // As the screen judges it once restoreSavedLimit ran: a draft with no limit
+  // keeps the screen's limit, and "No limit" always comes from the draft.
   const o = next.optimizer;
   const cleared = limitCleared(
-    { uncapped: o.budgetUncapped, limit: o.maxCostCents },
-    o.limitSet ?? false,
+    { uncapped: o.budgetUncapped, limit: o.maxCostCents ?? prefs.screenLimit.maxCostCents },
+    prefs.screenLimit.seen,
     wizardSteps(next, issue),
     next.furthestStep,
   );
@@ -330,7 +348,11 @@ export function withAgentDraftPrefs(
  * Returns:
  *   The body for the server.
  */
-export function chatDraftOf(account: string, state: WizardV2State, now = Date.now()): ServerSetupDraft {
+export function chatDraftOf(
+  account: string,
+  state: WizardV2State,
+  now = Date.now(),
+): ServerSetupDraft {
   const { cases, stagedDatasetId } = state.inputs;
   return {
     left_at: Math.max(0, Math.floor(now)),
@@ -594,7 +616,8 @@ export class ChatDraftSync {
     this.putsInFlight += 1;
     try {
       const draft = chatDraftOf(this.account, state);
-      // A body too large for keepalive goes as a normal request, which the closing page may not outlive.
+      // A body too large for keepalive goes as a normal request, which the
+      // closing page may not outlive.
       const outlivesPage = keepalive && fitsKeepalive(JSON.stringify(draft));
       const mark = { writer: this.writer, seq };
       const slot = await this.call((s) =>
@@ -703,11 +726,13 @@ export class ChatDraftSync {
     return run;
   }
 
-  private async deleteDraft(signal: AbortSignal | undefined, launchedFrom: number | null): Promise<boolean> {
+  private async deleteDraft(
+    signal: AbortSignal | undefined,
+    launchedFrom: number | null,
+  ): Promise<boolean> {
     await this.renew(true, signal).catch(() => undefined);
     let launched = launchedFrom;
-    // Without a launch from this page, a save that lands just before the first delete is still the agent's launch.
-    let readAgain = launched === null;
+    let readAgain = true;
     for (let tries = 1; !signal?.aborted; tries++) {
       try {
         const read = await this.call((s) => this.server.get(this.conversationId, s), signal);
@@ -719,10 +744,12 @@ export class ChatDraftSync {
           signal,
         );
         this.revision = slot.revision;
-        // A save landed between the read and the delete: read once more.
+        // A save landed between the read and the delete: read once more. After
+        // the agent's launch, that save is still its launch. After this page's
+        // launch, only this page's own late save goes with it.
         if (!slot.changed && readAgain) {
           readAgain = false;
-          launched = null;
+          launched = launchedFrom;
           continue;
         }
         if (slot.changed) this.sent = null;

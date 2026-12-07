@@ -9,6 +9,8 @@ import type {
   SetupDraftSaveMark,
 } from "@/shared/lib/api";
 
+import type { OptimizerCatalogResponse, OptimizerChoice } from "@/shared/types/unified-run";
+
 import type { WizardV2State } from "./wizard-v2.ts";
 
 const srcUrl = new URL("../../../", import.meta.url).href;
@@ -264,6 +266,82 @@ test("a remove that meets the agent's lease tries again and deletes the agent's 
   assert.equal(await new ChatDraftSync(server, "chat-1", ACCOUNT).load(), null);
 });
 
+/** A server whose given save never answers the page, and lands only when `land` runs. */
+function losingServer(server: FakeServer, lostPut: number) {
+  let puts = 0;
+  let late: (() => Promise<unknown>) | null = null;
+  const wrapped = {
+    ...server,
+    get: server.get,
+    lock: server.lock,
+    delete: server.delete,
+    put: async (...args: Parameters<FakeServer["put"]>) => {
+      puts += 1;
+      if (puts !== lostPut) return server.put(...args);
+      late = () => server.put(...args);
+      throw new Error("timeout");
+    },
+    land: () => late!(),
+  };
+  return wrapped;
+}
+
+test("the delete after this page's launch removes its own lost save that lands before the delete", async () => {
+  const server = new FakeServer();
+  const losing = losingServer(server, 2);
+  let landBeforeDelete = true;
+  const calls = {
+    ...losing,
+    delete: async (...args: Parameters<FakeServer["delete"]>) => {
+      if (landBeforeDelete) {
+        landBeforeDelete = false;
+        await losing.land();
+      }
+      return server.delete(...args);
+    },
+  };
+  const sync = new ChatDraftSync(calls, "chat-1", ACCOUNT, "page-a");
+  assert.equal(await sync.save(named(initialWizardV2State(), "first")), "saved");
+  assert.equal(await sync.save(named(initialWizardV2State(), "late")), "failed");
+  const launched = sync.revision;
+  // The read finds the launched revision; the late save lands before the delete.
+  assert.equal(await sync.remove(undefined, launched), true);
+  assert.equal(server.row("chat-1").draft, null);
+});
+
+test("the delete after this page's launch keeps another client's write that lands before the delete", async () => {
+  const server = new FakeServer();
+  let landBeforeDelete = true;
+  const calls = {
+    ...server,
+    get: server.get,
+    lock: server.lock,
+    put: server.put,
+    delete: async (...args: Parameters<FakeServer["delete"]>) => {
+      if (landBeforeDelete) {
+        landBeforeDelete = false;
+        // The page's lease ended, and the agent's turn wrote a new setup.
+        server.holder.delete("chat-1");
+        const base = server.row("chat-1").revision;
+        await server.put(
+          "chat-1",
+          chatDraftOf(ACCOUNT, named(initialWizardV2State(), "new")),
+          base,
+          {
+            writer: AGENT,
+            seq: 1,
+          },
+        );
+      }
+      return server.delete(...args);
+    },
+  };
+  const sync = new ChatDraftSync(calls, "chat-1", ACCOUNT, "page-a");
+  assert.equal(await sync.save(named(initialWizardV2State(), "first")), "saved");
+  assert.equal(await sync.remove(undefined, sync.revision), false);
+  assert.equal(chatDraftState(ACCOUNT, server.row("chat-1").draft)?.task.objective, "new");
+});
+
 test("the first lock and load try again after a failure", async () => {
   const server = new FakeServer();
   await new ChatDraftSync(server, "chat-1", ACCOUNT).save(named(initialWizardV2State(), "kept"));
@@ -292,7 +370,9 @@ test("the first lock and load try again after a failure", async () => {
 
 test("without an edit the chat's draft wins over automatic changes made before the load", async () => {
   const server = new FakeServer();
-  await new ChatDraftSync(server, "chat-1", ACCOUNT).save(named(initialWizardV2State(), "chat A setup"));
+  await new ChatDraftSync(server, "chat-1", ACCOUNT).save(
+    named(initialWizardV2State(), "chat A setup"),
+  );
   // The page opens chat A again; default models change the state before the load ends.
   const opened = initialWizardV2State();
   const sync = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-a");
@@ -392,8 +472,10 @@ test("only a body that fits the keepalive limit goes with keepalive", async () =
 
 test("a hung draft call times out, so it blocks no later call", async () => {
   const server = new FakeServer();
-  const hang = <T,>(signal?: AbortSignal) =>
-    new Promise<T>((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+  const hang = <T>(signal?: AbortSignal) =>
+    new Promise<T>((_, reject) =>
+      signal?.addEventListener("abort", () => reject(new Error("aborted"))),
+    );
   let hangPut = true;
   let hangGet = 0;
   let hangLock = 1;
@@ -585,6 +667,7 @@ test("the agent's setup takes the user's level, scorer-run cap and engine", () =
     maxRuns: 40,
     engine: "gepa",
     catalog: null,
+    screenLimit: { maxCostCents: 500, seen: true },
   });
   assert.equal(next.level, "standard");
   assert.equal(next.optimizer.budget.max_scorer_runs, 40);
@@ -603,11 +686,34 @@ test("the agent's setup takes the user's level, scorer-run cap and engine", () =
     maxRuns: 40,
     engine: "gepa",
     catalog: null,
+    screenLimit: { maxCostCents: 500, seen: true },
   });
   assert.equal(kept.level, "expert");
   assert.equal(kept.optimizer.budget.max_scorer_runs, 7);
   assert.equal(kept.optimizer.choice, "best_of_n");
 });
+
+/** A catalog for single-case runs in which only the given engines are available. */
+function catalogOf(available: readonly string[]): OptimizerCatalogResponse {
+  const option = (id: OptimizerChoice) => ({
+    id,
+    family: id === "auto" ? ("auto" as const) : ("blackbox" as const),
+    available: available.includes(id),
+    needs_reflection_model: true,
+    uses_feedback: false,
+    supports_iteration_limit: true,
+    native_proposer: false,
+  });
+  return {
+    data_mode: "single",
+    run_entry: "run.py",
+    metric_signature: "",
+    default: "auto",
+    options: (["auto", "gepa", "best_of_n"] as const).map(option),
+    auto_resolves_to: [],
+    sandbox_available: true,
+  };
+}
 
 test("the agent's own setup decides whether Guided keeps the Optimizer step", () => {
   const agent = {
@@ -619,7 +725,8 @@ test("the agent's own setup decides whether Guided keeps the Optimizer step", ()
     level: "guided" as const,
     maxRuns: null,
     engine: "auto" as const,
-    catalog: null,
+    catalog: catalogOf(["auto", "gepa"]),
+    screenLimit: { maxCostCents: 500, seen: true },
   };
   // The agent's setup has no reflection model: its Optimizer step is blocked.
   assert.equal(withAgentDraftPrefs(agent, prefs).step, "optimizer");
@@ -633,7 +740,66 @@ test("the agent's own setup decides whether Guided keeps the Optimizer step", ()
     ...ready,
     optimizer: { ...ready.optimizer, maxCostCents: null, budgetUncapped: false, limitSet: true },
   };
-  assert.equal(withAgentDraftPrefs(cleared, prefs).step, "optimizer");
+  const emptyScreen = { ...prefs, screenLimit: { maxCostCents: null, seen: true } };
+  assert.equal(withAgentDraftPrefs(cleared, emptyScreen).step, "optimizer");
+});
+
+test("a capped agent setup with no limit keeps the screen's limit, as the screen judges it", () => {
+  const base = initialWizardV2State("expert");
+  const agent = {
+    ...base,
+    step: "optimizer" as const,
+    furthestStep: "metric" as const,
+    inputs: { ...base.inputs, mode: "single" as const },
+    optimizer: {
+      ...base.optimizer,
+      reflectionModel: { name: "model-x" },
+      maxCostCents: null,
+      budgetUncapped: false,
+    },
+  };
+  const prefs = {
+    level: "guided" as const,
+    maxRuns: null,
+    engine: "auto" as const,
+    catalog: catalogOf(["auto"]),
+    screenLimit: { maxCostCents: 500, seen: true },
+  };
+  // restoreSavedLimit keeps the screen's 500, so the screen sees no cleared limit.
+  assert.notEqual(withAgentDraftPrefs(agent, prefs).step, "optimizer");
+  // With no limit on the screen either, the limit is cleared, and the step stays.
+  const empty = { ...prefs, screenLimit: { maxCostCents: null, seen: true } };
+  assert.equal(withAgentDraftPrefs(agent, empty).step, "optimizer");
+  // "No limit" in the draft is never a cleared limit.
+  const uncapped = { ...agent, optimizer: { ...agent.optimizer, budgetUncapped: true } };
+  assert.notEqual(withAgentDraftPrefs(uncapped, empty).step, "optimizer");
+});
+
+test("an engine the catalog marks unavailable, or no catalog yet, keeps the Optimizer step", () => {
+  const base = initialWizardV2State("expert");
+  const agent = {
+    ...base,
+    step: "optimizer" as const,
+    inputs: { ...base.inputs, mode: "single" as const },
+    optimizer: { ...base.optimizer, choice: "gepa" as const, reflectionModel: { name: "model-x" } },
+  };
+  const prefs = {
+    level: "guided" as const,
+    maxRuns: null,
+    engine: "auto" as const,
+    catalog: catalogOf(["auto", "gepa"]),
+    screenLimit: { maxCostCents: 500, seen: true },
+  };
+  assert.notEqual(withAgentDraftPrefs(agent, prefs).step, "optimizer");
+  const unavailable = { ...prefs, catalog: catalogOf(["auto"]) };
+  assert.equal(withAgentDraftPrefs(agent, unavailable).step, "optimizer");
+  // The catalog did not load yet, so the page cannot tell that the engine is available.
+  assert.equal(withAgentDraftPrefs(agent, { ...prefs, catalog: null }).step, "optimizer");
+  const otherMode = {
+    ...prefs,
+    catalog: { ...catalogOf(["auto", "gepa"]), data_mode: "dataset" as const },
+  };
+  assert.equal(withAgentDraftPrefs(agent, otherMode).step, "optimizer");
 });
 
 test("a closing page's save goes out at once on the revision of the save in flight", async () => {
@@ -652,11 +818,17 @@ test("a closing page's save goes out at once on the revision of the save in flig
   await new Promise((resolve) => setTimeout(resolve, 5));
   sync.sendNow(named(initialWizardV2State(), "on close"));
   await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.equal((await new ChatDraftSync(server, "chat-1", ACCOUNT).load())?.task.objective, "on close");
+  assert.equal(
+    (await new ChatDraftSync(server, "chat-1", ACCOUNT).load())?.task.objective,
+    "on close",
+  );
   release();
   assert.equal(await first, "saved");
   server.put = put;
   // The page lives on: its next save adopts its own closing save, with no conflict.
   assert.equal(await sync.save(named(initialWizardV2State(), "after")), "saved");
-  assert.equal((await new ChatDraftSync(server, "chat-1", ACCOUNT).load())?.task.objective, "after");
+  assert.equal(
+    (await new ChatDraftSync(server, "chat-1", ACCOUNT).load())?.task.objective,
+    "after",
+  );
 });
