@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 const {
   artifactJob,
+  chatTabAction,
   excerpt,
   flatPairs,
   githubFile,
@@ -515,6 +516,33 @@ void test("an opened page reads a settings tab or a route", () => {
     target: "/explore",
   });
   assert.equal(openedTarget({}), null);
+});
+
+void test("a chat tab action reads a queued tab, a launch or a refusal (SKY-1149)", () => {
+  assert.deepEqual(
+    chatTabAction({ status: "queued", tab: { kind: "data", ref: "ds-1", preview: true } }),
+    { ok: true, tab: { kind: "data", ref: "ds-1", preview: true }, launch: false },
+  );
+  assert.deepEqual(
+    chatTabAction({ status: "queued", tab: { kind: "setup", ref: null, preview: false } }),
+    { ok: true, tab: { kind: "setup", ref: null, preview: false }, launch: false },
+  );
+  assert.deepEqual(chatTabAction({ status: "queued", action: "launch" }), {
+    ok: true,
+    tab: null,
+    launch: true,
+  });
+  assert.deepEqual(
+    chatTabAction({ status: "error", code: "setup_incomplete", missing: ["job_name", 3] }),
+    { ok: false, code: "setup_incomplete", missing: ["job_name"] },
+  );
+  assert.deepEqual(chatTabAction({ status: "error", code: "no_setup" }), {
+    ok: false,
+    code: "no_setup",
+    missing: [],
+  });
+  assert.equal(chatTabAction({ status: "queued" }), null);
+  assert.equal(chatTabAction({ navigate: { kind: "route", path: "/x" } }), null);
 });
 
 void test("a setup check reads its errors with their level, line and place", () => {

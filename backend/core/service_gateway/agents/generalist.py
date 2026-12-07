@@ -17,8 +17,10 @@ Phased exposure (the gate):
 * On the Metric screen: the workspace tools (:mod:`.workspace_tools`), which
   read a repository run's checkout and write its ``metric.py`` and any file
   of the repository, ``ascent.toml`` included.
-* No submit tool: every run optimizes a repository, and the wizard's
-  own Run button submits it.
+* In a stored chat: ``open_tab`` shows a tab, ``start_optimization`` puts
+  a setup draft in a Setup tab, and ``launch_optimization`` asks the chat to
+  launch that draft (SKY-1149). Launch asks first in every trust mode
+  but YOLO.
 * Always available post-submit: ``cancel_job``, rename/pin.
 
 Tool docstrings become the agent prompt, so we rely on the trimming in
@@ -227,6 +229,8 @@ _DESTRUCTIVE_TOOLS: frozenset[str] = frozenset(
         "change_setting",
         # A background job spends the artifact's budget for up to six hours (SKY-1053).
         "job_start",
+        # Launches the chat's setup draft as a paid run (SKY-1149).
+        "launch_optimization",
     }
 )
 
@@ -267,6 +271,8 @@ _SAFE_MUTATIONS: frozenset[str] = frozenset(
         "ui_library_save",
         "ui_library_update",
         "ui_library_open",
+        # Writes the chat's setup draft; nothing runs until a launch (SKY-1149).
+        "start_optimization",
     }
 )
 
@@ -302,6 +308,7 @@ _NO_CHAT_RULE_TOOLS: frozenset[str] = frozenset(
         "resume_job_optimizations",
         "restart_job_optimizations",
         "change_setting",
+        "launch_optimization",
     }
 )
 # The client sends its chat rules with each turn; a bound keeps the list small.
@@ -1527,9 +1534,12 @@ _POST_SUBMIT_TOOLS = frozenset(
         "bulk_delete_jobs_optimizations_bulk_delete_post",
     }
 )
+# The chat's tab tools (SKY-1149). Each names the chat whose tabs and setup
+# draft it acts on, so they bind the chat the way the artifact tools do.
+_CHAT_TAB_TOOLS = frozenset({"open_tab", "start_optimization", "launch_optimization"})
 # The artifact routes of SKY-1046. Only the chat with no wizard screen gets
 # them (SKY-1047).
-_ARTIFACT_TOOLS = frozenset(
+_ARTIFACT_TOOLS = _CHAT_TAB_TOOLS | frozenset(
     {
         "create_artifact",
         "rewrite_artifact",
@@ -1552,7 +1562,7 @@ _ARTIFACT_TOOLS = frozenset(
 # The artifact tools whose route names the chat; the turn fills it in. A job
 # start names the chat that gets the job's notice, which can be another chat
 # than the artifact's.
-_CHAT_ARTIFACT_TOOLS = frozenset({"create_artifact", "ui_library_open", "job_start"})
+_CHAT_ARTIFACT_TOOLS = _CHAT_TAB_TOOLS | frozenset({"create_artifact", "ui_library_open", "job_start"})
 # The agent knows neither the chat id nor the id of the message it writes.
 _RUNTIME_ARTIFACT_ARGS = frozenset({"conversation_id", "message_id"})
 # ``_strip_schema_noise`` in ``mcp_mount`` drops every schema key named
@@ -3001,11 +3011,21 @@ The wizard screen on view:
   screen will hold once they move on with the wizard's arrows. Without
   ``wizard_screen`` the wizard is not on view and any field may be set.
 * Starting a setup: when the user asks to set up, create or start a new
-  optimization run and ``wizard_screen`` is absent, call ``open_page``
-  with ``path`` ``/submit`` and no ``tab``. The setup opens with this same
-  chat beside it, and its first screen gives you a turn of its own, so write no
-  wizard field in this turn. End the turn with one short line that the
-  setup is open.
+  optimization run and ``wizard_screen`` is absent, call
+  ``start_optimization``. To copy a run the user names, set ``clone_from``
+  to that run's id. The setup opens in this chat's Setup tab and nothing
+  runs yet, so write no wizard field in this turn. End the turn with one
+  short line that the setup is open.
+* Launching: when the user asks to run, start or launch the setup in this
+  chat's Setup tab, call ``launch_optimization``. It spends the user's
+  balance, so it asks the user first. When it returns
+  ``setup_incomplete``, name its ``missing`` fields and ask one targeted
+  question (in ``reply_language``) for the biggest gap. Never say a run
+  started: a ``queued`` result means the Setup tab starts it.
+* Tabs: ``open_tab`` shows a tab beside this chat: ``setup``, ``data``
+  (``ref``: a dataset id), ``tasks``, ``changes``, ``library`` or
+  ``artifact`` (``ref``: an artifact id). A ``queued`` result means the
+  tab opens; an ``error`` result opened nothing.
 * Say only what a tool result confirms. An error result is a failure.
   A refused write changed nothing, and the screen moves only when a navigation tool returns
   ``screen_nav``; never tell the user a field is set or that you moved
@@ -3217,12 +3237,12 @@ Capabilities worth knowing about:
   language, like
   "show me sentiment runs that scored above 0.8") before reaching for
   the wizard.
-* Starting a run: you never submit a run, and you have no submit
-  tool. When the user asks to run / start / submit / launch, find the
-  blank wizard fields in the wizard_state snapshot and patch them, or
-  ask one targeted question (in ``reply_language``) to fill the single
-  biggest gap. When nothing is missing, tell the user to press the
-  wizard's Run button.
+* Starting a run on a wizard screen: when ``wizard_screen`` is present
+  and the user asks to run / start / submit / launch, find the blank
+  wizard fields in the wizard_state snapshot and patch them, or ask one
+  targeted question (in ``reply_language``) to fill the single biggest
+  gap. When nothing is missing, tell the user to press the wizard's Run
+  button.
 * Run privacy: runs are private by default (excluded from public
   Explore). Set ``is_private`` to false via update_wizard_state ONLY
   when the user explicitly asks to make the run public.

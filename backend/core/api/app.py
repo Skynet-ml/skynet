@@ -105,6 +105,7 @@ from .routers.admin_dashboard import create_admin_dashboard_router
 from .routers.agent_history import create_agent_history_router
 from .routers.agent_ide_completion import create_agent_ide_completion_router
 from .routers.agent_settings import create_agent_settings_router
+from .routers.agent_tabs import create_agent_tabs_router
 from .routers.analytics import create_analytics_router
 from .routers.api_tokens import create_api_tokens_router
 from .routers.artifact_bridge import create_artifact_bridge_router
@@ -1401,6 +1402,7 @@ def create_app(
     app.include_router(create_usage_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_user_preferences_router(), tags=["Settings"])
     app.include_router(create_agent_settings_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_agent_tabs_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_telemetry_router(job_store=job_store), tags=["Telemetry"])
     app.include_router(create_wizard_router(), tags=["Wizard"])
     app.include_router(create_setup_draft_router(job_store=job_store), tags=["Wizard"])

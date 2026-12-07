@@ -211,8 +211,8 @@ class OpenPageRequest(BaseModel):
         default=None,
         max_length=200,
         description=(
-            "An in-app route that starts with /: /submit opens a new optimization setup; also "
-            "/optimizations. No full URLs. Path wins over tab when both are given."
+            "An in-app route that starts with /, such as /optimizations. No full URLs. "
+            "Path wins over tab when both are given."
         ),
     )
 
@@ -471,7 +471,7 @@ def create_agent_settings_router(*, job_store: Any = None) -> APIRouter:
     def open_page(
         user: AuthenticatedUserDep, req: Annotated[OpenPageRequest, Body(default_factory=OpenPageRequest)]
     ) -> dict[str, Any]:
-        """Open a page for the user. Send path (an in-app route such as /submit for a new optimization setup) or tab (a settings tab), at least one. No other arguments and no full URLs.
+        """Open a page for the user. Send path (an in-app route such as /optimizations) or tab (a settings tab), at least one. No other arguments and no full URLs.
 
         The chat panel follows the returned navigation instruction. The body
         has a default only so that a call with no usable argument reaches this
@@ -494,7 +494,7 @@ def create_agent_settings_router(*, job_store: Any = None) -> APIRouter:
                 neither a path nor a tab is given, or the path is not a safe
                 in-app path.
         """
-        # A model can send both fields; a stray tab beside /submit sent users
+        # A model can send both fields; a stray tab beside a route sent users
         # to settings, so the more specific route wins.
         if req.path and _SAFE_PATH.match(req.path):
             return {"navigate": {"kind": "route", "path": req.path}}

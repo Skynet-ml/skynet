@@ -21,6 +21,7 @@ import { StatusBadge, StatusDot } from "@/shared/ui/status-badge";
 import { resultErrorText, resultObject } from "../lib/setup-tool-results";
 import { getCallLabel, getToolMeta } from "../lib/tool-meta";
 import {
+  chatTabAction,
   flatPairs,
   githubFile,
   githubItem,
@@ -1122,6 +1123,47 @@ export function OpenPageCard({ call }: { call: AgentToolCall }) {
             {opened?.kind === "route" && (
               <ArrowSquareOut className="size-3 shrink-0 rtl:-scale-x-100" aria-hidden />
             )}
+          </span>
+        ) : undefined
+      }
+    />
+  );
+}
+
+const CHAT_TAB_ERRORS: Record<string, () => string> = {
+  chat_not_found: () => msg("agent.tool.chat_tab.error.chat_not_found"),
+  unknown_tab_kind: () => msg("agent.tool.chat_tab.error.unknown_tab_kind"),
+  unexpected_ref: () => msg("agent.tool.chat_tab.error.unexpected_ref"),
+  dataset_not_found: () => msg("agent.tool.chat_tab.error.dataset_not_found"),
+  artifact_not_found: () => msg("agent.tool.chat_tab.error.artifact_not_found"),
+  clone_not_found: () => msg("agent.tool.chat_tab.error.clone_not_found"),
+  storage_full: () => msg("agent.tool.chat_tab.error.storage_full"),
+  setup_too_large: () => msg("agent.tool.chat_tab.error.setup_too_large"),
+  no_setup: () => msg("agent.tool.chat_tab.error.no_setup"),
+  // The missing fields are ids for the agent; the user reads one localized line.
+  setup_incomplete: () => msg("agent.tool.chat_tab.error.setup_incomplete"),
+};
+
+/**
+ * ``open_tab``, ``start_optimization`` and ``launch_optimization``: the tab
+ * the chat queued and what it shows, or why the tool refused (SKY-1149).
+ */
+export function ChatTabCard({ call }: { call: AgentToolCall }) {
+  const action = useResult(call, chatTabAction);
+  if (action && !action.ok) {
+    const failText = CHAT_TAB_ERRORS[action.code]?.() ?? action.code;
+    return <ResultStep call={call} ok={false} failText={failText} />;
+  }
+  // The kind is an id the agent sent, so it shows as code beside the ref.
+  const tab = action?.tab;
+  return (
+    <ResultStep
+      call={call}
+      ok={action !== null}
+      detail={
+        tab ? (
+          <span dir="ltr" className="min-w-0 truncate font-mono text-[0.6875rem]">
+            {tab.ref ? `${tab.kind}: ${tab.ref}` : tab.kind}
           </span>
         ) : undefined
       }

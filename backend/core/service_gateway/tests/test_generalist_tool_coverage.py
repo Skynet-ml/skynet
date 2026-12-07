@@ -89,3 +89,8 @@ def test_every_agent_route_is_exposed_or_deliberately_hidden(agent_tool_names: s
     listed = _ALWAYS_TOOLS | _DATASET_READY_TOOLS | _POST_SUBMIT_TOOLS | _SCREEN_ONLY_TOOLS | _ARTIFACT_TOOLS
     assert sorted(agent_tool_names - listed - _HIDDEN_FROM_GENERALIST) == []
     assert sorted(_HIDDEN_FROM_GENERALIST - agent_tool_names) == []
+
+
+def test_chat_tab_tools_are_agent_routes(agent_tool_names: set[str]) -> None:
+    """The chat's tab tools of SKY-1149 reach the agent as MCP tools."""
+    assert {"open_tab", "start_optimization", "launch_optimization"} <= agent_tool_names
