@@ -6,7 +6,7 @@ import asyncio
 import json
 import re
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,7 +36,7 @@ from core.api.routers.artifact_library import LibrarySaveRequest, create_artifac
 from core.api.routers.artifacts import ArtifactCreateRequest, create_artifacts_router
 from core.api.routers.setup_draft import SETUP_DRAFT_WRITE_TOOLS
 from core.config import settings
-from core.service_gateway.agents import docs_tools, pi_bridge, pi_react, web_tools
+from core.service_gateway.agents import connector_tools, docs_tools, pi_bridge, pi_react, web_tools
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.code import AgentStoppedError, _agent_error_payload
 from core.service_gateway.agents.docs_retrieval import DocsCorpus
@@ -92,6 +92,7 @@ from core.storage.models import (
     AgentMessageModel,
     ArtifactJobModel,
     Base,
+    UserConnectorModel,
 )
 
 from .test_pi_react import _simulated_pi
@@ -1178,6 +1179,17 @@ def test_creating_a_repository_needs_approval() -> None:
     """A new GitHub repository is visible to the user, so even auto-safe asks first."""
     assert _needs_approval("create_github_repository_connectors_github_repos_post", "auto_safe") is True
     assert _needs_approval("create_github_repository_connectors_github_repos_post", "ask") is True
+
+
+def test_connector_import_asks_only_in_ask_mode_and_browse_never_asks() -> None:
+    """A connector import saves a dataset, so it asks as a safe mutation does; browse only reads (SKY-1151)."""
+    assert _needs_approval("huggingface_import", "ask") is True
+    assert _needs_approval("google_drive_import", "ask") is True
+    assert _needs_approval("huggingface_import", "auto_safe") is False
+    assert _needs_approval("huggingface_import", "yolo") is False
+    for mode in ("ask", "auto_safe", "yolo"):
+        assert _needs_approval("huggingface_browse", mode) is False
+        assert _needs_approval("google_drive_browse", mode) is False
 
 
 def test_prompts_offer_no_dspy_targets_or_optimizers() -> None:
@@ -3094,6 +3106,59 @@ async def test_stored_chat_turn_offers_send_feedback_and_stores_one_report(monke
         "generalist",
         "validate_code",
     )
+
+
+@pytest.mark.asyncio
+async def test_stored_chat_turn_offers_only_the_linked_connector_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A user who linked Hugging Face and not Drive gets only the Hugging Face tools, and browse runs unasked (SKY-1151)."""
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+    monkeypatch.setattr(connector_tools.hf, "current_token", lambda vault, username: "hf-tok")
+    monkeypatch.setattr(connector_tools.hf, "search_datasets", lambda token, search, limit: [{"id": "owner/set"}])
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="c1", username="bob", title="t"))
+        session.add(AgentMessageModel(conversation_id="c1", role="user", content="find a dataset"))
+        session.add(
+            UserConnectorModel(username="bob", provider="huggingface", auth_method="token", secret_ciphertext=b"x")
+        )
+        session.add(
+            UserConnectorModel(username="eve", provider="google_drive", auth_method="oauth", secret_ciphertext=b"x")
+        )
+        session.commit()
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield an empty fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession([])
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    lm = _ScriptedLM([("huggingface_browse", {"query": "squad"}), ("submit", {"assistant_message": "I found one."})])
+    events: list[dict] = []
+
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(),
+        chat_history=[],
+        user_message="find a dataset",
+        trust_mode="ask",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        lm=lm,
+        reply_language="English",
+        feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+    )
+
+    allowed = events[0]["data"]["allowed_tools"]
+    assert {"huggingface_browse", "huggingface_import"} <= set(allowed)
+    assert not [name for name in allowed if name.startswith("google_drive_")]
+    ends = [e["data"] for e in events if e["event"] == "tool_end"]
+    assert [(e["tool"], e["status"]) for e in ends] == [("huggingface_browse", "ok")]
 
 
 @pytest.mark.asyncio

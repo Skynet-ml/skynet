@@ -1,0 +1,309 @@
+"""The chat agent's connector tools: one browse and one import tool for each linked connector (SKY-1151).
+
+``<provider>_browse`` lists and searches the connector's data through the same
+helpers as the import dialogs. ``<provider>_import`` saves one item as a
+library dataset and queues the chat's Data tab, as ``open_tab`` does. A
+connector that the user did not link gives no tool.
+
+Hugging Face is not in the connector registry: it keeps its own module, so its
+tools call the same module functions as its HTTP routes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from functools import cache
+from typing import Any
+
+import dspy
+from sqlalchemy import select
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+
+from ...api.errors import DomainError
+from ...api.routers.connectors import connector_secret
+from ...api.routers.dataset_library import save_rows_gated
+from ...connectors import huggingface as hf
+from ...connectors import registry
+from ...connectors.base import Entry
+from ...connectors.pruning import browse_importable
+from ...connectors.transport import label
+from ...connectors.vault import ConnectorVault
+from ...i18n import t_locale
+from ...storage import JobStore, get_job_store
+from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
+from ...storage.models import UserConnectorModel
+
+BROWSE_SUFFIX = "_browse"
+IMPORT_SUFFIX = "_import"
+_PROVIDERS = frozenset({hf.PROVIDER, *registry.PROVIDERS})
+# Import saves a dataset, so it asks in Ask mode, like a safe mutation.
+CONNECTOR_IMPORT_TOOLS: frozenset[str] = frozenset(provider + IMPORT_SUFFIX for provider in _PROVIDERS)
+# The bounds of the browse route's ``search`` and ``location`` query arguments.
+SEARCH_MAX_CHARS = 200
+LOCATION_MAX_CHARS = 2048
+# The Hugging Face dialog asks the search route for this many datasets.
+HF_SEARCH_LIMIT = 30
+# These errors mean the stored credential no longer works.
+_RECONNECT_CODES = frozenset(
+    {
+        "connectors.expired",
+        "connectors.rejected",
+        "connectors.not_connected",
+        "connectors.reconnect_required",
+        "connectors.hf_expired",
+        "connectors.hf_invalid_token",
+    }
+)
+
+
+@cache
+def _quota_store() -> JobStore:
+    """Open the job store that the storage quota check reads, once per process.
+
+    Returns:
+        The PostgreSQL job store.
+    """
+    return get_job_store()
+
+
+def linked_providers(engine: Engine, username: str) -> list[str]:
+    """List the connectors that a user linked and that have agent tools.
+
+    Args:
+        engine: The app database engine.
+        username: The user.
+
+    Returns:
+        The provider slugs, sorted.
+    """
+    with Session(engine) as session:
+        rows = session.scalars(select(UserConnectorModel.provider).where(UserConnectorModel.username == username))
+        return sorted({provider for provider in rows if provider in _PROVIDERS})
+
+
+def _error(provider: str, error: DomainError) -> dict[str, Any]:
+    """Turn a connector failure into a typed tool result.
+
+    Args:
+        provider: The provider slug.
+        error: The failure.
+
+    Returns:
+        ``{"status": "error", "code", "provider", "message", "reconnect"}``.
+    """
+    reconnect = error.code in _RECONNECT_CODES
+    # The backend English table lacks most connector keys; the shared English catalog has them all.
+    message = t_locale("en", error.code, **error.params)
+    if reconnect:
+        message = f"{message} Ask the user to reconnect {label(provider)} in Settings, Connectors."
+    return {
+        "status": "error",
+        "code": error.code,
+        "provider": label(provider),
+        "message": message,
+        "reconnect": reconnect,
+    }
+
+
+def _hf_browse(vault: ConnectorVault, username: str, query: str, path: str) -> list[Entry]:
+    """Search Hugging Face datasets, or list the splits of one dataset.
+
+    Args:
+        vault: The connector vault.
+        username: The user.
+        query: The search text, for the dataset search.
+        path: Empty to search, else a dataset id.
+
+    Returns:
+        Datasets as folders, or splits as files whose ref is ``<dataset>/<config>/<split>``.
+    """
+    token = hf.current_token(vault, username)
+    if not path:
+        return [
+            Entry(ref=d["id"], name=d["id"], kind="folder") for d in hf.search_datasets(token, query, HF_SEARCH_LIMIT)
+        ]
+    return [
+        Entry(
+            ref=f"{path}/{s['config']}/{s['split']}",
+            name=f"{s['config']} / {s['split']}",
+            kind="file",
+            size=s["num_bytes"],
+        )
+        for s in hf.list_splits(token, path)
+    ]
+
+
+def _hf_import(vault: ConnectorVault, username: str, ref: str) -> tuple[list[dict[str, Any]], dict[str, Any], str]:
+    """Download one Hugging Face split.
+
+    Args:
+        vault: The connector vault.
+        username: The user.
+        ref: ``<dataset>/<config>/<split>`` from a browse.
+
+    Returns:
+        The rows, the column schema and the default dataset name.
+
+    Raises:
+        DomainError: 404 ``connectors.not_found`` for a ref that names no split.
+    """
+    parts = ref.rsplit("/", 2)
+    if len(parts) != 3 or not all(parts):
+        raise DomainError("connectors.not_found", status=404, provider=label(hf.PROVIDER))
+    repo_id, config, split = parts
+    rows, column_schema = hf.import_split(hf.current_token(vault, username), repo_id, config, split)
+    return rows, column_schema, f"{repo_id} · {split}"
+
+
+def _browse_tool(engine: Engine, username: str, provider: str) -> dspy.Tool:
+    """Build ``<provider>_browse``.
+
+    Args:
+        engine: The app database engine.
+        username: The user.
+        provider: The provider slug.
+
+    Returns:
+        The read-only browse tool.
+    """
+    name = label(provider)
+
+    def list_level(query: str, path: str) -> dict[str, Any]:
+        """List or search one level of the connector, with blocking calls.
+
+        Args:
+            query: The name filter, already bounded.
+            path: The folder ref, already bounded.
+
+        Returns:
+            ``{"status": "ok", "provider", "path", "row_count", "rows"}``, or a typed error.
+        """
+        vault = ConnectorVault(engine)
+        try:
+            if provider == hf.PROVIDER:
+                entries = _hf_browse(vault, username, query, path)
+            else:
+                module = registry.get_provider(provider)
+                entries = browse_importable(module, connector_secret(vault, username, provider), path, query)
+        except DomainError as error:
+            return _error(provider, error)
+        rows = [vars(entry) for entry in entries]
+        return {"status": "ok", "provider": name, "path": path, "row_count": len(rows), "rows": rows}
+
+    async def browse(query: str = "", path: str = "") -> dict[str, Any]:
+        """List or search one level of the connector.
+
+        Args:
+            query: Optional name filter.
+            path: Empty for the top level, else a folder ref from an earlier listing.
+
+        Returns:
+            ``{"status": "ok", "provider", "path", "row_count", "rows"}``, or a typed error.
+        """
+        # The approval wrapper awaits the tool; the provider and database calls block.
+        return await asyncio.to_thread(list_level, (query or "")[:SEARCH_MAX_CHARS], (path or "")[:LOCATION_MAX_CHARS])
+
+    return dspy.Tool(
+        browse,
+        name=provider + BROWSE_SUFFIX,
+        desc=f"List or search the user's {name} data. Folders open with path; files import with {provider}_import.",
+        arg_desc={
+            "query": "Optional name filter.",
+            "path": "Empty for the top level, else a folder ref from a listing.",
+        },
+    )
+
+
+def _import_tool(engine: Engine, username: str, provider: str, quota_store: Callable[[], JobStore]) -> dspy.Tool:
+    """Build ``<provider>_import``.
+
+    Args:
+        engine: The app database engine.
+        username: The user.
+        provider: The provider slug.
+        quota_store: Returns the job store that the storage quota check reads.
+
+    Returns:
+        The import tool.
+    """
+    name = label(provider)
+
+    def save_ref(ref: str) -> dict[str, Any]:
+        """Save one connector item as a library dataset, with blocking calls.
+
+        Args:
+            ref: A file ref from the browse tool.
+
+        Returns:
+            ``{"status": "queued", "tab", "dataset_id", "name", "provider", "row_count", "deduplicated"}``,
+            or a typed error.
+        """
+        vault = ConnectorVault(engine)
+        try:
+            if provider == hf.PROVIDER:
+                rows, column_schema, default_name = _hf_import(vault, username, ref)
+            else:
+                module = registry.get_provider(provider)
+                rows, column_schema, default_name = module.import_ref(connector_secret(vault, username, provider), ref)
+            library = DatasetLibraryStore(engine, PostgresDatasetBlobStore(engine))
+            record, deduped = save_rows_gated(
+                quota_store(),
+                library,
+                owner=username,
+                name=default_name,
+                source=provider,
+                rows=rows,
+                column_schema=column_schema,
+            )
+        except DomainError as error:
+            return _error(provider, error)
+        return {
+            "status": "queued",
+            "tab": {"kind": "data", "ref": record.id, "preview": True},
+            "dataset_id": record.id,
+            "name": record.name,
+            "provider": name,
+            "row_count": record.row_count,
+            "deduplicated": deduped,
+        }
+
+    async def import_ref(ref: str) -> dict[str, Any]:
+        """Save one connector item as a library dataset and open it in the Data tab.
+
+        Args:
+            ref: A file ref from the browse tool.
+
+        Returns:
+            ``{"status": "queued", "tab", "dataset_id", "name", "provider", "row_count", "deduplicated"}``,
+            or a typed error.
+        """
+        return await asyncio.to_thread(save_ref, ref)
+
+    return dspy.Tool(
+        import_ref,
+        name=provider + IMPORT_SUFFIX,
+        desc=f"Save one {name} file as a dataset in the user's library and open it in the Data tab.",
+        arg_desc={"ref": f"A file ref from {provider}_browse."},
+    )
+
+
+def connector_tools(
+    engine: Engine, username: str, quota_store: Callable[[], JobStore] = _quota_store
+) -> list[dspy.Tool]:
+    """Build the browse and import tools of each connector the user linked.
+
+    Args:
+        engine: The app database engine.
+        username: The user.
+        quota_store: Returns the job store that the storage quota check reads.
+
+    Returns:
+        Two tools for each linked connector; none when the user linked none.
+    """
+    return [
+        tool
+        for provider in linked_providers(engine, username)
+        for tool in (_browse_tool(engine, username, provider), _import_tool(engine, username, provider, quota_store))
+    ]
