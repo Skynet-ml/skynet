@@ -775,6 +775,31 @@ test("a capped agent setup with no limit keeps the screen's limit, as the screen
   assert.notEqual(withAgentDraftPrefs(uncapped, empty).step, "optimizer");
 });
 
+test("the limit check lays out the user's Guided steps, not the agent's level", () => {
+  const base = initialWizardV2State("expert");
+  const agent = {
+    ...base,
+    step: "optimizer" as const,
+    furthestStep: "metric" as const,
+    inputs: { ...base.inputs, mode: "single" as const },
+    optimizer: {
+      ...base.optimizer,
+      reflectionModel: { name: "model-x" },
+      maxCostCents: null,
+      budgetUncapped: false,
+    },
+  };
+  const prefs = {
+    level: "guided" as const,
+    maxRuns: null,
+    engine: "auto" as const,
+    catalog: catalogOf(["auto"]),
+    screenLimit: { maxCostCents: null, seen: false },
+  };
+  // Guided hides a ready Optimizer step, so the step is not "past" it, and no limit was cleared.
+  assert.notEqual(withAgentDraftPrefs(agent, prefs).step, "optimizer");
+});
+
 test("an engine the catalog marks unavailable, or no catalog yet, keeps the Optimizer step", () => {
   const base = initialWizardV2State("expert");
   const agent = {

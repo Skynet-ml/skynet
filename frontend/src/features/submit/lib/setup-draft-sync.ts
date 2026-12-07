@@ -330,7 +330,8 @@ export function withAgentDraftPrefs(
   const cleared = limitCleared(
     { uncapped: o.budgetUncapped, limit: o.maxCostCents ?? prefs.screenLimit.maxCostCents },
     prefs.screenLimit.seen,
-    wizardSteps(next, issue),
+    // The user's layout, as withLevel lays it out: a hidden Guided step is not passed.
+    wizardSteps({ ...next, level: prefs.level, step: "task" }, issue),
     next.furthestStep,
   );
   return withLevel(next, prefs.level, issue || cleared);
