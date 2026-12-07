@@ -616,12 +616,49 @@ void test("the delete after a launch lands after the page unmounts, once the age
   server.holder.set("chat-a", AGENT);
   const page = await mount(server, "chat-a");
   await waitFor(() => page.now.draft.synced, "synced");
+  await React.act(async () => {
+    assert.equal(await page.now.draft.prepareLaunch(), "ready");
+  });
   await React.act(async () => page.now.draft.remove());
   await waitFor(() => server.deletes > 0, "first delete try");
   // The launch moves the page on, then the agent's turn ends.
   await page.unmount();
   server.holder.delete("chat-a");
   await waitFor(() => server.row("chat-a").draft === null, "draft deleted after unmount");
+});
+
+void test("the delete after a launch keeps a newer draft that the agent saved while it waited", async () => {
+  const server = new FakeServer();
+  server.seed("chat-a", "launched");
+  server.holder.set("chat-a", AGENT);
+  const page = await mount(server, "chat-a");
+  await waitFor(() => page.now.draft.synced, "synced");
+  await React.act(async () => {
+    assert.equal(await page.now.draft.prepareLaunch(), "ready");
+  });
+  await React.act(async () => page.now.draft.remove());
+  await waitFor(() => server.deletes > 0, "first delete try");
+  await page.unmount();
+  // The agent's turn writes a new setup, then ends.
+  server.seed("chat-a", "agent's next setup");
+  server.holder.delete("chat-a");
+  await settle(100);
+  assert.equal(server.objective("chat-a"), "agent's next setup");
+});
+
+void test("the delete after an agent's launch keeps a draft that the agent saved later", async () => {
+  const server = new FakeServer();
+  server.seed("chat-a", "launched by the agent");
+  server.holder.set("chat-a", AGENT);
+  const page = await mount(server, "chat-a");
+  await waitFor(() => page.now.draft.synced, "synced");
+  await React.act(async () => page.now.draft.remove());
+  await waitFor(() => server.deletes > 0, "first delete try");
+  server.seed("chat-a", "agent's next setup");
+  server.holder.delete("chat-a");
+  await settle(100);
+  assert.equal(server.objective("chat-a"), "agent's next setup");
+  await page.unmount();
 });
 
 void test("the delete after a launch stops when the account changes", async () => {

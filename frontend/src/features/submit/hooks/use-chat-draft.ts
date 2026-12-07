@@ -316,6 +316,7 @@ export function useChatDraft({
       if (syncRef.current !== sync) return "failed";
       setConflict(false);
       savedStateRef.current = sync.sent;
+      sync.markLaunched();
       if (joined) loadDraft(joined);
       return "ready";
     } catch {

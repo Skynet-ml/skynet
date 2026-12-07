@@ -584,7 +584,8 @@ test("the agent's setup takes the user's level, scorer-run cap and engine", () =
     level: "standard",
     maxRuns: 40,
     engine: "gepa",
-    optimizerBlocked: false,
+    catalog: null,
+    limitCleared: false,
   });
   assert.equal(next.level, "standard");
   assert.equal(next.optimizer.budget.max_scorer_runs, 40);
@@ -602,18 +603,36 @@ test("the agent's setup takes the user's level, scorer-run cap and engine", () =
     level: null,
     maxRuns: 40,
     engine: "gepa",
-    optimizerBlocked: false,
+    catalog: null,
+    limitCleared: false,
   });
   assert.equal(kept.level, "expert");
   assert.equal(kept.optimizer.budget.max_scorer_runs, 7);
   assert.equal(kept.optimizer.choice, "best_of_n");
 });
 
-test("a Guided user's blocked optimizer keeps the agent's setup on the Optimizer step", () => {
-  const agent = { ...initialWizardV2State("expert"), step: "optimizer" as const };
-  const prefs = { level: "guided" as const, maxRuns: null, engine: "auto" as const };
-  assert.equal(withAgentDraftPrefs(agent, { ...prefs, optimizerBlocked: true }).step, "optimizer");
-  assert.notEqual(withAgentDraftPrefs(agent, { ...prefs, optimizerBlocked: false }).step, "optimizer");
+test("the agent's own setup decides whether Guided keeps the Optimizer step", () => {
+  const agent = {
+    ...initialWizardV2State("expert"),
+    step: "optimizer" as const,
+    inputs: { ...initialWizardV2State("expert").inputs, mode: "single" as const },
+  };
+  const prefs = {
+    level: "guided" as const,
+    maxRuns: null,
+    engine: "auto" as const,
+    catalog: null,
+    limitCleared: false,
+  };
+  // The agent's setup has no reflection model: its Optimizer step is blocked.
+  assert.equal(withAgentDraftPrefs(agent, prefs).step, "optimizer");
+  const ready = {
+    ...agent,
+    optimizer: { ...agent.optimizer, reflectionModel: { name: "model-x" } },
+  };
+  assert.notEqual(withAgentDraftPrefs(ready, prefs).step, "optimizer");
+  // A cleared spending limit on the screen keeps the step too (SKY-450).
+  assert.equal(withAgentDraftPrefs(ready, { ...prefs, limitCleared: true }).step, "optimizer");
 });
 
 test("a closing page's save goes out at once on the revision of the save in flight", async () => {
