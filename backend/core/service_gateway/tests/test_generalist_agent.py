@@ -28,6 +28,7 @@ from sqlalchemy.pool import StaticPool
 
 from core.api import mcp_mount
 from core.api.auth import get_authenticated_user
+from core.api.errors import DomainError
 from core.api.routers import artifact_library as library_router
 from core.api.routers import artifacts as artifacts_router
 from core.api.routers.artifact_bridge import MAX_NEW_COLUMNS
@@ -3108,9 +3109,15 @@ async def test_stored_chat_turn_offers_send_feedback_and_stores_one_report(monke
     )
 
 
-@pytest.mark.asyncio
-async def test_stored_chat_turn_offers_only_the_linked_connector_tools(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A user who linked Hugging Face and not Drive gets only the Hugging Face tools, and browse runs unasked (SKY-1151)."""
+def _linked_chat(monkeypatch: pytest.MonkeyPatch) -> FeedbackTarget:
+    """Store a chat for bob, who linked Hugging Face, while eve linked Google Drive.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        The stored chat's target, which carries the engine and the user.
+    """
     monkeypatch.setattr(settings, "firecrawl_api_key", None)
     monkeypatch.setattr(connector_tools.hf, "current_token", lambda vault, username: "hf-tok")
     monkeypatch.setattr(connector_tools.hf, "search_datasets", lambda token, search, limit: [{"id": "owner/set"}])
@@ -3138,27 +3145,138 @@ async def test_stored_chat_turn_offers_only_the_linked_connector_tools(monkeypat
         yield _FakeSession([])
 
     monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
-    lm = _ScriptedLM([("huggingface_browse", {"query": "squad"}), ("submit", {"assistant_message": "I found one."})])
-    events: list[dict] = []
+    return FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1)
 
-    await generalist_module._drive_generalist_agent(
+
+async def _linked_turn(
+    target: FeedbackTarget,
+    script: list[tuple[str, dict]],
+    events: list[dict],
+    *,
+    registry: ApprovalRegistry | None = None,
+    wizard_state: WizardState | None = None,
+) -> str:
+    """Run one Ask-mode turn of bob's stored chat.
+
+    Args:
+        target: The stored chat from ``_linked_chat``.
+        script: The scripted model's tool calls.
+        events: Collects the turn's events.
+        registry: The approval registry; a new one by default.
+        wizard_state: The wizard state; no screen by default.
+
+    Returns:
+        The reply.
+    """
+    return await generalist_module._drive_generalist_agent(
         mcp_url="http://unused/mcp/",
-        wizard_state=WizardState(),
+        wizard_state=wizard_state if wizard_state is not None else WizardState(),
         chat_history=[],
         user_message="find a dataset",
         trust_mode="ask",
-        registry=ApprovalRegistry(),
+        registry=registry or ApprovalRegistry(),
         emit=events.append,
-        lm=lm,
+        lm=_ScriptedLM(script),
         reply_language="English",
-        feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+        feedback_target=target,
+    )
+
+
+@pytest.mark.asyncio
+async def test_stored_chat_turn_offers_only_the_linked_connector_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A user who linked Hugging Face and not Drive gets only the Hugging Face tools, and browse runs unasked (SKY-1151)."""
+    events: list[dict] = []
+
+    await _linked_turn(
+        _linked_chat(monkeypatch),
+        [("huggingface_browse", {"query": "squad"}), ("submit", {"assistant_message": "I found one."})],
+        events,
     )
 
     allowed = events[0]["data"]["allowed_tools"]
     assert {"huggingface_browse", "huggingface_import"} <= set(allowed)
     assert not [name for name in allowed if name.startswith("google_drive_")]
+    assert not [e for e in events if e["event"] == "pending_approval"]
     ends = [e["data"] for e in events if e["event"] == "tool_end"]
     assert [(e["tool"], e["status"]) for e in ends] == [("huggingface_browse", "ok")]
+
+
+@pytest.mark.asyncio
+async def test_wizard_screen_chat_gets_no_connector_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chat on a wizard screen gets no connector tools, even for a user who linked one (SKY-1151)."""
+    events: list[dict] = []
+
+    await _linked_turn(
+        _linked_chat(monkeypatch),
+        [("submit", {"assistant_message": "What is the task?"})],
+        events,
+        wizard_state=WizardState(wizard_screen="brief"),
+    )
+
+    allowed = events[0]["data"]["allowed_tools"]
+    assert not [name for name in allowed if name.endswith(("_browse", "_import"))]
+
+
+@pytest.mark.asyncio
+async def test_connector_import_waits_for_approval_in_ask_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In Ask mode a connector import sends pending_approval, and a declined import saves nothing (SKY-1151)."""
+    target = _linked_chat(monkeypatch)
+    imported: list[str] = []
+    monkeypatch.setattr(connector_tools.hf, "import_split", lambda *args: imported.append("called") or ([{"q": 1}], {}))
+    registry = ApprovalRegistry()
+    events: list[dict] = []
+    turn = asyncio.create_task(
+        _linked_turn(
+            target,
+            [
+                ("huggingface_import", {"ref": "owner/set/default/train"}),
+                ("submit", {"assistant_message": "You declined the import."}),
+            ],
+            events,
+            registry=registry,
+        )
+    )
+    for _ in range(300):
+        if turn.done() or any(e["event"] == "pending_approval" for e in events):
+            break
+        await asyncio.sleep(0.01)
+    pending = [e["data"] for e in events if e["event"] == "pending_approval"]
+
+    assert [p["tool"] for p in pending] == ["huggingface_import"]
+    assert registry.resolve(pending[0]["id"], False)
+    assert await turn == "You declined the import."
+    assert imported == []
+
+
+@pytest.mark.asyncio
+async def test_connector_error_shows_as_a_failed_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A connector tool that returns a typed error ends its tool row with status error (SKY-1151)."""
+    target = _linked_chat(monkeypatch)
+
+    def expired(vault: object, username: str) -> str:
+        """Fail as an expired Hugging Face token.
+
+        Args:
+            vault: Ignored.
+            username: Ignored.
+
+        Raises:
+            DomainError: Always.
+        """
+        raise DomainError("connectors.hf_expired", status=409)
+
+    monkeypatch.setattr(connector_tools.hf, "current_token", expired)
+    events: list[dict] = []
+
+    await _linked_turn(
+        target,
+        [("huggingface_browse", {"query": "squad"}), ("submit", {"assistant_message": "Reconnect it."})],
+        events,
+    )
+
+    ends = [e["data"] for e in events if e["event"] == "tool_end"]
+    assert [(e["tool"], e["status"]) for e in ends] == [("huggingface_browse", "error")]
+    assert ends[0]["result"]["reconnect"] is True
 
 
 @pytest.mark.asyncio

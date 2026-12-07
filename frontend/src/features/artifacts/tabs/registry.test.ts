@@ -132,6 +132,45 @@ test("a history replay, an error or another tool opens nothing", () => {
   );
 });
 
+test("a connector import opens its dataset as a preview Data tab", () => {
+  const result = {
+    status: "queued",
+    tab: { kind: "data", ref: DS1, preview: true },
+    dataset_id: DS1,
+    provider: "Hugging Face",
+    row_count: 3,
+  };
+  const action = paneTabAction("huggingface_import", "ok", result, true);
+  assert.deepEqual(action, { type: "open", tab: { kind: "data", ref: DS1, preview: true } });
+  assert.equal(action?.type === "open" && tabId(action.tab.kind, action.tab.ref), `data:${DS1}`);
+  assert.deepEqual(
+    paneTabAction("google_drive_import", "ok", JSON.stringify(result), true)?.type,
+    "open",
+  );
+});
+
+test("a connector browse, an import error or another tab kind opens nothing", () => {
+  const queued = { status: "queued", tab: { kind: "data", ref: DS1, preview: true } };
+  assert.equal(paneTabAction("huggingface_browse", "ok", queued, true), null);
+  assert.equal(
+    paneTabAction("huggingface_browse", "ok", { status: "ok", row_count: 1, rows: [] }, true),
+    null,
+  );
+  const error = { status: "error", code: "connectors.expired", reconnect: true };
+  assert.equal(paneTabAction("huggingface_import", "ok", error, true), null);
+  assert.equal(paneTabAction("huggingface_import", "error", queued, true), null);
+  assert.equal(paneTabAction("huggingface_import", "ok", queued, false), null);
+  assert.equal(
+    paneTabAction("huggingface_import", "ok", { status: "queued", tab: { kind: "setup" } }, true),
+    null,
+  );
+  assert.equal(
+    paneTabAction("huggingface_import", "ok", { status: "queued", action: "launch" }, true),
+    null,
+  );
+  assert.equal(paneTabAction("not_a_provider_import", "ok", queued, true), null);
+});
+
 test("a Data tab with no ref is the dataset list, with its own fixed id", () => {
   assert.deepEqual(
     paneTabAction("open_tab", "ok", { status: "queued", tab: { kind: "data" } }, true),
@@ -225,7 +264,8 @@ test("a save keeps the saved tabs of kinds that this client does not know", () =
 
 test("a save keeps at most 50 tabs and drops the oldest tabs that are not pinned or selected", () => {
   let state: PaneTabs = { tabs: [], active: null };
-  for (let i = 0; i < 52; i++) state = openTab(state, { kind: "data", ref: `d${i}`, preview: false });
+  for (let i = 0; i < 52; i++)
+    state = openTab(state, { kind: "data", ref: `d${i}`, preview: false });
   state = pinTab(state, "data:d0");
   state = { ...state, active: "data:d1" };
   const tabs = paneTabsSnapshot(state).tabs as { id: string }[];

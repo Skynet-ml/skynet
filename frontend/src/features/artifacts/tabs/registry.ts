@@ -9,6 +9,8 @@
 
 import type * as React from "react";
 
+import type { ConnectorProvider } from "@/shared/lib/api";
+
 import type { ArtifactJobsState } from "../hooks/use-artifact-jobs";
 import type { PaneTab, UiLibrary } from "../hooks/use-artifacts";
 
@@ -78,6 +80,35 @@ const TAB_TOOLS: ReadonlySet<string> = new Set([
   "start_optimization",
   "launch_optimization",
 ]);
+
+// Each connector the backend gives a `<provider>_import` chat tool (SKY-1151). The
+// Record type makes typecheck fail when `ConnectorProvider` gains a provider that this lacks.
+const CONNECTOR_IMPORT_PROVIDERS: Record<ConnectorProvider, true> = {
+  huggingface: true,
+  kaggle: true,
+  google_sheets: true,
+  google_drive: true,
+  onedrive: true,
+  github: true,
+  gitlab: true,
+  bitbucket: true,
+  s3: true,
+  gcs: true,
+  azure_blob: true,
+  postgres: true,
+  mysql: true,
+  supabase: true,
+  bigquery: true,
+  snowflake: true,
+  foundry: true,
+  langfuse: true,
+  langsmith: true,
+  braintrust: true,
+  notion: true,
+};
+const CONNECTOR_IMPORT_TOOLS: ReadonlySet<string> = new Set(
+  Object.keys(CONNECTOR_IMPORT_PROVIDERS).map((provider) => `${provider}_import`),
+);
 
 /**
  * Check that a value names a tab kind.
@@ -274,6 +305,7 @@ export function isDatasetId(value: string): boolean {
  *   tool: The tool's name.
  *   status: The tool call's end status.
  *   result: The tool's result: `{status: "queued", tab}` or `{status: "queued", action: "launch"}`.
+ *     A `<provider>_import` result opens only its dataset's Data tab.
  *   live: The result came from the chat on screen while it streamed. A chat's
  *     history and a chat in the background open no tabs.
  *
@@ -286,11 +318,14 @@ export function paneTabAction(
   result: unknown,
   live: boolean,
 ): PaneTabAction | null {
-  if (!live || status !== "ok" || !TAB_TOOLS.has(tool)) return null;
+  const connectorImport = CONNECTOR_IMPORT_TOOLS.has(tool);
+  if (!live || status !== "ok" || !(TAB_TOOLS.has(tool) || connectorImport)) return null;
   const body = asRecord(result);
   if (body?.status !== "queued") return null;
-  if (body.action === "launch") return { type: "launch" };
+  if (body.action === "launch") return connectorImport ? null : { type: "launch" };
   const tab = parseTabRequest(body.tab);
+  // A connector import only opens the dataset that it saved.
+  if (connectorImport && (tab?.kind !== "data" || !tab.ref)) return null;
   return tab ? { type: "open", tab } : null;
 }
 
@@ -322,7 +357,10 @@ export function parsePaneTabs(raw: unknown): PaneTabs {
     if (pinned) state = pinTab(state, tabId(request.kind, request.ref));
   }
   const active = typeof value.active === "string" ? value.active : null;
-  const tabs = { tabs: state.tabs, active: selectTab(state, active).active === active ? active : null };
+  const tabs = {
+    tabs: state.tabs,
+    active: selectTab(state, active).active === active ? active : null,
+  };
   return unknown.length ? { ...tabs, unknown } : tabs;
 }
 
@@ -342,9 +380,7 @@ export function paneTabsSnapshot(state: PaneTabs): PaneTabsSnapshot {
     ...(state.unknown ?? []),
   ];
   while (tabs.length > MAX_SAVED_TABS) {
-    const at = tabs.findIndex(
-      (t) => !isRecord(t) || (t.pinned !== true && t.id !== state.active),
-    );
+    const at = tabs.findIndex((t) => !isRecord(t) || (t.pinned !== true && t.id !== state.active));
     tabs.splice(Math.max(at, 0), 1);
   }
   return { tabs, active: state.active };

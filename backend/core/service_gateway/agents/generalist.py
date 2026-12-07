@@ -100,7 +100,7 @@ from .attachment_sandbox import (
 from .auto_review import AutoReviewer
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
 from .conduct import with_conduct
-from .connector_tools import CONNECTOR_IMPORT_TOOLS, connector_tools
+from .connector_tools import CONNECTOR_IMPORT_TOOLS, CONNECTOR_TOOLS, connector_tools
 from .docs_tools import build_docs_tools
 from .feedback import FeedbackTarget, send_feedback_tool
 from .folder_workspace import FolderWorkspace, live_workspace, saved_setup_secrets
@@ -916,8 +916,9 @@ class _ApprovalGatedTool:
         Returns ``"User declined"`` when the gated approval is rejected;
         re-raises ``CancelledError`` and tool-side exceptions after emitting
         a ``tool_end`` with ``status="error"``. A tool in
-        ``_ERROR_RESULT_TOOLS`` that returns ``{"error": ...}`` also ends
-        with ``status="error"``.
+        ``_ERROR_RESULT_TOOLS`` that returns ``{"error": ...}``, and a
+        connector tool that returns ``{"status": "error"}``, also end with
+        ``status="error"``.
 
         Args:
             *args: Positional arguments forwarded to the underlying tool.
@@ -1154,7 +1155,10 @@ class _ApprovalGatedTool:
                     applied.pop("metric_code", None)
                 self._authoring_flag.wizard_patch.update(applied)
                 self._authoring_flag.data_mode_unknown = True
-            failed = self._tool_name in _ERROR_RESULT_TOOLS and isinstance(shown, dict) and bool(shown.get("error"))
+            failed = isinstance(shown, dict) and (
+                (self._tool_name in _ERROR_RESULT_TOOLS and bool(shown.get("error")))
+                or (self._tool_name in CONNECTOR_TOOLS and shown.get("status") == "error")
+            )
             self._emit(
                 {
                     "event": "tool_end",
