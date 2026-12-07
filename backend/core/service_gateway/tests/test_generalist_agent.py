@@ -6,7 +6,7 @@ import asyncio
 import json
 import re
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +28,7 @@ from sqlalchemy.pool import StaticPool
 
 from core.api import mcp_mount
 from core.api.auth import get_authenticated_user
+from core.api.errors import DomainError
 from core.api.routers import artifact_library as library_router
 from core.api.routers import artifacts as artifacts_router
 from core.api.routers.artifact_bridge import MAX_NEW_COLUMNS
@@ -36,7 +37,7 @@ from core.api.routers.artifact_library import LibrarySaveRequest, create_artifac
 from core.api.routers.artifacts import ArtifactCreateRequest, create_artifacts_router
 from core.api.routers.setup_draft import SETUP_DRAFT_WRITE_TOOLS
 from core.config import settings
-from core.service_gateway.agents import docs_tools, pi_bridge, pi_react, web_tools
+from core.service_gateway.agents import connector_tools, docs_tools, pi_bridge, pi_react, web_tools
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.code import AgentStoppedError, _agent_error_payload
 from core.service_gateway.agents.docs_retrieval import DocsCorpus
@@ -92,6 +93,7 @@ from core.storage.models import (
     AgentMessageModel,
     ArtifactJobModel,
     Base,
+    UserConnectorModel,
 )
 
 from .test_pi_react import _simulated_pi
@@ -1178,6 +1180,17 @@ def test_creating_a_repository_needs_approval() -> None:
     """A new GitHub repository is visible to the user, so even auto-safe asks first."""
     assert _needs_approval("create_github_repository_connectors_github_repos_post", "auto_safe") is True
     assert _needs_approval("create_github_repository_connectors_github_repos_post", "ask") is True
+
+
+def test_connector_import_asks_only_in_ask_mode_and_browse_never_asks() -> None:
+    """A connector import saves a dataset, so it asks as a safe mutation does; browse only reads (SKY-1151)."""
+    assert _needs_approval("huggingface_import", "ask") is True
+    assert _needs_approval("google_drive_import", "ask") is True
+    assert _needs_approval("huggingface_import", "auto_safe") is False
+    assert _needs_approval("huggingface_import", "yolo") is False
+    for mode in ("ask", "auto_safe", "yolo"):
+        assert _needs_approval("huggingface_browse", mode) is False
+        assert _needs_approval("google_drive_browse", mode) is False
 
 
 def test_prompts_offer_no_dspy_targets_or_optimizers() -> None:
@@ -3094,6 +3107,176 @@ async def test_stored_chat_turn_offers_send_feedback_and_stores_one_report(monke
         "generalist",
         "validate_code",
     )
+
+
+def _linked_chat(monkeypatch: pytest.MonkeyPatch) -> FeedbackTarget:
+    """Store a chat for bob, who linked Hugging Face, while eve linked Google Drive.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        The stored chat's target, which carries the engine and the user.
+    """
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+    monkeypatch.setattr(connector_tools.hf, "current_token", lambda vault, username: "hf-tok")
+    monkeypatch.setattr(connector_tools.hf, "search_datasets", lambda token, search, limit: [{"id": "owner/set"}])
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="c1", username="bob", title="t"))
+        session.add(AgentMessageModel(conversation_id="c1", role="user", content="find a dataset"))
+        session.add(
+            UserConnectorModel(username="bob", provider="huggingface", auth_method="token", secret_ciphertext=b"x")
+        )
+        session.add(
+            UserConnectorModel(username="eve", provider="google_drive", auth_method="oauth", secret_ciphertext=b"x")
+        )
+        session.commit()
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield an empty fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession([])
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    return FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1)
+
+
+async def _linked_turn(
+    target: FeedbackTarget,
+    script: list[tuple[str, dict]],
+    events: list[dict],
+    *,
+    registry: ApprovalRegistry | None = None,
+    wizard_state: WizardState | None = None,
+) -> str:
+    """Run one Ask-mode turn of bob's stored chat.
+
+    Args:
+        target: The stored chat from ``_linked_chat``.
+        script: The scripted model's tool calls.
+        events: Collects the turn's events.
+        registry: The approval registry; a new one by default.
+        wizard_state: The wizard state; no screen by default.
+
+    Returns:
+        The reply.
+    """
+    return await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=wizard_state if wizard_state is not None else WizardState(),
+        chat_history=[],
+        user_message="find a dataset",
+        trust_mode="ask",
+        registry=registry or ApprovalRegistry(),
+        emit=events.append,
+        lm=_ScriptedLM(script),
+        reply_language="English",
+        feedback_target=target,
+    )
+
+
+@pytest.mark.asyncio
+async def test_stored_chat_turn_offers_only_the_linked_connector_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A user who linked Hugging Face and not Drive gets only the Hugging Face tools, and browse runs unasked (SKY-1151)."""
+    events: list[dict] = []
+
+    await _linked_turn(
+        _linked_chat(monkeypatch),
+        [("huggingface_browse", {"query": "squad"}), ("submit", {"assistant_message": "I found one."})],
+        events,
+    )
+
+    allowed = events[0]["data"]["allowed_tools"]
+    assert {"huggingface_browse", "huggingface_import"} <= set(allowed)
+    assert not [name for name in allowed if name.startswith("google_drive_")]
+    assert not [e for e in events if e["event"] == "pending_approval"]
+    ends = [e["data"] for e in events if e["event"] == "tool_end"]
+    assert [(e["tool"], e["status"]) for e in ends] == [("huggingface_browse", "ok")]
+
+
+@pytest.mark.asyncio
+async def test_wizard_screen_chat_gets_no_connector_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chat on a wizard screen gets no connector tools, even for a user who linked one (SKY-1151)."""
+    events: list[dict] = []
+
+    await _linked_turn(
+        _linked_chat(monkeypatch),
+        [("submit", {"assistant_message": "What is the task?"})],
+        events,
+        wizard_state=WizardState(wizard_screen="brief"),
+    )
+
+    allowed = events[0]["data"]["allowed_tools"]
+    assert not [name for name in allowed if name.endswith(("_browse", "_import"))]
+
+
+@pytest.mark.asyncio
+async def test_connector_import_waits_for_approval_in_ask_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In Ask mode a connector import sends pending_approval, and a declined import saves nothing (SKY-1151)."""
+    target = _linked_chat(monkeypatch)
+    imported: list[str] = []
+    monkeypatch.setattr(connector_tools.hf, "import_split", lambda *args: imported.append("called") or ([{"q": 1}], {}))
+    registry = ApprovalRegistry()
+    events: list[dict] = []
+    turn = asyncio.create_task(
+        _linked_turn(
+            target,
+            [
+                ("huggingface_import", {"ref": "owner/set/default/train"}),
+                ("submit", {"assistant_message": "You declined the import."}),
+            ],
+            events,
+            registry=registry,
+        )
+    )
+    for _ in range(300):
+        if turn.done() or any(e["event"] == "pending_approval" for e in events):
+            break
+        await asyncio.sleep(0.01)
+    pending = [e["data"] for e in events if e["event"] == "pending_approval"]
+
+    assert [p["tool"] for p in pending] == ["huggingface_import"]
+    assert registry.resolve(pending[0]["id"], False)
+    assert await turn == "You declined the import."
+    assert imported == []
+
+
+@pytest.mark.asyncio
+async def test_connector_error_shows_as_a_failed_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A connector tool that returns a typed error ends its tool row with status error (SKY-1151)."""
+    target = _linked_chat(monkeypatch)
+
+    def expired(vault: object, username: str) -> str:
+        """Fail as an expired Hugging Face token.
+
+        Args:
+            vault: Ignored.
+            username: Ignored.
+
+        Raises:
+            DomainError: Always.
+        """
+        raise DomainError("connectors.hf_expired", status=409)
+
+    monkeypatch.setattr(connector_tools.hf, "current_token", expired)
+    events: list[dict] = []
+
+    await _linked_turn(
+        target,
+        [("huggingface_browse", {"query": "squad"}), ("submit", {"assistant_message": "Reconnect it."})],
+        events,
+    )
+
+    ends = [e["data"] for e in events if e["event"] == "tool_end"]
+    assert [(e["tool"], e["status"]) for e in ends] == [("huggingface_browse", "error")]
+    assert ends[0]["result"]["reconnect"] is True
 
 
 @pytest.mark.asyncio
