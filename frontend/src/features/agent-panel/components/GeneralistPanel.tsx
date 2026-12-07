@@ -879,16 +879,23 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     else if (opensWithKickoff(paneScreen)) setKickoffScreen(paneScreen);
   }, [paneScreen, sendToAgent]);
   // A move the wizard refused leaves no screen change. Its mark ends with the
-  // turn, so a later move by the user does not answer for it.
+  // turn, so a later move by the user does not answer for it. A move the
+  // wizard still holds (pricing or the setup file check) keeps its mark: it
+  // may land after the turn ends.
+  const moveHeld = wizardCtx?.moveHeld ?? false;
   React.useEffect(() => {
-    if (activeBusy || !paneMoveRef.current) return;
+    if (activeBusy || moveHeld || !paneMoveRef.current) return;
     paneMoveRef.current = null;
     screenOpeningRef.current = null;
-  }, [activeBusy, paneScreen]);
-  // A kickoff for one chat's Setup tab must not go to the chat the user opens next.
+  }, [activeBusy, moveHeld, paneScreen]);
+  // A kickoff or a move mark for one chat's Setup tab must not go to the chat
+  // the user opens next.
   const inPane = wizardCtx?.wizardInPane ?? false;
   React.useEffect(() => {
-    if (inPane) setKickoffScreen(null);
+    if (!inPane) return;
+    setKickoffScreen(null);
+    paneMoveRef.current = null;
+    screenOpeningRef.current = null;
   }, [agentConversationId, inPane]);
 
   // A screen the agent has not had a turn on (Check aside) opens with one: it fills the

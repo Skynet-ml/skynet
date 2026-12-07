@@ -1131,6 +1131,9 @@ function paneMove(options: {
   userMove?: boolean;
   // The wizard refused the agent's move; its turn ends, then the user moves.
   refused?: boolean;
+  // The wizard holds the agent's move (pricing or the setup file check); the
+  // turn ends before the move lands. With ``refused`` the hold ends with no move.
+  held?: boolean;
   // Screens that already had a kickoff, for example in another chat's Setup tab.
   kicked?: string[];
 }) {
@@ -1152,10 +1155,13 @@ function paneMove(options: {
     });
     handle({ id: "t1", tool: "go_back_to_screen", status: "ok", result: {} }, { isActive: true, conversationId: "c1" });
   }
-  if (options.refused) {
+  const turnEnd = (moveHeld: boolean) =>
+    runEffect("activeBusy || moveHeld || !paneMoveRef.current", { ...refs, activeBusy: false, moveHeld });
+  if (options.held || options.refused) {
     runEffect("paneScreenRef.current = paneScreen", { ...refs, paneScreen: options.from, backRequest, opensWithKickoff, sendToAgent: () => {}, setKickoffScreen: () => {} });
-    runEffect("activeBusy || !paneMoveRef.current", { ...refs, activeBusy: false });
   }
+  if (options.held) turnEnd(true);
+  if (options.refused) turnEnd(false);
   runEffect("paneScreenRef.current = paneScreen", {
     ...refs, paneScreen: options.to, backRequest, opensWithKickoff,
     sendToAgent: (text: string, _files: unknown, opts: unknown) => log.push(["send", text, opts]),
@@ -1190,10 +1196,32 @@ test("in a chat's Setup tab, a move the wizard refused does not answer for the u
   assert.deepEqual(paneMove({ from: "brief", to: "eval", nav: next, refused: true }), []);
 });
 
-test("a chat switch drops the pending kickoff of a Setup tab", () => {
+test("in a chat's Setup tab, a move the wizard holds past the end of the turn still gets its turn", () => {
+  const next = { action: "continue", from: "brief" };
+  assert.deepEqual(paneMove({ from: "brief", to: "eval", nav: next, held: true }), [["kickoff", "eval"]]);
+  const back = { action: "back", from: "eval", screen: "brief", request: "x" };
+  assert.deepEqual(paneMove({ from: "eval", to: "brief", nav: back, held: true }), [
+    ["send", backRequest("x"), { hidden: true }],
+  ]);
+  // The hold ended with no move: the user's next move sends nothing.
+  assert.deepEqual(paneMove({ from: "brief", to: "eval", nav: next, held: true, refused: true }), []);
+});
+
+test("the wizard frame reports a move it holds for pricing or the setup file check", () => {
+  const frame = "src/features/submit/components/v2/UnifiedWizard.tsx";
+  const held = (waitingOn: string | null, checkingSetupFile: boolean) =>
+    expression(frame, "moveHeld", { waitingOn, checkingSetupFile });
+  assert.deepEqual([held(null, false), held("eval", false), held(null, true)], [false, true, true]);
+});
+
+test("a chat switch drops the pending kickoff and move mark of a Setup tab", () => {
   const set: unknown[] = [];
-  runEffect("if (inPane) setKickoffScreen(null)", { inPane: true, setKickoffScreen: (v: unknown) => set.push(v) });
-  assert.deepEqual(set, [null]);
+  const paneMoveRef = { current: { to: null } as unknown };
+  const screenOpeningRef = { current: "x" as string | null };
+  runEffect("if (!inPane) return", {
+    inPane: true, paneMoveRef, screenOpeningRef, setKickoffScreen: (v: unknown) => set.push(v),
+  });
+  assert.deepEqual([set, paneMoveRef.current, screenOpeningRef.current], [[null], null, null]);
 });
 
 test("in a chat's Setup tab, a screen move by the user, or to another screen than the agent's, sends nothing", () => {
@@ -1216,7 +1244,7 @@ test("the kickoff for a screen of a chat's Setup tab goes out, though no /submit
   assert.ok(found, "kickoff effect");
   const sent: unknown[][] = [];
   const context: Record<string, unknown> = {
-    kickoffScreen: "eval", shownScreen: null, wizardCtx: { wizardScreen: "eval", wizardInPane: true },
+    kickoffScreen: "eval", wizardCtx: { wizardScreen: "eval", wizardInPane: true },
     cloned: false, userSpoke: false, panelDock: "side", activeBusy: false, backgroundBusy: false,
     compacting: false, setKickoffScreen: () => {}, kickedScreensRef: { current: new Set() },
     kickoffTurnRef: { current: null }, liveChatRef: { current: { messages: [] } }, SCREEN_KICKOFF,

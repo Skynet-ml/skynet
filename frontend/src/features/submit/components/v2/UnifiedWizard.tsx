@@ -273,6 +273,9 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
     setupTextRef.current = setupText;
   });
   const checkingSetup = useRef(false);
+  // State beside the ref: the agent panel must see a held move, and a ref
+  // does not render.
+  const [checkingSetupFile, setCheckingSetupFile] = useState(false);
   // Runs ``then`` only once the file on the code screen parses.
   const gateSetup = useCallback(
     (then: () => void) => {
@@ -286,6 +289,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
       }
       if (checkingSetup.current) return;
       checkingSetup.current = true;
+      setCheckingSetupFile(true);
       const screen = visibleScreen;
       const run = (text: string): Promise<void> => {
         if (!text.trim()) {
@@ -326,6 +330,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
         .catch(() => setupToast(msg("submit.setup_check.unavailable")))
         .finally(() => {
           checkingSetup.current = false;
+          setCheckingSetupFile(false);
         });
     },
     [setupText, visibleScreen, noContract],
@@ -478,6 +483,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   const wizardCtx = useWizardStateOptional();
   const setWizardScreen = wizardCtx?.setWizardScreen;
   const setScreenIssue = wizardCtx?.setScreenIssue;
+  const setMoveHeld = wizardCtx?.setMoveHeld;
   const setScreenNavigator = wizardCtx?.setScreenNavigator;
   const setNextScreen = wizardCtx?.setNextScreen;
   const blockedIssue = w.stepIssue("inputs");
@@ -515,6 +521,10 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   useEffect(() => {
     setScreenIssue?.(blockedText);
   }, [blockedText, setScreenIssue]);
+  const moveHeld = waitingOn !== null || checkingSetupFile;
+  useEffect(() => {
+    setMoveHeld?.(moveHeld);
+  }, [moveHeld, setMoveHeld]);
   useLayoutEffect(() => {
     setNextScreen?.(nextScreen);
   }, [nextScreen, setNextScreen]);
@@ -532,10 +542,11 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
     () => () => {
       setWizardScreen?.(null);
       setScreenIssue?.(null);
+      setMoveHeld?.(false);
       setNextScreen?.(null);
       setScreenNavigator?.(null);
     },
-    [setWizardScreen, setScreenIssue, setNextScreen, setScreenNavigator],
+    [setWizardScreen, setScreenIssue, setMoveHeld, setNextScreen, setScreenNavigator],
   );
 
   useEffect(() => {

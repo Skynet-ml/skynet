@@ -46,6 +46,9 @@ interface WizardStateContextValue {
   /** What the Continue button refuses on the screen on view; null when it is open. */
   screenIssue: string | null;
   setScreenIssue: (issue: string | null) => void;
+  /** The wizard holds a Continue until pricing loads or the setup file check ends. */
+  moveHeld: boolean;
+  setMoveHeld: (held: boolean) => void;
   /** The screen the wizard's Continue shows next; null on the last screen or off the wizard. */
   nextScreen: string | null;
   setNextScreen: (screen: string | null) => void;
@@ -184,6 +187,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
     );
   }, []);
   const [screenIssue, setScreenIssue] = React.useState<string | null>(null);
+  const [moveHeld, setMoveHeld] = React.useState(false);
   const [nextScreen, setNextScreen] = React.useState<string | null>(null);
   const [reopenedScreen, setReopenedScreen] = React.useState<string | null>(null);
   const [restoredSetup, setRestoredSetup] = React.useState(false);
@@ -384,6 +388,8 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       setWizardScreen,
       screenIssue,
       setScreenIssue,
+      moveHeld,
+      setMoveHeld,
       nextScreen,
       setNextScreen,
       setScreenNavigator,
@@ -436,6 +442,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       wizardInPane,
       setWizardScreen,
       screenIssue,
+      moveHeld,
       nextScreen,
       setScreenNavigator,
       navigateScreen,
