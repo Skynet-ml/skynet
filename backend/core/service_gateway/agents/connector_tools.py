@@ -13,7 +13,7 @@ tools call the same module functions as its HTTP routes.
 from __future__ import annotations
 
 import asyncio
-from functools import cache
+import threading
 from typing import Any
 
 import dspy
@@ -34,6 +34,7 @@ from ...i18n import t_locale
 from ...storage import JobStore, RemoteDBJobStore
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
 from ...storage.models import UserConnectorModel
+from ...storage.shard_map import ShardMap
 
 BROWSE_SUFFIX = "_browse"
 IMPORT_SUFFIX = "_import"
@@ -70,7 +71,10 @@ class _QuotaReader(RemoteDBJobStore):
 
     The full store's ``__init__`` builds a new engine and pool and runs the
     schema bootstrap. A chat turn must not do that, and the quota check needs
-    only the engine, a session factory and the lazy step log shard map.
+    only the engine, a session factory and the step log shard map.
+
+    Cost: when ``STEP_LOG_SHARDS`` names extra shards, the reader's shard map
+    opens one more connection pool for each shard, once per app engine.
     """
 
     def __init__(self, engine: Engine) -> None:
@@ -82,11 +86,18 @@ class _QuotaReader(RemoteDBJobStore):
         # It skips ``super().__init__`` on purpose: see the class docstring.
         self._engine = engine
         self._session_factory = sessionmaker(bind=engine)
+        # The lazy build in ``step_log_shards`` has no lock, so two parallel imports could each open shard pools.
+        self._step_log_shards = ShardMap.from_settings(engine)
 
 
-@cache
+_READERS: dict[Engine, _QuotaReader] = {}
+_READERS_LOCK = threading.Lock()
+
+
 def _quota_reader(engine: Engine) -> JobStore:
-    """Return one quota reader for each engine, so the shard map is built once.
+    """Return the one quota reader of an engine, so its shard pools open once.
+
+    The app has one engine, so the map holds one reader for the process.
 
     Args:
         engine: The app database engine.
@@ -94,7 +105,11 @@ def _quota_reader(engine: Engine) -> JobStore:
     Returns:
         The quota reader.
     """
-    return _QuotaReader(engine)
+    with _READERS_LOCK:
+        reader = _READERS.get(engine)
+        if reader is None:
+            reader = _READERS[engine] = _QuotaReader(engine)
+        return reader
 
 
 def _check_ref(ref: str) -> str:
@@ -221,7 +236,7 @@ def _browse_tool(engine: Engine, username: str, provider: str) -> dspy.Tool:
 
         Args:
             query: The name filter, already bounded.
-            path: The folder ref, already bounded.
+            path: The folder ref; one over the route bound gives ``invalid_ref``.
 
         Returns:
             ``{"status": "ok", "provider", "path", "row_count", "rows", "untrusted"}`` plus
@@ -229,6 +244,9 @@ def _browse_tool(engine: Engine, username: str, provider: str) -> dspy.Tool:
         """
         vault = ConnectorVault(engine)
         try:
+            if len(path) > LOCATION_MAX_CHARS:
+                # A cut path would name a broader folder, so refuse it as the browse route does.
+                raise DomainError("connectors.invalid_ref", status=422)
             if provider == hf.PROVIDER:
                 entries = _hf_browse(vault, username, query, path)
             else:
@@ -265,7 +283,7 @@ def _browse_tool(engine: Engine, username: str, provider: str) -> dspy.Tool:
             ``truncated`` and ``hint``; or a typed error.
         """
         # The approval wrapper awaits the tool; the provider and database calls block.
-        return await asyncio.to_thread(list_level, (query or "")[:SEARCH_MAX_CHARS], (path or "")[:LOCATION_MAX_CHARS])
+        return await asyncio.to_thread(list_level, (query or "")[:SEARCH_MAX_CHARS], path or "")
 
     return dspy.Tool(
         browse,

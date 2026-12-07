@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Callable
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -24,6 +26,9 @@ from core.service_gateway.agents.generalist import _needs_approval
 from core.storage import JobStore
 from core.storage.models import Base, UserConnectorModel
 
+# The chat opens the Data tab only for the import tools that this frontend map names (SKY-1151).
+_FRONTEND_REGISTRY = Path(__file__).resolve().parents[4] / "frontend/src/features/artifacts/tabs/registry.ts"
+_FRONTEND_PROVIDERS = re.compile(r"CONNECTOR_IMPORT_PROVIDERS\b[^=]*=\s*\{(?P<body>[^}]*)\}")
 _QUOTA_STORE = cast(JobStore, SimpleNamespace())
 _SECRET = ConnectorSecret(access_token="tok", refresh_token=None, expires_at=None, auth_method="token")
 
@@ -204,10 +209,18 @@ def test_browse_lists_through_the_shared_provider_browse(drive: _Drive) -> None:
 
 
 def test_browse_uses_the_dialog_limits(drive: _Drive) -> None:
-    """Browse cuts the query and the path to the browse route's bounds."""
-    _by_name(_engine("google_drive"))["google_drive_browse"](query="q" * 500, path="p" * 5000)
+    """Browse cuts the query to the browse route's bound and passes a path at the bound."""
+    _by_name(_engine("google_drive"))["google_drive_browse"](query="q" * 500, path="p" * 2048)
 
     assert drive.calls[0][2:] == ("p" * 2048, "q" * 200)
+
+
+def test_browse_refuses_a_path_over_the_route_bound(drive: _Drive) -> None:
+    """A path over 2048 characters gives invalid_ref, so a cut path never lists a broader folder."""
+    result = _by_name(_engine("google_drive"))["google_drive_browse"](path="p" * 2049)
+
+    assert (result["status"], result["code"]) == ("error", "connectors.invalid_ref")
+    assert drive.calls == []
 
 
 def test_import_saves_through_the_gated_save_and_queues_the_data_tab(drive: _Drive, saved: list[dict]) -> None:
@@ -387,8 +400,10 @@ def test_default_quota_store_reads_the_chat_engine(monkeypatch: pytest.MonkeyPat
     """With no quota store, import checks the quota on the chat's engine, with no second job store."""
     monkeypatch.setattr(tools_module.hf, "current_token", lambda vault, username: "hf-tok")
     monkeypatch.setattr(tools_module.hf, "import_split", lambda token, repo_id, config, split: ([{"q": split}], {}))
-    import_ref = _by_name(_engine("huggingface"), quota_store=None)["huggingface_import"]
+    engine = _engine("huggingface")
+    import_ref = _by_name(engine, quota_store=None)["huggingface_import"]
 
+    reader = tools_module._quota_reader(engine)
     first = import_ref(ref="owner/set/default/train")
     monkeypatch.setattr(settings, "user_storage_quota_bytes", 1)
     over = import_ref(ref="owner/set/default/test")
@@ -396,6 +411,20 @@ def test_default_quota_store_reads_the_chat_engine(monkeypatch: pytest.MonkeyPat
     assert first["status"] == "queued"
     assert first["tab"] == {"kind": "data", "ref": first["dataset_id"], "preview": True}
     assert (over["status"], over["code"]) == ("error", "user.storage.quota_exceeded")
+    assert tools_module._quota_reader(engine) is reader
+    assert isinstance(reader, tools_module._QuotaReader)
+    assert reader.step_log_shards.main is engine
+
+
+def test_frontend_opens_the_data_tab_for_every_backend_import_tool() -> None:
+    """The frontend's import provider map names exactly the providers that get an import tool."""
+    source = _FRONTEND_REGISTRY.read_text(encoding="utf-8")
+    match = _FRONTEND_PROVIDERS.search(source)
+    assert match, f"CONNECTOR_IMPORT_PROVIDERS not found in {_FRONTEND_REGISTRY}"
+    frontend = set(re.findall(r"^\s*\"?(\w+)\"?\s*:", match["body"], flags=re.MULTILINE))
+    assert frontend, f"CONNECTOR_IMPORT_PROVIDERS in {_FRONTEND_REGISTRY} names no provider"
+
+    assert frontend == {"huggingface", *registry.PROVIDERS}
 
 
 def test_provider_text_is_marked_as_untrusted_data() -> None:
