@@ -828,13 +828,13 @@ test("the chat that opened the setup becomes the setup chat, unless the user mov
   assert.equal(isSavedSetupChat(String(unsaved?.id)), false);
 });
 
-function toolEnd(wizardScreen: string | null) {
+function toolEnd(wizardScreen: string | null, wizardInPane = false) {
   const pushed: string[] = [];
   const setupHandoffRef = { current: null as unknown };
   const handle = expression(panel, "handleToolEnd", {
     parseAgentNavigation: (result: any) => result.navigate, opensSetup, setupHandoffRef,
     router: { push: (path: string) => pushed.push(path) },
-    SUBMIT_TOOLS: new Set(), wizardCtx: wizardScreen === null ? null : { wizardScreen },
+    SUBMIT_TOOLS: new Set(), wizardCtx: wizardScreen === null ? null : { wizardScreen, wizardInPane },
     extractWizardPatch: () => ({}), parseScreenNav: () => null,
     paneTabAction: () => null, openPaneTab: () => {}, requestSetupLaunch: () => {},
   });
@@ -861,6 +861,14 @@ test("an open_page to another page, from a background chat or inside the setup m
   const inSetup = toolEnd("brief");
   inSetup.handle(openSubmit, { isActive: true, conversationId: "c1" });
   assert.equal(inSetup.setupHandoffRef.current, null);
+});
+
+// SKY-1160: a chat's Setup tab shows the wizard too, but it is not the /submit setup.
+test("an open_page to the wizard from a chat's Setup tab still marks its chat", () => {
+  const run = toolEnd("brief", true);
+  run.handle(openSubmit, { isActive: true, conversationId: "c1" });
+  assert.deepEqual(run.pushed, ["/submit"]);
+  assert.deepEqual(run.setupHandoffRef.current, { id: "c1" });
 });
 
 // The panel's screen effect: it opens the setup's chat as the wizard mounts.
