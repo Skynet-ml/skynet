@@ -32,6 +32,7 @@ import {
 } from "./SetupToolCards";
 import { SubmitSummaryCard } from "./SubmitSummaryCard";
 import {
+  ChatTabCard,
   CreatedRepoCard,
   GithubToolCard,
   JobListCard,
@@ -118,6 +119,9 @@ const TOOL_KINDS: Record<string, ActivityKind> = {
   change_setting: "act",
   change_protected_setting: "act",
   open_page: "act",
+  open_tab: "act",
+  start_optimization: "act",
+  launch_optimization: "act",
   validate_code_validate_code_post: "check",
   check_setup: "check",
   validate_datasets_validate_post: "check",
@@ -673,6 +677,15 @@ const RENDERERS: Record<string, ToolRenderer> = {
     card: (call) => <OpenPageCard call={call} />,
     summary: (call) => argStr(call, "tab", "path") || null,
   },
+  open_tab: {
+    card: (call) => <ChatTabCard call={call} />,
+    summary: (call) => argStr(call, "kind") || null,
+  },
+  start_optimization: {
+    card: (call) => <ChatTabCard call={call} />,
+    summary: (call) => argStr(call, "clone_from") || null,
+  },
+  launch_optimization: { card: (call) => <ChatTabCard call={call} /> },
 
   create_github_repository_connectors_github_repos_post: {
     card: (call) => <CreatedRepoCard call={call} />,

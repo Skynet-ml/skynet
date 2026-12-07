@@ -34,6 +34,7 @@ from core.api.routers.artifact_bridge import MAX_NEW_COLUMNS
 from core.api.routers.artifact_jobs import create_artifact_jobs_router
 from core.api.routers.artifact_library import LibrarySaveRequest, create_artifact_library_router
 from core.api.routers.artifacts import ArtifactCreateRequest, create_artifacts_router
+from core.api.routers.setup_draft import SETUP_DRAFT_WRITE_TOOLS
 from core.config import settings
 from core.service_gateway.agents import docs_tools, pi_bridge, pi_react, web_tools
 from core.service_gateway.agents import generalist as generalist_module
@@ -948,12 +949,45 @@ def test_system_prompt_names_the_screen_rule() -> None:
 
 
 def test_chat_outside_the_wizard_opens_the_setup_in_the_same_chat() -> None:
-    """A setup request outside the wizard opens /submit, which keeps the chat (SKY-631)."""
+    """A setup request outside the wizard fills the chat's Setup tab (SKY-631, SKY-1149)."""
     prompt = " ".join((GENERALIST_SYSTEM_PROMPT or "").split())
-    assert "``wizard_screen`` is absent, call ``open_page`` with ``path`` ``/submit``" in prompt
-    assert "open_page" in tools_for({})
+    assert "``wizard_screen`` is absent, call ``start_optimization``" in prompt
+    assert "call ``launch_optimization``" in prompt
+    assert "``open_tab`` shows a tab beside this chat" in prompt
+    assert "/submit" not in prompt
+    assert "no submit tool" not in prompt
+    assert {"open_tab", "start_optimization", "launch_optimization"} <= tools_for({})
     screen_prompt = " ".join((generalist_module.SCREEN_AGENT_PROMPT or "").split())
     assert "or from the chat in which the user asked for this setup" in screen_prompt
+
+
+def test_chat_tab_tools_have_their_approval_tiers() -> None:
+    """Open asks never, a start asks in Ask mode, and a launch asks outside YOLO (SKY-1149)."""
+    for mode in ("ask", "auto_safe", "yolo"):
+        assert _needs_approval("open_tab", mode) is False
+    assert _needs_approval("start_optimization", "ask") is True
+    assert _needs_approval("start_optimization", "auto_safe") is False
+    assert _needs_approval("launch_optimization", "ask") is True
+    assert _needs_approval("launch_optimization", "auto_safe") is True
+    assert generalist_module.chat_rule_allowed("start_optimization") is True
+    assert generalist_module.chat_rule_allowed("launch_optimization") is False
+
+
+def test_chat_tab_tools_bind_the_chat_and_leave_screen_agents() -> None:
+    """The tab tools get the turn's chat id, and a wizard screen agent never sees them."""
+    names = {"open_tab", "start_optimization", "launch_optimization"}
+    assert names <= generalist_module._CHAT_ARTIFACT_TOOLS
+    assert names <= generalist_module._ARTIFACT_TOOLS
+    state: WizardState = {"wizard_screen": "task"}
+    assert not names & screen_tools(tools_for(state), state)
+
+
+def test_setup_draft_write_tools_are_registered_chat_tools() -> None:
+    """Each lease tool is a real chat tool, so a renamed tool cannot silently drop the edit lease (SKY-1148)."""
+    assert "start_optimization" in SETUP_DRAFT_WRITE_TOOLS
+    assert tools_for({}) >= SETUP_DRAFT_WRITE_TOOLS
+    assert SETUP_DRAFT_WRITE_TOOLS <= generalist_module._CHAT_TAB_TOOLS
+    assert not {"open_tab", "launch_optimization"} & SETUP_DRAFT_WRITE_TOOLS
 
 
 _FULL_SNAPSHOT: dict[str, Any] = {

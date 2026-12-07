@@ -14,6 +14,7 @@ import type { AgentToolCall } from "@/shared/ui/agent/types";
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
 const {
+  ChatTabCard,
   CreatedRepoCard,
   GithubToolCard,
   JobListCard,
@@ -675,6 +676,47 @@ void describe("tool result cards", () => {
     );
     assert.match(opened, /<span class="min-w-0 truncate">\/docs<\/span>/);
     assert.doesNotMatch(opened, />keys</);
+  });
+
+  void it("a chat tab card shows the queued tab, or the refusal with no raw field ids (SKY-1149)", () => {
+    const messages = {
+      "agent.tool.chat_tab.error.dataset_not_found": "No access",
+      "agent.tool.chat_tab.error.storage_full": "Storage full",
+      "agent.tool.chat_tab.error.setup_too_large": "Setup too large",
+    };
+    const tab = { kind: "data", ref: "ds-1", preview: false };
+    const queued = withMessages(messages, () =>
+      renderOpen(<ChatTabCard call={call("open_tab", { status: "queued", tab })} />),
+    );
+    assert.match(queued, />data: ds-1<\/span>/);
+    const missing = ["job_name", "metric_code"];
+    // An RTL text must not mix in the raw field ids, even where an old text has a slot.
+    const incomplete = withMessages(
+      { "agent.tool.chat_tab.error.setup_incomplete": "Setup incomplete {fields}" },
+      () =>
+        renderOpen(
+          <ChatTabCard
+            call={call("launch_optimization", { status: "error", code: "setup_incomplete", missing })}
+          />,
+        ),
+    );
+    assert.match(incomplete, />Setup incomplete/);
+    assert.doesNotMatch(incomplete, /job_name|metric_code/);
+    const refused = withMessages(messages, () =>
+      renderOpen(
+        <ChatTabCard call={call("open_tab", { status: "error", code: "dataset_not_found" })} />,
+      ),
+    );
+    assert.match(refused, />No access</);
+    for (const [code, text] of [
+      ["storage_full", "Storage full"],
+      ["setup_too_large", "Setup too large"],
+    ]) {
+      const write = withMessages(messages, () =>
+        renderOpen(<ChatTabCard call={call("start_optimization", { status: "error", code })} />),
+      );
+      assert.match(write, new RegExp(`>${text}<`));
+    }
   });
 
   void it("a registry kind with more than 24 names shows 24 and a more row", () => {

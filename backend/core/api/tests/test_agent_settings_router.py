@@ -322,7 +322,7 @@ def test_open_page_tells_the_model_to_give_a_path_or_a_tab() -> None:
     responses = [
         client.post("/agent/open-page"),
         client.post("/agent/open-page", json={}),
-        client.post("/agent/open-page", json={"url": "/submit"}),
+        client.post("/agent/open-page", json={"url": "/optimizations"}),
         client.post("/agent/open-page", json={"path": None, "tab": None}),
     ]
     for response in responses:
@@ -348,19 +348,19 @@ async def test_open_page_through_mcp_maps_path_and_steers_a_bad_call() -> None:
         assert "path" in tool.description
         assert "tab" in tool.description
         assert len(tool.description) <= 240
-        opened = await mcp.call_tool("open_page", {"path": "/submit"})
-        assert opened.content[0].text == '{"navigate":{"kind":"route","path":"/submit"}}'
-        for args in ({}, {"url": "/submit"}, {"path": None, "tab": None}):
+        opened = await mcp.call_tool("open_page", {"path": "/optimizations"})
+        assert opened.content[0].text == '{"navigate":{"kind":"route","path":"/optimizations"}}'
+        for args in ({}, {"url": "/optimizations"}, {"path": None, "tab": None}):
             result = await mcp.call_tool("open_page", args, raise_on_error=False)
             assert result.is_error, args
             assert "agent_settings.missing_page" in result.content[0].text, args
 
 
 def test_open_page_prefers_a_safe_path_over_the_tab() -> None:
-    """A model that sends a tab beside /submit opens /submit, not settings."""
+    """A model that sends a tab beside /optimizations opens /optimizations, not settings."""
     client, _ = _client()
-    assert client.post("/agent/open-page", json={"tab": "wizard", "path": "/submit"}).json() == {
-        "navigate": {"kind": "route", "path": "/submit"}
+    assert client.post("/agent/open-page", json={"tab": "wizard", "path": "/optimizations"}).json() == {
+        "navigate": {"kind": "route", "path": "/optimizations"}
     }
     assert client.post("/agent/open-page", json={"tab": "wizard", "path": "//evil.example"}).json() == {
         "navigate": {"kind": "settings", "tab": "wizard"}

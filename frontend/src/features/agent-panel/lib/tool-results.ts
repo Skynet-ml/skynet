@@ -1011,6 +1011,50 @@ export function openedTarget(
   return null;
 }
 
+/** A chat tab the agent queued, by the tab's kind and what it shows. */
+export interface QueuedTab {
+  kind: string;
+  ref: string | null;
+  preview: boolean;
+}
+
+/**
+ * ``open_tab``, ``start_optimization`` and ``launch_optimization``: the
+ * action the chat queued, or why the tool refused it (SKY-1149).
+ *
+ * Args:
+ *   value: The tool result, ``{status: "queued", tab}``, ``{status:
+ *     "queued", action: "launch"}`` or ``{status: "error", code, missing?}``.
+ *
+ * Returns:
+ *   The queued tab or launch, the refusal with its missing fields, or null
+ *   for anything else.
+ */
+export function chatTabAction(
+  value: unknown,
+):
+  | { ok: true; tab: QueuedTab | null; launch: boolean }
+  | { ok: false; code: string; missing: string[] }
+  | null {
+  const r = asObj(value);
+  if (!r) return null;
+  if (r.status === "error" && str(r.code)) {
+    const missing = Array.isArray(r.missing) ? r.missing.filter((m): m is string => !!str(m)) : [];
+    return { ok: false, code: str(r.code), missing };
+  }
+  if (r.status !== "queued") return null;
+  const tab = asObj(r.tab);
+  if (tab && str(tab.kind)) {
+    const queued = {
+      kind: str(tab.kind),
+      ref: str(tab.ref) || null,
+      preview: tab.preview === true,
+    };
+    return { ok: true, tab: queued, launch: false };
+  }
+  return r.action === "launch" ? { ok: true, tab: null, launch: true } : null;
+}
+
 /**
  * The ``ascent.toml`` errors and warnings ``check_setup`` found.
  *
