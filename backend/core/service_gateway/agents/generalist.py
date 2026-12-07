@@ -3022,9 +3022,9 @@ The wizard screen on view:
   ``start_optimization``. To copy a run the user names, set ``clone_from``
   to that run's id. When it returns ``setup_in_progress``, the chat's
   setup holds the user's work: ask the user if the copy may replace it,
-  and send ``replace=true`` only after a yes. The setup opens in this chat's Setup tab and nothing
-  runs yet, so write no wizard field in this turn. End the turn with one
-  short line that the setup is open.
+  and send ``replace=true`` only after a yes. The setup opens in this
+  chat's Setup tab and nothing runs yet, so write no wizard field in this
+  turn. End the turn with one short line that the setup is open.
 * Launching: when the user asks to run, start or launch the setup in this
   chat's Setup tab, call ``launch_optimization``. It spends the user's
   balance, so it asks the user first. When it returns
