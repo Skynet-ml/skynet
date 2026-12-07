@@ -453,7 +453,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (nav) {
         screenOpeningRef.current = nav.action === "back" && nav.request ? nav.request : null;
         if (wizardCtx.wizardInPane) {
-          paneMoveRef.current = { to: nav.action === "back" ? nav.screen : (nav.to ?? null) };
+          // A plain continue's ``to`` is a turn-start guess that the turn's writes
+          // can change; only a back or a jump names the screen for sure.
+          const to = nav.action === "back" ? nav.screen : nav.jump ? (nav.to ?? null) : null;
+          paneMoveRef.current = { to };
         }
         wizardCtx.navigateScreen(nav);
       }
@@ -859,12 +862,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     }
   }, [agentConversationId, agentErrorCode, retryInNewSetupChat]);
 
-  // A screen the agent has not had a turn on (Check aside) opens with one: it fills the
-  // screen from what it already knows and continues, or asks the one thing
-  // it lacks. It waits for the chat to be on view (Manual hides it) and for
-  // every turn to finish: two turns running tool calls at once left one of
-  // them hanging on a call that never returned. A cloned run arrives filled
-  // in, so its agent stays silent until the user writes to it.
+  // In a chat's Setup tab only the agent's own move earns it a turn, as in
+  // /submit: the hidden back request, or the new screen's kickoff. The tab
+  // keeps no list of kicked screens: it has no setup chat to scope one to.
   React.useEffect(() => {
     const from = paneScreenRef.current;
     paneScreenRef.current = paneScreen;
@@ -872,16 +872,31 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     const move = paneMoveRef.current;
     paneMoveRef.current = null;
     if (!move || from === null || paneScreen === null) return;
-    // A move the server refused leaves the mark, and a later move by the user
-    // to another screen must not answer for it.
     if (move.to !== null && move.to !== paneScreen) return;
     const opening = screenOpeningRef.current;
     screenOpeningRef.current = null;
     if (opening) sendToAgent(backRequest(opening), undefined, { hidden: true });
-    else if (!kickedScreensRef.current.has(paneScreen) && opensWithKickoff(paneScreen)) {
-      setKickoffScreen(paneScreen);
-    }
+    else if (opensWithKickoff(paneScreen)) setKickoffScreen(paneScreen);
   }, [paneScreen, sendToAgent]);
+  // A move the wizard refused leaves no screen change. Its mark ends with the
+  // turn, so a later move by the user does not answer for it.
+  React.useEffect(() => {
+    if (activeBusy || !paneMoveRef.current) return;
+    paneMoveRef.current = null;
+    screenOpeningRef.current = null;
+  }, [activeBusy, paneScreen]);
+  // A kickoff for one chat's Setup tab must not go to the chat the user opens next.
+  const inPane = wizardCtx?.wizardInPane ?? false;
+  React.useEffect(() => {
+    if (inPane) setKickoffScreen(null);
+  }, [agentConversationId, inPane]);
+
+  // A screen the agent has not had a turn on (Check aside) opens with one: it fills the
+  // screen from what it already knows and continues, or asks the one thing
+  // it lacks. It waits for the chat to be on view (Manual hides it) and for
+  // every turn to finish: two turns running tool calls at once left one of
+  // them hanging on a call that never returned. A cloned run arrives filled
+  // in, so its agent stays silent until the user writes to it.
   const cloned = searchParams.has("clone");
   const userSpoke = agent.messages.some((m) => m.role === "user" && !m.hidden);
   const backgroundBusy = agent.backgroundBusyCount > 0;
