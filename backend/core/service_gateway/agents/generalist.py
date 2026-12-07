@@ -20,7 +20,7 @@ Phased exposure (the gate):
 * In a stored chat: ``open_tab`` shows a tab, ``start_optimization`` puts
   a setup draft in a Setup tab, and ``launch_optimization`` asks the chat to
   launch that draft (SKY-1149). Launch asks first in every trust mode
-  but YOLO.
+  but YOLO. Start never asks: it writes only a draft (SKY-1164).
 * Always available post-submit: ``cancel_job``, rename/pin.
 
 Tool docstrings become the agent prompt, so we rely on the trimming in
@@ -272,8 +272,6 @@ _SAFE_MUTATIONS: frozenset[str] = frozenset(
         "ui_library_save",
         "ui_library_update",
         "ui_library_open",
-        # Writes the chat's setup draft; nothing runs until a launch (SKY-1149).
-        "start_optimization",
     }
 )
 

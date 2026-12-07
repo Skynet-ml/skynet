@@ -110,6 +110,9 @@ interface WizardStateContextValue {
   /** The draft's files as the Changes pane holds them; null while no pane is mounted. */
   draftFiles: DraftFiles | null;
   setDraftFiles: (files: DraftFiles | null) => void;
+  /** The chat setup's title, step progress and budget, for the chat's setup card; null with no chat setup. */
+  setupSummary: SetupSummary | null;
+  setSetupSummary: (summary: SetupSummary | null) => void;
   /** Comments on diff lines that wait for the next message. */
   lineComments: readonly LineComment[];
   addLineComment: (comment: LineComment) => void;
@@ -119,6 +122,18 @@ interface WizardStateContextValue {
   /** Move a file's comments to new line numbers after a write moves its lines. */
   moveLineComments: (path: string, to: (line: number) => number) => void;
   clearLineComments: () => void;
+}
+
+/** A chat setup as its card in the chat shows it (SKY-1164). */
+export interface SetupSummary {
+  /** The setup's name; empty until the user or the agent names it. */
+  title: string;
+  /** The steps the Setup tab stepper shows as done. */
+  done: number;
+  /** The steps the Setup tab stepper shows. */
+  total: number;
+  /** The run's spending limit; null when the setup has no limit. */
+  budgetCents: number | null;
 }
 
 /** Read the draft's files, or write a turn's edits back to one side, as Undo and Reapply do. */
@@ -209,6 +224,15 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
   const [repoPaths, setRepoPaths] = React.useState<readonly string[] | null>(null);
   const [chatFloat, setChatFloat] = React.useState<ChatFloat | null>(null);
   const [draftFiles, setDraftFiles] = React.useState<DraftFiles | null>(null);
+  const [setupSummary, setSetupSummaryState] = React.useState<SetupSummary | null>(null);
+  // The wizard publishes on each render, so an equal summary keeps the old object and renders nothing.
+  const setSetupSummary = React.useCallback((next: SetupSummary | null) => {
+    setSetupSummaryState((prev) =>
+      prev && next && (Object.keys(next) as Array<keyof SetupSummary>).every((k) => prev[k] === next[k])
+        ? prev
+        : next,
+    );
+  }, []);
   const [lineComments, setLineComments] = React.useState<readonly LineComment[]>([]);
   const addLineComment = React.useCallback((comment: LineComment) => {
     setLineComments((prev) => [...prev, comment]);
@@ -401,6 +425,8 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       setChatFloat,
       draftFiles,
       setDraftFiles,
+      setupSummary,
+      setSetupSummary,
       lineComments,
       addLineComment,
       removeLineComment,
@@ -442,6 +468,8 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       repoPaths,
       chatFloat,
       draftFiles,
+      setupSummary,
+      setSetupSummary,
       lineComments,
       addLineComment,
       removeLineComment,

@@ -685,6 +685,34 @@ export function ChatSetup({ launches, onLaunched }: { launches: number; onLaunch
 }
 
 /**
+ * Give the chat's setup card the setup's title, step progress and budget
+ * (SKY-1164). The chat thread renders outside this provider, so the summary
+ * goes through the shared wizard state.
+ */
+function SetupSummaryPublisher() {
+  const publish = useWizardStateOptional()?.setSetupSummary;
+  const { state, steps, stepIssue, maxCostCents, budgetUncapped, draft } = useWizardV2Shell();
+  // While the chat's draft loads, the numbers would be the blank setup's.
+  const summary = draft.syncing
+    ? null
+    : {
+        title: state.meta.name.trim(),
+        // A step counts once the user reached it and it has no issue; a blank
+        // step that is valid by default is not work the user did.
+        done: steps.filter(
+          (step) => WIZARD_STAGE[step] <= WIZARD_STAGE[state.furthestStep] && stepIssue(step) === null,
+        ).length,
+        total: steps.length,
+        budgetCents: budgetUncapped ? null : maxCostCents,
+      };
+  useEffect(() => {
+    publish?.(summary);
+  });
+  useEffect(() => () => publish?.(null), [publish]);
+  return null;
+}
+
+/**
  * The wizard state of one chat, above the chat's pane, so a tab switch keeps it.
  *
  * Args:
@@ -710,6 +738,7 @@ export function ChatSetupProvider({
     <ChatSetupContext.Provider value={chat}>
       <ExecutionBudgetProvider>
         <WizardV2Provider accountId={accountId} conversationId={conversationId} cloneId={cloneId}>
+          <SetupSummaryPublisher />
           {children}
         </WizardV2Provider>
       </ExecutionBudgetProvider>

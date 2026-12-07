@@ -687,7 +687,7 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
             user: The caller.
 
         Returns:
-            ``{"status": "queued", "tab": {"kind": "setup", ...}}``, or
+            ``{"status": "queued", "tab": {"kind": "setup", "preview": True, ...}}``, or
             ``{"status": "error", "code": ...}`` for a chat or a run the
             caller cannot read, a full storage budget, or a setup too large
             to store.
@@ -711,7 +711,7 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
                     state = initial_wizard_state()
                 else:
                     # The chat's setup in progress stays as it is.
-                    return _queued_tab("setup")
+                    return _queued_tab("setup", preview=True)
                 draft = setup_draft_payload(user.username, state, previous)
                 setup_draft.save_chat_setup_draft(
                     session, user.username, req.conversation_id, draft, job_store=job_store
@@ -724,7 +724,8 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
                     raise
                 return _error(code)
             session.commit()
-        return _queued_tab("setup")
+        # The chat shows a card for the setup, so the tab opens as a preview, as an artifact's does (SKY-1164).
+        return _queued_tab("setup", preview=True)
 
     @router.post(
         "/agent/optimization/launch",

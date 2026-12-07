@@ -230,7 +230,7 @@ def test_every_tool_refuses_a_chat_the_user_does_not_own(client: TestClient) -> 
 
 def test_start_writes_an_empty_setup_and_keeps_one_in_progress(client: TestClient, stores: _Stores) -> None:
     """The first start writes the empty setup; a second start keeps the user's edits. Each locks the row."""
-    queued = {"status": "queued", "tab": {"kind": "setup", "ref": None, "preview": False}}
+    queued = {"status": "queued", "tab": {"kind": "setup", "ref": None, "preview": True}}
     assert client.post("/agent/optimization/start", json={"conversation_id": _CHAT}).json() == queued
     draft = stores.drafts[_CHAT]
     assert draft["values"][WIZARD_SCREEN_KEY] == "task"

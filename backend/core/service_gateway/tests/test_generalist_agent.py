@@ -964,14 +964,13 @@ def test_chat_outside_the_wizard_opens_the_setup_in_the_same_chat() -> None:
 
 
 def test_chat_tab_tools_have_their_approval_tiers() -> None:
-    """Open asks never, a start asks in Ask mode, and a launch asks outside YOLO (SKY-1149)."""
+    """Open and start ask never, and a launch asks outside YOLO (SKY-1149, SKY-1164)."""
     for mode in ("ask", "auto_safe", "yolo"):
         assert _needs_approval("open_tab", mode) is False
-    assert _needs_approval("start_optimization", "ask") is True
-    assert _needs_approval("start_optimization", "auto_safe") is False
+        assert _needs_approval("start_optimization", mode) is False
     assert _needs_approval("launch_optimization", "ask") is True
     assert _needs_approval("launch_optimization", "auto_safe") is True
-    assert generalist_module.chat_rule_allowed("start_optimization") is True
+    assert generalist_module.chat_rule_allowed("start_optimization") is False
     assert generalist_module.chat_rule_allowed("launch_optimization") is False
 
 

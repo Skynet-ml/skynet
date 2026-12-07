@@ -9,6 +9,7 @@ import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import type { SetupSummary } from "../hooks/use-wizard-state";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -37,6 +38,7 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 const { createRoot } = await import("react-dom/client");
 const { ApprovalCard } = await import("./ApprovalCard");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
+const { WizardStateProvider, useWizardStateOptional } = await import("../hooks/use-wizard-state");
 
 after(() => dom.window.close());
 
@@ -162,4 +164,45 @@ void test("multi-line text keeps its own direction; only code keys are forced le
   assert.equal(blocks.find((b) => b.textContent?.startsWith(shin))?.getAttribute("dir"), "auto");
   assert.equal(blocks.find((b) => b.textContent?.startsWith("a ="))?.getAttribute("dir"), "ltr");
   await React.act(async () => root.unmount());
+});
+
+/** Publish a setup summary, as the chat's Setup wizard does. */
+function PublishSummary({ summary }: { summary: SetupSummary }) {
+  const publish = useWizardStateOptional()?.setSetupSummary;
+  React.useEffect(() => publish?.(summary), [publish, summary]);
+  return null;
+}
+
+void test("a launch prompt shows the setup's title, progress and budget above the answers (SKY-1164)", async () => {
+  const summary = { title: "Support bot", done: 3, total: 4, budgetCents: 2500 };
+  const render = async (tool: string) => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    await React.act(async () =>
+      root.render(
+        <LocaleProvider initialLocale="en">
+          <WizardStateProvider>
+            <PublishSummary summary={summary} />
+            <ApprovalCard payload={{ id: "c1", tool, arguments: {} }} onResolve={() => {}} />
+          </WizardStateProvider>
+        </LocaleProvider>,
+      ),
+    );
+    return { container, root };
+  };
+  const launch = await render("launch_optimization");
+  const text = launch.container.textContent ?? "";
+  assert.match(text, /Support bot/);
+  assert.match(text, /Setup · 3 of 4 steps done/);
+  assert.match(text, /Budget: \$25\.00/);
+  // The summary comes before the Launch answer.
+  const title = [...launch.container.querySelectorAll("span")].find((el) => el.textContent === "Support bot");
+  const answers = launch.container.querySelector('[role="group"]');
+  assert.ok(title && answers);
+  assert.ok(title.compareDocumentPosition(answers) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
+  launch.root.unmount();
+  const other = await render("delete_job_optimizations");
+  assert.doesNotMatch(other.container.textContent ?? "", /Support bot|steps done/);
+  other.root.unmount();
 });
