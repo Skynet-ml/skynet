@@ -1131,6 +1131,7 @@
   "agent.tool.chat_tab.error.setup_too_large": "セットアップが大きすぎて保存できません。",
   "agent.tool.chat_tab.error.no_setup": "このチャットにはまだセットアップがありません。",
   "agent.tool.chat_tab.error.setup_incomplete": "セットアップはまだ完了していません。",
+  "agent.tool.chat_tab.error.setup_in_progress": "このチャットには作業中のセットアップがあるため、置き換えませんでした。",
   "agent.tool.list_settings.title": "設定一覧",
   "agent.tool.get_setting.title": "設定を読む",
   "agent.tool.scorer_dry_run.title": "スコア関数をテスト",

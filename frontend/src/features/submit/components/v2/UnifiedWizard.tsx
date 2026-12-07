@@ -41,7 +41,7 @@ import {
 import { draftReadOnly } from "../../lib/setup-draft-sync";
 import { stepPages } from "../../lib/wizard-pages";
 import { WIZARD_V2_STEPS, type WizardStepId } from "../../lib/wizard-v2";
-import { WIZARD_STAGE, canMoveForward } from "../../lib/wizard-steps";
+import { WIZARD_STAGE, canMoveForward, countDoneSteps } from "../../lib/wizard-steps";
 import { SubmitNav } from "../SubmitNav";
 import { SubmitSplash } from "../SubmitSplash";
 import { SubmitStepper } from "../SubmitStepper";
@@ -697,11 +697,7 @@ function SetupSummaryPublisher() {
     ? null
     : {
         title: state.meta.name.trim(),
-        // A step counts once the user reached it and it has no issue; a blank
-        // step that is valid by default is not work the user did.
-        done: steps.filter(
-          (step) => WIZARD_STAGE[step] <= WIZARD_STAGE[state.furthestStep] && stepIssue(step) === null,
-        ).length,
+        done: countDoneSteps(steps, state.furthestStep, stepIssue),
         total: steps.length,
         budgetCents: budgetUncapped ? null : maxCostCents,
       };

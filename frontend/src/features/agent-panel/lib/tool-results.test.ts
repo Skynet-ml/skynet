@@ -4,6 +4,7 @@ import { test } from "node:test";
 const {
   artifactJob,
   chatTabAction,
+  isSetupCardCall,
   excerpt,
   flatPairs,
   githubFile,
@@ -516,6 +517,16 @@ void test("an opened page reads a settings tab or a route", () => {
     target: "/explore",
   });
   assert.equal(openedTarget({}), null);
+});
+
+void test("only a done start with a queued tab shows the setup card; others stay steps (SKY-1164)", () => {
+  const queued = { result: { status: "queued", tab: { kind: "setup", ref: null, preview: true } } };
+  const refused = { result: { status: "error", code: "setup_in_progress" } };
+  assert.equal(isSetupCardCall({ tool: "start_optimization", status: "done", payload: queued }), true);
+  assert.equal(isSetupCardCall({ tool: "start_optimization", status: "running" }), false);
+  assert.equal(isSetupCardCall({ tool: "start_optimization", status: "done", payload: refused }), false);
+  assert.equal(isSetupCardCall({ tool: "start_optimization", status: "error", payload: queued }), false);
+  assert.equal(isSetupCardCall({ tool: "open_tab", status: "done", payload: queued }), false);
 });
 
 void test("a chat tab action reads a queued tab, a launch or a refusal (SKY-1149)", () => {

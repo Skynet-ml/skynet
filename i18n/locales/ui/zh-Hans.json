@@ -1131,6 +1131,7 @@
   "agent.tool.chat_tab.error.setup_too_large": "设置太大，无法保存。",
   "agent.tool.chat_tab.error.no_setup": "此对话还没有设置。",
   "agent.tool.chat_tab.error.setup_incomplete": "设置尚未完成。",
+  "agent.tool.chat_tab.error.setup_in_progress": "此聊天已有进行中的设置，因此未替换。",
   "agent.tool.list_settings.title": "设置列表",
   "agent.tool.get_setting.title": "读取设置",
   "agent.tool.scorer_dry_run.title": "测试评分函数",

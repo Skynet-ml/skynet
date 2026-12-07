@@ -161,7 +161,7 @@ import {
 } from "../lib/screen-agent";
 import { messageEdits } from "../lib/turn-edits";
 import { isArtifactTool } from "../lib/tool-meta";
-import { chatTabAction } from "../lib/tool-results";
+import { isSetupCardCall } from "../lib/tool-results";
 import {
   isWizardWrite,
   isWizardWriteStep,
@@ -1239,8 +1239,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       // An artifact's card stands apart, so the user can open it from the chat.
       if (isArtifactTool(call.tool)) return false;
       // The setup's card stands apart too; a start that failed stays a step (SKY-1164).
-      if (call.tool === "start_optimization")
-        return call.status !== "done" || !chatTabAction(call.payload?.result)?.ok;
+      if (call.tool === "start_optimization") return !isSetupCardCall(call);
       if (isWizardWrite(call.tool)) return isWizardWriteStep(call, writeBefore?.[call.id]);
       return !(SUBMIT_TOOLS.has(call.tool) && call.status !== "running");
     },

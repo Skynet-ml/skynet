@@ -1131,6 +1131,7 @@
   "agent.tool.chat_tab.error.setup_too_large": "설정이 너무 커서 저장할 수 없습니다.",
   "agent.tool.chat_tab.error.no_setup": "이 채팅에는 아직 설정이 없습니다.",
   "agent.tool.chat_tab.error.setup_incomplete": "설정이 아직 완료되지 않았습니다.",
+  "agent.tool.chat_tab.error.setup_in_progress": "이 채팅에는 이미 진행 중인 설정이 있어 교체하지 않았습니다.",
   "agent.tool.list_settings.title": "설정 목록",
   "agent.tool.get_setting.title": "설정 읽기",
   "agent.tool.scorer_dry_run.title": "채점 함수 테스트",

@@ -1131,6 +1131,7 @@
   "agent.tool.chat_tab.error.setup_too_large": "Налаштування завелике для збереження.",
   "agent.tool.chat_tab.error.no_setup": "У цьому чаті ще немає налаштування.",
   "agent.tool.chat_tab.error.setup_incomplete": "Налаштування ще не завершене.",
+  "agent.tool.chat_tab.error.setup_in_progress": "У цьому чаті вже є незавершене налаштування, тому його не замінено.",
   "agent.tool.list_settings.title": "Список налаштувань",
   "agent.tool.get_setting.title": "Прочитати налаштування",
   "agent.tool.scorer_dry_run.title": "Перевірити функцію оцінювання",

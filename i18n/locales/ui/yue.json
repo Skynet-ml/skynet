@@ -1480,6 +1480,7 @@
   "agent.tool.chat_tab.error.setup_too_large": "設定太大，儲存唔到。",
   "agent.tool.chat_tab.error.no_setup": "呢個對話仲未有設定。",
   "agent.tool.chat_tab.error.setup_incomplete": "設定仲未完成。",
+  "agent.tool.chat_tab.error.setup_in_progress": "呢個對話已經有進行緊嘅設定，所以冇取代佢。",
   "agent.tool.list_settings.title": "設定列表",
   "agent.tool.get_setting.title": "讀取設定",
   "agent.tool.scorer_dry_run.title": "測試評分函數",

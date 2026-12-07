@@ -1131,6 +1131,7 @@
   "agent.tool.chat_tab.error.setup_too_large": "Das Setup ist zu groß zum Speichern.",
   "agent.tool.chat_tab.error.no_setup": "Dieser Chat hat noch kein Setup.",
   "agent.tool.chat_tab.error.setup_incomplete": "Das Setup ist noch nicht vollständig.",
+  "agent.tool.chat_tab.error.setup_in_progress": "Dieser Chat hat bereits eine Einrichtung in Arbeit, daher wurde sie nicht ersetzt.",
   "agent.tool.list_settings.title": "Einstellungsliste",
   "agent.tool.get_setting.title": "Einstellung lesen",
   "agent.tool.scorer_dry_run.title": "Bewertungsfunktion testen",

@@ -1131,6 +1131,7 @@
   "agent.tool.chat_tab.error.setup_too_large": "تنظیمات برای ذخیره بیش از حد بزرگ است.",
   "agent.tool.chat_tab.error.no_setup": "این گفتگو هنوز تنظیمی ندارد.",
   "agent.tool.chat_tab.error.setup_incomplete": "تنظیمات هنوز کامل نیست.",
+  "agent.tool.chat_tab.error.setup_in_progress": "این گفتگو از قبل یک راه‌اندازی در حال انجام دارد، بنابراین جایگزین نشد.",
   "agent.tool.list_settings.title": "فهرست تنظیمات",
   "agent.tool.get_setting.title": "خواندن تنظیم",
   "agent.tool.scorer_dry_run.title": "آزمودن تابع امتیازدهی",

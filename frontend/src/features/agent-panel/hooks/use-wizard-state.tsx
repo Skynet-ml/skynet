@@ -128,7 +128,7 @@ interface WizardStateContextValue {
 export interface SetupSummary {
   /** The setup's name; empty until the user or the agent names it. */
   title: string;
-  /** The steps the Setup tab stepper shows as done. */
+  /** The steps before the furthest step that the user reached that have no issue. */
   done: number;
   /** The steps the Setup tab stepper shows. */
   total: number;

@@ -1131,6 +1131,7 @@
   "agent.tool.chat_tab.error.setup_too_large": "सेटअप सेव करने के लिए बहुत बड़ा है।",
   "agent.tool.chat_tab.error.no_setup": "इस चैट में अभी कोई सेटअप नहीं है।",
   "agent.tool.chat_tab.error.setup_incomplete": "सेटअप अभी पूरा नहीं है।",
+  "agent.tool.chat_tab.error.setup_in_progress": "इस चैट में पहले से एक सेटअप चल रहा है, इसलिए उसे बदला नहीं गया।",
   "agent.tool.list_settings.title": "सेटिंग्स सूची",
   "agent.tool.get_setting.title": "सेटिंग पढ़ें",
   "agent.tool.scorer_dry_run.title": "स्कोरिंग फ़ंक्शन जाँचें",

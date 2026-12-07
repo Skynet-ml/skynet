@@ -1131,6 +1131,7 @@
   "agent.tool.chat_tab.error.setup_too_large": "Настройка слишком велика для сохранения.",
   "agent.tool.chat_tab.error.no_setup": "В этом чате ещё нет настройки.",
   "agent.tool.chat_tab.error.setup_incomplete": "Настройка ещё не завершена.",
+  "agent.tool.chat_tab.error.setup_in_progress": "В этом чате уже есть незавершённая настройка, поэтому она не заменена.",
   "agent.tool.list_settings.title": "Список настроек",
   "agent.tool.get_setting.title": "Прочитать настройку",
   "agent.tool.scorer_dry_run.title": "Проверить функцию оценки",

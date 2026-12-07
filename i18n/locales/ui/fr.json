@@ -1131,6 +1131,7 @@
   "agent.tool.chat_tab.error.setup_too_large": "La configuration est trop volumineuse pour être enregistrée.",
   "agent.tool.chat_tab.error.no_setup": "Cette discussion n'a pas encore de configuration.",
   "agent.tool.chat_tab.error.setup_incomplete": "La configuration n'est pas encore complète.",
+  "agent.tool.chat_tab.error.setup_in_progress": "Ce chat a déjà une configuration en cours, elle n'a donc pas été remplacée.",
   "agent.tool.list_settings.title": "Liste des paramètres",
   "agent.tool.get_setting.title": "Lire un paramètre",
   "agent.tool.scorer_dry_run.title": "Tester la fonction de score",

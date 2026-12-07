@@ -262,6 +262,28 @@ def test_start_with_clone_from_fills_the_setup_from_the_run(client: TestClient, 
     assert missing_launch_fields(state) == []
 
 
+def test_start_clone_over_a_setup_in_progress_needs_replace(client: TestClient, stores: _Stores) -> None:
+    """A clone refuses to overwrite the user's edits; with replace it writes the run's settings."""
+    stores.runs["run-1"] = {"payload": _STORED_RUN, "payload_overview": {"name": "Shown name"}}
+    state = initial_wizard_state()
+    state["meta"]["name"] = "Edited"
+    stores.drafts[_CHAT] = setup_draft_payload("alice", state, None)
+    clone = {"conversation_id": _CHAT, "clone_from": "run-1"}
+    assert client.post("/agent/optimization/start", json=clone).json() == {
+        "status": "error",
+        "code": "setup_in_progress",
+    }
+    kept = draft_wizard_state(stores.drafts[_CHAT])
+    assert kept is not None
+    assert kept["meta"]["name"] == "Edited"
+
+    response = client.post("/agent/optimization/start", json={**clone, "replace": True})
+    assert response.json()["status"] == "queued"
+    replaced = draft_wizard_state(stores.drafts[_CHAT])
+    assert replaced is not None
+    assert replaced["meta"]["name"] == "Shown name"
+
+
 def test_start_refuses_a_chat_deleted_before_the_write(
     client: TestClient, stores: _Stores, monkeypatch: pytest.MonkeyPatch
 ) -> None:

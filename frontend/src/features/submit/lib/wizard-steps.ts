@@ -56,3 +56,17 @@ export function canEnterStep(
     nav.issueOf(nav.current) === null
   );
 }
+
+/**
+ * Count the steps the user finished, for the chat's setup card (SKY-1164).
+ * Only a step before the furthest step that has no issue counts: the user
+ * has not finished the step they are on, even when it is valid by default.
+ */
+export function countDoneSteps(
+  steps: readonly WizardStageId[],
+  furthest: WizardStageId,
+  issueOf: (step: WizardStageId) => string | null,
+): number {
+  return steps.filter((step) => WIZARD_STAGE[step] < WIZARD_STAGE[furthest] && issueOf(step) === null)
+    .length;
+}

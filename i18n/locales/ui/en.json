@@ -806,6 +806,7 @@
   "agent.tool.chat_tab.error.setup_too_large": "The setup is too large to save.",
   "agent.tool.chat_tab.error.no_setup": "This chat has no setup yet.",
   "agent.tool.chat_tab.error.setup_incomplete": "The setup is not complete yet.",
+  "agent.tool.chat_tab.error.setup_in_progress": "This chat already has a setup in progress, so it was not replaced.",
   "agent.tool.list_settings.title": "Settings list",
   "agent.tool.get_setting.title": "Read a setting",
   "agent.tool.scorer_dry_run.title": "Test the scoring function",

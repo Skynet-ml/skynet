@@ -1131,6 +1131,7 @@
   "agent.tool.chat_tab.error.setup_too_large": "Kurulum kaydedilemeyecek kadar büyük.",
   "agent.tool.chat_tab.error.no_setup": "Bu sohbette henüz kurulum yok.",
   "agent.tool.chat_tab.error.setup_incomplete": "Kurulum henüz tamamlanmadı.",
+  "agent.tool.chat_tab.error.setup_in_progress": "Bu sohbette zaten devam eden bir kurulum var, bu yüzden değiştirilmedi.",
   "agent.tool.list_settings.title": "Ayar listesi",
   "agent.tool.get_setting.title": "Bir ayarı oku",
   "agent.tool.scorer_dry_run.title": "Puanlama işlevini test et",

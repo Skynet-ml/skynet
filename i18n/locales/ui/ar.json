@@ -1131,6 +1131,7 @@
   "agent.tool.chat_tab.error.setup_too_large": "الإعداد أكبر من أن يُحفظ.",
   "agent.tool.chat_tab.error.no_setup": "لا يوجد إعداد في هذه المحادثة بعد.",
   "agent.tool.chat_tab.error.setup_incomplete": "الإعداد غير مكتمل بعد.",
+  "agent.tool.chat_tab.error.setup_in_progress": "تحتوي هذه الدردشة بالفعل على إعداد قيد التنفيذ، لذلك لم يتم استبداله.",
   "agent.tool.list_settings.title": "قائمة الإعدادات",
   "agent.tool.get_setting.title": "قراءة إعداد",
   "agent.tool.scorer_dry_run.title": "اختبار دالة التقييم",

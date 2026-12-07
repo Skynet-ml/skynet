@@ -1131,6 +1131,7 @@
   "agent.tool.chat_tab.error.setup_too_large": "A configuração é demasiado grande para guardar.",
   "agent.tool.chat_tab.error.no_setup": "Esta conversa ainda não tem configuração.",
   "agent.tool.chat_tab.error.setup_incomplete": "A configuração ainda não está completa.",
+  "agent.tool.chat_tab.error.setup_in_progress": "Este chat já tem uma configuração em andamento, então ela não foi substituída.",
   "agent.tool.list_settings.title": "Lista de configurações",
   "agent.tool.get_setting.title": "Ler uma configuração",
   "agent.tool.scorer_dry_run.title": "Testar a função de pontuação",
