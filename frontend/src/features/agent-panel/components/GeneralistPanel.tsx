@@ -162,6 +162,7 @@ import {
 } from "../lib/screen-agent";
 import { messageEdits } from "../lib/turn-edits";
 import { isArtifactTool } from "../lib/tool-meta";
+import { isSetupCardCall } from "../lib/tool-results";
 import {
   isWizardWrite,
   isWizardWriteStep,
@@ -439,6 +440,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         if (optimizationId) startSubmitSplash(optimizationId, ctx.conversationId);
       }
       if (!wizardCtx) return;
+      // A start writes the chat's draft on the server and sends no field, so the wizard reads it (SKY-1164).
+      if (tabAction?.type === "open" && ev.tool === "start_optimization") wizardCtx.noteSetupStart();
       const patch = extractWizardPatch(ev.result);
       if (Object.keys(patch).length > 0) {
         // Every write, not only the form's own tool: the workspace tools' files
@@ -1293,6 +1296,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (RICH_CARD_TOOLS.has(call.tool) || call.tool === ASK_USER_TOOL) return false;
       // An artifact's card stands apart, so the user can open it from the chat.
       if (isArtifactTool(call.tool)) return false;
+      // The setup's card stands apart too; a start that failed stays a step (SKY-1164).
+      if (call.tool === "start_optimization") return !isSetupCardCall(call);
       if (isWizardWrite(call.tool)) return isWizardWriteStep(call, writeBefore?.[call.id]);
       return !(SUBMIT_TOOLS.has(call.tool) && call.status !== "running");
     },

@@ -20,7 +20,7 @@ Phased exposure (the gate):
 * In a stored chat: ``open_tab`` shows a tab, ``start_optimization`` puts
   a setup draft in a Setup tab, and ``launch_optimization`` asks the chat to
   launch that draft (SKY-1149). Launch asks first in every trust mode
-  but YOLO.
+  but YOLO. Start never asks: it writes only a draft (SKY-1164).
 * Always available post-submit: ``cancel_job``, rename/pin.
 
 Tool docstrings become the agent prompt, so we rely on the trimming in
@@ -272,8 +272,6 @@ _SAFE_MUTATIONS: frozenset[str] = frozenset(
         "ui_library_save",
         "ui_library_update",
         "ui_library_open",
-        # Writes the chat's setup draft; nothing runs until a launch (SKY-1149).
-        "start_optimization",
     }
 )
 
@@ -3022,9 +3020,11 @@ The wizard screen on view:
 * Starting a setup: when the user asks to set up, create or start a new
   optimization run and ``wizard_screen`` is absent, call
   ``start_optimization``. To copy a run the user names, set ``clone_from``
-  to that run's id. The setup opens in this chat's Setup tab and nothing
-  runs yet, so write no wizard field in this turn. End the turn with one
-  short line that the setup is open.
+  to that run's id. When it returns ``setup_in_progress``, the chat's
+  setup holds the user's work: ask the user if the copy may replace it,
+  and send ``replace=true`` only after a yes. The setup opens in this
+  chat's Setup tab and nothing runs yet, so write no wizard field in this
+  turn. End the turn with one short line that the setup is open.
 * Launching: when the user asks to run, start or launch the setup in this
   chat's Setup tab, call ``launch_optimization``. It spends the user's
   balance, so it asks the user first. When it returns

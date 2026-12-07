@@ -1056,6 +1056,29 @@ export function chatTabAction(
 }
 
 /**
+ * Whether a call shows the setup's own card in the chat, apart from the
+ * activity steps: only a ``start_optimization`` that returned a queued tab
+ * (SKY-1164). A running or failed start stays a step.
+ *
+ * Args:
+ *   call: The tool call: its tool, status and payload.
+ *
+ * Returns:
+ *   True for a done ``start_optimization`` whose result the chat queued.
+ */
+export function isSetupCardCall(call: {
+  tool: string;
+  status: string;
+  payload?: Record<string, unknown>;
+}): boolean {
+  return (
+    call.tool === "start_optimization" &&
+    call.status === "done" &&
+    chatTabAction(call.payload?.result)?.ok === true
+  );
+}
+
+/**
  * The ``ascent.toml`` errors and warnings ``check_setup`` found.
  *
  * Args:

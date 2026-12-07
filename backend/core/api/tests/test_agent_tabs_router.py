@@ -230,7 +230,7 @@ def test_every_tool_refuses_a_chat_the_user_does_not_own(client: TestClient) -> 
 
 def test_start_writes_an_empty_setup_and_keeps_one_in_progress(client: TestClient, stores: _Stores) -> None:
     """The first start writes the empty setup; a second start keeps the user's edits. Each locks the row."""
-    queued = {"status": "queued", "tab": {"kind": "setup", "ref": None, "preview": False}}
+    queued = {"status": "queued", "tab": {"kind": "setup", "ref": None, "preview": True}}
     assert client.post("/agent/optimization/start", json={"conversation_id": _CHAT}).json() == queued
     draft = stores.drafts[_CHAT]
     assert draft["values"][WIZARD_SCREEN_KEY] == "task"
@@ -260,6 +260,41 @@ def test_start_with_clone_from_fills_the_setup_from_the_run(client: TestClient, 
     assert state["meta"]["name"] == "Shown name"
     assert state["task"]["repo"]["repository"] == "acme/bot"
     assert missing_launch_fields(state) == []
+
+
+def test_start_clone_over_a_setup_in_progress_needs_replace(client: TestClient, stores: _Stores) -> None:
+    """A clone refuses to overwrite the user's edits; with replace it writes the run's settings."""
+    stores.runs["run-1"] = {"payload": _STORED_RUN, "payload_overview": {"name": "Shown name"}}
+    state = initial_wizard_state()
+    state["meta"]["name"] = "Edited"
+    stores.drafts[_CHAT] = setup_draft_payload("alice", state, None)
+    clone = {"conversation_id": _CHAT, "clone_from": "run-1"}
+    assert client.post("/agent/optimization/start", json=clone).json() == {
+        "status": "error",
+        "code": "setup_in_progress",
+    }
+    kept = draft_wizard_state(stores.drafts[_CHAT])
+    assert kept is not None
+    assert kept["meta"]["name"] == "Edited"
+
+    response = client.post("/agent/optimization/start", json={**clone, "replace": True})
+    assert response.json()["status"] == "queued"
+    replaced = draft_wizard_state(stores.drafts[_CHAT])
+    assert replaced is not None
+    assert replaced["meta"]["name"] == "Shown name"
+
+
+def test_start_clone_over_the_blank_setup_needs_no_replace(client: TestClient, stores: _Stores) -> None:
+    """The blank setup that a plain start wrote holds no user work, so a clone writes over it."""
+    stores.runs["run-1"] = {"payload": _STORED_RUN, "payload_overview": {"name": "Shown name"}}
+    assert client.post("/agent/optimization/start", json={"conversation_id": _CHAT}).json()["status"] == "queued"
+    assert draft_wizard_state(stores.drafts[_CHAT]) == initial_wizard_state()
+    response = client.post("/agent/optimization/start", json={"conversation_id": _CHAT, "clone_from": "run-1"})
+    assert response.json()["status"] == "queued"
+    state = draft_wizard_state(stores.drafts[_CHAT])
+    assert state is not None
+    assert state["meta"]["name"] == "Shown name"
+    assert state["task"]["repo"]["repository"] == "acme/bot"
 
 
 def test_start_refuses_a_chat_deleted_before_the_write(

@@ -253,6 +253,8 @@ export interface SetupDraftStatus {
   syncing: boolean;
   /** Saves failed and stopped trying; the next change tries again. */
   saveFailed: boolean;
+  /** The server holds a draft for this chat; false with no chat. */
+  stored: boolean;
   /** Read the newer draft and keep the fields the user changed since the last save. */
   reload: () => void;
   /** Move the edit lease from another tab to this one. */
@@ -1056,6 +1058,7 @@ export function WizardV2Provider({
   }, []);
   const submittingRef = useRef(false);
   const submittedRef = useRef(false);
+  const wizardCtx = useWizardStateOptional();
   // The chat's draft (SKY-1148) lives on the server; the page keeps no copy in the browser.
   const draft = useChatDraft({
     server: setupDraftApi,
@@ -1065,19 +1068,20 @@ export function WizardV2Provider({
     loadDraft,
     editedRef,
     submittedRef,
+    serverWrites: wizardCtx?.setupStartTick ?? 0,
   });
   const {
     lock,
     conflict,
     synced,
     saveFailed,
+    stored,
     reloadDraft,
     takeOver,
     remove: removeDraft,
     noteAgentWrite,
     prepareLaunch,
   } = draft;
-  const wizardCtx = useWizardStateOptional();
   const wizardCtxRef = useRef(wizardCtx);
   // The setup agent picks a repository only from a linked account's list.
   const connectors = useConnectors(wizardCtx !== null);
@@ -1587,10 +1591,11 @@ export function WizardV2Provider({
       conflict,
       syncing: conversationId !== null && !synced,
       saveFailed,
+      stored,
       reload: reloadDraft,
       takeOver,
     }),
-    [lock, agentWritesDraft, conflict, conversationId, synced, saveFailed, reloadDraft, takeOver],
+    [lock, agentWritesDraft, conflict, conversationId, synced, saveFailed, stored, reloadDraft, takeOver],
   );
 
   // The setup's own effects (default models, a saved limit) use the plain

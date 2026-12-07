@@ -3,6 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 
+import { openPaneTab, titleDir } from "@/features/artifacts";
 import { getStatusLabel } from "@/shared/constants/job-status";
 import { ascentTomlDiagnosticText } from "@/shared/lib/api";
 import { runHref } from "@/shared/lib/api-route";
@@ -15,9 +16,17 @@ import { StepRow } from "@/shared/ui/agent/activity-steps";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { FileTypeIcon } from "@/shared/ui/file-tree";
-import { ArrowSquareOut, Folder, Lock, ShieldCheck, Warning } from "@/shared/ui/icons";
+import {
+  ArrowSquareOut,
+  Folder,
+  Lock,
+  ShieldCheck,
+  SlidersHorizontal,
+  Warning,
+} from "@/shared/ui/icons";
 import { StatusBadge, StatusDot } from "@/shared/ui/status-badge";
 
+import { useWizardStateOptional } from "../hooks/use-wizard-state";
 import { resultErrorText, resultObject } from "../lib/setup-tool-results";
 import { getCallLabel, getToolMeta } from "../lib/tool-meta";
 import {
@@ -1139,6 +1148,7 @@ const CHAT_TAB_ERRORS: Record<string, () => string> = {
   clone_not_found: () => msg("agent.tool.chat_tab.error.clone_not_found"),
   storage_full: () => msg("agent.tool.chat_tab.error.storage_full"),
   setup_too_large: () => msg("agent.tool.chat_tab.error.setup_too_large"),
+  setup_in_progress: () => msg("agent.tool.chat_tab.error.setup_in_progress"),
   no_setup: () => msg("agent.tool.chat_tab.error.no_setup"),
   // The missing fields are ids for the agent; the user reads one localized line.
   setup_incomplete: () => msg("agent.tool.chat_tab.error.setup_incomplete"),
@@ -1168,6 +1178,37 @@ export function ChatTabCard({ call }: { call: AgentToolCall }) {
         ) : undefined
       }
     />
+  );
+}
+
+/**
+ * ``start_optimization``: the chat's setup as a card, like an artifact's,
+ * with its title and live step progress. A click opens the Setup tab; the
+ * tool's result opens it as a preview (SKY-1164).
+ */
+export function SetupCard({ call }: { call: AgentToolCall }) {
+  const action = useResult(call, chatTabAction);
+  const summary = useWizardStateOptional()?.setupSummary ?? null;
+  // A start that failed keeps its failure row.
+  if (call.status !== "done" || !action?.ok) return <ChatTabCard call={call} />;
+  const name = summary?.title || msg("agent.tool.setup_card.untitled");
+  const meta = summary
+    ? formatMsg("agent.tool.setup_card.progress", { done: summary.done, total: summary.total })
+    : msg("artifacts.setup_tab");
+  return (
+    <button
+      type="button"
+      className="flex w-full cursor-pointer items-center gap-3 rounded-xl border border-border bg-card px-3 py-2 text-start transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+      onClick={() => openPaneTab({ kind: "setup", ref: null, preview: false })}
+    >
+      <SlidersHorizontal className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <span className="flex min-w-0 flex-1 flex-col items-start">
+        <span dir={titleDir(name)} className="block w-full truncate text-sm font-medium text-foreground">
+          {name}
+        </span>
+        <span className="block text-xs text-muted-foreground">{meta}</span>
+      </span>
+    </button>
   );
 }
 

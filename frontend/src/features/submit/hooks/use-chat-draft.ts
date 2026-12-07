@@ -81,6 +81,11 @@ export interface ChatDraftInput {
   editedRef: RefObject<boolean>;
   /** The run started, so no save may bring the draft back. */
   submittedRef: RefObject<boolean>;
+  /**
+   * Counts the agent's draft writes that send no field to this page, such as
+   * a start (SKY-1164). A new count reads the chat's draft.
+   */
+  serverWrites?: number;
   timing?: ChatDraftTiming;
 }
 
@@ -92,6 +97,8 @@ export interface ChatDraft {
   synced: boolean;
   /** Saves failed and stopped trying until the next edit. */
   saveFailed: boolean;
+  /** The server holds a draft for this chat, as this page last read or saved it. */
+  stored: boolean;
   reloadDraft: () => void;
   takeOver: () => void;
   /**
@@ -179,6 +186,7 @@ export function useChatDraft({
   loadDraft,
   editedRef,
   submittedRef,
+  serverWrites = 0,
   timing = TIMING,
 }: ChatDraftInput): ChatDraft {
   const { saveDelayMs, saveRetryMs, openRetryMs, removeRetryMs, callTimeoutMs } = timing;
@@ -200,6 +208,7 @@ export function useChatDraft({
   const [lock, setLock] = useState<LockView | null>(null);
   const [conflict, setConflict] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
+  const [stored, setStored] = useState(false);
   const failuresRef = useRef(0);
   // The state whose saves failed; a new edit starts the count again.
   const failedStateRef = useRef<WizardV2State | null>(null);
@@ -235,6 +244,7 @@ export function useChatDraft({
     setConflict(false);
     setSyncedChat(null);
     setSaveFailed(false);
+    setStored(false);
     failuresRef.current = 0;
     if (!conversationId) return;
     const sync = new ChatDraftSync(
@@ -260,6 +270,7 @@ export function useChatDraft({
         cleanRef.current,
       );
       savedStateRef.current = saved;
+      setStored(opened.server !== null);
       if (load) loadDraft(load, opened.agentMade && !editedRef.current);
       setSyncedChat(conversationId);
     });
@@ -297,6 +308,7 @@ export function useChatDraft({
         if (syncRef.current !== sync) return;
         setConflict(false);
         savedStateRef.current = sync.sent;
+        setStored(sync.sent !== null);
         if (joined) loadDraft(joined);
       })
       .catch(() => undefined);
@@ -345,6 +357,7 @@ export function useChatDraft({
         if (syncRef.current !== sync) return;
         if (result === "saved") {
           savedStateRef.current = state;
+          setStored(true);
           failuresRef.current = 0;
           setSaveFailed(false);
         } else if (result === "conflict") setConflict(true);
@@ -383,6 +396,7 @@ export function useChatDraft({
   useEffect(() => {
     if (agentWrites > 0 && syncedRef.current) reloadDraft();
   }, [agentWrites, reloadDraft]);
+  useAgentPulse(serverWrites, noteAgentWrite);
 
   const prepareLaunch = useCallback(async (): Promise<LaunchReady> => {
     const sync = syncRef.current;
@@ -395,6 +409,7 @@ export function useChatDraft({
       if (syncRef.current !== sync) return "failed";
       setConflict(false);
       savedStateRef.current = sync.sent;
+      setStored(sync.sent !== null);
       launchRef.current = { sync, revision: sync.revision };
       if (!joined) return "ready";
       const changed = launchInputs(joined) !== launchInputs(stateRef.current);
@@ -410,6 +425,7 @@ export function useChatDraft({
     conflict,
     synced,
     saveFailed,
+    stored: synced && stored,
     reloadDraft,
     takeOver,
     remove,

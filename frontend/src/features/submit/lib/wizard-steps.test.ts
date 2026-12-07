@@ -7,6 +7,7 @@ import {
   WIZARD_STAGE_ORDER,
   canEnterStep,
   canMoveForward,
+  countDoneSteps,
 } from "./wizard-steps.ts";
 
 test("the four steps run Task → Inputs → Optimizer → Metric", () => {
@@ -50,4 +51,14 @@ test("past the furthest step only the next one opens, once the current step is d
   assert.equal(canEnterStep("optimizer", nav), true);
   assert.equal(canEnterStep("metric", nav), false);
   assert.equal(canEnterStep("optimizer", { ...nav, steps: ["task", "inputs", "metric"] }), false);
+});
+
+test("the done count matches the stepper: steps before the one on view with no issue", () => {
+  // The last step is valid by default, but the user on it has not finished it.
+  assert.equal(countDoneSteps(steps, "metric", issues(null)), 3);
+  // A Back to Task leaves no step before the one on view.
+  assert.equal(countDoneSteps(steps, "task", issues(null)), 0);
+  assert.equal(countDoneSteps(steps, "optimizer", issues("issue")), 1);
+  // Guided skips Optimizer, so Metric is the third step.
+  assert.equal(countDoneSteps(["task", "inputs", "metric"], "metric", issues(null)), 2);
 });

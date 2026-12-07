@@ -1279,3 +1279,31 @@ test("the kickoff for a screen of a chat's Setup tab goes out, though no /submit
   runEffect("sendToAgent(SCREEN_KICKOFF", context);
   assert.deepEqual(sent, [[SCREEN_KICKOFF, { hidden: true }]]);
 });
+
+test("a done start with a queued Setup tab is a card; a running or refused start stays a step (SKY-1164)", async () => {
+  const { isSetupCardCall } = await import("./tool-results.ts");
+  const isStepCall = expression(panel, "isStepCall", {
+    RICH_CARD_TOOLS: new Set(),
+    ASK_USER_TOOL: "ask_user",
+    isArtifactTool: () => false,
+    isSetupCardCall,
+    isWizardWrite: () => false,
+    isWizardWriteStep: () => true,
+    writeBefore: undefined,
+    SUBMIT_TOOLS: new Set(),
+  });
+  const queued = { result: { status: "queued", tab: { kind: "setup", ref: null, preview: true } } };
+  const refused = { result: { status: "error", code: "setup_in_progress" } };
+  assert.equal(isStepCall({ id: "a", tool: "start_optimization", status: "running" }), true);
+  assert.equal(isStepCall({ id: "b", tool: "start_optimization", status: "done", payload: queued }), false);
+  assert.equal(isStepCall({ id: "c", tool: "start_optimization", status: "done", payload: refused }), true);
+});
+
+test("a live queued start tells the wizard to read the chat's draft (SKY-1164)", () => {
+  // The start sends no field and no pulse; only this call makes the wizard read the draft the start wrote.
+  assert.match(
+    source(panel),
+    /if \(!wizardCtx\) return;\n(?:\s*\/\/.*\n)*\s*if \(tabAction\?\.type === "open" && ev\.tool === "start_optimization"\) wizardCtx\.noteSetupStart\(\);/,
+  );
+  assert.match(source(wizard), /serverWrites: wizardCtx\?\.setupStartTick \?\? 0,/);
+});

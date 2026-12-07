@@ -41,6 +41,7 @@ import {
 import { draftReadOnly } from "../../lib/setup-draft-sync";
 import { stepPages } from "../../lib/wizard-pages";
 import { WIZARD_V2_STEPS, type WizardStepId } from "../../lib/wizard-v2";
+import { setupSummaryOf } from "../../lib/setup-summary";
 import { WIZARD_STAGE, canMoveForward } from "../../lib/wizard-steps";
 import { SubmitNav } from "../SubmitNav";
 import { SubmitSplash } from "../SubmitSplash";
@@ -693,6 +694,31 @@ export function ChatSetup({ launches, onLaunched }: { launches: number; onLaunch
 }
 
 /**
+ * Give the chat's setup card the setup's title, step progress and budget
+ * (SKY-1164). The chat thread renders outside this provider, so the summary
+ * goes through the shared wizard state.
+ */
+function SetupSummaryPublisher() {
+  const publish = useWizardStateOptional()?.setSetupSummary;
+  const { state, steps, stepIssue, maxCostCents, budgetUncapped, draft } = useWizardV2Shell();
+  const summary = setupSummaryOf({
+    stored: draft.stored,
+    syncing: draft.syncing,
+    title: state.meta.name,
+    steps,
+    current: state.step,
+    stepIssue,
+    maxCostCents,
+    budgetUncapped,
+  });
+  useEffect(() => {
+    publish?.(summary);
+  });
+  useEffect(() => () => publish?.(null), [publish]);
+  return null;
+}
+
+/**
  * The wizard state of one chat, above the chat's pane, so a tab switch keeps it.
  *
  * Args:
@@ -718,6 +744,7 @@ export function ChatSetupProvider({
     <ChatSetupContext.Provider value={chat}>
       <ExecutionBudgetProvider>
         <WizardV2Provider accountId={accountId} conversationId={conversationId} cloneId={cloneId}>
+          <SetupSummaryPublisher />
           {children}
         </WizardV2Provider>
       </ExecutionBudgetProvider>

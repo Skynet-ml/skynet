@@ -305,13 +305,6 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     severity: "warning",
     icon: Play,
   },
-  start_optimization: {
-    title: () => msg("agent.tool.start_optimization.title"),
-    description: () => msg("agent.tool.start_optimization.description"),
-    confirmLabel: () => msg("agent.tool.start_optimization.confirm"),
-    severity: "info",
-    icon: FlowArrow,
-  },
   launch_optimization: {
     title: () => msg("agent.tool.launch_optimization.title"),
     description: () => msg("agent.tool.launch_optimization.description"),
@@ -463,6 +456,8 @@ const TOOL_TITLES: Record<string, LocaleString> = {
   get_setting: () => msg("agent.tool.get_setting.title"),
   open_page: () => msg("agent.tool.open_page.title"),
   open_tab: () => msg("agent.tool.open_tab.title"),
+  // A start writes only a draft, so it asks nothing and has no approval card (SKY-1164).
+  start_optimization: () => msg("agent.tool.start_optimization.title"),
   remember_for_later: () => msg("agent.note.title"),
   continue_to_next_screen: () => msg("agent.screen_nav.continued"),
   check_setup: () => msg("agent.tool.check_setup.title"),
@@ -523,6 +518,7 @@ export const TOOL_ICONS: Record<string, Icon> = {
   get_setting: GearSix,
   open_page: ArrowSquareOut,
   open_tab: ArrowSquareOut,
+  start_optimization: FlowArrow,
   remember_for_later: Feather,
   check_setup: Check,
   ask_user: ChatCenteredDots,
