@@ -915,19 +915,21 @@ export function WizardV2Provider({
   // The spending limit lives on the server budget, like the slice mirror the
   // payload reads; both move together so neither drifts.
   const { maxCostCents, budgetUncapped } = budget;
+  // useExecutionBudget returns new setters on each render; the session is stable.
+  // A setter that changes each render loops /chat through the Changes pane (SKY-1158).
   const setMaxCostCents = useCallback(
     (value: number | null) => {
-      budget.setMaxCostCents(value);
+      budgetSession.setTotal(value);
       patchOptimizer({ maxCostCents: value });
     },
-    [budget, patchOptimizer],
+    [budgetSession, patchOptimizer],
   );
   const setBudgetUncapped = useCallback(
     (value: boolean) => {
-      budget.setBudgetUncapped(value);
+      budgetSession.setUncapped(value);
       patchOptimizer({ budgetUncapped: value });
     },
-    [budget, patchOptimizer],
+    [budgetSession, patchOptimizer],
   );
   // The balance that funds the run: the hosted account's for a Web run, the Mac's own otherwise.
   const { totalCents, available: balanceKnown, shown: shownBalance } = useBalance();
