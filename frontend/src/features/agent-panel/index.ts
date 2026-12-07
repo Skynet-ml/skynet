@@ -14,12 +14,7 @@ export { isGeneralistAgentEnabled } from "./lib/feature-flag";
 export { lockedCodeFiles } from "./lib/wizard-write";
 export { turnState, type FileEdit } from "./lib/turn-edits";
 export type { DraftFiles } from "./hooks/use-wizard-state";
-export {
-  SETUP_CHAT_KEY,
-  flushSetupChat,
-  legacySetupChatId,
-  runSetupChatId,
-} from "./lib/screen-agent";
+export { SETUP_CHAT_KEY, legacySetupChatId } from "./lib/screen-agent";
 export {
   CONVERSATION_DELETED_EVENT,
   deleteConversation,

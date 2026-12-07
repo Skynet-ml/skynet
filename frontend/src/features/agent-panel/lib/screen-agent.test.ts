@@ -23,19 +23,15 @@ const {
   autoFeedbackAction,
   decodeSetupChat,
   encodeSetupChat,
-  flushSetupChat,
   legacySetupChatId,
   newSetupChatId,
   nextReturnScreen,
   reachedReturnScreen,
   opensWithKickoff,
   parseScreenNav,
-  registerSetupChatFlush,
   runScreenNav,
-  runSetupChatId,
   SETUP_CHAT_MAX_CHARS,
   setupChatLedger,
-  setupChatSnapshot,
   storedKickedScreens,
   trackAutoTurn,
   trackKickoffTurn,
@@ -191,68 +187,6 @@ test("a setup chat kept with no messages, as the server once saved it, is not re
   assert.equal(legacySetupChatId("not json"), null);
 });
 
-test("a run keeps only a setup chat saved on the server it starts on", () => {
-  const kept = (id: string) => JSON.stringify({ id, kicked: [], messages: [] });
-  assert.equal(runSetupChatId(kept("c1"), "local"), "c1");
-  assert.equal(runSetupChatId(kept("c1"), "hosted"), null);
-  assert.equal(runSetupChatId(kept("hosted:c2"), "hosted"), "c2");
-  assert.equal(runSetupChatId(kept("hosted:c2"), "local"), null);
-  assert.equal(runSetupChatId(kept("setup-abc"), "local"), null);
-  assert.equal(runSetupChatId('{"id":"c3","kicked":[]}', "local"), null);
-  assert.equal(runSetupChatId(null, "local"), null);
-  assert.equal(runSetupChatId("not json", "local"), null);
-});
-
-test("a mid-turn copy keeps the user's message and the reply so far, without an empty bubble", () => {
-  const user = { role: "user" as const, content: "q" };
-  const empty = { role: "assistant" as const, content: "", toolCalls: [] };
-  const partial = { role: "assistant" as const, content: "half" };
-  assert.deepEqual(setupChatSnapshot([user, empty], null, 5), [user]);
-  assert.deepEqual(setupChatSnapshot([user, partial], null, 5), [user, partial]);
-});
-
-test("a mid-turn copy ends running and pending tool rows and open thinking", () => {
-  const user = { role: "user" as const, content: "set it" };
-  const running = {
-    id: "t1", tool: "update_wizard_state", reason: "", status: "running" as const,
-    startedAt: 1, endedAt: null, payload: { arguments: { objective: "x" } },
-  };
-  const pending = { id: "pending:0", tool: "x", reason: "", status: "running" as const, startedAt: 1, endedAt: null };
-  const done = { ...running, id: "t0", status: "done" as const, endedAt: 2 };
-  const reply = {
-    role: "assistant" as const, content: "",
-    toolCalls: [done, running, pending],
-    thinkingSegments: [{ reasoning: "hm", toolsBefore: 0, startedAt: 1, endedAt: null }],
-  };
-  const [, kept] = setupChatSnapshot([user, reply], null, 9);
-  assert.deepEqual(kept?.toolCalls, [done, { ...running, status: "error", endedAt: 9 }]);
-  assert.equal(kept?.thinkingSegments?.[0]?.endedAt, 9);
-  const onlyPending = { role: "assistant" as const, content: "", toolCalls: [pending] };
-  assert.deepEqual(setupChatSnapshot([user, onlyPending], null, 9), [user]);
-});
-
-test("a mid-turn copy keeps a thinking segment after the tool it followed when a pending row drops", () => {
-  const user = { role: "user" as const, content: "set it" };
-  const pending = { id: "pending:0", tool: "x", reason: "", status: "running" as const, startedAt: 1, endedAt: null };
-  const done = { id: "t0", tool: "y", reason: "", status: "done" as const, startedAt: 1, endedAt: 2 };
-  const reply = {
-    role: "assistant" as const, content: "",
-    toolCalls: [pending, done],
-    thinkingSegments: [{ reasoning: "hm", toolsBefore: 2, startedAt: 3, endedAt: 4 }],
-  };
-  const [, kept] = setupChatSnapshot([user, reply], null, 9);
-  assert.equal(kept?.thinkingSegments?.[0]?.toolsBefore, 1);
-});
-
-test("a mid-turn copy drops a running kickoff but keeps what the user wrote during it", () => {
-  const earlier = { role: "assistant" as const, content: "done" };
-  const kickoff = { role: "user" as const, content: "kick", hidden: true };
-  const reply = { role: "assistant" as const, content: "half" };
-  const steer = { role: "user" as const, content: "use refunds" };
-  assert.deepEqual(setupChatSnapshot([earlier, kickoff, reply], 1, 5), [earlier]);
-  assert.deepEqual(setupChatSnapshot([earlier, kickoff, reply, steer, reply], 1, 5), [earlier, steer]);
-});
-
 test("a kickoff turn ends only after the agent started on it", () => {
   const sent = { screen: "brief", from: 2, started: false };
   assert.equal(trackKickoffTurn(null, true), null);
@@ -267,22 +201,6 @@ test("the tab's copy counts a screen as started only once its kickoff ended", ()
   const kicked = new Set(["brief", "source"]);
   assert.deepEqual(storedKickedScreens(kicked, { screen: "source", from: 0, started: true }), ["brief"]);
   assert.deepEqual(storedKickedScreens(kicked, null), ["brief", "source"]);
-});
-
-test("the wizard's flush runs the panel's writer until the panel removes it", () => {
-  let runs = 0;
-  const writer = () => {
-    runs++;
-  };
-  const remove = registerSetupChatFlush(writer);
-  flushSetupChat();
-  assert.equal(runs, 1);
-  const other = registerSetupChatFlush(() => {});
-  remove();
-  flushSetupChat();
-  assert.equal(runs, 1);
-  other();
-  flushSetupChat();
 });
 
 test("a setup chat id is the browser's own", () => {

@@ -1,613 +1,804 @@
-import { SETUP_CHAT_KEY } from "@/features/agent-panel";
-import type { ServerSetupDraft, ServerSetupDraftSlot, SetupDraftSaveMark } from "@/shared/lib/api";
-import {
-  clearSetupDraft,
-  decodeSetupDraft,
-  fitsKeepalive,
-  readSetupDraft,
-  writeSetupDraft,
-  type SetupDraft,
-} from "@/shared/lib/setup-draft";
+import type { ExperienceLevel } from "@/features/experience";
+import type {
+  ServerSetupDraft,
+  ServerSetupDraftSlot,
+  SetupDraftLock,
+  SetupDraftSaveMark,
+} from "@/shared/lib/api";
+import type { OptimizerCatalogResponse, OptimizerChoice } from "@/shared/types/unified-run";
 
+import { limitCleared } from "./budget-limit";
+import { WIZARD_SESSION_KEY, decodeWizardSession, encodeWizardSession } from "./session-state";
+import { computeStepIssue } from "./step-issue";
 import {
-  WIZARD_SESSION_KEY,
-  WIZARD_VIEW_KEYS,
-  encodeWizardSession,
-  keepSessionValue,
-  readSessionValue,
-  setupWorthKeeping,
-} from "./session-state";
-import type { WizardV2State } from "./wizard-v2";
+  WIZARD_V2_STEPS,
+  presetEngine,
+  withLevel,
+  wizardSteps,
+  type WizardV2State,
+} from "./wizard-v2";
 
-/** The server's draft calls; the app passes the API client, tests pass fakes. */
-export interface SetupDraftServer {
-  get(signal?: AbortSignal): Promise<ServerSetupDraftSlot>;
-  /** Save the draft when ``baseRevision`` is still the slot's revision. */
-  put(
+/** The server's draft calls of one chat; the app passes the API client, tests pass fakes. */
+export interface ChatDraftServer {
+  get: (conversationId: string, signal?: AbortSignal) => Promise<ServerSetupDraftSlot>;
+  put: (
+    conversationId: string,
     draft: ServerSetupDraft,
     baseRevision: number,
+    mark: SetupDraftSaveMark,
     keepalive?: boolean,
     signal?: AbortSignal,
-    mark?: SetupDraftSaveMark,
-  ): Promise<ServerSetupDraftSlot>;
-  /** Delete the draft when ``revision`` is still the slot's revision. */
-  delete(revision: number, signal?: AbortSignal): Promise<ServerSetupDraftSlot>;
+  ) => Promise<ServerSetupDraftSlot>;
+  delete: (
+    conversationId: string,
+    revision: number,
+    writer: string,
+    signal?: AbortSignal,
+  ) => Promise<ServerSetupDraftSlot>;
+  lock: (
+    conversationId: string,
+    writer: string,
+    takeOver?: boolean,
+    signal?: AbortSignal,
+  ) => Promise<SetupDraftLock>;
 }
 
-/** How long the wizard waits after a change before it saves the draft, in ms. */
+/** A change waits this long for the next one before it saves. */
 export const SETUP_DRAFT_SAVE_DELAY_MS = 1500;
-/** How long /submit waits for each server call of a load before it uses this browser's copy, in ms. */
-export const SETUP_DRAFT_LOAD_TIMEOUT_MS = 3000;
-/** How long a save or a delete may take before the next draft call goes ahead, in ms. */
+/**
+ * How long a draft call (read, save, delete, lease) may take before it fails.
+ * A hung call would otherwise hold the queue, so no later save, launch check
+ * or delete could run.
+ */
 export const SETUP_DRAFT_WRITE_TIMEOUT_MS = 10_000;
-// A delete the server missed after a submit or Start new, with the slot
-// revision it read; the next load sends it again, so the setup does not come
-// back on another device. The server keeps a draft saved after that read, so
-// a late retry is safe.
-export const SETUP_DRAFT_DELETE_PENDING_KEY = "skynet.wizard.draft-delete.v1";
-/**
- * The tab's setup as a left setup, or null when it holds nothing worth
- * offering back.
- *
- * Args:
- *   account: The signed-in account.
- *   state: The wizard's state.
- *
- * Returns:
- *   The draft, or null.
- */
-export function setupDraftOf(account: string, state: WizardV2State): SetupDraft | null {
-  if (!setupWorthKeeping(state)) return null;
-  const values: Record<string, string> = {
-    [WIZARD_SESSION_KEY]: encodeWizardSession(account, state),
-  };
-  for (const key of [...WIZARD_VIEW_KEYS, SETUP_CHAT_KEY]) {
-    const value = readSessionValue(key);
-    if (value !== null) values[key] = value;
-  }
-  return { account, leftAt: Date.now(), values };
-}
+// Browsers refuse a keepalive request body over 64 KiB; this leaves room for headers.
+const KEEPALIVE_MAX_BYTES = 48 * 1024;
+/** The page renews its edit lease this often while it is visible; the server lease lasts 30 s. */
+export const SETUP_LOCK_RENEW_MS = 10_000;
 
 /**
- * Split a left setup into the server's shape: the chat as an object, and the
- * staged upload the answers use, so the server keeps that upload.
+ * Who may edit the chat's setup now: this page (`edit`), an agent turn
+ * (`agent`), or another browser tab (`other`).
+ */
+export type LockView = "edit" | "agent" | "other";
+
+/** What a save did. `closed`: the run started, so the chat keeps no draft. */
+export type SaveResult = "saved" | "conflict" | "locked" | "failed" | "closed";
+
+/** The first lock and load wait this long after a failure, doubled each time up to the cap. */
+export const SETUP_OPEN_RETRY_MS = 1000;
+export const SETUP_OPEN_RETRY_MAX_MS = 30_000;
+/** A delete that meets an agent turn's lease tries again this often, this many times. */
+export const SETUP_REMOVE_RETRY_MS = 5000;
+export const SETUP_REMOVE_TRIES = 60;
+/**
+ * A save that failed (a network drop) tries again after this wait, doubled
+ * each time, this many times.
+ */
+export const SETUP_SAVE_RETRY_MS = 1000;
+export const SETUP_SAVE_TRIES = 5;
+
+/**
+ * The wait before the next try after failures, doubled each time up to the cap.
  *
  * Args:
- *   draft: The left setup.
+ *   failures: The failures so far, at least 1.
+ *   firstMs: The wait after the first failure.
  *
  * Returns:
- *   The body for the server.
+ *   The wait in ms.
  */
-export function toServerDraft(draft: SetupDraft): ServerSetupDraft {
-  const { [SETUP_CHAT_KEY]: chatText, ...values } = draft.values;
-  return {
-    left_at: Math.max(0, Math.floor(draft.leftAt)),
-    values,
-    chat: parseObject(chatText),
-    staged_dataset_id: stagedDatasetIdOf(values[WIZARD_SESSION_KEY]),
-  };
+export function retryDelay(failures: number, firstMs: number): number {
+  return Math.min(firstMs * 2 ** Math.max(0, failures - 1), SETUP_OPEN_RETRY_MAX_MS);
 }
 
 /**
- * Join the server's draft back into the tab's keys.
+ * Wait, or stop early when the signal aborts.
  *
  * Args:
- *   account: The signed-in account the server answered for.
- *   draft: The server's draft.
+ *   ms: The time to wait.
+ *   signal: Ends the wait early.
+ */
+export function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+    function done() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    }
+  });
+}
+
+/**
+ * Whether the page must not change the chat's setup now: the draft is still
+ * loading, another client holds the edit lease, or a newer draft waits.
+ *
+ * Args:
+ *   draft: The lease, the conflict flag and whether the draft is still loading.
  *
  * Returns:
- *   The left setup.
+ *   True when edits would not save.
  */
-export function fromServerDraft(account: string, draft: ServerSetupDraft): SetupDraft {
-  const values = { ...draft.values };
-  if (draft.chat) values[SETUP_CHAT_KEY] = JSON.stringify(draft.chat);
-  return { account, leftAt: draft.left_at, values };
+export function draftReadOnly(draft: {
+  lock: LockView | null;
+  conflict: boolean;
+  syncing: boolean;
+}): boolean {
+  return draft.syncing || draft.conflict || (draft.lock !== null && draft.lock !== "edit");
 }
 
-function parseObject(text: string | undefined): Record<string, unknown> | null {
-  if (!text) return null;
-  try {
-    const value: unknown = JSON.parse(text);
-    return value && typeof value === "object" && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
+/**
+ * Whether a request body is small enough to send with keepalive.
+ *
+ * Args:
+ *   body: The JSON body.
+ *
+ * Returns:
+ *   True when its UTF-8 size is within the keepalive limit.
+ */
+export function fitsKeepalive(body: string): boolean {
+  return new TextEncoder().encode(body).length <= KEEPALIVE_MAX_BYTES;
 }
 
-// The same rule as the run payload: rows typed into the setup replace the upload.
-function stagedDatasetIdOf(sessionText: string | undefined): string | null {
-  const session = parseObject(sessionText);
-  const inputs = (
-    session?.state as { inputs?: { cases?: unknown; stagedDatasetId?: unknown } } | undefined
-  )?.inputs;
-  if (!Array.isArray(inputs?.cases) || inputs.cases.length > 0) return null;
-  const id = inputs.stagedDatasetId;
-  return typeof id === "string" && id ? id : null;
-}
-
-/** Keep a left setup in this browser; the chat goes first when storage is full. */
-export function keepLocalSetupDraft(draft: SetupDraft): void {
-  if (writeSetupDraft(draft) || !(SETUP_CHAT_KEY in draft.values)) return;
-  const { [SETUP_CHAT_KEY]: _, ...values } = draft.values;
-  writeSetupDraft({ ...draft, values });
-}
-
-// The slot revision this page last got from the server, by account.
-let known: { account: string; revision: number } | null = null;
-
-function knownRevision(account: string): number | null {
-  return known?.account === account ? known.revision : null;
-}
-
-// The account whose server draft is not the setup this page shows. A delete
-// from this page then names revision 0, which no stored setup has, so it
-// cannot remove the other setup.
-let foreign: string | null = null;
-
-function deleteRevision(account: string): number | null {
-  return foreign === account ? 0 : knownRevision(account);
-}
-
-// The account whose slot this page read once; known can turn null after that.
-let readSlot: string | null = null;
-
-function learn(account: string, slot: ServerSetupDraftSlot): ServerSetupDraftSlot {
-  known = { account, revision: slot.revision };
-  readSlot = account;
-  return slot;
-}
-
-/** This browser's copy for ``account``, or null; another account's copy stays where it is. */
-function localDraftOf(account: string): SetupDraft | null {
-  const draft = decodeSetupDraft(readSetupDraft());
-  return draft?.account === account ? draft : null;
-}
-
-function clearLocalDraftOf(account: string): void {
-  if (localDraftOf(account)) clearSetupDraft();
-}
-
-function deletePendingKey(account: string): string {
-  return `${SETUP_DRAFT_DELETE_PENDING_KEY}:${account}`;
-}
-
-function deletePending(account: string): number | null {
-  try {
-    const value = window.localStorage.getItem(deletePendingKey(account));
-    return value === null ? null : Number(value) || 0;
-  } catch {
-    return null;
-  }
-}
-
-function markDeletePending(account: string, leftAt: number | null): void {
-  try {
-    if (leftAt !== null) window.localStorage.setItem(deletePendingKey(account), String(leftAt));
-    else window.localStorage.removeItem(deletePendingKey(account));
-  } catch {}
-}
-
-/** Fail and cancel a server call that takes longer than ``ms``, so no caller waits on it for ever. */
-function withTimeout<T>(start: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T> {
+/**
+ * Run a server call that fails and cancels itself after ``ms``, or when
+ * ``outer`` aborts.
+ *
+ * Args:
+ *   start: Starts the call with the signal it must honour.
+ *   ms: The time limit.
+ *   outer: The caller's own abort signal.
+ *
+ * Returns:
+ *   The call's result.
+ */
+function withTimeout<T>(
+  start: (signal: AbortSignal) => Promise<T>,
+  ms: number,
+  outer?: AbortSignal,
+): Promise<T> {
   const controller = new AbortController();
+  const stop = () => controller.abort();
+  outer?.addEventListener("abort", stop);
+  if (outer?.aborted) stop();
   const call = start(controller.signal);
   return new Promise<T>((resolve, reject) => {
+    // The timer rejects even when the call ignores the signal, so no caller waits for ever.
     const timer = setTimeout(() => {
       controller.abort();
       reject(new Error("setup draft call timed out"));
     }, ms);
+    const end = () => {
+      clearTimeout(timer);
+      outer?.removeEventListener("abort", stop);
+    };
     call.then(
       (value) => {
-        clearTimeout(timer);
+        end();
         resolve(value);
       },
       (err: unknown) => {
-        clearTimeout(timer);
+        end();
         reject(err);
       },
     );
   });
 }
 
-// One tab sends its draft calls in order, so a save started before a delete
-// cannot land after it, and the last save is the one the server keeps.
-let pending: Promise<unknown> = Promise.resolve();
-function queued<T>(work: () => Promise<T>): Promise<T> {
-  const run = pending.then(work, work);
-  pending = run.catch(() => undefined);
-  return run;
-}
-
-// A call the page may not outlive starts at once; later calls still wait for it.
-function startedNow<T>(work: () => Promise<T>): Promise<T> {
-  const run = work();
-  const before = pending;
-  pending = Promise.all([before, run.catch(() => undefined)]);
-  return run;
-}
-
-// The server rejects a draft (413) only when its answers alone are over the
-// cap, so the same answers are not sent again; the browser copy keeps them.
-let rejectedValues: string | null = null;
-// The draft this page last read from the server or the server last took from
-// it, without its time. It is not sent again; a setup that differs holds an
-// edit the server never took.
-let takenBody: string | null = null;
-// The tab keeps takenBody too: a reload reopens the tab's own setup, and that
-// setup holds no edit when it matches what this tab last synced.
-const TAKEN_BODY_KEY = "skynet.setup-draft.taken.v1";
-// Counts deletes; a save that a delete followed must not put the setup back.
-let deletes = 0;
-// This page's id and count of saves; the server keeps the latest count of each
-// page, so a load can tell whether the save of a browser copy landed.
-let writer = newWriter();
-let saveCount = 0;
-
-function newWriter(): string {
-  return (
-    globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
-  );
-}
-
-/** Forget what this tab sent and read, as a new page does. */
-export function resetSetupDraftSyncForTests(): void {
-  rejectedValues = null;
-  takenBody = null;
-  known = null;
-  foreign = null;
-  readSlot = null;
-  writer = newWriter();
-  saveCount = 0;
-}
-
-// Postgres JSONB reorders object keys, so a draft read back from the server
-// must compare equal to the same draft built in this page.
-function sortedKeys(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortedKeys);
-  if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.keys(value)
-      .sort()
-      .map((key) => [key, sortedKeys((value as Record<string, unknown>)[key])]),
-  );
-}
-
-function bodyKey(account: string, body: ServerSetupDraft): string {
-  return `${account}\n${JSON.stringify(sortedKeys({ ...body, left_at: 0 }))}`;
-}
-
-function take(key: string | null): void {
-  takenBody = key;
-  if (key !== null) {
-    keepSessionValue(TAKEN_BODY_KEY, key);
-    return;
-  }
-  try {
-    window.sessionStorage.removeItem(TAKEN_BODY_KEY);
-  } catch {}
-}
+/** The error code of a write from a page that does not hold the edit lease. */
+export const SETUP_DRAFT_LOCKED_CODE = "wizard.setup_draft.locked";
 
 /**
- * Save a left setup on the server. When the server call fails, the copy
- * stays in this browser and the next load sends it.
- *
- * Args:
- *   draft: The left setup.
- *   server: The server's draft calls.
- *   keepalive: True when the page may close before the call ends.
+ * A random id for this page. It names the page's saves and its edit lease, so
+ * two tabs on one chat have two ids.
  *
  * Returns:
- *   True when the server took the draft or holds it already.
+ *   An id that the server's writer pattern takes.
  */
-export function saveSetupDraft(
-  draft: SetupDraft,
-  server: SetupDraftServer,
-  keepalive = false,
-): Promise<boolean> {
-  const { account } = draft;
-  const body = toServerDraft(draft);
-  // A body too large for keepalive goes as a normal call, which the page may not outlive.
-  const outlivesPage = keepalive && fitsKeepalive(JSON.stringify(body));
-  const values = JSON.stringify(body.values);
-  const unchanged = bodyKey(account, body);
-  const deletesBefore = deletes;
-  const save = { writer, seq: (saveCount += 1) };
-  const send = (base: number) =>
-    withTimeout(
-      (signal) => server.put(body, base, outlivesPage, signal, save),
-      SETUP_DRAFT_WRITE_TIMEOUT_MS,
-    ).then((slot) => learn(account, slot));
-  // A page that never read the slot keeps no base, so its copy differs from one built on revision 0.
-  const keepCopy = () => {
-    const base = knownRevision(account) ?? (readSlot === account ? 0 : null);
-    keepLocalSetupDraft(
-      base === null ? { ...draft, save } : { ...draft, save, baseRevision: base },
-    );
-  };
-  // A stale save goes once more only on top of this page's own setup, or of
-  // the delete of the revision this page knew; a newer setup from another
-  // device stays.
-  const ownSlot = (slot: ServerSetupDraftSlot, read: number | null) => {
-    // A page whose load failed never learned the revision; an empty slot is still safe to fill.
-    if (!slot.draft)
-      return slot.revision === (read ?? 0) + 1 || (read === null && foreign !== account);
-    // An earlier save of this page that landed first is this page's setup too.
-    if (slot.writer === writer) return true;
-    const left = fromServerDraft(account, slot.draft);
-    return (
-      bodyKey(account, toServerDraft(left)) === takenBody ||
-      left.values[WIZARD_SESSION_KEY] === draft.values[WIZARD_SESSION_KEY]
-    );
-  };
-  const work = async () => {
-    // A setup the server took or gave is not sent again, not even on leave: a
-    // save from an idle tab would raise the revision, and a delete another tab
-    // sends from the old revision would then miss.
-    if (unchanged === takenBody) {
-      clearLocalDraftOf(account);
-      return true;
-    }
-    // The page may close before the answer, so a leave save keeps its copy first.
-    if (keepalive) keepCopy();
+export function newPageWriter(): string {
+  const random = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+  return `page-${random.replace(/[^A-Za-z0-9_-]/g, "")}`.slice(0, 64);
+}
+
+// A reload reads this tab's writer id back from here. The page removes it once
+// read, so a duplicated tab, which copies sessionStorage, makes its own id.
+const TAB_WRITER_KEY = "skynet.setup-draft.writer.v1";
+const WRITER_PATTERN = /^page-[A-Za-z0-9_-]{1,59}$/;
+// The tab writer's last save count. The server answers with the highest count
+// a writer ever sent, so the next page in the tab must count on from it.
+const TAB_SEQ_KEY = "skynet.setup-draft.seq.v1";
+let tabWriter: string | null = null;
+let tabStore: Pick<Storage, "getItem" | "setItem"> | null = null;
+
+/**
+ * This browser tab's writer id. Every chat view in the tab, and the page
+ * after a reload, uses the same id, so the tab keeps its own edit lease. The
+ * server has no lease release, and a new id would meet the old id's lease
+ * for 30 s.
+ *
+ * Returns:
+ *   The tab's id.
+ */
+export function tabWriterId(): string {
+  if (tabWriter) return tabWriter;
+  const tab = window;
+  let kept: string | null = null;
+  try {
+    tabStore = tab.sessionStorage;
+    kept = tab.sessionStorage.getItem(TAB_WRITER_KEY);
+    tab.sessionStorage.removeItem(TAB_WRITER_KEY);
+  } catch {}
+  const id = kept && WRITER_PATTERN.test(kept) ? kept : newPageWriter();
+  tabWriter = id;
+  tab.addEventListener("pagehide", () => {
     try {
-      if (values === rejectedValues) throw new Error("setup draft too large");
-      const read = known;
-      let slot = await send(knownRevision(account) ?? 0);
-      // Another tab or device wrote or deleted the slot since this page read
-      // it. This setup holds an edit the server never took, so it goes once
-      // more on top of the same setup.
-      if (!slot.changed && deletes === deletesBefore) {
-        // A later save of this page holds the slot already; this older one must not replace it.
-        if (slot.draft && slot.writer === writer && (slot.seq ?? 0) > save.seq) return true;
-        if (!ownSlot(slot, read?.account === account ? read.revision : null)) {
-          // Later saves from this page must not land on the newer setup either.
-          known = read;
-          foreign = account;
-          throw new Error("setup draft superseded");
-        }
-        slot = await send(slot.revision);
-      }
-      if (!slot.changed) throw new Error("setup draft save refused");
-    } catch (err) {
-      if ((err as { status?: unknown } | null)?.status === 413) rejectedValues = values;
-      // After a submit or Start new this setup is gone; a copy would bring it back.
-      if (deletes === deletesBefore) keepCopy();
-      return false;
-    }
-    rejectedValues = null;
-    if (foreign === account) foreign = null;
-    if (deletes === deletesBefore) take(unchanged);
-    // A later delete must name the revision this save made.
-    else if (deletePending(account) !== null) markDeletePending(account, knownRevision(account));
-    clearLocalDraftOf(account);
-    return true;
-  };
-  return keepalive ? startedNow(work) : queued(work);
+      tab.sessionStorage.setItem(TAB_WRITER_KEY, id);
+    } catch {}
+  });
+  // A page back from the back-forward cache lives on, so the id leaves storage again.
+  tab.addEventListener("pageshow", (event) => {
+    if (!event.persisted) return;
+    try {
+      tab.sessionStorage.removeItem(TAB_WRITER_KEY);
+    } catch {}
+  });
+  return id;
+}
+
+// The last save count of each writer in this page. Views of one tab share a
+// writer id, so their counts must keep rising across views.
+const lastSeqs = new Map<string, number>();
+
+/**
+ * The next save count of a writer. The tab writer's count also lives in
+ * sessionStorage, so a reloaded page, or one back from the back-forward cache
+ * after another page in the tab saved, counts on above every earlier save.
+ *
+ * Args:
+ *   writer: The writer id.
+ *
+ * Returns:
+ *   A count above every earlier one of the writer.
+ */
+function nextSeq(writer: string): number {
+  const store = writer === tabWriter ? tabStore : null;
+  let last = lastSeqs.get(writer) ?? 0;
+  try {
+    last = Math.max(last, Number(store?.getItem(TAB_SEQ_KEY)) || 0);
+  } catch {}
+  const seq = last + 1;
+  lastSeqs.set(writer, seq);
+  try {
+    store?.setItem(TAB_SEQ_KEY, String(seq));
+  } catch {}
+  return seq;
 }
 
 /**
- * Send a delete for the slot revision this page read.
+ * Apply the user's Settings to a setup that the agent made. The agent writes
+ * no level of its own choice, no scorer-run cap and the Auto engine.
+ *
+ * Args:
+ *   state: The agent's setup.
+ *   prefs: The user's level (null while it loads), scorer-run cap and engine,
+ *     the optimizer catalog (null while it loads), and the screen's spending
+ *     limit and whether it had a value since the page loaded. Guided keeps the
+ *     Optimizer step while the agent's setup is blocked there, while no catalog
+ *     for its data mode loaded, or while its spending limit is cleared (SKY-450).
+ *
+ * Returns:
+ *   The setup with the Settings applied.
+ */
+export function withAgentDraftPrefs(
+  state: WizardV2State,
+  prefs: {
+    level: ExperienceLevel | null;
+    maxRuns: number | null;
+    engine: OptimizerChoice;
+    catalog: OptimizerCatalogResponse | null;
+    screenLimit: { maxCostCents: number | null; seen: boolean };
+  },
+): WizardV2State {
+  let next = state;
+  const { budget, choice } = next.optimizer;
+  const engine = presetEngine(choice, prefs.engine);
+  const maxRuns = budget.max_scorer_runs ?? prefs.maxRuns;
+  if (engine || maxRuns !== budget.max_scorer_runs) {
+    next = {
+      ...next,
+      optimizer: {
+        ...next.optimizer,
+        choice: engine ?? choice,
+        budget: { ...budget, max_scorer_runs: maxRuns },
+      },
+    };
+  }
+  if (!prefs.level) return next;
+  // Judged on the agent's setup with the engine applied, not on the screen's.
+  // Without a catalog for its mode, an engine that is not available looks ready.
+  const mode = next.inputs.mode;
+  const issue =
+    Boolean(mode) &&
+    (prefs.catalog?.data_mode !== mode ||
+      computeStepIssue(next, "optimizer", prefs.catalog) !== null);
+  // As the screen judges it once restoreSavedLimit ran: a draft with no limit
+  // keeps the screen's limit, and "No limit" always comes from the draft.
+  const o = next.optimizer;
+  const cleared = limitCleared(
+    { uncapped: o.budgetUncapped, limit: o.maxCostCents ?? prefs.screenLimit.maxCostCents },
+    prefs.screenLimit.seen,
+    // The user's layout, as withLevel lays it out: a hidden Guided step is not passed.
+    wizardSteps({ ...next, level: prefs.level, step: "task" }, issue),
+    next.furthestStep,
+  );
+  return withLevel(next, prefs.level, issue || cleared);
+}
+
+/**
+ * The chat's draft body for a wizard state. Secret values stay out, as in
+ * `encodeWizardSession`.
  *
  * Args:
  *   account: The signed-in account.
- *   server: The server's draft calls.
- *   revision: The revision the delete names.
- *   ms: How long the call may take.
- *   anyRevision: True when this page read no revision, so a stale delete goes once more.
- *   held: The setup this page held, without its time, or null.
- *   tab: The answers this tab holds, or null.
+ *   state: The wizard's state.
+ *   now: The current time, in epoch ms.
  *
  * Returns:
- *   True when the server answered.
+ *   The body for the server.
  */
-async function sendDelete(
+export function chatDraftOf(
   account: string,
-  server: SetupDraftServer,
-  revision: number,
-  ms: number,
-  anyRevision = false,
-  held: string | null = null,
-  tab: string | null = null,
-): Promise<boolean> {
-  let slot: ServerSetupDraftSlot;
-  try {
-    slot = learn(account, await withTimeout((signal) => server.delete(revision, signal), ms));
-    // A write that only put the same setup back raised the revision; the
-    // delete still goes. A different setup from another device stays.
-    // The tab's own answers count too: a leave save can land after the page that sent it is gone.
-    const left = slot.draft ? fromServerDraft(account, slot.draft) : null;
-    const sameSetup =
-      left !== null &&
-      ((held !== null && bodyKey(account, toServerDraft(left)) === held) ||
-        (tab !== null && left.values[WIZARD_SESSION_KEY] === tab));
-    if (!slot.changed && (anyRevision || sameSetup)) {
-      slot = learn(
-        account,
-        await withTimeout((signal) => server.delete(slot.revision, signal), ms),
-      );
+  state: WizardV2State,
+  now = Date.now(),
+): ServerSetupDraft {
+  const { cases, stagedDatasetId } = state.inputs;
+  return {
+    left_at: Math.max(0, Math.floor(now)),
+    values: { [WIZARD_SESSION_KEY]: encodeWizardSession(account, state) },
+    chat: null,
+    // The same rule as the run payload: rows typed into the setup replace the upload.
+    staged_dataset_id: cases.length === 0 && stagedDatasetId ? stagedDatasetId : null,
+  };
+}
+
+/**
+ * The wizard state that a chat's draft holds.
+ *
+ * Args:
+ *   account: The signed-in account.
+ *   draft: The server's draft, or null.
+ *
+ * Returns:
+ *   The state, or null when the chat has no draft or the draft does not decode.
+ */
+export function chatDraftState(
+  account: string,
+  draft: ServerSetupDraft | null,
+): WizardV2State | null {
+  return decodeWizardSession(
+    draft?.values[WIZARD_SESSION_KEY] ?? null,
+    account,
+    WIZARD_V2_STEPS as readonly string[],
+  );
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Join a reloaded draft with the user's edits that no save sent yet. A field
+ * the user changed since the last save keeps the user's value; every other
+ * field takes the server's value.
+ *
+ * Args:
+ *   server: The draft as the server holds it now.
+ *   sent: The state of the last save or load, or null when none.
+ *   local: The state on screen.
+ *
+ * Returns:
+ *   The state to show.
+ */
+export function keepUnsent(
+  server: WizardV2State,
+  sent: WizardV2State | null,
+  local: WizardV2State,
+): WizardV2State {
+  const merged: Record<string, unknown> = { ...server };
+  const before = (sent ?? {}) as Record<string, unknown>;
+  for (const [key, value] of Object.entries(local)) {
+    const old = before[key];
+    const theirs = (server as unknown as Record<string, unknown>)[key];
+    if (isPlainObject(value) && isPlainObject(theirs)) {
+      const slice: Record<string, unknown> = { ...theirs };
+      for (const [field, fieldValue] of Object.entries(value)) {
+        const oldField = isPlainObject(old) ? old[field] : undefined;
+        if (!sent || !Object.is(fieldValue, oldField)) slice[field] = fieldValue;
+      }
+      merged[key] = slice;
+    } else if (!sent || !Object.is(value, old)) merged[key] = value;
+  }
+  return merged as unknown as WizardV2State;
+}
+
+/**
+ * Map a lock call's answer to what the page shows.
+ *
+ * Args:
+ *   lock: The server's lease.
+ *
+ * Returns:
+ *   Who may edit.
+ */
+export function lockView(lock: SetupDraftLock): LockView {
+  if (lock.held) return "edit";
+  return lock.agent ? "agent" : "other";
+}
+
+/**
+ * What the page shows after the chat's first load, and the state the server
+ * holds from it. Automatic changes (default models, a saved limit) are not
+ * edits: without an edit the server's draft wins, and no draft means no save.
+ * An edit made while the load ran (an agent pulse, a staged table) joins the
+ * server's draft field by field. Only a setup made before the chat existed
+ * (`clean` is null) saves over the server's draft whole.
+ *
+ * Args:
+ *   server: The chat's draft, or null when it has none.
+ *   edited: The user or the agent changed the setup before the load ended.
+ *   local: The state on screen.
+ *   clean: The state on screen before the first edit, or null when the
+ *     setup began before the chat had an id.
+ *
+ * Returns:
+ *   `load`: the state to show, or null to keep the screen. `saved`: the
+ *   state the server holds; a later state that differs from it saves.
+ */
+export function openedDraft(
+  server: WizardV2State | null,
+  edited: boolean,
+  local: WizardV2State,
+  clean: WizardV2State | null,
+): { load: WizardV2State | null; saved: WizardV2State | null } {
+  if (!edited) return { load: server, saved: server ?? local };
+  if (!server || !clean) return { load: null, saved: server };
+  return { load: keepUnsent(server, clean, local), saved: server };
+}
+
+/**
+ * Take the edit lease and read the chat's draft. A failure waits and tries
+ * again, longer each time, until it works or the signal aborts.
+ *
+ * Args:
+ *   sync: The chat's draft sync.
+ *   signal: Stops the tries.
+ *   retryMs: The first wait after a failure.
+ *
+ * Returns:
+ *   The lease, the draft and whether the agent made it, or null when the
+ *   signal aborted first.
+ */
+export async function openChatDraft(
+  sync: ChatDraftSync,
+  signal: AbortSignal,
+  retryMs = SETUP_OPEN_RETRY_MS,
+): Promise<{ lock: LockView; server: WizardV2State | null; agentMade: boolean } | null> {
+  for (let wait = retryMs; !signal.aborted; wait = Math.min(wait * 2, SETUP_OPEN_RETRY_MAX_MS)) {
+    try {
+      const lock = await sync.renew(false, signal);
+      const server = await sync.load(signal);
+      return signal.aborted ? null : { lock, server, agentMade: sync.agentMade };
+    } catch {
+      await pause(wait, signal);
     }
-  } catch {
-    markDeletePending(account, revision);
+  }
+  return null;
+}
+
+function errorCode(err: unknown): string | null {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : null;
+}
+
+/**
+ * The server copy of one chat's setup draft, as one page sees it. The page
+ * reads the draft, saves on top of the revision it knows, holds the edit
+ * lease, and joins a newer draft with its unsent fields.
+ */
+export class ChatDraftSync {
+  /** The slot revision this page last read or wrote. */
+  revision = 0;
+  /** The state of this page's last save or load. */
+  sent: WizardV2State | null = null;
+  /** The server holds a newer draft than the page's last save built on. */
+  stale = false;
+  lock: LockView | null = null;
+  /** The run started: saves stop, and the draft goes. */
+  closed = false;
+  /** The last read draft came from the agent: no page save made its revision. */
+  agentMade = false;
+  // The highest seq this instance sent. A draft this page wrote after its
+  // launch, even one whose answer never came, carries a seq at or below it.
+  private topSeq = 0;
+  // Saves sent and not answered yet; a save from a closing page builds on them.
+  private putsInFlight = 0;
+  // Saves whose answer never came (a timeout, a network drop, a closing page's
+  // save). The server may still have taken one; a later save that meets it
+  // must not see a conflict.
+  private lostSeqs = new Set<number>();
+  private queue: Promise<unknown> = Promise.resolve();
+
+  private readonly server: ChatDraftServer;
+  readonly conversationId: string;
+  private readonly account: string;
+  readonly writer: string;
+  private readonly removeRetryMs: number;
+  private readonly timeoutMs: number;
+
+  /**
+   * Args:
+   *   server: The draft calls.
+   *   conversationId: The chat.
+   *   account: The signed-in account.
+   *   writer: This tab's id; a new random id by default.
+   *   removeRetryMs: The wait before a delete that met an agent's lease tries again.
+   *   timeoutMs: The time limit of each server call.
+   */
+  constructor(
+    server: ChatDraftServer,
+    conversationId: string,
+    account: string,
+    writer: string = newPageWriter(),
+    removeRetryMs: number = SETUP_REMOVE_RETRY_MS,
+    timeoutMs: number = SETUP_DRAFT_WRITE_TIMEOUT_MS,
+  ) {
+    this.server = server;
+    this.conversationId = conversationId;
+    this.account = account;
+    this.writer = writer;
+    this.removeRetryMs = removeRetryMs;
+    this.timeoutMs = timeoutMs;
+  }
+
+  private call<T>(start: (signal: AbortSignal) => Promise<T>, outer?: AbortSignal): Promise<T> {
+    return withTimeout(start, this.timeoutMs, outer);
+  }
+
+  /**
+   * Read the chat's draft.
+   *
+   * Args:
+   *   signal: Aborts the read.
+   *
+   * Returns:
+   *   The draft's state, or null when the chat has none.
+   */
+  async load(signal?: AbortSignal): Promise<WizardV2State | null> {
+    const slot = await this.call((s) => this.server.get(this.conversationId, s), signal);
+    const state = chatDraftState(this.account, slot.draft);
+    this.revision = slot.revision;
+    this.sent = state;
+    this.stale = false;
+    // The agent's saves record no writer; a page's save always does.
+    this.agentMade = slot.draft !== null && !slot.writer;
+    this.lostSeqs.clear();
+    return state;
+  }
+
+  /**
+   * Save a state on top of the known revision. Saves run one after another.
+   * A save after a conflict waits for `reload`, so it never writes over the
+   * other tab's change.
+   *
+   * Args:
+   *   state: The state to save.
+   *   keepalive: Send it so that it still lands when the page closes.
+   *
+   * Returns:
+   *   What the save did.
+   */
+  save(state: WizardV2State, keepalive = false): Promise<SaveResult> {
+    // A save timed after the run started must not bring the draft back. A
+    // save queued before remove() still runs, and remove() deletes after it.
+    if (this.closed) return Promise.resolve("closed");
+    const run = this.queue.then(() => this.write(state, keepalive));
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async write(state: WizardV2State, keepalive: boolean): Promise<SaveResult> {
+    if (this.stale) return "conflict";
+    if (this.lock !== null && this.lock !== "edit") return "locked";
+    const seq = nextSeq(this.writer);
+    this.topSeq = Math.max(this.topSeq, seq);
+    this.putsInFlight += 1;
+    try {
+      const draft = chatDraftOf(this.account, state);
+      // A body too large for keepalive goes as a normal request, which the
+      // closing page may not outlive.
+      const outlivesPage = keepalive && fitsKeepalive(JSON.stringify(draft));
+      const mark = { writer: this.writer, seq };
+      const slot = await this.call((s) =>
+        this.server.put(this.conversationId, draft, this.revision, mark, outlivesPage, s),
+      ).finally(() => {
+        this.putsInFlight -= 1;
+      });
+      if (!slot.changed) {
+        if (slot.writer === this.writer && slot.seq != null && this.lostSeqs.has(slot.seq)) {
+          // The newer revision is this page's own lost save: build on it and send again.
+          this.lostSeqs.clear();
+          this.revision = slot.revision;
+          return this.write(state, keepalive);
+        }
+        this.stale = true;
+        return "conflict";
+      }
+      this.revision = slot.revision;
+      this.sent = state;
+      this.agentMade = false;
+      // A later lost save (a closing page's) may still land on top of this one.
+      for (const lost of this.lostSeqs) if (lost <= seq) this.lostSeqs.delete(lost);
+      return "saved";
+    } catch (err) {
+      if (errorCode(err) === SETUP_DRAFT_LOCKED_CODE) {
+        // Another client holds the lease: read who, so the page shows the right bar.
+        await this.renew().catch(() => undefined);
+        return "locked";
+      }
+      this.lostSeqs.add(seq);
+      return "failed";
+    }
+  }
+
+  /**
+   * Send a closing page's state at once with keepalive, outside the save
+   * queue: a save that waits for its answer must not hold it back. It builds
+   * on the revision that the save in flight makes. The page does not wait
+   * for the answer, so a later save that meets this one adopts it.
+   *
+   * Args:
+   *   state: The state on screen.
+   */
+  sendNow(state: WizardV2State): void {
+    if (this.closed || this.stale || (this.lock !== null && this.lock !== "edit")) return;
+    const draft = chatDraftOf(this.account, state);
+    if (!fitsKeepalive(JSON.stringify(draft))) {
+      // A normal request may not outlive the page, so it keeps its place in the queue.
+      void this.save(state);
+      return;
+    }
+    const seq = nextSeq(this.writer);
+    this.topSeq = Math.max(this.topSeq, seq);
+    this.lostSeqs.add(seq);
+    const base = this.revision + this.putsInFlight;
+    void this.server
+      .put(this.conversationId, draft, base, { writer: this.writer, seq }, true)
+      .catch(() => undefined);
+  }
+
+  /**
+   * Read the newer draft and join it with the page's unsent fields.
+   *
+   * Args:
+   *   local: The state on screen.
+   *   shown: The state the page showed as the chat's setup, used when the
+   *     page neither saved nor loaded a draft yet (the chat had none).
+   *
+   * Returns:
+   *   The state to show, or null when the chat has no draft now.
+   */
+  reload(local: WizardV2State, shown: WizardV2State | null = null): Promise<WizardV2State | null> {
+    // The read runs in the save queue: a save in flight lands first, so its
+    // fields count as sent, and no save overlaps the read.
+    const run = this.queue.then(async () => {
+      const unsentFrom = this.sent ?? shown;
+      const server = await this.load();
+      return server ? keepUnsent(server, unsentFrom, local) : null;
+    });
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  /**
+   * Delete the chat's draft after the run started. The delete waits for the
+   * saves before it, and no save runs after it. An agent turn holds the
+   * edit lease until the turn ends, so a delete that meets it tries again.
+   * It deletes only the launched revision: the one this page launched from,
+   * else the one its first read finds, as the agent launched it. This page's
+   * own later saves also go. A later write by another client is a new setup
+   * and stays. It takes over another tab's lease first; an agent turn's
+   * lease stays.
+   *
+   * Args:
+   *   signal: Stops the delete and its tries.
+   *   launched: The revision this page launched from, or null when the agent
+   *     launched.
+   *
+   * Returns:
+   *   True when the server deleted the draft.
+   */
+  remove(signal?: AbortSignal, launched: number | null = null): Promise<boolean> {
+    this.closed = true;
+    const run = this.queue.then(() => this.deleteDraft(signal, launched));
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async deleteDraft(
+    signal: AbortSignal | undefined,
+    launchedFrom: number | null,
+  ): Promise<boolean> {
+    await this.renew(true, signal).catch(() => undefined);
+    let launched = launchedFrom;
+    let readAgain = true;
+    for (let tries = 1; !signal?.aborted; tries++) {
+      try {
+        const read = await this.call((s) => this.server.get(this.conversationId, s), signal);
+        launched ??= read.revision;
+        if (read.revision !== launched && !this.ownSaveAfter(read, launched)) return false;
+        this.revision = read.revision;
+        const slot = await this.call(
+          (s) => this.server.delete(this.conversationId, this.revision, this.writer, s),
+          signal,
+        );
+        this.revision = slot.revision;
+        // A save landed between the read and the delete: read once more. After
+        // the agent's launch, that save is still its launch. After this page's
+        // launch, only this page's own late save goes with it.
+        if (!slot.changed && readAgain) {
+          readAgain = false;
+          launched = launchedFrom;
+          continue;
+        }
+        if (slot.changed) this.sent = null;
+        return slot.changed;
+      } catch (err) {
+        if (errorCode(err) !== SETUP_DRAFT_LOCKED_CODE || tries >= SETUP_REMOVE_TRIES) return false;
+        await pause(this.removeRetryMs, signal);
+      }
+    }
     return false;
   }
-  // A delete still stale means another device saved a different setup after this page read; that one stays.
-  if (deletePending(account) === revision) markDeletePending(account, null);
-  return true;
-}
 
-/**
- * Delete the account's left setup on the server and in this browser. When
- * the server misses the delete, this browser keeps a mark and the next load
- * sends it again.
- *
- * Args:
- *   account: The signed-in account.
- *   server: The server's draft calls.
- */
-export function deleteSetupDraft(account: string, server: SetupDraftServer): Promise<void> {
-  deletes += 1;
-  const held = takenBody;
-  const tab = readSessionValue(WIZARD_SESSION_KEY);
-  take(null);
-  clearLocalDraftOf(account);
-  markDeletePending(account, deleteRevision(account) ?? 0);
-  return queued(async () => {
-    // Saves queued before this delete may have raised the revision.
-    const revision = deleteRevision(account);
-    markDeletePending(account, revision ?? 0);
-    await sendDelete(
-      account,
-      server,
-      revision ?? 0,
-      SETUP_DRAFT_WRITE_TIMEOUT_MS,
-      revision === null,
-      held,
-      tab,
+  /**
+   * Tell whether a draft is this page's own save after the launched revision.
+   *
+   * Args:
+   *   slot: The draft read from the server.
+   *   launched: The launched revision.
+   *
+   * Returns:
+   *   True when this instance wrote the draft after the launch.
+   */
+  private ownSaveAfter(slot: ServerSetupDraftSlot, launched: number): boolean {
+    return (
+      slot.revision > launched &&
+      slot.writer === this.writer &&
+      slot.seq != null &&
+      slot.seq <= this.topSeq
     );
-  });
-}
+  }
 
-/**
- * Read the account's left setup. A copy in this browser goes to the server
- * once and then leaves this browser. It wins over the server's draft when it
- * holds an edit the server never took; it is dropped when its save landed
- * already, or when a submit or Start new came after it. When the server
- * cannot answer in time, the copy in this browser is the draft.
- * While a missed delete cannot reach the server, only this browser's copy is offered.
- *
- * Args:
- *   account: The signed-in account.
- *   server: The server's draft calls.
- *
- * Returns:
- *   The draft, or null when there is none.
- */
-export function loadSetupDraft(
-  account: string,
-  server: SetupDraftServer,
-): Promise<SetupDraft | null> {
-  return queued(async () => {
-    // A reload reopens the tab's own setup, not the server's draft.
-    const tabSetup = readSessionValue(WIZARD_SESSION_KEY);
-    const tabTaken = tabSetup !== null ? readSessionValue(TAKEN_BODY_KEY) : null;
-    const reopened = tabTaken?.startsWith(`${account}\n`) ? tabTaken : null;
-    take(null);
-    foreign = null;
-    const settle = (server: SetupDraft | null, tabBody: string | null) => {
-      const serverBody = server ? bodyKey(account, toServerDraft(server)) : null;
-      if (tabBody === null || tabBody === serverBody) return take(serverBody);
-      take(tabBody);
-      // Same answers with another chat (a copy without it, a trimmed one, or a
-      // chat-only edit elsewhere) is still this setup, so a submit deletes it.
-      if (server?.values[WIZARD_SESSION_KEY] === tabSetup) return;
-      foreign = account;
-      // The server holds another setup, so this tab's saves must not land on it.
-      known = null;
-    };
-    const local = localDraftOf(account);
-    // The server's draft is unknown, so a delete from the reopened tab only
-    // removes a draft that is still the tab's own setup.
-    const unreachable = () => {
-      if (reopened !== null) {
-        take(reopened);
-        foreign = account;
-      }
-      return local;
-    };
-    const deletedAt = deletePending(account);
-    // The delete cleared this browser's copy, so a copy here is a newer setup;
-    // the server's draft may still be the deleted one, so it is not offered.
-    if (
-      deletedAt !== null &&
-      !(await sendDelete(account, server, deletedAt, SETUP_DRAFT_LOAD_TIMEOUT_MS))
-    ) {
-      return unreachable();
-    }
-    let slot: ServerSetupDraftSlot;
-    try {
-      slot = learn(
-        account,
-        await withTimeout((signal) => server.get(signal), SETUP_DRAFT_LOAD_TIMEOUT_MS),
-      );
-    } catch {
-      return unreachable();
-    }
-    const remote = slot.draft ? fromServerDraft(account, slot.draft) : null;
-    if (!local) {
-      settle(remote, reopened);
-      return remote;
-    }
-    const offered = { account, leftAt: local.leftAt, values: local.values };
-    // The server refuses the copy when its save landed already, or when a
-    // submit or Start new came after the revision it builds on. Otherwise the
-    // copy holds an edit the server never took, and it goes on top even when
-    // another device saved since.
-    const mark = { ...local.save, copyBase: local.baseRevision ?? 0 };
-    const sendCopy = async (base: number) =>
-      learn(
-        account,
-        await withTimeout(
-          (signal) => server.put(toServerDraft(local), base, false, signal, mark),
-          SETUP_DRAFT_LOAD_TIMEOUT_MS,
-        ),
-      );
-    // The copy can come from another tab; only a copy of the setup this tab reopens is its own.
-    const copyIsTab = tabSetup !== null && local.values[WIZARD_SESSION_KEY] === tabSetup;
-    const tabBody = copyIsTab ? bodyKey(account, toServerDraft(local)) : reopened;
-    // The copy goes on top only of the revision it builds on, of the same
-    // setup, or of an empty slot (the server refuses it after a delete); a
-    // newer setup from another device stays.
-    // The setup this tab reopens counts only for the tab's own copy or a copy
-    // with no base: another tab's copy refused as superseded must not replace it.
-    const tabCopy = copyIsTab || local.baseRevision === undefined;
-    const ownSlot = (at: ServerSetupDraftSlot) => {
-      if (!at.draft || at.revision === mark.copyBase) return true;
-      // An earlier save of the page that made the copy landed after the copy's base;
-      // the server refuses the copy when the copy's own save landed.
-      if (at.writer != null && at.writer === mark.writer) return true;
-      const left = fromServerDraft(account, at.draft);
-      return (
-        left.values[WIZARD_SESSION_KEY] === local.values[WIZARD_SESSION_KEY] ||
-        (tabCopy &&
-          (bodyKey(account, toServerDraft(left)) === reopened ||
-            (tabSetup !== null && left.values[WIZARD_SESSION_KEY] === tabSetup)))
-      );
-    };
-    const superseded = (at: ServerSetupDraftSlot) => {
-      clearSetupDraft();
-      const current = at.draft ? fromServerDraft(account, at.draft) : null;
-      settle(current, tabBody);
-      return current;
-    };
-    if (!ownSlot(slot)) return superseded(slot);
-    let base = slot.revision;
-    let saved: ServerSetupDraftSlot;
-    try {
-      saved = await sendCopy(base);
-      // Another write came between the read and this save, so the copy goes once more on top.
-      if (!saved.changed && saved.revision !== base) {
-        if (!ownSlot(saved)) return superseded(saved);
-        base = saved.revision;
-        saved = await sendCopy(base);
-      }
-    } catch {
-      return offered;
-    }
-    if (saved.changed) {
-      clearSetupDraft();
-      settle(local, tabBody);
-      return offered;
-    }
-    if (saved.revision !== base) {
-      // Writes keep coming; the next load decides. Until then a delete from this page misses.
-      foreign = account;
-      return offered;
-    }
-    clearSetupDraft();
-    const current = saved.draft ? fromServerDraft(account, saved.draft) : null;
-    settle(current, tabBody);
-    return current;
-  });
+  /**
+   * Take or renew the edit lease.
+   *
+   * Args:
+   *   takeOver: Move another tab's lease to this page.
+   *   signal: Aborts the call.
+   *
+   * Returns:
+   *   Who may edit now.
+   */
+  async renew(takeOver = false, signal?: AbortSignal): Promise<LockView> {
+    this.lock = lockView(
+      await this.call(
+        (s) => this.server.lock(this.conversationId, this.writer, takeOver, s),
+        signal,
+      ),
+    );
+    return this.lock;
+  }
 }

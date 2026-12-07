@@ -19,7 +19,7 @@ import { indexRepoTree, repoFolderName, type RepoSource } from "../../ide/repo-f
 import { metricCommandText } from "../../lib/repo-run";
 import { withScorerImports } from "../../lib/scorer-dependencies";
 import { metricRepoSource } from "../../lib/metric-repo-source";
-import { METRIC_FILE, RUN_FILE, repoIssue } from "../../lib/wizard-v2";
+import { METRIC_FILE, RUN_FILE, repoIssue, type WizardV2State } from "../../lib/wizard-v2";
 import { HardenMetricScreen } from "./HardenMetricScreen";
 import { RunOverview } from "./RunOverview";
 import { WizardScreen } from "./WizardScreen";
@@ -80,22 +80,22 @@ function localFolderSource(folder: string): RepoSource {
 }
 
 /**
- * Step 4. First the code, in VS Code's workbench: the agent in the chat
- * writes run.py and metric.py, and the user can open and edit each one.
- * Then hardening, where an attacker model tries to game the metric. Then
- * the overview, which holds Run, so the run button never covers the editors.
+ * Read the files of the setup's repository, for the editors and the chat's Changes tab.
+ *
+ * Args:
+ *   repo: The task's repository draft.
+ *
+ * Returns:
+ *   The repository's file source, or null when the setup names no valid repository.
  */
-export function MetricStep({ page, onBack }: { page: number; onBack: () => void }) {
-  const { state, patchWorkspace, setWorkspaceFile, guided, metricCommand } = useWizardV2();
-  const { task, workspace } = state;
-
-  const repoDraft = !repoIssue(task.repo) ? task.repo : null;
+export function useTaskRepoFiles(repo: WizardV2State["task"]["repo"]): RepoSource | null {
+  const repoDraft = !repoIssue(repo) ? repo : null;
   const source = metricRepoSource(repoDraft);
   const localPath = source?.kind === "local" ? source.folder : "";
   const repoName = source?.kind === "host" ? source.repository : "";
   const repoRef = source?.kind === "host" ? source.ref : "";
   const repoHost = source?.kind === "host" ? source.host : "github";
-  const repoFiles = React.useMemo(
+  return React.useMemo(
     () =>
       localPath
         ? localFolderSource(localPath)
@@ -104,6 +104,18 @@ export function MetricStep({ page, onBack }: { page: number; onBack: () => void 
           : null,
     [localPath, repoName, repoRef, repoHost],
   );
+}
+
+/**
+ * Step 4. First the code, in VS Code's workbench: the agent in the chat
+ * writes run.py and metric.py, and the user can open and edit each one.
+ * Then hardening, where an attacker model tries to game the metric. Then
+ * the overview, which holds Run, so the run button never covers the editors.
+ */
+export function MetricStep({ page, onBack }: { page: number; onBack: () => void }) {
+  const { state, patchWorkspace, setWorkspaceFile, guided, metricCommand } = useWizardV2();
+  const { task, workspace } = state;
+  const repoFiles = useTaskRepoFiles(task.repo);
 
   const setMetricCode = React.useCallback(
     (code: string) => patchWorkspace({ metricCode: code }),

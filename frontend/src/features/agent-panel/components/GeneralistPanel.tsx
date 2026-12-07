@@ -75,7 +75,7 @@ import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 import { cn } from "@/shared/lib/utils";
-import { SETUP_CHAT_KEPT_EVENT, SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
+import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
 import { sessionIdentity } from "@/shared/lib/session-identity";
 import { formatMsg } from "@/shared/lib/messages";
 
@@ -148,10 +148,8 @@ import {
   opensSetup,
   opensWithKickoff,
   parseScreenNav,
-  registerSetupChatFlush,
   setupChatGone,
   setupChatLedger,
-  setupChatSnapshot,
   setupChatUnchanged,
   storedKickedScreens,
   trackAutoTurn,
@@ -326,8 +324,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         window.sessionStorage.removeItem(SETUP_CHAT_KEY);
       } catch {}
     }
-    // A chat-only turn changes no answer, so the wizard saves the draft on this signal.
-    window.dispatchEvent(new Event(SETUP_CHAT_KEPT_EVENT));
   }, []);
 
   // Agent-submit splash: a successful submit tool plays the same full-screen
@@ -343,11 +339,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   React.useEffect(() => () => splashTimersRef.current.forEach(clearTimeout), []);
 
   const startSubmitSplash = React.useCallback(
-    (optimizationId: string) => {
+    (optimizationId: string, conversationId: string | null) => {
       setSubmitSplash(true);
-      // The left setup is gone now: the root deletes the server draft, and an
-      // open wizard keeps no draft when it unmounts.
-      window.dispatchEvent(new CustomEvent(SETUP_SUBMITTED_EVENT, { detail: { account } }));
+      // The run started: a wizard that shows this chat deletes its server
+      // draft, else the root does.
+      window.dispatchEvent(
+        new CustomEvent(SETUP_SUBMITTED_EVENT, { detail: { account, conversationId } }),
+      );
       // Drop the replay cache now so a later /submit visit can't re-stage the
       // just-submitted dataset (the backend evicts it on submit anyway).
       try {
@@ -428,7 +426,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       }
       if (ev.status === "ok" && SUBMIT_TOOLS.has(ev.tool)) {
         const optimizationId = extractOptimizationId(ev.result);
-        if (optimizationId) startSubmitSplash(optimizationId);
+        if (optimizationId) startSubmitSplash(optimizationId, ctx.conversationId);
       }
       if (!wizardCtx) return;
       const patch = extractWizardPatch(ev.result);
@@ -793,9 +791,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     endSetupChat,
   ]);
 
-  // The tab's copy of the setup chat follows each settled turn; a turn still
-  // streaming is written only when the page goes away (flushSetupChat), since
-  // its text changes with every chunk.
+  // The tab's copy of the setup chat follows each settled turn, not a turn
+  // still streaming, since its text changes with every chunk.
   const agentMessages = agent.messages;
   const agentConversationId = agent.conversationId;
   // A chat on the web account must not stage rows or act on the Mac's data.
@@ -849,18 +846,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       retryInNewSetupChat(liveChatRef.current.messages);
     }
   }, [agentConversationId, agentErrorCode, retryInNewSetupChat]);
-  React.useEffect(
-    () =>
-      registerSetupChatFlush(() => {
-        const id = setupChatRef.current;
-        const live = liveChatRef.current;
-        if (!id || live.id !== id) return;
-        const kickoffFrom = kickoffTurnRef.current?.from ?? null;
-        setupMessagesRef.current = setupChatSnapshot(live.messages, kickoffFrom, Date.now());
-        keepSetupChat(id);
-      }),
-    [keepSetupChat],
-  );
 
   // A screen the agent has not had a turn on (Check aside) opens with one: it fills the
   // screen from what it already knows and continues, or asks the one thing

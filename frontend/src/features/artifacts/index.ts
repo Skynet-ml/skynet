@@ -2,6 +2,7 @@
 
 export { PaneHost } from "./components/PaneHost";
 export { ArtifactDialog } from "./tabs/artifact-tab";
+export { ChatSetupContext } from "./tabs/setup-tab";
 export { clickDatasetLink, datasetHref, openDatasetTab } from "./tabs/data-tab";
 export {
   openPaneTab,

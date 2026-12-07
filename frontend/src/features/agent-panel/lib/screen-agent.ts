@@ -4,11 +4,7 @@
  * the wizard through the same code its buttons run.
  */
 
-import { parseSourceKey, type ApiSource } from "@/shared/lib/api-route";
-import { closeThinking } from "@/shared/lib/thinking-segments";
 import type { AgentMessage } from "@/shared/ui/agent/types";
-
-import { shiftPastDropped, stopToolCalls } from "./pending-tool-calls";
 
 // Never shown, so not translated: the agent replies in the user's language
 // either way, and one fixed text lets a reopened chat recognize it.
@@ -462,73 +458,6 @@ export function legacySetupChatId(raw: string | null): string | null {
   }
 }
 
-/**
- * The server id of the setup chat that a submitted run keeps. Only the
- * chat's own user reads it raw, admins read it with secrets masked, and
- * anyone else, also a new owner after a transfer, gets 404.
- *
- * Args:
- *   raw: The tab's stored setup chat.
- *   runSource: The server the run starts on.
- *
- * Returns:
- *   The chat's id on that server, or null when the chat has no server copy
- *   yet or lives on the other server.
- */
-export function runSetupChatId(raw: string | null, runSource: ApiSource): string | null {
-  const chat = decodeSetupChat(raw);
-  if (!chat) return null;
-  const { source, id } = parseSourceKey(chat.id);
-  return source === runSource && isSavedSetupChat(id) ? id : null;
-}
-
-/**
- * The messages a setup chat keeps when the tab goes away mid-turn. A kickoff
- * still running is cut off, so the reopened screen runs it again; what the
- * user wrote during it stays. Any other turn keeps the user's message and
- * the reply so far. The last reply's open tool rows and thinking end, as a
- * stop ends them: a reopened chat gets no event that would end them, and a
- * running write would keep its fields locked.
- *
- * Args:
- *   messages: The chat as shown.
- *   kickoffFrom: Where a running kickoff turn starts, or null.
- *   now: The current time, in epoch ms.
- *
- * Returns:
- *   The messages to store.
- */
-export function setupChatSnapshot(
-  messages: AgentMessage[],
-  kickoffFrom: number | null,
-  now: number,
-): AgentMessage[] {
-  const kept =
-    kickoffFrom === null
-      ? messages.slice()
-      : [
-          ...messages.slice(0, kickoffFrom),
-          ...messages.slice(kickoffFrom).filter((m) => m.role === "user" && !m.hidden),
-        ];
-  const last = kept[kept.length - 1];
-  if (last?.role !== "assistant") return kept;
-  const ended: AgentMessage = {
-    ...last,
-    ...(last.toolCalls ? { toolCalls: stopToolCalls(last.toolCalls, now) } : {}),
-    ...(last.thinkingSegments
-      ? {
-          thinkingSegments: closeThinking(
-            shiftPastDropped(last.toolCalls ?? [], last.thinkingSegments),
-            now,
-          ),
-        }
-      : {}),
-  };
-  if (!ended.content && !ended.toolCalls?.length) kept.pop();
-  else kept[kept.length - 1] = ended;
-  return kept;
-}
-
 /** A kickoff turn the panel sent, until the agent finishes it. */
 export interface KickoffTurn {
   screen: string;
@@ -556,28 +485,6 @@ export function storedKickedScreens(
   running: KickoffTurn | null,
 ): string[] {
   return [...kicked].filter((s) => s !== running?.screen);
-}
-
-let setupChatFlush: (() => void) | null = null;
-
-/**
- * Let the panel write the setup chat on demand. The wizard calls
- * ``flushSetupChat`` right before it copies the tab's setup keys, because
- * the order of two ``pagehide`` listeners depends on which mounted first.
- *
- * Returns:
- *   A function that removes the writer.
- */
-export function registerSetupChatFlush(flush: () => void): () => void {
-  setupChatFlush = flush;
-  return () => {
-    if (setupChatFlush === flush) setupChatFlush = null;
-  };
-}
-
-/** Write the setup chat's current messages to the tab now. */
-export function flushSetupChat(): void {
-  setupChatFlush?.();
 }
 
 /**

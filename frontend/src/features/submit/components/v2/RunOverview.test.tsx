@@ -15,6 +15,7 @@ import { setClientLocale } from "@/shared/lib/runtime-locale";
 import { TooltipProvider } from "@/shared/ui/primitives/tooltip";
 import type { BlackboxRunRequest, CatalogModel } from "@/shared/types/api";
 import type { HardeningJob, HardeningStatus } from "@/shared/types/hardening";
+import { restoreSavedLimit } from "../../lib/budget-limit";
 import { repoRunRequest } from "../../lib/repo-run";
 import { initialWizardV2State, type WizardV2State } from "../../lib/wizard-v2";
 
@@ -480,7 +481,7 @@ function LimitWizard({
 }: {
   localRun: boolean;
   initial: LimitSetup;
-  onRender: (setup: LimitSetup, writes: LimitWrites) => void;
+  onRender: (setup: LimitSetup, writes: LimitWrites, load: (saved: LimitSetup) => void) => void;
 }) {
   const [setup, setSetup] = React.useState(initial);
   const [limitSeen, setLimitSeen] = React.useState(false);
@@ -515,7 +516,16 @@ function LimitWizard({
     setBudgetUncapped,
     patchOptimizer,
   });
-  onRender(setup, writes);
+  // As the provider's loadDraft: the state loads, then the saved limit goes back on the budget.
+  const load = (saved: LimitSetup) => {
+    setSetup((prev) => ({ ...prev, forced: saved.forced, limitSet: saved.limitSet }));
+    writes.markRestored();
+    restoreSavedLimit(
+      { maxCostCents: saved.limit, budgetUncapped: saved.uncapped },
+      { budget: { setMaxCostCents, setBudgetUncapped }, patchSaved: () => undefined },
+    );
+  };
+  onRender(setup, writes, load);
   return null;
 }
 
@@ -537,9 +547,15 @@ void describe("useLocalRunLimit", () => {
   async function mount(localRun: boolean, initial: Partial<LimitSetup> = {}) {
     let setup: LimitSetup | undefined;
     let writes: LimitWrites | undefined;
-    const onRender = (next: LimitSetup, nextWrites: LimitWrites) => {
+    let load: ((saved: LimitSetup) => void) | undefined;
+    const onRender = (
+      next: LimitSetup,
+      nextWrites: LimitWrites,
+      nextLoad: (saved: LimitSetup) => void,
+    ) => {
       setup = next;
       writes = nextWrites;
+      load = nextLoad;
     };
     const start = { limit: null, uncapped: false, forced: false, limitSet: false, ...initial };
     const root = createRoot(document.createElement("div"));
@@ -552,6 +568,7 @@ void describe("useLocalRunLimit", () => {
       },
       moveTo: (place: "mac" | "remote") => React.act(async () => draw(place === "mac")),
       write: (run: (w: LimitWrites) => void) => React.act(async () => run(writes as LimitWrites)),
+      load: (saved: LimitSetup) => React.act(async () => load?.(saved)),
       unmount: () => React.act(async () => root.unmount()),
     };
   }
@@ -559,6 +576,14 @@ void describe("useLocalRunLimit", () => {
   void it("starts a new This Mac run at a forced No limit", async () => {
     const wizard = await mount(true);
     assert.deepEqual(wizard.setup, { limit: null, uncapped: true, forced: true, limitSet: false });
+    await wizard.unmount();
+  });
+
+  void it("shows a loaded This Mac draft's own limit over the forced No limit", async () => {
+    const wizard = await mount(true);
+    assert.equal(wizard.setup.uncapped, true);
+    await wizard.load({ limit: 500, uncapped: false, forced: false, limitSet: true });
+    assert.deepEqual(wizard.setup, { limit: 500, uncapped: false, forced: false, limitSet: true });
     await wizard.unmount();
   });
 

@@ -158,7 +158,10 @@ export function AgenticIde({
   texts,
   repo,
   busy,
+  readOnly = false,
   onWrite,
+  deleted,
+  onRestore,
   defaultPaneOpen = false,
 }: {
   /** The setup agent's chat, docked here. */
@@ -168,8 +171,14 @@ export function AgenticIde({
   repo: RepoSource | null;
   /** The agent is on a turn; edits wait for it. */
   busy: boolean;
+  /** Edits would not save now (the setup is locked or stale); they wait, as on a turn. */
+  readOnly?: boolean;
   /** Write a draft file, or drop it with null. */
   onWrite: (path: string, text: string | null) => void;
+  /** The repository files that the draft deletes; the Changes tab lists them. */
+  deleted?: readonly string[];
+  /** Keep a deleted repository file in the run again. */
+  onRestore?: (path: string) => void;
   /** The pane shows from the start, not only from the draft's first change. */
   defaultPaneOpen?: boolean;
 }) {
@@ -206,6 +215,7 @@ export function AgenticIde({
   // Where the divider snaps while it is dragged; the release applies it.
   const [snap, setSnap] = React.useState<Snap>(null);
   // Full view: the pane takes the full width, and the chat floats over it.
+  const locked = busy || readOnly;
   const [full, setFull] = React.useState(false);
   const [chatExpanded, setChatExpanded] = React.useState(true);
   if (full && !paneOpen) setFull(false);
@@ -372,7 +382,7 @@ export function AgenticIde({
   // undone, and its comments go with it: no line is left for them.
   const write = React.useCallback(
     (file: Pick<DraftFile, "path" | "before">, text: string) => {
-      if (busy) return;
+      if (locked) return;
       if (text === "" && file.before === "" && !DRAFT_ONLY.has(file.path)) {
         for (const c of lineComments ?? []) if (c.path === file.path) removeLineComment?.(c);
         onWrite(file.path, null);
@@ -380,7 +390,7 @@ export function AgenticIde({
         onWrite(file.path, text);
       }
     },
-    [busy, onWrite, lineComments, removeLineComment],
+    [locked, onWrite, lineComments, removeLineComment],
   );
 
   // The chat's Undo and Reapply read and write the draft through these. A
@@ -389,14 +399,14 @@ export function AgenticIde({
     () => ({
       text: (path) => texts[path] ?? "",
       write: (edits, side) => {
-        if (busy) return false;
+        if (locked) return false;
         const from = side === "before" ? "applied" : "undone";
         if (turnState(edits, (path) => texts[path] ?? "") !== from) return false;
         for (const edit of edits) write(edit, side === "before" ? edit.before : edit.after);
         return true;
       },
     }),
-    [texts, busy, write],
+    [texts, locked, write],
   );
   React.useEffect(() => {
     setDraftFiles?.(draftFiles);
@@ -407,10 +417,10 @@ export function AgenticIde({
   // A user's edit that empties a new file keeps the empty file; only an undo removes it.
   const editFile = React.useCallback(
     (path: string, text: string) => {
-      if (busy) return;
+      if (locked) return;
       onWrite(path, text);
     },
-    [busy, onWrite],
+    [locked, onWrite],
   );
   const openFile = React.useCallback(
     (path: string) => {
@@ -527,8 +537,10 @@ export function AgenticIde({
     <ReviewPane
       files={paneFiles}
       request={focus}
-      readOnly={busy}
+      readOnly={locked}
       onEdit={editFile}
+      deleted={deleted}
+      onRestore={onRestore}
       onOpenFile={openFile}
       comments={comments}
       onComment={comment}
