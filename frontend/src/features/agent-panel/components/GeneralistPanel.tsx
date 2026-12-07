@@ -148,6 +148,7 @@ import {
   opensSetup,
   opensWithKickoff,
   parseScreenNav,
+  reachedReturnScreen,
   setupChatGone,
   setupChatLedger,
   setupChatUnchanged,
@@ -861,6 +862,17 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     }
   }, [agentConversationId, agentErrorCode, retryInNewSetupChat]);
 
+  // A kickoff or a move mark for one chat's Setup tab must not go to the chat
+  // the user opens next. It runs before the move effect, so a mark that lands
+  // in the same commit as the switch is gone first.
+  const inPane = wizardCtx?.wizardInPane ?? false;
+  React.useEffect(() => {
+    if (!inPane) return;
+    setKickoffScreen(null);
+    paneMoveRef.current = null;
+    screenOpeningRef.current = null;
+  }, [agentConversationId, inPane]);
+
   // In a chat's Setup tab only the agent's own move earns it a turn, as in
   // /submit: the hidden back request, or the new screen's kickoff. The tab
   // keeps no list of kicked screens: it has no setup chat to scope one to.
@@ -872,6 +884,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     paneMoveRef.current = null;
     if (!move || from === null || paneScreen === null) return;
     if (move.to !== null && move.to !== paneScreen) return;
+    // A continue names no screen, so only a forward landing is its own: a held
+    // move can outlast the turn, and the user's Back meanwhile is not it.
+    if (move.to === null && !reachedReturnScreen(from, paneScreen)) return;
     const opening = screenOpeningRef.current;
     screenOpeningRef.current = null;
     if (opening) sendToAgent(backRequest(opening), undefined, { hidden: true });
@@ -887,15 +902,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     paneMoveRef.current = null;
     screenOpeningRef.current = null;
   }, [activeBusy, moveHeld, paneScreen]);
-  // A kickoff or a move mark for one chat's Setup tab must not go to the chat
-  // the user opens next.
-  const inPane = wizardCtx?.wizardInPane ?? false;
-  React.useEffect(() => {
-    if (!inPane) return;
-    setKickoffScreen(null);
-    paneMoveRef.current = null;
-    screenOpeningRef.current = null;
-  }, [agentConversationId, inPane]);
 
   // A screen the agent has not had a turn on (Check aside) opens with one: it fills the
   // screen from what it already knows and continues, or asks the one thing

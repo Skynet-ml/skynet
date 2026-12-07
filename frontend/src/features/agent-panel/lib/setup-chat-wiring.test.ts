@@ -41,6 +41,7 @@ const {
   backRequest,
   opensSetup,
   handedOverSetupChat,
+  reachedReturnScreen,
 } = await import("./screen-agent.ts");
 const { SteerQueue } = await import("../../../shared/ui/agent/steer-queue.ts");
 
@@ -1165,12 +1166,12 @@ function paneMove(options: {
   const turnEnd = (moveHeld: boolean) =>
     runEffect("activeBusy || moveHeld || !paneMoveRef.current", { ...refs, activeBusy: false, moveHeld });
   if (options.held || options.refused) {
-    runEffect("paneScreenRef.current = paneScreen", { ...refs, paneScreen: options.from, backRequest, opensWithKickoff, sendToAgent: () => {}, setKickoffScreen: () => {} });
+    runEffect("paneScreenRef.current = paneScreen", { ...refs, paneScreen: options.from, backRequest, opensWithKickoff, reachedReturnScreen, sendToAgent: () => {}, setKickoffScreen: () => {} });
   }
   if (options.held) turnEnd(true);
   if (options.refused) turnEnd(false);
   runEffect("paneScreenRef.current = paneScreen", {
-    ...refs, paneScreen: options.to, backRequest, opensWithKickoff,
+    ...refs, paneScreen: options.to, backRequest, opensWithKickoff, reachedReturnScreen,
     sendToAgent: (text: string, _files: unknown, opts: unknown) => log.push(["send", text, opts]),
     setKickoffScreen: (screen: string) => log.push(["kickoff", screen]),
   });
@@ -1178,40 +1179,50 @@ function paneMove(options: {
 }
 
 test("in a chat's Setup tab, the agent's go_back_to_screen sends the hidden back request to the chat", () => {
-  const nav = { action: "back", from: "eval", screen: "brief", request: "change the metric" };
-  assert.deepEqual(paneMove({ from: "eval", to: "brief", nav }), [
+  const nav = { action: "back", from: "metric", screen: "brief", request: "change the metric" };
+  assert.deepEqual(paneMove({ from: "metric", to: "brief", nav }), [
     ["send", backRequest("change the metric"), { hidden: true }],
   ]);
 });
 
 test("in a chat's Setup tab, the agent's continue gives the new screen its kickoff", () => {
-  const nav = { action: "continue", from: "brief", to: "eval" };
-  assert.deepEqual(paneMove({ from: "brief", to: "eval", nav }), [["kickoff", "eval"]]);
+  const nav = { action: "continue", from: "brief", to: "metric" };
+  assert.deepEqual(paneMove({ from: "brief", to: "metric", nav }), [["kickoff", "metric"]]);
   // The turn's writes changed the next screen: the screen the wizard shows still gets it.
   assert.deepEqual(paneMove({ from: "brief", to: "plan", nav }), [["kickoff", "plan"]]);
 });
 
 test("in a chat's Setup tab, a screen gets its kickoff though another chat's tab already kicked it", () => {
-  const nav = { action: "continue", from: "brief", to: "eval" };
-  assert.deepEqual(paneMove({ from: "brief", to: "eval", nav, kicked: ["eval"] }), [["kickoff", "eval"]]);
+  const nav = { action: "continue", from: "brief", to: "metric" };
+  assert.deepEqual(paneMove({ from: "brief", to: "metric", nav, kicked: ["metric"] }), [["kickoff", "metric"]]);
 });
 
 test("in a chat's Setup tab, a move the wizard refused does not answer for the user's next move", () => {
-  const back = { action: "back", from: "eval", screen: "brief", request: "x" };
-  assert.deepEqual(paneMove({ from: "eval", to: "plan", nav: back, refused: true }), []);
+  const back = { action: "back", from: "metric", screen: "brief", request: "x" };
+  assert.deepEqual(paneMove({ from: "metric", to: "plan", nav: back, refused: true }), []);
   const next = { action: "continue", from: "brief" };
-  assert.deepEqual(paneMove({ from: "brief", to: "eval", nav: next, refused: true }), []);
+  assert.deepEqual(paneMove({ from: "brief", to: "metric", nav: next, refused: true }), []);
 });
 
 test("in a chat's Setup tab, a move the wizard holds past the end of the turn still gets its turn", () => {
   const next = { action: "continue", from: "brief" };
-  assert.deepEqual(paneMove({ from: "brief", to: "eval", nav: next, held: true }), [["kickoff", "eval"]]);
-  const back = { action: "back", from: "eval", screen: "brief", request: "x" };
-  assert.deepEqual(paneMove({ from: "eval", to: "brief", nav: back, held: true }), [
+  assert.deepEqual(paneMove({ from: "brief", to: "metric", nav: next, held: true }), [["kickoff", "metric"]]);
+  const back = { action: "back", from: "metric", screen: "brief", request: "x" };
+  assert.deepEqual(paneMove({ from: "metric", to: "brief", nav: back, held: true }), [
     ["send", backRequest("x"), { hidden: true }],
   ]);
   // The hold ended with no move: the user's next move sends nothing.
-  assert.deepEqual(paneMove({ from: "brief", to: "eval", nav: next, held: true, refused: true }), []);
+  assert.deepEqual(paneMove({ from: "brief", to: "metric", nav: next, held: true, refused: true }), []);
+});
+
+test("in a chat's Setup tab, the user's Back while the agent's continue is held sends no kickoff", () => {
+  const next = { action: "continue", from: "metric" };
+  assert.deepEqual(paneMove({ from: "metric", to: "brief", nav: next, held: true }), []);
+});
+
+test("a chat switch clears a Setup tab's move mark before the move effect can send it", () => {
+  const text = source(panel);
+  assert.ok(text.indexOf("if (!inPane) return") < text.indexOf("paneScreenRef.current = paneScreen"));
 });
 
 test("the wizard frame reports only an agent move that it holds for pricing", () => {
@@ -1225,16 +1236,16 @@ test("the wizard frame reports only an agent move that it holds for pricing", ()
 
 test("in a chat's Setup tab, a jump that falls back to a plain continue gives the landing screen its kickoff", () => {
   const nav = { action: "continue", from: "brief", to: "overview", jump: true };
-  assert.deepEqual(paneMove({ from: "brief", to: "eval", nav }), [["kickoff", "eval"]]);
+  assert.deepEqual(paneMove({ from: "brief", to: "metric", nav }), [["kickoff", "metric"]]);
 });
 
 test("in a chat's Setup tab, a screen move from a chat in the background neither moves the tab nor sends a turn", () => {
-  const nav = { action: "back", from: "eval", screen: "brief", request: "x" };
+  const nav = { action: "back", from: "metric", screen: "brief", request: "x" };
   const navigated: unknown[] = [];
-  assert.deepEqual(paneMove({ from: "eval", to: "brief", nav, background: true, navigated }), []);
+  assert.deepEqual(paneMove({ from: "metric", to: "brief", nav, background: true, navigated }), []);
   assert.deepEqual(navigated, []);
   // The same move from the chat on view does move the tab.
-  paneMove({ from: "eval", to: "brief", nav, navigated });
+  paneMove({ from: "metric", to: "brief", nav, navigated });
   assert.deepEqual(navigated, [nav]);
 });
 
@@ -1249,9 +1260,9 @@ test("a chat switch drops the pending kickoff and move mark of a Setup tab", () 
 });
 
 test("in a chat's Setup tab, a screen move by the user, or to another screen than the agent's, sends nothing", () => {
-  assert.deepEqual(paneMove({ from: "brief", to: "eval", nav: null, userMove: true }), []);
-  const nav = { action: "back", from: "eval", screen: "brief", request: "x" };
-  assert.deepEqual(paneMove({ from: "eval", to: "data", nav }), []);
+  assert.deepEqual(paneMove({ from: "brief", to: "metric", nav: null, userMove: true }), []);
+  const nav = { action: "back", from: "metric", screen: "brief", request: "x" };
+  assert.deepEqual(paneMove({ from: "metric", to: "data", nav }), []);
 });
 
 test("the kickoff for a screen of a chat's Setup tab goes out, though no /submit screen shows", () => {
