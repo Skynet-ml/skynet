@@ -169,7 +169,8 @@ export function restoreSavedLimit(saved: SavedLimit, { budget, patchSaved }: Lim
     budget.setMaxCostCents(saved.maxCostCents);
     patchSaved({ maxCostCents: saved.maxCostCents });
   }
-  if (saved.budgetUncapped) budget.setBudgetUncapped(true);
+  // Both ways: the This Mac default can set "No limit" on the budget before the draft loads.
+  budget.setBudgetUncapped(saved.budgetUncapped);
 }
 
 /**

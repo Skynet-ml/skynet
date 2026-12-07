@@ -3484,7 +3484,7 @@ export function getStagedDataset(stagedDatasetId: string) {
   return request<StagedDatasetResponse>(`/datasets/staged/${encodeURIComponent(stagedDatasetId)}`);
 }
 
-/** The account's one left setup as the server keeps it; the chat travels apart from the keys. */
+/** A chat's setup draft as the server keeps it. */
 export interface ServerSetupDraft {
   left_at: number;
   values: Record<string, string>;
@@ -3492,7 +3492,7 @@ export interface ServerSetupDraft {
   staged_dataset_id: string | null;
 }
 
-/** The account's draft slot: a save or delete changes it only from its current revision. */
+/** A chat's draft slot: a save or delete changes it only from its current revision. */
 export interface ServerSetupDraftSlot {
   revision: number;
   /** False when the call named a revision that was no longer current. */
@@ -3503,29 +3503,44 @@ export interface ServerSetupDraftSlot {
   seq?: number | null;
 }
 
-/** The page and count of a save; a browser copy sent again also names the revision it builds on. */
-export interface SetupDraftSaveMark {
-  writer?: string;
-  seq?: number;
-  copyBase?: number;
+/** The edit lease on a chat's setup draft after a lock call. */
+export interface SetupDraftLock {
+  /** The calling page holds the lease now. */
+  held: boolean;
+  holder: string | null;
+  /** An agent turn holds the lease. */
+  agent: boolean;
+  expires_at: string | null;
 }
 
-/** The caller's left setup calls, in the shape the setup draft sync takes. */
+/** The page and count of a save; the page id is also its edit lease id. */
+export interface SetupDraftSaveMark {
+  writer: string;
+  seq: number;
+}
+
+/** The setup draft calls of one chat (SKY-1148). */
 export const setupDraftApi = {
-  get: (signal?: AbortSignal) => request<ServerSetupDraftSlot>("/wizard/setup-draft", { signal }),
+  get: (conversationId: string, signal?: AbortSignal) =>
+    request<ServerSetupDraftSlot>(
+      `/wizard/setup-draft?${new URLSearchParams({ conversation_id: conversationId })}`,
+      { signal },
+    ),
   put: (
+    conversationId: string,
     draft: ServerSetupDraft,
     baseRevision: number,
+    mark: SetupDraftSaveMark,
     keepalive = false,
     signal?: AbortSignal,
-    mark: SetupDraftSaveMark = {},
   ) => {
-    const params = new URLSearchParams({ base_revision: String(baseRevision) });
-    if (mark.writer !== undefined && mark.seq !== undefined) {
-      params.set("writer", mark.writer);
-      params.set("seq", String(mark.seq));
-    }
-    if (mark.copyBase !== undefined) params.set("copy_base", String(mark.copyBase));
+    const params = new URLSearchParams({
+      conversation_id: conversationId,
+      base_revision: String(baseRevision),
+      writer: mark.writer,
+      seq: String(mark.seq),
+    });
+    // keepalive lets the save of a closing page land.
     return request<ServerSetupDraftSlot>(`/wizard/setup-draft?${params}`, {
       method: "PUT",
       body: JSON.stringify(draft),
@@ -3533,9 +3548,21 @@ export const setupDraftApi = {
       signal,
     });
   },
-  delete: (revision: number, signal?: AbortSignal) =>
-    request<ServerSetupDraftSlot>(`/wizard/setup-draft?revision=${revision}`, {
+  delete: (conversationId: string, revision: number, writer: string, signal?: AbortSignal) => {
+    const params = new URLSearchParams({
+      conversation_id: conversationId,
+      revision: String(revision),
+      writer,
+    });
+    return request<ServerSetupDraftSlot>(`/wizard/setup-draft?${params}`, {
       method: "DELETE",
+      signal,
+    });
+  },
+  lock: (conversationId: string, writer: string, takeOver = false, signal?: AbortSignal) =>
+    request<SetupDraftLock>("/wizard/setup-draft/lock", {
+      method: "POST",
+      body: JSON.stringify({ conversation_id: conversationId, writer, take_over: takeOver }),
       signal,
     }),
 };

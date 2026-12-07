@@ -5,20 +5,27 @@ import { useEffect } from "react";
 import { setupDraftApi } from "@/shared/lib/api";
 import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
 
-import { deleteSetupDraft } from "../lib/setup-draft-sync";
+import { removeAgentLaunchedDraft } from "../hooks/use-chat-draft";
 
 /**
- * Delete the account's left setup when the agent submits it from any page.
+ * Delete the setup draft of the chat whose run the agent started. A wizard
+ * that shows that chat deletes the draft itself.
  *
  * Args:
- *   event: The submit signal; its detail names the account.
+ *   event: The submit signal; its detail names the account and the chat.
  */
 function forgetSubmittedSetup(event: Event) {
-  const account = (event as CustomEvent<{ account?: unknown }>).detail?.account;
-  if (typeof account === "string" && account) void deleteSetupDraft(account, setupDraftApi);
+  const detail = (event as CustomEvent<{ account?: unknown; conversationId?: unknown }>).detail;
+  const account = detail?.account;
+  const chat = detail?.conversationId;
+  if (typeof account !== "string" || !account || typeof chat !== "string" || !chat) return;
+  void removeAgentLaunchedDraft(setupDraftApi, chat, account);
 }
 
-/** Deletes, from the root, the left setup the agent submits. Renders nothing. */
+/**
+ * Deletes, from the root, the setup draft of a chat whose run the agent
+ * started on any page. Renders nothing.
+ */
 export function PreflightNotifications() {
   useEffect(() => {
     window.addEventListener(SETUP_SUBMITTED_EVENT, forgetSubmittedSetup);

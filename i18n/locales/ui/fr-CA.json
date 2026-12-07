@@ -56,7 +56,6 @@
   "agent.tool.github_repos.found": "{count} trouvés",
   "agent.tool.github_repos.none": "Aucun trouvé",
   "agent.tool.github_repos.private": "Privé",
-  "submit.draft.title": "Reprendre votre configuration précédente ?",
   "shared.agent.working": "Travaille",
   "agent.composer.drop_files": "Déposez des fichiers pour les joindre",
   "settings.tab.code": "Code",

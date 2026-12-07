@@ -52,7 +52,7 @@ type BudgetContext = Pick<
   WizardV2Context,
   "runFloor" | "maxCostCents" | "setMaxCostCents" | "budgetUncapped" | "setBudgetUncapped"
 > &
-  Partial<Pick<WizardV2Context, "localRun" | "balanceCents">> & {
+  Partial<Pick<WizardV2Context, "localRun" | "balanceCents" | "fillMaxCostCents">> & {
     setupSpent?: number;
     availableCents?: number | null;
   };
@@ -113,6 +113,8 @@ const isZero = (amount: string) => !/[1-9]/.test(amount);
 
 export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSourceMode }) {
   const { runFloor, maxCostCents, setMaxCostCents, budgetUncapped, setBudgetUncapped } = w;
+  // The default fill is not the user's edit, so it does not save a chat's draft.
+  const fillMaxCostCents = w.fillMaxCostCents ?? setMaxCostCents;
   const { budget, budgetBusy, budgetError, minimumTotalCents } = useExecutionBudget();
   const locale = getActiveIntlLocale();
   const [limitEdited, setLimitEdited] = useState(maxCostCents != null);
@@ -178,8 +180,8 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
     if (limitEdited || budgetUncapped || maxCostCents === startingLimit) return;
     if (maxCostCents != null && maxCostCents !== autoLimitRef.current) return;
     autoLimitRef.current = startingLimit;
-    setMaxCostCents(startingLimit);
-  }, [limitEdited, startingLimit, maxCostCents, budgetUncapped, setMaxCostCents]);
+    fillMaxCostCents(startingLimit);
+  }, [limitEdited, startingLimit, maxCostCents, budgetUncapped, fillMaxCostCents]);
   const minimumMessage =
     minimum == null
       ? null
