@@ -1,6 +1,7 @@
 "use client";
 
 import { titleDir } from "@/features/artifacts";
+import { formatCentsUsd } from "@/features/billing";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 
@@ -42,9 +43,7 @@ function LaunchSetupSummary({ summary }: { summary: SetupSummary }) {
     : summary.budgetCents === null
       ? null
       : formatMsg("agent.approval.setup_budget", {
-          amount: new Intl.NumberFormat(getActiveIntlLocale(), { style: "currency", currency: "USD" }).format(
-            summary.budgetCents / 100,
-          ),
+          amount: formatCentsUsd(summary.budgetCents, getActiveIntlLocale()),
         });
   return (
     <div className="mb-1.5 flex flex-col gap-0.5 px-2 pt-1 text-[0.75rem]">

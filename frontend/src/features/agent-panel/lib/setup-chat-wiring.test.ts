@@ -1095,3 +1095,22 @@ test("a dataset card that left the draft unsent reopens its tool card (SKY-780)"
   // The new key remounts the card, so it shows its picker again.
   assert.equal(source(panel).match(/key=\{`\$\{call\.id\}:\$\{reopenedCards\[call\.id\] \?\? 0\}`\}/g)?.length, 2);
 });
+
+test("a done start with a queued Setup tab is a card; a running or refused start stays a step (SKY-1164)", async () => {
+  const { isSetupCardCall } = await import("./tool-results.ts");
+  const isStepCall = expression(panel, "isStepCall", {
+    RICH_CARD_TOOLS: new Set(),
+    ASK_USER_TOOL: "ask_user",
+    isArtifactTool: () => false,
+    isSetupCardCall,
+    isWizardWrite: () => false,
+    isWizardWriteStep: () => true,
+    writeBefore: undefined,
+    SUBMIT_TOOLS: new Set(),
+  });
+  const queued = { result: { status: "queued", tab: { kind: "setup", ref: null, preview: true } } };
+  const refused = { result: { status: "error", code: "setup_in_progress" } };
+  assert.equal(isStepCall({ id: "a", tool: "start_optimization", status: "running" }), true);
+  assert.equal(isStepCall({ id: "b", tool: "start_optimization", status: "done", payload: queued }), false);
+  assert.equal(isStepCall({ id: "c", tool: "start_optimization", status: "done", payload: refused }), true);
+});
