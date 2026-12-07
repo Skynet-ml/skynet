@@ -1131,9 +1131,13 @@ function paneMove(options: {
   userMove?: boolean;
   // The wizard refused the agent's move; its turn ends, then the user moves.
   refused?: boolean;
-  // The wizard holds the agent's move (pricing or the setup file check); the
-  // turn ends before the move lands. With ``refused`` the hold ends with no move.
+  // The wizard holds the agent's move while pricing loads; the turn ends
+  // before the move lands. With ``refused`` the hold ends with no move.
   held?: boolean;
+  // The tool result comes from a chat in the background.
+  background?: boolean;
+  // Collects the moves the panel asks of the wizard.
+  navigated?: unknown[];
   // Screens that already had a kickoff, for example in another chat's Setup tab.
   kicked?: string[];
 }) {
@@ -1149,11 +1153,14 @@ function paneMove(options: {
       ...refs,
       parseAgentNavigation: () => null, opensSetup, setupHandoffRef: { current: null },
       router: { push: () => {} }, SUBMIT_TOOLS: new Set(),
-      wizardCtx: { wizardScreen: options.from, wizardInPane: true, navigateScreen: () => {} },
+      wizardCtx: {
+        wizardScreen: options.from, wizardInPane: true,
+        navigateScreen: (nav: unknown) => options.navigated?.push(nav),
+      },
       extractWizardPatch: () => ({}), parseScreenNav: () => options.nav,
       paneTabAction: () => null, openPaneTab: () => {}, requestSetupLaunch: () => {},
     });
-    handle({ id: "t1", tool: "go_back_to_screen", status: "ok", result: {} }, { isActive: true, conversationId: "c1" });
+    handle({ id: "t1", tool: "go_back_to_screen", status: "ok", result: {} }, { isActive: !options.background, conversationId: "c1" });
   }
   const turnEnd = (moveHeld: boolean) =>
     runEffect("activeBusy || moveHeld || !paneMoveRef.current", { ...refs, activeBusy: false, moveHeld });
@@ -1207,11 +1214,28 @@ test("in a chat's Setup tab, a move the wizard holds past the end of the turn st
   assert.deepEqual(paneMove({ from: "brief", to: "eval", nav: next, held: true, refused: true }), []);
 });
 
-test("the wizard frame reports a move it holds for pricing or the setup file check", () => {
+test("the wizard frame reports only an agent move that it holds for pricing", () => {
   const frame = "src/features/submit/components/v2/UnifiedWizard.tsx";
-  const held = (waitingOn: string | null, checkingSetupFile: boolean) =>
-    expression(frame, "moveHeld", { waitingOn, checkingSetupFile });
-  assert.deepEqual([held(null, false), held("eval", false), held(null, true)], [false, true, true]);
+  const held = (waitingOn: unknown) => expression(frame, "moveHeld", { waitingOn });
+  assert.deepEqual(
+    [held(null), held({ screen: "budget", agent: true }), held({ screen: "budget", agent: false })],
+    [false, true, false],
+  );
+});
+
+test("in a chat's Setup tab, a jump that falls back to a plain continue gives the landing screen its kickoff", () => {
+  const nav = { action: "continue", from: "brief", to: "overview", jump: true };
+  assert.deepEqual(paneMove({ from: "brief", to: "eval", nav }), [["kickoff", "eval"]]);
+});
+
+test("in a chat's Setup tab, a screen move from a chat in the background neither moves the tab nor sends a turn", () => {
+  const nav = { action: "back", from: "eval", screen: "brief", request: "x" };
+  const navigated: unknown[] = [];
+  assert.deepEqual(paneMove({ from: "eval", to: "brief", nav, background: true, navigated }), []);
+  assert.deepEqual(navigated, []);
+  // The same move from the chat on view does move the tab.
+  paneMove({ from: "eval", to: "brief", nav, navigated });
+  assert.deepEqual(navigated, [nav]);
 });
 
 test("a chat switch drops the pending kickoff and move mark of a Setup tab", () => {

@@ -46,7 +46,7 @@ interface WizardStateContextValue {
   /** What the Continue button refuses on the screen on view; null when it is open. */
   screenIssue: string | null;
   setScreenIssue: (issue: string | null) => void;
-  /** The wizard holds a Continue until pricing loads or the setup file check ends. */
+  /** The wizard holds the agent's own Continue until pricing loads. */
   moveHeld: boolean;
   setMoveHeld: (held: boolean) => void;
   /** The screen the wizard's Continue shows next; null on the last screen or off the wizard. */

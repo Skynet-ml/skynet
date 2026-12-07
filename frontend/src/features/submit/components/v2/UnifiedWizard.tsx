@@ -250,8 +250,10 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   const pricing =
     !w.costSettled &&
     (beforeMetric || (LIMIT_SCREENS as readonly string[]).includes(visibleScreen));
-  const [waitingOn, setWaitingOn] = useState<string | null>(null);
-  if (waitingOn !== null && waitingOn !== visibleScreen) setWaitingOn(null);
+  // ``agent``: the agent's own Continue started the wait, so the agent panel
+  // keeps its move mark until the move lands.
+  const [waitingOn, setWaitingOn] = useState<{ screen: string; agent: boolean } | null>(null);
+  if (waitingOn !== null && waitingOn.screen !== visibleScreen) setWaitingOn(null);
   // A repository run's ascent.toml must parse before the user leaves the
   // code screen. The server holds the agent's own moves on the same check.
   const setupText =
@@ -273,9 +275,6 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
     setupTextRef.current = setupText;
   });
   const checkingSetup = useRef(false);
-  // State beside the ref: the agent panel must see a held move, and a ref
-  // does not render.
-  const [checkingSetupFile, setCheckingSetupFile] = useState(false);
   // Runs ``then`` only once the file on the code screen parses.
   const gateSetup = useCallback(
     (then: () => void) => {
@@ -289,7 +288,6 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
       }
       if (checkingSetup.current) return;
       checkingSetup.current = true;
-      setCheckingSetupFile(true);
       const screen = visibleScreen;
       const run = (text: string): Promise<void> => {
         if (!text.trim()) {
@@ -330,7 +328,6 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
         .catch(() => setupToast(msg("submit.setup_check.unavailable")))
         .finally(() => {
           checkingSetup.current = false;
-          setCheckingSetupFile(false);
         });
     },
     [setupText, visibleScreen, noContract],
@@ -345,7 +342,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
     (checkSetup: boolean) => {
       if (!inputsOpen) return;
       if (pricing) {
-        setWaitingOn(visibleScreen);
+        setWaitingOn({ screen: visibleScreen, agent: !checkSetup });
         return;
       }
       const choice = { uncapped: budgetUncapped, limit: maxCostCents, balance };
@@ -521,7 +518,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   useEffect(() => {
     setScreenIssue?.(blockedText);
   }, [blockedText, setScreenIssue]);
-  const moveHeld = waitingOn !== null || checkingSetupFile;
+  const moveHeld = waitingOn?.agent ?? false;
   useEffect(() => {
     setMoveHeld?.(moveHeld);
   }, [moveHeld, setMoveHeld]);

@@ -453,10 +453,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (nav) {
         screenOpeningRef.current = nav.action === "back" && nav.request ? nav.request : null;
         if (wizardCtx.wizardInPane) {
-          // A plain continue's ``to`` is a turn-start guess that the turn's writes
-          // can change; only a back or a jump names the screen for sure.
-          const to = nav.action === "back" ? nav.screen : nav.jump ? (nav.to ?? null) : null;
-          paneMoveRef.current = { to };
+          // Only a back names the screen for sure: a continue's ``to`` is a
+          // turn-start guess, and a jump can fall back to a plain continue.
+          paneMoveRef.current = { to: nav.action === "back" ? nav.screen : null };
         }
         wizardCtx.navigateScreen(nav);
       }
@@ -879,9 +878,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     else if (opensWithKickoff(paneScreen)) setKickoffScreen(paneScreen);
   }, [paneScreen, sendToAgent]);
   // A move the wizard refused leaves no screen change. Its mark ends with the
-  // turn, so a later move by the user does not answer for it. A move the
-  // wizard still holds (pricing or the setup file check) keeps its mark: it
-  // may land after the turn ends.
+  // turn, so a later move by the user does not answer for it. An agent move
+  // the wizard still holds while pricing loads keeps its mark: it may land
+  // after the turn ends.
   const moveHeld = wizardCtx?.moveHeld ?? false;
   React.useEffect(() => {
     if (activeBusy || moveHeld || !paneMoveRef.current) return;
