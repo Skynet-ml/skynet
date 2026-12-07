@@ -139,35 +139,38 @@ async function renderChat(search = "") {
     root.render(
       <AppRouterContext.Provider value={router as never}>
         <PathnameContext.Provider value="/chat">
-        <SearchParamsContext.Provider value={new URLSearchParams(search) as never}>
-          <SessionProvider
-            session={{ user: { name: "Test User", email: "t@example.test" }, expires: "2099-01-01" }}
-            refetchOnWindowFocus={false}
-          >
-            <BalanceProvider>
-              <ByokKeysProvider>
-                <UserPrefsProvider>
-                  <LocaleProvider initialLocale="en">
-                  <ThemeProvider>
-                  <TooltipProvider>
-                    <ExperienceProvider>
-                      <SettingsModalProvider>
-                      <WizardStateProvider>
-                        <GeneralistPanelProvider>
-                          <ChatPage />
-                          <GeneralistPanel />
-                        </GeneralistPanelProvider>
-                      </WizardStateProvider>
-                      </SettingsModalProvider>
-                    </ExperienceProvider>
-                  </TooltipProvider>
-                  </ThemeProvider>
-                  </LocaleProvider>
-                </UserPrefsProvider>
-              </ByokKeysProvider>
-            </BalanceProvider>
-          </SessionProvider>
-        </SearchParamsContext.Provider>
+          <SearchParamsContext.Provider value={new URLSearchParams(search) as never}>
+            <SessionProvider
+              session={{
+                user: { name: "Test User", email: "t@example.test" },
+                expires: "2099-01-01",
+              }}
+              refetchOnWindowFocus={false}
+            >
+              <BalanceProvider>
+                <ByokKeysProvider>
+                  <UserPrefsProvider>
+                    <LocaleProvider initialLocale="en">
+                      <ThemeProvider>
+                        <TooltipProvider>
+                          <ExperienceProvider>
+                            <SettingsModalProvider>
+                              <WizardStateProvider>
+                                <GeneralistPanelProvider>
+                                  <ChatPage />
+                                  <GeneralistPanel />
+                                </GeneralistPanelProvider>
+                              </WizardStateProvider>
+                            </SettingsModalProvider>
+                          </ExperienceProvider>
+                        </TooltipProvider>
+                      </ThemeProvider>
+                    </LocaleProvider>
+                  </UserPrefsProvider>
+                </ByokKeysProvider>
+              </BalanceProvider>
+            </SessionProvider>
+          </SearchParamsContext.Provider>
         </PathnameContext.Provider>
       </AppRouterContext.Provider>,
     ),
@@ -206,7 +209,8 @@ void test("a chat's Setup tab keeps the chat and its messages on view", async ()
   const turns: string[] = [];
   answer = (url, init) => {
     const { pathname } = new URL(url);
-    if (typeof init?.body === "string" && init.body.includes('"user_message"')) turns.push(pathname);
+    if (typeof init?.body === "string" && init.body.includes('"user_message"'))
+      turns.push(pathname);
     if (pathname.endsWith("/wizard/setup-draft/lock"))
       return { held: true, holder: null, agent: false, expires_at: null };
     if ((init?.method ?? "GET") !== "GET") return undefined;
@@ -220,7 +224,8 @@ void test("a chat's Setup tab keeps the chat and its messages on view", async ()
         pane_tabs: { tabs: [{ id: "setup", kind: "setup" }], active: "setup" },
       };
     if (pathname.endsWith("/agent/conversations")) return [chat];
-    if (pathname.endsWith("/wizard/setup-draft")) return { revision: 1, changed: true, draft: null };
+    if (pathname.endsWith("/wizard/setup-draft"))
+      return { revision: 1, changed: true, draft: null };
     return undefined;
   };
   const { container, root } = await renderChat("chat=chat-1");
@@ -241,7 +246,10 @@ void test("a chat's Setup tab keeps the chat and its messages on view", async ()
     const text = container.textContent ?? "";
     assert.match(text, /The setup draft is ready to review/, "the chat's messages stay on view");
     assert.doesNotMatch(text, /Hi, how can I help\?/, "no blank new chat replaces the chat");
-    assert.ok(container.querySelector('[data-tutorial="submit-wizard"]'), "the Setup tab shows the wizard");
+    assert.ok(
+      container.querySelector('[data-tutorial="submit-wizard"]'),
+      "the Setup tab shows the wizard",
+    );
   } finally {
     await React.act(async () => root.unmount());
     answer = () => undefined;

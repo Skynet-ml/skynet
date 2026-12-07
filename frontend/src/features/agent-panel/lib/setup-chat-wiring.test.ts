@@ -1103,3 +1103,89 @@ test("a dataset card that left the draft unsent reopens its tool card (SKY-780)"
   // The new key remounts the card, so it shows its picker again.
   assert.equal(source(panel).match(/key=\{`\$\{call\.id\}:\$\{reopenedCards\[call\.id\] \?\? 0\}`\}/g)?.length, 2);
 });
+
+// SKY-1160: in a chat's Setup tab, the agent's own screen move sends the
+// chat its next turn (the back request or the new screen's kickoff), as in
+// /submit; a move the user makes there sends nothing.
+function paneMove(options: { from: string; to: string; nav: unknown; userMove?: boolean }) {
+  const refs = {
+    paneMoveRef: { current: null as unknown },
+    screenOpeningRef: { current: null as string | null },
+    paneScreenRef: { current: options.from as string | null },
+    kickedScreensRef: { current: new Set<string>() },
+  };
+  const log: unknown[][] = [];
+  if (!options.userMove) {
+    const handle = expression(panel, "handleToolEnd", {
+      ...refs,
+      parseAgentNavigation: () => null, opensSetup, setupHandoffRef: { current: null },
+      router: { push: () => {} }, SUBMIT_TOOLS: new Set(),
+      wizardCtx: { wizardScreen: options.from, wizardInPane: true, navigateScreen: () => {} },
+      extractWizardPatch: () => ({}), parseScreenNav: () => options.nav,
+      paneTabAction: () => null, openPaneTab: () => {}, requestSetupLaunch: () => {},
+    });
+    handle({ id: "t1", tool: "go_back_to_screen", status: "ok", result: {} }, { isActive: true, conversationId: "c1" });
+  }
+  const tree = ts.createSourceFile(panel, source(panel), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let found: ts.Node | undefined;
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isCallExpression(node) && node.expression.getText(tree) === "React.useEffect" &&
+      node.arguments[0]?.getText(tree).includes("paneScreenRef.current = paneScreen")
+    ) found = node.arguments[0];
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  assert.ok(found, "pane screen effect");
+  const context: Record<string, unknown> = {
+    ...refs, paneScreen: options.to, backRequest, opensWithKickoff,
+    sendToAgent: (text: string, _files: unknown, opts: unknown) => log.push(["send", text, opts]),
+    setKickoffScreen: (screen: string) => log.push(["kickoff", screen]),
+  };
+  const code = ts.transpileModule(`(${found!.getText(tree)})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  new Function(...Object.keys(context), `return ${code}`)(...Object.values(context))();
+  return log;
+}
+
+test("in a chat's Setup tab, the agent's go_back_to_screen sends the hidden back request to the chat", () => {
+  const nav = { action: "back", from: "eval", screen: "brief", request: "change the metric" };
+  assert.deepEqual(paneMove({ from: "eval", to: "brief", nav }), [
+    ["send", backRequest("change the metric"), { hidden: true }],
+  ]);
+});
+
+test("in a chat's Setup tab, the agent's continue gives the new screen its kickoff", () => {
+  const nav = { action: "continue", from: "brief", to: "eval" };
+  assert.deepEqual(paneMove({ from: "brief", to: "eval", nav }), [["kickoff", "eval"]]);
+});
+
+test("in a chat's Setup tab, a screen move by the user, or to another screen than the agent's, sends nothing", () => {
+  assert.deepEqual(paneMove({ from: "brief", to: "eval", nav: null, userMove: true }), []);
+  const nav = { action: "back", from: "eval", screen: "brief", request: "x" };
+  assert.deepEqual(paneMove({ from: "eval", to: "data", nav }), []);
+});
+
+test("the kickoff for a screen of a chat's Setup tab goes out, though no /submit screen shows", () => {
+  const tree = ts.createSourceFile(panel, source(panel), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let found: ts.Node | undefined;
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isCallExpression(node) && node.expression.getText(tree) === "React.useEffect" &&
+      node.arguments[0]?.getText(tree).includes("sendToAgent(SCREEN_KICKOFF")
+    ) found = node.arguments[0];
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  assert.ok(found, "kickoff effect");
+  const sent: unknown[][] = [];
+  const context: Record<string, unknown> = {
+    kickoffScreen: "eval", shownScreen: null, wizardCtx: { wizardScreen: "eval", wizardInPane: true },
+    cloned: false, userSpoke: false, panelDock: "side", activeBusy: false, backgroundBusy: false,
+    compacting: false, setKickoffScreen: () => {}, kickedScreensRef: { current: new Set() },
+    kickoffTurnRef: { current: null }, liveChatRef: { current: { messages: [] } }, SCREEN_KICKOFF,
+    sendToAgent: (text: string, _files: unknown, opts: unknown) => sent.push([text, opts]),
+  };
+  const code = ts.transpileModule(`(${found!.getText(tree)})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  new Function(...Object.keys(context), `return ${code}`)(...Object.values(context))();
+  assert.deepEqual(sent, [[SCREEN_KICKOFF, { hidden: true }]]);
+});

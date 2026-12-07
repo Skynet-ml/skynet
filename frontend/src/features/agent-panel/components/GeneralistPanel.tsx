@@ -285,6 +285,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const setupMessagesRef = React.useRef<AgentMessage[]>([]);
   const screenOpeningRef = React.useRef<string | null>(null);
   const shownScreenRef = React.useRef<string | null>(null);
+  // The Setup tab's screen. Only the agent's own move there sends it a turn:
+  // a user who moves the tab's wizard has not asked the agent for anything.
+  const paneScreen = wizardCtx?.wizardInPane ? wizardCtx.wizardScreen : null;
+  const paneScreenRef = React.useRef(paneScreen);
+  const paneMoveRef = React.useRef<{ to: string | null } | null>(null);
   const kickedScreensRef = React.useRef(new Set<string>());
   // Counts each setup chat opening, so a late server load can tell it is stale.
   const setupRunRef = React.useRef(0);
@@ -447,6 +452,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       const nav = ev.status === "ok" ? parseScreenNav(ev.result) : null;
       if (nav) {
         screenOpeningRef.current = nav.action === "back" && nav.request ? nav.request : null;
+        if (wizardCtx.wizardInPane) {
+          paneMoveRef.current = { to: nav.action === "back" ? nav.screen : (nav.to ?? null) };
+        }
         wizardCtx.navigateScreen(nav);
       }
     },
@@ -857,12 +865,29 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // every turn to finish: two turns running tool calls at once left one of
   // them hanging on a call that never returned. A cloned run arrives filled
   // in, so its agent stays silent until the user writes to it.
+  React.useEffect(() => {
+    const from = paneScreenRef.current;
+    paneScreenRef.current = paneScreen;
+    if (from === paneScreen) return;
+    const move = paneMoveRef.current;
+    paneMoveRef.current = null;
+    if (!move || from === null || paneScreen === null) return;
+    // A move the server refused leaves the mark, and a later move by the user
+    // to another screen must not answer for it.
+    if (move.to !== null && move.to !== paneScreen) return;
+    const opening = screenOpeningRef.current;
+    screenOpeningRef.current = null;
+    if (opening) sendToAgent(backRequest(opening), undefined, { hidden: true });
+    else if (!kickedScreensRef.current.has(paneScreen) && opensWithKickoff(paneScreen)) {
+      setKickoffScreen(paneScreen);
+    }
+  }, [paneScreen, sendToAgent]);
   const cloned = searchParams.has("clone");
   const userSpoke = agent.messages.some((m) => m.role === "user" && !m.hidden);
   const backgroundBusy = agent.backgroundBusyCount > 0;
   React.useEffect(() => {
     if (kickoffScreen === null) return;
-    if (kickoffScreen !== shownScreen || (cloned && !userSpoke)) {
+    if (kickoffScreen !== (wizardCtx?.wizardScreen ?? null) || (cloned && !userSpoke)) {
       setKickoffScreen(null);
       return;
     }
@@ -877,7 +902,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     sendToAgent(SCREEN_KICKOFF, undefined, { hidden: true });
   }, [
     kickoffScreen,
-    shownScreen,
+    wizardCtx?.wizardScreen,
     cloned,
     userSpoke,
     panelDock,
