@@ -45,6 +45,7 @@ import {
   RunLifecycleCard,
   SettingsListCard,
   SettingValuesCard,
+  SetupCard,
   SetupCheckCard,
   StatusCountsCard,
   ToolCardBoundary,
@@ -682,7 +683,7 @@ const RENDERERS: Record<string, ToolRenderer> = {
     summary: (call) => argStr(call, "kind") || null,
   },
   start_optimization: {
-    card: (call) => <ChatTabCard call={call} />,
+    card: (call) => <SetupCard call={call} />,
     summary: (call) => argStr(call, "clone_from") || null,
   },
   launch_optimization: { card: (call) => <ChatTabCard call={call} /> },

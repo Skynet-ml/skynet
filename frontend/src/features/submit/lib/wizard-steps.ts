@@ -56,3 +56,18 @@ export function canEnterStep(
     nav.issueOf(nav.current) === null
   );
 }
+
+/**
+ * Count the steps the Setup tab stepper shows as done, for the chat's setup
+ * card (SKY-1164): each step before the step on view that has no issue, as
+ * `WizardStepper` marks them. A step the user is on, or left with Back,
+ * does not count.
+ */
+export function countDoneSteps(
+  steps: readonly WizardStageId[],
+  current: WizardStageId,
+  issueOf: (step: WizardStageId) => string | null,
+): number {
+  const at = Math.max(0, steps.indexOf(current));
+  return steps.filter((step, index) => index < at && issueOf(step) === null).length;
+}

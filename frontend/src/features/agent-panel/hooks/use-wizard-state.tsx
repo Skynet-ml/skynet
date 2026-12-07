@@ -40,10 +40,15 @@ interface WizardStateContextValue {
    * unscoped.
    */
   wizardScreen: string | null;
-  setWizardScreen: (screen: string | null) => void;
+  /** The screen on view comes from a chat's Setup tab, not from the /submit page. */
+  wizardInPane: boolean;
+  setWizardScreen: (screen: string | null, pane?: boolean) => void;
   /** What the Continue button refuses on the screen on view; null when it is open. */
   screenIssue: string | null;
   setScreenIssue: (issue: string | null) => void;
+  /** The wizard holds the agent's own Continue until pricing loads. */
+  moveHeld: boolean;
+  setMoveHeld: (held: boolean) => void;
   /** The screen the wizard's Continue shows next; null on the last screen or off the wizard. */
   nextScreen: string | null;
   setNextScreen: (screen: string | null) => void;
@@ -110,6 +115,12 @@ interface WizardStateContextValue {
   /** The draft's files as the Changes pane holds them; null while no pane is mounted. */
   draftFiles: DraftFiles | null;
   setDraftFiles: (files: DraftFiles | null) => void;
+  /** The chat setup's title, step progress and budget, for the chat's setup card; null with no chat setup. */
+  setupSummary: SetupSummary | null;
+  setSetupSummary: (summary: SetupSummary | null) => void;
+  /** Bumped when the agent's start writes the chat's draft; the wizard reads the draft again. */
+  setupStartTick: number;
+  noteSetupStart: () => void;
   /** Comments on diff lines that wait for the next message. */
   lineComments: readonly LineComment[];
   addLineComment: (comment: LineComment) => void;
@@ -119,6 +130,20 @@ interface WizardStateContextValue {
   /** Move a file's comments to new line numbers after a write moves its lines. */
   moveLineComments: (path: string, to: (line: number) => number) => void;
   clearLineComments: () => void;
+}
+
+/** A chat setup as its card in the chat shows it (SKY-1164). */
+export interface SetupSummary {
+  /** The setup's name; empty until the user or the agent names it. */
+  title: string;
+  /** The steps the Setup tab stepper shows as done: each step before the one on view that has no issue. */
+  done: number;
+  /** The steps the Setup tab stepper shows. */
+  total: number;
+  /** The run's spending limit; null when the setup has no limit or the limit is unknown. */
+  budgetCents: number | null;
+  /** The user chose no limit. */
+  budgetUncapped: boolean;
 }
 
 /** Read the draft's files, or write a turn's edits back to one side, as Undo and Reapply do. */
@@ -168,8 +193,21 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
   const [pulseTick, setPulseTick] = React.useState(0);
   const [pulseKeys, setPulseKeys] = React.useState<readonly string[]>([]);
   const agentWrittenRef = React.useRef<Set<string>>(new Set());
-  const [wizardScreen, setWizardScreen] = React.useState<string | null>(null);
+  // One state for the screen and its frame: a reader never sees a new screen
+  // with the old frame's flag (SKY-1160).
+  const [shownWizard, setShownWizard] = React.useState<{ screen: string | null; pane: boolean }>({
+    screen: null,
+    pane: false,
+  });
+  const wizardScreen = shownWizard.screen;
+  const wizardInPane = shownWizard.pane;
+  const setWizardScreen = React.useCallback((screen: string | null, pane = false) => {
+    setShownWizard((prev) =>
+      prev.screen === screen && prev.pane === pane ? prev : { screen, pane },
+    );
+  }, []);
   const [screenIssue, setScreenIssue] = React.useState<string | null>(null);
+  const [moveHeld, setMoveHeld] = React.useState(false);
   const [nextScreen, setNextScreen] = React.useState<string | null>(null);
   const [reopenedScreen, setReopenedScreen] = React.useState<string | null>(null);
   const [restoredSetup, setRestoredSetup] = React.useState(false);
@@ -209,6 +247,17 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
   const [repoPaths, setRepoPaths] = React.useState<readonly string[] | null>(null);
   const [chatFloat, setChatFloat] = React.useState<ChatFloat | null>(null);
   const [draftFiles, setDraftFiles] = React.useState<DraftFiles | null>(null);
+  const [setupSummary, setSetupSummaryState] = React.useState<SetupSummary | null>(null);
+  // The wizard publishes on each render, so an equal summary keeps the old object and renders nothing.
+  const setSetupSummary = React.useCallback((next: SetupSummary | null) => {
+    setSetupSummaryState((prev) =>
+      prev && next && (Object.keys(next) as Array<keyof SetupSummary>).every((k) => prev[k] === next[k])
+        ? prev
+        : next,
+    );
+  }, []);
+  const [setupStartTick, setSetupStartTick] = React.useState(0);
+  const noteSetupStart = React.useCallback(() => setSetupStartTick((t) => t + 1), []);
   const [lineComments, setLineComments] = React.useState<readonly LineComment[]>([]);
   const addLineComment = React.useCallback((comment: LineComment) => {
     setLineComments((prev) => [...prev, comment]);
@@ -366,9 +415,12 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       clearField,
       reset,
       wizardScreen,
+      wizardInPane,
       setWizardScreen,
       screenIssue,
       setScreenIssue,
+      moveHeld,
+      setMoveHeld,
       nextScreen,
       setNextScreen,
       setScreenNavigator,
@@ -401,6 +453,10 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       setChatFloat,
       draftFiles,
       setDraftFiles,
+      setupSummary,
+      setSetupSummary,
+      setupStartTick,
+      noteSetupStart,
       lineComments,
       addLineComment,
       removeLineComment,
@@ -418,7 +474,10 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       clearField,
       reset,
       wizardScreen,
+      wizardInPane,
+      setWizardScreen,
       screenIssue,
+      moveHeld,
       nextScreen,
       setScreenNavigator,
       navigateScreen,
@@ -442,6 +501,10 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       repoPaths,
       chatFloat,
       draftFiles,
+      setupSummary,
+      setSetupSummary,
+      setupStartTick,
+      noteSetupStart,
       lineComments,
       addLineComment,
       removeLineComment,

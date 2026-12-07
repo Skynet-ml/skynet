@@ -77,6 +77,9 @@ class StartOptimizationRequest(BaseModel):
     clone_from: str | None = Field(
         default=None, max_length=64, description="An optimization id whose settings fill the setup."
     )
+    replace: bool = Field(
+        default=False, description="Let clone_from replace the chat's setup in progress. Ask the user first."
+    )
 
 
 # The body of ``POST /agent/optimization/launch``.
@@ -683,14 +686,15 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
         """Open the chat's Setup tab. With clone_from (an optimization id) the setup takes that run's settings. Nothing runs yet.
 
         Args:
-            req: The chat and the optional run to clone.
+            req: The chat, the optional run to clone and whether the clone
+                may replace a setup in progress.
             user: The caller.
 
         Returns:
-            ``{"status": "queued", "tab": {"kind": "setup", ...}}``, or
+            ``{"status": "queued", "tab": {"kind": "setup", "preview": True, ...}}``, or
             ``{"status": "error", "code": ...}`` for a chat or a run the
-            caller cannot read, a full storage budget, or a setup too large
-            to store.
+            caller cannot read, a clone over a setup in progress without
+            ``replace``, a full storage budget, or a setup too large to store.
         """
         if not owns_chat(job_store.engine, user.username, req.conversation_id):
             return _error("chat_not_found")
@@ -705,13 +709,17 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
             try:
                 lock_setup_draft_row(session, user.username, req.conversation_id)
                 previous = setup_draft.load_chat_setup_draft(session, user.username, req.conversation_id)
+                current = draft_wizard_state(previous)
                 if cloned is not None:
+                    # Start asks no approval, so a clone must not erase the user's work unasked (SKY-1164).
+                    if not req.replace and current is not None and current != initial_wizard_state():
+                        return _error("setup_in_progress")
                     state = cloned
-                elif draft_wizard_state(previous) is None:
+                elif current is None:
                     state = initial_wizard_state()
                 else:
                     # The chat's setup in progress stays as it is.
-                    return _queued_tab("setup")
+                    return _queued_tab("setup", preview=True)
                 draft = setup_draft_payload(user.username, state, previous)
                 setup_draft.save_chat_setup_draft(
                     session, user.username, req.conversation_id, draft, job_store=job_store
@@ -724,7 +732,8 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
                     raise
                 return _error(code)
             session.commit()
-        return _queued_tab("setup")
+        # The chat shows a card for the setup, so the tab opens as a preview, as an artifact's does (SKY-1164).
+        return _queued_tab("setup", preview=True)
 
     @router.post(
         "/agent/optimization/launch",

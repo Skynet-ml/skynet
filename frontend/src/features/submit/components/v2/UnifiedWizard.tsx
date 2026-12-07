@@ -41,6 +41,7 @@ import {
 import { draftReadOnly } from "../../lib/setup-draft-sync";
 import { stepPages } from "../../lib/wizard-pages";
 import { WIZARD_V2_STEPS, type WizardStepId } from "../../lib/wizard-v2";
+import { setupSummaryOf } from "../../lib/setup-summary";
 import { WIZARD_STAGE, canMoveForward } from "../../lib/wizard-steps";
 import { SubmitNav } from "../SubmitNav";
 import { SubmitSplash } from "../SubmitSplash";
@@ -250,8 +251,10 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   const pricing =
     !w.costSettled &&
     (beforeMetric || (LIMIT_SCREENS as readonly string[]).includes(visibleScreen));
-  const [waitingOn, setWaitingOn] = useState<string | null>(null);
-  if (waitingOn !== null && waitingOn !== visibleScreen) setWaitingOn(null);
+  // ``agent``: the agent's own Continue started the wait, so the agent panel
+  // keeps its move mark until the move lands.
+  const [waitingOn, setWaitingOn] = useState<{ screen: string; agent: boolean } | null>(null);
+  if (waitingOn !== null && waitingOn.screen !== visibleScreen) setWaitingOn(null);
   // A repository run's ascent.toml must parse before the user leaves the
   // code screen. The server holds the agent's own moves on the same check.
   const setupText =
@@ -340,7 +343,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
     (checkSetup: boolean) => {
       if (!inputsOpen) return;
       if (pricing) {
-        setWaitingOn(visibleScreen);
+        setWaitingOn({ screen: visibleScreen, agent: !checkSetup });
         return;
       }
       const choice = { uncapped: budgetUncapped, limit: maxCostCents, balance };
@@ -478,6 +481,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   const wizardCtx = useWizardStateOptional();
   const setWizardScreen = wizardCtx?.setWizardScreen;
   const setScreenIssue = wizardCtx?.setScreenIssue;
+  const setMoveHeld = wizardCtx?.setMoveHeld;
   const setScreenNavigator = wizardCtx?.setScreenNavigator;
   const setNextScreen = wizardCtx?.setNextScreen;
   const blockedIssue = w.stepIssue("inputs");
@@ -510,11 +514,15 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   // Layout effects: the agent's go-back can arrive right after a Continue,
   // and it must not see the screen before it.
   useLayoutEffect(() => {
-    setWizardScreen?.(visibleScreen);
-  }, [visibleScreen, setWizardScreen]);
+    setWizardScreen?.(visibleScreen, pane);
+  }, [visibleScreen, pane, setWizardScreen]);
   useEffect(() => {
     setScreenIssue?.(blockedText);
   }, [blockedText, setScreenIssue]);
+  const moveHeld = waitingOn?.agent ?? false;
+  useEffect(() => {
+    setMoveHeld?.(moveHeld);
+  }, [moveHeld, setMoveHeld]);
   useLayoutEffect(() => {
     setNextScreen?.(nextScreen);
   }, [nextScreen, setNextScreen]);
@@ -532,10 +540,11 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
     () => () => {
       setWizardScreen?.(null);
       setScreenIssue?.(null);
+      setMoveHeld?.(false);
       setNextScreen?.(null);
       setScreenNavigator?.(null);
     },
-    [setWizardScreen, setScreenIssue, setNextScreen, setScreenNavigator],
+    [setWizardScreen, setScreenIssue, setMoveHeld, setNextScreen, setScreenNavigator],
   );
 
   useEffect(() => {
@@ -685,6 +694,31 @@ export function ChatSetup({ launches, onLaunched }: { launches: number; onLaunch
 }
 
 /**
+ * Give the chat's setup card the setup's title, step progress and budget
+ * (SKY-1164). The chat thread renders outside this provider, so the summary
+ * goes through the shared wizard state.
+ */
+function SetupSummaryPublisher() {
+  const publish = useWizardStateOptional()?.setSetupSummary;
+  const { state, steps, stepIssue, maxCostCents, budgetUncapped, draft } = useWizardV2Shell();
+  const summary = setupSummaryOf({
+    stored: draft.stored,
+    syncing: draft.syncing,
+    title: state.meta.name,
+    steps,
+    current: state.step,
+    stepIssue,
+    maxCostCents,
+    budgetUncapped,
+  });
+  useEffect(() => {
+    publish?.(summary);
+  });
+  useEffect(() => () => publish?.(null), [publish]);
+  return null;
+}
+
+/**
  * The wizard state of one chat, above the chat's pane, so a tab switch keeps it.
  *
  * Args:
@@ -710,6 +744,7 @@ export function ChatSetupProvider({
     <ChatSetupContext.Provider value={chat}>
       <ExecutionBudgetProvider>
         <WizardV2Provider accountId={accountId} conversationId={conversationId} cloneId={cloneId}>
+          <SetupSummaryPublisher />
           {children}
         </WizardV2Provider>
       </ExecutionBudgetProvider>

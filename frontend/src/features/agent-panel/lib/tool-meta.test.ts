@@ -21,7 +21,7 @@ registerHooks({
   },
 });
 
-const { getToolMeta, getToolTitle } = await import("./tool-meta.ts");
+const { TOOL_META, getToolMeta, getToolTitle } = await import("./tool-meta.ts");
 
 const catalogs = ["en", "he"].map(
   (locale) =>
@@ -53,11 +53,8 @@ test("the screen moves' rows keep their receipt titles", () => {
   assert.equal(getToolTitle("go_back_to_screen"), "agent.screen_nav.back_running");
 });
 
-test("the chat's optimization tools ask with their own cards, and open_tab has a title (SKY-1149)", () => {
-  const cases = [
-    ["start_optimization", "info", "FlowArrow"],
-    ["launch_optimization", "warning", "RocketLaunch"],
-  ] as const;
+test("the chat's launch asks with its own card, and open_tab and start have titles (SKY-1149, SKY-1164)", () => {
+  const cases = [["launch_optimization", "warning", "RocketLaunch"]] as const;
   for (const [tool, severity, icon] of cases) {
     const meta = getToolMeta(tool);
     const prefix = `agent.tool.${tool}`;
@@ -71,6 +68,11 @@ test("the chat's optimization tools ask with their own cards, and open_tab has a
     }
   }
   assert.equal(getToolTitle("open_tab"), "agent.tool.open_tab.title");
+  // A start asks nothing, so it has only a title and an icon (SKY-1164).
+  assert.equal(getToolTitle("start_optimization"), "agent.tool.start_optimization.title");
+  assert.equal(getToolMeta("start_optimization").icon, "FlowArrow");
+  assert.equal(TOOL_META.start_optimization, undefined);
+  for (const catalog of catalogs) assert.ok(catalog["agent.tool.start_optimization.title"]);
   assert.equal(getToolMeta("open_tab").icon, "ArrowSquareOut");
   for (const catalog of catalogs) assert.ok(catalog["agent.tool.open_tab.title"]);
 });
