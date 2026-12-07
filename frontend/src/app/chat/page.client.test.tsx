@@ -1,7 +1,7 @@
 /*
  * node --test cannot load .tsx, so page.render.test.ts runs this file
  * through jiti inside `npm run test:unit`. To run it by hand from frontend/:
- * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
+ * node --test src/app/chat/page.render.test.ts
  */
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
