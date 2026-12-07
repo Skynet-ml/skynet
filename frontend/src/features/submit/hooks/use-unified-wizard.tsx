@@ -151,6 +151,78 @@ import {
 const ASCENT_TOML = "ascent.toml";
 // The contract check waits this long after the last edit, so typing sends one check.
 const CONTRACT_CHECK_DELAY_MS = 400;
+// A stalled check must not hold a launch for ever; UnifiedWizard's setup check uses the same limit.
+const CONTRACT_CHECK_TIMEOUT_MS = 15_000;
+
+/** The commands that the contract check found in one contract text. */
+interface CheckedContract {
+  text: string;
+  command: readonly string[] | null;
+  proposer: readonly string[] | null;
+}
+
+/**
+ * Check a contract text, with a time limit.
+ *
+ * Args:
+ *   text: The ascent.toml text.
+ *   signal: Stops the check when the text changes or the screen goes.
+ *
+ * Returns:
+ *   The text's metric and proposer commands, with none when the check failed
+ *   or took too long, or null when the caller stopped the check.
+ */
+async function checkContract(text: string, signal: AbortSignal): Promise<CheckedContract | null> {
+  const limit = new AbortController();
+  const stop = () => limit.abort();
+  signal.addEventListener("abort", stop);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      limit.abort();
+      reject(new Error("timeout"));
+    }, CONTRACT_CHECK_TIMEOUT_MS);
+  });
+  try {
+    const result = await Promise.race([checkAscentToml(text, limit.signal), timedOut]);
+    if (signal.aborted) return null;
+    const command = result.ok ? (result.metric_command ?? null) : null;
+    const proposer = result.ok ? (result.proposer_command ?? null) : null;
+    return {
+      text,
+      command: command?.length ? command : null,
+      proposer: proposer?.length ? proposer : null,
+    };
+  } catch {
+    // With no answer the wizard asks for metric.py, as for a contract with no command.
+    return signal.aborted ? null : { text, command: null, proposer: null };
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
+  }
+}
+
+/**
+ * Decide what a launch that waits for the contract check does now.
+ *
+ * Args:
+ *   held: The contract text when the user pressed Run, or null with no launch.
+ *   contract: The contract text now.
+ *   pending: The check of the text now has not answered yet.
+ *
+ * Returns:
+ *   "launch" once the text the user ran is checked, "cancel" when the text
+ *   changed after Run, "wait" while the check runs, else "none".
+ */
+function heldLaunchStep(
+  held: string | null,
+  contract: string,
+  pending: boolean,
+): "none" | "wait" | "launch" | "cancel" {
+  if (held === null) return "none";
+  if (held !== contract) return "cancel";
+  return pending ? "wait" : "launch";
+}
 /** The draft's repository files other than ascent.toml, or undefined when there are none. */
 function otherFiles(files: Readonly<Record<string, string>>): Record<string, string> | undefined {
   const rest = Object.entries(files).filter(([path]) => path !== ASCENT_TOML);
@@ -703,32 +775,14 @@ export function WizardV2Provider({
   const contract = state.task.repo
     ? contractText(state.workspace.files[ASCENT_TOML], repoContract)
     : "";
-  const [checkedContract, setCheckedContract] = useState<{
-    text: string;
-    command: readonly string[] | null;
-    proposer: readonly string[] | null;
-  } | null>(null);
+  const [checkedContract, setCheckedContract] = useState<CheckedContract | null>(null);
   useEffect(() => {
     if (!contract.trim()) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      checkAscentToml(contract, controller.signal)
-        .then((result) => {
-          if (controller.signal.aborted) return;
-          const command = result.ok ? (result.metric_command ?? null) : null;
-          const proposer = result.ok ? (result.proposer_command ?? null) : null;
-          setCheckedContract({
-            text: contract,
-            command: command?.length ? command : null,
-            proposer: proposer?.length ? proposer : null,
-          });
-        })
-        // With no answer the wizard asks for metric.py, as for a contract with no command.
-        .catch(() => {
-          if (!controller.signal.aborted) {
-            setCheckedContract({ text: contract, command: null, proposer: null });
-          }
-        });
+      void checkContract(contract, controller.signal).then((checked) => {
+        if (checked) setCheckedContract(checked);
+      });
     }, CONTRACT_CHECK_DELAY_MS);
     return () => {
       clearTimeout(timer);
@@ -1151,26 +1205,29 @@ export function WizardV2Provider({
 
   // A launch submits the chat's newest draft: the agent or the tab that holds
   // the lease may have saved after this page's last read. The loaded draft
-  // shows on the next render, and the submit runs from that render.
-  const [launchTick, setLaunchTick] = useState(0);
-  const launchedTickRef = useRef(0);
+  // shows on a later render, and the submit runs from that render. It also
+  // waits until the contract text the user ran is checked, so the metric
+  // command judges the files the user ran.
+  const [heldLaunch, setHeldLaunch] = useState<string | null>(null);
   const submit = async () => {
-    if (submittingRef.current || busy) return;
+    if (submittingRef.current || busy || heldLaunch !== null) return;
     const ready = await prepareLaunch();
     if (ready === "syncing") toast.info(msg("submit.setup_tab.loading"));
     // The contract check and the metric command still judge the old files.
     else if (ready === "changed") toast.info(msg("submit.setup_tab.changed"));
     else if (ready === "failed") toast.error(msg("submit.submit_failed"));
-    else setLaunchTick((tick) => tick + 1);
+    else setHeldLaunch(contract);
   };
-  useEffect(() => {
-    // A loaded draft or an edit can change the contract: the launch waits until
-    // its check answers, so the metric command judges the current files.
-    if (launchTick === launchedTickRef.current || contractPending) return;
-    launchedTickRef.current = launchTick;
-    void submitNow();
-    // Runs once per launch, with the state of the render the draft loaded in.
-  }, [launchTick, contractPending]);
+  const settleHeldLaunch = () => {
+    const step = heldLaunchStep(heldLaunch, contract, contractPending);
+    if (step === "none" || step === "wait") return;
+    setHeldLaunch(null);
+    // An edit after Run makes a setup the user did not run: it does not launch.
+    if (step === "cancel") toast.info(msg("submit.setup_tab.changed"));
+    else void submitNow();
+  };
+  // Runs once per launch, with the state of the render the check answered in.
+  useEffect(() => settleHeldLaunch(), [heldLaunch, contract, contractPending]);
 
   // A submit leaves on purpose: the shared agent state starts the next run clean.
   useEffect(
@@ -1585,7 +1642,7 @@ export function WizardV2Provider({
     proposerCommand,
     ensureBudget,
     submit,
-    submitting: submitPhase !== "idle",
+    submitting: submitPhase !== "idle" || heldLaunch !== null,
     runFloor,
     costSettled,
     tokenSource,

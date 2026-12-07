@@ -660,48 +660,152 @@ test("the root deletes the draft of the chat that the agent submits, by its chat
 /** Run the wizard's submit with a given prepareLaunch answer. */
 async function submitWith(ready: string) {
   const toasts: string[] = [];
-  let tick = 0;
+  let held: string | null = null;
   const submit = expression(wizard, "submit", {
     submittingRef: { current: false },
     busy: false,
+    heldLaunch: null,
+    contract: "[metric]",
     prepareLaunch: async () => ready,
     toast: {
       info: (text: string) => toasts.push(`info:${text}`),
       error: (text: string) => toasts.push(`error:${text}`),
     },
     msg: (key: string) => key,
-    setLaunchTick: (next: (tick: number) => number) => {
-      tick = next(tick);
+    setHeldLaunch: (text: string | null) => {
+      held = text;
     },
   });
   await submit();
-  return { toasts, tick };
+  return { toasts, held };
 }
 
 test("a launch whose loaded draft changed the files shows a notice and does not start", async () => {
   assert.deepEqual(await submitWith("changed"), {
     toasts: ["info:submit.setup_tab.changed"],
-    tick: 0,
+    held: null,
   });
-  assert.deepEqual(await submitWith("ready"), { toasts: [], tick: 1 });
+  assert.deepEqual(await submitWith("ready"), { toasts: [], held: "[metric]" });
 });
 
-test("a launch waits until the check of the current contract answers", () => {
+/**
+ * Run the wizard's held launch effect through a list of renders, as React
+ * does: each render's effect sees that render's held text, contract and
+ * check state.
+ */
+function runHeldLaunch(renders: Array<{ contract: string; pending: boolean }>, ranText: string) {
+  const heldLaunchStep = expression(wizard, "heldLaunchStep", {});
+  const events: string[] = [];
+  let held: string | null = ranText;
+  for (const { contract, pending } of renders) {
+    const settle = expression(wizard, "settleHeldLaunch", {
+      heldLaunchStep,
+      heldLaunch: held,
+      contract,
+      contractPending: pending,
+      setHeldLaunch: (next: string | null) => {
+        held = next;
+      },
+      toast: { info: (text: string) => events.push(`${text} at ${contract}`) },
+      msg: (key: string) => key,
+      submitNow: () => events.push(`launch at ${contract}`),
+    });
+    settle();
+  }
+  return { events, held };
+}
+
+test("a held launch fires once, after the text the user ran is checked", () => {
+  assert.deepEqual(
+    runHeldLaunch(
+      [
+        { contract: "a", pending: true },
+        { contract: "a", pending: true },
+        { contract: "a", pending: false },
+        { contract: "a", pending: false },
+      ],
+      "a",
+    ),
+    { events: ["launch at a"], held: null },
+  );
+  // A setup with no contract has nothing to check.
+  assert.deepEqual(runHeldLaunch([{ contract: "", pending: false }], ""), {
+    events: ["launch at "],
+    held: null,
+  });
+});
+
+test("an edit after Run cancels the held launch, and its later check launches nothing", () => {
+  assert.deepEqual(
+    runHeldLaunch(
+      [
+        { contract: "a", pending: true },
+        { contract: "ab", pending: true },
+        { contract: "ab", pending: false },
+      ],
+      "a",
+    ),
+    { events: ["submit.setup_tab.changed at ab"], held: null },
+  );
+});
+
+test("the held launch effect runs on each change, and Run shows busy while it waits", () => {
   const text = source(wizard);
   assert.match(
     text,
-    /const contractPending = Boolean\(contract\.trim\(\)\) && checkedContract\?\.text !== contract;/,
+    /useEffect\(\(\) => settleHeldLaunch\(\), \[heldLaunch, contract, contractPending\]\);/,
   );
-  assert.match(
-    text,
-    /if \(launchTick === launchedTickRef\.current \|\| contractPending\) return;\n\s+launchedTickRef\.current = launchTick;\n\s+void submitNow\(\);/,
-  );
-  assert.match(text, /\}, \[launchTick, contractPending\]\);/);
-  // A failed check still answers for its text, so a launch never waits forever.
-  assert.match(
-    text,
-    /if \(!controller\.signal\.aborted\) \{\n\s+setCheckedContract\(\{ text: contract, command: null, proposer: null \}\);/,
-  );
+  assert.match(text, /submitting: submitPhase !== "idle" \|\| heldLaunch !== null,/);
+});
+
+/** Run the wizard's contract check with a fake server call and a short time limit. */
+function checkWith(check: (text: string, signal: AbortSignal) => Promise<unknown>) {
+  return expression(wizard, "checkContract", {
+    checkAscentToml: check,
+    CONTRACT_CHECK_TIMEOUT_MS: 20,
+  });
+}
+
+test("a check that takes too long answers with no command, so a held launch goes on", async () => {
+  let seen: AbortSignal | undefined;
+  const checkContract = checkWith((_text, signal) => {
+    seen = signal;
+    return new Promise(() => {});
+  });
+  const controller = new AbortController();
+  assert.deepEqual(await checkContract("a", controller.signal), {
+    text: "a",
+    command: null,
+    proposer: null,
+  });
+  assert.equal(seen?.aborted, true, "the time limit stops the request");
+  const heldLaunchStep = expression(wizard, "heldLaunchStep", {});
+  assert.equal(heldLaunchStep("a", "a", false), "launch");
+});
+
+test("a check that the wizard stops gives no answer, and an answer keeps its commands", async () => {
+  const stopped = new AbortController();
+  const stalled = checkWith(() => new Promise(() => {}))("a", stopped.signal);
+  stopped.abort();
+  assert.equal(await stalled, null);
+  const failed = checkWith(async () => {
+    throw new Error("network");
+  });
+  assert.deepEqual(await failed("a", new AbortController().signal), {
+    text: "a",
+    command: null,
+    proposer: null,
+  });
+  const answered = checkWith(async () => ({
+    ok: true,
+    metric_command: ["python", "score.py"],
+    proposer_command: [],
+  }));
+  assert.deepEqual(await answered("a", new AbortController().signal), {
+    text: "a",
+    command: ["python", "score.py"],
+    proposer: null,
+  });
 });
 
 // SKY-631: a chat whose agent opens the setup goes on as the setup chat.
