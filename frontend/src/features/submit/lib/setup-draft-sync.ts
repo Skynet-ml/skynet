@@ -7,9 +7,10 @@ import type {
 } from "@/shared/lib/api";
 import type { OptimizerCatalogResponse, OptimizerChoice } from "@/shared/types/unified-run";
 
+import { limitCleared } from "./budget-limit";
 import { WIZARD_SESSION_KEY, decodeWizardSession, encodeWizardSession } from "./session-state";
 import { computeStepIssue } from "./step-issue";
-import { WIZARD_V2_STEPS, presetEngine, withLevel, type WizardV2State } from "./wizard-v2";
+import { WIZARD_V2_STEPS, presetEngine, withLevel, wizardSteps, type WizardV2State } from "./wizard-v2";
 
 /** The server's draft calls of one chat; the app passes the API client, tests pass fakes. */
 export interface ChatDraftServer {
@@ -274,9 +275,8 @@ function nextSeq(writer: string): number {
  * Args:
  *   state: The agent's setup.
  *   prefs: The user's level (null while it loads), scorer-run cap and engine,
- *     the optimizer catalog, and whether the screen's spending limit is
- *     cleared. Guided keeps the Optimizer step while the agent's setup is
- *     blocked there or the limit is cleared (SKY-450).
+ *     and the optimizer catalog. Guided keeps the Optimizer step while the
+ *     agent's setup is blocked there or its spending limit is cleared (SKY-450).
  *
  * Returns:
  *   The setup with the Settings applied.
@@ -288,7 +288,6 @@ export function withAgentDraftPrefs(
     maxRuns: number | null;
     engine: OptimizerChoice;
     catalog: OptimizerCatalogResponse | null;
-    limitCleared: boolean;
   },
 ): WizardV2State {
   let next = state;
@@ -307,10 +306,16 @@ export function withAgentDraftPrefs(
   }
   if (!prefs.level) return next;
   // Judged on the agent's setup with the engine applied, not on the screen's.
-  const blocked =
-    prefs.limitCleared ||
-    (Boolean(next.inputs.mode) && computeStepIssue(next, "optimizer", prefs.catalog) !== null);
-  return withLevel(next, prefs.level, blocked);
+  const issue =
+    Boolean(next.inputs.mode) && computeStepIssue(next, "optimizer", prefs.catalog) !== null;
+  const o = next.optimizer;
+  const cleared = limitCleared(
+    { uncapped: o.budgetUncapped, limit: o.maxCostCents },
+    o.limitSet ?? false,
+    wizardSteps(next, issue),
+    next.furthestStep,
+  );
+  return withLevel(next, prefs.level, issue || cleared);
 }
 
 /**
@@ -492,9 +497,9 @@ export class ChatDraftSync {
   closed = false;
   /** The last read draft came from the agent: no page save made its revision. */
   agentMade = false;
-  // The revision a launch from this page ran from. This page's later saves
-  // move it along; another client's later write is a new setup.
-  private launched: number | null = null;
+  // The highest seq this instance sent. A draft this page wrote after its
+  // launch, even one whose answer never came, carries a seq at or below it.
+  private topSeq = 0;
   // Saves sent and not answered yet; a save from a closing page builds on them.
   private putsInFlight = 0;
   // Saves whose answer never came (a timeout, a network drop, a closing page's
@@ -585,6 +590,7 @@ export class ChatDraftSync {
     if (this.stale) return "conflict";
     if (this.lock !== null && this.lock !== "edit") return "locked";
     const seq = nextSeq(this.writer);
+    this.topSeq = Math.max(this.topSeq, seq);
     this.putsInFlight += 1;
     try {
       const draft = chatDraftOf(this.account, state);
@@ -607,7 +613,6 @@ export class ChatDraftSync {
         return "conflict";
       }
       this.revision = slot.revision;
-      if (this.launched !== null) this.launched = slot.revision;
       this.sent = state;
       this.agentMade = false;
       // A later lost save (a closing page's) may still land on top of this one.
@@ -642,6 +647,7 @@ export class ChatDraftSync {
       return;
     }
     const seq = nextSeq(this.writer);
+    this.topSeq = Math.max(this.topSeq, seq);
     this.lostSeqs.add(seq);
     const base = this.revision + this.putsInFlight;
     void this.server
@@ -673,44 +679,40 @@ export class ChatDraftSync {
   }
 
   /**
-   * Note that a launch from this page runs from the revision it read last.
-   */
-  markLaunched(): void {
-    this.launched = this.revision;
-  }
-
-  /**
    * Delete the chat's draft after the run started. The delete waits for the
    * saves before it, and no save runs after it. An agent turn holds the
    * edit lease until the turn ends, so a delete that meets it tries again.
-   * It deletes only the launched revision: the one this page launched from
-   * (see markLaunched), else the one its first read finds, as the agent
-   * launched it. A later write by another client is a new setup and stays.
-   * It takes over another tab's lease first; an agent turn's lease stays.
+   * It deletes only the launched revision: the one this page launched from,
+   * else the one its first read finds, as the agent launched it. This page's
+   * own later saves also go. A later write by another client is a new setup
+   * and stays. It takes over another tab's lease first; an agent turn's
+   * lease stays.
    *
    * Args:
    *   signal: Stops the delete and its tries.
+   *   launched: The revision this page launched from, or null when the agent
+   *     launched.
    *
    * Returns:
    *   True when the server deleted the draft.
    */
-  remove(signal?: AbortSignal): Promise<boolean> {
+  remove(signal?: AbortSignal, launched: number | null = null): Promise<boolean> {
     this.closed = true;
-    const run = this.queue.then(() => this.deleteDraft(signal));
+    const run = this.queue.then(() => this.deleteDraft(signal, launched));
     this.queue = run.catch(() => undefined);
     return run;
   }
 
-  private async deleteDraft(signal?: AbortSignal): Promise<boolean> {
+  private async deleteDraft(signal: AbortSignal | undefined, launchedFrom: number | null): Promise<boolean> {
     await this.renew(true, signal).catch(() => undefined);
-    let launched = this.launched;
+    let launched = launchedFrom;
     // Without a launch from this page, a save that lands just before the first delete is still the agent's launch.
     let readAgain = launched === null;
     for (let tries = 1; !signal?.aborted; tries++) {
       try {
         const read = await this.call((s) => this.server.get(this.conversationId, s), signal);
         launched ??= read.revision;
-        if (read.revision !== launched) return false;
+        if (read.revision !== launched && !this.ownSaveAfter(read, launched)) return false;
         this.revision = read.revision;
         const slot = await this.call(
           (s) => this.server.delete(this.conversationId, this.revision, this.writer, s),
@@ -731,6 +733,25 @@ export class ChatDraftSync {
       }
     }
     return false;
+  }
+
+  /**
+   * Tell whether a draft is this page's own save after the launched revision.
+   *
+   * Args:
+   *   slot: The draft read from the server.
+   *   launched: The launched revision.
+   *
+   * Returns:
+   *   True when this instance wrote the draft after the launch.
+   */
+  private ownSaveAfter(slot: ServerSetupDraftSlot, launched: number): boolean {
+    return (
+      slot.revision > launched &&
+      slot.writer === this.writer &&
+      slot.seq != null &&
+      slot.seq <= this.topSeq
+    );
   }
 
   /**

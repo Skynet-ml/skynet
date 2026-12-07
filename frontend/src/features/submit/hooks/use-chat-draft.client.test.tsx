@@ -78,6 +78,8 @@ class FakeServer {
   failPuts = 0;
   /** Every lock call fails, so the first load never ends. */
   failLock = false;
+  /** The next put lands, but its answer never reaches the page. */
+  loseNextAnswer = false;
   /** The next put lands at once but its answer waits for `release`. */
   holdNextAnswer = false;
   release: () => void = () => undefined;
@@ -141,6 +143,10 @@ class FakeServer {
     const seq = Math.max(mark.seq, this.seqs.get(key) ?? 0);
     this.seqs.set(key, seq);
     this.rows.set(chat, { revision: row.revision + 1, draft, writer: mark.writer, seq });
+    if (this.loseNextAnswer) {
+      this.loseNextAnswer = false;
+      throw new Error("network");
+    }
     const answer = this.slot(chat, true);
     if (this.holdNextAnswer) {
       this.holdNextAnswer = false;
@@ -619,7 +625,7 @@ void test("the delete after a launch lands after the page unmounts, once the age
   await React.act(async () => {
     assert.equal(await page.now.draft.prepareLaunch(), "ready");
   });
-  await React.act(async () => page.now.draft.remove());
+  await React.act(async () => page.now.draft.remove(true));
   await waitFor(() => server.deletes > 0, "first delete try");
   // The launch moves the page on, then the agent's turn ends.
   await page.unmount();
@@ -636,7 +642,7 @@ void test("the delete after a launch keeps a newer draft that the agent saved wh
   await React.act(async () => {
     assert.equal(await page.now.draft.prepareLaunch(), "ready");
   });
-  await React.act(async () => page.now.draft.remove());
+  await React.act(async () => page.now.draft.remove(true));
   await waitFor(() => server.deletes > 0, "first delete try");
   await page.unmount();
   // The agent's turn writes a new setup, then ends.
@@ -658,6 +664,44 @@ void test("the delete after an agent's launch keeps a draft that the agent saved
   server.holder.delete("chat-a");
   await settle(100);
   assert.equal(server.objective("chat-a"), "agent's next setup");
+  await page.unmount();
+});
+
+void test("a launch that stopped early does not keep the draft after the agent's later launch", async () => {
+  const server = new FakeServer();
+  server.seed("chat-a", "first");
+  // The page sends no save of its own before the agent launches.
+  const page = await mount(server, "chat-a", { timing: SLOW });
+  await waitFor(() => page.now.draft.synced, "synced");
+  // The user's launch reads the draft, then a blocked step stops it.
+  await React.act(async () => {
+    assert.equal(await page.now.draft.prepareLaunch(), "ready");
+  });
+  // The agent saves a new setup, its pulse reloads it, and the agent launches.
+  server.seed("chat-a", "pulse 1");
+  await page.show({ chat: "chat-a", pulse: 1 });
+  await settle(100);
+  await React.act(async () => page.now.draft.remove());
+  await waitFor(() => server.row("chat-a").draft === null, "draft deleted");
+  await page.unmount();
+});
+
+void test("the delete after a launch removes this page's own save whose answer was lost", async () => {
+  const server = new FakeServer();
+  server.seed("chat-a", "launched");
+  // No retry of the lost save comes before the delete.
+  const page = await mount(server, "chat-a", { timing: { ...FAST, saveRetryMs: 60_000 } });
+  await waitFor(() => page.now.draft.synced, "synced");
+  await React.act(async () => {
+    assert.equal(await page.now.draft.prepareLaunch(), "ready");
+  });
+  // The save timer fires while the run starts; the save lands, its answer does not.
+  server.loseNextAnswer = true;
+  await page.edit("saved while the run starts");
+  await waitFor(() => server.objective("chat-a") === "saved while the run starts", "save landed");
+  await settle(50);
+  await React.act(async () => page.now.draft.remove(true));
+  await waitFor(() => server.row("chat-a").draft === null, "draft deleted");
   await page.unmount();
 });
 

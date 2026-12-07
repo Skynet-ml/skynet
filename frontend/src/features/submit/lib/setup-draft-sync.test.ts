@@ -585,7 +585,6 @@ test("the agent's setup takes the user's level, scorer-run cap and engine", () =
     maxRuns: 40,
     engine: "gepa",
     catalog: null,
-    limitCleared: false,
   });
   assert.equal(next.level, "standard");
   assert.equal(next.optimizer.budget.max_scorer_runs, 40);
@@ -604,7 +603,6 @@ test("the agent's setup takes the user's level, scorer-run cap and engine", () =
     maxRuns: 40,
     engine: "gepa",
     catalog: null,
-    limitCleared: false,
   });
   assert.equal(kept.level, "expert");
   assert.equal(kept.optimizer.budget.max_scorer_runs, 7);
@@ -622,7 +620,6 @@ test("the agent's own setup decides whether Guided keeps the Optimizer step", ()
     maxRuns: null,
     engine: "auto" as const,
     catalog: null,
-    limitCleared: false,
   };
   // The agent's setup has no reflection model: its Optimizer step is blocked.
   assert.equal(withAgentDraftPrefs(agent, prefs).step, "optimizer");
@@ -631,8 +628,12 @@ test("the agent's own setup decides whether Guided keeps the Optimizer step", ()
     optimizer: { ...agent.optimizer, reflectionModel: { name: "model-x" } },
   };
   assert.notEqual(withAgentDraftPrefs(ready, prefs).step, "optimizer");
-  // A cleared spending limit on the screen keeps the step too (SKY-450).
-  assert.equal(withAgentDraftPrefs(ready, { ...prefs, limitCleared: true }).step, "optimizer");
+  // A spending limit that the agent's setup cleared keeps the step too (SKY-450).
+  const cleared = {
+    ...ready,
+    optimizer: { ...ready.optimizer, maxCostCents: null, budgetUncapped: false, limitSet: true },
+  };
+  assert.equal(withAgentDraftPrefs(cleared, prefs).step, "optimizer");
 });
 
 test("a closing page's save goes out at once on the revision of the save in flight", async () => {

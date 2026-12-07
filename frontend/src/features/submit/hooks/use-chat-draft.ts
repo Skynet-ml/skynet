@@ -72,8 +72,12 @@ export interface ChatDraft {
   saveFailed: boolean;
   reloadDraft: () => void;
   takeOver: () => void;
-  /** Delete the draft after the run started. */
-  remove: () => void;
+  /**
+   * Delete the draft after the run started. `afterOwnLaunch` is true when
+   * this page's launch (after `prepareLaunch`) started the run, else the
+   * agent's launch did.
+   */
+  remove: (afterOwnLaunch?: boolean) => void;
   /**
    * The agent wrote the setup and saved it on the server itself: read its
    * revision after this render, so the next save does not meet a conflict.
@@ -137,6 +141,8 @@ export function useChatDraft({
   });
   // The state the server holds from this page; a change from it starts a save.
   const savedStateRef = useRef<WizardV2State | null>(null);
+  // The revision the last prepareLaunch read; a launch from this page runs from it.
+  const launchRef = useRef<{ sync: ChatDraftSync; revision: number } | null>(null);
   const [syncedChat, setSyncedChat] = useState<string | null>(null);
   const [lock, setLock] = useState<LockView | null>(null);
   const [conflict, setConflict] = useState(false);
@@ -289,12 +295,14 @@ export function useChatDraft({
     return () => window.clearTimeout(timer);
   }, [synced, lock, conflict, state, saveTries, editedRef, submittedRef, saveDelayMs, saveRetryMs]);
 
-  const remove = useCallback(() => {
+  const remove = useCallback((afterOwnLaunch = false) => {
     const sync = syncRef.current;
     if (!sync) return;
+    const launch = launchRef.current;
+    const launched = afterOwnLaunch && launch?.sync === sync ? launch.revision : null;
     const stop = new AbortController();
     removes.set(stop, accountId);
-    void sync.remove(stop.signal).finally(() => removes.delete(stop));
+    void sync.remove(stop.signal, launched).finally(() => removes.delete(stop));
   }, [accountId]);
 
   // A pulse's writes show in the next render; the read after it counts them
@@ -316,7 +324,7 @@ export function useChatDraft({
       if (syncRef.current !== sync) return "failed";
       setConflict(false);
       savedStateRef.current = sync.sent;
-      sync.markLaunched();
+      launchRef.current = { sync, revision: sync.revision };
       if (joined) loadDraft(joined);
       return "ready";
     } catch {

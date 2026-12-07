@@ -903,11 +903,9 @@ export function WizardV2Provider({
   const loadedPresetRef = useRef(false);
   const [draftLoaded, setDraftLoaded] = useState(false);
   const levelRef = useRef<ExperienceLevel | null>(null);
-  const limitClearedRef = useRef(limitCleared);
   const optimizerCatalogRef = useRef(optimizerCatalog);
   useLayoutEffect(() => {
     levelRef.current = levelLoaded ? level : null;
-    limitClearedRef.current = limitCleared;
     optimizerCatalogRef.current = optimizerCatalog;
   });
   const loadDraft = useCallback(
@@ -921,7 +919,6 @@ export function WizardV2Provider({
             maxRuns: readPref("optimizerMaxRuns"),
             engine: readPref("optimizerEngine"),
             catalog: optimizerCatalogRef.current,
-            limitCleared: limitClearedRef.current,
           })
         : loaded;
       dispatch({ type: "load", state: next });
@@ -1033,7 +1030,7 @@ export function WizardV2Provider({
   // A submitted run opens on its page once the splash has played.
   const openSubmitted = async (optimizationId: string, source: ApiSource = "local") => {
     submittedRef.current = true;
-    removeDraft();
+    removeDraft(true);
     forgetWizardSession();
     // The sidebar otherwise only refetches on its 30s poll (its live stream
     // is off while no run is active), so it kept showing "No runs here yet"
