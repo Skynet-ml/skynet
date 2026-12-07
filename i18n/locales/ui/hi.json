@@ -4153,6 +4153,7 @@
   "agent.approval.keep_denied": "अस्वीकृत रहने दें",
   "agent.approval.details": "विवरण",
   "agent.approval.setup_budget": "बजट: {amount}",
+  "agent.approval.setup_budget_uncapped": "बजट: कोई सीमा नहीं",
   "shared.agent.denied_actions": "{count, plural, one {# अस्वीकृत कार्रवाई} other {# अस्वीकृत कार्रवाइयाँ}}",
   "shared.agent.denied_actions_tooltip": "स्वचालित समीक्षा ने ये कार्रवाइयाँ रोक दीं, इसलिए एजेंट ने इन्हें नहीं चलाया।",
   "shared.agent.context_label": "कॉन्टेक्स्ट विंडो",

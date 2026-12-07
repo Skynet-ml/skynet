@@ -4153,6 +4153,7 @@
   "agent.approval.keep_denied": "拒否のままにする",
   "agent.approval.details": "詳細",
   "agent.approval.setup_budget": "予算: {amount}",
+  "agent.approval.setup_budget_uncapped": "予算: 上限なし",
   "shared.agent.denied_actions": "{count, plural, other {# 件の拒否された操作}}",
   "shared.agent.denied_actions_tooltip": "自動レビューがこれらの操作をブロックしたため、エージェントは実行しませんでした。",
   "shared.agent.context_label": "コンテキストウィンドウ",

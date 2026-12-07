@@ -320,6 +320,35 @@ void test("a chat with no draft keeps none until an edit", async () => {
   await page.unmount();
 });
 
+void test("stored tells whether the server holds the chat's draft (SKY-1164)", async () => {
+  const server = new FakeServer();
+  // A setup with no chat keeps no draft.
+  const blank = await mount(server, null);
+  await settle();
+  assert.equal(blank.now.draft.stored, false);
+  await blank.unmount();
+  // A chat with no draft has none stored until an edit saves one.
+  const fresh = await mount(server, "chat-new");
+  await waitFor(() => fresh.now.draft.synced, "synced");
+  assert.equal(fresh.now.draft.stored, false);
+  await fresh.edit("first edit");
+  await waitFor(() => fresh.now.draft.stored, "saved draft stored");
+  await fresh.unmount();
+  // The agent's draft counts once the page reads it.
+  const agent = await mount(server, "chat-agent");
+  await waitFor(() => agent.now.draft.synced, "agent chat synced");
+  assert.equal(agent.now.draft.stored, false);
+  server.seed("chat-agent", "agent setup");
+  await agent.show({ chat: "chat-agent", pulse: 1 });
+  await waitFor(() => agent.now.draft.stored, "agent draft stored");
+  await agent.unmount();
+  // A draft already on the server is stored from the first load.
+  const seeded = await mount(server, "chat-new");
+  await waitFor(() => seeded.now.draft.synced, "seeded synced");
+  assert.equal(seeded.now.draft.stored, true);
+  await seeded.unmount();
+});
+
 void test("an agent pulse from before the mount does not replay into the next chat", async () => {
   const server = new FakeServer();
   server.seed("chat-a", "A setup");

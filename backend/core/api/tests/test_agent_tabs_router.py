@@ -284,6 +284,19 @@ def test_start_clone_over_a_setup_in_progress_needs_replace(client: TestClient, 
     assert replaced["meta"]["name"] == "Shown name"
 
 
+def test_start_clone_over_the_blank_setup_needs_no_replace(client: TestClient, stores: _Stores) -> None:
+    """The blank setup that a plain start wrote holds no user work, so a clone writes over it."""
+    stores.runs["run-1"] = {"payload": _STORED_RUN, "payload_overview": {"name": "Shown name"}}
+    assert client.post("/agent/optimization/start", json={"conversation_id": _CHAT}).json()["status"] == "queued"
+    assert draft_wizard_state(stores.drafts[_CHAT]) == initial_wizard_state()
+    response = client.post("/agent/optimization/start", json={"conversation_id": _CHAT, "clone_from": "run-1"})
+    assert response.json()["status"] == "queued"
+    state = draft_wizard_state(stores.drafts[_CHAT])
+    assert state is not None
+    assert state["meta"]["name"] == "Shown name"
+    assert state["task"]["repo"]["repository"] == "acme/bot"
+
+
 def test_start_refuses_a_chat_deleted_before_the_write(
     client: TestClient, stores: _Stores, monkeypatch: pytest.MonkeyPatch
 ) -> None:

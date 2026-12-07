@@ -174,8 +174,8 @@ function PublishSummary({ summary }: { summary: SetupSummary }) {
 }
 
 void test("a launch prompt shows the setup's title, progress and budget above the answers (SKY-1164)", async () => {
-  const summary = { title: "Support bot", done: 3, total: 4, budgetCents: 2500 };
-  const render = async (tool: string) => {
+  const summary = { title: "Support bot", done: 3, total: 4, budgetCents: 2500, budgetUncapped: false };
+  const render = async (tool: string, shown: SetupSummary = summary) => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
@@ -183,7 +183,7 @@ void test("a launch prompt shows the setup's title, progress and budget above th
       root.render(
         <LocaleProvider initialLocale="en">
           <WizardStateProvider>
-            <PublishSummary summary={summary} />
+            <PublishSummary summary={shown} />
             <ApprovalCard payload={{ id: "c1", tool, arguments: {} }} onResolve={() => {}} />
           </WizardStateProvider>
         </LocaleProvider>,
@@ -205,4 +205,11 @@ void test("a launch prompt shows the setup's title, progress and budget above th
   const other = await render("delete_job_optimizations");
   assert.doesNotMatch(other.container.textContent ?? "", /Support bot|steps done/);
   other.root.unmount();
+  // An uncapped setup says so; an unknown limit shows no budget line.
+  const uncapped = await render("launch_optimization", { ...summary, budgetCents: null, budgetUncapped: true });
+  assert.match(uncapped.container.textContent ?? "", /Budget: No limit/);
+  uncapped.root.unmount();
+  const unknown = await render("launch_optimization", { ...summary, budgetCents: null });
+  assert.doesNotMatch(unknown.container.textContent ?? "", /Budget/);
+  unknown.root.unmount();
 });

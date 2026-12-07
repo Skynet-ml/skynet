@@ -26,6 +26,7 @@
   "agent.approval.keep_denied": "להשאיר חסום",
   "agent.approval.details": "פרטים",
   "agent.approval.setup_budget": "תקציב: {amount}",
+  "agent.approval.setup_budget_uncapped": "תקציב: ללא תקרה",
   "agent.kickoff.oversized_data": "הנתונים שהעליתם גדולים מדי, אז לא סרקתי אותם. מה תרצו לעשות?",
   "agent.kickoff.oversized_repo": "המאגר {name} גדול מדי, אז לא סרקתי אותו. מה תרצו לעשות?",
   "agent.composer.attach": "צירוף קובץ",

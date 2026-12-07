@@ -91,7 +91,7 @@ async function mount(toolCall: AgentToolCall, summary: SetupSummary | null) {
 
 void test("the card shows the setup's title and live step progress, and a click opens the Setup tab", async () => {
   opened.length = 0;
-  const summary = { title: "Support bot", done: 2, total: 4, budgetCents: null };
+  const summary = { title: "Support bot", done: 2, total: 4, budgetCents: null, budgetUncapped: false };
   const { container, root, render } = await mount(call(QUEUED), summary);
   const button = container.querySelector("button");
   assert.ok(button, container.innerHTML);
@@ -117,7 +117,7 @@ void test("with no summary yet, the card shows the fallback title and the Setup 
 void test("a start that failed keeps the failure row, with no card to open", async () => {
   const { container, root } = await mount(
     call({ status: "error", code: "storage_full" }),
-    { title: "Support bot", done: 1, total: 4, budgetCents: null },
+    { title: "Support bot", done: 1, total: 4, budgetCents: null, budgetUncapped: false },
   );
   // The failure row is the step row with the tool's title.
   assert.match(container.textContent ?? "", /Start an optimization setup/);

@@ -4153,6 +4153,7 @@
   "agent.approval.keep_denied": "Mantieni rifiutato",
   "agent.approval.details": "Dettagli",
   "agent.approval.setup_budget": "Budget: {amount}",
+  "agent.approval.setup_budget_uncapped": "Budget: Nessun limite",
   "shared.agent.denied_actions": "{count, plural, one {# azione rifiutata} other {# azioni rifiutate}}",
   "shared.agent.denied_actions_tooltip": "La revisione automatica ha bloccato queste azioni, quindi l'agente non le ha eseguite.",
   "shared.agent.context_label": "Finestra di contesto",

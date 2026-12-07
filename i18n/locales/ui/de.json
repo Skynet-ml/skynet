@@ -4153,6 +4153,7 @@
   "agent.approval.keep_denied": "Abgelehnt lassen",
   "agent.approval.details": "Details",
   "agent.approval.setup_budget": "Budget: {amount}",
+  "agent.approval.setup_budget_uncapped": "Budget: Kein Limit",
   "shared.agent.denied_actions": "{count, plural, one {# abgelehnte Aktion} other {# abgelehnte Aktionen}}",
   "shared.agent.denied_actions_tooltip": "Die automatische Prüfung hat diese Aktionen blockiert, daher hat der Agent sie nicht ausgeführt.",
   "shared.agent.context_label": "Kontextfenster",

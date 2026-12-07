@@ -58,15 +58,16 @@ export function canEnterStep(
 }
 
 /**
- * Count the steps the user finished, for the chat's setup card (SKY-1164).
- * Only a step before the furthest step that has no issue counts: the user
- * has not finished the step they are on, even when it is valid by default.
+ * Count the steps the Setup tab stepper shows as done, for the chat's setup
+ * card (SKY-1164): each step before the step on view that has no issue, as
+ * `WizardStepper` marks them. A step the user is on, or left with Back,
+ * does not count.
  */
 export function countDoneSteps(
   steps: readonly WizardStageId[],
-  furthest: WizardStageId,
+  current: WizardStageId,
   issueOf: (step: WizardStageId) => string | null,
 ): number {
-  return steps.filter((step) => WIZARD_STAGE[step] < WIZARD_STAGE[furthest] && issueOf(step) === null)
-    .length;
+  const at = Math.max(0, steps.indexOf(current));
+  return steps.filter((step, index) => index < at && issueOf(step) === null).length;
 }

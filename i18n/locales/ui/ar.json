@@ -4153,6 +4153,7 @@
   "agent.approval.keep_denied": "أبقِ الرفض",
   "agent.approval.details": "التفاصيل",
   "agent.approval.setup_budget": "الميزانية: {amount}",
+  "agent.approval.setup_budget_uncapped": "الميزانية: بلا حد",
   "shared.agent.denied_actions": "{count, plural, one {إجراء مرفوض واحد} other {# إجراءات مرفوضة}}",
   "shared.agent.denied_actions_tooltip": "حظرت المراجعة التلقائية هذه الإجراءات، لذلك لم يشغّلها الوكيل.",
   "shared.agent.context_label": "نافذة السياق",

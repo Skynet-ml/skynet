@@ -4153,6 +4153,7 @@
   "agent.approval.keep_denied": "Залишити відхиленим",
   "agent.approval.details": "Деталі",
   "agent.approval.setup_budget": "Бюджет: {amount}",
+  "agent.approval.setup_budget_uncapped": "Бюджет: Без ліміту",
   "shared.agent.denied_actions": "{count, plural, one {# відхилена дія} few {# відхилені дії} many {# відхилених дій} other {# відхиленої дії}}",
   "shared.agent.denied_actions_tooltip": "Автоперевірка заблокувала ці дії, тому агент їх не виконав.",
   "shared.agent.context_label": "Вікно контексту",

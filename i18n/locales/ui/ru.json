@@ -4153,6 +4153,7 @@
   "agent.approval.keep_denied": "Оставить отклонённым",
   "agent.approval.details": "Подробности",
   "agent.approval.setup_budget": "Бюджет: {amount}",
+  "agent.approval.setup_budget_uncapped": "Бюджет: Без лимита",
   "shared.agent.denied_actions": "{count, plural, one {# отклонённое действие} few {# отклонённых действия} many {# отклонённых действий} other {# отклонённого действия}}",
   "shared.agent.denied_actions_tooltip": "Автопроверка заблокировала эти действия, поэтому агент их не выполнил.",
   "shared.agent.context_label": "Окно контекста",

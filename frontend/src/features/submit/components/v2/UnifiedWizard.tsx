@@ -41,7 +41,8 @@ import {
 import { draftReadOnly } from "../../lib/setup-draft-sync";
 import { stepPages } from "../../lib/wizard-pages";
 import { WIZARD_V2_STEPS, type WizardStepId } from "../../lib/wizard-v2";
-import { WIZARD_STAGE, canMoveForward, countDoneSteps } from "../../lib/wizard-steps";
+import { setupSummaryOf } from "../../lib/setup-summary";
+import { WIZARD_STAGE, canMoveForward } from "../../lib/wizard-steps";
 import { SubmitNav } from "../SubmitNav";
 import { SubmitSplash } from "../SubmitSplash";
 import { SubmitStepper } from "../SubmitStepper";
@@ -692,15 +693,16 @@ export function ChatSetup({ launches, onLaunched }: { launches: number; onLaunch
 function SetupSummaryPublisher() {
   const publish = useWizardStateOptional()?.setSetupSummary;
   const { state, steps, stepIssue, maxCostCents, budgetUncapped, draft } = useWizardV2Shell();
-  // While the chat's draft loads, the numbers would be the blank setup's.
-  const summary = draft.syncing
-    ? null
-    : {
-        title: state.meta.name.trim(),
-        done: countDoneSteps(steps, state.furthestStep, stepIssue),
-        total: steps.length,
-        budgetCents: budgetUncapped ? null : maxCostCents,
-      };
+  const summary = setupSummaryOf({
+    stored: draft.stored,
+    syncing: draft.syncing,
+    title: state.meta.name,
+    steps,
+    current: state.step,
+    stepIssue,
+    maxCostCents,
+    budgetUncapped,
+  });
   useEffect(() => {
     publish?.(summary);
   });

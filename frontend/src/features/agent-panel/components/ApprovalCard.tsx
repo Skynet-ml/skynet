@@ -1,7 +1,7 @@
 "use client";
 
 import { titleDir } from "@/features/artifacts";
-import { formatMsg } from "@/shared/lib/messages";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 
 import { ApprovalChoices } from "./ApprovalChoices";
@@ -37,12 +37,15 @@ export function ApprovalCard({ payload, onResolve, className }: ApprovalCardProp
 /** The setup a launch starts: its title, step progress and budget (SKY-1164). */
 function LaunchSetupSummary({ summary }: { summary: SetupSummary }) {
   const progress = formatMsg("agent.tool.setup_card.progress", { done: summary.done, total: summary.total });
-  const budget =
-    summary.budgetCents === null
+  const budget = summary.budgetUncapped
+    ? msg("agent.approval.setup_budget_uncapped")
+    : summary.budgetCents === null
       ? null
-      : new Intl.NumberFormat(getActiveIntlLocale(), { style: "currency", currency: "USD" }).format(
-          summary.budgetCents / 100,
-        );
+      : formatMsg("agent.approval.setup_budget", {
+          amount: new Intl.NumberFormat(getActiveIntlLocale(), { style: "currency", currency: "USD" }).format(
+            summary.budgetCents / 100,
+          ),
+        });
   return (
     <div className="mb-1.5 flex flex-col gap-0.5 px-2 pt-1 text-[0.75rem]">
       {summary.title && (
@@ -51,9 +54,7 @@ function LaunchSetupSummary({ summary }: { summary: SetupSummary }) {
         </span>
       )}
       <span className="text-muted-foreground">{progress}</span>
-      {budget && (
-        <span className="text-muted-foreground">{formatMsg("agent.approval.setup_budget", { amount: budget })}</span>
-      )}
+      {budget && <span className="text-muted-foreground">{budget}</span>}
     </div>
   );
 }

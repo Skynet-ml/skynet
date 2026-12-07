@@ -253,6 +253,8 @@ export interface SetupDraftStatus {
   syncing: boolean;
   /** Saves failed and stopped trying; the next change tries again. */
   saveFailed: boolean;
+  /** The server holds a draft for this chat; false with no chat. */
+  stored: boolean;
   /** Read the newer draft and keep the fields the user changed since the last save. */
   reload: () => void;
   /** Move the edit lease from another tab to this one. */
@@ -1071,6 +1073,7 @@ export function WizardV2Provider({
     conflict,
     synced,
     saveFailed,
+    stored,
     reloadDraft,
     takeOver,
     remove: removeDraft,
@@ -1587,10 +1590,11 @@ export function WizardV2Provider({
       conflict,
       syncing: conversationId !== null && !synced,
       saveFailed,
+      stored,
       reload: reloadDraft,
       takeOver,
     }),
-    [lock, agentWritesDraft, conflict, conversationId, synced, saveFailed, reloadDraft, takeOver],
+    [lock, agentWritesDraft, conflict, conversationId, synced, saveFailed, stored, reloadDraft, takeOver],
   );
 
   // The setup's own effects (default models, a saved limit) use the plain

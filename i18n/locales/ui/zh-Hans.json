@@ -4153,6 +4153,7 @@
   "agent.approval.keep_denied": "保持拒绝",
   "agent.approval.details": "详情",
   "agent.approval.setup_budget": "预算：{amount}",
+  "agent.approval.setup_budget_uncapped": "预算：不设上限",
   "shared.agent.denied_actions": "{count, plural, other {# 个被拒绝的操作}}",
   "shared.agent.denied_actions_tooltip": "自动审查阻止了这些操作，因此代理没有运行它们。",
   "shared.agent.context_label": "上下文窗口",

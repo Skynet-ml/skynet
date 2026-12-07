@@ -4153,6 +4153,7 @@
   "agent.approval.keep_denied": "رد شده بماند",
   "agent.approval.details": "جزئیات",
   "agent.approval.setup_budget": "بودجه: {amount}",
+  "agent.approval.setup_budget_uncapped": "بودجه: بدون سقف",
   "shared.agent.denied_actions": "{count, plural, one {# اقدام رد شده} other {# اقدام رد شده}}",
   "shared.agent.denied_actions_tooltip": "بازبینی خودکار این اقدام‌ها را مسدود کرد، پس عامل آن‌ها را اجرا نکرد.",
   "shared.agent.context_label": "پنجره زمینه",

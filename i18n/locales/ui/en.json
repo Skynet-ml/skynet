@@ -26,6 +26,7 @@
   "agent.approval.keep_denied": "Keep denied",
   "agent.approval.details": "Details",
   "agent.approval.setup_budget": "Budget: {amount}",
+  "agent.approval.setup_budget_uncapped": "Budget: No limit",
   "agent.kickoff.oversized_data": "The data you added is too large for me to scan. What would you like to do?",
   "agent.kickoff.oversized_repo": "{name} is a large repository, so I couldn't scan it. What would you like to do?",
   "agent.composer.attach": "Attach a file",

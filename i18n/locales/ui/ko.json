@@ -4153,6 +4153,7 @@
   "agent.approval.keep_denied": "거부 유지",
   "agent.approval.details": "세부 정보",
   "agent.approval.setup_budget": "예산: {amount}",
+  "agent.approval.setup_budget_uncapped": "예산: 한도 없음",
   "shared.agent.denied_actions": "{count, plural, other {거부된 작업 #개}}",
   "shared.agent.denied_actions_tooltip": "자동 검토가 이 작업들을 차단했으므로 에이전트가 실행하지 않았습니다.",
   "shared.agent.context_label": "컨텍스트 창",

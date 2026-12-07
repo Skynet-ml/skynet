@@ -128,12 +128,14 @@ interface WizardStateContextValue {
 export interface SetupSummary {
   /** The setup's name; empty until the user or the agent names it. */
   title: string;
-  /** The steps before the furthest step that the user reached that have no issue. */
+  /** The steps the Setup tab stepper shows as done: each step before the one on view that has no issue. */
   done: number;
   /** The steps the Setup tab stepper shows. */
   total: number;
-  /** The run's spending limit; null when the setup has no limit. */
+  /** The run's spending limit; null when the setup has no limit or the limit is unknown. */
   budgetCents: number | null;
+  /** The user chose no limit. */
+  budgetUncapped: boolean;
 }
 
 /** Read the draft's files, or write a turn's edits back to one side, as Undo and Reapply do. */
