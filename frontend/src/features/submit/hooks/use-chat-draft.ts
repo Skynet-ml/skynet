@@ -38,8 +38,30 @@ const TIMING: ChatDraftTiming = {
   callTimeoutMs: SETUP_DRAFT_WRITE_TIMEOUT_MS,
 };
 
-/** Whether a launch can submit the screen's setup now. */
-export type LaunchReady = "ready" | "syncing" | "failed";
+/**
+ * Whether a launch can submit the screen's setup now. "changed": the newer
+ * draft has another repository or other files, so the screen's checks of
+ * them must run again before a launch.
+ */
+export type LaunchReady = "ready" | "changed" | "syncing" | "failed";
+
+// Object keys in sorted order, so two equal setups compare equal.
+const stableJson = (value: unknown) =>
+  JSON.stringify(value, (_key, part: unknown) =>
+    part && typeof part === "object" && !Array.isArray(part)
+      ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : part,
+  );
+
+/** The fields that the screen checks before a launch: the repository and the files. */
+const launchInputs = ({ task, workspace }: WizardV2State) =>
+  stableJson([
+    task.repo,
+    workspace.runCode,
+    workspace.metricCode,
+    workspace.files,
+    workspace.deleted,
+  ]);
 
 /** What `useChatDraft` reads from the wizard. */
 export interface ChatDraftInput {
@@ -339,8 +361,10 @@ export function useChatDraft({
       setConflict(false);
       savedStateRef.current = sync.sent;
       launchRef.current = { sync, revision: sync.revision };
-      if (joined) loadDraft(joined);
-      return "ready";
+      if (!joined) return "ready";
+      const changed = launchInputs(joined) !== launchInputs(stateRef.current);
+      loadDraft(joined);
+      return changed ? "changed" : "ready";
     } catch {
       return "failed";
     }

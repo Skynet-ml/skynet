@@ -4728,6 +4728,7 @@
   "submit.setup_tab.take_over": "引き継ぐ",
   "submit.setup_tab.agent_writing": "エージェントがセットアップを書いています…",
   "submit.setup_tab.loading": "このチャットのセットアップを読み込んでいます…",
+  "submit.setup_tab.changed": "実行の開始前にこのセットアップが変更されました。内容を確認してから、もう一度実行を開始してください。",
   "submit.setup_tab.save_failed": "このチャットのセットアップを保存できませんでした。次の変更で再試行します。",
   "submit.setup_tab.empty": "このチャットにはまだセットアップがありません。",
   "submit.setup_tab.start": "セットアップを開始"

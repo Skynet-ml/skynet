@@ -548,7 +548,11 @@ void describe("useLocalRunLimit", () => {
     let setup: LimitSetup | undefined;
     let writes: LimitWrites | undefined;
     let load: ((saved: LimitSetup) => void) | undefined;
-    const onRender = (next: LimitSetup, nextWrites: LimitWrites, nextLoad: (saved: LimitSetup) => void) => {
+    const onRender = (
+      next: LimitSetup,
+      nextWrites: LimitWrites,
+      nextLoad: (saved: LimitSetup) => void,
+    ) => {
       setup = next;
       writes = nextWrites;
       load = nextLoad;

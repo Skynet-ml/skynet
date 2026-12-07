@@ -4728,6 +4728,7 @@
   "submit.setup_tab.take_over": "השתלטות",
   "submit.setup_tab.agent_writing": "הסוכן כותב את ההגדרה…",
   "submit.setup_tab.loading": "טוען את ההגדרה של הצ׳אט הזה…",
+  "submit.setup_tab.changed": "ההגדרה השתנתה לפני שהריצה התחילה. בדקו אותה והפעילו את הריצה שוב.",
   "submit.setup_tab.save_failed": "ההגדרה של הצ׳אט הזה לא נשמרה. השינוי הבא שלכם ינסה שוב.",
   "submit.setup_tab.empty": "לצ׳אט הזה אין עדיין הגדרה.",
   "submit.setup_tab.start": "התחלת הגדרה"

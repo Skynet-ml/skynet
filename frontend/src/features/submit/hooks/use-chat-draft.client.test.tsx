@@ -99,6 +99,10 @@ class FakeServer {
   seed(chat: string, objective: string, name?: string) {
     const state = named(initialWizardV2State(), objective);
     if (name !== undefined) state.meta = { ...state.meta, name };
+    this.seedState(chat, state);
+  }
+  /** Write a whole setup as another writer does. */
+  seedState(chat: string, state: WizardV2State) {
     const draft = chatDraftOf(ACCOUNT, state);
     this.rows.set(chat, { revision: this.row(chat).revision + 1, draft, writer: null, seq: null });
   }
@@ -459,6 +463,26 @@ void test("a launch shows the agent's newer draft first", async () => {
   assert.equal(ready, "ready");
   assert.equal(page.now.state.task.objective, "agent's setup");
   assert.equal(server.tries, 0);
+  await page.unmount();
+});
+
+void test("a launch stops when the newer draft changes the files that the screen checked", async () => {
+  const server = new FakeServer();
+  server.seed("chat-a", "mine");
+  server.holder.set("chat-a", AGENT);
+  const page = await mount(server, "chat-a");
+  await waitFor(() => page.now.draft.synced, "synced");
+  const state = named(initialWizardV2State(), "mine");
+  server.seedState("chat-a", {
+    ...state,
+    workspace: { ...state.workspace, runCode: "print('new')" },
+  });
+  let ready: string | undefined;
+  await React.act(async () => {
+    ready = await page.now.draft.prepareLaunch();
+  });
+  assert.equal(ready, "changed");
+  assert.equal(page.now.state.workspace.runCode, "print('new')");
   await page.unmount();
 });
 

@@ -4728,6 +4728,7 @@
   "submit.setup_tab.take_over": "넘겨받기",
   "submit.setup_tab.agent_writing": "에이전트가 설정을 작성하고 있습니다…",
   "submit.setup_tab.loading": "이 채팅의 설정을 불러오는 중…",
+  "submit.setup_tab.changed": "실행이 시작되기 전에 이 설정이 변경되었습니다. 확인한 후 실행을 다시 시작하세요.",
   "submit.setup_tab.save_failed": "이 채팅의 설정을 저장하지 못했습니다. 다음 변경 시 다시 시도합니다.",
   "submit.setup_tab.empty": "이 채팅에는 아직 설정이 없습니다.",
   "submit.setup_tab.start": "설정 시작"

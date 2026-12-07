@@ -579,7 +579,11 @@ test("the wizard keeps its setup on the server only, under the chat's id", () =>
   assert.doesNotMatch(text, /writeSetupDraft|saveSetupDraft|SETUP_CHAT_KEPT_EVENT/);
   assert.match(text, /useChatDraft\(\{\n\s+server: setupDraftApi,\n\s+conversationId,\n\s+accountId,/);
   assert.match(text, /const chatId = runOn === "local" \? conversationId : null;/);
-  assert.match(text, /const agentSubmitted = \(\) => \{\n\s+submittedRef\.current = true;/);
+  assert.match(text, /const agentSubmitted = \(event: Event\) => \{\n/);
+  assert.match(
+    text,
+    /detail\?\.conversationId !== conversationId\) return;\n\s+submittedRef\.current = true;/,
+  );
   assert.match(text, /window\.addEventListener\(SETUP_SUBMITTED_EVENT, agentSubmitted\);/);
 });
 
@@ -605,10 +609,32 @@ test("an agent submit signals the account before it leaves the page", () => {
     SUBMIT_SPLASH_HOLD_MS: 0, router: { push: () => order.push("route") }, splashTimersRef: { current: [] },
     wizardCtx: null,
   });
-  start("job-1");
+  start("job-1", "chat-a");
   assert.deepEqual(order, ["signal", "timer"]);
   assert.equal(events[0].type, "setup-submitted");
-  assert.deepEqual((events[0] as CustomEvent).detail, { account: "alice" });
+  assert.deepEqual((events[0] as CustomEvent).detail, {
+    account: "alice",
+    conversationId: "chat-a",
+  });
+});
+
+test("an event for another chat must leave this chat's draft and saves alone", () => {
+  const submittedRef = { current: false };
+  const removed: unknown[] = [];
+  const agentSubmitted = expression(wizard, "agentSubmitted", {
+    conversationId: "chat-b",
+    submittedRef,
+    forgetWizardSession: () => {},
+    removeDraft: (...args: unknown[]) => removed.push(args),
+  });
+  const event = (conversationId: string) =>
+    ({ detail: { account: "alice", conversationId } }) as unknown as Event;
+  agentSubmitted(event("chat-a"));
+  assert.equal(submittedRef.current, false);
+  assert.equal(removed.length, 0);
+  agentSubmitted(event("chat-b"));
+  assert.equal(submittedRef.current, true);
+  assert.equal(removed.length, 1);
 });
 
 // SKY-631: a chat whose agent opens the setup goes on as the setup chat.

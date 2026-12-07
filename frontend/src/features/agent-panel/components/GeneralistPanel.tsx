@@ -339,11 +339,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   React.useEffect(() => () => splashTimersRef.current.forEach(clearTimeout), []);
 
   const startSubmitSplash = React.useCallback(
-    (optimizationId: string) => {
+    (optimizationId: string, conversationId: string | null) => {
       setSubmitSplash(true);
       // The left setup is gone now: the root deletes the server draft, and an
       // open wizard keeps no draft when it unmounts.
-      window.dispatchEvent(new CustomEvent(SETUP_SUBMITTED_EVENT, { detail: { account } }));
+      window.dispatchEvent(
+        new CustomEvent(SETUP_SUBMITTED_EVENT, { detail: { account, conversationId } }),
+      );
       // Drop the replay cache now so a later /submit visit can't re-stage the
       // just-submitted dataset (the backend evicts it on submit anyway).
       try {
@@ -424,7 +426,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       }
       if (ev.status === "ok" && SUBMIT_TOOLS.has(ev.tool)) {
         const optimizationId = extractOptimizationId(ev.result);
-        if (optimizationId) startSubmitSplash(optimizationId);
+        if (optimizationId) startSubmitSplash(optimizationId, ctx.conversationId);
       }
       if (!wizardCtx) return;
       const patch = extractWizardPatch(ev.result);

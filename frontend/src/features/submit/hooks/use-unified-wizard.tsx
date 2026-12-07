@@ -880,20 +880,22 @@ export function WizardV2Provider({
     { available: shownBalance.available, totalCents: shownBalance.totalCents },
     localRun,
   );
-  const { chooseBudgetUncapped, writeCloneLimit, writeAgentLimit, markRestored } = useLocalRunLimit({
-    localRun,
-    // The chat's draft loads after the mount, so the limit starts as for a new setup.
-    restored: false,
-    slicedUncapped: state.optimizer.budgetUncapped,
-    uncappedForced: state.optimizer.budgetUncappedForced ?? false,
-    slicedLimit: state.optimizer.maxCostCents,
-    startingLimit: startingLimitCents(runFloor?.floorCents ?? 0, budget.minimumTotalCents),
-    limitSeen,
-    limitSet: state.optimizer.limitSet ?? false,
-    setMaxCostCents,
-    setBudgetUncapped,
-    patchOptimizer,
-  });
+  const { chooseBudgetUncapped, writeCloneLimit, writeAgentLimit, markRestored } = useLocalRunLimit(
+    {
+      localRun,
+      // The chat's draft loads after the mount, so the limit starts as for a new setup.
+      restored: false,
+      slicedUncapped: state.optimizer.budgetUncapped,
+      uncappedForced: state.optimizer.budgetUncappedForced ?? false,
+      slicedLimit: state.optimizer.maxCostCents,
+      startingLimit: startingLimitCents(runFloor?.floorCents ?? 0, budget.minimumTotalCents),
+      limitSeen,
+      limitSet: state.optimizer.limitSet ?? false,
+      setMaxCostCents,
+      setBudgetUncapped,
+      patchOptimizer,
+    },
+  );
 
   // A chat's saved draft replaces the setup; its limit goes on the server budget again.
   const budgetRef = useRef(budget);
@@ -1149,6 +1151,8 @@ export function WizardV2Provider({
     if (submittingRef.current || busy) return;
     const ready = await prepareLaunch();
     if (ready === "syncing") toast.info(msg("submit.setup_tab.loading"));
+    // The contract check and the metric command still judge the old files.
+    else if (ready === "changed") toast.info(msg("submit.setup_tab.changed"));
     else if (ready === "failed") toast.error(msg("submit.submit_failed"));
     else setLaunchTick((tick) => tick + 1);
   };
@@ -1224,7 +1228,10 @@ export function WizardV2Provider({
 
   // The agent can submit while the wizard is open; its unmount must then keep no draft.
   useEffect(() => {
-    const agentSubmitted = () => {
+    const agentSubmitted = (event: Event) => {
+      // Another chat's submit leaves this chat's setup alone.
+      const detail = (event as CustomEvent<{ conversationId?: string | null }>).detail;
+      if (conversationId !== null && detail?.conversationId !== conversationId) return;
       submittedRef.current = true;
       // As after the wizard's own submit: a reload during the splash must not reopen the setup.
       forgetWizardSession();
@@ -1232,7 +1239,7 @@ export function WizardV2Provider({
     };
     window.addEventListener(SETUP_SUBMITTED_EVENT, agentSubmitted);
     return () => window.removeEventListener(SETUP_SUBMITTED_EVENT, agentSubmitted);
-  }, [removeDraft]);
+  }, [removeDraft, conversationId]);
 
   // A table the agent panel staged reaches the wizard by event while it is
   // open, or through the session key when it mounts later.

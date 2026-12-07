@@ -4728,6 +4728,7 @@
   "submit.setup_tab.take_over": "接管",
   "submit.setup_tab.agent_writing": "代理正在编写设置…",
   "submit.setup_tab.loading": "正在加载此聊天的设置…",
+  "submit.setup_tab.changed": "此设置在运行开始前已更改。请检查后重新开始运行。",
   "submit.setup_tab.save_failed": "此聊天的设置未能保存。你的下一次更改会重试。",
   "submit.setup_tab.empty": "此对话还没有设置。",
   "submit.setup_tab.start": "开始设置"

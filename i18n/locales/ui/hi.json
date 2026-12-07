@@ -4728,6 +4728,7 @@
   "submit.setup_tab.take_over": "नियंत्रण लें",
   "submit.setup_tab.agent_writing": "एजेंट सेटअप लिख रहा है…",
   "submit.setup_tab.loading": "इस चैट का सेटअप लोड हो रहा है…",
+  "submit.setup_tab.changed": "रन शुरू होने से पहले यह सेटअप बदल गया। इसे जाँचें, फिर रन दोबारा शुरू करें।",
   "submit.setup_tab.save_failed": "इस चैट का सेटअप सहेजा नहीं गया। आपका अगला बदलाव फिर से कोशिश करेगा।",
   "submit.setup_tab.empty": "इस चैट में अभी कोई सेटअप नहीं है।",
   "submit.setup_tab.start": "सेटअप शुरू करें"

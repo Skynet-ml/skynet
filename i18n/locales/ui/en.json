@@ -4728,6 +4728,7 @@
   "submit.setup_tab.take_over": "Take over",
   "submit.setup_tab.agent_writing": "The agent is writing the setup…",
   "submit.setup_tab.loading": "Loading this chat’s setup…",
+  "submit.setup_tab.changed": "This setup changed before the run started. Check it, then start the run again.",
   "submit.setup_tab.save_failed": "This chat’s setup did not save. Your next change tries again.",
   "submit.setup_tab.empty": "This chat has no setup yet.",
   "submit.setup_tab.start": "Start setup"

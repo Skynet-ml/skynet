@@ -4728,6 +4728,7 @@
   "submit.setup_tab.take_over": "Prendi il controllo",
   "submit.setup_tab.agent_writing": "L’agente sta scrivendo la configurazione…",
   "submit.setup_tab.loading": "Caricamento della configurazione di questa chat…",
+  "submit.setup_tab.changed": "Questa configurazione è cambiata prima dell'avvio dell'esecuzione. Controllala, poi avvia di nuovo l'esecuzione.",
   "submit.setup_tab.save_failed": "La configurazione di questa chat non è stata salvata. La prossima modifica riproverà.",
   "submit.setup_tab.empty": "Questa chat non ha ancora una configurazione.",
   "submit.setup_tab.start": "Avvia configurazione"

@@ -4728,6 +4728,7 @@
   "submit.setup_tab.take_over": "تولَّ التحرير",
   "submit.setup_tab.agent_writing": "الوكيل يكتب الإعداد…",
   "submit.setup_tab.loading": "جارٍ تحميل إعداد هذه المحادثة…",
+  "submit.setup_tab.changed": "تغيّر هذا الإعداد قبل بدء التشغيل. راجعه، ثم ابدأ التشغيل مرة أخرى.",
   "submit.setup_tab.save_failed": "لم يُحفظ إعداد هذه المحادثة. سيُعاد الحفظ مع تغييرك التالي.",
   "submit.setup_tab.empty": "لا يوجد إعداد في هذه المحادثة بعد.",
   "submit.setup_tab.start": "بدء الإعداد"

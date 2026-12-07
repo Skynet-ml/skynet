@@ -4728,6 +4728,7 @@
   "submit.setup_tab.take_over": "Devral",
   "submit.setup_tab.agent_writing": "Ajan kurulumu yazıyor…",
   "submit.setup_tab.loading": "Bu sohbetin kurulumu yükleniyor…",
+  "submit.setup_tab.changed": "Bu kurulum, çalıştırma başlamadan önce değişti. Kontrol edin, ardından çalıştırmayı yeniden başlatın.",
   "submit.setup_tab.save_failed": "Bu sohbetin kurulumu kaydedilmedi. Bir sonraki değişikliğiniz yeniden dener.",
   "submit.setup_tab.empty": "Bu sohbette henüz kurulum yok.",
   "submit.setup_tab.start": "Kurulumu başlat"
