@@ -100,6 +100,7 @@ from .attachment_sandbox import (
 from .auto_review import AutoReviewer
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
 from .conduct import with_conduct
+from .connector_tools import CONNECTOR_IMPORT_TOOLS, CONNECTOR_TOOLS, connector_tools
 from .docs_tools import build_docs_tools
 from .feedback import FeedbackTarget, send_feedback_tool
 from .folder_workspace import FolderWorkspace, live_workspace, saved_setup_secrets
@@ -578,7 +579,11 @@ def _needs_approval(tool_name: str, trust_mode: TrustMode) -> bool:
     if tool_name in _DESTRUCTIVE_TOOLS:
         return True
     return trust_mode == "ask" and (
-        tool_name in _SAFE_MUTATIONS or tool_name in _ASK_FILE_TOOLS or tool_name in _ASK_SCREEN_MOVES
+        tool_name in _SAFE_MUTATIONS
+        or tool_name in _ASK_FILE_TOOLS
+        or tool_name in _ASK_SCREEN_MOVES
+        # A connector import saves a dataset, as a safe mutation writes (SKY-1151).
+        or tool_name in CONNECTOR_IMPORT_TOOLS
     )
 
 
@@ -911,8 +916,9 @@ class _ApprovalGatedTool:
         Returns ``"User declined"`` when the gated approval is rejected;
         re-raises ``CancelledError`` and tool-side exceptions after emitting
         a ``tool_end`` with ``status="error"``. A tool in
-        ``_ERROR_RESULT_TOOLS`` that returns ``{"error": ...}`` also ends
-        with ``status="error"``.
+        ``_ERROR_RESULT_TOOLS`` that returns ``{"error": ...}``, and a
+        connector tool that returns ``{"status": "error"}``, also end with
+        ``status="error"``.
 
         Args:
             *args: Positional arguments forwarded to the underlying tool.
@@ -1149,7 +1155,10 @@ class _ApprovalGatedTool:
                     applied.pop("metric_code", None)
                 self._authoring_flag.wizard_patch.update(applied)
                 self._authoring_flag.data_mode_unknown = True
-            failed = self._tool_name in _ERROR_RESULT_TOOLS and isinstance(shown, dict) and bool(shown.get("error"))
+            failed = isinstance(shown, dict) and (
+                (self._tool_name in _ERROR_RESULT_TOOLS and bool(shown.get("error")))
+                or (self._tool_name in CONNECTOR_TOOLS and shown.get("status") == "error")
+            )
             self._emit(
                 {
                     "event": "tool_end",
@@ -4893,6 +4902,12 @@ async def _drive_generalist_agent(
                 if not file_tools:
                     file_tools = command_tools(runner)
                 files_prompt = f"{files_prompt}\n\n{REPO_CHECKOUT_PROMPT}" if files_prompt else REPO_CHECKOUT_PROMPT
+        # A stored chat with no wizard screen gets a browse and an import tool for each linked connector (SKY-1151).
+        linked_tools = (
+            await asyncio.to_thread(connector_tools, feedback_target.engine, feedback_target.username)
+            if feedback_target is not None and screen is None
+            else []
+        )
         dspy_tools += [
             _wrap_tool_with_approval(
                 tool,
@@ -4910,6 +4925,7 @@ async def _drive_generalist_agent(
                 *github_tools,
                 secret_request_tool(),
                 *(file_tools or []),
+                *linked_tools,
             ]
         ]
         if feedback_target is not None:
