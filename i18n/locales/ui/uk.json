@@ -279,7 +279,6 @@
   "submit.v2.edge_case.bool.false": "Ні",
   "submit.v2.overview.tabs_label": "Підсумок запуску",
   "submit.v2.overview.tab.general": "Загальне",
-  "submit.v2.overview.tab.data": "Дані",
   "submit.v2.overview.tab.models": "Моделі",
   "submit.v2.overview.tab.budget": "Бюджет",
   "submit.v2.overview.row.name": "Назва запуску",

@@ -279,7 +279,6 @@
   "submit.v2.edge_case.bool.false": "No",
   "submit.v2.overview.tabs_label": "Riepilogo dell'esecuzione",
   "submit.v2.overview.tab.general": "Generale",
-  "submit.v2.overview.tab.data": "Dati",
   "submit.v2.overview.tab.models": "Modelli",
   "submit.v2.overview.tab.budget": "Budget",
   "submit.v2.overview.row.name": "Nome dell'esecuzione",
