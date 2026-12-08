@@ -20,7 +20,7 @@ import time
 from collections.abc import AsyncGenerator
 from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from fastapi import FastAPI
 from fastmcp import Client, FastMCP
@@ -253,7 +253,7 @@ async def run_turn(state: dict[str, Any], message: str, config: ModelConfig, lms
     """
     reply, error, tool_calls = "", "", 0
     events = generalist.run_generalist_agent(
-        wizard_state=state,
+        wizard_state=cast(generalist.WizardState, state),
         chat_history=[],
         user_message=message,
         # No user is there to approve a tool call.
