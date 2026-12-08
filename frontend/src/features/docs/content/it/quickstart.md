@@ -79,7 +79,7 @@ Poi esegui il controllo. Il controllo esegue la tua configurazione, la voce `[ru
 
 ## 6. Avvio e monitoraggio
 
-La schermata di riepilogo mostra «Pronto per l'avvio». Le sue schede sono Generale, Dati, Modelli, Budget e Ricompensa. Controlla la configurazione, poi avvia l'ottimizzazione.
+La schermata di riepilogo mostra «Pronto per l'avvio». Le sue schede sono Generale, Modelli e Budget. Controlla la configurazione, poi avvia l'ottimizzazione.
 
 Apri l'esecuzione dall'elenco delle tue ottimizzazioni per seguirla. Skynet invia ogni candidato a un proprio branch nel tuo nuovo repository. Il branch `skynet/best` punta sempre alla versione migliore. Leggi [Risultati](/docs/guides/results) per capire i punteggi e la versione vincente.
 

@@ -115,7 +115,7 @@ Vous pouvez relancer l'optimisation selon une planification après sa réussite.
 
 ### Prêt à lancer
 
-Le dernier écran affiche un récapitulatif en cinq onglets : **Général**, **Données**, **Modèles**, **Budget** et **Récompense**. Vérifiez la configuration, puis démarrez l'optimisation.
+Le dernier écran affiche un récapitulatif en trois onglets : **Général**, **Modèles** et **Budget**. Vérifiez la configuration, puis démarrez l'optimisation.
 
 Le récapitulatif affiche aussi la visibilité de l'exécution. Les nouvelles exécutions sont publiques par défaut. Modifiez-la plus tard dans la boîte de dialogue **Partage et confidentialité** de la page de l'exécution. Lisez [Partager et publier](/docs/guides/sharing).
 

@@ -115,7 +115,7 @@ Sie können die Optimierung nach einem erfolgreichen Abschluss nach Zeitplan ern
 
 ### Bereit zum Start
 
-Der letzte Bildschirm zeigt eine Übersicht in fünf Tabs: **Allgemein**, **Daten**, **Modelle**, **Budget** und **Belohnung**. Prüfen Sie die Einrichtung und starten Sie dann die Optimierung.
+Der letzte Bildschirm zeigt eine Übersicht in drei Tabs: **Allgemein**, **Modelle** und **Budget**. Prüfen Sie die Einrichtung und starten Sie dann die Optimierung.
 
 Die Übersicht zeigt auch die Sichtbarkeit des Durchlaufs. Neue Durchläufe sind standardmäßig öffentlich. Sie ändern das später im Dialog **Teilen und Datenschutz** auf der Seite des Durchlaufs. Lesen Sie [Teilen und veröffentlichen](/docs/guides/sharing).
 

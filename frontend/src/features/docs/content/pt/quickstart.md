@@ -79,7 +79,7 @@ Depois execute a verificação. A verificação executa a sua configuração, a 
 
 ## 6. Iniciar e acompanhar
 
-A tela de resumo mostra "Pronto para executar". Suas abas são Geral, Dados, Modelos, Orçamento e Recompensa. Confira a configuração e inicie a otimização.
+A tela de resumo mostra "Pronto para executar". Suas abas são Geral, Modelos e Orçamento. Confira a configuração e inicie a otimização.
 
 Abra a execução na sua lista de otimizações para acompanhá-la. O Skynet envia cada candidato para um branch próprio no seu novo repositório. O branch `skynet/best` sempre aponta para a melhor versão. Leia [Resultados](/docs/guides/results) para entender as pontuações e a versão vencedora.
 
