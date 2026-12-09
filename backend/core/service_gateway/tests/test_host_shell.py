@@ -147,7 +147,11 @@ def test_use_folder_reports_the_bound_folder_or_the_error() -> None:
         return {"workspace": {"repo_path": path}} if path == "/p" else {"error": "not a folder"}
 
     tool = use_folder_tool(bind)
-    assert "now works in /p" in asyncio.run(tool.acall(path=" /p ", reason="fix it"))
+    result = asyncio.run(tool.acall(path=" /p ", reason="fix it"))
+    # The turn's runner and path check stay as they were, so the model must not try the folder in this turn.
+    assert "works in /p from the next turn" in result
+    assert "End your turn now" in result
+    assert "absolute path" not in result
     assert asyncio.run(tool.acall(path="/q", reason="fix it")) == "Error: not a folder"
     assert seen == ["/p", "/q"]
 
@@ -406,6 +410,32 @@ def test_the_scratch_profile_closes_other_apps_and_the_clipboard() -> None:
     read_deny = next(line for line in lines if line.startswith("(deny file-read-data file-read-xattr "))
     assert '(subpath "/private/var/folders")' in read_deny
     assert '(subpath "/System/Volumes/Data/private/var/folders")' in read_deny
+    attachments = [line for line in lines if "ATTACHMENTS" in line]
+    assert attachments == ['(allow file-read-data file-read-xattr (subpath (param "ATTACHMENTS")))']
+
+
+@pytest.mark.skipif(not SANDBOX_EXEC.exists() or not Path("/bin/zsh").exists(), reason="needs macOS sandbox-exec")
+def test_a_scratch_runner_reads_the_attached_files_but_cannot_change_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check that a scratch command reads the chat's attachments folder beside its own, and cannot write there."""
+    home = tmp_path / "home"
+    attached = home / "state" / "chat" / "attachments" / "a" / "f.txt"
+    attached.parent.mkdir(parents=True)
+    attached.write_text("attached-marker", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    runner = HostCommandRunner(home / "state" / "chat" / "shell", scratch=True)
+    runner.workspace.mkdir(parents=True)
+    try:
+        assert "attached-marker" in runner.exec_command("cat ../attachments/a/f.txt", None, 10000, None)
+        assert "attached-marker" in runner.exec_command(f"cat {attached}", None, 10000, None)
+        for cmd in ("echo x >> ../attachments/a/f.txt", "echo x > ../attachments/a/new.txt"):
+            assert "not permitted" in runner.exec_command(cmd, None, 10000, None), cmd
+    finally:
+        runner.close()
+    assert attached.read_text(encoding="utf-8") == "attached-marker"
+    assert not (attached.parent / "new.txt").exists()
 
 
 @pytest.mark.skipif(not SANDBOX_EXEC.exists() or not Path("/bin/zsh").exists(), reason="needs macOS sandbox-exec")

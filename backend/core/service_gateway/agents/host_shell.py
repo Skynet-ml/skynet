@@ -281,7 +281,7 @@ def scratch_profile() -> str:
     preferences.
 
     Returns:
-        The profile; ``WORKSPACE`` and ``TMPDIR`` are its parameters.
+        The profile; ``WORKSPACE``, ``TMPDIR`` and ``ATTACHMENTS`` are its parameters.
     """
     home = os.path.realpath(Path.home())
     homes = (home, "/System/Volumes/Data" + home)
@@ -319,6 +319,8 @@ def scratch_profile() -> str:
             f"(allow file-read-data file-read-xattr {rules(_TOOL_SETUP, 'subpath')})",
             f"(allow file-write* {' '.join(_WRITABLE_DEVICES)})",
             f"(allow file-read-data file-read-xattr file-write* {own})",
+            # The chat's attached files are beside its folder; a command reads them but never changes them.
+            '(allow file-read-data file-read-xattr (subpath (param "ATTACHMENTS")))',
             f"(deny file-read-data file-read-xattr file-write* {closed})",
             "(deny process-exec)",
             f"(allow process-exec {exec_roots})",
@@ -414,6 +416,8 @@ class HostCommandRunner(LocalCommandRunner):
                 f"WORKSPACE={self.workspace}",
                 "-D",
                 f"TMPDIR={self.tmpdir}",
+                "-D",
+                f"ATTACHMENTS={self.workspace.with_name('attachments')}",
                 *argv,
             ]
         return argv
@@ -671,8 +675,9 @@ def use_folder_tool(bind: Callable[[str], Awaitable[dict[str, Any]]]) -> dspy.To
             return f"Error: {result['error']}"
         folder = (result.get("workspace") or {}).get("repo_path") or path
         return (
-            f"The chat now works in {folder}. Commands of this turn still start in the scratch folder, so "
-            "pass that folder as an absolute path or cd into it. From the next turn, commands start there."
+            f"The chat works in {folder} from the next turn. The commands of this turn still use the old "
+            "folder and may not reach it. End your turn now with one short line that says the folder is ready, "
+            "and do the work there in the next turn."
         )
 
     return dspy.Tool(

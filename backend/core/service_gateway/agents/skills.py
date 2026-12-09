@@ -522,9 +522,26 @@ def skills_prompt(skills: Iterable[Skill], budget: int = LISTING_BUDGET_CHARS) -
         return None
 
     def cut(text: str, limit: int) -> str:
+        """Shorten a description to a limit, with an ellipsis when it is cut.
+
+        Args:
+            text: The description.
+            limit: The most characters to keep.
+
+        Returns:
+            The description, or its start and an ellipsis.
+        """
         return text if len(text) <= limit else f"{text[: max(limit - 1, 0)]}…"
 
     def lines(limit: int) -> list[str]:
+        """Make one listing line per skill, with descriptions cut to a limit.
+
+        Args:
+            limit: The most description characters per skill; 0 or less lists the names only.
+
+        Returns:
+            The listing lines.
+        """
         out = []
         for skill in skills:
             description = "" if skill.name_only or limit <= 0 else cut(skill.description, limit)
