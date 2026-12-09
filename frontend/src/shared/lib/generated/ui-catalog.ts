@@ -232,6 +232,7 @@ export type MessageKey =
   | "agent.tool.fetch_url.title"
   | "agent.tool.file.binary"
   | "agent.tool.file.empty"
+  | "agent.tool.file.from_line"
   | "agent.tool.file.lines"
   | "agent.tool.file.repeat"
   | "agent.tool.folder.editable"
@@ -4986,6 +4987,7 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "agent.tool.fetch_url.title": "קריאת דף אינטרנט",
   "agent.tool.file.binary": "קובץ בינארי, לא מוצג",
   "agent.tool.file.empty": "קובץ ריק",
+  "agent.tool.file.from_line": "משורה {line}",
   "agent.tool.file.lines": "{count, plural, one {שורה אחת} two {שתי שורות} other {# שורות}}",
   "agent.tool.file.repeat": "כבר נקרא קודם בתשובה הזו",
   "agent.tool.folder.editable": "ניתן לשינוי",
@@ -19336,6 +19338,7 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "agent.tool.fetch_url.title": "Read a web page",
   "agent.tool.file.binary": "Binary file, not shown",
   "agent.tool.file.empty": "Empty file",
+  "agent.tool.file.from_line": "from line {line}",
   "agent.tool.file.lines": "{count, plural, one {# line} other {# lines}}",
   "agent.tool.file.repeat": "Already read earlier in this reply",
   "agent.tool.folder.editable": "editable",

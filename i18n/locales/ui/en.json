@@ -4136,6 +4136,7 @@
   "agent.tool.file.empty": "Empty file",
   "agent.tool.file.lines": "{count, plural, one {# line} other {# lines}}",
   "agent.tool.file.repeat": "Already read earlier in this reply",
+  "agent.tool.file.from_line": "from line {line}",
   "agent.tool.folder.editable": "editable",
   "agent.tool.folder.empty": "Empty folder",
   "agent.tool.folder.files": "{count, plural, one {# file} other {# files}}",

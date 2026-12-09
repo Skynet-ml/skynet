@@ -271,6 +271,16 @@ void describe("tool result cards", () => {
     assert.doesNotMatch(whole, /agent\.tool\.content\.cut/);
   });
 
+  void it("a repo read of a later part shows its start line next to the path", () => {
+    const body = `2401 x`;
+    const read = (args: Record<string, unknown>) =>
+      renderToStaticMarkup(<RepoFileCard call={call("read_repo_file", body, args)} />);
+    assert.match(read({ path: "a.py", start_line: 2401 }), /a\.py.*agent\.tool\.file\.from_line/);
+    for (const args of [{ path: "a.py" }, { path: "a.py", start_line: 1 }]) {
+      assert.doesNotMatch(read(args), /agent\.tool\.file\.from_line/);
+    }
+  });
+
   void it("the folder count counts only the folder's own items, not nested ones", () => {
     const tree = ["a/", "  1.py", "  2.py", "  3.py", "b/", "  4.py", "c.py"].join("\n");
     // msg() reads the request catalog when there is no window.

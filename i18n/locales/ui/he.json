@@ -4136,6 +4136,7 @@
   "agent.tool.file.empty": "קובץ ריק",
   "agent.tool.file.lines": "{count, plural, one {שורה אחת} two {שתי שורות} other {# שורות}}",
   "agent.tool.file.repeat": "כבר נקרא קודם בתשובה הזו",
+  "agent.tool.file.from_line": "משורה {line}",
   "agent.tool.folder.editable": "ניתן לשינוי",
   "agent.tool.folder.empty": "תיקייה ריקה",
   "agent.tool.folder.files": "{count, plural, one {קובץ אחד} two {שני קבצים} other {# קבצים}}",
