@@ -60,7 +60,6 @@ from ...service_gateway.agents.chat_title import with_title_event, write_chat_ti
 from ...service_gateway.agents.code import _reply_language
 from ...service_gateway.agents.feedback import FeedbackTarget
 from ...service_gateway.agents.generalist import (
-    ASK_USER_TOOL,
     CHAT_RULES_MAX_TOOLS,
     ThinkingTrail,
     TrustMode,
@@ -105,6 +104,7 @@ from .agent_history import (
     LOCAL_PROVIDER,
     ConversationWorkspace,
     bind_workspace,
+    ends_on_question,
     row_activity,
     turn_may_run,
 )
@@ -820,7 +820,7 @@ def _newest_message_asks(session: Session, conversation_id: str) -> bool:
         .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
         .limit(1)
     ).first()
-    return last is not None and last.role == "assistant" and _asked_question(last.tool_calls or [])
+    return last is not None and ends_on_question(last.role, last.tool_calls)
 
 
 def _release_turn_claim(job_store, conversation_id: str | None, claim: TurnClaim) -> None:
@@ -838,6 +838,13 @@ def _release_turn_claim(job_store, conversation_id: str | None, claim: TurnClaim
         return
     try:
         with Session(job_store.engine) as session:
+            # The same row lock as the end write and a job notice, so a
+            # notice cannot land between the read and the update.
+            session.execute(
+                select(AgentConversationModel.id)
+                .where(AgentConversationModel.id == conversation_id)
+                .with_for_update(key_share=True)
+            )
             prior = claim.prior_activity
             if prior == ACTIVITY_QUESTION and not _newest_message_asks(session, conversation_id):
                 prior = None
@@ -1420,24 +1427,6 @@ def _write_activity(
         row.activity_at = at + timedelta(seconds=ACTIVITY_STALE_SECONDS) if ending and overlaps else at
         session.commit()
     return overlaps
-
-
-def _asked_question(calls: list[dict[str, Any]]) -> bool:
-    """Tell whether a turn ends on a question with answers to pick; mirrors the frontend ``askedChoices``.
-
-    Args:
-        calls: The turn's tool calls, in order.
-
-    Returns:
-        Whether the latest finished ``ask_user`` call offers two or more labelled options.
-    """
-    call = next((c for c in reversed(calls) if c.get("tool") == ASK_USER_TOOL and c.get("status") == "done"), None)
-    result = (call.get("payload") or {}).get("result") if call else None
-    options = result.get("options") if isinstance(result, dict) else None
-    if not isinstance(options, list):
-        return False
-    labels = [o.get("label") for o in options if isinstance(o, dict)]
-    return sum(1 for label in labels if isinstance(label, str) and label.strip()) >= 2
 
 
 async def _wrap_with_persistence(

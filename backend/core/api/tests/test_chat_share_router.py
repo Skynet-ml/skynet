@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from ...config import settings
+from ...service_gateway.agents.generalist import ASK_USER_TOOL
 from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
@@ -217,6 +218,19 @@ def test_fork_copies_turns_and_drops_the_binding() -> None:
             select(AgentScratchFileModel.path).where(AgentScratchFileModel.conversation_id == fork_id)
         ).all()
         assert paths == []
+
+
+def test_a_fork_keeps_the_question_of_its_last_reply() -> None:
+    """A fork whose last copied reply asks a question waits on it, as the app shows it."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice, carol = _client(store, _ALICE), _client(store, _CAROL)
+    plain = carol.post(f"/agent/share/{_share_anyone(alice, chat_id)}/fork").json()
+    assert plain["activity"] == "idle"
+    _set_question(store, chat_id)
+    asking = carol.post(f"/agent/share/{_share_anyone(alice, chat_id)}/fork").json()
+    assert asking["activity"] == "waiting"
+    assert _activity(store, asking["id"])[0] == "question"
 
 
 def test_chat_link_grants_only_viewer() -> None:
@@ -944,7 +958,7 @@ async def test_a_running_turn_takes_its_mark_back_after_a_failed_later_claim(mon
         Yields:
             The turn's events.
         """
-        yield {"event": "tool_start", "data": {"id": "q1", "tool": agent_mod.ASK_USER_TOOL}}
+        yield {"event": "tool_start", "data": {"id": "q1", "tool": ASK_USER_TOOL}}
         await later_failed.wait()
         await asyncio.sleep(0.15)
         beats.append(await asyncio.to_thread(locked_read))
@@ -1125,7 +1139,7 @@ async def _long_turn(release: asyncio.Event) -> AsyncIterator[dict[str, Any]]:
     Yields:
         The turn's events.
     """
-    yield {"event": "tool_start", "data": {"id": "q1", "tool": agent_mod.ASK_USER_TOOL}}
+    yield {"event": "tool_start", "data": {"id": "q1", "tool": ASK_USER_TOOL}}
     await release.wait()
     options = [{"label": "Yes"}, {"label": "No"}]
     yield {"event": "tool_end", "data": {"id": "q1", "status": "ok", "result": {"options": options}}}
