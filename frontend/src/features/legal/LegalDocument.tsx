@@ -47,7 +47,7 @@ const LEGAL_PARAMS = {
 };
 
 /** Resolve one legal catalog key in the active UI language. */
-export function legalText(key: MessageKey): string {
+function legalText(key: MessageKey): string {
   return msg(key, LEGAL_PARAMS);
 }
 

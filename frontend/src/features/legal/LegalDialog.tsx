@@ -6,12 +6,16 @@
  */
 
 import * as React from "react";
-import { loadLegalMessages } from "@/app/legal-messages";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
+import { LoadingState } from "@/shared/ui/loading-state";
 import { dirForLocale } from "@/shared/lib/locale";
 import { msg } from "@/shared/lib/messages";
 import { getActiveLocale } from "@/shared/lib/runtime-locale";
-import { getActiveMessages, mergeClientMessages } from "@/shared/lib/runtime-messages";
+import {
+  getActiveMessages,
+  mergeClientMessages,
+  type UiCatalog,
+} from "@/shared/lib/runtime-messages";
 import { LegalDocumentBody } from "./LegalDocument";
 import { PRIVACY_POLICY } from "./privacy-content";
 import { TERMS_OF_SERVICE } from "./terms-content";
@@ -36,15 +40,20 @@ export function LegalDialog({
     if (kind === null || ready) return;
     let active = true;
     setFailed(false);
-    loadLegalMessages().then(
-      (legal) => {
-        mergeClientMessages(legal);
-        if (active) setReady(true);
-      },
-      () => {
-        if (active) setFailed(true);
-      },
-    );
+    fetch(`/legal-messages?locale=${getActiveLocale()}`)
+      .then((res) => {
+        if (!res.ok) throw new Error(`legal messages: ${res.status}`);
+        return res.json() as Promise<UiCatalog>;
+      })
+      .then(
+        (legal) => {
+          mergeClientMessages(legal);
+          if (active) setReady(true);
+        },
+        () => {
+          if (active) setFailed(true);
+        },
+      );
     return () => {
       active = false;
     };
@@ -69,6 +78,8 @@ export function LegalDialog({
             <p role="alert" className="py-8 text-center text-sm text-muted-foreground">
               {msg("legal.load_failed")}
             </p>
+          ) : kind ? (
+            <LoadingState className="h-full" />
           ) : null}
         </div>
       </DialogContent>

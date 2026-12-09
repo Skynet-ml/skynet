@@ -107,8 +107,9 @@ def _watch(
 
     Args:
         process: The running sign-in command.
-        state: Gets ``url`` when the CLI prints one, and ``signed_in`` when
-            agy answers ``authenticate`` with a result.
+        state: Gets ``url`` when the CLI prints one. ``signed_in`` becomes
+            ``True`` or ``False`` when agy answers ``authenticate`` with a
+            result or an error; it stays ``None`` before an answer.
         found: Set when the URL is known, agy answers, or the output ends.
         done: Set after the CLI exits and the quota cache is clear.
     """
@@ -232,7 +233,7 @@ def start_cli_login(cli: CliProvider, settings: Settings, *, url_wait: float = _
             "url": None,
             "ends": time.monotonic() + _LOGIN_SECONDS,
             "acp": acp,
-            "signed_in": False,
+            "signed_in": None,
         }
         _logins[cli] = (process, state)
     found = threading.Event()
@@ -244,6 +245,10 @@ def start_cli_login(cli: CliProvider, settings: Settings, *, url_wait: float = _
     found.wait(url_wait)
     if state["signed_in"]:
         return _started(state)
+    # agy refused the sign-in. It can take longer than the wait below to exit
+    # on SIGTERM, so its exit cannot decide the answer.
+    if state["signed_in"] is False:
+        return {"status": "error", "url": None, "seconds_left": None}
     if state["url"] is None:
         try:
             process.wait(timeout=1)

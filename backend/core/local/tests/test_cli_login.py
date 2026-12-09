@@ -244,6 +244,23 @@ def test_agy_sign_in_that_agy_refuses_is_an_error(tmp_path: Path) -> None:
     assert cli_login._logins["antigravity"][0].poll() is not None
 
 
+def test_agy_sign_in_that_agy_refuses_is_an_error_when_agy_exits_late(tmp_path: Path) -> None:
+    """An error answer to ``authenticate`` gives ``error`` also when agy ignores SIGTERM."""
+    settings, _log = _fake_agy(
+        tmp_path,
+        "import signal\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "reply({'jsonrpc': '2.0', 'id': request['id'], 'error': {'code': -32000, 'message': 'no'}})\n"
+        "time.sleep(60)",
+    )
+    assert cli_login.start_cli_login("antigravity", settings, url_wait=5) == {
+        "status": "error",
+        "url": None,
+        "seconds_left": None,
+    }
+    assert cli_login._logins["antigravity"][0].poll() is None
+
+
 def test_agy_sign_in_gives_a_printed_url_but_not_links_in_json_rpc(tmp_path: Path) -> None:
     """A sign-in URL that agy prints as text is the link; links inside JSON-RPC answers are not."""
     settings, _log = _fake_agy(

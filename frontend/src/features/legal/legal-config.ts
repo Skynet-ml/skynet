@@ -25,7 +25,6 @@ export const LEGAL_CONFIG = {
   // address for GDPR/CCPA requests — or messages to them bounce.
   contactEmail: "support@skynetml.com",
   privacyEmail: "privacy@skynetml.com",
-  legalEmail: "legal@skynetml.com",
 
   // The governing-law and venue clause (New York) is part of the translated
   // text in the `legal.terms.governing_law_and_disputes.*` catalog keys.
