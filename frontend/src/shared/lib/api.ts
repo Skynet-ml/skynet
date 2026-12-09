@@ -1753,6 +1753,22 @@ export function createCheckoutSession(purchase: { packId: string } | { cents: nu
   });
 }
 
+/**
+ * Start an in-app Stripe Embedded Checkout for a top-up. The desktop app shows the card form
+ * itself; the purchase belongs to the web account, so a local call goes to the hosted API.
+ */
+export function createEmbeddedCheckout(purchase: { packId: string } | { cents: number }) {
+  return accountRequest<{ client_secret: string; publishable_key: string }>(
+    "/billing/embedded-checkout",
+    {
+      method: "POST",
+      body: JSON.stringify(
+        "packId" in purchase ? { pack_id: purchase.packId } : { cents: purchase.cents },
+      ),
+    },
+  );
+}
+
 /** One stored BYOK provider connection as the backend reports it — masked, never the secret. */
 export interface ProviderKeyResponse {
   id: string;

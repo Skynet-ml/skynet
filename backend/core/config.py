@@ -199,6 +199,11 @@ class Settings(BaseSettings):
         alias="STRIPE_WEBHOOK_SECRET",
         description="Stripe webhook signing secret (whsec_…) used to verify event payload authenticity.",
     )
+    stripe_publishable_key: str = Field(
+        default="",
+        alias="STRIPE_PUBLISHABLE_KEY",
+        description="Stripe publishable key (pk_test_… in test mode) for the in-page card form. Unset disables that form.",
+    )
     stripe_price_pack_starter: str = Field(
         default="",
         alias="STRIPE_PRICE_PACK_STARTER",

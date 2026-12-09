@@ -33,8 +33,10 @@ import { Switch } from "@/shared/ui/primitives/switch";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
 import {
+  ApiError,
   createBillingPortalSession,
   createCheckoutSession,
+  createEmbeddedCheckout,
   getBillingProfile,
   getBillingTransactions,
   removePaymentMethod,
@@ -48,6 +50,7 @@ import { isLocalMode } from "@/shared/lib/runtime-env";
 import { hostedAppUrl } from "@/shared/lib/share-link";
 import { onLinkChange } from "@/shared/hooks/use-linked-account";
 import { LinkAccountPrompt } from "./LinkAccountPrompt";
+import { EmbeddedCheckoutDialog, type EmbeddedCheckoutSession } from "./EmbeddedCheckoutDialog";
 import { useBalance } from "../providers/balance-provider";
 import {
   TOP_UP_PACKS,
@@ -102,9 +105,30 @@ function AddFundsControls() {
   );
   const [customDraft, setCustomDraft] = React.useState("");
   const [buying, setBuying] = React.useState(false);
-  const { shownWallet: wallet } = useBalance();
+  const [checkout, setCheckout] = React.useState<EmbeddedCheckoutSession | null>(null);
+  const { shownWallet: wallet, beginSync } = useBalance();
+  const onPaid = React.useCallback(() => {
+    setCheckout(null);
+    toast.success(msg("billing.upgrade.success_toast"));
+    beginSync();
+  }, [beginSync]);
 
-  if (!wallet) return null;
+  // The form stays up when the wallet read drops out (a failed refocus read in the Mac app),
+  // so a card in progress is not destroyed.
+  const dialog = checkout && (
+    <EmbeddedCheckoutDialog
+      session={checkout}
+      onClose={(failed) => {
+        setCheckout(null);
+        // A payment can finish after the form closes, and its webhook lands seconds later, so poll.
+        // A form that never loaded took no payment.
+        if (!failed) beginSync();
+      }}
+      onComplete={onPaid}
+    />
+  );
+
+  if (!wallet) return dialog || null;
 
   const pack: TopUpPack | undefined = TOP_UP_PACKS.find((p) => p.id === selection);
   // The custom field is typed in whole dollars; the checkout API is denominated
@@ -119,19 +143,33 @@ function AddFundsControls() {
   const priceLabel = Number.isInteger(usd) ? formatUsdWhole(usd, locale) : formatUsd(usd, locale);
 
   const onBuy = async () => {
-    if (isLocalMode()) return openWebBilling();
     setBuying(true);
     track(TelemetryEvent.CheckoutStarted, {
       pack_id: pack ? pack.id : "custom",
       cents: pack ? pack.cents : customCents,
     });
+    const purchase = pack ? { packId: pack.id } : { cents: customCents };
     try {
-      const { url } = await createCheckoutSession(
-        pack ? { packId: pack.id } : { cents: customCents },
-      );
+      // The desktop app has no Stripe return page, so it shows the card form in place.
+      if (isLocalMode()) {
+        const { client_secret, publishable_key } = await createEmbeddedCheckout(purchase);
+        setBuying(false);
+        setCheckout({ clientSecret: client_secret, publishableKey: publishable_key });
+        return;
+      }
+      const { url } = await createCheckoutSession(purchase);
       window.location.assign(url);
-    } catch {
+    } catch (error) {
       setBuying(false);
+      // A hosted API without the in-app form (no route, or no Stripe publishable key) still sells on the web.
+      // Other 503s mean the hosted API is out of reach, so the web page would fail too.
+      const noForm =
+        error instanceof ApiError &&
+        (error.status === 404 || (error.status === 503 && error.code === "billing.not_configured"));
+      if (isLocalMode() && noForm) {
+        openWebBilling();
+        return;
+      }
       toast.error(msg("billing.checkout.error"));
     }
   };
@@ -227,9 +265,10 @@ function AddFundsControls() {
           ) : (
             <Coins aria-hidden="true" />
           )}
-          {isLocalMode() ? msg("downloads.browser") : formatMsg("billing.upgrade.buy", { p1: priceLabel })}
+          {formatMsg("billing.upgrade.buy", { p1: priceLabel })}
         </Button>
       </div>
+      {dialog}
     </SettingsRow>
   );
 }

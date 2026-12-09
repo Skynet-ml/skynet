@@ -454,6 +454,12 @@ class CheckoutSessionResponse(BaseModel):
     url: str = Field(description="Absolute Stripe-hosted Checkout or portal URL.")
 
 
+# The in-page Stripe card form that the Mac app shows (Stripe Embedded Checkout).
+class EmbeddedCheckoutResponse(BaseModel):
+    client_secret: str = Field(description="Client secret of the embedded Checkout Session.")
+    publishable_key: str = Field(description="Stripe publishable key that loads the form.")
+
+
 class WebhookAck(BaseModel):
     """Acknowledgement that a webhook event was received and applied."""
 
@@ -900,6 +906,37 @@ def create_billing_router(*, job_store) -> APIRouter:
         else:
             raise DomainError("billing.invalid_amount", status=400)
         return CheckoutSessionResponse(url=url)
+
+    @router.post(
+        "/billing/embedded-checkout",
+        response_model=EmbeddedCheckoutResponse,
+        summary="Start an in-page Stripe Checkout form for a top-up pack or custom amount",
+    )
+    def create_embedded_checkout(body: CheckoutRequest, user: AuthenticatedUserDep) -> EmbeddedCheckoutResponse:
+        """Create a one-time embedded Checkout session that the Mac app shows in its own page.
+
+        The same webhook as the hosted checkout credits the wallet.
+
+        Args:
+            body: The pack, or custom amount in cents, to buy.
+            user: Authenticated buyer; the top-up lands on their balance via webhook.
+
+        Returns:
+            The session's client secret and the publishable key that loads the form.
+
+        Raises:
+            DomainError: 503 when no publishable key is set; 400 when neither a
+                pack nor a custom amount is given.
+        """
+        if not settings.stripe_publishable_key:
+            raise DomainError("billing.not_configured", status=503)
+        if body.cents is not None:
+            secret = service.create_custom_checkout(user.username, body.cents, embedded=True)
+        elif body.pack_id:
+            secret = service.create_pack_checkout(user.username, body.pack_id, embedded=True)
+        else:
+            raise DomainError("billing.invalid_amount", status=400)
+        return EmbeddedCheckoutResponse(client_secret=secret, publishable_key=settings.stripe_publishable_key)
 
     @router.post(
         "/billing/portal",

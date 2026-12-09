@@ -73,6 +73,8 @@ _SYNC_ROUTE_PREFIXES: tuple[str, ...] = (
 # A sync token has the rights of a web session on these routes, except the
 # ones that return or write a stored credential, move money, or export or
 # delete the account. A stolen Mac token must not reach them.
+# ``/billing/embedded-checkout`` stays open: the Mac app shows its card form,
+# and a purchase there only adds credit to the token owner's own wallet.
 _SYNC_ROUTE_EXCLUDED_PREFIXES: tuple[str, ...] = (
     "/account/byok-routing",
     "/account/delete",
