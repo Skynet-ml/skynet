@@ -481,11 +481,12 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                         created_at=datetime.now(UTC),
                     )
                 )
-            # The cached sandbox holds the old owner's files and was built for
-            # them. It stops before the commit, so no turn of the new owner can
-            # take it.
-            stop_chat_runner(conversation_id)
             session.commit()
+            # The cached sandbox holds the old owner's files. It stops only
+            # after the commit, so a failed transfer keeps the old owner's box.
+            # The runner cache is keyed by owner, so a new owner's turn that
+            # runs before this stop never takes the old box either.
+            stop_chat_runner(conversation_id)
             return _sharing_state(session, conversation_id, new_owner)
 
     def _shared_row(session: Session, token: str, user: AuthenticatedUser) -> tuple[AgentConversationModel, ShareRole]:
