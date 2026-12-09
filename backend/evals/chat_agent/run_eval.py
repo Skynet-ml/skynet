@@ -3,8 +3,10 @@
 Each task is one user message on one wizard screen. The real
 ``run_generalist_agent`` answers it on a coding CLI that the user is signed
 in to, so no task makes a paid API call. The agent's API tools come from an
-in-process MCP server over the real wizard and code-validation routes, plus a
-fixed model catalog, so no task needs a server, a database or an account.
+in-process MCP server over the real wizard, code-validation and model routes,
+so no task needs a server, a Postgres database or an account. A task with a
+folder also gets the desktop app's shell tools, which run in a copy of the
+folder.
 
 The script prints one JSON line per task and one summary line. See
 ``README.md`` in this folder for the command.
@@ -15,8 +17,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import subprocess
 import sys
+import tempfile
 import time
+import uuid
 from collections.abc import AsyncGenerator
 from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
@@ -25,10 +30,13 @@ from typing import Any, cast
 from fastapi import FastAPI
 from fastmcp import Client, FastMCP
 from fastmcp.server.providers.openapi.routing import MCPType, RouteMap
+from sqlalchemy import Engine, create_engine
+from sqlalchemy.pool import StaticPool
 
+from core.api.auth import AuthenticatedUser, get_authenticated_user
 from core.api.mcp_mount import AGENT_TAG, _trim_tool_spec
 from core.api.routers.code_validation import create_code_validation_router
-from core.api.routers.models import AgentModelCatalogResponse, AgentModelEntry
+from core.api.routers.models import create_models_router
 from core.api.routers.wizard import create_wizard_router
 from core.api.static_code_validation import StaticCodeError, inspect_metric
 from core.config import settings
@@ -36,19 +44,37 @@ from core.local.cli_catalog import parse_subscription_model_id
 from core.local.picked_folders import PICKED_FOLDERS_FILE
 from core.models.common import ModelConfig
 from core.service_gateway.agents import generalist
+from core.service_gateway.agents.feedback import FeedbackTarget
+from core.service_gateway.agents.folder_workspace import close_workspace
 from core.service_gateway.agents.pi_react import ReactOnPi
 from core.service_gateway.language_models import usage_by_model_from_history
+from core.service_gateway.optimization.blackbox import runner as metric_runner
+from core.storage.models import Base
 
 TASKS_FILE = Path(__file__).with_name("tasks.json")
 FOLDERS_DIR = "chat-agent-eval-folders"
 DEFAULT_MODEL = "subscription/claude/anthropic/claude-opus-5.5"
 TASK_TIMEOUT_SECONDS = 600
-# The catalog is fixed so a task's answer does not depend on which CLIs this Mac has.
-MODEL_CATALOG = (
-    "subscription/claude/anthropic/claude-opus-5.5",
-    "subscription/claude/anthropic/claude-sonnet-5.5",
-    "subscription/claude/anthropic/claude-haiku-5.5",
-)
+METRIC_TIMEOUT_SECONDS = 30
+EVAL_USER = "chat-agent-eval"
+# Runs in its own Python process. It loads the product's sandbox runner by path, so the eval finds the
+# metric function and checks each answer by the same rules as a real run.
+METRIC_RUNNER = """
+import importlib.util, json, sys
+job = json.load(sys.stdin)
+spec = importlib.util.spec_from_file_location("app_runner", job["runner"])
+runner = importlib.util.module_from_spec(spec)
+sys.modules["app_runner"] = runner
+spec.loader.exec_module(runner)
+entry = runner.load_scorer_from_code(job["code"])
+answers = []
+for sample in job["samples"]:
+    try:
+        answers.append(runner.normalize_score(entry(job["repo_path"], sample["case"], sample["output"]))[0])
+    except Exception as error:
+        answers.append(type(error).__name__)
+print("\\n" + json.dumps(answers))
+"""
 # One turn runs at a time, so one slot holds the turn's loop handlers and its tool state.
 CAPTURED: dict[str, Any] = {"handlers": None, "turn": None}
 
@@ -82,36 +108,17 @@ def build_tool_server() -> FastMCP:
     """Build the MCP server that gives the agent its API tools.
 
     Returns:
-        The server, with the real ``update_wizard_state`` and code-validation
-        tools and a ``list_models_for_agent`` tool over the fixed catalog.
+        The server, with the product's wizard, code-validation and model
+        tools. In local mode the model list holds the models of the coding
+        CLIs that this machine is signed in to.
     """
     app = FastAPI()
     app.include_router(create_wizard_router())
     app.include_router(create_code_validation_router())
-
-    @app.get(
-        "/models/for-agent",
-        response_model=AgentModelCatalogResponse,
-        operation_id="list_models_for_agent",
-        summary="List submit-ready model names (provider-prefixed) for the generalist agent",
-        tags=[AGENT_TAG],
+    app.include_router(create_models_router())
+    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
+        username=EVAL_USER, role="user", groups=()
     )
-    def list_models_for_agent(query: str | None = None) -> AgentModelCatalogResponse:
-        """List models; copy each entry's ``name`` verbatim into ``model_name`` when submitting. Pass ``query`` to filter by name substring (case-insensitive).
-
-        Args:
-            query: Optional case-insensitive substring to filter model names.
-
-        Returns:
-            The fixed catalog, filtered by the query.
-        """
-        needle = (query or "").lower()
-        return AgentModelCatalogResponse(
-            models=[
-                AgentModelEntry(name=name, provider="anthropic") for name in MODEL_CATALOG if needle in name.lower()
-            ]
-        )
-
     return FastMCP.from_fastapi(
         app=app,
         name="chat-agent-eval",
@@ -144,17 +151,18 @@ def install_patches() -> None:
 
 
 def long_file_text(spec: dict[str, Any]) -> str:
-    """Build a long file that holds one fact on one line.
+    """Build a long file of filler lines that holds a few fact lines.
 
     Args:
-        spec: ``lines`` (the line count), ``fact_line`` (1-based), ``fact``
-            (the line's text) and ``filler`` (a template with ``{n}``).
+        spec: ``lines`` (the line count), ``facts`` (1-based line number to
+            the line's text) and ``filler`` (a template with ``{n}``).
 
     Returns:
         The file text.
     """
     lines = [str(spec["filler"]).format(n=number) for number in range(1, int(spec["lines"]) + 1)]
-    lines[int(spec["fact_line"]) - 1] = str(spec["fact"])
+    for number, text in spec["facts"].items():
+        lines[int(number) - 1] = str(text)
     return "\n".join(lines) + "\n"
 
 
@@ -187,6 +195,70 @@ def make_folder(task: dict[str, Any]) -> str | None:
     return str(root)
 
 
+def chat_database() -> Engine:
+    """Make the empty database of one task's chat.
+
+    Returns:
+        An in-memory engine with the product's tables. One connection serves all threads, because
+        each new connection to an in-memory database is a new database.
+    """
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    return engine
+
+
+def metric_scores(code: str, samples: list[dict[str, Any]]) -> list[Any]:
+    """Run the agent's metric on sample cases in a separate Python process.
+
+    Args:
+        code: The metric source.
+        samples: Each sample holds the ``case`` and the ``output`` to score.
+
+    Returns:
+        For each sample, the score of a valid metric answer, or the error
+        name when the metric raises or its answer has an invalid form. Empty
+        when the metric does not load or runs longer than the timeout.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            done = subprocess.run(
+                [sys.executable, "-I", "-c", METRIC_RUNNER],
+                input=json.dumps(
+                    {"code": code, "samples": samples, "repo_path": folder, "runner": metric_runner.__file__}
+                ),
+                capture_output=True,
+                text=True,
+                cwd=folder,
+                timeout=METRIC_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return []
+    try:
+        answers = json.loads(done.stdout.strip().splitlines()[-1]) if done.returncode == 0 else []
+    except (IndexError, ValueError):
+        return []
+    return answers if isinstance(answers, list) else []
+
+
+def scores_match(answers: list[Any], samples: list[dict[str, Any]]) -> bool:
+    """Compare the metric's answers with the scores that the task expects.
+
+    Args:
+        answers: The :func:`metric_scores` result.
+        samples: The task's samples, each with its expected ``score``.
+
+    Returns:
+        True when every answer is the expected score.
+    """
+    if len(answers) != len(samples):
+        return False
+    return all(
+        isinstance(answer, int | float) and not isinstance(answer, bool) and abs(answer - sample["score"]) <= 1e-6
+        for answer, sample in zip(answers, samples, strict=True)
+    )
+
+
 def check_passes(check: dict[str, Any], state: dict[str, Any], start: dict[str, Any], reply: str) -> bool:
     """Judge one check of a task.
 
@@ -202,6 +274,8 @@ def check_passes(check: dict[str, Any], state: dict[str, Any], start: dict[str, 
     kind = check["type"]
     if kind == "field_equals":
         return str(state.get(check["field"]) or "").strip().lower() == str(check["value"]).lower()
+    if kind == "field_contains":
+        return str(check["value"]).lower() in str(state.get(check["field"]) or "").lower()
     if kind == "field_filled":
         return bool(str(state.get(check["field"]) or "").strip())
     if kind == "model_is":
@@ -219,7 +293,10 @@ def check_passes(check: dict[str, Any], state: dict[str, Any], start: dict[str, 
         except StaticCodeError:
             return False
         # The metric contract is score(repo_path, case, output).
-        return shape.accepts_varargs or len(shape.param_names) >= 3
+        if not (shape.accepts_varargs or len(shape.param_names) >= 3):
+            return False
+        samples = check["samples"]
+        return scores_match(metric_scores(code, samples), samples)
     raise ValueError(f"Unknown check type: {kind}")
 
 
@@ -239,7 +316,9 @@ def token_counts(lms: list[Any]) -> dict[str, int]:
     }
 
 
-async def run_turn(state: dict[str, Any], message: str, config: ModelConfig, lms: list[Any]) -> tuple[str, str, int]:
+async def run_turn(
+    state: dict[str, Any], message: str, config: ModelConfig, lms: list[Any], chat: FeedbackTarget | None
+) -> tuple[str, str, int]:
     """Run one agent turn and read its events.
 
     Args:
@@ -247,6 +326,7 @@ async def run_turn(state: dict[str, Any], message: str, config: ModelConfig, lms
         message: The user's message.
         config: The model the agent runs on.
         lms: Receives the turn's language models.
+        chat: The stored chat that the shell tools need, or ``None``.
 
     Returns:
         The final reply, the error text (empty for none) and the tool call count.
@@ -262,6 +342,7 @@ async def run_turn(state: dict[str, Any], message: str, config: ModelConfig, lms
         model_config=config,
         locale="en",
         usage_sink=lms,
+        feedback_target=chat,
     )
     # A task timeout cancels this coroutine; the turn must stop with it.
     async with aclosing(events):
@@ -292,16 +373,24 @@ async def run_task(task: dict[str, Any], config: ModelConfig) -> dict[str, Any]:
     if folder:
         state.update(repo_provider="local", repo_path=folder)
     CAPTURED.update(handlers=None, turn=None)
+    # The desktop app gives the shell tools to a stored chat on a local folder. The chat id names the
+    # folder copy. The empty database holds no saved secrets and no attached files.
+    database = chat_database() if folder else None
+    chat = FeedbackTarget(database, EVAL_USER, f"eval-{task['id']}-{uuid.uuid4().hex[:12]}", None) if database else None
     lms: list[Any] = []
     started = time.monotonic()
     reply, error = "", ""
     tool_calls = 0
     try:
         reply, error, tool_calls = await asyncio.wait_for(
-            run_turn(state, task["message"], config, lms), timeout=TASK_TIMEOUT_SECONDS
+            run_turn(state, task["message"], config, lms, chat), timeout=TASK_TIMEOUT_SECONDS
         )
     except TimeoutError:
         error = f"no reply in {TASK_TIMEOUT_SECONDS} seconds"
+    finally:
+        if chat and database:
+            close_workspace(chat.conversation_id)
+            database.dispose()
     handlers, turn = CAPTURED["handlers"], CAPTURED["turn"]
     final = {**state, **(turn.wizard_patch if turn else {})}
     model_calls = handlers._lm.usage_totals.calls if handlers else 0

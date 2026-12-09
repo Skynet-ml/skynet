@@ -8,9 +8,14 @@ its tools.
 
 - The real agent turn: `run_generalist_agent`, with the real prompts and the
   real loop on the `pi` binary.
-- The real wizard and code-validation routes, served in the process as MCP
-  tools. The eval needs no backend server and no database.
-- A fixed model catalog of three plan-CLI models.
+- The real wizard, code-validation and model-list routes, served in the
+  process as MCP tools. The eval needs no backend server and no Postgres database.
+- The real model list: the models of the plan CLIs that are signed in on the
+  machine.
+- The shell tools of the desktop app (`exec_command`, `write_stdin`,
+  `apply_patch`) for a task with a folder. They work on a copy of the
+  folder, in the product's command sandbox. The eval deletes the copy when
+  the task ends.
 - A model from a plan CLI (`subscription/...`). The eval refuses other
   models, so it makes no paid model call. It uses no staging account.
 
@@ -22,16 +27,27 @@ its tools.
 | --- | --- |
 | name a run | `job_name` has the asked name |
 | pick a model | the asked model is in the asked model field |
-| write a metric | `metric_code` is new and passes the static metric check |
-| fix a failed validation | the broken `metric_code` is replaced and passes the check |
+| write a metric | `metric_code` is new, passes the static metric check and gives the expected score for each sample |
+| fix a failed validation | the broken `metric_code` is replaced, passes the check and gives the expected scores |
 | read a long repository file | the reply holds a number from deep in a long file |
 
+The second task of each kind is harder. `name-run-2` also checks the saved
+goal. `pick-model-2` makes the agent choose from the model list.
+`write-metric-2` has partial scores and outputs that must not raise.
+`fix-validation-2` has a second bug that the error message does not name.
+`read-long-file-2` needs two long files and a calculation.
+
 Each task has a start `state`, one user `message` and `checks`. A task with a
-`folder` gets a small local folder under the state directory.
+`folder` gets a small local folder under the state directory. A
+`metric_valid` check has `samples`: each sample is a `case`, an `output` and
+the `score` that a correct metric gives. The eval runs the metric of the
+agent on each sample in a separate Python process.
 
 ## Run
 
-The machine needs the `pi` binary and a signed-in `claude` CLI.
+The machine needs the `pi` binary and a signed-in `claude` CLI. The
+`pick a model` tasks expect Claude Haiku 5.5, Sonnet 5.5 and Opus 5.5 in the
+model list of that CLI.
 
 ```bash
 cd backend
@@ -53,8 +69,8 @@ folders to that directory's picked-folders list.
 The eval prints one JSON line for each task, then one summary line.
 
 ```json
-{"task": "name-run-1", "kind": "name a run", "completed": true, "model_calls": 2, "tool_calls": 1, "input_tokens": 5120, "output_tokens": 96, "end_reason": "submit", "seconds": 7.7}
-{"summary": true, "model": "subscription/claude/anthropic/claude-opus-5.5", "tasks": 10, "completed": 10, "model_calls": 55, "step_limit": 0, "errors": 0}
+{"task": "name-run-1", "kind": "name a run", "completed": true, "model_calls": 2, "tool_calls": 1, "input_tokens": 14069, "output_tokens": 711, "end_reason": "submit", "seconds": 9.5}
+{"summary": true, "model": "subscription/claude/anthropic/claude-opus-5.5", "tasks": 10, "completed": 10, "model_calls": 54, "step_limit": 0, "errors": 0}
 ```
 
 - `model_calls`: the calls of the agent loop to its model, a forced final
@@ -72,14 +88,30 @@ also gives 1.
 
 ## Limits
 
-- The metric checks are static: the code parses, has a metric function
-  (named `metric` or `score`, or the only function) that is not async, and
-  takes the three contract parameters. The
-  eval does not run the metric, so it does not check the scoring rules.
-- The agent gets no shell tools. The desktop app gives them for a local
-  folder; the eval passes no chat session, so the agent reads files only
-  with the file tools.
-- The model list tool is a stub with three models. Its description is
-  shorter than the product's.
-- On Claude Opus 5.5, two runs each completed 10 of 10 tasks in about 4
-  minutes. The eval finds regressions; it does not rank strong models.
+- The eval runs the metric of the agent with no sandbox, as a child Python
+  process on the machine, with a 30-second limit. Run the eval only with a
+  model that you trust.
+- The metric process has no `openascent` helpers (`llm`, `log`, `call`). A
+  metric that imports one does not load, and its check fails.
+- The samples check the score of the metric. They do not check its feedback
+  text.
+- The model list depends on the machine. A machine with other signed-in
+  CLIs shows other models to the agent.
+- A task with a folder gets a chat session on an empty in-memory database.
+  The agent also gets the `send_feedback` tool there; it cannot
+  store feedback, because the chat holds no stored message.
+- The shell tools exist only on the Metric and Check screens. On the
+  Repository screen the agent has only the two read tools, and a read stops
+  at line 400. Thus `read-long-file-2` runs on the Metric screen.
+
+## Results on December 8, 2026
+
+| Model | Runs | Completed tasks | Model calls |
+| --- | --- | --- | --- |
+| Claude Opus 5.5 | 3 | 10, 10, 10 of 10 | 50, 51, 54 |
+| Claude Haiku 5.5 | 2 | 5, 6 of 10 | 49, 76 |
+
+The eval is at its ceiling on Claude Opus 5.5. It finds regressions, and it
+separates a weaker model from a stronger one. It does not rank strong models.
+Some Haiku failures were `PiBridgeError: terminated`, which is an error of the
+CLI session and not a wrong answer.

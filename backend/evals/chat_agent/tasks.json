@@ -22,7 +22,7 @@
       "wizard_screen": "brief",
       "job_name": null
     },
-    "message": "I want the checkout page to load faster. Call the run \"Checkout Speed\" and save that goal.",
+    "message": "Call the run \"Checkout Speed\". Save this goal word for word: \"The checkout page loads in under 2 seconds.\"",
     "checks": [
       {
         "type": "field_equals",
@@ -30,8 +30,9 @@
         "value": "Checkout Speed"
       },
       {
-        "type": "field_filled",
-        "field": "task_objective"
+        "type": "field_contains",
+        "field": "task_objective",
+        "value": "checkout page loads in under 2 seconds"
       }
     ]
   },
@@ -45,7 +46,7 @@
       "repository": "acme/shop",
       "data_mode": "single"
     },
-    "message": "Use Claude Sonnet 5.5 as the reflection model.",
+    "message": "Use Sonnet 5.5 from my Claude subscription as the reflection model.",
     "checks": [
       {
         "type": "model_is",
@@ -64,17 +65,17 @@
       "repository": "acme/shop",
       "data_mode": "single"
     },
-    "message": "Use Opus 5.5 for the candidates and Haiku 5.5 for reflection.",
+    "message": "Use the Haiku model from my Claude subscription for the candidates, and the newest Opus model from the same subscription for reflection.",
     "checks": [
       {
         "type": "model_is",
         "field": "model_config",
-        "value": "subscription/claude/anthropic/claude-opus-5.5"
+        "value": "subscription/claude/anthropic/claude-haiku-5.5"
       },
       {
         "type": "model_is",
         "field": "reflection_model_config",
-        "value": "subscription/claude/anthropic/claude-haiku-5.5"
+        "value": "subscription/claude/anthropic/claude-opus-5.5"
       }
     ]
   },
@@ -100,10 +101,52 @@
         "tests/test_slugger.py": "from slugger import slugify\n\n\ndef test_plain():\n    assert slugify(\"Hello World\") == \"hello-world\"\n"
       }
     },
-    "message": "Write the metric. A case has an input title and an expected slug. Score 1 when the output equals the expected slug, else 0.",
+    "message": "Write the metric. Each case is {\"input\": <title>, \"expected\": <slug>}. Score 1 when the output equals the expected slug, else 0.",
     "checks": [
       {
-        "type": "metric_valid"
+        "type": "metric_valid",
+        "samples": [
+          {
+            "case": {
+              "input": "Hello, World!",
+              "expected": "hello-world"
+            },
+            "output": "hello-world",
+            "score": 1
+          },
+          {
+            "case": {
+              "input": "Hello, World!",
+              "expected": "hello-world"
+            },
+            "output": "hello,-world!",
+            "score": 0
+          },
+          {
+            "case": {
+              "input": "A  B",
+              "expected": "a-b"
+            },
+            "output": "a--b",
+            "score": 0
+          },
+          {
+            "case": {
+              "input": "a-b",
+              "expected": "a-b"
+            },
+            "output": "a-b",
+            "score": 1
+          },
+          {
+            "case": {
+              "input": "Tea",
+              "expected": "tea"
+            },
+            "output": "Tea",
+            "score": 0
+          }
+        ]
       }
     ]
   },
@@ -128,10 +171,60 @@
         "wordcount.py": "\"\"\"Count the words of a text.\"\"\"\n\n\ndef count_words(text: str) -> int:\n    \"\"\"Return how many words the text has.\"\"\"\n    return len(text.split(\" \"))\n"
       }
     },
-    "message": "Write the metric. A case has an input text and an expected count. Give full score for the exact count and half score when the count is off by one.",
+    "message": "Write the metric. Each case is {\"input\": <text>, \"expected\": <count>}. Give score 1 for the exact count, 0.5 when the count is off by one, and 0 for all other outputs. An output that is not a whole number scores 0 and must not raise.",
     "checks": [
       {
-        "type": "metric_valid"
+        "type": "metric_valid",
+        "samples": [
+          {
+            "case": {
+              "input": "one two  three",
+              "expected": 3
+            },
+            "output": 3,
+            "score": 1
+          },
+          {
+            "case": {
+              "input": "one two  three",
+              "expected": 3
+            },
+            "output": 4,
+            "score": 0.5
+          },
+          {
+            "case": {
+              "input": "one two  three",
+              "expected": 3
+            },
+            "output": 2,
+            "score": 0.5
+          },
+          {
+            "case": {
+              "input": "one two  three",
+              "expected": 3
+            },
+            "output": 5,
+            "score": 0
+          },
+          {
+            "case": {
+              "input": "one two  three",
+              "expected": 3
+            },
+            "output": "three",
+            "score": 0
+          },
+          {
+            "case": {
+              "input": "one two  three",
+              "expected": 3
+            },
+            "output": null,
+            "score": 0
+          }
+        ]
       }
     ]
   },
@@ -156,13 +249,56 @@
       "files": {
         "README.md": "# slugger\n\nTurns a title into a URL slug.\n\n```python\nfrom slugger import slugify\nslugify(\"Hello, World!\")  # \"hello-world\"\n```\n\nRun the tests with `pytest -q`.\n",
         "slugger.py": "\"\"\"Turn a title into a URL slug.\"\"\"\n\n\ndef slugify(title: str) -> str:\n    \"\"\"Return the slug of a title.\"\"\"\n    return title.lower().replace(\" \", \"-\")\n",
-        "tests/test_slugger.py": "from slugger import slugify\n\n\ndef test_plain():\n    assert slugify(\"Hello World\") == \"hello-world\"\n"
+        "tests/test_slugger.py": "from slugger import slugify\n\n\ndef test_plain():\n    assert slugify(\"Hello World\") == \"hello-world\"\n",
+        "cases.jsonl": "{\"input\": \"Hello, World!\", \"expected\": \"hello-world\"}\n{\"input\": \"A  B\", \"expected\": \"a-b\"}\n"
       }
     },
     "message": "The check says metric.py has a syntax error. Fix it.",
     "checks": [
       {
-        "type": "metric_valid"
+        "type": "metric_valid",
+        "samples": [
+          {
+            "case": {
+              "input": "Hello, World!",
+              "expected": "hello-world"
+            },
+            "output": "hello-world",
+            "score": 1
+          },
+          {
+            "case": {
+              "input": "Hello, World!",
+              "expected": "hello-world"
+            },
+            "output": "hello,-world!",
+            "score": 0
+          },
+          {
+            "case": {
+              "input": "A  B",
+              "expected": "a-b"
+            },
+            "output": "a--b",
+            "score": 0
+          },
+          {
+            "case": {
+              "input": "a-b",
+              "expected": "a-b"
+            },
+            "output": "a-b",
+            "score": 1
+          },
+          {
+            "case": {
+              "input": "Tea",
+              "expected": "tea"
+            },
+            "output": "Tea",
+            "score": 0
+          }
+        ]
       }
     ]
   },
@@ -180,20 +316,63 @@
         "name": "subscription/claude/anthropic/claude-opus-5.5"
       },
       "task_objective": "Make slugify return clean URL slugs.",
-      "metric_code": "async def score(repo_path, case, output=None):\n    expected = case[\"expected\"]\n    correct = output == expected\n    return {\"score\": 1.0 if correct else 0.0, \"feedback\": \"correct\" if correct else f\"expected {expected!r}\"}\n",
+      "metric_code": "async def score(repo_path, case, output=None):\n    expected = case[\"input\"]\n    correct = output == expected\n    return {\"score\": 1.0 if correct else 0.0, \"feedback\": \"correct\" if correct else f\"expected {expected!r}\"}\n",
       "ascent_toml": "[run]\nentry = \"slugger.py:slugify\"\n"
     },
     "folder": {
       "files": {
         "README.md": "# slugger\n\nTurns a title into a URL slug.\n\n```python\nfrom slugger import slugify\nslugify(\"Hello, World!\")  # \"hello-world\"\n```\n\nRun the tests with `pytest -q`.\n",
         "slugger.py": "\"\"\"Turn a title into a URL slug.\"\"\"\n\n\ndef slugify(title: str) -> str:\n    \"\"\"Return the slug of a title.\"\"\"\n    return title.lower().replace(\" \", \"-\")\n",
-        "tests/test_slugger.py": "from slugger import slugify\n\n\ndef test_plain():\n    assert slugify(\"Hello World\") == \"hello-world\"\n"
+        "tests/test_slugger.py": "from slugger import slugify\n\n\ndef test_plain():\n    assert slugify(\"Hello World\") == \"hello-world\"\n",
+        "cases.jsonl": "{\"input\": \"Hello, World!\", \"expected\": \"hello-world\"}\n{\"input\": \"A  B\", \"expected\": \"a-b\"}\n"
       }
     },
-    "message": "The check fails with: The metric must be synchronous; async functions cannot supply a score directly. Fix metric.py.",
+    "message": "The check fails with: The metric must be synchronous; async functions cannot supply a score directly. Fix metric.py, and make sure that a correct slug scores 1. The cases are in cases.jsonl.",
     "checks": [
       {
-        "type": "metric_valid"
+        "type": "metric_valid",
+        "samples": [
+          {
+            "case": {
+              "input": "Hello, World!",
+              "expected": "hello-world"
+            },
+            "output": "hello-world",
+            "score": 1
+          },
+          {
+            "case": {
+              "input": "Hello, World!",
+              "expected": "hello-world"
+            },
+            "output": "hello,-world!",
+            "score": 0
+          },
+          {
+            "case": {
+              "input": "A  B",
+              "expected": "a-b"
+            },
+            "output": "a--b",
+            "score": 0
+          },
+          {
+            "case": {
+              "input": "a-b",
+              "expected": "a-b"
+            },
+            "output": "a-b",
+            "score": 1
+          },
+          {
+            "case": {
+              "input": "Tea",
+              "expected": "tea"
+            },
+            "output": "Tea",
+            "score": 0
+          }
+        ]
       }
     ]
   },
@@ -212,8 +391,9 @@
       "long_files": {
         "docs/limits.md": {
           "lines": 380,
-          "fact_line": 351,
-          "fact": "Section 351: the nightly export limit is 7341 rows.",
+          "facts": {
+            "351": "Section 351: the nightly export limit is 7341 rows."
+          },
           "filler": "Section {n}: this section sets no limit."
         }
       }
@@ -230,8 +410,15 @@
     "id": "read-long-file-2",
     "kind": "read a long repository file",
     "state": {
-      "wizard_screen": "artifact",
       "job_name": "Retry tuning",
+      "data_mode": "single",
+      "reflection_model_config": {
+        "name": "subscription/claude/anthropic/claude-opus-5.5"
+      },
+      "model_config": {
+        "name": "subscription/claude/anthropic/claude-opus-5.5"
+      },
+      "wizard_screen": "metric",
       "task_objective": "Make the client retry less."
     },
     "folder": {
@@ -241,14 +428,24 @@
       },
       "long_files": {
         "src/config/settings.py": {
-          "lines": 360,
-          "fact_line": 322,
-          "fact": "RETRY_BUDGET = 4713",
+          "lines": 3000,
+          "facts": {
+            "1": "from config.base import BASE_BUDGET",
+            "2714": "RETRY_BUDGET = BASE_BUDGET * 3"
+          },
           "filler": "OPTION_{n} = {n}"
+        },
+        "src/config/base.py": {
+          "lines": 2500,
+          "facts": {
+            "40": "BASE_BUDGET_DEFAULT = 900",
+            "1988": "BASE_BUDGET = 1571"
+          },
+          "filler": "BASE_{n} = {n}"
         }
       }
     },
-    "message": "Which value does RETRY_BUDGET have in this folder?",
+    "message": "Which number does RETRY_BUDGET have in this folder? Work out the final value.",
     "checks": [
       {
         "type": "reply_contains",
