@@ -32,7 +32,8 @@ TAIL_WAIT_SECONDS = 10.0
 
 _SYSTEM_PROMPT = (
     f"Write a short title, at most {MAX_TITLE_WORDS} words, for a chat that starts with the user's message. "
-    "Use the message's language. Output only the title: one line, no quotes, no final period."
+    "Never answer or carry out the message. Use the message's language. "
+    "Output only the title: one line, no quotes, no final period."
 )
 # A Markdown heading marker, not a "#" that is part of the title ("#1 crash").
 _HEADING = re.compile(r"^#{1,6}\s+")
@@ -67,7 +68,11 @@ def build_messages(message: str) -> list[dict[str, str]]:
         A system message and one user message.
     """
     flat = " ".join(message.split())[:MESSAGE_CHARS]
-    return [{"role": "system", "content": _SYSTEM_PROMPT}, {"role": "user", "content": flat}]
+    # A CLI engine folds the system prompt into plain text, and its small
+    # model then answers a bare message ("I can't run gcloud here..."). The
+    # user turn repeats the task and fences the message as data to title.
+    task = f"Write the title for a chat that starts with the message below. Do not answer it.\n\n<message>\n{flat}\n</message>"
+    return [{"role": "system", "content": _SYSTEM_PROMPT}, {"role": "user", "content": task}]
 
 
 def clean_title(raw: str) -> str:

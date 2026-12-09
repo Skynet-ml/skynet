@@ -11,7 +11,7 @@ import { useAgentFieldLock } from "@/features/agent-panel";
 import { takeLandingGoal } from "@/features/landing";
 
 import { useWizardV2, useWizardV2ShellOptional } from "../../hooks/use-unified-wizard";
-import { taskIssue } from "../../lib/wizard-v2";
+import { repoCheckIssue, repoTaskIssue } from "../../lib/wizard-v2";
 import { v2Msg } from "./ArtifactConfirmCard";
 import { RepoTargetCard } from "./RepoTargetCard";
 import { RunPlaceCard } from "./RunPlaceCard";
@@ -24,7 +24,7 @@ import { WizardScreen } from "./WizardScreen";
  * optimizes a repository.
  */
 export function TaskStep({ page }: { page: number }) {
-  const { state, guided, patchTask } = useWizardV2();
+  const { state, guided, patchTask, repoCheck } = useWizardV2();
   // A folder on this computer can only run here, never on the web (SKY-993).
   const runsHere = (useWizardV2ShellOptional()?.runOn ?? "local") === "local";
   const task = state.task;
@@ -77,7 +77,7 @@ export function TaskStep({ page }: { page: number }) {
           <RepoTargetCard
             repo={task.repo}
             onChange={(repo) => patchTask({ repo })}
-            issue={taskIssue(task)}
+            issue={repoTaskIssue(task.repo) ?? repoCheckIssue(task.repo, repoCheck)}
             guided={guided}
             localFolders={runsHere}
             seed={{

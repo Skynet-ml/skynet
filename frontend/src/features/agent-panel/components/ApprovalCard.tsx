@@ -8,6 +8,7 @@ import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { ApprovalChoices } from "./ApprovalChoices";
 import { ApprovalShell, SEVERITY_STYLES } from "./ApprovalShell";
 import { AutoReviewDeniedRow } from "./AutoReviewDeniedRow";
+import { FolderAccessCard } from "./FolderRequestCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { useWizardStateOptional, type SetupSummary } from "../hooks/use-wizard-state";
 import { getToolMeta } from "../lib/tool-meta";
@@ -28,6 +29,12 @@ interface ApprovalCardProps {
 export function ApprovalCard({ payload, onResolve, className }: ApprovalCardProps) {
   if (payload.tool === "request_secret") {
     return <SecretRequestCard payload={payload} onResolve={onResolve} className={className} />;
+  }
+  // A switch to a folder through set_environment opens a folder of the user's too, so it asks the same way.
+  const folderSwitch =
+    payload.tool === "set_environment" && String(payload.arguments?.kind ?? "").trim().toLowerCase() === "folder";
+  if ((payload.tool === "use_folder" || folderSwitch) && !payload.auto_review?.denied) {
+    return <FolderAccessCard payload={payload} onResolve={onResolve} className={className} />;
   }
   if (payload.auto_review?.denied) {
     return <AutoReviewDeniedRow payload={payload} onResolve={onResolve} className={className} />;

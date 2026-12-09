@@ -56,13 +56,13 @@ import { hostedAppUrl } from "@/shared/lib/share-link";
 import { msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
-import { CaretDown, Check, Clock, GridFour, ListChecks } from "@/shared/ui/icons";
+import { CaretDown, Check, Clock, ListChecks } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { InlineWarningRow } from "@/shared/ui/inline-warning-row";
 import { NumberInput } from "@/shared/ui/number-input";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SettingsRow } from "@/shared/ui/settings-row";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { Ghost } from "@/shared/ui/skeleton";
 import { TooltipBody, TooltipButton } from "@/shared/ui/tooltip-button";
 import { Button } from "@/shared/ui/primitives/button";
 import {
@@ -210,6 +210,101 @@ function IconCell({ event, channel, checked, disabled, slackReady, local, onChan
     >
       <ChannelIcon className="size-4" weight={checked ? "fill" : "bold"} aria-hidden="true" />
     </button>
+  );
+}
+
+/** The bone of an event's row header: its icon and its label, at their real size. */
+function EventBone({ event }: { event: NotificationEventType }) {
+  const EventIcon = EVENT_ICONS[event];
+  return (
+    <span className="inline-flex min-w-0 items-center gap-2 text-sm">
+      <Ghost>
+        <EventIcon className="size-4 shrink-0 rounded" aria-hidden="true" />
+      </Ghost>
+      <Ghost>
+        <span className="min-w-0 rounded text-pretty break-words">
+          {msg(EVENT_KEYS[event].label)}
+        </span>
+      </Ghost>
+    </span>
+  );
+}
+
+/**
+ * The grid while the preferences load: the same table and phone rows as the
+ * grid, with a bone in place of each header icon, label and toggle.
+ */
+function GridSkeleton({ columns }: { columns: readonly GridChannel[] }) {
+  return (
+    // aria-hidden: the bones keep each event label's real text to size them,
+    // and a screen reader must not read that text as a table with no toggles.
+    <div aria-busy="true">
+      <div aria-hidden="true">
+        <div className="hidden sm:block">
+          <Table>
+            <TableHeader className="static bg-transparent backdrop-blur-none">
+              <TableRow>
+                <TableHead className="h-10" />
+                {columns.map((channel) => {
+                  const ChannelIcon = CHANNEL_ICONS[channel];
+                  return (
+                    <TableHead key={channel} className="h-10 w-16">
+                      <div className="flex justify-center">
+                        <Ghost>
+                          <ChannelIcon className="size-4 rounded" aria-hidden="true" />
+                        </Ghost>
+                      </div>
+                    </TableHead>
+                  );
+                })}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {GRID_EVENTS.map((event) => (
+                <TableRow key={event}>
+                  <TableHead scope="row" className="h-auto py-2.5 font-normal whitespace-normal">
+                    <EventBone event={event} />
+                  </TableHead>
+                  {columns.map((channel) => (
+                    <TableCell key={channel}>
+                      <div className="flex justify-center">
+                        {cellExists(event, channel) && (
+                          <Ghost>
+                            <span className="inline-flex h-5 w-9 rounded-full" />
+                          </Ghost>
+                        )}
+                      </div>
+                    </TableCell>
+                  ))}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+
+        <ul className="flex flex-col sm:hidden">
+          {GRID_EVENTS.map((event) => (
+            <li
+              key={event}
+              className="flex flex-col gap-2 border-b border-border/30 py-2.5 last:border-b-0"
+            >
+              <EventBone event={event} />
+              <div className="flex gap-2">
+                {columns.map((channel) =>
+                  cellExists(event, channel) ? (
+                    <Ghost key={channel}>
+                      <span className="size-11 rounded-lg" />
+                    </Ghost>
+                  ) : (
+                    <span key={channel} className="size-11" />
+                  ),
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
   );
 }
 
@@ -484,17 +579,8 @@ export function NotificationsTab() {
       )}
 
       <section data-setup="notification-grid" className="space-y-2">
-        <span className="flex items-center gap-2 text-sm font-medium text-foreground">
-          <GridFour className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          {msg("settings.notifications.grid.label")}
-        </span>
-
         {prefs === null && !loadError ? (
-          <div className="space-y-2" aria-busy="true">
-            {GRID_EVENTS.map((event) => (
-              <Skeleton key={event} height={28} borderRadius={8} />
-            ))}
-          </div>
+          <GridSkeleton columns={columns} />
         ) : (
           <>
             <div className="hidden sm:block">

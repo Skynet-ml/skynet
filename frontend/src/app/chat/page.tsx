@@ -22,20 +22,22 @@ import {
 import { parseSourceKey } from "@/shared/lib/api-route";
 import { sessionIdentity } from "@/shared/lib/session-identity";
 
-// Before the session is known there is no setup: the Changes tab stays empty.
+// Before the session is known there is no setup: the Files tab stays empty.
 const NO_TEXTS: Readonly<Record<string, string>> = {};
 const noWrite = () => undefined;
 // The browser copy of a setup before SKY-1148 (per-chat server drafts); nothing reads it now.
 const OLD_DRAFT_KEY = "skynet.wizard.draft.v1";
 
 /**
- * The chat's IDE over its setup draft: the Changes tab shows the draft's files
- * and deletes. Its edits wait, as the form's do, while the draft cannot save.
+ * The chat's IDE over its setup draft: the Files tab shows the repository, the
+ * draft's files and deletes. Its edits wait, as the form's do, while the draft cannot save.
  */
 function ChatSetupIde({ chat }: { chat: React.ReactNode }) {
   const { state, setWorkspaceFile, patchWorkspace, draft } = useWizardV2Shell();
   const busy = useWizardStateOptional()?.agentBusy ?? false;
-  const repo = useTaskRepoFiles(state.task.repo);
+  // Before the setup names a repository, the Files tab lists the chat's own workspace.
+  const chatWorkspace = useGeneralistPanelStateOptional()?.chatWorkspace ?? null;
+  const repo = useTaskRepoFiles(state.task.repo, chatWorkspace);
   const deleted = state.workspace.deleted;
   const restore = React.useCallback(
     (path: string) => {
@@ -54,7 +56,6 @@ function ChatSetupIde({ chat }: { chat: React.ReactNode }) {
       onWrite={setWorkspaceFile}
       deleted={deleted}
       onRestore={restore}
-      defaultPaneOpen
     />
   );
 }
@@ -118,7 +119,6 @@ function ChatSetupHost({ chat }: { chat: React.ReactNode }) {
         repo={null}
         busy={false}
         onWrite={noWrite}
-        defaultPaneOpen
       />
     );
   return (

@@ -115,7 +115,7 @@ entry = "serve.py:serve"
 - `scorer.metric_code` визначає `score(repo_path, case, output=None)`. `output` — це те, що точка входу `[run]` повернула для кейсу. Вкладка `ascent.toml` показує точку входу `[run]` репозиторію з прикладу. `scorer.model` — це модель, яку ваш код і ваш оцінювач можуть викликати через шлюз моделей.
 - `strategy.mode` має значення `auto` (за замовчуванням) або `single`. Для `single` укажіть у `strategy.engine` назву одного рушія з `GET /blackbox/engines`.
 - `max_cost_cents` — ліміт витрат для цього запуску в центах США.
-- `is_private` за замовчуванням має значення `false`. Установіть `true`, щоб зробити запуск приватним.
+- `is_private` за замовчуванням має значення `true`. Установіть `false`, щоб зробити запуск публічним.
 
 Правила для `metric_code` описано в розділі [Метрики й оцінювачі](/docs/concepts/scorers).
 

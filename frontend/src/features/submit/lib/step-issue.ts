@@ -8,7 +8,9 @@ import { optimizersFor, type OptimizerCatalogResponse } from "@/shared/types/uni
 import { inputsIssue } from "./inputs-mode";
 import {
   WIZARD_V2_STEPS,
+  repoCheckIssue,
   taskIssue,
+  type RepoCheck,
   type WizardStepId,
   type WizardV2State,
 } from "./wizard-v2";
@@ -26,17 +28,24 @@ function catalogOption(state: WizardV2State, catalog: OptimizerCatalogResponse |
  * The message key (or exact text) of what blocks one step; null when it is complete.
  * `metricCommand` is the command that the run's ascent.toml names in
  * `[metric] entry`, from the contract check; null for a Python entry or none.
+ * `repoCheck` is the app's check that Skynet can reach the repository: null
+ * while none has finished. Left out, the task step does not wait for one.
  */
 export function computeStepIssue(
   state: WizardV2State,
   step: WizardStepId,
   catalog: OptimizerCatalogResponse | null,
-  { metricCommand = null }: { metricCommand?: readonly string[] | null } = {},
+  {
+    metricCommand = null,
+    repoCheck,
+  }: { metricCommand?: readonly string[] | null; repoCheck?: RepoCheck | null } = {},
 ): string | null {
   const { task, inputs, optimizer, workspace } = state;
   switch (step) {
     case "task":
-      return taskIssue(task);
+      return (
+        taskIssue(task) ?? (repoCheck === undefined ? null : repoCheckIssue(task.repo, repoCheck))
+      );
     case "inputs": {
       // A repository run takes inputs only when the interview found it needs them.
       if (!task.needsData) return null;
@@ -84,10 +93,15 @@ export function runBlockedReason(
   {
     agentWriting = false,
     metricCommand = null,
-  }: { agentWriting?: boolean; metricCommand?: readonly string[] | null } = {},
+    repoCheck,
+  }: {
+    agentWriting?: boolean;
+    metricCommand?: readonly string[] | null;
+    repoCheck?: RepoCheck | null;
+  } = {},
 ): string | null {
   for (const step of WIZARD_V2_STEPS) {
-    const issue = computeStepIssue(state, step, catalog, { metricCommand });
+    const issue = computeStepIssue(state, step, catalog, { metricCommand, repoCheck });
     if (!issue) continue;
     if (agentWriting && issue === "submit.v2.metric.issue.metric_code")
       return "submit.v2.metric.agent.writing_metric";

@@ -1270,7 +1270,7 @@ test("in a chat's Setup tab, a screen move by the user, or to another screen tha
 test("the kickoff for a screen of a chat's Setup tab goes out, though no /submit screen shows", () => {
   const sent: unknown[][] = [];
   const context: Record<string, unknown> = {
-    kickoffScreen: "eval", wizardCtx: { wizardScreen: "eval", wizardInPane: true },
+    kickoffScreen: "eval", framedScreen: "eval",
     cloned: false, userSpoke: false, panelDock: "side", activeBusy: false, backgroundBusy: false,
     compacting: false, setKickoffScreen: () => {}, kickedScreensRef: { current: new Set() },
     kickoffTurnRef: { current: null }, liveChatRef: { current: { messages: [] } }, SCREEN_KICKOFF,
@@ -1278,6 +1278,34 @@ test("the kickoff for a screen of a chat's Setup tab goes out, though no /submit
   };
   runEffect("sendToAgent(SCREEN_KICKOFF", context);
   assert.deepEqual(sent, [[SCREEN_KICKOFF, { hidden: true }]]);
+});
+
+test("a closed Setup tab's screen scopes the agent but gets no kickoff or move turn", () => {
+  const framed = (wizardCtx: unknown) => expression(panel, "framedScreen", { wizardCtx });
+  const pane = (wizardCtx: { wizardInPane: boolean }) =>
+    expression(panel, "paneScreen", { wizardCtx, framedScreen: framed(wizardCtx) });
+  const closed = { wizardScreen: "brief", wizardInPane: true, wizardFramed: false };
+  const open = { ...closed, wizardFramed: true };
+  assert.deepEqual([framed(closed), pane(closed)], [null, null]);
+  assert.deepEqual([framed(open), pane(open)], ["brief", "brief"]);
+  assert.equal(framed({ wizardScreen: "brief", wizardInPane: false, wizardFramed: true }), "brief");
+  // The closed tab's publisher marks its screen as not framed.
+  const frame = source("src/features/submit/components/v2/UnifiedWizard.tsx");
+  assert.match(frame, /if \(!framed\) setWizardScreen\?\.\(screen, true, false\);/);
+  // A start whose tab closed before its turn ended waits: the closed tab's screen sends no kickoff.
+  assert.deepEqual(setupStart({ screens: [pane(closed)] }), []);
+  // A pending kickoff whose tab closed is dropped, not sent.
+  const sent: unknown[] = [];
+  const cleared: unknown[] = [];
+  runEffect("sendToAgent(SCREEN_KICKOFF", {
+    kickoffScreen: "brief", framedScreen: framed(closed),
+    cloned: false, userSpoke: false, panelDock: "side", activeBusy: false, backgroundBusy: false,
+    compacting: false, setKickoffScreen: (v: unknown) => cleared.push(v),
+    kickedScreensRef: { current: new Set() }, kickoffTurnRef: { current: null },
+    liveChatRef: { current: { messages: [] } }, SCREEN_KICKOFF,
+    sendToAgent: (text: string) => sent.push(text),
+  });
+  assert.deepEqual([sent, cleared], [[], [null]]);
 });
 
 test("a done start with a queued Setup tab is a card; a running or refused start stays a step (SKY-1164)", async () => {
@@ -1303,7 +1331,50 @@ test("a live queued start tells the wizard to read the chat's draft (SKY-1164)",
   // The start sends no field and no pulse; only this call makes the wizard read the draft the start wrote.
   assert.match(
     source(panel),
-    /if \(!wizardCtx\) return;\n(?:\s*\/\/.*\n)*\s*if \(tabAction\?\.type === "open" && ev\.tool === "start_optimization"\) wizardCtx\.noteSetupStart\(\);/,
+    /if \(!wizardCtx\) return;\n(?:\s*\/\/.*\n)*\s*if \(tabAction\?\.type === "open" && ev\.tool === "start_optimization"\)\s+\{?\s*wizardCtx\.noteSetupStart\(\);/,
   );
   assert.match(source(wizard), /serverWrites: wizardCtx\?\.setupStartTick \?\? 0,/);
+});
+
+// The first screen a start opens comes from no screen, so the move effect
+// sends it nothing. Without this kickoff the agent stopped after the start.
+function setupStart(options: {
+  // The chat the start's tool result came from.
+  from?: string;
+  // The screen the tab shows at each check, after the start's turn ended.
+  screens: (string | null)[];
+  busy?: boolean;
+  conversation?: string;
+}) {
+  const setupStartRef = { current: null as string | null };
+  const handle = expression(panel, "handleToolEnd", {
+    setupStartRef, paneMoveRef: { current: null }, screenOpeningRef: { current: null },
+    parseAgentNavigation: () => null, opensSetup, setupHandoffRef: { current: null },
+    router: { push: () => {} }, SUBMIT_TOOLS: new Set(),
+    wizardCtx: { wizardScreen: null, wizardInPane: false, noteSetupStart: () => {} },
+    extractWizardPatch: () => ({}), parseScreenNav: () => null,
+    paneTabAction: () => ({ type: "open", tab: "setup" }), openPaneTab: () => {}, requestSetupLaunch: () => {},
+  });
+  handle({ id: "t1", tool: "start_optimization", status: "ok", result: {} }, { isActive: true, conversationId: options.from ?? "c1" });
+  const kicked: string[] = [];
+  for (const paneScreen of options.screens) {
+    runEffect("setupStartRef.current === null", {
+      setupStartRef, paneScreen, opensWithKickoff, activeBusy: options.busy ?? false,
+      agentConversationId: options.conversation ?? "c1",
+      setKickoffScreen: (screen: string) => kicked.push(screen),
+    });
+  }
+  return kicked;
+}
+
+test("the screen a start_optimization opens in the chat's Setup tab gets its kickoff once", () => {
+  assert.deepEqual(setupStart({ screens: ["brief"] }), ["brief"]);
+  // The tab shows its screen only after the start's turn ended.
+  assert.deepEqual(setupStart({ screens: [null, "brief", "metric"] }), ["brief"]);
+});
+
+test("a start's kickoff waits for its turn to end and stays with its own chat", () => {
+  assert.deepEqual(setupStart({ screens: ["brief"], busy: true }), []);
+  assert.deepEqual(setupStart({ screens: ["brief"], conversation: "c2" }), []);
+  assert.deepEqual(setupStart({ screens: ["check"] }), []);
 });

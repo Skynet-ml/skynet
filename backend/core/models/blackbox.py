@@ -13,6 +13,7 @@ above each class, not in class bodies.
 
 from __future__ import annotations
 
+import functools
 import math
 import os
 import re
@@ -261,6 +262,16 @@ LOCAL_FOLDER_ONLY_HERE = "A local folder runs only on this computer."
 # An exact host, or ``*.`` and a suffix of two or more labels: ``*.com``
 # would let a secret go to any host of a top-level domain.
 REPO_SECRET_HOST_PATTERN = re.compile(r"^(\*\.)?[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+$")
+# An allowed host that starts with this marker is a regex; the marker keeps a
+# plain host, whose dots are literal, from ever being read as a pattern.
+SECRET_HOST_REGEX_PREFIX = "re:"
+SECRET_HOST_REGEX_MAX_CHARS = 200
+SECRET_HOST_REGEX_MAX_REPEATS = 3
+_REGEX_DOMAIN = re.compile(r"(?:\\\.[a-z0-9-]{1,63}){2,}$")
+_REGEX_ESCAPE = re.compile(r"\\.")
+_REGEX_CLASS = re.compile(r"\[[^\]]*\]")
+_REGEX_GROUP_REPEAT = re.compile(r"\)[*+?{]")
+_REGEX_REPEAT = re.compile(r"[*+?{]")
 # Caps on the setup draft's files that a repository run writes over its checkout.
 DRAFT_FILES_MAX = 100
 DRAFT_FILE_BYTES = 200_000
@@ -324,6 +335,122 @@ def path_inside(path: str, folders: Iterable[str]) -> bool:
     return False
 
 
+@functools.lru_cache(maxsize=1024)
+def secret_host_regex(entry: str) -> tuple[re.Pattern[str], str]:
+    r"""Compile a ``re:`` allowed host, and refuse a pattern that is too wide or too slow.
+
+    The relay matches the pattern against hosts that untrusted code picks, so
+    the rules keep it narrow and cheap, and simple to check:
+
+    - It ends with a literal domain of two or more labels, each after an
+      escaped dot, such as ``\.example\.com``. A host must also end with
+      that domain, so ``.*``, ``.+`` or a top-level ``|`` cannot reach
+      another domain.
+    - No quantifier on a group, and at most
+      ``SECRET_HOST_REGEX_MAX_REPEATS`` quantifiers in all, so a match
+      cannot backtrack for long. No lookaround or other ``(?`` group.
+
+    Args:
+        entry: The allowed host, ``re:`` and a pattern, already stripped.
+
+    Returns:
+        The compiled pattern, and the literal domain it ends with.
+
+    Raises:
+        ValueError: When the pattern breaks one of the rules or does not compile.
+    """
+    pattern = entry.removeprefix(SECRET_HOST_REGEX_PREFIX)
+    if len(pattern) > SECRET_HOST_REGEX_MAX_CHARS:
+        raise ValueError(
+            f"Allowed host '{entry[:40]}...' needs a regex of at most {SECRET_HOST_REGEX_MAX_CHARS} characters."
+        )
+    domain = _REGEX_DOMAIN.search(pattern) if pattern.isascii() else None
+    if domain is None:
+        raise ValueError(
+            f"Allowed host '{entry}' must end with a literal domain of two or more labels,"
+            r" with escaped dots, such as re:(eu|us)-api\.example\.com."
+        )
+    try:
+        compiled = re.compile(pattern, re.ASCII)
+    except re.error as exc:
+        raise ValueError(f"Allowed host '{entry}' is not a valid regex: {exc}.") from exc
+    # Escapes and character classes cannot repeat a group, so the shape checks skip them.
+    shape = _REGEX_CLASS.sub("x", _REGEX_ESCAPE.sub("x", pattern)).replace("(?:", "(")
+    if "(?" in shape:
+        raise ValueError(f"Allowed host '{entry}' may not use a lookaround or another '(?' group.")
+    if _REGEX_GROUP_REPEAT.search(shape):
+        raise ValueError(f"Allowed host '{entry}' may not repeat a group; put the quantifier inside it.")
+    if len(_REGEX_REPEAT.findall(shape)) > SECRET_HOST_REGEX_MAX_REPEATS:
+        raise ValueError(
+            f"Allowed host '{entry}' may use at most {SECRET_HOST_REGEX_MAX_REPEATS} quantifiers (*, +, ? or {{}})."
+        )
+    return compiled, domain.group().replace("\\.", ".")[1:]
+
+
+def clean_secret_host(entry: str) -> str:
+    r"""Normalize one allowed host of a secret, and refuse a bad one.
+
+    Args:
+        entry: An exact host, ``*.`` and a suffix of two or more labels, or
+            ``re:`` and a regex (see :func:`secret_host_regex`).
+
+    Returns:
+        A host or ``*.suffix`` in lower case without a trailing dot, or the
+        ``re:`` entry as written without surrounding space: lower case
+        would change ``\D`` to ``\d``.
+
+    Raises:
+        ValueError: When the entry is none of the three forms.
+    """
+    entry = entry.strip()
+    if entry.startswith(SECRET_HOST_REGEX_PREFIX):
+        secret_host_regex(entry)
+        return entry
+    host = entry.rstrip(".").lower()
+    if len(host) > 253 or not REPO_SECRET_HOST_PATTERN.match(host):
+        raise ValueError(
+            f"Allowed host '{host}' must be a host such as api.example.com, *.example.com,"
+            r" or a regex such as re:(eu|us)-api\.example\.com."
+        )
+    return host
+
+
+def secret_host_matches(host: str, entry: str) -> bool:
+    """Tell whether one allowed-host entry covers a host.
+
+    Args:
+        host: A lower-case host without a trailing dot.
+        entry: An entry that :func:`clean_secret_host` accepted.
+
+    Returns:
+        For an exact host, equality. For ``*.suffix``, a host below the
+        suffix but not the suffix itself. For ``re:``, a full match of the
+        whole host that also ends with the pattern's literal domain.
+    """
+    if entry.startswith(SECRET_HOST_REGEX_PREFIX):
+        try:
+            compiled, domain = secret_host_regex(entry)
+        except ValueError:
+            return False
+        return host.endswith(f".{domain}") and compiled.fullmatch(host) is not None
+    return host == entry or (entry.startswith("*.") and host.endswith(entry[1:]))
+
+
+def secret_host_domain(entry: str) -> str:
+    """Return the DNS domain that bounds every host an allowed-host entry covers.
+
+    Args:
+        entry: An entry that :func:`clean_secret_host` accepted.
+
+    Returns:
+        The host itself, the suffix of ``*.suffix``, or the literal domain a
+        ``re:`` pattern ends with.
+    """
+    if entry.startswith(SECRET_HOST_REGEX_PREFIX):
+        return secret_host_regex(entry)[1]
+    return entry.removeprefix("*.")
+
+
 # One environment variable a repository needs to build or score. ``value`` is
 # entered for this run only; ``saved_secret_id`` points at a secret saved on
 # the account. Exactly one is set. Values never reach the job payload: the
@@ -336,8 +463,8 @@ class BlackboxRepoSecret(BaseModel):
     saved_secret_id: str | None = Field(default=None, min_length=1, max_length=64)
     credential_ref: str | None = Field(default=None, min_length=1, max_length=64)
     credential_revision: int | None = Field(default=None, ge=1)
-    # The hosts this secret may go to (SKY-381 E52): an exact host or
-    # ``*.suffix``. The run, not the repository, sets them, so a shared file
+    # The hosts this secret may go to (SKY-381 E52): an exact host,
+    # ``*.suffix`` or ``re:`` and a regex. The run, not the repository, sets them, so a shared file
     # cannot send the secret to another host. Empty means no host, and the
     # setup check fails for a user-bound secret that a url uses.
     allowed_hosts: list[str] = Field(default_factory=list, max_length=20)
@@ -345,23 +472,15 @@ class BlackboxRepoSecret(BaseModel):
     @field_validator("allowed_hosts")
     @classmethod
     def _clean_allowed_hosts(cls, hosts: list[str]) -> list[str]:
-        """Normalize each allowed host and refuse one that is not a host or ``*.suffix``.
+        """Normalize each allowed host and refuse a bad one, as :func:`clean_secret_host` does.
 
         Args:
             hosts: The hosts as given.
 
         Returns:
-            The lower-case hosts without a trailing dot, in order, without repeats.
-
-        Raises:
-            ValueError: When an entry is not an exact host or ``*.`` and a
-                suffix of two or more labels.
+            The cleaned entries, in order, without repeats.
         """
-        cleaned = [host.strip().rstrip(".").lower() for host in hosts]
-        for host in cleaned:
-            if len(host) > 253 or not REPO_SECRET_HOST_PATTERN.match(host):
-                raise ValueError(f"Allowed host '{host}' must be a host such as api.example.com, or *.example.com.")
-        return list(dict.fromkeys(cleaned))
+        return list(dict.fromkeys(clean_secret_host(host) for host in hosts))
 
     @model_validator(mode="after")
     def _ensure_one_source(self) -> BlackboxRepoSecret:
@@ -814,7 +933,7 @@ class BlackboxRunRequest(BaseModel):
     )
     shinka: BlackboxShinkaSettings | None = None
     token_source: Literal["managed", "byok", "subscription"] = "managed"
-    is_private: bool = False
+    is_private: bool = True
     economy_mode: bool = Field(
         default=False,
         description=(

@@ -14,12 +14,15 @@ Hidden from the public Scalar reference.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
+from sqlalchemy import Engine
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ...storage.artifacts import (
@@ -44,6 +47,8 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..dataset_access import dataset_owner
 from ..errors import DomainError
 
+logger = logging.getLogger(__name__)
+
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
 _QUOTED = re.compile(r"""["'`]([^"'`\n]{1,200})["'`]""")
@@ -64,6 +69,7 @@ class LibraryEntryResponse(BaseModel):
     latest_version: int
     shared_by: str | None = Field(description="The account that shared it, or null for the caller's own UI.")
     columns: list[str] = Field(description="The dataset columns the newest version expects.")
+    role: str = Field(default="owner", description="The caller's tier on the entry: owner, editor or viewer.")
     created_at: datetime
     updated_at: datetime
 
@@ -249,6 +255,7 @@ def _entry(record: LibraryEntryRecord) -> LibraryEntryResponse:
         latest_version=record.latest_version,
         shared_by=record.shared_by,
         columns=record.columns,
+        role=record.role,
         created_at=record.created_at,
         updated_at=record.updated_at,
     )
@@ -311,6 +318,57 @@ def _unstorable() -> DomainError:
     return DomainError("artifacts.text_unstorable", status=422)
 
 
+def named_dataset_columns(engine: Engine, username: str, record: ArtifactRecord) -> list[str]:
+    """Pick the bound dataset's columns that the artifact's code names in quotes.
+
+    Args:
+        engine: The engine that holds the artifact and dataset tables.
+        username: The artifact's owner.
+        record: The artifact.
+
+    Returns:
+        The named columns; empty when no dataset of the owner is bound.
+    """
+    dataset_id = record.dataset_id
+    if dataset_id is None or not is_storable(dataset_id):
+        return []
+    with Session(engine) as session:
+        if dataset_owner(session, dataset_id) != normalize_username(username):
+            return []
+    datasets = DatasetLibraryStore(engine, PostgresDatasetBlobStore(engine))
+    dataset = datasets.get_dataset(dataset_id)
+    rows = datasets.get_rows(dataset_id) if dataset is not None else None
+    if dataset is None or rows is None:
+        return []
+    named = set(_QUOTED.findall(record.content))
+    return [name for name in dataset_columns(rows, dataset.column_schema) if name in named]
+
+
+def autosave_to_library(engine: Engine, username: str, artifact_id: str) -> None:
+    """Save the artifact's newest version to its owner's UI library.
+
+    Every artifact goes to the library without a user action. The first save
+    makes the entry; later saves add a version to the same entry. A full
+    library, a pending setup stage or an unstorable title skips the save, so
+    the artifact write itself never fails because of the library.
+
+    Args:
+        engine: The engine that holds the artifact tables.
+        username: The artifact's owner.
+        artifact_id: The artifact.
+    """
+    try:
+        record = ArtifactStore(engine).get(username, artifact_id)
+        columns = named_dataset_columns(engine, username, record)
+        ArtifactLibraryStore(engine).save(username, artifact_id, columns=columns)
+    except (ArtifactNotFoundError, ArtifactLibraryFullError, ArtifactTextUnstorableError):
+        return
+    except SQLAlchemyError:
+        # The artifact write committed before this save; a database failure of
+        # the library (such as a version race on a shared entry) must not fail it.
+        logger.exception("Failed to save an artifact to the library")
+
+
 def create_artifact_library_router(*, job_store: Any) -> APIRouter:
     """Build the UI library, share and setup routes.
 
@@ -368,14 +426,7 @@ def create_artifact_library_router(*, job_store: Any) -> APIRouter:
             record = artifacts.get(user.username, artifact_id)
         except ArtifactNotFoundError:
             raise _not_found() from None
-        if record.dataset_id is None:
-            return []
-        try:
-            columns = _own_dataset_columns(record.dataset_id, user)
-        except DomainError:
-            return []
-        named = set(_QUOTED.findall(record.content))
-        return [name for name in columns if name in named]
+        return named_dataset_columns(job_store.engine, user.username, record)
 
     def _setup(record: SetupRecord, library_columns: list[str]) -> SetupResponse:
         """Build the setup stage response.
@@ -524,7 +575,7 @@ def create_artifact_library_router(*, job_store: Any) -> APIRouter:
         except ArtifactContentTooLargeError:
             raise DomainError("artifacts.content_too_large", status=413) from None
         setup = None
-        if entry.shared_by is not None:
+        if artifact.setup_state is not None:
             setup = _setup(library.setup(user.username, artifact.id), entry.columns)
         return LibraryOpenResponse(result="opened", missing_columns=[], artifact=_opened(artifact), setup=setup)
 

@@ -88,6 +88,10 @@ function shownValue(field: string, value: unknown): Shown | null {
           : "auto.features.agent.panel.lib.entry.row.literal.51";
     return { kind: "inline", text: msg(key) };
   }
+  // The agent writes 0 to remove the limit: its MCP client drops a null.
+  if (field === "spending_limit_usd" && value === 0) {
+    return { kind: "inline", text: msg("submit.budget.mode.uncapped") };
+  }
   if (typeof value === "number") {
     const format =
       field === "spending_limit_usd"

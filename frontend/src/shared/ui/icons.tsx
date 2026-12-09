@@ -43,6 +43,7 @@ import { At as AtBase } from "@phosphor-icons/react/dist/ssr/At";
 import { Bell as BellBase } from "@phosphor-icons/react/dist/ssr/Bell";
 import { Binary as BinaryBase } from "@phosphor-icons/react/dist/ssr/Binary";
 import { BookOpen as BookOpenBase } from "@phosphor-icons/react/dist/ssr/BookOpen";
+import { BookOpenText as BookOpenTextBase } from "@phosphor-icons/react/dist/ssr/BookOpenText";
 import { BookmarkSimple as BookmarkSimpleBase } from "@phosphor-icons/react/dist/ssr/BookmarkSimple";
 import { Books as BooksBase } from "@phosphor-icons/react/dist/ssr/Books";
 import { BracketsCurly as BracketsCurlyBase } from "@phosphor-icons/react/dist/ssr/BracketsCurly";
@@ -86,6 +87,7 @@ import { DownloadSimple as DownloadSimpleBase } from "@phosphor-icons/react/dist
 import { Engine as EngineBase } from "@phosphor-icons/react/dist/ssr/Engine";
 import { Envelope as EnvelopeBase } from "@phosphor-icons/react/dist/ssr/Envelope";
 import { Eraser as EraserBase } from "@phosphor-icons/react/dist/ssr/Eraser";
+import { Export as ExportBase } from "@phosphor-icons/react/dist/ssr/Export";
 import { Eye as EyeBase } from "@phosphor-icons/react/dist/ssr/Eye";
 import { FadersHorizontal as FadersHorizontalBase } from "@phosphor-icons/react/dist/ssr/FadersHorizontal";
 import { FastForward as FastForwardBase } from "@phosphor-icons/react/dist/ssr/FastForward";
@@ -136,7 +138,6 @@ import { GearSix as GearSixBase } from "@phosphor-icons/react/dist/ssr/GearSix";
 import { Gift as GiftBase } from "@phosphor-icons/react/dist/ssr/Gift";
 import { GitBranch as GitBranchBase } from "@phosphor-icons/react/dist/ssr/GitBranch";
 import { GitCommit as GitCommitBase } from "@phosphor-icons/react/dist/ssr/GitCommit";
-import { GitFork as GitForkBase } from "@phosphor-icons/react/dist/ssr/GitFork";
 import { GitDiff as GitDiffBase } from "@phosphor-icons/react/dist/ssr/GitDiff";
 import { GitMerge as GitMergeBase } from "@phosphor-icons/react/dist/ssr/GitMerge";
 import { GithubLogo as GithubLogoBase } from "@phosphor-icons/react/dist/ssr/GithubLogo";
@@ -270,6 +271,7 @@ export const At = /* @__PURE__ */ bold(AtBase);
 export const Bell = /* @__PURE__ */ bold(BellBase);
 export const Binary = /* @__PURE__ */ bold(BinaryBase);
 export const BookOpen = /* @__PURE__ */ bold(BookOpenBase);
+export const BookOpenText = /* @__PURE__ */ bold(BookOpenTextBase);
 export const BookmarkSimple = /* @__PURE__ */ bold(BookmarkSimpleBase);
 export const Books = /* @__PURE__ */ bold(BooksBase);
 export const BracketsCurly = /* @__PURE__ */ bold(BracketsCurlyBase);
@@ -313,6 +315,7 @@ export const DownloadSimple = /* @__PURE__ */ bold(DownloadSimpleBase);
 export const Engine = /* @__PURE__ */ bold(EngineBase);
 export const Envelope = /* @__PURE__ */ bold(EnvelopeBase);
 export const Eraser = /* @__PURE__ */ bold(EraserBase);
+export const Export = /* @__PURE__ */ bold(ExportBase);
 export const Eye = /* @__PURE__ */ bold(EyeBase);
 export const FadersHorizontal = /* @__PURE__ */ bold(FadersHorizontalBase);
 export const FastForward = /* @__PURE__ */ bold(FastForwardBase);
@@ -363,7 +366,21 @@ export const GearSix = /* @__PURE__ */ bold(GearSixBase);
 export const Gift = /* @__PURE__ */ bold(GiftBase);
 export const GitBranch = /* @__PURE__ */ bold(GitBranchBase);
 export const GitCommit = /* @__PURE__ */ bold(GitCommitBase);
-export const GitFork = /* @__PURE__ */ bold(GitForkBase);
+// The fork action draws one line that curves into two arrows, not the git fork
+// glyph. Phosphor has no such icon, so it uses the bold weight's 256 grid and stroke.
+export const GitFork: Icon = /* @__PURE__ */ (() => {
+  const Fork = forwardRef<SVGSVGElement, IconProps>(({ size = "1em", color = "currentColor", weight: _weight, mirrored, children, ...props }, ref) =>
+    createElement(
+      "svg",
+      { ref, xmlns: "http://www.w3.org/2000/svg", width: size, height: size, viewBox: "0 0 256 256", fill: "none", stroke: color, strokeWidth: 24, strokeLinecap: "round", strokeLinejoin: "round", transform: mirrored ? "scale(-1, 1)" : undefined, ...props },
+      children,
+      createElement("path", { d: "M32 128h48c48 0 56-64 128-64M80 128c48 0 56 64 128 64" }),
+      createElement("path", { d: "M184 32l32 32-32 32M184 160l32 32-32 32" }),
+    ),
+  );
+  Fork.displayName = "GitFork";
+  return Fork as Icon;
+})();
 export const GitDiff = /* @__PURE__ */ bold(GitDiffBase);
 export const GitMerge = /* @__PURE__ */ bold(GitMergeBase);
 export const GithubLogo = /* @__PURE__ */ bold(GithubLogoBase);

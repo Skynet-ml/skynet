@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { ArrowsOut, Code, Eye, Play, TextAlignLeft } from "@/shared/ui/icons";
+import { ArrowsOut, BookOpenText, Code, Eye, Play, TextAlignLeft } from "@/shared/ui/icons";
 import ReactMarkdown, {
   defaultUrlTransform,
   type Components,
@@ -15,7 +15,6 @@ import {
   useCodeAppearance,
   type CodePalette,
 } from "@/shared/lib/code-appearance";
-import { docsLinkHref } from "@/shared/lib/docs-link";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { CopyButton, CopyGlyph } from "@/shared/ui/copy-button";
@@ -36,6 +35,8 @@ import {
   svgDataUrl,
 } from "./markdown-source";
 import { MARKDOWN_CSS } from "./message-markdown-styles";
+import { useSkillHover } from "./skill-hover-card";
+import { SkillsContext } from "./skill-names";
 
 const MarkdownMath = React.lazy(() => import("./markdown-math"));
 
@@ -493,6 +494,58 @@ function rehypeTableColumns() {
 
 const REHYPE_PLUGINS = [rehypeTableColumns];
 
+// The backend's skill mention pattern (skills.py `_MENTION_RE`), as the composer uses it.
+const SKILL_MENTION = /(?<![\w$])\$([A-Za-z0-9_][A-Za-z0-9_:.-]*)/g;
+
+/** Wrap each `$name` of an installed skill in a `data-skill` span, outside code and links. */
+function rehypeSkillTokens(names: ReadonlySet<string>) {
+  const split = (text: HastNode): HastNode[] => {
+    const value = text.value ?? "";
+    const out: HastNode[] = [];
+    let last = 0;
+    for (const m of value.matchAll(SKILL_MENTION)) {
+      const name = m[1] ?? "";
+      if (!names.has(name)) continue;
+      if (m.index > last) out.push({ type: "text", value: value.slice(last, m.index) });
+      out.push({
+        type: "element",
+        tagName: "span",
+        properties: { dataSkill: name },
+        children: [{ type: "text", value: m[0] }],
+      });
+      last = m.index + m[0].length;
+    }
+    if (out.length === 0) return [text];
+    if (last < value.length) out.push({ type: "text", value: value.slice(last) });
+    return out;
+  };
+  const walk = (node: HastNode) => {
+    if (node.type === "element" && ["code", "pre", "a"].includes(node.tagName ?? "")) return;
+    node.children = node.children?.flatMap((child) => {
+      if (child.type === "text") return split(child);
+      walk(child);
+      return [child];
+    });
+  };
+  return () => (tree: HastNode) => walk(tree);
+}
+
+/** A sent skill mention: the book icon in place of the `$`, then the name, on the bubble's fill. */
+function SkillToken({ name }: { name: string }) {
+  return (
+    <span
+      data-skill-token=""
+      data-skill-name={name}
+      className="cursor-text whitespace-nowrap rounded-[4px] bg-primary-foreground/20 px-0.5 transition-colors data-[skill-hover]:bg-primary-foreground/35"
+    >
+      <BookOpenText aria-hidden className="me-0.5 inline size-[1em] align-[-0.125em]" />
+      {/* The `$` stays in the text, so a copy of the message keeps the mention. */}
+      <span className="text-[length:0px]">$</span>
+      {name}
+    </span>
+  );
+}
+
 const urlTransform: UrlTransform = (url, key, node) =>
   key === "src" && node.tagName === "img" && isInlineImageSrc(url) ? url : defaultUrlTransform(url);
 
@@ -555,10 +608,14 @@ const COMPONENTS: Components = {
   ul: ({ node: _node, ...props }) => <ul dir="auto" {...props} />,
   ol: ({ node: _node, ...props }) => <ol dir="auto" {...props} />,
   blockquote: ({ node: _node, ...props }) => <blockquote dir="auto" {...props} />,
+  span: ({ node: _node, ...props }) => {
+    const skill = (props as Record<string, unknown>)["data-skill"];
+    return typeof skill === "string" ? <SkillToken name={skill} /> : <span {...props} />;
+  },
   a: ({ node: _node, children, href, ...rest }) => (
     <a
       {...rest}
-      href={href === undefined ? href : docsLinkHref(href)}
+      href={href}
       target="_blank"
       rel="noreferrer noopener"
     >
@@ -624,6 +681,15 @@ export function MessageMarkdown({
     () => ({ onRunCode, source, userTone, openFenceEnd }),
     [onRunCode, source, userTone, openFenceEnd],
   );
+  const skills = React.useContext(SkillsContext);
+  const skillHover = useSkillHover(skills);
+  const rehypePlugins = React.useMemo(
+    () =>
+      userTone && skills.length > 0
+        ? [...REHYPE_PLUGINS, rehypeSkillTokens(new Set(skills.map((s) => s.name)))]
+        : REHYPE_PLUGINS,
+    [userTone, skills],
+  );
   const { font, size } = useCodeAppearance();
   const codeFont = safeFontFamily(font);
   // Settings > Code: the font and size for code blocks, and the font for inline code.
@@ -656,15 +722,18 @@ export function MessageMarkdown({
         dir="auto"
         className={cn("md-root", userTone ? "md-user" : "md-fade", className)}
         style={codeStyle}
+        onPointerOver={skillHover.onPointerOver}
+        onPointerOut={skillHover.onPointerOut}
       >
         <ReactMarkdown
           remarkPlugins={REMARK_PLUGINS}
-          rehypePlugins={REHYPE_PLUGINS}
+          rehypePlugins={rehypePlugins}
           components={components}
           urlTransform={urlTransform}
         >
           {source}
         </ReactMarkdown>
+        {skillHover.card}
       </div>
     </MarkdownContext.Provider>
   );

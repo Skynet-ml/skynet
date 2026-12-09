@@ -1753,6 +1753,22 @@ export function createCheckoutSession(purchase: { packId: string } | { cents: nu
   });
 }
 
+/**
+ * Start an in-app Stripe Embedded Checkout for a top-up. The desktop app shows the card form
+ * itself; the purchase belongs to the web account, so a local call goes to the hosted API.
+ */
+export function createEmbeddedCheckout(purchase: { packId: string } | { cents: number }) {
+  return accountRequest<{ client_secret: string; publishable_key: string }>(
+    "/billing/embedded-checkout",
+    {
+      method: "POST",
+      body: JSON.stringify(
+        "packId" in purchase ? { pack_id: purchase.packId } : { cents: purchase.cents },
+      ),
+    },
+  );
+}
+
 /** One stored BYOK provider connection as the backend reports it — masked, never the secret. */
 export interface ProviderKeyResponse {
   id: string;
@@ -3216,6 +3232,55 @@ export function removeDatasetShareMember(datasetId: string, username: string) {
 /** Transfer dataset ownership to an existing member (owner-only). */
 export function transferDatasetOwnership(datasetId: string, username: string) {
   return request<DatasetSharingState>(`/datasets/library/${encodeURIComponent(datasetId)}/sharing/transfer`, {
+    method: "POST",
+    body: JSON.stringify({ username }),
+  });
+}
+
+/** The owner's view of an agent chat's sharing, from ``/agent/conversations/{id}/sharing``. */
+export type ChatSharingState = DatasetSharingState;
+
+function chatSharingPath(conversationId: string, suffix = ""): string {
+  return `/agent/conversations/${encodeURIComponent(conversationId)}/sharing${suffix}`;
+}
+
+export function getChatSharing(conversationId: string) {
+  return request<ChatSharingState>(chatSharingPath(conversationId));
+}
+
+export function putChatSharing(
+  conversationId: string,
+  body: { general_access: GeneralAccess; general_role?: LinkRole },
+) {
+  return request<ChatSharingState>(chatSharingPath(conversationId), {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
+}
+
+export function addChatShareMember(conversationId: string, body: { username: string; role: MemberRole }) {
+  return request<ChatSharingState>(chatSharingPath(conversationId, "/members"), {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function updateChatShareMember(conversationId: string, username: string, body: { role: MemberRole }) {
+  return request<ChatSharingState>(
+    chatSharingPath(conversationId, `/members/${encodeURIComponent(username)}`),
+    { method: "PATCH", body: JSON.stringify(body) },
+  );
+}
+
+export function removeChatShareMember(conversationId: string, username: string) {
+  return request<ChatSharingState>(
+    chatSharingPath(conversationId, `/members/${encodeURIComponent(username)}`),
+    { method: "DELETE" },
+  );
+}
+
+export function transferChatOwnership(conversationId: string, username: string) {
+  return request<ChatSharingState>(chatSharingPath(conversationId, "/transfer"), {
     method: "POST",
     body: JSON.stringify({ username }),
   });

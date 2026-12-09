@@ -15,10 +15,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from ...storage.artifacts import MAX_CONTENT_BYTES
+from ...storage import artifacts as artifacts_storage
+from ...storage.artifacts import MAX_CONTENT_BYTES, ArtifactLibraryStore
 from ...storage.models import (
     AgentConversationModel,
     ArtifactVersionModel,
@@ -45,6 +47,7 @@ _ROUTES = {
     ("GET", "/artifacts/{artifact_id}/versions"): "list_artifact_versions",
     ("GET", "/artifacts/{artifact_id}/versions/{number}"): "get_artifact_version",
     ("DELETE", "/artifacts/{artifact_id}"): "delete_artifact",
+    ("PATCH", "/artifacts/{artifact_id}"): "rename_artifact",
 }
 
 
@@ -333,11 +336,12 @@ def test_another_account_gets_404(harness: _Harness) -> None:
         harness.client.get(f"/artifacts/{aid}/versions"),
         harness.client.get(f"/artifacts/{aid}/versions/1"),
         harness.client.delete(f"/artifacts/{aid}"),
+        harness.client.patch(f"/artifacts/{aid}", json={"title": "Taken"}),
         harness.client.post(
             "/artifacts", json={"conversation_id": "chat-a", "kind": "code", "title": "t", "content": "x"}
         ),
     ]
-    assert [r.status_code for r in responses] == [404] * 7
+    assert [r.status_code for r in responses] == [404] * 8
     assert harness.client.get("/artifacts").json() == []
     harness.user = _ALICE
     assert harness.client.get(f"/artifacts/{aid}").json()["latest_version"] == 1
@@ -350,6 +354,20 @@ def test_delete_removes_the_artifact(harness: _Harness) -> None:
     assert harness.client.get(f"/artifacts/{aid}").status_code == 404
     with Session(harness.store.engine) as session:
         assert session.scalar(select(func.count()).select_from(ArtifactVersionModel)) == 0
+
+
+def test_rename_changes_only_the_title(harness: _Harness) -> None:
+    """Rename changes the title and keeps the content and the version number."""
+    aid = harness.create()["id"]
+    response = harness.client.patch(f"/artifacts/{aid}", json={"title": "Labels"})
+    assert response.status_code == 200, response.text
+    assert (response.json()["title"], response.json()["latest_version"], response.json()["content"]) == (
+        "Labels",
+        1,
+        "# one",
+    )
+    assert harness.client.get("/artifacts").json()[0]["title"] == "Labels"
+    assert harness.client.patch(f"/artifacts/{aid}", json={"title": ""}).status_code == 422
 
 
 @pytest.mark.parametrize("bulk", [False, True])
@@ -379,3 +397,67 @@ def test_routes_are_agent_tools() -> None:
             assert "agent" in operation["tags"]
             found[(method.upper(), path)] = operation["operationId"]
     assert found == _ROUTES
+
+
+def test_every_artifact_version_goes_to_the_library(harness: _Harness) -> None:
+    """Create makes one library entry; each new version adds a version to that same entry."""
+    library = ArtifactLibraryStore(harness.store.engine)
+    created = harness.create()
+    entries = library.list_entries("alice")
+    assert [(entry.title, entry.latest_version) for entry in entries] == [("Notes", 1)]
+    harness.client.post(f"/artifacts/{created['id']}/rewrite", json={"content": "# two"})
+    harness.client.post(f"/artifacts/{created['id']}/update", json={"old_string": "two", "new_string": "three"})
+    entries = library.list_entries("alice")
+    assert [(entry.title, entry.latest_version) for entry in entries] == [("Notes", 3)]
+    assert library.list_entries("bob") == []
+
+
+def test_one_turn_makes_one_library_version(harness: _Harness) -> None:
+    """Writes from one chat message merge into one library version; the next message adds one."""
+    library = ArtifactLibraryStore(harness.store.engine)
+    aid = harness.create(message_id="m1")["id"]
+    for word in ("two", "three"):
+        harness.client.post(f"/artifacts/{aid}/rewrite", json={"content": f"# {word}", "message_id": "m1"})
+    [entry] = library.list_entries("alice")
+    assert entry.latest_version == 1
+    assert library.get("alice", entry.id)[1] == "# three"
+    harness.client.post(f"/artifacts/{aid}/rewrite", json={"content": "# four", "message_id": "m2"})
+    [entry] = library.list_entries("alice")
+    assert entry.latest_version == 2
+    assert library.get("alice", entry.id)[1] == "# four"
+
+
+def test_a_library_error_does_not_fail_the_artifact_write(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A library save that fails (a version race on a shared entry) is logged; the write still succeeds.
+
+    Args:
+        harness: The harness.
+        monkeypatch: Pytest monkeypatch fixture.
+        caplog: Pytest log capture fixture.
+    """
+    created = harness.create()
+
+    def _fail(*_args: object, **_kwargs: object) -> None:
+        """Fail as a lost version race fails.
+
+        Raises:
+            IntegrityError: Always.
+        """
+        raise IntegrityError("INSERT", {}, Exception("duplicate version"))
+
+    monkeypatch.setattr(ArtifactLibraryStore, "save", _fail)
+    response = harness.client.post(f"/artifacts/{created['id']}/rewrite", json={"content": "# two"})
+    assert response.status_code == 200, response.text
+    assert harness.client.get(f"/artifacts/{created['id']}").json()["content"] == "# two"
+    assert "Failed to save an artifact to the library" in caplog.text
+
+
+def test_a_full_library_does_not_fail_the_artifact_write(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The write succeeds and the library keeps its entries when the library is full."""
+    monkeypatch.setattr(artifacts_storage, "MAX_LIBRARY_ENTRIES", 1)
+    harness.create(title="First")
+    harness.create(title="Second")
+    assert [entry.title for entry in ArtifactLibraryStore(harness.store.engine).list_entries("alice")] == ["First"]
+    assert len(harness.client.get("/artifacts").json()) == 2

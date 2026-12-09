@@ -6,14 +6,20 @@ import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { StorageUsageBar } from "@/shared/ui/progress-bar";
 import * as React from "react";
+import Link from "next/link";
 import { useTableSort } from "@/shared/hooks/use-table-sort";
 import { createPortal } from "react-dom";
 import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
 import { motion, useReducedMotion } from "motion/react";
 import {
+  ArrowUpRight,
   BookOpen,
+  CaretRight,
   Columns,
+  GithubLogo,
+  Lock,
+  Scroll,
   Key,
   ArrowSquareOut,
   HardDrive,
@@ -79,7 +85,8 @@ import { formatStorageSize } from "@/shared/lib/formatters";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { useLocale } from "@/shared/providers";
 import { docsPathForLocale } from "@/shared/lib/locale";
-import { docsLinkHref } from "@/shared/lib/docs-link";
+import { SOURCE_CODE_URL } from "@/features/legal/legal-config";
+import { LegalDialog, type LegalDialogKind } from "@/features/legal/LegalDialog";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { LanguageSwitcher } from "@/shared/ui/language-switcher";
 import {
@@ -107,6 +114,7 @@ import { SecurityTab } from "./SecurityTab";
 import { SetupBillingSetting } from "./SetupBillingSetting";
 import { SETTINGS_TABS, visibleSettingsTabs, type SettingsTab } from "../lib/tabs";
 import { SettingsRow } from "@/shared/ui/settings-row";
+import { Separator } from "@/shared/ui/primitives/separator";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { linkedUsername, useLinkedAccount } from "@/shared/hooks/use-linked-account";
@@ -155,7 +163,84 @@ function AccountTab() {
       <ColorThemeControl />
 
       <ExperienceLevelControl onRerun={() => setOpen(false)} />
+
+      <HelpRows onLeave={() => setOpen(false)} />
     </div>
+  );
+}
+
+/** Docs and the AGPL source link as Account rows. A link that stays in the app closes settings first. */
+function HelpRows({ onLeave }: { onLeave: () => void }) {
+  const { locale } = useLocale();
+  return (
+    <>
+      <HelpRow icon={BookOpen} label={msg("app.shell.account.docs")} href={docsPathForLocale(locale)} onLeave={onLeave} />
+      <HelpRow
+        icon={GithubLogo}
+        label={msg("legal.source_link")}
+        href={SOURCE_CODE_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        onLeave={onLeave}
+      />
+    </>
+  );
+}
+
+/** Terms and Privacy as Privacy & data rows. Each opens as a popup over Settings, so reading never leaves the app. */
+function LegalRows() {
+  const [legal, setLegal] = React.useState<LegalDialogKind | null>(null);
+  const rows = [
+    { kind: "terms", icon: Scroll, label: msg("legal.terms_link") },
+    { kind: "privacy", icon: Lock, label: msg("legal.privacy_link") },
+  ] as const;
+  return (
+    <div className="space-y-1">
+      {rows.map(({ kind, icon, label }) => (
+        <SettingsRow key={kind} icon={icon} label={label}>
+          <Button
+            variant="outline"
+            size="icon-sm"
+            onClick={() => setLegal(kind)}
+            autoTooltip={false}
+            aria-label={label}
+          >
+            <ArrowUpRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
+          </Button>
+        </SettingsRow>
+      ))}
+      <LegalDialog kind={legal} onClose={() => setLegal(null)} />
+    </div>
+  );
+}
+
+/** One help row: a settings row whose button opens the link. */
+function HelpRow({
+  icon,
+  label,
+  href,
+  target,
+  rel,
+  onLeave,
+}: {
+  icon: React.ComponentType<{ className?: string }>;
+  label: string;
+  href: string;
+  target?: "_blank";
+  rel?: string;
+  onLeave: () => void;
+}) {
+  const external = target === "_blank";
+  const Trail = external ? ArrowUpRight : CaretRight;
+  return (
+    <SettingsRow icon={icon} label={label}>
+      <Button variant="outline" size="icon-sm" autoTooltip={false} aria-label={label} asChild>
+        <Link href={href} target={target} rel={rel} onClick={external ? undefined : onLeave}>
+          <Trail className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
+          {external && <span className="sr-only">{msg("agent.tool.new_tab")}</span>}
+        </Link>
+      </Button>
+    </SettingsRow>
   );
 }
 
@@ -945,6 +1030,9 @@ function ApiTab() {
 
   const formatTimestamp = (iso: string) => new Date(iso).toLocaleString(getActiveIntlLocale());
   const docsUrl = `${getRuntimeEnv().apiUrl}/scalar`;
+  // The Mac app shows the API reference in a popup: its window opens only app pages.
+  const local = isLocalMode();
+  const [referenceOpen, setReferenceOpen] = React.useState(false);
 
   if (!hasAuth) {
     return <InlineErrorRow message={msg("settings.api.auth_missing")} />;
@@ -1050,12 +1138,33 @@ function ApiTab() {
           className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
           autoTooltip={false}
           aria-label={msg("settings.api.docs_action")}
+          onClick={local ? () => setReferenceOpen(true) : undefined}
         >
-          <a href={docsUrl} target="_blank" rel="noopener noreferrer">
-            <ArrowSquareOut className="size-3.5" />
-          </a>
+          {local ? (
+            <button type="button">
+              <ArrowSquareOut className="size-3.5" />
+            </button>
+          ) : (
+            <a href={docsUrl} target="_blank" rel="noopener noreferrer">
+              <ArrowSquareOut className="size-3.5" />
+            </a>
+          )}
         </Button>
       </SettingsRow>
+      {local && (
+        <Dialog open={referenceOpen} onOpenChange={setReferenceOpen}>
+          <DialogContent
+            aria-describedby={undefined}
+            // pt-14 keeps a band for the close X above the page, as in Downloads.
+            className="h-[calc(100dvh-4rem)] w-[calc(100vw-2rem)] gap-0 overflow-hidden p-0 pt-14 sm:max-w-6xl"
+          >
+            <DialogTitle className="sr-only">{msg("settings.api.docs_label")}</DialogTitle>
+            {referenceOpen && (
+              <iframe src={docsUrl} title={msg("settings.api.docs_label")} className="size-full border-0 border-t border-border" />
+            )}
+          </DialogContent>
+        </Dialog>
+      )}
 
       <SettingsRow
         icon={BookOpen}
@@ -1071,7 +1180,7 @@ function ApiTab() {
           aria-label={msg("settings.api.guide_action")}
         >
           <a
-            href={docsLinkHref(docsPathForLocale(locale, "api"))}
+            href={docsPathForLocale(locale, "api")}
             target="_blank"
             rel="noopener noreferrer"
           >
@@ -1084,9 +1193,11 @@ function ApiTab() {
 }
 
 const SETTINGS_GROUPS = [
+  { key: "account", labelKey: "settings.group.account" },
   { key: "workflows", labelKey: "settings.group.workflows" },
-  { key: "preferences", labelKey: "settings.group.preferences" },
-  { key: "access", labelKey: "settings.group.access" },
+  { key: "integrations", labelKey: "settings.group.integrations" },
+  { key: "billing", labelKey: "settings.group.billing" },
+  { key: "system", labelKey: "settings.group.system" },
 ] as const;
 
 // Vertical-rail item, styled to match the main sidebar nav while staying easy
@@ -1105,7 +1216,7 @@ export function SettingsModal() {
   const isAdmin = session?.user?.role === "admin";
   const isPhone = useIsPhone();
   const prefersReduced = useReducedMotion();
-  const [activeTab, setActiveTab] = React.useState<SettingsTab>(isPhone ? "account" : "wizard");
+  const [activeTab, setActiveTab] = React.useState<SettingsTab>("account");
   const [expandedState, setExpanded] = React.useState(false);
   const expandButton = React.useRef<HTMLButtonElement>(null);
   const resourceMode = useResourceMode().mode;
@@ -1124,8 +1235,8 @@ export function SettingsModal() {
     [isAdmin, hostedAvailable],
   );
   React.useEffect(() => {
-    if (!tabs.includes(activeTab)) setActiveTab(isPhone ? "account" : "wizard");
-  }, [activeTab, tabs, isPhone]);
+    if (!tabs.includes(activeTab)) setActiveTab("account");
+  }, [activeTab, tabs]);
   // Honor a deep-link (e.g. the balance chip → wallet): when something opens the
   // modal targeting a tab, jump there once, then clear so a later manual open
   // keeps whatever tab the user last left it on.
@@ -1140,9 +1251,13 @@ export function SettingsModal() {
   // re-render with open still true from re-emitting it.
   const wasOpen = React.useRef(false);
   React.useEffect(() => {
-    if (open && !wasOpen.current) track(TelemetryEvent.SettingsOpened);
+    if (open && !wasOpen.current) {
+      track(TelemetryEvent.SettingsOpened);
+      // Every plain open starts on Account; a deep link already picked its tab.
+      if (!targetTab) setActiveTab("account");
+    }
     wasOpen.current = open;
-  }, [open]);
+  }, [open, targetTab]);
   return (
     // The setup frames a setting here from its own card over the page, so
     // while it guides, the modal is left to the setup's dim and its buttons.
@@ -1190,7 +1305,10 @@ export function SettingsModal() {
             aria-label={msg("settings.title")}
             className="relative flex h-auto w-full shrink-0 items-stretch justify-start gap-1 overflow-x-auto rounded-none border-0 border-b border-border/40 bg-transparent px-3 pb-3 pt-2 shadow-none no-scrollbar max-md:flex-row! md:max-h-full md:w-[220px] md:overflow-x-visible md:overflow-y-auto md:border-b-0 md:border-e"
           >
-            {SETTINGS_GROUPS.map((group) => (
+            {/* A group with no tab for this user (System for non-admins) shows no heading. */}
+            {SETTINGS_GROUPS.filter((group) =>
+              tabs.some((tab) => SETTINGS_TABS[tab].group === group.key),
+            ).map((group) => (
               <div key={group.key} className="contents md:block">
                 <p className="hidden px-3 pb-1 pt-3 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60 first:pt-1 md:block">
                   {msg(group.labelKey)}
@@ -1260,6 +1378,8 @@ export function SettingsModal() {
               </TabsContent>
               <TabsContent value="privacy">
                 <PrivacyTab />
+                <Separator className="my-4" />
+                <LegalRows />
               </TabsContent>
               <TabsContent value="billing">
                 <WalletTab />

@@ -3,11 +3,15 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 const unifiedRunUrl = new URL("../../../shared/types/unified-run.ts", import.meta.url).href;
+const secretHostsUrl = new URL("../../../shared/lib/secret-hosts.ts", import.meta.url).href;
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "@/shared/types/unified-run") {
       return { shortCircuit: true, url: unifiedRunUrl };
+    }
+    if (specifier === "@/shared/lib/secret-hosts") {
+      return { shortCircuit: true, url: secretHostsUrl };
     }
     return nextResolve(specifier, context);
   },
@@ -22,6 +26,8 @@ const {
   optimizerModelsReady,
   defaultModels,
   presetEngine,
+  objectiveIssue,
+  repoTaskIssue,
   taskIssue,
   withRepository,
   withTaskPatch,
@@ -34,6 +40,7 @@ const {
 } = await import("./wizard-v2.ts");
 const { optimizerHeaderKey, stepPages } = await import("./wizard-pages.ts");
 const { agentRepoFields, isLocalRepo, repoIssue, sandboxCatalogForRepo, withLocalFolder } = await import("./wizard-v2.ts");
+const { agentRepoCheckFields, repoCheckIssue, repoCheckRefused, repoCheckTarget } = await import("./wizard-v2.ts");
 
 // A repository run whose interview found it needs data, so every step shows.
 function filledState() {
@@ -279,10 +286,70 @@ test("before the data mode exists the Optimizer step has one placeholder screen"
 });
 
 test("the task step clears once a repository is named, with no separate confirm", () => {
-  const empty = initialWizardV2State().task;
+  const empty = { ...initialWizardV2State().task, objective: "Answer faster." };
   assert.equal("confirmed" in empty, false);
   assert.equal(taskIssue(empty), "submit.v2.repo.issue.repository");
   assert.equal(taskIssue({ ...empty, repo: { ...empty.repo, repository: "acme/bot" } }), null);
+});
+
+test("a hosted repository that Skynet could not verify holds the task step", () => {
+  const repo = { ...emptyRepoDraft(), repository: "acme/bot" };
+  assert.equal(repoCheckTarget(repo), "github:acme/bot");
+  assert.equal(repoCheckTarget({ ...repo, provider: "gitlab" as const }), "gitlab:acme/bot");
+  // No check runs for a malformed name or a local folder: their own issues hold them.
+  assert.equal(repoCheckTarget({ ...repo, repository: "nope" }), null);
+  assert.equal(repoCheckTarget(withLocalFolder(repo, "/Users/me/app")), null);
+  assert.equal(repoCheckIssue(withLocalFolder(repo, "/Users/me/app"), null), null);
+
+  assert.equal(repoCheckIssue(repo, null), "submit.v2.repo.issue.checking");
+  // A check of another repository is stale: it does not clear this one.
+  assert.equal(repoCheckIssue(repo, { target: "github:acme/old", ok: true }), "submit.v2.repo.issue.checking");
+  assert.equal(repoCheckIssue(repo, { target: "github:acme/bot", ok: false }), "submit.v2.repo.issue.unverified");
+  assert.equal(repoCheckIssue(repo, { target: "github:acme/bot", ok: true }), null);
+
+  assert.deepEqual(agentRepoCheckFields(repo, null), { repo_check: "checking", repo_checked: "acme/bot" });
+  assert.deepEqual(agentRepoCheckFields(repo, { target: "github:acme/bot", ok: false }), {
+    repo_check: "unverified",
+    repo_checked: "acme/bot",
+  });
+  assert.deepEqual(agentRepoCheckFields(repo, { target: "github:acme/bot", ok: true }), {
+    repo_check: "ok",
+    repo_checked: "acme/bot",
+  });
+  // A check that ended with no answer from the host lets the run go, but the agent must not read it as verified.
+  const unchecked = { target: "github:acme/bot", ok: true, unchecked: true };
+  assert.equal(repoCheckIssue(repo, unchecked), null);
+  assert.deepEqual(agentRepoCheckFields(repo, unchecked), { repo_check: "unchecked", repo_checked: "acme/bot" });
+  assert.deepEqual(agentRepoCheckFields(withLocalFolder(repo, "/Users/me/app"), null), {
+    repo_check: undefined,
+    repo_checked: undefined,
+  });
+});
+
+test("only the host's not-found or forbidden answer holds a repository check", () => {
+  // The connector routes map a host 404 to `not_found` and a 401 or 403 to `rejected`.
+  assert.equal(repoCheckRefused({ status: 404, code: "connectors.not_found" }), true);
+  assert.equal(repoCheckRefused({ status: 409, code: "connectors.rejected" }), true);
+  // An unlinked GitLab or Bitbucket account: a run still reads a public repository.
+  assert.equal(repoCheckRefused({ status: 409, code: "connectors.not_connected" }), false);
+  assert.equal(repoCheckRefused({ status: 502, code: "connectors.provider_error" }), false);
+  assert.equal(repoCheckRefused({ status: 502, code: "connectors.unreachable" }), false);
+  assert.equal(repoCheckRefused({ status: 429, code: "connectors.rate_limited" }), false);
+  assert.equal(repoCheckRefused({ status: 500 }), false);
+  // A network drop reaches the caller as a plain Error with no code.
+  assert.equal(repoCheckRefused(new Error("network")), false);
+  assert.equal(repoCheckRefused(null), false);
+});
+
+test("an empty or blank objective holds the task step and names the Objective", () => {
+  const task = initialWizardV2State().task;
+  const named = { ...task, repo: { ...task.repo, repository: "acme/bot" } };
+  assert.equal(objectiveIssue(named), "submit.v2.task.issue.objective");
+  assert.equal(taskIssue(named), "submit.v2.task.issue.objective");
+  assert.equal(taskIssue({ ...named, objective: "  \n " }), "submit.v2.task.issue.objective");
+  assert.equal(taskIssue({ ...named, objective: "Answer faster." }), null);
+  // The repository card shows only its own problems.
+  assert.equal(repoTaskIssue(named.repo), null);
 });
 
 test("run.py and metric.py write through to the run and metric code; others are extra files", () => {

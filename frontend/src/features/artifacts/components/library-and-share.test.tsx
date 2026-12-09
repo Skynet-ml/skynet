@@ -40,6 +40,25 @@ Object.assign(globalThis, {
   customElements: dom.window.customElements,
   self: dom.window,
   MouseEvent: dom.window.MouseEvent,
+  // The right-click menu places itself with DOMRect, which the test DOM lacks.
+  DOMRect: class {
+    constructor(
+      public x = 0,
+      public y = 0,
+      public width = 0,
+      public height = 0,
+    ) {}
+    top = 0;
+    left = 0;
+    right = 0;
+    bottom = 0;
+    toJSON() {
+      return this;
+    }
+    static fromRect(r: { x?: number; y?: number; width?: number; height?: number } = {}) {
+      return new this(r.x, r.y, r.width, r.height);
+    }
+  },
   ResizeObserver: class {
     observe() {}
     unobserve() {}
@@ -70,6 +89,7 @@ const entry = (id: string, over: Row = {}): Row => ({
   kind: "html",
   title: `entry ${id}`,
   latest_version: 1,
+  role: "owner",
   shared_by: null,
   columns: [],
   created_at: "2026-11-01T10:00:00Z",
@@ -102,7 +122,6 @@ const summary = (id: string, over: Row = {}): Row => ({
 let entries: Row[] = [];
 let workspace: Row[] = [];
 let shares: Row[] = [];
-let sent: Row[] = [];
 let answers: Record<string, () => Response> = {};
 let calls: Array<{ path: string; method: string; body?: unknown }> = [];
 async function route(url: string, init: RequestInit): Promise<Response> {
@@ -120,7 +139,6 @@ async function route(url: string, init: RequestInit): Promise<Response> {
     return Response.json(entries);
   if (method === "GET" && parsed.pathname.endsWith("/artifacts")) return Response.json(workspace);
   if (parsed.pathname.endsWith("/artifact-library/shares/received")) return Response.json(shares);
-  if (parsed.pathname.endsWith("/artifact-library/shares/sent")) return Response.json(sent);
   return new Promise<Response>(() => {});
 }
 const called = (method: string, suffix: string) =>
@@ -131,7 +149,6 @@ afterEach(() => {
   entries = [];
   workspace = [];
   shares = [];
-  sent = [];
   answers = {};
   calls = [];
   document.body.innerHTML = "";
@@ -139,16 +156,16 @@ afterEach(() => {
 
 const { createRoot } = await import("react-dom/client");
 const { PaneHost } = await import("./PaneHost");
-const { LibraryList, SaveToLibraryButton, libraryErrorText } = await import("./LibraryList");
-const { ShareUiButton } = await import("./ShareUiDialog");
+const { openPaneTab } = await import("../tabs/registry");
+const { LibraryList, libraryErrorText } = await import("./LibraryList");
 const { ShareNotice } = await import("./ShareNotice");
 const { SetupStage, setupLines } = await import("./SetupStage");
 const { ArtifactApiError } = await import("../lib/api");
-const { isShareable } = await import("../lib/types");
 const { ARTIFACT_OPEN_EVENT, CONVERSATIONS_CHANGED_EVENT, LIBRARY_CHANGED_EVENT } = await import(
   "../hooks/use-artifacts"
 );
 const { formatMsg, msg } = await import("@/shared/lib/messages");
+const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 
 const CHANGES = "changes-pane";
 const flush = () => act(async () => new Promise<void>((r) => setTimeout(r, 0)));
@@ -157,9 +174,18 @@ async function mount(node: React.ReactNode) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
-  await act(async () => root.render(node));
+  // The app root gives every tooltip its provider.
+  await act(async () => root.render(<TooltipProvider>{node}</TooltipProvider>));
   await flush();
   await flush();
+  // Tabs open on request, as in Codex: open the Library tab, then go back to the New tab page.
+  if (openPaneTab({ kind: "library", ref: null, preview: false })) {
+    await flush();
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>(`[aria-label="${msg("artifacts.new_tab")}"]`)?.click(),
+    );
+    await flush();
+  }
   return {
     host,
     unmount: async () => {
@@ -181,6 +207,42 @@ async function click(label: string, scope: ParentNode = document) {
   await flush();
 }
 
+// The row's box is its first button: a click on it opens the artifact.
+const rowButton = (row: Element) => row.querySelector<HTMLButtonElement>(":scope > div > button")!;
+
+// The info icon's facts show in a tooltip, which a keyboard focus opens.
+async function infoText(row: Element) {
+  const trigger = button(msg("artifacts.info.label"), row);
+  assert.ok(trigger, "the row has an info icon");
+  await act(async () => trigger.focus());
+  await flush();
+  const text = document.querySelector('[role="tooltip"]')?.textContent ?? "";
+  await act(async () => trigger.blur());
+  await flush();
+  return text;
+}
+
+async function clickRow(row: Element) {
+  await act(async () => rowButton(row).click());
+  await flush();
+}
+
+// Rename and Delete live in the row's right-click menu.
+async function menuItem(row: Element, label: string) {
+  await act(async () => {
+    rowButton(row).dispatchEvent(
+      new dom.window.MouseEvent("contextmenu", { bubbles: true, clientX: 5, clientY: 5 }),
+    );
+  });
+  await flush();
+  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+    (i) => i.textContent === label,
+  );
+  assert.ok(item, `menu item ${label}`);
+  await act(async () => item.click());
+  await flush();
+}
+
 async function type(input: HTMLInputElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(
     dom.window.HTMLInputElement.prototype,
@@ -199,15 +261,6 @@ const libraryTab = (host: HTMLElement) =>
 
 const status = () => document.querySelector('[role="status"]')?.textContent ?? null;
 
-void it("shares only UI kinds", () => {
-  assert.deepEqual(
-    (["component_view", "html", "react", "app", "markdown", "code"] as const).map((k) =>
-      isShareable(k),
-    ),
-    [true, true, true, true, false, false],
-  );
-});
-
 void it("names a rate limit with its wait, a missing item, and any other failure", () => {
   assert.equal(
     libraryErrorText(new ArtifactApiError(429, "rate_limit.exceeded", { retry_after: 30 })),
@@ -220,22 +273,25 @@ void it("names a rate limit with its wait, a missing item, and any other failure
   assert.equal(libraryErrorText(new Error("x")), msg("artifacts.library.failed"));
 });
 
-void it("always shows the Artifacts tab as a fixed tab, also with an empty library", async () => {
+void it("shows the Artifacts tab as a closable tab, also with an empty library", async () => {
   const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
   const tab = libraryTab(view.host);
   assert.ok(tab);
-  assert.equal(
-    tab.parentElement?.getAttribute("role"),
-    "group",
-    "a fixed tab has no close button beside it",
+  const close = button(
+    formatMsg("artifacts.close_tab", { title: msg("artifacts.library.tab") }),
+    tab.parentElement!,
   );
+  assert.ok(close, "an opened tab has a close button beside it, as in Codex");
+  await act(async () => close.click());
+  await flush();
+  assert.equal(libraryTab(view.host), undefined);
   await view.unmount();
 });
 
 void it("lists each entry with its name, kind and last change, and a dot for a waiting share", async () => {
   entries = [
     entry("e1", { title: "Labeler" }),
-    entry("e2", { kind: "react", shared_by: "owner@example.test" }),
+    entry("e2", { kind: "react", role: "viewer", shared_by: "owner@example.test" }),
   ];
   shares = [received("s1")];
   const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
@@ -251,14 +307,15 @@ void it("lists each entry with its name, kind and last change, and a dot for a w
     ["e1", "e2"],
   );
   assert.ok(rows[0]!.textContent?.includes("Labeler"));
-  assert.ok(
-    rows[1]!.textContent?.includes(
-      formatMsg("artifacts.library.shared_by", { email: "owner@example.test" }),
-    ),
-  );
-  assert.ok(button(msg("artifacts.library.open"), rows[0]!));
+  const shared = await infoText(rows[1]!);
+  assert.ok(shared.includes(msg("artifacts.info.shared_by")) && shared.includes("owner@example.test"));
+  assert.ok(!rows[0]!.textContent?.includes("owner@example.test"), "the facts live in the info icon");
+  // The owner gets Rename, Share and Delete; a member gets only Remove.
   assert.ok(button(formatMsg("artifacts.library.rename", { title: "Labeler" }), rows[0]!));
+  assert.ok(button(msg("share.button"), rows[0]!));
   assert.ok(button(formatMsg("artifacts.library.delete", { title: "Labeler" }), rows[0]!));
+  assert.equal(button(msg("share.button"), rows[1]!), undefined);
+  assert.ok(button(formatMsg("artifacts.library.leave", { title: "entry e2" }), rows[1]!));
   // The notice for the waiting share sits above the list.
   assert.ok(view.host.querySelector('[data-share="s1"]'));
   await view.unmount();
@@ -287,7 +344,10 @@ void it("deletes an entry only after one confirm", async () => {
   const view = await mount(
     <LibraryList entries={[entry("e1", { title: "Labeler" })] as never} conversationId="c1" />,
   );
-  await click(formatMsg("artifacts.library.delete", { title: "Labeler" }));
+  await menuItem(
+    view.host.querySelector("[data-entry]")!,
+    formatMsg("artifacts.library.delete", { title: "Labeler" }),
+  );
   assert.equal(called("DELETE", "/artifact-library/e1").length, 0, "the first click only asks");
   assert.ok(
     document.body.textContent?.includes(
@@ -306,12 +366,58 @@ void it("renames an entry", async () => {
   const view = await mount(
     <LibraryList entries={[entry("e1", { title: "Old" })] as never} conversationId="c1" />,
   );
-  await click(formatMsg("artifacts.library.rename", { title: "Old" }));
-  const input = view.host.querySelector<HTMLInputElement>("form input");
+  await menuItem(
+    view.host.querySelector("[data-entry]")!,
+    formatMsg("artifacts.library.rename", { title: "Old" }),
+  );
+  const input = document.querySelector<HTMLInputElement>(
+    `input[aria-label="${msg("artifacts.library.name")}"]`,
+  );
   assert.ok(input);
   await type(input, "New");
-  await click(msg("artifacts.library.rename_confirm"));
+  await click(msg("artifacts.library.save_confirm"));
   assert.deepEqual(called("PATCH", "/artifact-library/e1")[0]?.body, { title: "New" });
+  await view.unmount();
+});
+
+void it("removes a shared entry from a member's library, and offers no rename", async () => {
+  answers["DELETE /artifact-library/e1"] = () => new Response(null, { status: 204 });
+  const view = await mount(
+    <LibraryList
+      entries={[entry("e1", { title: "Shared", role: "editor", shared_by: "owner@example.test" })] as never}
+      conversationId="c1"
+    />,
+  );
+  const row = view.host.querySelector("[data-entry]")!;
+  assert.equal(button(formatMsg("artifacts.library.rename", { title: "Shared" }), row), undefined);
+  await menuItem(row, formatMsg("artifacts.library.leave", { title: "Shared" }));
+  assert.ok(document.body.textContent?.includes(msg("artifacts.library.leave_description")));
+  await click(msg("artifacts.library.leave_confirm"));
+  assert.equal(called("DELETE", "/artifact-library/e1").length, 1);
+  await view.unmount();
+});
+
+void it("renames and deletes a workspace artifact from its row", async () => {
+  answers["PATCH /artifacts/a1"] = () => Response.json(summary("a1", { title: "New" }));
+  answers["DELETE /artifacts/a1"] = () => new Response(null, { status: 204 });
+  const view = await mount(
+    <LibraryList entries={[]} artifacts={[summary("a1", { title: "Report" })] as never} conversationId="c1" />,
+  );
+  const row = view.host.querySelector("[data-artifact]")!;
+  await act(async () => button(formatMsg("artifacts.library.rename", { title: "Report" }), row)!.click());
+  await flush();
+  const input = document.querySelector<HTMLInputElement>(
+    `input[aria-label="${msg("artifacts.library.name")}"]`,
+  )!;
+  await type(input, "New");
+  await click(msg("artifacts.library.save_confirm"));
+  assert.deepEqual(called("PATCH", "/artifacts/a1")[0]?.body, { title: "New" });
+  await act(async () => button(formatMsg("artifacts.library.delete", { title: "Report" }), row)!.click());
+  await flush();
+  assert.equal(called("DELETE", "/artifacts/a1").length, 0, "the first click only asks");
+  assert.ok(document.body.textContent?.includes(msg("artifacts.delete_description")));
+  await click(msg("artifacts.library.delete_confirm"));
+  assert.equal(called("DELETE", "/artifacts/a1").length, 1);
   await view.unmount();
 });
 
@@ -340,10 +446,10 @@ void it("opens an entry in this chat, and names the columns that do not fit", as
     />,
   );
   const [first, second] = [...view.host.querySelectorAll<HTMLElement>("[data-entry]")];
-  await click(msg("artifacts.library.open"), first!);
+  await clickRow(first!);
   assert.deepEqual(called("POST", "/artifact-library/e1/open")[0]?.body, { conversation_id: "c1" });
   assert.deepEqual(opened, [{ id: "a9", title: "Labeler", kind: "html" }]);
-  await click(msg("artifacts.library.open"), second!);
+  await clickRow(second!);
   assert.equal(
     second!.querySelector('[role="status"]')?.textContent,
     formatMsg("artifacts.library.columns_missing", { columns: "label, score" }),
@@ -370,20 +476,16 @@ void it("shows the Artifacts tab with the artifacts of other chats, and opens th
     rows.map((r) => r.dataset.artifact),
     ["a1", "a2"],
   );
+  assert.ok((await infoText(rows[0]!)).includes("Other chat"));
+  assert.ok((await infoText(rows[1]!)).includes(msg("artifacts.info.chat_deleted")));
   assert.ok(
-    rows[0]!.textContent?.includes(
-      formatMsg("artifacts.library.from_chat", { title: "Other chat" }),
-    ),
-  );
-  assert.ok(rows[1]!.textContent?.includes(msg("artifacts.library.chat_deleted")));
-  assert.ok(
-    view.host.textContent?.includes(msg("artifacts.library.empty")),
-    "the saved UIs keep their own list",
+    !view.host.textContent?.includes(msg("artifacts.library.empty")),
+    "the tab shows only the list, with no empty-state text",
   );
   const artifactReads = called("GET", "/artifacts").length;
   const libraryReads = called("GET", "/artifact-library").length;
   const shareReads = called("GET", "/artifact-library/shares/received").length;
-  await click(msg("artifacts.library.open"), rows[0]!);
+  await clickRow(rows[0]!);
   assert.deepEqual(opened, [{ id: "a1", title: "Report", kind: "markdown" }]);
   assert.equal(calls.filter((c) => c.method === "POST").length, 0, "open makes no copy");
   assert.equal(
@@ -418,17 +520,15 @@ void it("reads the workspace artifacts again after a chat delete or rename", asy
   const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
   await act(async () => libraryTab(view.host)!.click());
   await flush();
-  assert.ok(
-    view.host.textContent?.includes(
-      formatMsg("artifacts.library.from_chat", { title: "Other chat" }),
-    ),
-  );
+  assert.ok((await infoText(view.host.querySelector("[data-artifact]")!)).includes("Other chat"));
   workspace = [summary("a1", { title: "Report", conversation_id: null, conversation_title: null })];
   const libraryReads = called("GET", "/artifact-library").length;
   await act(async () => window.dispatchEvent(new CustomEvent(CONVERSATIONS_CHANGED_EVENT)));
   await flush();
   assert.ok(
-    view.host.textContent?.includes(msg("artifacts.library.chat_deleted")),
+    (await infoText(view.host.querySelector("[data-artifact]")!)).includes(
+      msg("artifacts.info.chat_deleted"),
+    ),
     "the deleted chat shows at once",
   );
   assert.equal(
@@ -439,113 +539,9 @@ void it("reads the workspace artifacts again after a chat delete or rename", asy
   await view.unmount();
 });
 
-void it("disables Open with no chat", async () => {
+void it("disables the box with no chat", async () => {
   const view = await mount(<LibraryList entries={[entry("e1")] as never} conversationId={null} />);
-  assert.equal(button(msg("artifacts.library.open"), view.host)?.disabled, true);
-  await view.unmount();
-});
-
-void it("saves a version under a name, and says when the library is full", async () => {
-  let full = false;
-  answers["POST /artifact-library"] = () =>
-    Response.json(
-      full
-        ? { result: "library_full", entry: null, limit: 200 }
-        : { result: "saved", entry: entry("e1", { latest_version: 2 }), limit: 200 },
-    );
-  const view = await mount(<SaveToLibraryButton artifactId="a1" title="Labeler" />);
-  await click(msg("artifacts.library.save"));
-  const input = document.querySelector<HTMLInputElement>('[role="dialog"] input');
-  assert.equal(input?.value, "Labeler");
-  await type(input!, "My labeler");
-  await click(msg("artifacts.library.save_confirm"));
-  assert.deepEqual(called("POST", "/artifact-library")[0]?.body, {
-    artifact_id: "a1",
-    title: "My labeler",
-  });
-  assert.equal(status(), formatMsg("artifacts.library.saved", { n: 2 }));
-  full = true;
-  await click(msg("artifacts.library.save_confirm"));
-  assert.equal(status(), formatMsg("artifacts.library.full", { limit: 200 }));
-  await view.unmount();
-});
-
-void it("sends no name when the user keeps the shown name, so the entry keeps its name", async () => {
-  answers["POST /artifact-library"] = () =>
-    Response.json({ result: "saved", entry: entry("e1", { latest_version: 3 }), limit: 200 });
-  const view = await mount(<SaveToLibraryButton artifactId="a1" title="Labeler" />);
-  await click(msg("artifacts.library.save"));
-  await click(msg("artifacts.library.save_confirm"));
-  assert.deepEqual(called("POST", "/artifact-library")[0]?.body, { artifact_id: "a1" });
-  await view.unmount();
-});
-
-void it("shows no share control for a kind that cannot be shared", async () => {
-  const view = await mount(<ShareUiButton artifactId="a1" kind="markdown" />);
-  assert.equal(button(msg("artifacts.share.open"), view.host), undefined);
-  await view.unmount();
-});
-
-void it("shares by email, lists the sent shares, and stops a pending one", async () => {
-  answers["POST /artifact-library/shares"] = () => Response.json({ result: "sent" });
-  answers["POST /artifact-library/shares/s1/stop"] = () =>
-    Response.json({ ...sent[0], status: "stopped" });
-  sent = [
-    {
-      id: "s1",
-      recipient_email: "a@example.test",
-      version_number: 1,
-      status: "pending",
-      created_at: "",
-      responded_at: null,
-    },
-    {
-      id: "s2",
-      recipient_email: "b@example.test",
-      version_number: 1,
-      status: "accepted",
-      created_at: "",
-      responded_at: "",
-    },
-  ];
-  const view = await mount(<ShareUiButton artifactId="a1" kind="react" />);
-  await click(msg("artifacts.share.open"));
-  assert.ok(called("GET", "/artifact-library/shares/sent?artifact_id=a1").length >= 1);
-  assert.equal(button(msg("artifacts.share.send"))?.disabled, true, "send waits for an email");
-  await type(
-    document.querySelector<HTMLInputElement>('[role="dialog"] input[type="email"]')!,
-    " c@example.test ",
-  );
-  await click(msg("artifacts.share.send"));
-  assert.deepEqual(called("POST", "/artifact-library/shares")[0]?.body, {
-    artifact_id: "a1",
-    email: "c@example.test",
-  });
-  assert.equal(status(), msg("artifacts.share.sent"));
-  const rows = [...document.querySelectorAll<HTMLElement>('[role="dialog"] [data-share]')];
-  assert.equal(rows.length, 2);
-  assert.ok(rows[1]!.textContent?.includes(msg("artifacts.share.status.accepted")));
-  assert.equal(
-    button(msg("artifacts.share.stop"), rows[1]!),
-    undefined,
-    "only a pending share stops",
-  );
-  await click(msg("artifacts.share.stop"), rows[0]!);
-  assert.equal(called("POST", "/artifact-library/shares/s1/stop").length, 1);
-  await view.unmount();
-});
-
-void it("shows the rate limit when the owner shares too often", async () => {
-  answers["POST /artifact-library/shares"] = () =>
-    Response.json({ code: "rate_limit.exceeded", params: { retry_after: 120 } }, { status: 429 });
-  const view = await mount(<ShareUiButton artifactId="a1" kind="html" />);
-  await click(msg("artifacts.share.open"));
-  await type(
-    document.querySelector<HTMLInputElement>('[role="dialog"] input[type="email"]')!,
-    "c@example.test",
-  );
-  await click(msg("artifacts.share.send"));
-  assert.equal(status(), formatMsg("artifacts.share.rate_limited", { seconds: 120 }));
+  assert.equal(rowButton(view.host.querySelector("[data-entry]")!).disabled, true);
   await view.unmount();
 });
 
@@ -706,14 +702,12 @@ void it("shows the setup stage in place of a shared UI until the receiver confir
     null,
     "the UI does not render before the confirm",
   );
-  // A UI that waits for its setup is not the receiver's yet, so the header has no Save and no Share.
-  assert.equal(button(msg("artifacts.library.save"), view.host), undefined);
-  assert.equal(button(msg("artifacts.share.open"), view.host), undefined);
+  // A UI that waits for its setup is not the receiver's yet, so the header has no Share.
+  assert.equal(button(msg("share.button"), view.host), undefined);
   await click(msg("artifacts.setup.confirm"), view.host);
   await flush();
   assert.deepEqual(called("POST", "/artifacts/a1/setup/confirm")[0]?.body, { network: false });
   assert.equal(stage(), null, "the stage goes away after the confirm");
-  assert.ok(button(msg("artifacts.library.save"), view.host));
-  assert.ok(button(msg("artifacts.share.open"), view.host));
+  assert.ok(button(msg("share.button"), view.host));
   await view.unmount();
 });

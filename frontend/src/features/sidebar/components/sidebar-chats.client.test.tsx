@@ -1,6 +1,6 @@
 /*
  * Mounts the sidebar Chats view in jsdom: its heading, and the Fork item of
- * a chat row's menu (the copy opens and keeps the chat's repository).
+ * a chat row's menu (the copy opens), and rows that show no repository name.
  * sidebar-chats.render.test.ts runs this file through jiti inside
  * `npm run test:unit`, with next/navigation swapped for
  * __fixtures__/next-navigation-mock.ts.
@@ -173,7 +173,7 @@ void test("Fork in a chat row's menu saves a copy of the whole chat and opens it
   }
 });
 
-void test("a fork of a chat with a repository shows that repository on its new row", async () => {
+void test("a fork of a chat with a repository opens a row that shows only its title", async () => {
   const server = serveChats(200, {
     repo_provider: "github",
     repository: "acme/widgets",
@@ -185,10 +185,8 @@ void test("a fork of a chat with a repository shows that repository on its new r
     await clickFork(view.container);
     const rows = [...view.container.querySelectorAll('[title="Tune the prompt (fork)"]')];
     assert.equal(rows.length, 1, view.container.innerHTML);
-    assert.ok(
-      rows[0]!.parentElement!.querySelector('[title="acme/widgets"]'),
-      view.container.innerHTML,
-    );
+    // Sidebar rows show the title and the menu only; the workspace view groups by repository.
+    assert.equal(view.container.querySelector('[title="acme/widgets"]'), null);
   } finally {
     view.unmount();
     server.restore();

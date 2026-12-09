@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { insertMention, matchMentions, mentionAt } from "./file-mentions.ts";
+import { insertMention, matchMentions, matchSkills, mentionAt } from "./file-mentions.ts";
 
 const PATHS = ["README.md", "src/triage/classifier.py", "tests/test_classifier.py", "metric.py"];
 
@@ -43,4 +43,24 @@ test("matchMentions leaves out paths that a mention token cannot hold", () => {
   const paths = ["docs/my notes.md", "node_modules/@types/x.d.ts", "docs/notes.md"];
   assert.deepEqual(matchMentions(paths, "notes"), ["docs/notes.md"]);
   assert.deepEqual(matchMentions(paths, "x.d"), []);
+});
+
+const SKILLS = [
+  { name: "review", description: "Review the current diff." },
+  { name: "code-review", description: "Find bugs." },
+  { name: "deploy", description: "Ship to staging after review." },
+  { name: "bad name", description: "review" },
+];
+
+test("matchSkills ranks name prefix, then name, then description matches", () => {
+  assert.deepEqual(
+    matchSkills(SKILLS, "rev").map((s) => s.name),
+    ["review", "code-review", "deploy"],
+  );
+  assert.deepEqual(
+    matchSkills(SKILLS, "").map((s) => s.name),
+    ["review", "code-review", "deploy"],
+  );
+  assert.deepEqual(matchSkills(SKILLS, "zzz"), []);
+  assert.equal(matchSkills(SKILLS, "", 2).length, 2);
 });

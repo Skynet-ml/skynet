@@ -56,11 +56,16 @@ const {
 const { formatMsg, msg } = await import("@/shared/lib/messages");
 const { apiUrl } = await import("@/shared/lib/api");
 const { PaneHost } = await import("./PaneHost");
+const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+const { DetachedFiles } = await import("@/shared/lib/file-tabs");
 const CHANGES_TEXT = "changes-pane";
 // The Changes tab and each opened tab's select button. Tasks and Library are fixed
 // tabs after Changes; a close button and a preview's select button carry an aria-label.
-const TAB = '[role="group"] > button:first-child, [role="group"] > div > button:not([aria-label])';
-const { ArtifactCard } = await import("../../agent-panel/components/ArtifactCard");
+const TAB =
+  '[role="group"] > button:first-child, [role="group"] > div:not([data-chip="new"]) > button:not([aria-label])';
+const { ArtifactCard, replacedArtifactCalls } = await import(
+  "../../agent-panel/components/ArtifactCard"
+);
 const { AppFrame, ArtifactFrame } = await import("./ArtifactFrame");
 const { FRAME_ERROR, FRAME_LEFT, FRAME_READY } = await import("../lib/frame-document");
 const { ARTIFACT_QUESTION_CLOSE_EVENT, ARTIFACT_QUESTION_EVENT, BRIDGE_REQUEST } = await import(
@@ -121,12 +126,14 @@ void it("closing the selected tab selects its neighbor, then Changes", () => {
   assert.equal(paneReducer(state, { type: "select", key: "gone" }), state);
 });
 
-void it("with no artifact open the host shows the Changes pane under the fixed tabs alone", () => {
+void it("with no tab open the host shows the New tab page alone", () => {
   const html = renderToStaticMarkup(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
-  assert.match(html, /changes-pane/);
-  // Changes, Tasks and Library always show, and none of them has a close button.
-  assert.equal(html.match(/<button/g)?.length, 3);
-  assert.doesNotMatch(html, /artifacts\.close_tab/);
+  // Changes is a tab like the others, so it mounts only when it opens.
+  assert.doesNotMatch(html, /changes-pane/);
+  // The Overview tab (select and close) and the page's five choices; the + button hides on the New tab page.
+  assert.equal(html.match(/<button/g)?.length, 7);
+  assert.equal(html.match(/aria-current/g)?.length, 1);
+  assert.equal(html.match(/artifacts\.close_tab/g)?.length, 1);
 });
 
 void it("an open event adds a selected tab and shows the pane; close keeps the artifact", async () => {
@@ -134,8 +141,17 @@ void it("an open event adds a selected tab and shows the pane; close keeps the a
   document.body.append(host);
   const root = createRoot(host);
   let opened = 0;
+  let emptied = 0;
   await act(async () => {
-    root.render(<PaneHost changes={<p>{CHANGES_TEXT}</p>} onOpen={() => opened++} />);
+    root.render(
+      <TooltipProvider>
+        <PaneHost
+          changes={<p>{CHANGES_TEXT}</p>}
+          onOpen={() => opened++}
+          onEmpty={() => emptied++}
+        />
+      </TooltipProvider>,
+    );
   });
   await act(async () => {
     openArtifact({ id: "a1", title: "Plan", kind: "markdown" });
@@ -144,22 +160,31 @@ void it("an open event adds a selected tab and shows the pane; close keeps the a
   const tabs = [...host.querySelectorAll(TAB)];
   assert.deepEqual(
     tabs.map((t) => t.getAttribute("aria-current")),
-    [null, "true"],
+    ["true"],
   );
-  assert.match(tabs[1]?.textContent ?? "", /Plan/);
-  assert.ok(host.querySelector("h2")?.textContent?.includes("Plan"));
+  assert.match(tabs[0]?.textContent ?? "", /Plan/);
 
   const close = host.querySelector<HTMLButtonElement>('[role="group"] button[aria-label]');
   assert.ok(close);
   await act(async () => close.click());
-  assert.equal(host.querySelector('[role="group"] > div'), null);
-  assert.match(host.textContent ?? "", /changes-pane/);
+  // Only the Overview tab stays in the row.
+  assert.deepEqual(
+    [...host.querySelectorAll('[role="group"] > div')].map((d) => d.getAttribute("data-chip")),
+    ["new"],
+  );
+  // The last tab's close closes the pane; it opens again on the New tab page.
+  assert.equal(emptied, 1);
+  assert.ok(host.querySelector("[data-new-tab]"));
   await act(async () => root.unmount());
   host.remove();
 });
 
-void it("a tab close keeps focus: on the selected tab, then on the Changes tab", async () => {
+void it("a tab close keeps focus: on the selected tab, then on the Overview tab", async () => {
   const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  await act(async () => {
+    openPaneTab({ kind: "changes", ref: null, preview: false });
+  });
+  assert.match(view.host.textContent ?? "", /changes-pane/);
   await act(async () => {
     openArtifact({ id: "a1", title: "One", kind: "markdown" });
     openArtifact({ id: "a2", title: "Two", kind: "markdown" });
@@ -170,18 +195,186 @@ void it("a tab close keeps focus: on the selected tab, then on the Changes tab",
     close.focus();
     return close;
   };
+  // Changes closes like any tab, and its pane unmounts with it.
   let close = closeButton();
   await act(async () => close.click());
+  assert.doesNotMatch(view.host.textContent ?? "", /changes-pane/);
+  close = closeButton();
+  await act(async () => close.click());
   const tabs = [...view.host.querySelectorAll<HTMLElement>(TAB)];
-  assert.equal(tabs[1]?.textContent, "Two");
-  assert.equal(document.activeElement, tabs[1]);
+  assert.deepEqual(
+    tabs.map((t) => t.textContent),
+    ["Two"],
+  );
+  assert.equal(document.activeElement, tabs[0]);
+  assert.equal(document.activeElement?.getAttribute("aria-current"), "true");
 
   close = closeButton();
   await act(async () => close.click());
-  assert.equal(view.host.querySelector('[role="group"] > div'), null);
-  assert.equal(document.activeElement, view.host.querySelector(TAB));
+  assert.deepEqual(
+    [...view.host.querySelectorAll('[role="group"] > div')].map((d) => d.getAttribute("data-chip")),
+    ["new"],
+  );
+  // The Overview tab is the selected tab now, so it keeps the focus.
+  assert.ok(document.activeElement?.closest('[data-chip="new"]'));
   assert.equal(document.activeElement?.getAttribute("aria-current"), "true");
   await view.unmount();
+});
+
+void it("the + button opens a New tab page; a choice there takes the New tab's place", async () => {
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  const plusButton = () =>
+    view.host.querySelector<HTMLButtonElement>(
+      `button[aria-label="${msg("artifacts.new_tab")}"]:not([role="group"] *)`,
+    );
+  // The New tab page already offers every choice, so the + button shows only beside a tab.
+  assert.equal(plusButton(), null);
+  await act(async () => {
+    openArtifact({ id: "a1", title: "One", kind: "markdown" });
+  });
+  const plus = plusButton();
+  assert.ok(plus);
+  await act(async () => plus.click());
+  assert.equal(plusButton(), null);
+  const current = () => view.host.querySelector('[role="group"] [aria-current="true"]');
+  assert.equal(current()?.textContent, msg("artifacts.overview.title"));
+  assert.ok(view.host.querySelector("[data-new-tab]"));
+  const tile = [...view.host.querySelectorAll<HTMLButtonElement>("button")].find(
+    (b) => b.textContent === msg("artifacts.jobs_tab.label") && !b.closest('[role="group"]'),
+  );
+  assert.ok(tile);
+  await act(async () => tile.click());
+  assert.equal(view.host.querySelector("[data-new-tab]"), null);
+  assert.ok(
+    !view.host
+      .querySelector('[role="group"]')
+      ?.textContent?.includes(msg("artifacts.overview.title")),
+  );
+  assert.equal(current()?.textContent, msg("artifacts.jobs_tab.label"));
+  await view.unmount();
+});
+
+void it("a second Tasks pick opens a second Tasks tab; a second Setup pick focuses Setup", async () => {
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  const pick = async (label: string) => {
+    const tile = [...view.host.querySelectorAll<HTMLButtonElement>("[data-new-tab] button")].find(
+      (b) => b.textContent === label,
+    );
+    assert.ok(tile, label);
+    await act(async () => tile.click());
+  };
+  const plus = () =>
+    view.host.querySelector<HTMLButtonElement>(
+      `button[aria-label="${msg("artifacts.new_tab")}"]:not([role="group"] *)`,
+    );
+  const chips = () =>
+    [...view.host.querySelectorAll('[role="group"] > div')].map((d) => d.textContent);
+  const current = () => view.host.querySelector('[role="group"] [aria-current="true"]');
+  await pick(msg("artifacts.jobs_tab.label"));
+  await act(async () => plus()?.click());
+  await pick(msg("artifacts.jobs_tab.label"));
+  const tasks = msg("artifacts.jobs_tab.label");
+  assert.deepEqual(chips(), [tasks, tasks]);
+  // The new tab is the selected one, and each tab keeps its own body.
+  const chipButton = (i: number) =>
+    view.host.querySelector('[role="group"]')?.children.item(i)?.querySelector("button") ?? null;
+  assert.equal(current(), chipButton(1));
+  await act(async () => plus()?.click());
+  await pick(msg("artifacts.setup_tab"));
+  await act(async () => plus()?.click());
+  await pick(msg("artifacts.setup_tab"));
+  assert.deepEqual(chips(), [tasks, tasks, msg("artifacts.setup_tab")]);
+  // The first Tasks tab still selects, and the second tab stays.
+  await act(async () => chipButton(0)?.click());
+  assert.equal(current(), chipButton(0));
+  assert.equal(chips().length, 3);
+  await view.unmount();
+});
+
+void it("a second Files pick opens a second Files tab with its own Changes pane", async () => {
+  // Each mounted Changes pane counts itself and reads whether it is an extra tab.
+  const panes: boolean[] = [];
+  function Changes() {
+    const detached = React.useContext(DetachedFiles);
+    const [n] = React.useState(() => panes.push(detached));
+    return <p data-pane={n}>{CHANGES_TEXT}</p>;
+  }
+  const view = await mount(<PaneHost changes={<Changes />} />);
+  const pick = async () => {
+    const tile = [...view.host.querySelectorAll<HTMLButtonElement>("[data-new-tab] button")].find(
+      (b) => b.textContent === msg("artifacts.files_tab"),
+    );
+    assert.ok(tile);
+    await act(async () => tile.click());
+  };
+  await pick();
+  await act(async () =>
+    view.host
+      .querySelector<HTMLButtonElement>(
+        `button[aria-label="${msg("artifacts.new_tab")}"]:not([role="group"] *)`,
+      )
+      ?.click(),
+  );
+  await pick();
+  const files = msg("artifacts.files_tab");
+  const chips = [...view.host.querySelectorAll('[role="group"] > div')].map((d) => d.textContent);
+  assert.deepEqual(chips, [files, files]);
+  // Two panes render: the first follows the pane's file tabs, the second keeps its own view.
+  assert.deepEqual(panes, [false, true]);
+  assert.equal(view.host.querySelectorAll("[data-pane]").length, 2);
+  await view.unmount();
+});
+
+void it("the Files tile opens the file explorer tab, not the picker", async () => {
+  let pickerOpen = false;
+  const view = await mount(
+    <PaneHost
+      changes={<p>{CHANGES_TEXT}</p>}
+      renderPicker={({ open }) => {
+        pickerOpen = open;
+        return null;
+      }}
+    />,
+  );
+  const files = [...view.host.querySelectorAll<HTMLButtonElement>("[data-new-tab] button")].find(
+    (b) => b.textContent?.includes(msg("artifacts.files_tab")),
+  );
+  assert.ok(files);
+  await act(async () => files.click());
+  assert.equal(pickerOpen, false);
+  assert.ok(view.host.textContent?.includes(CHANGES_TEXT));
+  await view.unmount();
+});
+
+void it("offers no Files tile without a connected repository or local folder", async () => {
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} hasFiles={false} />);
+  const tiles = [...view.host.querySelectorAll("[data-new-tab] button")].map((b) => b.textContent);
+  assert.ok(tiles.length > 0);
+  assert.ok(!tiles.includes(msg("artifacts.files_tab")));
+  await view.unmount();
+});
+
+void it("names the Overview page in the tab row and shows the chat's environment", async () => {
+  const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} workspace={null} />);
+  const chip = view.host.querySelector('[role="group"] [data-chip="new"]');
+  assert.ok(chip?.textContent?.includes(msg("artifacts.overview.title")));
+  const row = view.host.querySelector<HTMLButtonElement>("[data-workspace]");
+  assert.ok(row?.textContent?.includes(msg("agent.workspace.no_environment")));
+  assert.equal(row?.disabled, true);
+  await view.unmount();
+
+  const bound = await mount(
+    <PaneHost changes={<p>{CHANGES_TEXT}</p>} workspace={{ name: "acme/app", branch: "dev" }} />,
+  );
+  const named = bound.host.querySelector<HTMLButtonElement>("[data-workspace]");
+  assert.ok(named?.textContent?.includes("acme/app"));
+  assert.ok(named?.textContent?.includes("dev"));
+  assert.equal(named?.disabled, false);
+  await bound.unmount();
+
+  const noChat = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+  assert.equal(noChat.host.querySelector("[data-workspace]"), null);
+  await noChat.unmount();
 });
 
 const flush = () => act(async () => new Promise<void>((r) => setTimeout(r, 0)));
@@ -190,10 +383,11 @@ async function mount(node: React.ReactNode) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
-  await act(async () => root.render(node));
+  await act(async () => root.render(<TooltipProvider>{node}</TooltipProvider>));
   return {
     host,
-    render: (next: React.ReactNode) => act(async () => root.render(next)),
+    render: (next: React.ReactNode) =>
+      act(async () => root.render(<TooltipProvider>{next}</TooltipProvider>)),
     unmount: async () => {
       await act(async () => root.unmount());
       host.remove();
@@ -211,8 +405,10 @@ const call = (over: Record<string, unknown>) =>
     ...over,
   }) as never;
 
+// A chip of an open tab. The Overview chip shows when no tab is open, so it does not count.
+const OPEN_CHIP = '[role="group"] > div:not([data-chip="new"])';
 const artifactTabs = (host: HTMLElement) =>
-  [...host.querySelectorAll(TAB)].slice(1).map((t) => t.textContent);
+  [...host.querySelectorAll(TAB)].map((t) => t.textContent);
 
 void it("a failed call ends its draft: a new artifact shows the failure, a rewrite reverts", () => {
   const draft = (artifactId: string | null) =>
@@ -426,6 +622,7 @@ void it("a placeholder whose row goes takes its streamed text away, so no Writin
   // A `tool_pending_clear` or a stopped turn drops the row.
   await page.render(view(null));
   await flush();
+  // No artifact tab stays; only the Overview chip shows.
   assert.deepEqual(artifactTabs(page.host), []);
   assert.ok(!page.host.textContent?.includes("<p>half"));
   await page.unmount();
@@ -477,7 +674,7 @@ void it("a call's start keeps its placeholder's tab selected when the user staye
   await flush();
   const tabs = [...page.host.querySelectorAll(TAB)];
   assert.deepEqual(artifactTabs(page.host), ["Page"]);
-  assert.equal(tabs[1]?.getAttribute("aria-current"), "true");
+  assert.equal(tabs[0]?.getAttribute("aria-current"), "true");
   assert.equal(opened, 1);
   await page.unmount();
 });
@@ -613,7 +810,7 @@ void it("a placeholder the turn clears takes its draft tab away", async () => {
   );
   assert.equal(artifactTabs(view.host).length, 1);
   await view.render(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
-  assert.equal(view.host.querySelector('[role="group"] > div'), null);
+  assert.equal(view.host.querySelectorAll(OPEN_CHIP).length, 0);
   await view.unmount();
 });
 
@@ -730,168 +927,6 @@ const finished = (over: Record<string, unknown> = {}) =>
     ...over,
   });
 
-// The agent's tools save versions with no message id, so the chat card alone decides "Show in chat".
-const NO_MESSAGE = (url: string) =>
-  Promise.resolve(
-    url.endsWith("/versions")
-      ? Response.json([
-          { artifact_id: "a1", number: 1, content: "# v1", message_id: null, created_at: "" },
-        ])
-      : Response.json({
-          id: "a1",
-          title: "Plan",
-          kind: "markdown",
-          content: "# v1",
-          latest_version: 1,
-        }),
-  );
-
-void it("Show in chat shows while the version's chat card is on the page, and goes with the card", async () => {
-  respond = NO_MESSAGE;
-  const page = (card: boolean) => (
-    <>
-      {card ? <ArtifactCard call={finished({ id: "c-show", endedAt: 0 })} /> : null}
-      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
-    </>
-  );
-  const view = await mount(page(true));
-  await act(async () => void openArtifact({ id: "a1" }));
-  await flush();
-  const button = () => view.host.querySelector(`[aria-label="${msg("artifacts.show_in_chat")}"]`);
-  assert.ok(button(), "the card is on the page");
-  await view.render(page(false));
-  await flush();
-  assert.equal(button(), null, "no card, no button");
-  await view.unmount();
-  respond = RESPOND;
-});
-
-void it("Show in chat counts only a card in the pane's own wizard step", async () => {
-  respond = NO_MESSAGE;
-  const button = () => view.host.querySelector(`[aria-label="${msg("artifacts.show_in_chat")}"]`);
-  const view = await mount(
-    <>
-      <div hidden>
-        <ArtifactCard call={finished({ id: "c-other-step", endedAt: 0 })} />
-      </div>
-      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
-    </>,
-  );
-  await act(async () => void openArtifact({ id: "a1" }));
-  await flush();
-  assert.ok(
-    view.host.querySelector('[data-artifact-card="a1:1"]'),
-    "the other step holds the card",
-  );
-  assert.equal(button(), null, "a card in a step off screen is no target");
-  await view.unmount();
-
-  const step = (hidden: boolean) => (
-    <div hidden={hidden}>
-      <ArtifactCard call={finished({ id: "c-same-step", endedAt: 0 })} />
-      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
-    </div>
-  );
-  const same = await mount(step(false));
-  await act(async () => void openArtifact({ id: "a1" }));
-  await flush();
-  await same.render(step(true));
-  await flush();
-  await same.render(step(false));
-  await flush();
-  assert.ok(
-    same.host.querySelector(`[aria-label="${msg("artifacts.show_in_chat")}"]`),
-    "the step's own card comes back with the step",
-  );
-  await same.unmount();
-  respond = RESPOND;
-});
-
-void it("Show in chat waits for a chat that the host shows in a later render", async () => {
-  respond = NO_MESSAGE;
-  const g = globalThis as { CSS?: unknown };
-  const hadCss = "CSS" in g;
-  if (!hadCss) g.CSS = { escape: (v: string) => v };
-  const proto = dom.window.HTMLElement.prototype as {
-    scrollIntoView?: (this: HTMLElement) => void;
-  };
-  const oldScroll = proto.scrollIntoView;
-  const hiddenAtScroll: boolean[] = [];
-  proto.scrollIntoView = function () {
-    // The pane also scrolls its selected tab into view; only the chat's scroll counts here.
-    if (this.closest("[data-chat]")) hiddenAtScroll.push(Boolean(this.closest(".hidden")));
-  };
-  const view = await mount(
-    <>
-      <div className="hidden" data-chat="">
-        <ArtifactCard call={finished({ id: "c-late-chat", endedAt: 0 })} />
-      </div>
-      <PaneHost
-        changes={<p>{CHANGES_TEXT}</p>}
-        onShowChat={() => {
-          setTimeout(() => view.host.querySelector("[data-chat]")?.classList.remove("hidden"), 5);
-        }}
-      />
-    </>,
-  );
-  await act(async () => void openArtifact({ id: "a1" }));
-  await flush();
-  const button = document.querySelector<HTMLElement>(
-    `[aria-label="${msg("artifacts.show_in_chat")}"]`,
-  );
-  assert.ok(button);
-  await act(async () => button.click());
-  await act(async () => new Promise<void>((r) => setTimeout(r, 30)));
-  assert.deepEqual(hiddenAtScroll, [false], "the scroll waits until the chat shows");
-  assert.equal(document.activeElement, view.host.querySelector('[data-artifact-card="a1:1"]'));
-  await view.unmount();
-  proto.scrollIntoView = oldScroll;
-  if (!oldScroll) delete proto.scrollIntoView;
-  if (!hadCss) delete g.CSS;
-  respond = RESPOND;
-});
-
-void it("Show in chat picks a version's card on screen over one that stays hidden", async () => {
-  respond = NO_MESSAGE;
-  const g = globalThis as { CSS?: unknown };
-  const hadCss = "CSS" in g;
-  if (!hadCss) g.CSS = { escape: (v: string) => v };
-  const proto = dom.window.HTMLElement.prototype as { scrollIntoView?: () => void };
-  const oldScroll = proto.scrollIntoView;
-  proto.scrollIntoView = () => {};
-  const view = await mount(
-    <>
-      <div hidden>
-        <ArtifactCard call={finished({ id: "c-step-copy", endedAt: 0 })} />
-      </div>
-      <div className="hidden">
-        <ArtifactCard call={finished({ id: "c-hidden-copy", endedAt: 0 })} />
-      </div>
-      <div data-shown="">
-        <ArtifactCard call={finished({ id: "c-shown-copy", endedAt: 0 })} />
-      </div>
-      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
-    </>,
-  );
-  await act(async () => void openArtifact({ id: "a1" }));
-  await flush();
-  const button = document.querySelector<HTMLElement>(
-    `[aria-label="${msg("artifacts.show_in_chat")}"]`,
-  );
-  assert.ok(button);
-  await act(async () => button.click());
-  await act(async () => new Promise<void>((r) => setTimeout(r, 30)));
-  assert.equal(
-    document.activeElement,
-    view.host.querySelector('[data-shown] [data-artifact-card="a1:1"]'),
-  );
-  await view.unmount();
-  proto.scrollIntoView = oldScroll;
-  if (!oldScroll) delete proto.scrollIntoView;
-  if (!hadCss) delete g.CSS;
-  respond = RESPOND;
-});
-
 void it("Send to agent sends the error and shows the chat", async () => {
   respond = (url) =>
     Promise.resolve(
@@ -981,8 +1016,11 @@ void it("a finished card is a button that names the artifact", async () => {
   await flush();
   const button = view.host.querySelector("button");
   assert.equal(button?.getAttribute("data-artifact-card"), "a1:1");
-  assert.ok(button?.getAttribute("aria-label"));
   assert.match(button?.textContent ?? "", /Plan/);
+  assert.ok(
+    button?.querySelector("[data-open-icon] svg"),
+    "an icon, not a word, marks the open action",
+  );
   await view.unmount();
 });
 
@@ -993,12 +1031,10 @@ void it("every card state's title takes its direction from its own text and fill
   const TITLE = "A long dashboard for the sales team";
   const titleSpan = (root: ParentNode) => {
     const span = [...root.querySelectorAll("span")].find((s) => s.textContent === TITLE);
-    const column = span?.parentElement?.classList;
-    assert.ok(
-      column?.contains("flex") && column.contains("flex-col") && column.contains("min-w-0"),
-    );
-    assert.ok(column?.contains("flex-1"), "the column fills the card");
-    for (const name of ["w-full", "truncate"]) assert.ok(span?.classList.contains(name), name);
+    assert.ok(span?.parentElement?.classList.contains("flex"), "the row is a flex box");
+    // The title is the row's one growing item, so it fills the card and truncates at its own end.
+    for (const name of ["flex-1", "min-w-0", "truncate"])
+      assert.ok(span?.classList.contains(name), name);
     return span;
   };
   const markup = (c: never) => {
@@ -1021,6 +1057,47 @@ void it("every card state's title takes its direction from its own text and fill
   assert.ok(view.host.querySelector("button"));
   assert.equal(titleSpan(view.host)?.getAttribute("dir"), "auto", "button");
   await view.unmount();
+});
+
+// One agent turn makes one version, so a turn shows one card for each artifact: its last good write.
+void it("only the last good write of an artifact in one turn keeps its card", () => {
+  const isArtifact = (tool: string) => tool.endsWith("_artifact");
+  const write = (id: string, artifact: string, status = "done") => ({
+    tool: "update_artifact",
+    id,
+    status,
+    payload: { result: { id: artifact } },
+  });
+  const messages = [
+    { role: "assistant", toolCalls: [write("old", "a1")] },
+    { role: "user", toolCalls: [] },
+    { role: "assistant", toolCalls: [write("c1", "a1"), write("c2", "b1"), write("c3", "a1")] },
+    { role: "assistant", toolCalls: [write("c4", "a1"), write("c5", "a1", "error")] },
+  ];
+  const replaced = replacedArtifactCalls(messages as never, isArtifact);
+  assert.deepEqual([...replaced].sort(), ["c1", "c3"]);
+});
+
+// Edits that still load have no artifact id; a run of them shows one loading card, not one per edit.
+void it("loading edits of one turn share one card", () => {
+  const isArtifact = (tool: string) => tool.endsWith("_artifact");
+  const loading = (id: string, tool = "update_artifact") => ({ tool, id, status: "running" });
+  const done = (id: string, artifact: string) => ({
+    tool: "update_artifact",
+    id,
+    status: "done",
+    payload: { result: { id: artifact } },
+  });
+  const run = (calls: object[]) =>
+    [
+      ...replacedArtifactCalls([{ role: "assistant", toolCalls: calls }] as never, isArtifact),
+    ].sort();
+
+  assert.deepEqual(run([loading("p1"), loading("p2"), loading("p3")]), ["p1", "p2"]);
+  assert.deepEqual(run([done("c1", "a1"), loading("p1"), loading("p2")]), ["c1", "p1"]);
+  assert.deepEqual(run([loading("p1"), done("c1", "a1")]), ["p1"]);
+  // A create that still loads makes a new artifact, so it keeps its card.
+  assert.deepEqual(run([done("c1", "a1"), loading("p1", "create_artifact")]), []);
 });
 
 // SKY-1070: Chromium gives dir="auto" "ltr" to text with no letter, so a title like "2026" gets no dir and keeps the UI direction.
@@ -1061,7 +1138,7 @@ void it("a pane in a hidden wizard step takes no card click; the card opens its 
   );
   await flush();
   assert.equal(opened, 0);
-  assert.equal(view.host.querySelector('[role="group"] > div'), null);
+  assert.equal(view.host.querySelectorAll(OPEN_CHIP).length, 0);
   assert.ok(document.querySelector('[role="dialog"]'));
   await view.unmount();
 });
@@ -1098,11 +1175,7 @@ void it("a draft that the pane keeps closed does not ask to show the pane", asyn
   assert.ok(close);
   await act(async () => close.click());
   await act(async () => publishArtifactDraft(draft("c2")));
-  assert.equal(
-    view.host.querySelector('[role="group"] > div'),
-    null,
-    "the closed artifact stays closed",
-  );
+  assert.equal(view.host.querySelectorAll(OPEN_CHIP).length, 0, "the closed artifact stays closed");
   assert.equal(opened, 1);
   await view.unmount();
 });
@@ -1415,8 +1488,8 @@ void it("a saved call from another chat does not take a running placeholder's ta
   );
   await flush();
   assert.equal(
-    page.host.querySelector('[role="group"] > div'),
-    null,
+    page.host.querySelectorAll(OPEN_CHIP).length,
+    0,
     "the placeholder's tab goes, and nothing opens",
   );
   await page.unmount();
@@ -1868,7 +1941,7 @@ void it("the pane's frame gets the artifact's id, so a bridge call reaches that 
   await view.unmount();
 });
 
-void it("a narrow pane puts the header controls on a second row, so the title keeps room (SKY-1065)", async () => {
+void it("the header shows no title or kind label, only its controls, with the versions first", async () => {
   const view = await mount(
     <ArtifactHeader
       title="A long artifact title"
@@ -1877,32 +1950,12 @@ void it("a narrow pane puts the header controls on a second row, so the title ke
       view="preview"
       onView={() => {}}
       versions={<button type="button" aria-label="v" />}
-      onBack={() => {}}
     />,
   );
-  const container = view.host.firstElementChild as HTMLElement;
-  assert.ok(container.classList.contains("@container"), "the header's width drives its layout");
-  const row = container.firstElementChild as HTMLElement;
-  for (const name of ["flex-wrap", "@lg:flex-nowrap"])
-    assert.ok(row.classList.contains(name), name);
-  const h2 = row.querySelector("h2");
-  assert.ok(h2);
-  assert.ok(h2.classList.contains("truncate"), "the title ends with an ellipsis");
-  const label = h2.nextElementSibling as HTMLElement;
-  assert.equal(label.textContent, msg("artifacts.kind.html"));
-  assert.ok(
-    label.classList.contains("truncate"),
-    "the kind label cannot push out of the title block",
-  );
-  assert.ok(label.classList.contains("shrink-[0.01]"), "the title shrinks before the kind label");
-  assert.ok(
-    label.classList.contains("max-w-[calc(100%-3.5rem)]"),
-    "the kind label leaves the title 3rem",
-  );
-  const controls = row.lastElementChild as HTMLElement;
-  for (const name of ["@max-lg:basis-full", "flex-wrap"])
-    assert.ok(controls.classList.contains(name), `the controls take their own row: ${name}`);
-  const labels = [...controls.querySelectorAll("button")].map(
+  assert.equal(view.host.querySelector("h2"), null);
+  assert.ok(!view.host.textContent?.includes("A long artifact title"));
+  assert.ok(!view.host.textContent?.includes(msg("artifacts.kind.html")));
+  const labels = [...view.host.querySelectorAll("button")].map(
     (b) => b.getAttribute("aria-label") ?? b.textContent,
   );
   assert.deepEqual(labels, [
@@ -1912,57 +1965,6 @@ void it("a narrow pane puts the header controls on a second row, so the title ke
     msg("artifacts.copy"),
     msg("artifacts.download"),
   ]);
-  await view.unmount();
-});
-
-// SKY-1070: the title and its kind label take the title's direction as one group, so a Hebrew title in the English
-// UI starts on the right with its label next to it. The title has no dir of its own: that would hide its text from
-// the group's dir="auto" check. The label keeps its own dir="auto", so its words stay in UI order.
-void it("the title takes its direction from its own text, so an English title in the Hebrew UI keeps its start (SKY-1066)", async () => {
-  const view = await mount(
-    <ArtifactHeader
-      title="A long dashboard for the sales team"
-      kind="html"
-      content="<p>"
-      view="preview"
-      onView={() => {}}
-      versions={null}
-      onBack={() => {}}
-    />,
-  );
-  const h2 = view.host.querySelector("h2");
-  assert.ok(h2);
-  const group = h2.parentElement as HTMLElement;
-  assert.equal(group.getAttribute("dir"), "auto");
-  for (const name of ["flex", "min-w-0", "flex-1"]) assert.ok(group.classList.contains(name), name);
-  assert.equal(h2.getAttribute("dir"), null);
-  assert.ok(h2.classList.contains("truncate"), "the title ends with an ellipsis");
-  assert.ok(
-    !h2.classList.contains("flex-1"),
-    "the title stays as wide as its text, so the label stays next to it",
-  );
-  const label = h2.nextElementSibling as HTMLElement;
-  assert.equal(label.textContent, msg("artifacts.kind.html"));
-  assert.equal(label.getAttribute("dir"), "auto");
-  await view.unmount();
-});
-
-// SKY-1070: a header title with no letter gives its group no dir, so the title and its label keep the UI direction.
-void it("a header title with no letter leaves the title group in the UI direction", async () => {
-  const view = await mount(
-    <ArtifactHeader
-      title="2026"
-      kind="html"
-      content="<p>"
-      view="preview"
-      onView={() => {}}
-      versions={null}
-    />,
-  );
-  const h2 = view.host.querySelector("h2");
-  assert.equal(h2?.textContent, "2026");
-  assert.equal(h2?.getAttribute("dir"), null);
-  assert.equal(h2?.parentElement?.getAttribute("dir"), null);
   await view.unmount();
 });
 
@@ -2026,7 +2028,7 @@ void it("a built app shows its bundle in a srcdoc frame with scripts and no same
 const { openPaneTab, tabId } = await import("../tabs/registry");
 // Each opened tab's row, with its label text and whether it is a preview.
 const rows = (host: HTMLElement) =>
-  [...host.querySelectorAll<HTMLElement>('[role="group"] > div')].map((row) => ({
+  [...host.querySelectorAll<HTMLElement>(OPEN_CHIP)].map((row) => ({
     text: row.firstElementChild?.textContent ?? "",
     preview: row.firstElementChild?.hasAttribute("aria-label") ?? false,
   }));
@@ -2088,7 +2090,9 @@ void it("a closed artifact preview opens again from a card as a normal tab", asy
     rows(view.host).map((r) => r.preview),
     [true],
   );
-  const close = view.host.querySelector<HTMLButtonElement>('[role="group"] > div > button:last-child');
+  const close = view.host.querySelector<HTMLButtonElement>(
+    '[role="group"] > div > button:last-child',
+  );
   assert.ok(close);
   await act(async () => close.click());
   assert.equal(rows(view.host).length, 0);
@@ -2258,10 +2262,12 @@ void it("a /chat?dataset= link with no id opens the dataset list and leaves the 
 
 const closeLabel = (host: HTMLElement) =>
   host.querySelector('[role="group"] > div > button:last-child')?.getAttribute("aria-label");
-const dataName = (name: string) => formatMsg("artifacts.data_tab.named", { ref: `\u2068${name}\u2069` });
+const dataName = (name: string) =>
+  formatMsg("artifacts.data_tab.named", { ref: `\u2068${name}\u2069` });
 
 void it("a Data tab's close button label takes the dataset name when it loads", async () => {
-  const messages = (window as unknown as { __APP_MESSAGES__: Record<string, string> }).__APP_MESSAGES__;
+  const messages = (window as unknown as { __APP_MESSAGES__: Record<string, string> })
+    .__APP_MESSAGES__;
   messages["artifacts.close_tab"] = "Close {title}";
   const D4 = "4d4d4d4d9b1d4e6f8a2b3c4d5e6f7a84";
   let answer: (res: Response) => void = () => {};
@@ -2462,7 +2468,13 @@ void it("a chat change does not hide a writing draft on the return", async () =>
   const view = await mount(pane("A"));
   const draft = (content: string) =>
     act(async () =>
-      publishArtifactDraft({ callId: "c-w", artifactId: null, title: "Draft", kind: "html", content }),
+      publishArtifactDraft({
+        callId: "c-w",
+        artifactId: null,
+        title: "Draft",
+        kind: "html",
+        content,
+      }),
     );
   await draft("<p>");
   assert.equal(rows(view.host).length, 1);
@@ -2539,7 +2551,10 @@ void it("two previews opened in the same tick leave one preview", async () => {
     rows(view.host).map((r) => r.preview),
     [true],
   );
-  assert.deepEqual(saves.at(-1)?.tabs.map((t) => t.ref), ["d1"]);
+  assert.deepEqual(
+    saves.at(-1)?.tabs.map((t) => t.ref),
+    ["d1"],
+  );
 
   await act(async () => {
     openPaneTab({ kind: "artifact", ref: "x2", preview: true });
@@ -2550,7 +2565,10 @@ void it("two previews opened in the same tick leave one preview", async () => {
     rows(view.host).map((r) => r.preview),
     [true],
   );
-  assert.deepEqual(saves.at(-1)?.tabs.map((t) => t.ref), ["x3"]);
+  assert.deepEqual(
+    saves.at(-1)?.tabs.map((t) => t.ref),
+    ["x3"],
+  );
   await view.unmount();
 });
 

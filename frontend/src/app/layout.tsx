@@ -8,6 +8,7 @@ import { TooltipProvider } from "@/shared/ui/primitives/tooltip";
 import {
   LocaleProvider,
   MessagesShim,
+  OfflineNotice,
   SessionProvider,
   TelemetryProvider,
   ThemeProvider,
@@ -26,7 +27,7 @@ import { APP_NAME } from "@/shared/lib/brand";
 import { getServerRuntimeEnv, serializeRuntimeEnv } from "@/shared/lib/runtime-env";
 import { dirForLocale, type Locale } from "@/shared/lib/locale";
 import { serializeLocale, setServerLocale } from "@/shared/lib/runtime-locale";
-import { setServerMessages } from "@/shared/lib/runtime-messages";
+import { getPublishedCatalog, setServerMessages } from "@/shared/lib/runtime-messages";
 import { getSiteUrl } from "@/shared/lib/site-config";
 import { resolveActiveCatalog, resolveRequestLocale } from "./request-locale";
 import { COLOR_THEME_INIT_SCRIPT } from "@/shared/lib/color-theme";
@@ -194,7 +195,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <script id="app-locale" dangerouslySetInnerHTML={{ __html: serializeLocale(locale) }} />
         {/* The catalog shim is a client component so the ~300KB payload is not
             serialized a second time into the RSC Flight data (see MessagesShim). */}
-        <MessagesShim locale={locale} />
+        <MessagesShim
+          locale={locale}
+          devCatalog={process.env.NODE_ENV === "development" ? getPublishedCatalog(locale) : undefined}
+        />
         <script
           id="app-runtime-env"
           dangerouslySetInnerHTML={{ __html: serializeRuntimeEnv(runtimeEnv) }}
@@ -234,6 +238,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             <TelemetryProvider />
             <StorageQuotaModalHost />
             <ToastContainer />
+            <OfflineNotice />
             <PreflightNotifications />
           </LocaleProvider>
         </DeviceClassProvider>

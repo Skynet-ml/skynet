@@ -78,14 +78,9 @@ export function ExperienceLevelControl({ onRerun }: { onRerun?: () => void }) {
           aria-hidden="true"
         />
         <div className="flex min-w-0 flex-1 flex-col gap-2">
-          <div className="flex flex-col gap-0.5">
-            <span className="text-sm font-medium text-foreground">
-              {msg("experience.level.title")}
-            </span>
-            <span className="text-xs text-muted-foreground/80">
-              {msg("experience.level.subtitle")}
-            </span>
-          </div>
+          <span className="text-sm font-medium text-foreground">
+            {msg("experience.level.title")}
+          </span>
           <ExperienceLevelSwitch />
         </div>
       </div>

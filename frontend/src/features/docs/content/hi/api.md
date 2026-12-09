@@ -115,7 +115,7 @@ entry = "serve.py:serve"
 - `scorer.metric_code`, `score(repo_path, case, output=None)` को परिभाषित करता है। `output` वह है जो `[run]` entry ने केस के लिए लौटाया। `ascent.toml` टैब उदाहरण रिपॉज़िटरी की `[run]` entry दिखाता है। `scorer.model` वह मॉडल है जिसे आपका कोड और आपका स्कोरर मॉडल गेटवे से कॉल कर सकते हैं।
 - `strategy.mode` का मान `auto` (डिफ़ॉल्ट) या `single` होता है। `single` के साथ, `strategy.engine` में `GET /blackbox/engines` से एक इंजन का नाम दें।
 - `max_cost_cents` इस रन की खर्च सीमा है, अमेरिकी सेंट में।
-- `is_private` डिफ़ॉल्ट रूप से `false` होता है। रन को निजी रखने के लिए इसे `true` पर सेट करें।
+- `is_private` डिफ़ॉल्ट रूप से `true` होता है। रन को सार्वजनिक बनाने के लिए इसे `false` पर सेट करें।
 
 `metric_code` के नियमों के लिए [मेट्रिक और स्कोरर](/docs/concepts/scorers) पढ़ें।
 

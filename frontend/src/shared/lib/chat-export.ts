@@ -122,3 +122,21 @@ export function chatToMarkdown(
   }
   return `${blocks.join("\n\n")}\n`;
 }
+
+/**
+ * Download the chat's messages as a Markdown file, for /export and the chat header's menu.
+ *
+ * Args:
+ *   messages: The chat's messages, oldest first.
+ *   title: The chat's title for the first line; a default when empty.
+ */
+export function downloadChatMarkdown(messages: readonly AgentMessage[], title?: string): void {
+  const blob = new Blob([chatToMarkdown(messages, "messages", title)], { type: "text/markdown" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "skynet-chat.md";
+  link.click();
+  // Revoke after the click's download starts, as api.ts does.
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}

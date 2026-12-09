@@ -105,6 +105,29 @@ export function resolveChatMediaUrl(media: MediaAttachment): Promise<string> {
   return pending;
 }
 
+/**
+ * A resolver for the files of a shared chat. The reader does not own them, so
+ * each file loads through the share link, which checks the reader's access.
+ */
+export function sharedChatMediaResolver(
+  token: string,
+): (media: MediaAttachment) => Promise<string> {
+  return (media) => {
+    const key = `share:${token}:${media.id}`;
+    let pending = fetched.get(key);
+    if (!pending) {
+      const path = `/agent/share/${encodeURIComponent(token)}/media/${encodeURIComponent(media.id)}`;
+      pending = fetchWithAuthRetry(apiUrl(path), {}).then(async (res) => {
+        if (!res.ok) throw new ChatMediaError(res.status);
+        return localMediaUrl(await res.blob());
+      });
+      pending.catch(() => fetched.delete(key));
+      fetched.set(key, pending);
+    }
+    return pending;
+  };
+}
+
 /** Fetch a stored file's bytes, to upload them again as a new draft file. */
 export async function fetchChatMedia(id: string): Promise<Blob> {
   const res = await fetchWithAuthRetry(apiUrl(`/agent/media/${encodeURIComponent(id)}`), {}).catch(

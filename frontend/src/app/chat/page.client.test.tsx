@@ -189,7 +189,8 @@ void test("/chat renders for a new account without an update loop", async () => 
     [],
     "no uncaught page errors",
   );
-  assert.ok(container.querySelector('[aria-label="Changes options"]'), "the Changes pane shows");
+  // A new chat's pane opens on the New tab page, as in Codex.
+  assert.ok(container.querySelector("[data-new-tab]"), "the pane shows");
   await React.act(async () => root.unmount());
 });
 
@@ -230,13 +231,8 @@ void test("a chat's Setup tab keeps the chat and its messages on view", async ()
   };
   const { container, root } = await renderChat("chat=chat-1");
   try {
-    await React.act(async () => new Promise((r) => setTimeout(r, 300)));
-    const start = [...container.querySelectorAll("button")].find(
-      (b) => b.textContent === "Start setup",
-    );
-    assert.ok(start, "the Setup tab offers Start setup");
-    await React.act(async () => start.click());
-    await React.act(async () => new Promise((r) => setTimeout(r, 500)));
+    // Opening the Setup tab starts the chat's setup: there is no Start setup button.
+    await React.act(async () => new Promise((r) => setTimeout(r, 800)));
     assert.deepEqual(
       pageErrors.splice(0).map((e) => e.stack ?? e.message),
       [],

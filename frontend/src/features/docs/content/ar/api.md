@@ -115,7 +115,7 @@ entry = "serve.py:serve"
 - يعرّف الحقل `scorer.metric_code` الدالة `score(repo_path, case, output=None)`. و`output` هو ما أعاده `entry` في `[run]` للحالة. ويعرض تبويب `ascent.toml` قيمة `entry` في `[run]` لمستودع المثال. والحقل `scorer.model` هو النموذج الذي يستطيع كودك ومُقيِّمك استدعاءه عبر بوابة النماذج.
 - قيمة `strategy.mode` هي `auto` (الافتراضية) أو `single`. مع `single`، اضبط `strategy.engine` على اسم محرّك واحد من `GET /blackbox/engines`.
 - الحقل `max_cost_cents` هو حد الإنفاق لهذا التشغيل، بالسنت الأمريكي.
-- قيمة `is_private` الافتراضية هي `false`. اضبطها على `true` لإبقاء التشغيل خاصًا.
+- قيمة `is_private` الافتراضية هي `true`. اضبطها على `false` لجعل التشغيل عامًا.
 
 اقرأ [المقاييس والمُقيِّمات](/docs/concepts/scorers) لمعرفة قواعد `metric_code`.
 

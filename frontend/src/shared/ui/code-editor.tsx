@@ -33,7 +33,7 @@ import { CaretDown, Play, CircleNotch, X, Eraser, MagnifyingGlass } from "@/shar
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
-import { FIND_SHORTCUT, useEditorFind } from "@/shared/ui/code-editor-find";
+import { useEditorFind } from "@/shared/ui/code-editor-find";
 import { CODE_HIGHLIGHT_SPECS } from "@/shared/ui/code-highlight-style";
 import { inCommentOrString } from "@/shared/ui/code-completion";
 
@@ -456,7 +456,7 @@ export function CodeEditor({
 
         {!collapsed && (
           <TooltipButton
-            tooltip={formatMsg("shared.code_editor.find.open_tip", { shortcut: FIND_SHORTCUT })}
+            tooltip={msg("shared.code_editor.find.open_tip")}
           >
             <Button
               variant="ghost"

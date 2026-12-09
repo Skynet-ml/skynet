@@ -107,7 +107,7 @@ void test("theme control offers light, dark and system choices", () => {
   assert.match(system, /aria-checked="true"/);
 });
 
-void test("docs and web app actions leave the desktop window but stay relative on the web", () => {
+void test("docs open inside the app; the web app action leaves only the desktop window", () => {
   const previousMode = process.env.APP_LOCAL_MODE;
   const previousHostedUrl = process.env.APP_HOSTED_APP_URL;
   try {
@@ -118,15 +118,15 @@ void test("docs and web app actions leave the desktop window but stay relative o
         const docs = locale === "he" ? "/docs/he" : "/docs";
         const origin = local ? "https://downloads.example.test" : "";
         const links = [...render(locale).matchAll(/<a\b[^>]*>/g)].map(([tag]) => tag);
-        const docsLinks = links.filter((tag) => tag.includes(`href="${origin}${docs}`));
+        const docsLinks = links.filter((tag) => tag.includes(`href="${docs}`));
         assert.deepEqual(
           docsLinks.map((tag) => tag.match(/href="([^"]*)"/)?.[1]),
-          [`${origin}${docs}`, `${origin}${docs}/mcp`],
+          [docs, `${docs}/mcp`],
           `${local}: ${locale}`,
         );
         for (const link of docsLinks) {
-          assert.equal(link.includes('target="_blank"'), local, link);
-          assert.equal(link.includes('rel="noopener noreferrer"'), local, link);
+          assert.ok(!link.includes('target="_blank"'), link);
+          assert.ok(!link.includes("rel="), link);
           assert.ok(link.includes('data-next-link=""'), link);
         }
         for (const link of links.filter((tag) => /href="(?:#platforms|\/|\/explore)"/.test(tag))) {

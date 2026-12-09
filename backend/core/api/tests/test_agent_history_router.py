@@ -22,7 +22,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, update
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -365,6 +365,26 @@ def test_fork_past_the_last_user_turn_copies_every_turn() -> None:
     assert [m["content"] for m in detail["messages"]] == ["only", "reply"]
 
 
+def test_fork_keeps_the_question_of_its_last_reply() -> None:
+    """A fork waits on a question only when its last copied reply asks one."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "first"), ("assistant", "ask"), ("user", "Yes"), ("assistant", "done")])
+    options = [{"label": "Yes"}, {"label": "No"}]
+    calls = [{"id": "q1", "tool": "ask_user", "status": "done", "payload": {"result": {"options": options}}}]
+    with store._session_factory() as session:
+        session.execute(
+            update(AgentMessageModel)
+            .where(AgentMessageModel.conversation_id == "c-1", AgentMessageModel.content == "ask")
+            .values(tool_calls=calls)
+        )
+        session.commit()
+
+    asking = client.post("/agent/conversations/c-1/fork", json={"user_turns": 1})
+    whole = client.post("/agent/conversations/c-1/fork", json={"user_turns": 5})
+    assert (asking.json()["activity"], whole.json()["activity"]) == ("waiting", "idle")
+
+
 def test_fork_checks_the_owner() -> None:
     """A fork of another user's chat is 403, and of an unknown chat is 404."""
     client, store = _client(_ALICE)
@@ -585,6 +605,19 @@ def test_an_unbound_chat_drops_the_stale_setup_source() -> None:
 
     assert _plain_chat_state(store, "c-1", _STALE_SETUP) == {"github_connected": True}
     assert _plain_chat_state(store, None, _STALE_SETUP) == {"github_connected": True}
+
+
+def test_an_unbound_chat_with_its_own_setup_keeps_the_setup_source() -> None:
+    """A closed Setup tab sends no screen; the chat's live setup draft still keeps its repository."""
+    _, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"), ("c-2", "alice"))
+    with store._session_factory() as session:
+        session.add(SetupDraftModel(username="alice", conversation_id="c-1", left_at=1, draft_values={}))
+        session.add(SetupDraftModel(username="alice", conversation_id="c-2", left_at=1, draft_values={}, deleted=True))
+        session.commit()
+
+    assert _plain_chat_state(store, "c-1", _STALE_SETUP) == _STALE_SETUP
+    assert _plain_chat_state(store, "c-2", _STALE_SETUP) == {"github_connected": True}
 
 
 def test_a_bound_chat_uses_only_its_own_repository_and_branch() -> None:

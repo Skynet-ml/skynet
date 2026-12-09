@@ -207,6 +207,7 @@
     "agent.status.tool_end": "ツールが完了しました。",
     "agent.status.tool_start": "エージェントがツールを呼び出しています…",
     "agent.turn.not_found": "エージェントのターンが見つからないか、期限切れです。",
+    "chat.share.transfer_busy": "チャットのターンが実行中です。完了を待つか停止してから、もう一度所有権を移行してください。",
     "analytics.other_bucket": "その他",
     "auth.account_not_found": "このアカウントはもう存在しません。もう一度サインインしてください。",
     "auth.invalid_token": "認証トークンが無効または期限切れです。",

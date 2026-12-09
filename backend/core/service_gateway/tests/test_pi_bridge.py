@@ -9,11 +9,12 @@ import stat
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import anyio
 import httpx
 import pytest
+from starlette.requests import Request
 
 from core.api.routers.artifacts import ArtifactCreateRequest, ArtifactRewriteRequest, ArtifactUpdateRequest
 from core.service_gateway.agents import generalist, pi_bridge
@@ -219,6 +220,277 @@ async def test_model_relay_streams_sse_and_keeps_a_failure() -> None:
     assert "[DONE]" not in response.text
     assert failing.failure is stop
     assert failing.failed.is_set()
+
+
+async def test_slow_model_call_sends_sse_keepalive_comments(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model call that waits (a slow provider, a retry) streams SSE comments, not a silent body.
+
+    Pi's HTTP client cuts a body that stays silent for five minutes, and the
+    turn then failed with ``PiBridgeError: terminated``.
+    """
+    monkeypatch.setattr(pi_bridge, "_KEEPALIVE_SECONDS", 0.01)
+
+    class _Slow(_Handlers):
+        """Handlers whose model call waits a little before its first chunk."""
+
+        async def complete(self, body: dict[str, Any]) -> AsyncIterator[str]:
+            """Wait, then answer with one chunk.
+
+            Args:
+                body: Pi's request.
+
+            Yields:
+                Stream chunks as JSON strings.
+            """
+            await pi_bridge.asyncio.sleep(0.1)
+            yield json.dumps({"choices": [{"index": 0, "delta": {"content": "late"}}]})
+
+    async with _client(_BridgeApp(_Slow(), _TOKEN)) as client:
+        lines = (await client.post("/v1/chat/completions", json={})).text.splitlines()
+    assert lines[0] == ": keepalive"
+    data = [line for line in lines if line.startswith("data: ")]
+    assert data == ['data: {"choices": [{"index": 0, "delta": {"content": "late"}}]}', "data: [DONE]"]
+
+
+async def test_dropped_model_stream_cancels_the_waiting_model_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When the server stops during a model call that sends keepalives, the call is cancelled."""
+    monkeypatch.setattr(pi_bridge, "_KEEPALIVE_SECONDS", 0.01)
+    started = pi_bridge.asyncio.Event()
+    cancelled = pi_bridge.asyncio.Event()
+
+    class _Stuck(_Handlers):
+        """Handlers whose model call never sends a chunk on its own."""
+
+        async def complete(self, body: dict[str, Any]) -> AsyncIterator[str]:
+            """Wait until cancelled.
+
+            Args:
+                body: Pi's request.
+
+            Yields:
+                Nothing.
+
+            Raises:
+                asyncio.CancelledError: When the bridge cancels the call.
+            """
+            started.set()
+            try:
+                await pi_bridge.asyncio.sleep(3600)
+            except pi_bridge.asyncio.CancelledError:
+                cancelled.set()
+                raise
+            yield "never"
+
+    app = _BridgeApp(_Stuck(), _TOKEN)
+    async with pi_bridge._serve(app) as base_url:
+        client = httpx.AsyncClient(base_url=base_url, headers={"authorization": f"Bearer {_TOKEN}"})
+        request = pi_bridge.asyncio.ensure_future(client.post("/v1/chat/completions", json={}))
+        await pi_bridge.asyncio.wait_for(started.wait(), timeout=5)
+        await pi_bridge.asyncio.sleep(0.05)
+    request.cancel()
+    await pi_bridge.asyncio.gather(request, return_exceptions=True)
+    await client.aclose()
+    await pi_bridge.asyncio.wait_for(cancelled.wait(), timeout=5)
+
+
+async def test_a_stream_dropped_between_chunks_closes_the_model_call() -> None:
+    """A response stream closed after a chunk closes the handler's stream at once, so its cleanup runs."""
+    closed = pi_bridge.asyncio.Event()
+
+    class _Two(_Handlers):
+        """Handlers whose model call sends two chunks and records its cleanup."""
+
+        async def complete(self, body: dict[str, Any]) -> AsyncIterator[str]:
+            """Send two chunks.
+
+            Args:
+                body: Pi's request.
+
+            Yields:
+                Stream chunks.
+            """
+            try:
+                yield "one"
+                yield "two"
+            finally:
+                closed.set()
+
+    async def receive() -> dict[str, Any]:
+        """Return the request body in one message.
+
+        Returns:
+            The ASGI message.
+        """
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "headers": [(b"authorization", f"Bearer {_TOKEN}".encode())],
+    }
+    response = await _BridgeApp(_Two(), _TOKEN)._complete(Request(scope, receive))
+    stream = cast(Any, response).body_iterator
+    assert await anext(stream) == b"data: one\n\n"
+    await stream.aclose()
+    assert closed.is_set()
+
+
+def _complete_stream(handlers: Any) -> Any:
+    """Open the model relay's response stream for one request, with no server.
+
+    Args:
+        handlers: The turn handlers.
+
+    Returns:
+        The response body iterator.
+    """
+
+    async def receive() -> dict[str, Any]:
+        """Return the request body in one message.
+
+        Returns:
+            The ASGI message.
+        """
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "headers": [(b"authorization", f"Bearer {_TOKEN}".encode())],
+    }
+
+    async def open_stream() -> Any:
+        """Build the response and return its body.
+
+        Returns:
+            The body iterator.
+        """
+        response = await _BridgeApp(handlers, _TOKEN)._complete(Request(scope, receive))
+        return cast(Any, response).body_iterator
+
+    return open_stream()
+
+
+class _Chunks:
+    """A model-call stream that the test scripts: its reads, its cancel answer and its close."""
+
+    def __init__(self, chunks: list[str], *, read_wait: float = 0.0, on_cancel: str = "stop") -> None:
+        """Set up the script.
+
+        Args:
+            chunks: The chunks to send, in order.
+            read_wait: How long each read waits before its chunk.
+            on_cancel: ``stop`` honors a cancel, ``fail`` raises another error, ``ignore`` keeps waiting.
+        """
+        self.chunks = list(chunks)
+        self.read_wait = read_wait
+        self.on_cancel = on_cancel
+        self.closed = False
+        self.close_error: Exception | None = None
+
+    def __aiter__(self) -> _Chunks:
+        """Return the stream itself.
+
+        Returns:
+            This stream.
+        """
+        return self
+
+    async def __anext__(self) -> str:
+        """Send the next chunk after the scripted wait.
+
+        Returns:
+            The chunk.
+
+        Raises:
+            StopAsyncIteration: After the last chunk.
+            RuntimeError: For a cancel that the script fails.
+        """
+        try:
+            await pi_bridge.asyncio.sleep(self.read_wait)
+        except pi_bridge.asyncio.CancelledError:
+            if self.on_cancel == "fail":
+                raise RuntimeError("read failed on cancel") from None
+            if self.on_cancel == "ignore":
+                await pi_bridge.asyncio.sleep(0.5)
+                return "late"
+            raise
+        if not self.chunks:
+            raise StopAsyncIteration
+        return self.chunks.pop(0)
+
+    async def aclose(self) -> None:
+        """Record the close, and fail when the script says so.
+
+        Raises:
+            Exception: The scripted close error.
+        """
+        self.closed = True
+        if self.close_error is not None:
+            raise self.close_error
+
+
+class _Scripted(_Handlers):
+    """Handlers whose model call returns one scripted stream."""
+
+    def __init__(self, chunks: _Chunks) -> None:
+        """Keep the stream.
+
+        Args:
+            chunks: The stream that the model call returns.
+        """
+        super().__init__()
+        self.chunks = chunks
+
+    def complete(self, body: dict[str, Any]) -> Any:
+        """Return the scripted stream.
+
+        Args:
+            body: Pi's request.
+
+        Returns:
+            The stream.
+        """
+        return self.chunks
+
+
+async def test_a_close_failure_keeps_the_end_of_the_stream(caplog: pytest.LogCaptureFixture) -> None:
+    """A handler close that fails after the last chunk is logged, and the stream still ends with [DONE]."""
+    chunks = _Chunks(["one"])
+    chunks.close_error = RuntimeError("close failed")
+    stream = await _complete_stream(_Scripted(chunks))
+    assert [part async for part in stream] == [b"data: one\n\n", b"data: [DONE]\n\n"]
+    assert chunks.closed
+    assert "failed to close" in caplog.text
+
+
+async def test_a_dropped_stream_logs_a_read_that_fails_on_its_cancel(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A read that raises another error on its cancel is retrieved and logged, and the handler still closes."""
+    monkeypatch.setattr(pi_bridge, "_KEEPALIVE_SECONDS", 0.01)
+    chunks = _Chunks(["one"], read_wait=3600, on_cancel="fail")
+    stream = await _complete_stream(_Scripted(chunks))
+    assert await anext(stream) == b": keepalive\n\n"
+    await stream.aclose()
+    assert "read failed on cancel" in caplog.text
+    assert chunks.closed
+
+
+async def test_a_dropped_stream_stops_waiting_for_a_read_that_ignores_its_cancel(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The cleanup waits a bounded time for a read that ignores its cancel, and then skips the close."""
+    monkeypatch.setattr(pi_bridge, "_KEEPALIVE_SECONDS", 0.01)
+    monkeypatch.setattr(pi_bridge, "_CANCEL_WAIT_SECONDS", 0.05)
+    chunks = _Chunks(["one"], read_wait=3600, on_cancel="ignore")
+    stream = await _complete_stream(_Scripted(chunks))
+    assert await anext(stream) == b": keepalive\n\n"
+    await pi_bridge.asyncio.wait_for(stream.aclose(), timeout=0.4)
+    assert "did not stop on its cancel" in caplog.text
+    assert not chunks.closed
 
 
 async def test_server_shutdown_cancels_running_tool_calls() -> None:

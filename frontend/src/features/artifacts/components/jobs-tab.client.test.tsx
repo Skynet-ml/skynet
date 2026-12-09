@@ -144,6 +144,7 @@ afterEach(() => {
 
 const { createRoot } = await import("react-dom/client");
 const { PaneHost } = await import("./PaneHost");
+const { openPaneTab } = await import("../tabs/registry");
 const { JobsTab } = await import("./JobsTab");
 const {
   endedSince,
@@ -172,6 +173,12 @@ async function mount(node: React.ReactNode) {
   await act(async () => root.render(node));
   await flush();
   await flush();
+  // Tabs open on request, as in Codex: open the Tasks tab, then go back to the New tab page.
+  if (openPaneTab({ kind: "tasks", ref: null, preview: false })) {
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>(`[aria-label="${msg("artifacts.new_tab")}"]`)?.click());
+    await flush();
+  }
   return {
     host,
     unmount: async () => {
@@ -185,6 +192,16 @@ const tabButton = (host: HTMLElement) =>
   [...host.querySelectorAll<HTMLButtonElement>('[role="group"] button')].find((b) =>
     b.textContent?.startsWith(msg("artifacts.jobs_tab.label")),
   );
+
+// Open or focus a tab, as the New tab page or the agent does.
+// Hidden tabs stay mounted in <Activity>, as in Codex: React hides them with display none.
+const onScreen = (host: ParentNode, selector: string) =>
+  [...host.querySelectorAll<HTMLElement>(selector)].find((el) => !el.closest("[style*=\"display: none\"]")) ?? null;
+
+const openKind = async (kind: "tasks" | "library") => {
+  await act(async () => openPaneTab({ kind, ref: null, preview: false }));
+  await flush();
+};
 
 const rowIds = (host: HTMLElement) =>
   [...host.querySelectorAll<HTMLElement>("[data-job], [data-run]")].map((e) =>
@@ -230,7 +247,7 @@ void it("finds an item that ended since the last read", () => {
   assert.equal(endedSince(new Set(), [{ id: "b", active: false }]), false);
 });
 
-void it("always shows the Tasks tab as a fixed tab; with no chat it lists nothing", async () => {
+void it("opens the Tasks tab on request; with no chat it lists nothing", async () => {
   const empty = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
   assert.ok(tabButton(empty.host));
   await empty.unmount();
@@ -241,9 +258,9 @@ void it("always shows the Tasks tab as a fixed tab; with no chat it lists nothin
   assert.ok(tabButton(noChat.host));
   assert.equal(lists(), 0);
   // A pane with no chat reads nothing, so it shows the empty state, not an endless loading line.
-  await act(async () => tabButton(noChat.host)!.click());
+  await openKind("tasks");
   assert.equal(noChat.host.querySelector("[data-loading]"), null);
-  assert.equal(noChat.host.querySelector("[data-empty] p")?.textContent, msg("artifacts.jobs_tab.empty.none"));
+  assert.equal(noChat.host.querySelector("[data-empty] p")?.textContent, formatMsg("artifacts.tab_empty", { tab: msg("artifacts.jobs_tab.label") }));
   await noChat.unmount();
 });
 
@@ -277,7 +294,7 @@ void it("filters by kind, and a filter with no rows offers to clear it", async (
   jobs = [job("j1")];
   runs = [run("r1"), run("r2")];
   const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
-  await act(async () => tabButton(view.host)!.click());
+  await openKind("tasks");
   const pick = async (value: string) => {
     await act(async () => view.host.querySelector<HTMLButtonElement>(`[data-filter="${value}"]`)!.click());
   };
@@ -329,7 +346,7 @@ void it("sorts from the header menu and saves the sort for this browser", async 
   ];
   runs = [run("r1", { created_at: "2026-11-01T10:00:00Z" })];
   const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
-  await act(async () => tabButton(view.host)!.click());
+  await openKind("tasks");
   assert.deepEqual(rowIds(view.host), ["run:r1", "job:j-new", "job:j-old"]);
   const labels = await openMenu(view.host.querySelector<HTMLElement>("[data-sort-menu]")!);
   assert.deepEqual(labels, [
@@ -355,62 +372,37 @@ void it("sorts from the header menu and saves the sort for this browser", async 
 
   // A new pane in the same browser starts with the saved sort.
   const again = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
-  await act(async () => tabButton(again.host)!.click());
+  await openKind("tasks");
   assert.deepEqual(rowIds(again.host), ["job:j-old", "run:r1", "job:j-new"]);
   assert.equal(again.host.querySelector("[data-sort-menu]")?.textContent, msg("artifacts.jobs_tab.sort.oldest"));
   await again.unmount();
 });
 
-void it("shows one line and one action for a chat with no tasks and for an empty library", async () => {
+void it("shows only one line for a chat with no tasks and for an empty library", async () => {
   libraryReads = "ok";
   const prompts: string[] = [];
-  let shown = 0;
   const view = await mount(
-    <PaneHost
-      changes={<p>{CHANGES}</p>}
-      conversationId="c1"
-      onSendError={(p) => prompts.push(p)}
-      onShowChat={() => (shown += 1)}
-    />,
+    <PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" onSendError={(p) => prompts.push(p)} />,
   );
-  await act(async () => tabButton(view.host)!.click());
+  await openKind("tasks");
   const empty = view.host.querySelector("[data-empty]");
-  assert.equal(empty?.querySelector("p")?.textContent, msg("artifacts.jobs_tab.empty.none"));
+  assert.equal(empty?.querySelector("p")?.textContent, formatMsg("artifacts.tab_empty", { tab: msg("artifacts.jobs_tab.label") }));
   assert.equal(view.host.querySelector("[data-sort-menu]"), null);
-  const ask = empty!.querySelectorAll("button");
-  assert.equal(ask.length, 1);
-  assert.equal(ask[0]!.textContent, msg("artifacts.jobs_tab.empty.ask"));
-  // A double click sends one paid agent turn.
-  await act(async () => {
-    ask[0]!.click();
-    ask[0]!.click();
-  });
-  await act(async () => ask[0]!.click());
-  assert.deepEqual(prompts, [msg("artifacts.jobs_tab.empty.ask_prompt")]);
-  assert.equal(shown, 1);
-  assert.equal(ask[0]!.disabled, true);
+  assert.equal(empty!.querySelectorAll("button").length, 0, "an empty Tasks tab offers no ask");
 
-  const library = [...view.host.querySelectorAll<HTMLButtonElement>('[role="group"] button')].find((b) =>
-    b.textContent?.startsWith(msg("artifacts.library.tab")),
+  await openKind("library");
+  const libraryEmpty = onScreen(view.host, "[data-empty]");
+  assert.equal(
+    libraryEmpty?.querySelector("p")?.textContent,
+    formatMsg("artifacts.tab_empty", { tab: msg("artifacts.library.tab") }),
   );
-  await act(async () => library!.click());
-  const libraryEmpty = view.host.querySelector("[data-empty]");
-  assert.equal(libraryEmpty?.querySelector("p")?.textContent, msg("artifacts.library.empty_all.text"));
-  const build = libraryEmpty!.querySelectorAll("button");
-  assert.equal(build.length, 1);
-  await act(async () => {
-    build[0]!.click();
-    build[0]!.click();
-  });
-  await act(async () => build[0]!.click());
-  assert.deepEqual(prompts, [msg("artifacts.jobs_tab.empty.ask_prompt"), msg("artifacts.library.empty_all.ask_prompt")]);
-  assert.equal(build[0]!.disabled, true);
+  assert.equal(libraryEmpty!.querySelectorAll("button").length, 0, "an empty library offers no ask");
+  assert.deepEqual(prompts, []);
   await view.unmount();
 });
 
-void it("gives a new chat a fresh ask button and resets the filter to All", async () => {
+void it("resets the filter to All for a new chat", async () => {
   libraryReads = "ok";
-  const prompts: string[] = [];
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
@@ -421,44 +413,22 @@ void it("gives a new chat a fresh ask button and resets the filter to All", asyn
           changes={<p>{CHANGES}</p>}
           chatKey={`local:${chat}`}
           conversationId={chat}
-          onSendError={(p) => prompts.push(p)}
         />,
       ),
     );
     await flush();
     await flush();
   };
-  const askButton = () => host.querySelector<HTMLButtonElement>("[data-empty] button");
-  await show("c1");
-  await act(async () => tabButton(host)!.click());
-  await act(async () => askButton()!.click());
-  assert.equal(askButton()?.disabled, true);
-  await show("c2");
-  // A chat change resets the pane's tabs (SKY-1150), so the Tasks tab opens again.
-  await act(async () => tabButton(host)!.click());
-  assert.equal(askButton()?.disabled, false, "the new chat's ask button is enabled");
-
-  const library = () =>
-    [...host.querySelectorAll<HTMLButtonElement>('[role="group"] button')].find((b) =>
-      b.textContent?.startsWith(msg("artifacts.library.tab")),
-    )!;
-  await act(async () => library().click());
-  await act(async () => askButton()!.click());
-  assert.equal(askButton()?.disabled, true);
-  await show("c3");
-  await act(async () => library().click());
-  assert.equal(askButton()?.disabled, false, "the library ask button is enabled for the new chat");
-  assert.equal(prompts.length, 2);
-
   jobs = [job("j1")];
   runs = [run("r1")];
   await show("c4");
-  await act(async () => tabButton(host)!.click());
+  await openKind("tasks");
   await flush();
   await act(async () => host.querySelector<HTMLButtonElement>('[data-filter="jobs"]')!.click());
   assert.deepEqual(rowIds(host), ["job:j1"]);
   await show("c5");
-  await act(async () => tabButton(host)!.click());
+  // A chat change resets the pane's tabs (SKY-1150), so the Tasks tab opens again.
+  await openKind("tasks");
   await flush();
   assert.equal(host.querySelector('[data-filter="all"]')?.getAttribute("aria-pressed"), "true");
   assert.deepEqual(rowIds(host).sort(), ["job:j1", "run:r1"]);
@@ -466,14 +436,14 @@ void it("gives a new chat a fresh ask button and resets the filter to All", asyn
   host.remove();
 });
 
-void it("shows no ask action until the lists load, and a Retry when a read fails", async () => {
+void it("shows a loading line until the lists load, and a Retry when a read fails", async () => {
   listsFail = true;
   const prompts: string[] = [];
   const view = await mount(
     <PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" onSendError={(p) => prompts.push(p)} />,
   );
   const buttons = (el: Element | null) => [...(el?.querySelectorAll("button") ?? [])].map((b) => b.textContent);
-  await act(async () => tabButton(view.host)!.click());
+  await openKind("tasks");
   assert.equal(view.host.querySelector("[data-empty]"), null, "a failed read is not an empty chat");
   const failed = view.host.querySelector("[data-load-error]");
   assert.equal(failed?.querySelector("p")?.textContent, msg("artifacts.jobs_tab.load_failed"));
@@ -481,84 +451,38 @@ void it("shows no ask action until the lists load, and a Retry when a read fails
   listsFail = false;
   await act(async () => failed!.querySelector("button")!.click());
   await flush();
-  assert.equal(view.host.querySelector("[data-empty] p")?.textContent, msg("artifacts.jobs_tab.empty.none"));
+  assert.equal(view.host.querySelector("[data-empty] p")?.textContent, formatMsg("artifacts.tab_empty", { tab: msg("artifacts.jobs_tab.label") }));
 
-  const library = [...view.host.querySelectorAll<HTMLButtonElement>('[role="group"] button')].find((b) =>
-    b.textContent?.startsWith(msg("artifacts.library.tab")),
-  );
-  await act(async () => library!.click());
-  assert.equal(view.host.querySelector("[data-empty]"), null, "pending library reads are not an empty library");
-  assert.equal(view.host.querySelector("[data-loading]")?.textContent, msg("artifacts.loading"));
+  await openKind("library");
+  assert.equal(onScreen(view.host, "[data-empty]"), null, "pending library reads are not an empty library");
+  assert.equal(onScreen(view.host, "[data-loading]")?.textContent, msg("artifacts.loading"));
   libraryReads = "fail";
   await act(async () => window.dispatchEvent(new Event("focus")));
   await flush();
-  const libraryFailed = view.host.querySelector("[data-load-error]");
+  const libraryFailed = onScreen(view.host, "[data-load-error]");
   assert.equal(libraryFailed?.querySelector("p")?.textContent, msg("artifacts.library.load_failed"));
   assert.deepEqual(buttons(libraryFailed), [msg("artifacts.retry")]);
   libraryReads = "ok";
   await act(async () => libraryFailed!.querySelector("button")!.click());
   await flush();
-  assert.equal(view.host.querySelector("[data-empty] p")?.textContent, msg("artifacts.library.empty_all.text"));
+  assert.equal(
+    onScreen(view.host, "[data-empty] p")?.textContent,
+    formatMsg("artifacts.tab_empty", { tab: msg("artifacts.library.tab") }),
+  );
   assert.deepEqual(prompts, [], "no read state sends a prompt");
   await view.unmount();
 });
 
-void it("keeps a used ask button disabled when a blank chat becomes a chat and across tab switches", async () => {
-  libraryReads = "ok";
-  const prompts: string[] = [];
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = createRoot(host);
-  const show = async (chat: string | null) => {
-    await act(async () =>
-      root.render(
-        <PaneHost
-          changes={<p>{CHANGES}</p>}
-          chatKey={chat && `local:${chat}`}
-          adoptedChatKey={chat && `local:${chat}`}
-          conversationId={chat}
-          onSendError={(p) => prompts.push(p)}
-        />,
-      ),
-    );
-    await flush();
-    await flush();
-  };
-  const askButton = () => host.querySelector<HTMLButtonElement>("[data-empty] button");
-  const library = () =>
-    [...host.querySelectorAll<HTMLButtonElement>('[role="group"] button')].find((b) =>
-      b.textContent?.startsWith(msg("artifacts.library.tab")),
-    )!;
-  await show(null);
-  await act(async () => tabButton(host)!.click());
-  await act(async () => askButton()!.click());
-  // The ask creates the chat: the blank chat becomes c1, and it is the same chat.
-  await show("c1");
-  assert.equal(tabButton(host)?.getAttribute("aria-current"), "true");
-  assert.equal(askButton()?.disabled, true, "the adopted chat keeps the used ask button");
-  await act(async () => askButton()!.click());
-  await act(async () => library().click());
-  assert.equal(askButton()?.disabled, false, "the library ask is a separate action");
-  await act(async () => tabButton(host)!.click());
-  assert.equal(askButton()?.disabled, true, "a tab switch does not enable the used ask button");
-  await act(async () => askButton()!.click());
-  assert.deepEqual(prompts, [msg("artifacts.jobs_tab.empty.ask_prompt")]);
-  await act(async () => root.unmount());
-  host.remove();
-});
-
-void it("shows a plain line with no ask action for a hosted chat", async () => {
+void it("shows a plain line for a hosted chat", async () => {
   libraryReads = "ok";
   const prompts: string[] = [];
   const view = await mount(
     <PaneHost changes={<p>{CHANGES}</p>} chatKey="hosted:h1" conversationId={null} onSendError={(p) => prompts.push(p)} />,
   );
-  await act(async () => tabButton(view.host)!.click());
+  await openKind("tasks");
   // The pane cannot read a hosted chat's tasks, so the tab must not say the chat has none.
   assert.equal(view.host.querySelector("[data-hosted]")?.textContent, msg("artifacts.jobs_tab.hosted"));
   assert.equal(view.host.querySelector("[data-empty]"), null);
-  const ask = [...view.host.querySelectorAll("button")].filter((b) => b.textContent === msg("artifacts.jobs_tab.empty.ask"));
-  assert.equal(ask.length, 0);
   assert.deepEqual(prompts, []);
   await view.unmount();
 });
@@ -582,9 +506,9 @@ void it("clears a library list's error when a later read of that list succeeds",
   await view.unmount();
 });
 
-void it("shows a loading line, not the ask action, while the first read of a chat is pending", async () => {
+void it("shows a loading line, not the empty line, while the first read of a chat is pending", async () => {
   const view = await mount(
-    <JobsTab jobs={[]} runs={[]} detailId={null} onDetail={() => {}} onChanged={() => {}} onAskAgent={() => {}} loaded={false} error={false} />,
+    <JobsTab jobs={[]} runs={[]} detailId={null} onDetail={() => {}} onChanged={() => {}} loaded={false} error={false} />,
   );
   assert.equal(view.host.querySelector("[data-empty]"), null);
   assert.equal(view.host.querySelector("[data-loading]")?.textContent, msg("artifacts.loading"));
@@ -596,7 +520,7 @@ void it("keeps job actions and run actions in separate menus", async () => {
   jobs = [job("j1", { kind: "agent" }), job("j2")];
   runs = [run("r1")];
   const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
-  await act(async () => tabButton(view.host)!.click());
+  await openKind("tasks");
   const trigger = (sel: string) =>
     view.host.querySelector<HTMLElement>(`${sel} [aria-haspopup="menu"]`) ?? assert.fail(`menu of ${sel}`);
 
@@ -620,7 +544,7 @@ void it("keeps job actions and run actions in separate menus", async () => {
 void it("stops a job from its menu and reads the lists again", async () => {
   jobs = [job("j1")];
   const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
-  await act(async () => tabButton(view.host)!.click());
+  await openKind("tasks");
   await openMenu(view.host.querySelector<HTMLElement>('[data-job="j1"] [aria-haspopup="menu"]')!);
   const before = lists();
   await chooseItem(msg("artifacts.job.stop"));
@@ -688,7 +612,7 @@ void it("polls fast only while an item is active, and not in a hidden browser ta
   assert.equal(lists(), settled);
 
   // Selecting the tab clears the dot.
-  await act(async () => tabButton(view.host)!.click());
+  await openKind("tasks");
   assert.equal(view.host.querySelector("[data-ended-dot]"), null);
   await view.unmount();
 });
@@ -705,7 +629,7 @@ void it("reads at a slow pace with nothing active, so a job that starts elsewher
   jobs = [job("j9")];
   await act(async () => mock.timers.tick(JOBS_IDLE_POLL_MS));
   await flush();
-  await act(async () => tabButton(view.host)!.click());
+  await openKind("tasks");
   assert.ok(view.host.querySelector('[data-job="j9"]'));
   const shown = lists();
   await act(async () => mock.timers.tick(JOBS_POLL_MS));
@@ -720,7 +644,7 @@ void it("reads a stopped job until its cost is final, and shows the final cost o
     new Intl.NumberFormat(getActiveIntlLocale(), { style: "currency", currency: "USD" }).format(cents / 100);
   jobs = [job("j1", { status: "stopped", cost_cents: 120, cost_final: false })];
   const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
-  await act(async () => tabButton(view.host)!.click());
+  await openKind("tasks");
   const spans = () => [...view.host.querySelectorAll('[data-job="j1"] span')].map((e) => e.textContent);
   assert.ok(spans().includes(formatMsg("artifacts.job.cost", { amount: usd(120) })));
   assert.ok(!spans().includes(formatMsg("artifacts.job.cost_final", { amount: usd(120) })));

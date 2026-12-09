@@ -3,20 +3,22 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { deleteSavedSecret, listSavedSecrets, saveSecret, type SavedSecret } from "@/shared/lib/api";
+import {
+  deleteSavedSecret,
+  listSavedSecrets,
+  saveSecret,
+  type SavedSecret,
+} from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { Key, PencilSimple, Plus, Trash } from "@/shared/ui/icons";
+import { isSecretHost, MAX_SECRET_HOSTS, parseSecretHosts } from "@/shared/lib/secret-hosts";
+import { Info, Key, PencilSimple, Plus, Trash } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
+import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
+import { cn } from "@/shared/lib/utils";
 
-import {
-  cleanSecretHost,
-  isSecretHost,
-  SECRET_NAME,
-  secretNameFromSearch,
-  withoutSecretParam,
-} from "../lib/secret-prefill";
+import { SECRET_NAME, secretNameFromSearch, withoutSecretParam } from "../lib/secret-prefill";
 
 /**
  * Settings → Secrets: the secrets saved on the account, by name, with a form
@@ -37,6 +39,14 @@ export function SavedSecretsSection() {
   const [editing, setEditing] = React.useState<SavedSecret | null>(null);
   // The form shows only after "Add secret", an edit, or a request_secret link.
   const [formOpen, setFormOpen] = React.useState(false);
+  // A popover, not a tooltip: a tooltip never opens on touch, and a click closes it.
+  const [hostInfoOpen, setHostInfoOpen] = React.useState(false);
+  // A click pins the hint, so the mouse can leave the button and the hint stays.
+  const hostInfoPinned = React.useRef(false);
+  const setHostInfo = (open: boolean) => {
+    hostInfoPinned.current = false;
+    setHostInfoOpen(open);
+  };
   const sectionRef = React.useRef<HTMLElement>(null);
   const valueRef = React.useRef<HTMLInputElement>(null);
 
@@ -65,23 +75,24 @@ export function SavedSecretsSection() {
   }, [formOpen, editing]);
 
   const validName = SECRET_NAME.test(name);
-  const cleanHost = cleanSecretHost(host);
-  // The host is optional (SKY-994): a secret with no host reaches a run only
+  const hosts = parseSecretHosts(host);
+  // The hosts are optional (SKY-994): a secret with no host reaches a run only
   // as an environment variable.
-  const validHost = cleanHost === "" || isSecretHost(cleanHost);
+  const validHost = hosts.length <= MAX_SECRET_HOSTS && hosts.every(isSecretHost);
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!validName || !value || !validHost) return;
     setBusy(true);
     setNotice(null);
-    // Saving again keeps the hosts already approved for the name and adds this one.
-    // An edit replaces the host it showed in the form.
-    const approved = (secrets?.find((secret) => secret.name === name)?.allowed_hosts ?? []).filter(
-      (approvedHost) => editing?.name !== name || approvedHost !== editing.allowed_hosts[0],
-    );
+    // Saving again keeps the hosts already approved for the name and adds these.
+    // An edit showed every approved host in the form, so the typed list replaces them.
+    const approved =
+      editing?.name === name
+        ? []
+        : (secrets?.find((secret) => secret.name === name)?.allowed_hosts ?? []);
     try {
-      await saveSecret(name, value, cleanHost ? [...new Set([...approved, cleanHost])] : approved);
+      await saveSecret(name, value, [...new Set([...approved, ...hosts])]);
       clearForm();
       toast.success(msg("settings.secrets.saved"));
       load();
@@ -106,7 +117,7 @@ export function SavedSecretsSection() {
     setNotice(null);
     setEditing(secret);
     setName(secret.name);
-    setHost(secret.allowed_hosts[0] ?? "");
+    setHost((secret.allowed_hosts ?? []).join(", "));
     setValue("");
     setFormOpen(true);
   };
@@ -145,7 +156,13 @@ export function SavedSecretsSection() {
       ) : (
         <ul className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50">
           {(secrets ?? []).map((secret) => (
-            <li key={secret.id} className="flex items-center justify-between gap-3 px-3 py-2">
+            <li
+              key={secret.id}
+              className={cn(
+                "flex items-center justify-between gap-3 px-3 py-2 transition-colors duration-200 motion-reduce:transition-none",
+                editing?.id === secret.id && "bg-muted/60",
+              )}
+            >
               <div className="flex min-w-0 flex-col">
                 <code dir="ltr" className="truncate font-mono text-sm">
                   {secret.name}
@@ -199,9 +216,11 @@ export function SavedSecretsSection() {
 
       {formOpen && (
         <form
+          // A new key per edited secret replays the open animation when the edit moves to another row.
+          key={editing?.id ?? "new"}
           onSubmit={save}
           autoComplete="off"
-          className="flex flex-col gap-2 rounded-lg border border-border/50 p-3"
+          className="flex flex-col gap-2 rounded-lg border border-border/50 p-3 animate-in fade-in-0 slide-in-from-top-1 duration-200 motion-reduce:animate-none"
         >
           <div className="grid gap-2 sm:grid-cols-2">
             <div className="flex flex-col gap-1">
@@ -233,7 +252,44 @@ export function SavedSecretsSection() {
             </div>
           </div>
           <div className="flex flex-col gap-1">
-            <Label htmlFor="saved-secret-host">{msg("settings.secrets.host_label")}</Label>
+            <div className="flex items-center gap-1">
+              <Label htmlFor="saved-secret-host">{msg("settings.secrets.host_label")}</Label>
+              <Popover open={hostInfoOpen} onOpenChange={setHostInfo}>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={msg("settings.secrets.host_info")}
+                    onPointerEnter={(event) =>
+                      event.pointerType === "mouse" && setHostInfoOpen(true)
+                    }
+                    onPointerLeave={(event) =>
+                      event.pointerType === "mouse" &&
+                      !hostInfoPinned.current &&
+                      setHostInfoOpen(false)
+                    }
+                    // A click (mouse, touch or keyboard) toggles the pin. A click after a hover pins the open hint.
+                    onClick={(event) => {
+                      event.preventDefault();
+                      const pin = !hostInfoPinned.current;
+                      hostInfoPinned.current = pin;
+                      setHostInfoOpen(pin);
+                    }}
+                    className="-my-[5px] inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <Info className="size-3.5" aria-hidden="true" />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent
+                  side="top"
+                  onOpenAutoFocus={(event) => event.preventDefault()}
+                  // A hover close must not move focus to the button while the user types in a field.
+                  onCloseAutoFocus={(event) => event.preventDefault()}
+                  className="w-fit max-w-60 rounded-lg border-border bg-card px-2.5 py-1.5 text-xs font-medium text-pretty"
+                >
+                  {msg("settings.secrets.host_hint")}
+                </PopoverContent>
+              </Popover>
+            </div>
             <Input
               id="saved-secret-host"
               dir="ltr"
@@ -245,16 +301,20 @@ export function SavedSecretsSection() {
               placeholder="maps.googleapis.com"
               className="font-mono"
             />
-            <p id="saved-secret-host-hint" className="text-xs text-muted-foreground">
+            <span id="saved-secret-host-hint" className="sr-only">
               {msg("settings.secrets.host_hint")}
-            </p>
+            </span>
           </div>
           {name !== "" && !validName && (
             <p className="text-xs text-destructive">
               {msg("submit.blackbox.repo.validation.secret_name")}
             </p>
           )}
-          <Button type="submit" disabled={busy || !validName || !value || !validHost} className="w-full">
+          <Button
+            type="submit"
+            disabled={busy || !validName || !value || !validHost}
+            className="w-full"
+          >
             {msg("settings.secrets.save")}
           </Button>
           <Button type="button" variant="ghost" onClick={clearForm} className="w-full">

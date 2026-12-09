@@ -164,6 +164,15 @@ class SaveFromOptimizationRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
 
 
+# The body of ``POST /datasets/library/from-chat``. The chat fills the staged
+# id from its own attachment; an id the model types is replaced.
+class SaveStagedDatasetRequest(BaseModel):
+    name: str = Field(
+        min_length=1, max_length=255, description="The name of the saved dataset: the attached file's name."
+    )
+    staged_dataset_id: str | None = Field(default=None, max_length=64, description="Filled by the chat. Leave it out.")
+
+
 class DatasetOptimizationRef(BaseModel):
     """One optimization that was submitted from a library dataset (lean ref)."""
 
@@ -789,6 +798,49 @@ def create_dataset_library_router(*, job_store) -> APIRouter:
             source="optimization",
             rows=rows,
             column_schema=_schema_from_run_payload(run_payload, rows),
+        )
+        return SaveDatasetResponse(dataset=_summary(record, ShareRole.owner), deduplicated=deduped)
+
+    @router.post(
+        "/datasets/library/from-chat",
+        response_model=SaveDatasetResponse,
+        operation_id="save_attached_dataset_to_library",
+        summary="Save the file attached to this chat to the caller's dataset library",
+        tags=["agent"],
+    )
+    def save_staged_dataset(
+        payload: SaveStagedDatasetRequest, current_user: AuthenticatedUserDep
+    ) -> SaveDatasetResponse:
+        """Save the chat's staged rows as a library entry the caller owns.
+
+        An artifact binds only a library dataset, so a file attached in the
+        chat must be saved before a page can read and write its rows. Reading
+        never evicts the staged rows, so the run setup keeps them.
+
+        Args:
+            payload: The entry name and the staged id that the chat fills.
+            current_user: Authenticated caller; the staged rows are scoped to them.
+
+        Returns:
+            A :class:`SaveDatasetResponse` for the caller-owned entry.
+
+        Raises:
+            DomainError: 404 when the chat has no staged rows for the caller;
+                413 over the per-file cap; 409 over the storage quota.
+        """
+        rows = (
+            job_store.get_staged_dataset(payload.staged_dataset_id, current_user.username)
+            if payload.staged_dataset_id
+            else None
+        )
+        if not rows:
+            raise DomainError("dataset.staged.not_found", status=404)
+        record, deduped = _save_gated(
+            owner=current_user.username,
+            name=payload.name,
+            source="upload",
+            rows=rows,
+            column_schema=_schema_from_run_payload({}, rows),
         )
         return SaveDatasetResponse(dataset=_summary(record, ShareRole.owner), deduplicated=deduped)
 

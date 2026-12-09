@@ -239,9 +239,11 @@ def test_proxy_state_inside_the_workspace_is_refused(tmp_path: Path) -> None:
         LocalCommandRunner(tmp_path / "ws", egress=egress)
 
 
-def test_workdir_must_stay_in_workspace(tmp_path: Path) -> None:
+def test_workdir_must_stay_in_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Check that a workdir outside the workspace is refused."""
     runner = LocalCommandRunner(tmp_path / "ws")
+    # The refusal comes before a command starts, so the check needs no sandbox.
+    monkeypatch.setattr(runner, "unavailable", lambda: None)
     result = runner.exec_command("pwd", workdir="../..")
     assert "workdir must stay inside the workspace" in result
     runner.close()

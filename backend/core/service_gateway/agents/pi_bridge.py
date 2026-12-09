@@ -74,6 +74,8 @@ _PI_SETTINGS = {
 }
 _STDOUT_LIMIT = 64 * 1024 * 1024
 _KEEPALIVE_SECONDS = 15.0
+# A model call that ignores its cancel must not hold the dropped stream's cleanup open.
+_CANCEL_WAIT_SECONDS = 5.0
 _STOP_GRACE_SECONDS = 3.0
 # The stop signals of the turn whose tool runs the current code and of the
 # turns above it: a coding-agent hand-off runs a nested turn in a tool thread.
@@ -196,6 +198,16 @@ def pi_available(binary: str) -> bool:
         Whether it resolves on ``PATH`` or as a path.
     """
     return shutil.which(binary) is not None
+
+
+def _log_dropped_read(task: asyncio.Future[str]) -> None:
+    """Retrieve and log the failure of a model-call read that a dropped stream cancelled.
+
+    Args:
+        task: The cancelled read, now done.
+    """
+    if not task.cancelled() and (error := task.exception()) is not None:
+        logger.warning("A cancelled Pi model-call read failed: %r", error)
 
 
 def _write_agent_dir(root: Path, base_url: str) -> Path:
@@ -441,13 +453,44 @@ class _BridgeApp:
                 self._fail(PiBridgeError("The agent turn stopped before this model call"))
                 yield b'data: {"error": {"message": "The agent turn stopped"}}\n\n'
                 return
+            chunks = self._handlers.complete(body).__aiter__()
+            pending: asyncio.Future[str] | None = None
             try:
-                async for chunk in self._handlers.complete(body):
+                while True:
+                    # Pi's HTTP client cuts a body that stays silent for five minutes
+                    # ("terminated"), and a slow provider with retries can wait that long.
+                    # Pi's SSE parser skips comment lines.
+                    pending = asyncio.ensure_future(chunks.__anext__())
+                    while not (await asyncio.wait({pending}, timeout=_KEEPALIVE_SECONDS))[0]:
+                        yield b": keepalive\n\n"
+                    try:
+                        chunk = pending.result()
+                    except StopAsyncIteration:
+                        break
                     yield f"data: {chunk}\n\n".encode()
             except Exception as error:
                 self._fail(error)
                 yield b'data: {"error": {"message": "Skynet model relay failed"}}\n\n'
                 return
+            finally:
+                # A dropped stream must not leave the metered model call running.
+                running = pending is not None and not pending.done()
+                if pending is not None and running:
+                    # The callback retrieves an error that the read raises instead of the cancel.
+                    pending.add_done_callback(_log_dropped_read)
+                    pending.cancel()
+                    # aclose() fails while an __anext__ still runs, so the cancel must finish first.
+                    running = not (await asyncio.wait({pending}, timeout=_CANCEL_WAIT_SECONDS))[0]
+                # A stream dropped between chunks leaves the handler suspended; aclose() runs its cleanup.
+                aclose = getattr(chunks, "aclose", None)
+                if running:
+                    logger.warning("A Pi model-call read did not stop on its cancel; its cleanup is skipped")
+                elif aclose is not None:
+                    try:
+                        await aclose()
+                    except Exception:
+                        # A cleanup failure must not replace the stream's end.
+                        logger.warning("The Pi model-call handler failed to close", exc_info=True)
             yield b"data: [DONE]\n\n"
 
         return StreamingResponse(stream(), media_type="text/event-stream")

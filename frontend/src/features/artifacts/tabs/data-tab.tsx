@@ -6,6 +6,9 @@ import { listDatasets, type DatasetSummary } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { Table } from "@/shared/ui/icons";
 
+import type { DatasetsViewState } from "@/features/datasets";
+
+import { EmptyState, TabLoadError, TabLoading } from "./empty-state";
 import { isDatasetId, openPaneTab, type TabProps, type TabRequest, type TabView } from "./registry";
 
 // Loaded on first render: the datasets feature pulls in the connectors and their
@@ -201,20 +204,42 @@ function DataLabel({ tab }: TabProps) {
   );
 }
 
+/**
+ * Draw the dataset list's loading, failed and empty states as the Tasks and Artifacts tabs
+ * draw theirs.
+ */
+function dataState(state: DatasetsViewState): React.ReactNode {
+  if (state.kind === "loading") return <TabLoading />;
+  if (state.kind === "error")
+    return <TabLoadError text={msg("artifacts.data_tab.load_failed")} onRetry={state.retry} />;
+  return (
+    <EmptyState
+      icon={Table}
+      text={formatMsg("artifacts.tab_empty", { tab: msg("artifacts.data_tab") })}
+    />
+  );
+}
+
 function DataBody({ tab }: TabProps) {
   const ref = tab.ref;
   if (!ref) {
     return (
-      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         {/* The lazy view, and its read of the URL's search params, need a Suspense boundary. */}
-        <React.Suspense fallback={null}>
-          <DatasetsView onOpen={openDataset} onListed={rememberNames} />
+        <React.Suspense fallback={<TabLoading />}>
+          <DatasetsView
+            onOpen={openDataset}
+            onListed={rememberNames}
+            renderState={dataState}
+            className="p-3"
+            compact
+          />
         </React.Suspense>
       </div>
     );
   }
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-3">
+    <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-3">
       <React.Suspense fallback={null}>
         <DatasetEditorView
           key={ref}

@@ -115,7 +115,7 @@ entry = "serve.py:serve"
 - ‏`scorer.metric_code` מגדיר `score(repo_path, case, output=None)`. ‏`output` הוא מה שה-`entry` של `[run]` החזיר עבור המקרה. הלשונית `ascent.toml` מציגה את ה-`entry` של `[run]` במאגר של הדוגמה. ‏`scorer.model` הוא המודל שהקוד שלך ופונקציית הניקוד שלך יכולים לקרוא לו דרך שער המודלים.
 - ‏`strategy.mode` הוא `auto` (ברירת המחדל) או `single`. עם `single`, הגדר/י את `strategy.engine` לשם של מנוע אחד מ-`GET /blackbox/engines`.
 - `max_cost_cents` היא תקרת ההוצאה של הריצה הזו, בסנטים אמריקאיים.
-- `is_private` הוא `false` כברירת מחדל. הגדר/י אותו ל-`true` כדי לשמור על הריצה פרטית.
+- `is_private` הוא `true` כברירת מחדל. הגדר/י אותו ל-`false` כדי להפוך את הריצה לציבורית.
 
 קרא/י את [פונקציות מדידה ופונקציות ציון](/docs/concepts/scorers) לכללים של `metric_code`.
 

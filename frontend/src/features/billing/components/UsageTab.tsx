@@ -696,15 +696,9 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
     </div>
   );
 
-  // Local mode has no date range: the CLI windows are live. The panel's own
-  // first row (the CLI toggle) takes the range button's place.
+  // Local mode has no date range and no export: the CLI windows are live.
   if (source === "local") {
-    return (
-      <div className="swap-in relative">
-        {localPanel}
-        <div className="absolute end-0 top-0">{controls}</div>
-      </div>
-    );
+    return <div className="swap-in">{localPanel}</div>;
   }
 
   const toolbar = (
