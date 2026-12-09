@@ -1054,7 +1054,6 @@ def test_embedded_checkout_returns_client_secret_without_return_urls(engine: obj
 
 def test_embedded_checkout_sends_no_customer_email_for_a_non_email_username(engine: object, configured: None) -> None:
     """A username that is not an address is not sent as customer_email, which Stripe would refuse."""
-    _seed_customer(engine, "plain-user")
     captured: dict[str, object] = {}
 
     def _create(**kwargs: object) -> object:
@@ -1251,8 +1250,8 @@ def test_transactions_skip_email_search_without_an_unlisted_topup(
         _seed_topup(engine, "u@x.com", ledger_pi, datetime(2026, 8, 2, tzinfo=UTC))
     # An old Mac app top-up before the window does not start the email search.
     _seed_topup(engine, "u@x.com", "pi_old_guest", datetime(2026, 6, 2, tzinfo=UTC))
-    # A Mac app top-up more than a day after the window ends does not start it either.
-    _seed_topup(engine, "u@x.com", "pi_later_guest", datetime(2026, 9, 3, tzinfo=UTC))
+    # A Mac app top-up long after the window ends does not start it either.
+    _seed_topup(engine, "u@x.com", "pi_later_guest", datetime(2026, 9, 10, tzinfo=UTC))
     hosted = {
         "id": "cs_hosted",
         "created": int(datetime(2026, 8, 2, tzinfo=UTC).timestamp()),
@@ -1301,6 +1300,32 @@ def test_transactions_search_email_when_a_topup_is_not_on_the_customer(engine: E
         None,
         {"email": "u@x.com"},
     ]
+
+
+def test_transactions_search_email_for_a_topup_credited_after_the_window(engine: Engine, configured: None) -> None:
+    """A Mac app top-up credited after the window end (a late webhook) still starts the email search."""
+    _seed_customer(engine, "u@x.com")
+    _seed_topup(engine, "u@x.com", "pi_late_guest", datetime(2026, 9, 3, tzinfo=UTC))
+    with patch("stripe.checkout.Session.list", return_value={"data": []}) as list_sessions:
+        StripeBillingService(engine=engine).get_transactions(
+            "u@x.com", datetime(2026, 7, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC)
+        )
+    assert [call.kwargs.get("customer_details") for call in list_sessions.call_args_list] == [
+        None,
+        {"email": "u@x.com"},
+    ]
+
+
+def test_transactions_skip_email_search_for_a_non_email_username(engine: Engine, configured: None) -> None:
+    """A username that is not an address never matches a session by email, so history does not search."""
+    _seed_customer(engine, "plain-user")
+    _seed_topup(engine, "plain-user", "pi_guest", datetime(2026, 8, 4, tzinfo=UTC))
+    with patch("stripe.checkout.Session.list", return_value={"data": []}) as list_sessions:
+        StripeBillingService(engine=engine).get_transactions(
+            "plain-user", datetime(2026, 7, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC)
+        )
+    (call,) = list_sessions.call_args_list
+    assert call.kwargs["customer"] == "cus_plain-user"
 
 
 def test_payment_method_portal_deep_links_and_returns_to_billing(

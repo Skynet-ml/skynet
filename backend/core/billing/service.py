@@ -289,8 +289,9 @@ USAGE_ENTRY_LIMIT = 200
 # a concise payment-method list and a recent, date-filtered purchase history.
 PAYMENT_METHOD_LIMIT = 20
 TRANSACTION_LIMIT = 100
-# Stripe expires an open Checkout Session after 24 hours, so a top-up can land up to a day after its session.
-_CHECKOUT_SESSION_LIFETIME = timedelta(hours=24)
+# A top-up row can land well after its session: Stripe keeps an open Checkout Session for 24 hours
+# and retries a failed webhook for up to 3 days.
+_TOPUP_CREDIT_DELAY = timedelta(days=4)
 
 
 @dataclass(frozen=True)
@@ -970,7 +971,9 @@ class StripeBillingService:
             # account that never paid in the Mac app makes no extra Stripe call.
             guests = (
                 stripe_mod.checkout.Session.list(customer_details={"email": username}, **query)
-                if self._has_unlisted_topup(username, start, end, checkouts.values())
+                # A username that is not an address was never sent as customer_email, so no
+                # session matches it by email.
+                if "@" in username and self._has_unlisted_topup(username, start, end, checkouts.values())
                 else {}
             )
         except stripe.StripeError as exc:
@@ -1031,8 +1034,8 @@ class StripeBillingService:
                 session starts, so a row at or after ``start`` covers every session
                 in the window.
             end: Upper bound on the session time. A session made near ``end`` can be
-                paid up to a day later (Stripe expires a Checkout Session after 24
-                hours), so rows up to a day after ``end`` count.
+                credited days later (session lifetime plus webhook retries), so rows
+                up to ``_TOPUP_CREDIT_DELAY`` after ``end`` count.
             listed: Checkout sessions already found, with an expanded ``payment_intent``.
 
         Returns:
@@ -1045,7 +1048,7 @@ class StripeBillingService:
                     WalletLedgerModel.username == username,
                     WalletLedgerModel.kind == "topup",
                     WalletLedgerModel.created_at >= start,
-                    WalletLedgerModel.created_at <= end + _CHECKOUT_SESSION_LIFETIME,
+                    WalletLedgerModel.created_at <= end + _TOPUP_CREDIT_DELAY,
                 )
             )
             return any(payment_intent is None or payment_intent not in paid for payment_intent in credited)
