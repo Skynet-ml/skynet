@@ -1294,7 +1294,7 @@ def test_an_unchecked_repository_does_not_hold_the_task_step() -> None:
     assert _repo_check_problem(state) is None
     assert _screen_problems("artifact", state) == []
     prompt = SCREEN_FOCUS["artifact"]
-    assert "only when ``repo_check`` is ``ok``" in prompt
+    assert 'only when repo_check is "ok"' in prompt
     assert "never say that the repository is verified" in prompt
 
 
