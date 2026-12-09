@@ -6,8 +6,11 @@ import asyncio
 import json
 import os
 import shutil
+import socket
+import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -382,7 +385,7 @@ def test_the_scratch_profile_closes_other_apps_and_the_clipboard() -> None:
     """Check that the profile denies program runs and system services by default, and lists the allowed ones last."""
     lines = scratch_profile().splitlines()
     assert lines[0] == "(version 1)"
-    exec_deny, exec_allow, own_deny, mach_deny, mach_allow, events, launch = lines[-7:]
+    exec_deny, exec_allow, own_deny, mach_deny, mach_allow, events, launch = lines[-11:-4]
     assert exec_deny == "(deny process-exec)"
     assert exec_allow.startswith("(allow process-exec ")
     for root in (
@@ -412,6 +415,81 @@ def test_the_scratch_profile_closes_other_apps_and_the_clipboard() -> None:
     assert '(subpath "/System/Volumes/Data/private/var/folders")' in read_deny
     attachments = [line for line in lines if "ATTACHMENTS" in line]
     assert attachments == ['(allow file-read-data file-read-xattr (subpath (param "ATTACHMENTS")))']
+    assert lines[-4:] == [
+        "(deny network-outbound (remote unix-socket))",
+        '(allow network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))',
+        "(deny signal)",
+        "(allow signal (target same-sandbox))",
+    ]
+
+
+def test_a_scratch_runner_passes_no_docker_target(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that a scratch command gets no DOCKER_HOST or DOCKER_CONTEXT, and a folder command keeps them."""
+    monkeypatch.setenv("DOCKER_HOST", "tcp://127.0.0.1:2375")
+    monkeypatch.setenv("DOCKER_CONTEXT", "desktop-linux")
+    scratch = HostCommandRunner(folder / "shell", scratch=True).command_env()
+    assert "DOCKER_HOST" not in scratch
+    assert "DOCKER_CONTEXT" not in scratch
+    picked = HostCommandRunner(folder).command_env()
+    assert picked["DOCKER_HOST"] == "tcp://127.0.0.1:2375"
+    assert picked["DOCKER_CONTEXT"] == "desktop-linux"
+
+
+@pytest.mark.skipif(not SANDBOX_EXEC.exists() or not Path("/bin/zsh").exists(), reason="needs macOS sandbox-exec")
+def test_a_scratch_runner_cannot_reach_a_unix_socket(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that a scratch command cannot connect to a local service's Unix socket, such as Docker's."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    # A socket path must be short, so it goes in /tmp and not under pytest's long folder.
+    folder = tempfile.mkdtemp(prefix="sk", dir="/tmp")
+    path = f"{folder}/s"
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(path)
+    server.listen(1)
+    runner = HostCommandRunner(home / "state" / "chat" / "shell", scratch=True)
+    runner.workspace.mkdir(parents=True)
+    probe = f"import socket; s = socket.socket(socket.AF_UNIX); s.connect({path!r}); print('connected')"
+    try:
+        out = runner.exec_command(f'python3 -c "{probe}"', None, 10000, None)
+    finally:
+        runner.close()
+        server.close()
+        shutil.rmtree(folder)
+    assert "connected" not in out
+    assert "not permitted" in out
+
+
+@pytest.mark.skipif(not SANDBOX_EXEC.exists() or not Path("/bin/zsh").exists(), reason="needs macOS sandbox-exec")
+def test_a_scratch_runner_signals_only_its_own_processes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that a scratch command can stop its own child but not another process, and the runner still stops it."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    other = subprocess.Popen(["/bin/sleep", "60"])
+    runner = HostCommandRunner(home / "state" / "chat" / "shell", scratch=True)
+    runner.workspace.mkdir(parents=True)
+    try:
+        assert "not permitted" in runner.exec_command(f"kill -0 {other.pid}", None, 10000, None)
+        assert "rc=143" in runner.exec_command("sleep 30 & p=$!; kill $p; wait $p; echo rc=$?", None, 10000, None)
+        assert "session ID" in runner.exec_command('echo $$ > "$TMPDIR/pid"; exec sleep 60', None, 500, None)
+        pid = int((runner.tmpdir / "pid").read_text(encoding="utf-8"))
+    finally:
+        runner.close()
+        alive = other.poll() is None
+        other.kill()
+        other.wait()
+    assert alive
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("the runner did not stop the sandboxed command")
 
 
 @pytest.mark.skipif(not SANDBOX_EXEC.exists() or not Path("/bin/zsh").exists(), reason="needs macOS sandbox-exec")

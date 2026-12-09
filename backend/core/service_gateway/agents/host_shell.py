@@ -259,6 +259,9 @@ _MACH_SERVICES = (
     "com.apple.mDNSResponder",
     "com.apple.FSEvents",
 )
+# The only Unix socket that a scratch command may reach: DNS lookups go through it.
+# Any other socket (Docker, ssh-agent, a local database) is a service outside the sandbox.
+_UNIX_SOCKETS = ("/private/var/run/mDNSResponder",)
 # osascript hangs, not fails, when Launch Services is closed, and launchctl talks to
 # launchd outside the mach-lookup rules, so neither one may run even from /usr or /bin.
 _NEVER_EXEC = ("/usr/bin/osascript", "/bin/launchctl")
@@ -278,7 +281,9 @@ def scratch_profile() -> str:
     that it wrote, so a copied or renamed program does not get around a rule.
     It may reach only a short list of system services, so it cannot start or
     script other apps, run launchd jobs, or use the clipboard, keychain or
-    preferences.
+    preferences. It may not connect to a Unix socket other than DNS, so it
+    cannot drive Docker or another local service, and it may signal only the
+    processes of its own sandbox.
 
     Returns:
         The profile; ``WORKSPACE``, ``TMPDIR`` and ``ATTACHMENTS`` are its parameters.
@@ -309,6 +314,7 @@ def scratch_profile() -> str:
     exec_roots = " ".join(f'(subpath "{path}")' for path in _EXEC_ROOTS) + " " + rules(_EXEC_TOOL_SETUP, "subpath")
     services = " ".join(f'(global-name "{name}")' for name in _MACH_SERVICES)
     never = " ".join(f'(literal "{path}")' for path in _NEVER_EXEC)
+    sockets = " ".join(f'(remote unix-socket (path-literal "{path}"))' for path in _UNIX_SOCKETS)
     return "\n".join(
         [
             "(version 1)",
@@ -329,6 +335,12 @@ def scratch_profile() -> str:
             f"(allow mach-lookup {services})",
             "(deny appleevent-send)",
             "(deny lsopen)",
+            # A Docker socket would let a container mount the home folder that the file rules close.
+            "(deny network-outbound (remote unix-socket))",
+            f"(allow network-outbound {sockets})",
+            # The runner stops a command from outside the sandbox, so this does not block its timeout.
+            "(deny signal)",
+            "(allow signal (target same-sandbox))",
         ]
     )
 
@@ -368,7 +380,7 @@ class HostCommandRunner(LocalCommandRunner):
 
         Returns:
             The passed variables that are set, ``TERM=dumb`` (output goes to the model, not a terminal),
-            and for a scratch chat its own ``TMPDIR`` and no global git config.
+            and for a scratch chat its own ``TMPDIR``, no global git config and no Docker target.
         """
         env = {key: os.environ[key] for key in _PASSED_ENV if key in os.environ}
         env.setdefault("HOME", str(Path.home()))
@@ -379,6 +391,9 @@ class HostCommandRunner(LocalCommandRunner):
             env["TMPDIR"] = str(self.tmpdir)
             # The sandbox denies ~/.gitconfig, and git stops when it cannot read it, so git skips it here.
             env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+            # The sandbox denies the Docker socket; a TCP DOCKER_HOST would get around that rule.
+            env.pop("DOCKER_HOST", None)
+            env.pop("DOCKER_CONTEXT", None)
         return env
 
     def unavailable(self) -> str | None:
