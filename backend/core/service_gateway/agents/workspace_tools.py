@@ -809,20 +809,21 @@ def workspace_tools(
             return await browse(RepoBrowser.overview)
         return await browse(lambda browser: browser.list_repo_folder(clean))
 
-    async def read_repo_file(path: str) -> RepoRead:
-        """Read one file of the repository with line numbers.
+    async def read_repo_file(path: str, start_line: int = 1) -> RepoRead:
+        """Read one part of one file of the repository with line numbers.
 
         Args:
             path: File path as the tree shows it.
+            start_line: The first line of the part, counted from 1.
 
         Returns:
             The text with line numbers, or ``{"error": ...}`` for a missing file,
-            a file the draft deletes, the read limit, a failed read, or a
-            repository that cannot open.
+            a missing line, a file the draft deletes, the read limit, a failed
+            read, or a repository that cannot open.
         """
         if (gone := deleted_error(path.strip().strip("/"))) is not None:
             return gone
-        return await browse(lambda browser: browser.read_repo_file(path))
+        return await browse(lambda browser: browser.read_repo_file(path, start_line))
 
     def target(path: str) -> tuple[str, str | None] | str:
         """Check one path the agent names and find where its text lives.
@@ -1373,10 +1374,13 @@ def workspace_tools(
             read_repo_file,
             name=READ_REPO_TOOL,
             desc=(
-                f"Read one file of the run's {noun}, with line numbers. Long files come back cut. Reads "
-                "count toward the turn's read limit."
+                f"Read one file of the run's {noun}, with line numbers. A long file comes back one part at a "
+                "time: the cut note names the start_line of the next part. Reads count toward the turn's read limit."
             ),
-            arg_desc={"path": f"File path inside the {noun}, exactly as the tree shows it."},
+            arg_desc={
+                "path": f"File path inside the {noun}, exactly as the tree shows it.",
+                "start_line": "The first line to return, counted from 1. Leave it out to read from the top.",
+            },
         ),
     ]
     # The Repository agent described a repository it never read, so it reads; it writes nothing (SKY-756).

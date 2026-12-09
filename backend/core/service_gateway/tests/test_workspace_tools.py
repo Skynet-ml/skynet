@@ -2950,3 +2950,18 @@ def test_scratch_writes_and_environment_changes_ask_only_in_ask_mode(name: str) 
     assert _needs_approval(name, "ask") is True
     assert _needs_approval(name, "auto_safe") is False
     assert _needs_approval(name, "yolo") is False
+
+
+@pytest.mark.asyncio
+async def test_the_read_tool_reads_a_long_file_in_parts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """On the Repository screen the read tool takes ``start_line``, so the agent reaches the lines after 400."""
+    state = {**_local_folder(monkeypatch, tmp_path), "wizard_screen": "artifact"}
+    (tmp_path / "long.py").write_text("".join(f"v{n} = {n}\n" for n in range(1, 421)), encoding="utf-8")
+    tools = _tools(state, _TurnAuthoringFlag())
+
+    assert list(tools) == [LIST_REPO_TOOL, READ_REPO_TOOL]
+    assert "start_line" in (tools[READ_REPO_TOOL].args or {})
+    first = await tools[READ_REPO_TOOL].acall(path="long.py")
+    assert first.endswith("... (file cut here; call read_repo_file with start_line=401 for the next part)")
+    rest = await tools[READ_REPO_TOOL].acall(path="long.py", start_line=401)
+    assert rest == "\n".join(f" {n} v{n} = {n}" for n in range(401, 421))

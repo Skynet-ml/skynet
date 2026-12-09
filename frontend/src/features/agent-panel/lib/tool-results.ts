@@ -239,13 +239,15 @@ export type FileView =
   | { kind: "repeat" }
   | NoResult;
 
-const NUMBERED_LINE = /^\s*(\d+) ?(.*)$/;
+// The text can hold U+2028 or a bare carriage return, which `.` does not match: only a line feed ends a row.
+const NUMBERED_LINE = /^\s*(\d+) ?([\s\S]*)$/;
 
-const FILE_CUT = "... (file cut here)";
+// The note continues after this text when it names the next start line, so the start is what marks a cut.
+const FILE_CUT = "... (file cut here";
 
 /**
  * ``read_repo_file``: the numbered lines, or text that is not a numbered
- * file as a note. A second read of a file in one turn comes as
+ * file as a note. A second read of the same part in one turn comes as
  * ``{"note": ...}`` and reads as a repeat (SKY-796). A failed read comes as
  * ``{"error": ...}``, which is not text, so the card marks it failed and
  * shows the error.
@@ -266,7 +268,7 @@ export function numberedFile(value: unknown): FileView | null {
   const raw = text.replace(/\s+$/, "");
   if (!raw) return { kind: "file", lines: [], cut: false };
   let rows = raw.split("\n");
-  const cut = (rows[rows.length - 1] ?? "").trim() === FILE_CUT;
+  const cut = (rows[rows.length - 1] ?? "").trim().startsWith(FILE_CUT);
   if (cut) rows = rows.slice(0, -1);
   if (!rows.length || !NUMBERED_LINE.test(rows[0] ?? "")) return { kind: "note", text: raw };
   return {

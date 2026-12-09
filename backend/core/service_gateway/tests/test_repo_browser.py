@@ -179,6 +179,183 @@ def test_a_repeat_read_in_one_turn_returns_a_note_and_uses_no_read(monkeypatch) 
     assert browser.files_read == ["evaluation/README.md"]
 
 
+def _reading(monkeypatch: pytest.MonkeyPatch, text: str, truncated: bool = False) -> tuple[RepoBrowser, list[int]]:
+    """Build a browser over one file ``big.py`` whose host read returns a fixed text.
+
+    Args:
+        monkeypatch: The test's monkeypatch.
+        text: The text the host returns.
+        truncated: Whether the host says the byte cap cut the text.
+
+    Returns:
+        The browser, and the byte cap of each host read.
+    """
+    caps: list[int] = []
+
+    def fake_read(_token: str, _repo: str, _branch: str, _path: str, max_bytes: int) -> tuple[str, bool]:
+        """Record the byte cap and return the text."""
+        caps.append(max_bytes)
+        return text, truncated
+
+    monkeypatch.setattr(repo_browser.github, "read_text_file", fake_read)
+    return _browser(["big.py"]), caps
+
+
+def test_a_long_file_is_read_in_parts_by_start_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each part holds FILE_LINES lines with their real numbers, and its cut note names the next start line."""
+    browser, caps = _reading(monkeypatch, "\n".join(f"line {n}" for n in range(1, 902)) + "\n")
+
+    first = browser.read_repo_file("big.py")
+    second = browser.read_repo_file("big.py", start_line=401)
+    third = browser.read_repo_file("big.py", start_line=801)
+
+    assert isinstance(first, str)
+    assert isinstance(second, str)
+    assert isinstance(third, str)
+    assert first.splitlines()[0] == "   1 line 1"
+    assert first.splitlines()[-2:] == [
+        " 400 line 400",
+        "... (file cut here; call read_repo_file with start_line=401 for the next part)",
+    ]
+    assert second.splitlines()[0] == " 401 line 401"
+    assert second.splitlines()[-2:] == [
+        " 800 line 800",
+        "... (file cut here; call read_repo_file with start_line=801 for the next part)",
+    ]
+    assert third.splitlines() == [f"{n:>4} line {n}" for n in range(801, 902)]
+    assert caps == [repo_browser.FILE_SCAN_BYTES] * 3
+    assert browser._reads == 3
+    assert browser.files_read == ["big.py"]
+
+
+def test_a_repeat_of_a_part_is_a_note_and_a_new_part_is_a_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The repeat guard is per part: the same start line returns a note, another start line reads (SKY-796)."""
+    browser, caps = _reading(monkeypatch, "\n".join(f"line {n}" for n in range(1, 502)))
+
+    browser.read_repo_file("big.py", start_line=401)
+    assert browser.read_repo_file("big.py", start_line=401) == {
+        "note": "big.py from line 401 was already read in this turn. Use the text from that read."
+    }
+    assert browser._reads == 1
+    # A start line below 1 is the top of the file, so it shares the first part's guard.
+    assert str(browser.read_repo_file("big.py", start_line=0)).startswith("   1 line 1\n")
+    assert browser.read_repo_file("big.py") == {
+        "note": "big.py was already read in this turn. Use the text from that read."
+    }
+    assert len(caps) == 2
+
+
+def test_a_start_line_past_the_end_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A start line after the last line returns the line count, and the failed part is not a repeat."""
+    browser, _caps = _reading(monkeypatch, "a\nb\nc\n")
+
+    assert browser.read_repo_file("big.py", start_line=4) == {"error": "big.py has only 3 lines."}
+    assert browser.read_repo_file("big.py", start_line=4) == {"error": "big.py has only 3 lines."}
+    assert browser.read_repo_file("big.py", start_line=3) == "   3 c"
+    assert browser.files_read == ["big.py"]
+
+
+def test_a_part_stops_at_the_byte_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A part holds at most FILE_BYTES bytes, and one line longer than that comes back cut and marked."""
+    wide = "x" * 1_000
+    browser, _caps = _reading(monkeypatch, "\n".join([wide] * 100 + ["y" * (repo_browser.FILE_BYTES + 5), "end"]))
+
+    first = browser.read_repo_file("big.py")
+    assert isinstance(first, str)
+    # 39 lines of 1,000 bytes and their line ends fit in 40,000 bytes; the 40th does not.
+    assert first.splitlines()[-2:] == [
+        f"  39 {wide}",
+        "... (file cut here; call read_repo_file with start_line=40 for the next part)",
+    ]
+    long_line = browser.read_repo_file("big.py", start_line=101)
+    assert long_line == (
+        f" 101 {'y' * repo_browser.FILE_BYTES} ... (line cut here; the rest of this line cannot be read)\n"
+        "... (file cut here; call read_repo_file with start_line=102 for the next part)"
+    )
+    assert browser.read_repo_file("big.py", start_line=102) == " 102 end"
+
+
+def test_a_part_counts_bytes_not_characters(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Text of three-byte characters fills a part three times faster, so a part never grows past FILE_BYTES bytes."""
+    wide = "\u4e2d" * 1_000
+    browser, _caps = _reading(monkeypatch, "\n".join([wide] * 20 + ["\u4e2d" * repo_browser.FILE_BYTES]))
+
+    first = browser.read_repo_file("big.py")
+    assert isinstance(first, str)
+    assert first.splitlines()[-1] == "... (file cut here; call read_repo_file with start_line=14 for the next part)"
+    long_line = browser.read_repo_file("big.py", start_line=21)
+    assert isinstance(long_line, str)
+    # 40,000 bytes hold 13,333 whole characters; the cut drops the third of a character that is left.
+    assert long_line == f"  21 {chr(0x4E2D) * 13_333} ... (line cut here; the rest of this line cannot be read)"
+
+
+def test_the_parts_stop_at_the_scan_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When the host cuts the file at the byte cap, the half last line is dropped and the note says the parts end."""
+    browser, _caps = _reading(monkeypatch, "one\ntwo\nthr", truncated=True)
+
+    assert browser.read_repo_file("big.py") == (
+        "   1 one\n   2 two\n... (file cut here; the rest is past the read size limit)"
+    )
+    assert browser.read_repo_file("big.py", start_line=3) == {
+        "error": f"Line 3 of big.py is past the read size limit of {repo_browser.FILE_SCAN_BYTES} bytes."
+    }
+
+
+def test_line_numbers_match_an_editor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a line feed ends a line, a CRLF file loses its carriage returns, and a one-line file reads "1 line"."""
+    browser, _caps = _reading(monkeypatch, "a\fb\r\nc\u2028d\r\n")
+
+    assert browser.read_repo_file("big.py") == "   1 a\fb\n   2 c\u2028d"
+    assert browser.read_repo_file("big.py", start_line=3) == {"error": "big.py has only 2 lines."}
+    one, _caps = _reading(monkeypatch, "a\n")
+    assert one.read_repo_file("big.py", start_line=2) == {"error": "big.py has only 1 line."}
+
+
+def test_a_cut_inside_a_crlf_line_end_keeps_the_last_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A byte cap between the carriage return and the line feed leaves a whole last line, so the part keeps it."""
+    browser, _caps = _reading(monkeypatch, "one\r\ntwo\r", truncated=True)
+
+    assert browser.read_repo_file("big.py") == (
+        "   1 one\n   2 two\n... (file cut here; the rest is past the read size limit)"
+    )
+
+
+def test_a_cut_inside_a_very_long_line_still_shows_its_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A half last line longer than a part comes back cut and marked, so a huge line after a short one is readable."""
+    browser, _caps = _reading(monkeypatch, "a\n" + "x" * (repo_browser.FILE_BYTES + 5), truncated=True)
+
+    assert browser.read_repo_file("big.py") == (
+        "   1 a\n... (file cut here; call read_repo_file with start_line=2 for the next part)"
+    )
+    assert browser.read_repo_file("big.py", start_line=2) == (
+        f"   2 {'x' * repo_browser.FILE_BYTES} ... (line cut here; the rest of this line cannot be read)\n"
+        "... (file cut here; the rest is past the read size limit)"
+    )
+
+
+def test_a_cut_at_a_line_end_keeps_the_last_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A byte cap that falls right after a line end leaves a whole last line, so the part keeps it."""
+    browser, _caps = _reading(monkeypatch, "one\ntwo\n", truncated=True)
+
+    assert browser.read_repo_file("big.py") == (
+        "   1 one\n   2 two\n... (file cut here; the rest is past the read size limit)"
+    )
+
+
+@pytest.mark.usefixtures("local_mode")
+def test_a_local_folder_file_is_read_in_parts(tmp_path: Path) -> None:
+    """The local browser reads a long file from disk in parts, like a host file."""
+    root = _folder(tmp_path, {"big.py": "".join(f"line {n}\n" for n in range(1, 451))})
+    browser = LocalFolderBrowser(root)
+
+    first = browser.read_repo_file("big.py")
+    assert isinstance(first, str)
+    assert first.endswith(
+        " 400 line 400\n... (file cut here; call read_repo_file with start_line=401 for the next part)"
+    )
+    assert browser.read_repo_file("big.py", start_line=401) == "\n".join(f" {n} line {n}" for n in range(401, 451))
+
+
 def test_a_failed_or_hidden_read_is_not_a_repeat(monkeypatch) -> None:
     """A read that failed is tried again, and a file the draft deletes after a read is missing, not a repeat."""
     replies: list[Any] = [RuntimeError("502 Bad Gateway"), ("print(1)", False)]
