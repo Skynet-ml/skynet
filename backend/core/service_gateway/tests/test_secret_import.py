@@ -42,6 +42,18 @@ def runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> HostCommandRunner
     return HostCommandRunner(folder)
 
 
+def no_hosts(name: str) -> tuple[str, ...]:
+    """Report that the named secret has no hosts yet.
+
+    Args:
+        name: The secret's name.
+
+    Returns:
+        No hosts.
+    """
+    return ()
+
+
 def call(tool: Any, **kwargs: Any) -> Any:
     """Run the tool's coroutine.
 
@@ -59,7 +71,7 @@ def call(tool: Any, **kwargs: Any) -> Any:
 def test_the_value_is_saved_and_never_returned(runner: HostCommandRunner) -> None:
     """Check that only the command's own output is saved, and the result holds no value."""
     saved: list[tuple[str, str, list[str]]] = []
-    tool = save_secret_tool(runner, lambda *args: saved.append(args))
+    tool = save_secret_tool(runner, lambda *args: saved.append(args), no_hosts)
     result = call(tool, name="MY_KEY", command=f"printf '%s\\n' {VALUE}", host="api.example.com")
     assert saved == [("MY_KEY", VALUE, ["api.example.com"])]
     assert result == {"name": "MY_KEY", "status": "saved", "bytes": len(VALUE), "host": "api.example.com"}
@@ -70,16 +82,49 @@ def test_the_value_is_saved_and_never_returned(runner: HostCommandRunner) -> Non
 def test_the_value_goes_through_a_pipe_not_a_file(runner: HostCommandRunner) -> None:
     """Check that the command writes its value to a pipe, so no other command can read it from a file."""
     saved: list[tuple[str, str, list[str]]] = []
-    tool = save_secret_tool(runner, lambda *args: saved.append(args))
+    tool = save_secret_tool(runner, lambda *args: saved.append(args), no_hosts)
     call(tool, name="MY_KEY", command="if [ -p /dev/stdout ]; then printf piped; else printf file; fi", host="")
     assert saved == [("MY_KEY", "piped", [])]
+
+
+@on_mac
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("", ["a.example.com", "b.example.com"]),
+        ("new.example.com", ["a.example.com", "b.example.com", "new.example.com"]),
+    ],
+)
+def test_a_new_value_keeps_the_hosts_that_the_secret_has(
+    runner: HostCommandRunner, host: str, expected: list[str]
+) -> None:
+    """Check that a re-import keeps the approved hosts, and adds a new host to them."""
+    saved: list[tuple[str, str, list[str]]] = []
+    asked: list[str] = []
+
+    def hosts_of(name: str) -> list[str]:
+        """Return the saved secret's current hosts.
+
+        Args:
+            name: The secret's name.
+
+        Returns:
+            Two approved hosts.
+        """
+        asked.append(name)
+        return ["a.example.com", "b.example.com"]
+
+    tool = save_secret_tool(runner, lambda *args: saved.append(args), hosts_of)
+    call(tool, name="MY_KEY", command=f"printf %s {VALUE}", host=host)
+    assert saved == [("MY_KEY", VALUE, expected)]
+    assert asked == ["MY_KEY"]
 
 
 @on_mac
 def test_a_failed_command_that_printed_a_value_returns_no_error_output(runner: HostCommandRunner) -> None:
     """Check that a failure after output gives the exit code only: the errors can hold the value in another form."""
     saved: list[Any] = []
-    tool = save_secret_tool(runner, lambda *args: saved.append(args))
+    tool = save_secret_tool(runner, lambda *args: saved.append(args), no_hosts)
     result = call(tool, name="MY_KEY", command=f"echo {VALUE}; echo '\"{VALUE[::-1]}\"' >&2; exit 3")
     assert saved == []
     assert result["status"] == "not_saved"
@@ -91,7 +136,9 @@ def test_a_failed_command_that_printed_a_value_returns_no_error_output(runner: H
 @on_mac
 def test_a_failed_command_that_printed_nothing_returns_its_error_output(runner: HostCommandRunner) -> None:
     """Check that a command with no output gives its error output, so the agent can fix the command."""
-    result = call(save_secret_tool(runner, lambda *_: None), name="MY_KEY", command="echo 'no such secret' >&2; exit 4")
+    result = call(
+        save_secret_tool(runner, lambda *_: None, no_hosts), name="MY_KEY", command="echo 'no such secret' >&2; exit 4"
+    )
     assert result["exit_code"] == 4
     assert result["stderr"] == "no such secret"
 
@@ -100,7 +147,7 @@ def test_a_failed_command_that_printed_nothing_returns_its_error_output(runner: 
 def test_empty_output_saves_nothing(runner: HostCommandRunner) -> None:
     """Check that a command that prints nothing saves nothing."""
     saved: list[Any] = []
-    result = call(save_secret_tool(runner, lambda *args: saved.append(args)), name="MY_KEY", command="true")
+    result = call(save_secret_tool(runner, lambda *args: saved.append(args), no_hosts), name="MY_KEY", command="true")
     assert saved == []
     assert result["reason"] == "The command printed nothing."
 
@@ -113,7 +160,7 @@ def test_a_store_refusal_is_reported(runner: HostCommandRunner) -> None:
         """Refuse the save as a full store does."""
         raise DomainError("secrets.limit_reached", status=422, limit=200)
 
-    result = call(save_secret_tool(runner, refuse), name="MY_KEY", command=f"echo {VALUE}")
+    result = call(save_secret_tool(runner, refuse, no_hosts), name="MY_KEY", command=f"echo {VALUE}")
     assert result["status"] == "not_saved"
     assert "secrets.limit_reached" in result["reason"]
 
@@ -121,7 +168,7 @@ def test_a_store_refusal_is_reported(runner: HostCommandRunner) -> None:
 def test_a_bad_name_or_host_runs_nothing(tmp_path: Path) -> None:
     """Check that the arguments are checked before the command runs."""
     marker = tmp_path / "ran"
-    tool = save_secret_tool(HostCommandRunner(tmp_path), lambda *_: pytest.fail("saved"))
+    tool = save_secret_tool(HostCommandRunner(tmp_path), lambda *_: pytest.fail("saved"), no_hosts)
     assert call(tool, name="1BAD", command=f"touch {marker}").startswith("Error: not saved. name")
     assert call(tool, name="OK", command=f"touch {marker}", host="https://x").startswith("Error: not saved. host")
     assert not marker.exists()
@@ -129,7 +176,9 @@ def test_a_bad_name_or_host_runs_nothing(tmp_path: Path) -> None:
 
 def test_a_scratch_command_that_names_a_user_folder_does_not_run(tmp_path: Path) -> None:
     """Check that a chat with no folder cannot read the user's files through this tool."""
-    tool = save_secret_tool(HostCommandRunner(tmp_path), lambda *_: pytest.fail("saved"), scratch_root=tmp_path)
+    tool = save_secret_tool(
+        HostCommandRunner(tmp_path), lambda *_: pytest.fail("saved"), no_hosts, scratch_root=tmp_path
+    )
     result = call(tool, name="OK", command="cat ~/Documents/key.txt")
     assert result.startswith("Error: the command did not run.")
 

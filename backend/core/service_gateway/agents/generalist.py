@@ -5066,7 +5066,12 @@ async def _drive_generalist_agent(
             host_tools = [
                 *host_shell_tools(host, write_files if file_tools else None, scratch_root),
                 save_secret_tool(
-                    host, lambda name, value, hosts: store.save(target.username, name, value, hosts), scratch_root
+                    host,
+                    lambda name, value, hosts: store.save(target.username, name, value, hosts),
+                    lambda name: next(
+                        (view.allowed_hosts for view in store.list(target.username) if view.name == name), ()
+                    ),
+                    scratch_root,
                 ),
             ]
             files_prompt = (

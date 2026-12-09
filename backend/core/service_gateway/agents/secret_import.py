@@ -19,7 +19,7 @@ import os
 import signal
 import subprocess
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -127,13 +127,15 @@ def read_command_output(runner: HostCommandRunner, command: str) -> tuple[int, b
 def save_secret_tool(
     runner: HostCommandRunner,
     save: Callable[[str, str, list[str]], Any],
+    hosts_of: Callable[[str], Sequence[str]],
     scratch_root: Path | None = None,
 ) -> dspy.Tool:
     """Build ``save_secret_from_command`` for a Mac chat's host shell.
 
     Args:
         runner: The chat's host runner.
-        save: Saves ``(name, value, allowed_hosts)`` on the user's account.
+        save: Saves ``(name, value, allowed_hosts)`` on the user's account; it replaces the secret's hosts.
+        hosts_of: Returns the hosts that the named secret has now, or none when it does not exist.
         scratch_root: For a chat with no folder of the user's, its own folder:
             a command that names a user folder outside it does not run.
 
@@ -177,7 +179,9 @@ def save_secret_tool(
         if len(value.encode("utf-8")) > MAX_SECRET_BYTES:
             return {**failed, "reason": f"The value is larger than {MAX_SECRET_BYTES} bytes."}
         try:
-            save(name, value, clean_allowed_hosts([host]) if host else [])
+            # The save replaces the host list, so a new value keeps the approved hosts, as the Settings form does.
+            hosts = list(dict.fromkeys([*hosts_of(name), *(clean_allowed_hosts([host]) if host else [])]))
+            save(name, value, hosts)
         except DomainError as exc:
             return {**failed, "reason": f"The secret store refused the value ({exc.code})."}
         return {"name": name, "status": "saved", "bytes": len(value.encode("utf-8")), "host": host or None}

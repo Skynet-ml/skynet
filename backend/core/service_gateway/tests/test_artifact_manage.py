@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import Engine
+from sqlalchemy import Engine, create_engine
+from sqlalchemy.orm import Session
 
 from core.service_gateway.agents.artifact_manage import (
     DELETE_ARTIFACTS_TOOL,
@@ -15,7 +18,32 @@ from core.service_gateway.agents.artifact_manage import (
 )
 from core.service_gateway.agents.generalist import _ARTIFACT_TOOLS, _needs_approval
 from core.storage.artifacts import ArtifactNotFoundError, ArtifactStore
-from core.storage.tests.test_artifacts_store import _OTHER, _OWNER, engine  # noqa: F401 - fixture re-export
+from core.storage.models import AgentConversationModel, Base
+from core.storage.tests.test_artifacts_store import _OTHER, _OWNER
+
+
+@pytest.fixture
+def engine(tmp_path: Path) -> Iterator[Engine]:
+    """Yield a file SQLite engine with the full schema and two chats.
+
+    The batch delete runs its deletes in parallel threads. The shared in-memory
+    engine gives them one connection, which fails at random, so each thread here
+    gets its own connection.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+
+    Yields:
+        The engine.
+    """
+    engine = create_engine(f"sqlite:///{tmp_path / 'artifacts.db'}")
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="chat-owner", username=_OWNER, title="t"))
+        session.add(AgentConversationModel(id="chat-other", username=_OTHER, title="t"))
+        session.commit()
+    yield engine
+    engine.dispose()
 
 
 def make(store: ArtifactStore, username: str, conversation_id: str) -> str:
@@ -46,7 +74,7 @@ def call(store: ArtifactStore, ids: list[str], username: str = _OWNER) -> Any:
     return asyncio.run(delete_artifacts_tool(store, username).acall(artifact_ids=ids))
 
 
-def test_batch_delete_reports_each_id(engine: Engine) -> None:  # noqa: F811 - fixture
+def test_batch_delete_reports_each_id(engine: Engine) -> None:
     """The batch deletes the user's artifacts and reports a missing or foreign id as not found."""
     store = ArtifactStore(engine)
     first, second = make(store, _OWNER, "chat-owner"), make(store, _OWNER, "chat-owner")
@@ -66,7 +94,7 @@ def test_batch_delete_reports_each_id(engine: Engine) -> None:  # noqa: F811 - f
     assert store.get(_OTHER, foreign).id == foreign
 
 
-def test_batch_delete_refuses_empty_and_too_many(engine: Engine) -> None:  # noqa: F811 - fixture
+def test_batch_delete_refuses_empty_and_too_many(engine: Engine) -> None:
     """An empty list or a list over the limit deletes nothing."""
     store = ArtifactStore(engine)
     kept = make(store, _OWNER, "chat-owner")
