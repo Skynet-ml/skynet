@@ -5,7 +5,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { useSession } from "next-auth/react";
 import { CaretDown, Check, CircleNotch, PencilSimple, Plus, Trash, X } from "@/shared/ui/icons";
-import { commandKey, TooltipButton } from "@/shared/ui/tooltip-button";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { useLinkedAccount } from "@/shared/hooks/use-linked-account";
 
 import { FOLDER_ICON, FOLDER_OPEN_ICON, fileIcon, type FileIcon } from "@/shared/ui/file-icons";
@@ -724,15 +724,6 @@ function CommentHead({ children }: { children?: React.ReactNode }) {
   );
 }
 
-function KeyHint({ label, keys }: { label: string; keys: string }) {
-  return (
-    <span className="flex items-center gap-2">
-      {label}
-      <span className="text-muted-foreground">{keys}</span>
-    </span>
-  );
-}
-
 /** The open box for a note on one line. "Add comment" (⌘↵) queues it for the agent's next message; Esc closes it. */
 function CommentDraft({
   onSave,
@@ -780,7 +771,7 @@ function CommentDraft({
           />
           <div className="mt-2 grid grid-cols-2 gap-2">
             <TooltipButton
-              tooltip={<KeyHint label={msg("submit.agentic_ide.review.cancel")} keys="Esc" />}
+              tooltip={msg("submit.agentic_ide.review.cancel")}
             >
               <button
                 type="button"
@@ -792,7 +783,7 @@ function CommentDraft({
               </button>
             </TooltipButton>
             <TooltipButton
-              tooltip={<KeyHint label={saveLabel} keys={`${commandKey()}↵`} />}
+              tooltip={saveLabel}
             >
               <button
                 type="button"

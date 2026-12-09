@@ -85,7 +85,7 @@ from ...service_gateway.agents.steering import (
 from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, DRAFT_FILES_FIELD
 from ...service_gateway.embedding_pipeline import queue_conversation_embed
 from ...service_gateway.language_models import usage_by_model_from_history
-from ...storage.models import AgentConversationModel, AgentMessageModel, ChatMediaModel
+from ...storage.models import AgentConversationModel, AgentMessageModel, ChatMediaModel, SetupDraftModel
 from ..agent_engine import engine_agent_model
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..chat_access import may_continue
@@ -632,10 +632,38 @@ def _plain_chat_state(job_store, conversation_id: str | None, browser_state: Wiz
 
     Returns:
         The browser's fields without any source or draft field, with the chat's
-        stored environment from :func:`_chat_environment` on top.
+        stored environment from :func:`_chat_environment` on top. An unbound
+        chat with its own setup draft keeps the browser's fields unchanged.
     """
+    environment = _chat_environment(job_store, conversation_id)
+    if not environment and _has_setup_draft(job_store, conversation_id):
+        # The chat's Setup tab can be closed while its setup lives on: the
+        # browser's fields are then that setup, and dropping the repository
+        # refuses every later setup write as out of order.
+        return browser_state.copy()
     kept = {key: value for key, value in browser_state.items() if key not in _SOURCE_FIELDS}
-    return {**kept, **_chat_environment(job_store, conversation_id)}
+    return {**kept, **environment}
+
+
+def _has_setup_draft(job_store, conversation_id: str | None) -> bool:
+    """Tell whether a chat holds a setup draft that is not deleted.
+
+    Args:
+        job_store: The store whose engine holds the drafts.
+        conversation_id: The chat of the turn; ``None`` for an unsaved chat.
+
+    Returns:
+        True when the chat has a live setup draft.
+    """
+    if not conversation_id:
+        return False
+    with Session(job_store.engine) as session:
+        return (
+            session.query(SetupDraftModel.conversation_id)
+            .filter(SetupDraftModel.conversation_id == conversation_id, SetupDraftModel.deleted.is_(False))
+            .first()
+            is not None
+        )
 
 
 def _chat_environment(job_store, conversation_id: str | None) -> WizardState:

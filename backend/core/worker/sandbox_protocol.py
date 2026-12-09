@@ -8,7 +8,7 @@ bare ``python3 -c`` before it sends the image a request it might not understand.
 # carries the optimizer itself, so this is the only contract the two share; bump
 # it whenever either shape changes, even by an added field: the image silently
 # drops a field its models do not know (``test_sandbox_protocol`` pins the shapes).
-SANDBOX_PROTOCOL = 34
+SANDBOX_PROTOCOL = 35
 
 # Only the current protocol is readable: every older image must be rebuilt. The
 # notes below record what each older protocol added. Protocol 13 added
@@ -103,6 +103,10 @@ SANDBOX_PROTOCOL = 34
 # Protocol 34 (SKY-1145) adds ``antigravity`` to each model config's
 # ``cli_provider`` and to the proposer's ``host_cli``. An image at 33 refuses
 # that value at validation, so the worker reads no image before 34.
+# Protocol 35 changes the ``is_private`` default from False to True. No image
+# reads ``is_private``, so an image at 34 would run the request the same way.
+# The worker still reads only the current protocol, so it reads no image
+# before 35.
 READABLE_PROTOCOLS = frozenset({SANDBOX_PROTOCOL})
 
 # The first protocol whose image writes the run end verdict of ``[outcome]``.

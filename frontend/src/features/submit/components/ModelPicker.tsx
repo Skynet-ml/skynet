@@ -40,6 +40,9 @@ import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { modelProviderSlug } from "@/shared/lib/model-provider";
 import { litellmProviderForByok } from "@/features/billing";
+import { cliLabel } from "@/features/local-runtime";
+import type { CliProvider } from "@/shared/lib/cli-providers";
+import { CliLogo } from "@/shared/ui/cli-logo";
 import { getModelPrivacy } from "@/shared/lib/api";
 import type { CatalogModel, CatalogProvider, ModelDataPolicy } from "@/shared/types/api";
 
@@ -67,6 +70,12 @@ interface ModelPickerProps {
    * subscription CLI can run.
    */
   modelsOverride?: CatalogModel[];
+  /**
+   * The CLI that runs each listed model, on the Mac app's Local side. The
+   * picker then lists the models under their CLI, as the chat's model menu
+   * does, with no OpenRouter rankings: those scores do not apply to a CLI.
+   */
+  cliOf?: ReadonlyMap<string, CliProvider>;
 }
 
 const RANKINGS: ModelRanking[] = ["best_value", "smartest", "fastest"];
@@ -400,6 +409,7 @@ export function ModelPicker({
   byokMode = false,
   byokProviders,
   modelsOverride,
+  cliOf,
 }: ModelPickerProps) {
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
@@ -498,6 +508,16 @@ export function ModelPicker({
   const [ranking, setRanking] = React.useState<ModelRanking>("best_value");
   const prefersReduced = useReducedMotion();
   const ranked = React.useMemo(() => rankModels(filtered, ranking), [filtered, ranking]);
+  // One section per CLI, in the order the CLIs first appear.
+  const cliSections = React.useMemo(() => {
+    if (!cliOf) return null;
+    const sections = new Map<CliProvider, CatalogModel[]>();
+    for (const m of filtered) {
+      const cli = cliOf.get(m.value);
+      if (cli) sections.set(cli, [...(sections.get(cli) ?? []), m]);
+    }
+    return [...sections];
+  }, [cliOf, filtered]);
 
   // A provider can fan out across data centers, so each row names the
   // endpoint it resolves through.
@@ -589,114 +609,155 @@ export function ModelPicker({
           />
         </div>
 
-        <div
-          role="tablist"
-          aria-label={msg("submit.modelpicker.tabs.aria")}
-          className="flex shrink-0 gap-1 border-b border-border/50 px-3 py-2"
-        >
-          {RANKINGS.map((r) => (
-            <button
-              key={r}
-              type="button"
-              role="tab"
-              aria-selected={ranking === r}
-              onClick={() => setRanking(r)}
-              className={cn(
-                "relative min-h-[44px] flex-1 cursor-pointer rounded-md px-2 py-1 text-xs font-medium transition-colors duration-150 lg:min-h-0",
-                ranking === r
-                  ? "text-primary-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {ranking === r && (
-                <motion.span
-                  layoutId="model-picker-ranking-active"
-                  className="absolute inset-0 rounded-md bg-primary-fill"
-                  transition={
-                    prefersReduced
-                      ? { duration: 0 }
-                      : { type: "spring", stiffness: 350, damping: 28 }
-                  }
-                />
-              )}
-              <span className="relative">{msg(RANKING_LABEL_KEYS[r])}</span>
-            </button>
-          ))}
-        </div>
-
-        {/* Keyed so a new tab starts at the top: each list is sorted
-            best-first, and a kept scroll offset hid the best models. */}
-        <motion.div
-          key={ranking}
-          initial={prefersReduced ? false : { opacity: 0, y: 6 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.18, ease: "easeOut" }}
-          className="max-h-60 min-h-0 flex-1 overflow-y-auto pb-1"
-        >
-          {ranked.length === 0 ? (
-            <div className="px-3 py-8 text-center text-xs text-muted-foreground">
-              {msg("auto.features.submit.components.modelpicker.3")}
-            </div>
-          ) : (
-            <ColumnHeader ranking={ranking} />
-          )}
-          {ranked.map((m, i) => (
-            <div
-              key={`${m.provider}:${m.data_center ?? ""}:${m.value}`}
-              className={cn(
-                "flex items-center transition-colors hover:bg-accent/70",
-                isSelected(m) && "bg-accent/50",
-              )}
-            >
+        {cliSections ? (
+          <div className="max-h-60 min-h-0 flex-1 overflow-y-auto pb-1">
+            {cliSections.length === 0 && (
+              <div className="px-3 py-8 text-center text-xs text-muted-foreground">
+                {msg("auto.features.submit.components.modelpicker.3")}
+              </div>
+            )}
+            {cliSections.map(([cli, rows]) => (
+              <div key={cli} role="group" aria-label={cliLabel(cli)}>
+                <div className="sticky top-0 z-10 flex items-center gap-2 bg-background px-3 pb-1.5 pt-3 text-sm font-semibold text-foreground">
+                  <CliLogo cli={cli} size={16} />
+                  <span dir="ltr">{cliLabel(cli)}</span>
+                </div>
+                {rows.map((m) => (
+                  <button
+                    key={m.value}
+                    type="button"
+                    onClick={() => commit(m)}
+                    className={cn(
+                      "flex min-h-[44px] w-full items-center gap-2 px-3 py-1.5 text-start text-sm transition-colors hover:bg-accent/70 lg:min-h-0",
+                      isSelected(m) && "bg-accent/50",
+                    )}
+                    role="option"
+                    aria-selected={isSelected(m)}
+                  >
+                    <ProviderLogo slug={modelProviderSlug(m.value)} size={14} />
+                    <span className="min-w-0 flex-1 truncate text-[0.8125rem]" dir="ltr">
+                      {m.display_name || m.label}
+                    </span>
+                    <Check
+                      className={cn("size-3.5 shrink-0", isSelected(m) ? "opacity-100" : "opacity-0")}
+                    />
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <>
+          <div
+            role="tablist"
+            aria-label={msg("submit.modelpicker.tabs.aria")}
+            className="flex shrink-0 gap-1 border-b border-border/50 px-3 py-2"
+          >
+            {RANKINGS.map((r) => (
               <button
+                key={r}
                 type="button"
-                onClick={() => commit(m)}
-                title={providerLabel(m)}
+                role="tab"
+                aria-selected={ranking === r}
+                onClick={() => setRanking(r)}
                 className={cn(
-                  "flex min-h-[44px] min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-start text-sm lg:min-h-0",
-                  !m.available && "opacity-60",
+                  "relative min-h-[44px] flex-1 cursor-pointer rounded-md px-2 py-1 text-xs font-medium transition-colors duration-150 lg:min-h-0",
+                  ranking === r
+                    ? "text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground",
                 )}
-                role="option"
-                aria-selected={isSelected(m)}
               >
-                {rankMeasure(m, ranking) === null ? (
-                  <span className="w-5 shrink-0" aria-hidden="true" />
-                ) : (
-                  <RankBadge rank={i + 1} />
+                {ranking === r && (
+                  <motion.span
+                    layoutId="model-picker-ranking-active"
+                    className="absolute inset-0 rounded-md bg-primary-fill"
+                    transition={
+                      prefersReduced
+                        ? { duration: 0 }
+                        : { type: "spring", stiffness: 350, damping: 28 }
+                    }
+                  />
                 )}
-                <ProviderLogo slug={modelProviderSlug(m.value)} size={14} />
-                <span className="flex min-w-0 flex-1 flex-col" dir="ltr">
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <span className="truncate text-[0.8125rem]">{m.display_name || m.label}</span>
-                    {showRetention && dataPolicy === "zdr" && m.zero_retention === false && (
-                      <MicroPill
-                        className="bg-[var(--warning-dim)] text-[var(--warning)]"
-                        title={msg("submit.modelpicker.zdr_unavailable")}
-                        aria-label={msg("submit.modelpicker.zdr_unavailable")}
-                        role="img"
-                      >
-                        <Warning className="size-2.5" aria-hidden="true" />
-                      </MicroPill>
+                <span className="relative">{msg(RANKING_LABEL_KEYS[r])}</span>
+              </button>
+            ))}
+          </div>
+
+          {/* Keyed so a new tab starts at the top: each list is sorted
+              best-first, and a kept scroll offset hid the best models. */}
+          <motion.div
+            key={ranking}
+            initial={prefersReduced ? false : { opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.18, ease: "easeOut" }}
+            className="max-h-60 min-h-0 flex-1 overflow-y-auto pb-1"
+          >
+            {ranked.length === 0 ? (
+              <div className="px-3 py-8 text-center text-xs text-muted-foreground">
+                {msg("auto.features.submit.components.modelpicker.3")}
+              </div>
+            ) : (
+              <ColumnHeader ranking={ranking} />
+            )}
+            {ranked.map((m, i) => (
+              <div
+                key={`${m.provider}:${m.data_center ?? ""}:${m.value}`}
+                className={cn(
+                  "flex items-center transition-colors hover:bg-accent/70",
+                  isSelected(m) && "bg-accent/50",
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={() => commit(m)}
+                  title={providerLabel(m)}
+                  className={cn(
+                    "flex min-h-[44px] min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-start text-sm lg:min-h-0",
+                    !m.available && "opacity-60",
+                  )}
+                  role="option"
+                  aria-selected={isSelected(m)}
+                >
+                  {rankMeasure(m, ranking) === null ? (
+                    <span className="w-5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <RankBadge rank={i + 1} />
+                  )}
+                  <ProviderLogo slug={modelProviderSlug(m.value)} size={14} />
+                  <span className="flex min-w-0 flex-1 flex-col" dir="ltr">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate text-[0.8125rem]">{m.display_name || m.label}</span>
+                      {showRetention && dataPolicy === "zdr" && m.zero_retention === false && (
+                        <MicroPill
+                          className="bg-[var(--warning-dim)] text-[var(--warning)]"
+                          title={msg("submit.modelpicker.zdr_unavailable")}
+                          aria-label={msg("submit.modelpicker.zdr_unavailable")}
+                          role="img"
+                        >
+                          <Warning className="size-2.5" aria-hidden="true" />
+                        </MicroPill>
+                      )}
+                    </span>
+                    {m.data_center && (
+                      <span className="truncate text-[0.6875rem] text-muted-foreground">
+                        {providerLabel(m)}
+                      </span>
                     )}
                   </span>
-                  {m.data_center && (
-                    <span className="truncate text-[0.6875rem] text-muted-foreground">
-                      {providerLabel(m)}
-                    </span>
-                  )}
+                  <RankScore model={m} ranking={ranking} />
+                  <Check
+                    className={cn("size-3.5 shrink-0", isSelected(m) ? "opacity-100" : "opacity-0")}
+                  />
+                </button>
+                <span className={LINKS_COL}>
+                  <ModelDetailsTip model={m} />
+                  <AaLinkTip url={m.artificial_analysis_url} />
                 </span>
-                <RankScore model={m} ranking={ranking} />
-                <Check
-                  className={cn("size-3.5 shrink-0", isSelected(m) ? "opacity-100" : "opacity-0")}
-                />
-              </button>
-              <span className={LINKS_COL}>
-                <ModelDetailsTip model={m} />
-                <AaLinkTip url={m.artificial_analysis_url} />
-              </span>
-            </div>
-          ))}
-        </motion.div>
+              </div>
+            ))}
+          </motion.div>
+          </>
+        )}
       </PopoverContent>
     </Popover>
   );

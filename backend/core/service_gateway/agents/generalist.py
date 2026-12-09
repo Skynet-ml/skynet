@@ -1082,7 +1082,9 @@ class _ApprovalGatedTool:
                 )
                 if order_error is None and self._tool_name == "update_wizard_state":
                     # The dedup drops fields this turn already wrote, so the
-                    # order check must see those writes.
+                    # order check must see those writes. It counts only writes
+                    # that landed: a later write of the same reply can still be
+                    # refused or declined, and would leave Inputs with no Task.
                     order_error = validate_wizard_patch_order(
                         kwargs, cast(WizardState, {**self._wizard_state, **self._authoring_flag.wizard_patch})
                     )
@@ -1550,6 +1552,12 @@ class WizardState(TypedDict, total=False):
     repo_created_by_skynet: bool
     # Whether the user linked a GitHub account; absent while the wizard does not know yet.
     github_connected: bool
+    # The client's reach check of ``repository``: "checking", "ok" (verified), "unchecked" (the host
+    # gave no answer, so the run may go unverified) or "unverified".
+    # Only the client can call the host as the user, so the backend trusts it; absent from older clients.
+    repo_check: str
+    # The repository that ``repo_check`` judged; a different ``repository`` means the check is stale.
+    repo_checked: str
     data_mode: str
     dataset_ready: bool
     # The loaded table's columns, so the Data screen's agent can name them in ``set_column_roles``.
@@ -1768,6 +1776,50 @@ def _task_ready(state: WizardState) -> bool:
         return False
     source = "repo_path" if state.get("repo_provider") == LOCAL_REPO_PROVIDER else "repository"
     return bool(str(state.get(source) or "").strip())
+
+
+def _repo_check_pending(state: WizardState) -> bool:
+    """Tell whether the client's repository check of ``repository`` has not ended yet.
+
+    Args:
+        state: The wizard snapshot with this turn's writes merged in.
+
+    Returns:
+        True while the check runs, or while it judged another repository.
+    """
+    repository = str(state.get("repository") or "").strip()
+    check = state.get("repo_check")
+    if state.get("repo_provider") == LOCAL_REPO_PROVIDER or not repository or not check:
+        return False
+    # A repository this turn wrote has no check yet: the client checks it after the patch lands.
+    return check == "checking" or str(state.get("repo_checked") or "").strip() != repository
+
+
+def _repo_check_problem(state: WizardState) -> str | None:
+    """Name what the client's repository check holds back on the Task step.
+
+    Args:
+        state: The wizard snapshot with this turn's writes merged in.
+
+    Returns:
+        An English line to fix, or None when the check passed, is absent, or does not apply.
+    """
+    repository = str(state.get("repository") or "").strip()
+    check = state.get("repo_check")
+    if state.get("repo_provider") == LOCAL_REPO_PROVIDER or not repository or not check:
+        return None
+    if _repo_check_pending(state):
+        return (
+            f"Skynet is still checking that it can reach the repository {repository}. The check ends only after "
+            "this turn, so do not try again now: end the turn, and tell the user that Continue works once the "
+            "check passes"
+        )
+    if check == "unverified":
+        return (
+            f"Skynet could not verify the repository {repository}: it does not exist, or Skynet's access cannot see it. "
+            "Ask the user to fix the name, or to connect the account that can see it"
+        )
+    return None
 
 
 def _dataset_ready(state: WizardState) -> bool:
@@ -2035,7 +2087,9 @@ def validate_wizard_screen(
 # agent can see what is already there: the budget is stored as cents, and the
 # metric screen needs the task and the data its code runs on.
 _SCREEN_SNAPSHOT_EXTRAS: dict[str, frozenset[str]] = {
-    "artifact": frozenset({"task_objective", "github_connected", "repo_provider", "repo_path", "env_secret_clashes"}),
+    "artifact": frozenset(
+        {"task_objective", "github_connected", "repo_provider", "repo_path", "env_secret_clashes", "repo_check"}
+    ),
     "source": frozenset(
         {"task_objective", "dataset_ready", "dataset_columns", "dataset_case_count", "input_fields", "expected_field"}
     ),
@@ -2326,9 +2380,20 @@ def _screen_problems(screen: str, state: WizardState) -> list[str]:
     if screen == "brief" and not str(state.get("task_objective") or "").strip():
         return ["task_objective is empty"]
     if screen == "artifact" and not _task_ready(state):
+        # Name every missing field: a refusal that names only the repository
+        # sent the agent to re-ask for a repo it had set, while the empty
+        # objective was the real block.
+        problems = []
+        if not str(state.get("task_objective") or "").strip():
+            problems.append("task_objective is empty")
         if state.get("repo_provider") == LOCAL_REPO_PROVIDER:
-            return ["repo_path must name the local folder; the user picks it in the app"]
-        return ["repository must be set as owner/name"]
+            if not str(state.get("repo_path") or "").strip():
+                problems.append("repo_path must name the local folder; the user picks it in the app")
+        elif not str(state.get("repository") or "").strip():
+            problems.append("repository must be set as owner/name")
+        return problems
+    if screen == "artifact" and (repo_problem := _repo_check_problem(state)):
+        return [repo_problem]
     if screen == "source" and not _inputs_ready(state):
         return ["data_mode must be set, and pairs need a dataset attached"]
     if screen in ("plan", "models") and not _model_ready(state):
@@ -2388,7 +2453,7 @@ def _limit_below_floor(state: WizardState) -> str | None:
     patch = cast(dict[str, Any], state)
     if "spending_limit_usd" in patch:
         dollars = patch["spending_limit_usd"]
-        limit = None if dollars is None else round(float(dollars) * 100)
+        limit = None if not dollars else round(float(dollars) * 100)
     else:
         limit = state.get("max_cost_cents")
     if limit is None or limit >= floor:
@@ -2513,7 +2578,9 @@ def screen_turn_guard(
         if turn.end_refused or turn.screen_moved or turn.asked or any(mark in reply for mark in _QUESTION_MARKS):
             return None
         current = cast(WizardState, {**state, **turn.wizard_patch})
-        problems = _screen_problems(screen, current)
+        # A repository check ends only after the turn, so no question can settle it.
+        pending = _repo_check_problem(current) if _repo_check_pending(current) else None
+        problems = [problem for problem in _screen_problems(screen, current) if problem != pending]
         issue = str(state.get("screen_issue") or "").strip()
         # The issue predates this turn's writes, and a write to this screen can
         # fix it (a lower limit fixes "limit above balance"); drop it then. A
@@ -2786,7 +2853,11 @@ def _continue_refusal(state: WizardState, turn: _TurnAuthoringFlag, note: str | 
         The refusal the agent reads, or ``None`` when the move can go.
     """
     screen = str(state.get("wizard_screen") or "")
-    problems = _screen_problems(screen, cast(WizardState, {**state, **turn.wizard_patch}))
+    current = cast(WizardState, {**state, **turn.wizard_patch})
+    problems = _screen_problems(screen, current)
+    # "Try again" would loop: the repository check ends only after this turn.
+    if _repo_check_pending(current) and problems == [_repo_check_problem(current)]:
+        return "Can't continue in this turn: " + problems[0] + "."
     issue = str(state.get("screen_issue") or "").strip()
     # The wizard's own check ran on the turn-start values; once this turn
     # wrote fields it is stale, and the backend checks above stand alone.
@@ -3243,7 +3314,8 @@ The wizard screen on view:
   setup holds the user's work: ask the user if the copy may replace it,
   and send ``replace=true`` only after a yes. The setup opens in this
   chat's Setup tab and nothing runs yet, so write no wizard field in this
-  turn. End the turn with one short line that the setup is open.
+  turn: its first screen then gives you a turn of its own to fill it. End
+  the turn with one short line that the setup is open.
 * Launching: when the user asks to run, start or launch the setup in this
   chat's Setup tab, call ``launch_optimization``. It spends the user's
   balance, so it asks the user first. When it returns
@@ -3401,7 +3473,7 @@ Capabilities worth knowing about:
   task_objective, task_background,
   repository, data_mode, staged_dataset_id, split_fractions, shuffle, seed,
   optimizer_choice, model_config (task model), reflection_model_config,
-  plus spending_limit_usd (dollars; send null to remove the limit).
+  plus spending_limit_usd (dollars; send 0 to remove the limit).
   Supply only the fields you want to change; everything else is left
   alone. Do NOT patch ``run_code`` / ``metric_code`` here — they are
   written on the wizard's Metric screen, where they are checked (see below).
@@ -3450,10 +3522,11 @@ Capabilities worth knowing about:
   patch ``reflection_model_config`` in the SAME ``update_wizard_state``
   call as ``model_config`` — typically mirroring the same ``name``.
 * Run and metric code: NEVER hand-write ``run_code`` or
-  ``metric_code`` here. The wizard's Metric screen holds a code editor
-  and its agent, which writes the code and runs the validity check. When
-  the code is missing or the user wants it changed, send them to the
-  Metric screen; the code lands in your next turn's
+  ``metric_code`` here. The wizard's Metric screen holds a code editor,
+  and you get the tools that write the code and run the validity check
+  while the Setup tab is open on that screen. When the code is missing
+  or the user wants it changed, ask the user to open the Setup tab on
+  the Metric step (there is no separate agent); the code lands in your next turn's
   ``wizard_state`` (``run_code`` + ``metric_code``).
 * Logs: ``get_job_logs`` returns the log trail when the user is
   debugging a failed run.
@@ -3471,9 +3544,9 @@ Capabilities worth knowing about:
   targeted question (in ``reply_language``) to fill the single biggest
   gap. When nothing is missing, tell the user to press the wizard's Run
   button.
-* Run privacy: runs are private by default (excluded from public
-  Explore). Set ``is_private`` to false via update_wizard_state ONLY
-  when the user explicitly asks to make the run public.
+* Run privacy: runs are private by default (not listed in Explore).
+  Set ``is_private`` to false via update_wizard_state only when the
+  user asks for a public run, and say so in the reply.
 * Artifacts: an artifact is a page in the user's workspace, made with
   ``create_artifact`` and shown next to the chat. Make one for content
   the user reads or uses again and that is longer than about 15 lines:
@@ -3868,7 +3941,8 @@ _ASK_FOR_BUDGET = (
     "much they want to spend: give the minimum (``spending_floor_cents``, what the run needs to "
     "start; it spends up to the limit and stops there with its best version) and their balance from ``get_wallet_for_agent``, and wait for the answer before setting it "
     "or continuing. Never set it below that "
-    "minimum; if the user wants less, say the run needs at least that. Once the user names an amount at or "
+    "minimum; if the user wants less, say the run needs at least that. If the user wants no limit, send "
+    "``spending_limit_usd`` 0. Once the user names an amount at or "
     "above the minimum, set it and call ``continue_to_next_screen`` in the same turn; do not ask whether to "
     "continue."
 )
@@ -3946,14 +4020,21 @@ SCREEN_FOCUS: dict[str, str] = {
         "is not linked. You create new repositories only on GitHub; on GitLab or Bitbucket, tell the user to use "
         "Create a new repository on this screen. "
         "When ``repo_provider`` is ``github`` or absent and ``github_connected`` is true, find the repository the user names with "
-        "``list_github_repositories`` (pass its name as ``search``) and copy its ``full_name``. The search "
+        "``list_github_repositories`` (pass its name as ``search``) and copy its ``full_name``; do this also "
+        "when the user types the full ``owner/name``. When the listing does not have it, tell the user that "
+        "the repository does not exist or Skynet's GitHub access cannot see it, and do not set it. The search "
         "matches words in the name and the description. When it finds nothing, or the user describes the "
         'repository ("my CV site") instead of naming it, call it with no ``search`` and choose by name and '
         "description; ask the user when more than one fits. When the user has no repository for this task, "
         "offer to create one with ``create_github_repository`` (a ``name`` the user agrees to and the "
         "``objective`` from ``task_objective``); the user approves it, and the wizard selects the new "
         "repository. When ``github_connected`` is false, tell the user to link GitHub with the Connect "
-        "GitHub button on this screen; never ask for a token.\n"
+        "GitHub button on this screen; never ask for a token. "
+        "Say that Skynet verified the repository only when ``repo_check`` is ``ok``. When it is ``unchecked``, "
+        "the app could not check the repository (for example a rate limit or a host error): the run can go, "
+        "but never say that the repository is verified.\n"
+        "* A run checks out the repository's default branch; the wizard has no branch setting. When the "
+        "user names another branch, say so, and say they can make that branch the default on GitHub.\n"
         "* Before you describe the repository, read its root with ``list_repo_folder`` (it shows the README "
         "and the manifest) and any other file with ``read_repo_file``; describe only what you read."
     ),

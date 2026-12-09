@@ -115,7 +115,7 @@ entry = "serve.py:serve"
 - `scorer.metric_code`는 `score(repo_path, case, output=None)`를 정의합니다. `output`은 `[run]` 엔트리가 케이스에 대해 반환한 값입니다. `ascent.toml` 탭은 예시 리포지토리의 `[run]` 엔트리를 보여 줍니다. `scorer.model`은 코드와 채점기가 모델 게이트웨이를 통해 호출할 수 있는 모델입니다.
 - `strategy.mode`는 `auto`(기본값) 또는 `single`입니다. `single`이면 `strategy.engine`을 `GET /blackbox/engines`가 반환한 엔진 이름 하나로 설정합니다.
 - `max_cost_cents`는 이 실행의 지출 한도이며 단위는 미국 센트입니다.
-- `is_private`의 기본값은 `false`입니다. 실행을 비공개로 유지하려면 `true`로 설정합니다.
+- `is_private`의 기본값은 `true`입니다. 실행을 공개하려면 `false`로 설정합니다.
 
 `metric_code`의 규칙은 [지표와 채점기](/docs/concepts/scorers)를 읽어 보세요.
 

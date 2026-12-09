@@ -3,11 +3,15 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 const unifiedRunUrl = new URL("../../../shared/types/unified-run.ts", import.meta.url).href;
+const secretHostsUrl = new URL("../../../shared/lib/secret-hosts.ts", import.meta.url).href;
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "@/shared/types/unified-run") {
       return { shortCircuit: true, url: unifiedRunUrl };
+    }
+    if (specifier === "@/shared/lib/secret-hosts") {
+      return { shortCircuit: true, url: secretHostsUrl };
     }
     return nextResolve(specifier, context);
   },
@@ -18,6 +22,7 @@ const {
   budgetShortfall,
   chosenLimit,
   limitCleared,
+  limitAboveBalance,
   limitHoldsContinue,
   limitMissing,
   localRunUncapped,
@@ -29,6 +34,21 @@ const { WIZARD_V2_STEPS, initialWizardV2State, withLevel, wizardSteps } = await 
 );
 
 const floor = 119;
+
+test("the run holds while the balance is lower than the spending limit, with both amounts", () => {
+  const over = (limit: number | null, balance: number | null, uncapped = false) =>
+    limitAboveBalance({ uncapped, limit, balance });
+
+  assert.deepEqual(over(5000, 1200), { limit: 5000, balance: 1200 });
+  assert.equal(over(5000, 5000), null);
+  assert.equal(over(5000, 9000), null);
+  // A limit of 0 means no limit, so there is nothing to compare.
+  assert.equal(over(0, 0), null);
+  assert.equal(over(5000, 1200, true), null);
+  // An unset limit or a balance that has not loaded holds nothing here.
+  assert.equal(over(null, 1200), null);
+  assert.equal(over(5000, null), null);
+});
 
 test("a capped run falls short under the floor and is clear at it", () => {
   const capped = (limit: number | null) =>

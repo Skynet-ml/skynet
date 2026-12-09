@@ -607,6 +607,19 @@ def test_an_unbound_chat_drops_the_stale_setup_source() -> None:
     assert _plain_chat_state(store, None, _STALE_SETUP) == {"github_connected": True}
 
 
+def test_an_unbound_chat_with_its_own_setup_keeps_the_setup_source() -> None:
+    """A closed Setup tab sends no screen; the chat's live setup draft still keeps its repository."""
+    _, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"), ("c-2", "alice"))
+    with store._session_factory() as session:
+        session.add(SetupDraftModel(username="alice", conversation_id="c-1", left_at=1, draft_values={}))
+        session.add(SetupDraftModel(username="alice", conversation_id="c-2", left_at=1, draft_values={}, deleted=True))
+        session.commit()
+
+    assert _plain_chat_state(store, "c-1", _STALE_SETUP) == _STALE_SETUP
+    assert _plain_chat_state(store, "c-2", _STALE_SETUP) == {"github_connected": True}
+
+
 def test_a_bound_chat_uses_only_its_own_repository_and_branch() -> None:
     """A chat on a repository's default branch gets no stale branch or draft base from the setup."""
     _, store = _client(_ALICE)

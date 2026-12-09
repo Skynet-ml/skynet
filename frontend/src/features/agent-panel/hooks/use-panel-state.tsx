@@ -2,6 +2,8 @@
 
 import * as React from "react";
 
+import { workspaceKey, type ChatWorkspace } from "../lib/chat-workspace";
+
 interface PanelState {
   /** Element the chat renders into while a surface (the /chat page, the wizard) hosts it. */
   panelDock: HTMLElement | null;
@@ -19,6 +21,10 @@ interface PanelState {
     busyIds: ReadonlySet<string>,
     waitingIds: ReadonlySet<string>,
   ) => void;
+  /** The repository or folder of the chat on view, for the pane's Files tab. */
+  chatWorkspace: ChatWorkspace | null;
+  /** The panel reports the shown chat's workspace here. */
+  reportWorkspace: (workspace: ChatWorkspace | null) => void;
 }
 
 const NO_CHATS: ReadonlySet<string> = new Set();
@@ -68,6 +74,20 @@ export function GeneralistPanelProvider({ children }: { children: React.ReactNod
     [],
   );
 
+  const [chatWorkspace, setChatWorkspace] = React.useState<ChatWorkspace | null>(null);
+  // The panel builds a new object on each render; keep the old one while it names the same place.
+  const reportWorkspace = React.useCallback((workspace: ChatWorkspace | null) => {
+    setChatWorkspace((prev) =>
+      prev === workspace ||
+      (prev &&
+        workspace &&
+        workspaceKey(prev) === workspaceKey(workspace) &&
+        (prev.branch ?? null) === (workspace.branch ?? null))
+        ? prev
+        : workspace,
+    );
+  }, []);
+
   const value = React.useMemo<PanelState>(
     () => ({
       panelDock,
@@ -76,8 +96,10 @@ export function GeneralistPanelProvider({ children }: { children: React.ReactNod
       busyChatIds: chats.busyIds,
       waitingChatIds: chats.waitingIds,
       reportChats,
+      chatWorkspace,
+      reportWorkspace,
     }),
-    [panelDock, registerPanelDock, chats, reportChats],
+    [panelDock, registerPanelDock, chats, reportChats, chatWorkspace, reportWorkspace],
   );
 
   return <PanelContext.Provider value={value}>{children}</PanelContext.Provider>;

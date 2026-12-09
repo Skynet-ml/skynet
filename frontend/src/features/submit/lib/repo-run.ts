@@ -9,6 +9,7 @@
 import type { LocalEnvStatus } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
 import type { MessageKey } from "@/shared/lib/generated/ui-catalog";
+import { secretHostMatches } from "@/shared/lib/secret-hosts";
 import type { BlackboxEngineId, BlackboxRunRequest, BlackboxScorer, ModelConfig } from "@/shared/types/api";
 import type { HardeningJob, HardeningStatus } from "@/shared/types/hardening";
 import { prepareModelConfig } from "./model-config";
@@ -178,9 +179,8 @@ function savedServiceSecrets(
     const secret = byName.get(name);
     if (!secret || typed.has(name)) return [];
     const approved = secret.allowed_hosts ?? [];
-    const match =
-      approved.find((entry) => entry === host) ??
-      approved.find((entry) => entry.startsWith("*.") && host.endsWith(entry.slice(1)));
+    // An exact entry wins over a suffix or regex entry that also covers the host.
+    const match = approved.find((entry) => entry === host) ?? approved.find((entry) => secretHostMatches(host, entry));
     return match ? [{ name, saved_secret_id: secret.id, allowed_hosts: [match] }] : [];
   });
 }

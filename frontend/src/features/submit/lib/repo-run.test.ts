@@ -572,6 +572,22 @@ test("a saved secret approved for a *.suffix goes to a host under it with that a
   ]);
 });
 
+test("a saved secret approved by a re: entry goes only to a host the regex matches in full", () => {
+  const state = repoState();
+  state.workspace.files = { ...state.workspace.files, "ascent.toml": SERVICES_TOML };
+  state.task.repo = { ...state.task.repo!, secrets: [] };
+  const savedSecrets = [
+    { id: "sec-maps", name: "MAPS_KEY", allowed_hosts: ["api.example.com", "re:[a-z]+\\.googleapis\\.com"] },
+    // A partial match is not enough: the regex must cover the whole host.
+    { id: "sec-search", name: "SEARCH_KEY", allowed_hosts: ["re:search\\.example\\.org"] },
+  ];
+  const request = repoRunRequest(state, { ...options, savedSecrets });
+  assert.ok(request);
+  assert.deepEqual((request.target as { repo: { secrets?: unknown } }).repo.secrets, [
+    { name: "MAPS_KEY", saved_secret_id: "sec-maps", allowed_hosts: ["re:[a-z]+\\.googleapis\\.com"] },
+  ]);
+});
+
 test("a repository run with no saved secret for its services sends only the typed ones", () => {
   const state = repoState();
   state.workspace.files = { ...state.workspace.files, "ascent.toml": SERVICES_TOML };
@@ -608,6 +624,10 @@ test("the task step names what a repository secret still lacks", () => {
     assert.equal(withSecrets([{ ...ok, allowedHosts: wide }]), "submit.v2.repo.issue.secret_hosts", wide);
   }
   assert.equal(withSecrets([{ ...ok, allowedHosts: "https://api.example.com" }]), "submit.v2.repo.issue.secret_hosts");
+  assert.equal(withSecrets([{ ...ok, allowedHosts: "api.example.com re:(eu|us)-api\\.example\\.com" }]), null);
+  for (const regex of ["re:.*", "re:.+", "re:(a+)+\\.example\\.com", "re:api[\\.example\\.com"]) {
+    assert.equal(withSecrets([{ ...ok, allowedHosts: regex }]), "submit.v2.repo.issue.secret_hosts", regex);
+  }
   const hosts = (n: number) => Array.from({ length: n }, (_, i) => `h${i}.example.com`).join(",");
   assert.equal(withSecrets([{ ...ok, allowedHosts: hosts(20) }]), null);
   assert.equal(withSecrets([{ ...ok, allowedHosts: hosts(21) }]), "submit.v2.repo.issue.secret_hosts");
@@ -648,6 +668,7 @@ test("a draft with a blank secret value still gives the metric step its reposito
 
 test("allowed hosts lose every trailing dot, as the server's rstrip does", () => {
   assert.deepEqual(parseAllowedHosts("api.example.com.., *.Example.COM."), ["api.example.com", "*.example.com"]);
+  assert.deepEqual(parseAllowedHosts("re:API\\d{1,3}\\.example\\.com,"), ["re:API\\d{1,3}\\.example\\.com"]);
 });
 
 test("a repository run sends the draft's repository files and omits them when there are none", () => {

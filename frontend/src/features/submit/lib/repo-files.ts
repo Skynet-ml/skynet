@@ -1,7 +1,7 @@
 /**
- * A repository run's checkout, shown read-only in the IDE's explorer beside
- * metric.py. The run clones the repository at the chosen commit, so an edit
- * made here would never reach it: the files can be opened, not changed.
+ * A repository run's checkout, shown read-only in the agentic IDE's Files tab.
+ * The run clones the repository at the chosen commit, so the files can be
+ * opened, not changed in place.
  */
 
 /** One file or folder of the repository tree, as the GitHub listing returns it. */
@@ -13,7 +13,7 @@ export interface RepoEntry {
 /** Why a repository file has no text to show. */
 type RepoReadIssue = "binary" | "too_large" | "missing";
 
-/** What the workbench needs to browse a repository: its folder name, its tree, and lazy reads. */
+/** What the IDE needs to browse a repository: its folder name, its tree, and lazy reads. */
 export interface RepoSource {
   /** The explorer folder the repository shows under. */
   folder: string;

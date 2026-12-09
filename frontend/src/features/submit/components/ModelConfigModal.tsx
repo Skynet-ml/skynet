@@ -456,6 +456,7 @@ export function ModelConfigModal({
               modelsOverride={
                 remote ? ((mode === "byok" ? byokModels : catalogModels) ?? []) : subscriptionModels
               }
+              cliOf={localMode ? cliModels?.cliOf : undefined}
               placeholder={msg("auto.features.submit.components.modelconfigmodal.literal.3")}
             />
           </div>

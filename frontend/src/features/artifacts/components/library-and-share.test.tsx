@@ -156,6 +156,7 @@ afterEach(() => {
 
 const { createRoot } = await import("react-dom/client");
 const { PaneHost } = await import("./PaneHost");
+const { openPaneTab } = await import("../tabs/registry");
 const { LibraryList, libraryErrorText } = await import("./LibraryList");
 const { ShareNotice } = await import("./ShareNotice");
 const { SetupStage, setupLines } = await import("./SetupStage");
@@ -177,6 +178,14 @@ async function mount(node: React.ReactNode) {
   await act(async () => root.render(<TooltipProvider>{node}</TooltipProvider>));
   await flush();
   await flush();
+  // Tabs open on request, as in Codex: open the Library tab, then go back to the New tab page.
+  if (openPaneTab({ kind: "library", ref: null, preview: false })) {
+    await flush();
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>(`[aria-label="${msg("artifacts.new_tab")}"]`)?.click(),
+    );
+    await flush();
+  }
   return {
     host,
     unmount: async () => {
@@ -264,15 +273,18 @@ void it("names a rate limit with its wait, a missing item, and any other failure
   assert.equal(libraryErrorText(new Error("x")), msg("artifacts.library.failed"));
 });
 
-void it("always shows the Artifacts tab as a fixed tab, also with an empty library", async () => {
+void it("shows the Artifacts tab as a closable tab, also with an empty library", async () => {
   const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
   const tab = libraryTab(view.host);
   assert.ok(tab);
-  assert.equal(
-    tab.parentElement?.getAttribute("role"),
-    "group",
-    "a fixed tab has no close button beside it",
+  const close = button(
+    formatMsg("artifacts.close_tab", { title: msg("artifacts.library.tab") }),
+    tab.parentElement!,
   );
+  assert.ok(close, "an opened tab has a close button beside it, as in Codex");
+  await act(async () => close.click());
+  await flush();
+  assert.equal(libraryTab(view.host), undefined);
   await view.unmount();
 });
 

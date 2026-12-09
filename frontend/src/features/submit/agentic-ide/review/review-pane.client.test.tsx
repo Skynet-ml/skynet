@@ -156,7 +156,6 @@ void test("the Last turn source shows only the files the agent's last turn chang
       onEdit={noop}
       onOpenFile={noop}
       comments={[]}
-      onHide={noop}
     />
   );
   const solo = await mount(pane(null));
@@ -227,7 +226,6 @@ void test("under Last turn a file shows only the turn's own change, with no line
         onOpenFile={noop}
         comments={[{ id: "c1", path: "a.py", line: 1, text: "draft note" }]}
         onComment={noop}
-        onHide={noop}
       />
     </SessionProvider>,
   );
@@ -259,44 +257,6 @@ void test("under Last turn a file shows only the turn's own change, with no line
   await pane.unmount();
 });
 
-void test("the open tabs list shows each open tab and selects it", async () => {
-  const files = [
-    { path: "src/a.py", before: "x = 1\n", after: "x = 2\n" },
-    { path: "src/b.py", before: "y\n", after: "y\n" },
-  ];
-  const pane = await mount(
-    <ReviewPane
-      files={files}
-      request={null}
-      readOnly={false}
-      onEdit={noop}
-      onOpenFile={noop}
-      comments={[]}
-      onHide={noop}
-    />,
-  );
-  // Only Changes is open: a list of one tab adds nothing.
-  assert.equal(byLabel(pane.container, "Open tabs").length, 0);
-  await click(byLabel(pane.container, "Open in tab")[0]!);
-  const list = byLabel(pane.container, "Open tabs")[0]!;
-  await openMenu(list);
-  const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((el) =>
-    el.textContent?.trim(),
-  );
-  assert.deepEqual(items, ["Changes", "a.py"]);
-  // Only the file path reads left to right; "Changes" follows the UI direction.
-  assert.deepEqual(
-    [...document.querySelectorAll<HTMLElement>('[role="menuitem"] span.truncate')].map((el) =>
-      el.getAttribute("dir"),
-    ),
-    [null, "ltr"],
-  );
-  await click(menuItem("Changes")!);
-  const selected = pane.container.querySelector('[role="tab"][aria-selected="true"]');
-  assert.equal(selected?.textContent?.trim(), "Changes");
-  await pane.unmount();
-});
-
 void test("a deleted draft file lists struck through, and Restore takes the delete back", async () => {
   const restored: string[] = [];
   let setBusy: (busy: boolean) => void = noop;
@@ -317,7 +277,6 @@ void test("a deleted draft file lists struck through, and Restore takes the dele
           setDeleted((d) => d.filter((other) => other !== path));
         }}
         comments={[]}
-        onHide={noop}
       />
     );
   }
@@ -364,10 +323,9 @@ void test("a draft that only deletes files shows the deletes in the diffs, not t
       deleted={["src/old.py"]}
       onRestore={(path) => restored.push(path)}
       comments={[]}
-      onHide={noop}
     />,
   );
-  const panel = () => view.container.querySelector<HTMLElement>('[role="tabpanel"]')!;
+  const panel = () => view.container.querySelector<HTMLElement>(".ide-scroll.overflow-auto")!;
   assert.ok(!view.container.textContent?.includes("No changes yet"));
   assert.equal(panel().querySelector(".line-through")?.textContent, "src/old.py");
 

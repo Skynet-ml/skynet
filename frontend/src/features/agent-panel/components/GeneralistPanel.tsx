@@ -246,7 +246,7 @@ interface GeneralistPanelProps {
  * Mounted once in the app shell so the thread and its streams survive route changes.
  */
 export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
-  const { panelDock, reportChats } = useGeneralistPanelState();
+  const { panelDock, reportChats, reportWorkspace } = useGeneralistPanelState();
   const { mode: trustMode, next: cycleTrust } = useTrustMode();
   const { updatePrefs } = useUserPrefs();
   const hue = TRUST_MODE_HUE[trustMode];
@@ -294,11 +294,17 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const setupMessagesRef = React.useRef<AgentMessage[]>([]);
   const screenOpeningRef = React.useRef<string | null>(null);
   const shownScreenRef = React.useRef<string | null>(null);
+  // The screen a wizard frame shows. A closed Setup tab's screen scopes the
+  // agent, but it gets no kickoff or move turn: the user cannot see it.
+  const framedScreen = wizardCtx?.wizardFramed ? (wizardCtx.wizardScreen ?? null) : null;
   // The Setup tab's screen. Only the agent's own move there sends it a turn:
   // a user who moves the tab's wizard has not asked the agent for anything.
-  const paneScreen = wizardCtx?.wizardInPane ? wizardCtx.wizardScreen : null;
+  const paneScreen = wizardCtx?.wizardInPane ? framedScreen : null;
   const paneScreenRef = React.useRef(paneScreen);
   const paneMoveRef = React.useRef<{ to: string | null } | null>(null);
+  // The chat whose agent just opened its Setup tab with start_optimization. That
+  // turn writes no field, so the first screen gets a kickoff turn of its own.
+  const setupStartRef = React.useRef<string | null>(null);
   const kickedScreensRef = React.useRef(new Set<string>());
   // Counts each setup chat opening, so a late server load can tell it is stale.
   const setupRunRef = React.useRef(0);
@@ -448,7 +454,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       }
       if (!wizardCtx) return;
       // A start writes the chat's draft on the server and sends no field, so the wizard reads it (SKY-1164).
-      if (tabAction?.type === "open" && ev.tool === "start_optimization") wizardCtx.noteSetupStart();
+      if (tabAction?.type === "open" && ev.tool === "start_optimization") {
+        wizardCtx.noteSetupStart();
+        setupStartRef.current = ctx.conversationId;
+      }
       const patch = extractWizardPatch(ev.result);
       if (Object.keys(patch).length > 0) {
         // Every write, not only the form's own tool: the workspace tools' files
@@ -906,6 +915,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     if (opening) sendToAgent(backRequest(opening), undefined, { hidden: true });
     else if (opensWithKickoff(paneScreen)) setKickoffScreen(paneScreen);
   }, [paneScreen, sendToAgent]);
+  // The screen a start opened gets its kickoff once the start's turn ended
+  // and the tab shows it. The move effect above skips it: it comes from no screen.
+  React.useEffect(() => {
+    if (activeBusy || paneScreen === null || setupStartRef.current === null) return;
+    const started = setupStartRef.current;
+    setupStartRef.current = null;
+    if (started === agentConversationId && opensWithKickoff(paneScreen))
+      setKickoffScreen(paneScreen);
+  }, [activeBusy, paneScreen, agentConversationId]);
   // A move the wizard refused leaves no screen change. Its mark ends with the
   // turn, so a later move by the user does not answer for it. An agent move
   // the wizard still holds while pricing loads keeps its mark: it may land
@@ -928,7 +946,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const backgroundBusy = agent.backgroundBusyCount > 0;
   React.useEffect(() => {
     if (kickoffScreen === null) return;
-    if (kickoffScreen !== (wizardCtx?.wizardScreen ?? null) || (cloned && !userSpoke)) {
+    if (kickoffScreen !== framedScreen || (cloned && !userSpoke)) {
       setKickoffScreen(null);
       return;
     }
@@ -943,7 +961,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     sendToAgent(SCREEN_KICKOFF, undefined, { hidden: true });
   }, [
     kickoffScreen,
-    wizardCtx?.wizardScreen,
+    framedScreen,
     cloned,
     userSpoke,
     panelDock,
@@ -1022,6 +1040,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   React.useEffect(() => {
     reportChats(shownChatId, agent.busyConversationIds, agent.waitingConversationIds);
   }, [reportChats, shownChatId, agent.busyConversationIds, agent.waitingConversationIds]);
+  React.useEffect(() => {
+    reportWorkspace(shownWorkspace);
+  }, [reportWorkspace, shownWorkspace]);
   useSeenOnLeave(shownChatId, activeBusy, panelDock !== null, store.markSeen);
   useResyncOnTurnEnd(agent.busyConversationIds, store.resync);
 
@@ -1898,7 +1919,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
             {/* Every agent screen, setup too: in Ask mode the setup agent's file writes wait for approval. */}
             <TrustToggle mode={trustMode} onCycle={cycleTrust} plain />
             {setupChat && modelMenuNode}
-            {!setupChat && (
+            {/* As in Claude, the environment is picked before the first message and then hides. */}
+            {!setupChat && agent.messages.length === 0 && (
               <WorkspaceChip
                 value={shownWorkspace}
                 onChange={changeWorkspace}

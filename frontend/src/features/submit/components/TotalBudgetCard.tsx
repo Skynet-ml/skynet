@@ -85,6 +85,15 @@ export function limitAboveBalanceMessage(limitCents: number): string {
   });
 }
 
+/** Why Run holds while the balance is lower than the spending limit: both amounts. */
+export function runAboveBalanceMessage(limitCents: number, balanceCents: number): string {
+  const locale = getActiveIntlLocale();
+  return formatMsg("submit.budget.error.run_above_balance", {
+    balance: formatCentsUsd(balanceCents, locale),
+    limit: formatCentsUsd(limitCents, locale),
+  });
+}
+
 /** Why Continue holds while the account's balance can't fund the run's opening hold. */
 export function shortBalanceMessage(neededCents: number): string {
   return formatMsg("submit.budget.error.balance", {
