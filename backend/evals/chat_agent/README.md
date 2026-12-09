@@ -103,7 +103,8 @@ also gives 1.
 - The shell tools exist only on the Metric and Check screens. On the
   Repository screen the agent has only the two read tools. A read returns
   at most 400 lines, so `read-long-file-2` reads later parts with
-  `start_line`.
+  `start_line`. A turn allows 10 reads, so its facts sit in the third
+  part of each file (lines 900 and 1100).
 
 ## Results on December 8, 2026
 

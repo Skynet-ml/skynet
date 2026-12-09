@@ -431,7 +431,7 @@
           "lines": 3000,
           "facts": {
             "1": "from config.base import BASE_BUDGET",
-            "2714": "RETRY_BUDGET = BASE_BUDGET * 3"
+            "1100": "RETRY_BUDGET = BASE_BUDGET * 3"
           },
           "filler": "OPTION_{n} = {n}"
         },
@@ -439,7 +439,7 @@
           "lines": 2500,
           "facts": {
             "40": "BASE_BUDGET_DEFAULT = 900",
-            "1988": "BASE_BUDGET = 1571"
+            "900": "BASE_BUDGET = 1571"
           },
           "filler": "BASE_{n} = {n}"
         }
