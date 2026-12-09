@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,10 @@ from core.local.picked_folders import (
     is_picked,
     record_picked,
 )
+
+# These roots exist only on a Mac; elsewhere the path is refused as not a folder.
+_MAC_ROOTS = ("/Users", "/users/", "/Volumes", "/System", "/Library", "/private/etc")
+on_mac = pytest.mark.skipif(sys.platform != "darwin", reason="needs the macOS system folders")
 
 
 def _pick(state_dir: Path, *folders: Path | str) -> str:
@@ -140,7 +145,10 @@ def test_record_picked_refuses_a_bad_path(tmp_path: Path, path: str) -> None:
         record_picked(path, str(tmp_path))
 
 
-@pytest.mark.parametrize("path", ["/", "/Users", "/users/", "/Volumes", "/System", "/Library", "/etc", "/private/etc"])
+@pytest.mark.parametrize(
+    "path",
+    ["/", "/etc", *(pytest.param(root, marks=on_mac) for root in _MAC_ROOTS)],
+)
 def test_record_picked_refuses_a_system_root(tmp_path: Path, path: str) -> None:
     """Check that record_picked refuses a root that holds every folder of the user's, in any case or alias.
 
@@ -167,7 +175,8 @@ def test_record_picked_refuses_the_home_folder_but_not_a_folder_in_it(
     project.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
     state = tmp_path / "state"
-    for path in (home, f"/System/Volumes/Data{home.resolve()}"):
+    aliases = [f"/System/Volumes/Data{home.resolve()}"] if sys.platform == "darwin" else []
+    for path in (home, *aliases):
         with pytest.raises(ValueError, match="too broad"):
             record_picked(str(path), str(state))
     assert record_picked(str(project), str(state)) == project.resolve()
