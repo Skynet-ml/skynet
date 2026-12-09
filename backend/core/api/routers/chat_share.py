@@ -62,6 +62,7 @@ from ..sharing_access import (
 )
 from ._helpers import enforce_storage_quota
 from .agent_history import (
+    ACTIVITY_QUESTION,
     ConversationDetail,
     ConversationSummary,
     _fetch_previews,
@@ -69,6 +70,7 @@ from .agent_history import (
     _media_ids,
     _row_to_summary,
     conversation_detail,
+    ends_on_question,
     turn_may_run,
 )
 from .chat_media import copy_chat_media, load_media_data, media_response
@@ -628,6 +630,8 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 title=source.title,
                 pinned=False,
                 archived_at=None,
+                # The app shows the question of a last copied reply that asks one.
+                activity=ACTIVITY_QUESTION if msgs and ends_on_question(msgs[-1].role, msgs[-1].tool_calls) else None,
                 created_at=now,
                 updated_at=now,
                 last_seen_at=now,

@@ -2208,6 +2208,13 @@ def _notice(session: Session, row: ArtifactJobModel) -> None:
     )
     result["noticed"] = True
     if conversation_id is not None:
+        # A turn's end write reads the chat's newest message under this row
+        # lock, so it waits for the notice and then sees it.
+        session.execute(
+            select(AgentConversationModel.id)
+            .where(AgentConversationModel.id == conversation_id)
+            .with_for_update(key_share=True)
+        )
         millis = int(datetime.now(UTC).timestamp() * 1000)
         message = AgentMessageModel(
             conversation_id=conversation_id,
