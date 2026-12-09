@@ -1278,6 +1278,83 @@ async def test_a_turn_ends_after_a_beat_that_committed_and_raised(monkeypatch: p
     assert (await chat.activity())[0] == "question"
 
 
+async def test_a_beat_that_committed_and_raised_keeps_a_transfer_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A beat that sees another turn's claim, commits and raises still ends its turn as an overlapped turn.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 3600)
+    chat = _Overlap(monkeypatch)
+    locked_write = agent_mod._write_activity
+    failed = threading.Event()
+
+    def write_then_raise(*args: Any) -> bool:
+        """Raise once after a running beat's write commits.
+
+        Args:
+            *args: The ``_write_activity`` arguments.
+
+        Returns:
+            What ``_write_activity`` returns.
+
+        Raises:
+            OSError: After the first running beat's commit.
+        """
+        result = locked_write(*args)
+        if not failed.is_set() and not args[-1]:
+            failed.set()
+            raise OSError("connection lost after the commit")
+        return result
+
+    monkeypatch.setattr(agent_mod, "_write_activity", write_then_raise)
+    first_claim = await chat.claim()
+    assert (await chat.claim()).overlaps
+    assert [event async for event in chat.turn(_short_turn(), first_claim)][-1]["event"] == "done"
+    assert failed.is_set()
+    assert await chat.transfer() == 409
+
+
+async def _held_turn(release: asyncio.Event) -> AsyncIterator[dict[str, Any]]:
+    """Wait, then end with a plain reply.
+
+    Args:
+        release: Set to end the turn.
+
+    Yields:
+        The turn's events.
+    """
+    await release.wait()
+    yield {"event": "done", "data": {"assistant_message": "Done."}}
+
+
+@pytest.mark.parametrize("asks_first", [True, False])
+async def test_an_overlapping_turn_keeps_the_question(monkeypatch: pytest.MonkeyPatch, asks_first: bool) -> None:
+    """A question survives another turn's beats and plain end, in either end order.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        asks_first: Whether the asking turn ends before the other turn.
+    """
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.02)
+    chat = _Overlap(monkeypatch)
+    ask, plain_end = asyncio.Event(), asyncio.Event()
+    asking = chat.turn(_long_turn(ask), await chat.claim())
+    assert (await anext(asking))["event"] == "conversation_meta"
+    assert (await anext(asking))["event"] == "tool_start"
+    plain = chat.turn(_held_turn(plain_end), await chat.claim())
+    assert (await anext(plain))["event"] == "conversation_meta"
+    await asyncio.sleep(0.1)
+    for turn, release in [(asking, ask), (plain, plain_end)] if asks_first else [(plain, plain_end), (asking, ask)]:
+        release.set()
+        assert [event async for event in turn][-1]["event"] == "done"
+        if asks_first and turn is asking:
+            await asyncio.sleep(0.1)
+            assert (await chat.activity())[0] == "question"
+            assert await chat.transfer() == 409
+    assert (await chat.activity())[0] == "question"
+
+
 def test_a_transfer_stops_only_the_previous_owners_runner(monkeypatch: pytest.MonkeyPatch) -> None:
     """The transfer names the previous owner, so the stop leaves a runner the new owner already made.
 

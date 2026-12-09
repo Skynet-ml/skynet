@@ -1353,6 +1353,12 @@ def _write_activity(
     (:func:`turn_may_run`): the other turn may still run and write its next
     beat in that time.
 
+    A question waits for the user, so a turn that overlapped the asking turn
+    must not erase it. The asking turn stores its question over another
+    turn's live mark, with a future ``activity_at``. Another turn's beat or
+    plain end keeps such a question and moves its ``activity_at`` forward,
+    so the chat stays busy while that turn runs.
+
     Args:
         job_store: Job-store instance whose engine backs the DB session.
         conversation_id: The turn's conversation.
@@ -1378,10 +1384,16 @@ def _write_activity(
         stored = row.activity_at.replace(tzinfo=row.activity_at.tzinfo or UTC) if row.activity_at else None
         foreign = stored is not None and stored not in own
         overlaps = overlaps or foreign
-        if ending and foreign and row.activity != ACTIVITY_QUESTION and row_activity(row) != "idle":
+        asks = ending and activity == ACTIVITY_QUESTION
+        hold = timedelta(seconds=ACTIVITY_STALE_SECONDS)
+        if foreign and not asks and row.activity == ACTIVITY_QUESTION and stored > at:
+            row.activity_at = at + hold
+            session.commit()
+            return overlaps
+        if ending and foreign and not asks and row.activity != ACTIVITY_QUESTION and row_activity(row) != "idle":
             return overlaps
         row.activity = activity
-        row.activity_at = at + timedelta(seconds=ACTIVITY_STALE_SECONDS) if ending and overlaps else at
+        row.activity_at = at + hold if ending and overlaps else at
         session.commit()
     return overlaps
 
@@ -1533,7 +1545,14 @@ async def _wrap_with_persistence(
             at = datetime.now(UTC)
             state = final if ending else activity_state
             own_beats.append(at)
-            overlaps = _write_activity(job_store, conversation_id, state, at, own_beats, overlaps, ending)
+            try:
+                overlaps = _write_activity(job_store, conversation_id, state, at, own_beats, overlaps, ending)
+            except Exception:
+                # The write can commit and still raise. Then the row holds
+                # this turn's beat, and the other turn's heartbeat that the
+                # write saw is lost. So the turn ends as an overlapped turn.
+                overlaps = True
+                raise
 
     async def _mark(state: str | None) -> None:
         """Store ``state`` as the chat's activity; never raise.
