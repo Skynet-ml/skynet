@@ -12,7 +12,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 // Node cannot load the model picker's stylesheet.
 registerHooks({
   load: (url, context, next) =>
-    url.endsWith(".css") ? { format: "module", source: "", shortCircuit: true } : next(url, context),
+    url.endsWith(".css")
+      ? { format: "module", source: "", shortCircuit: true }
+      : next(url, context),
 });
 (globalThis as { React?: typeof React }).React = React;
 const { SessionProvider } = await import("next-auth/react");
@@ -39,24 +41,17 @@ function render(): string {
 }
 
 void describe("OptimizationDefaults", () => {
-  void it("shows no scorer-run cap when no default is saved, like the wizard (SKY-1032)", () => {
-    const html = render();
-    assert.match(html, /id="settings-optimizer-max-runs"[^>]*value=""/);
-    // The UI catalog does not load under jiti, so its strings render as their keys.
-    assert.match(html, /submit\.v2\.optimizer\.budget\.no_run_limit</);
-    assert.doesNotMatch(html, /value="200"/);
-  });
-
-  void it("does not name a spending limit in the Mac app, which has none", () => {
+  void it("has no default scorer-run setting, in the web app or the Mac app", () => {
     const previousMode = process.env.APP_LOCAL_MODE;
-    process.env.APP_LOCAL_MODE = "1";
-    try {
+    for (const mode of [undefined, "1"]) {
+      if (mode === undefined) delete process.env.APP_LOCAL_MODE;
+      else process.env.APP_LOCAL_MODE = mode;
       const html = render();
-      assert.match(html, /submit\.v2\.optimizer\.budget\.no_run_limit_uncapped</);
-      assert.doesNotMatch(html, /submit\.v2\.optimizer\.budget\.no_run_limit</);
-    } finally {
-      if (previousMode === undefined) delete process.env.APP_LOCAL_MODE;
-      else process.env.APP_LOCAL_MODE = previousMode;
+      assert.doesNotMatch(html, /settings-optimizer-max-runs/);
+      // The UI catalog does not load under jiti, so its strings render as their keys.
+      assert.doesNotMatch(html, /submit\.v2\.optimizer\.budget\.no_run_limit/);
     }
+    if (previousMode === undefined) delete process.env.APP_LOCAL_MODE;
+    else process.env.APP_LOCAL_MODE = previousMode;
   });
 });

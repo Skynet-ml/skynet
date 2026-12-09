@@ -254,6 +254,15 @@ export const MARKDOWN_CSS = `
   .md-user pre {
     font-family: var(--md-code-font, var(--font-mono));
   }
+  /* The sent bubble is filled with the primary color, so code and links take its text color. */
+  .md-user :not(pre) > code {
+    background: color-mix(in oklab, currentColor 20%, transparent);
+  }
+  .md-user a,
+  .md-user a:hover {
+    color: inherit;
+    text-decoration-color: currentColor;
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {

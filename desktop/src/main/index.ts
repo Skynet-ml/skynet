@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, screen, shell, type IpcMainInvokeEvent } from "electron";
-import { APP_SCHEME, appUrlFromArgv, appWindowUrl, HOSTED_APP_ORIGINS, hostedAppOrigin, parseLinkCallback, webDocsUrl } from "./app-url";
+import { APP_SCHEME, appUrlFromArgv, appWindowUrl, HOSTED_APP_ORIGINS, hostedAppOrigin, parseLinkCallback, appDocsUrl } from "./app-url";
 import { createFolderIn, isAppPageSender, rememberPickedFolder } from "./folders";
 import { HostedLinkClient, type LinkCheck, watchLink } from "./hosted-link";
 import { isOpenAppUrl, parseTheme, pickTheme, type Theme } from "./theme";
@@ -81,7 +81,7 @@ let api: ManagedProcess | null = null;
 let frontend: ManagedProcess | null = null;
 let postgresStarted = false;
 let frontendUrl: string | null = null;
-// The hosted app (docs links) for this build; replaced from the stamp when the stack starts.
+// The hosted app for this build; replaced from the stamp when the stack starts.
 let hostedOrigin: string = HOSTED_APP_ORIGINS.production;
 let sweptOrphans = false;
 let sweptSandboxes = false;
@@ -526,7 +526,8 @@ async function openApp(): Promise<void> {
   // Each check asks hosted, so the app is blocked within one interval when
   // hosted revokes the link or stops answering.
   if (client) stopLinkWatch = watchLink(() => client.verified(), (result) => void linkLost(result));
-  await loadAppUrl(frontendUrl);
+  // The app opens on the chat, as Claude Code and Codex do.
+  await loadAppUrl(new URL("/chat", frontendUrl).toString());
 }
 
 /**
@@ -702,13 +703,10 @@ function isAllowedUrl(target: string): boolean {
 
 function guardNavigation(event: Electron.Event, url: string): void {
   if (url.startsWith("file://")) return;
-  const docsUrl = frontendUrl === null ? null : webDocsUrl(url, frontendUrl, hostedOrigin);
   const appUrl = frontendUrl === null ? null : appWindowUrl(url, frontendUrl);
-  if (appUrl === url && docsUrl === null) return;
+  if (appUrl === url) return;
   event.preventDefault();
-  if (docsUrl !== null) {
-    void shell.openExternal(docsUrl);
-  } else if (appUrl !== null) {
+  if (appUrl !== null) {
     loadAppUrl(appUrl).catch((err) => log(`app page load failed: ${err instanceof Error ? err.message : String(err)}`));
   } else if (/^https?:\/\//.test(url)) void shell.openExternal(url);
 }
@@ -754,9 +752,10 @@ function createWindow(): void {
   win.on("enter-full-screen", sendInset);
   win.on("leave-full-screen", sendInset);
   win.webContents.setWindowOpenHandler(({ url }) => {
-    const docsUrl = frontendUrl === null ? null : webDocsUrl(url, frontendUrl, hostedOrigin);
-    if (docsUrl !== null) void shell.openExternal(docsUrl);
-    else if (/^https?:\/\//.test(url) && !isAllowedUrl(url)) void shell.openExternal(url);
+    const docsUrl = frontendUrl === null ? null : appDocsUrl(url, frontendUrl);
+    if (docsUrl !== null) {
+      loadAppUrl(docsUrl).catch((err) => log(`docs page load failed: ${err instanceof Error ? err.message : String(err)}`));
+    } else if (/^https?:\/\//.test(url) && !isAllowedUrl(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", guardNavigation);

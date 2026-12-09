@@ -147,13 +147,15 @@ void test("a chat row has the box of an optimization row, and Pin is only in its
   container.remove();
 });
 
-void test("a live mark sits in the trailing slot on desktop and leads the title on touch", async () => {
+void test("a live mark leads the title, and the row menu always shows", async () => {
   const { container, root } = await mount(new Set([ROWS[0]!.id]));
-  const marks = [...container.querySelectorAll("li")[0]!.querySelectorAll('[role="img"]')];
-  assert.equal(marks.length, 2);
-  const [lead, trail] = marks.map((m) => m.parentElement!.className.split(/\s+/));
-  assert.ok(lead!.includes("hidden") && lead!.includes("any-pointer-coarse:inline-flex"));
-  assert.ok(trail!.includes("any-pointer-coarse:hidden"));
+  const row = container.querySelectorAll("li")[0]!;
+  const marks = [...row.querySelectorAll('[role="img"]')];
+  assert.equal(marks.length, 1);
+  const lead = marks[0]!.parentElement!.className.split(/\s+/);
+  assert.ok(lead.includes("inline-flex") && !lead.includes("hidden"));
+  const menu = row.querySelector('button[aria-label="More actions"]')!.className.split(/\s+/);
+  assert.ok(menu.includes("opacity-100") && !menu.includes("opacity-0"));
   assert.equal(container.querySelectorAll("li")[1]!.querySelectorAll('[role="img"]').length, 0);
   await React.act(async () => root.unmount());
   container.remove();

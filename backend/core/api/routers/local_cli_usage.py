@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends
 
 from ...config import settings
 from ...local.cli_catalog import CliProvider
-from ...local.cli_login import start_cli_login
+from ...local.cli_login import sign_out_cli, start_cli_login
 from ...local.cli_quota import read_cli_quotas, use_codex_reset
 from ...local.cli_usage import local_cli_usage
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -34,7 +34,8 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
 
     Returns:
         A FastAPI ``APIRouter`` exposing ``GET /local/cli-usage``,
-        ``POST /local/cli-usage/codex/reset`` and ``POST /local/cli-usage/{cli}/login``.
+        ``POST /local/cli-usage/codex/reset``, ``POST /local/cli-usage/{cli}/login``
+        and ``POST /local/cli-usage/{cli}/logout``.
     """
     router = APIRouter()
 
@@ -80,5 +81,19 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         """
         del user
         return start_cli_login(cli, settings)
+
+    @router.post("/local/cli-usage/{cli}/logout", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    def cli_logout(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:
+        """Sign the CLI out with its own sign-out command.
+
+        Args:
+            cli: The CLI to sign out.
+            user: The signed-in local user.
+
+        Returns:
+            ``{status}`` from :func:`sign_out_cli`.
+        """
+        del user
+        return sign_out_cli(cli, settings)
 
     return router

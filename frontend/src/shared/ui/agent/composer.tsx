@@ -17,7 +17,7 @@ import { msg } from "@/shared/lib/messages";
 
 import { useLocale } from "@/shared/providers";
 import { Button } from "@/shared/ui/primitives/button";
-import { TooltipButton, TooltipShortcuts, commandKey } from "@/shared/ui/tooltip-button";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { cn } from "@/shared/lib/utils";
 import { FileTypeIcon } from "@/shared/ui/file-tree";
 import type { EditorView } from "prosemirror-view";
@@ -1239,24 +1239,11 @@ export function Composer({
                 <TooltipButton
                   side="top"
                   tooltip={
-                    !streaming && sendBlocked ? (
-                      sendBlocked
-                    ) : (
-                      <TooltipShortcuts
-                        rows={
-                          streaming && midTurn
-                            ? [
-                                { label: msg("agent.composer.queue"), keys: ["Enter"] },
-                                {
-                                  label: msg("agent.pending.steer"),
-                                  keys: [commandKey(), "Enter"],
-                                },
-                                ...(onStop ? [{ label: stopAriaLabel, keys: ["Esc"] }] : []),
-                              ]
-                            : [{ label: sendAriaLabel, keys: ["Enter"] }]
-                        }
-                      />
-                    )
+                    !streaming && sendBlocked
+                      ? sendBlocked
+                      : streaming && midTurn
+                        ? msg("agent.composer.queue")
+                        : sendAriaLabel
                   }
                 >
                   <Button
@@ -1274,10 +1261,7 @@ export function Composer({
                 </TooltipButton>
               )}
               {showStop && (
-                <TooltipButton
-                  tooltip={<TooltipShortcuts rows={[{ label: stopAriaLabel, keys: ["Esc"] }]} />}
-                  side="top"
-                >
+                <TooltipButton tooltip={stopAriaLabel} side="top">
                   <Button
                     type="button"
                     size="icon"

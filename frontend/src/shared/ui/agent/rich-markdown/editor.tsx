@@ -17,6 +17,7 @@ import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
 
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { getActiveDir } from "@/shared/lib/runtime-locale";
 import {
   ArrowSquareOut,
   CaretDown,
@@ -302,7 +303,7 @@ const STYLE_LABEL: Record<BlockStyle, () => string> = {
 const STYLES: BlockStyle[] = ["text", "h1", "h2", "h3", "ordered", "bullet"];
 
 const POPUP = cn(
-  "absolute z-30 flex items-center gap-0.5 rounded-xl border border-border/70 bg-popover p-1 text-popover-foreground shadow-[var(--shadow-float)]",
+  "rich-md-popup absolute z-30 flex items-center gap-0.5 rounded-xl border border-border/70 bg-popover p-1 text-popover-foreground shadow-[var(--shadow-float)]",
   "motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-95 motion-safe:duration-150",
 );
 const TOOL = cn(
@@ -403,6 +404,7 @@ export function RichMarkdownEditor({
 }: RichMarkdownEditorProps) {
   const hostRef = React.useRef<HTMLDivElement>(null);
   const viewRef = React.useRef<EditorView | null>(null);
+  const wrapperRef = React.useRef<HTMLDivElement>(null);
   // The view and its state live in React state too, so the toolbar renders from them.
   const [view, setView] = React.useState<EditorView | null>(null);
   const [state, setState] = React.useState<EditorState | null>(null);
@@ -527,7 +529,7 @@ export function RichMarkdownEditor({
     // The key holds every field of `paint`.
   }, [paintKey]);
 
-  const attrKey = JSON.stringify([attributes, className, disabled, placeholder]);
+  const attrKey = JSON.stringify([attributes, className, disabled, placeholder, empty]);
   React.useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -535,7 +537,10 @@ export function RichMarkdownEditor({
       class: cn("rich-md outline-none", className),
       role: "textbox",
       "aria-multiline": "true",
-      dir: "auto",
+      // An empty draft has no letter for "auto" to read, so it falls back to
+      // LTR and the caret starts on the left in Hebrew. Use the page direction
+      // until the first letter, then follow the text.
+      dir: empty ? getActiveDir() : "auto",
     };
     if (placeholder) attrs["aria-placeholder"] = placeholder;
     if (disabled) attrs["aria-disabled"] = "true";
@@ -554,12 +559,20 @@ export function RichMarkdownEditor({
     linkEdit !== "popover";
   const link = state && active && !disabled && !showToolbar ? linkAt(state) : null;
 
-  /** Place a popup above a document position, inside the editor box. */
-  const placeAbove = (pos: number): React.CSSProperties => {
+  /**
+   * Center a popup above a range, inside the editor box. In RTL text a range
+   * starts on its right side, so the start's x alone put the popup off the
+   * text. The layout effect below keeps the popup inside the box. `translate`,
+   * not `transform`, so the zoom-in animation does not drop the offset.
+   */
+  const placeAbove = (from: number, to: number = from): React.CSSProperties => {
     if (!view || !box) return {};
-    const at = view.coordsAtPos(pos);
-    const left = Math.max(0, Math.min(at.left - box.left, box.width - 160));
-    return { left, top: at.top - box.top - 6, transform: "translateY(-100%)" };
+    const start = view.coordsAtPos(from);
+    const end = view.coordsAtPos(to);
+    // A range on more than one line: center on the start of its first line.
+    const sameLine = Math.abs(start.top - end.top) < 2;
+    const center = sameLine ? (Math.min(start.left, end.left) + Math.max(start.right, end.right)) / 2 : start.left;
+    return { left: center - box.left, top: start.top - box.top - 6, translate: "-50% -100%" };
   };
 
   const run = (command: Command) => {
@@ -599,8 +612,21 @@ export function RichMarkdownEditor({
         })()
       : "";
 
+  // Clamp each popup into the editor box now that its width is known.
+  React.useLayoutEffect(() => {
+    const wrapper = wrapperRef.current;
+    if (!wrapper) return;
+    const width = wrapper.clientWidth;
+    for (const el of wrapper.querySelectorAll<HTMLElement>(":scope > .rich-md-popup")) {
+      const half = el.offsetWidth / 2;
+      const left = parseFloat(el.style.left);
+      if (Number.isNaN(left)) continue;
+      el.style.left = `${half * 2 >= width ? width / 2 : Math.max(half, Math.min(left, width - half))}px`;
+    }
+  });
+
   return (
-    <div className={cn("relative", wrapperClassName)}>
+    <div ref={wrapperRef} className={cn("relative", wrapperClassName)}>
       <div ref={hostRef} />
       {empty && placeholder && !children && (
         <div
@@ -619,7 +645,7 @@ export function RichMarkdownEditor({
           role="toolbar"
           aria-label={msg("agent.format.toolbar")}
           className={POPUP}
-          style={placeAbove(selection.from)}
+          style={placeAbove(selection.from, selection.to)}
           onMouseDown={linkEdit ? undefined : keepSelection}
           {...popupFocusProps}
         >
@@ -699,7 +725,7 @@ export function RichMarkdownEditor({
         <LinkPopover
           key={link ? `${link.from}:${link.to}` : "edit"}
           link={link}
-          style={placeAbove(link?.from ?? state.selection.from)}
+          style={link ? placeAbove(link.from, link.to) : placeAbove(state.selection.from, state.selection.to)}
           editing={linkEdit === "popover"}
           onEdit={() => setLinkEdit("popover")}
           onApply={(href) => link && applyLink(href, link)}

@@ -1,4 +1,4 @@
-"""Start a local CLI's own sign-in from the Skynet app.
+"""Start a local CLI's own sign-in or sign-out from the Skynet app.
 
 ``claude auth login`` and ``codex login`` open the browser and print the
 sign-in URL. The CLI stores its own sign-in when the user finishes it, so
@@ -6,13 +6,19 @@ Skynet never sees a token. The module returns the printed URL, so the app
 can show it when the browser does not open, and it drops the cached quotas
 when the CLI exits, so the next read shows the new sign-in.
 
-``agy`` has no sign-in command, and its sign-in screen needs a real terminal,
-so the app tells the user to run ``agy`` in a terminal instead.
+``agy`` has no sign-in command, and its own sign-in screen needs a real
+terminal. Its ACP server (``agy acp``) has an ``authenticate`` method, so the
+module asks it for the Google sign-in, which agy opens in the browser. The
+answer to ``authenticate`` ends that sign-in.
+
+Sign-out runs ``claude auth logout``, ``codex logout``, or the ACP ``logout``
+method of ``agy acp`` (agy advertises it as ``agentCapabilities.auth.logout``).
 """
 
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import signal
@@ -27,7 +33,38 @@ from .cli_catalog import CliProvider
 from .cli_probe import cli_binary, cli_env
 from .cli_quota import clear_quota_cache
 
-LOGIN_ARGS: dict[CliProvider, list[str]] = {"claude": ["auth", "login"], "codex": ["login"]}
+LOGIN_ARGS: dict[CliProvider, list[str]] = {
+    "claude": ["auth", "login"],
+    "codex": ["login"],
+    "antigravity": ["acp"],
+}
+
+# JSON-RPC lines that ``agy acp`` reads on stdin: "oauth-personal" is its
+# "Log in with Google" method, the one ``agy`` itself offers first.
+_AGY_INIT_ID = 1
+_AGY_AUTH_ID = 2
+_AGY_REQUESTS = (
+    {
+        "jsonrpc": "2.0",
+        "id": _AGY_INIT_ID,
+        "method": "initialize",
+        "params": {"protocolVersion": 1, "clientCapabilities": {}},
+    },
+    {"jsonrpc": "2.0", "id": _AGY_AUTH_ID, "method": "authenticate", "params": {"methodId": "oauth-personal"}},
+)
+
+LOGOUT_ARGS: dict[CliProvider, list[str]] = {
+    "claude": ["auth", "logout"],
+    "codex": ["logout"],
+    "antigravity": ["acp"],
+}
+
+_AGY_LOGOUT_ID = 3
+_AGY_LOGOUT_REQUESTS = (
+    _AGY_REQUESTS[0],
+    {"jsonrpc": "2.0", "id": _AGY_LOGOUT_ID, "method": "logout", "params": {}},
+)
+_LOGOUT_SECONDS = 20.0
 
 # A sign-in that nobody finishes stops after this time, so no CLI waits forever.
 _LOGIN_SECONDS = 600.0
@@ -37,6 +74,27 @@ _URL = re.compile(r"https://\S+")
 
 _lock = threading.Lock()
 _logins: dict[str, tuple[subprocess.Popen[str], dict[str, Any]]] = {}
+# A sign-in that starts while a sign-out runs would undo that sign-out.
+_signing_out: set[str] = set()
+
+
+def _acp_answer(line: str, request_id: int = _AGY_AUTH_ID) -> dict[str, Any] | None:
+    """Return the JSON-RPC answer to one request in one ``agy acp`` line.
+
+    Args:
+        line: One line of agy's output.
+        request_id: The id of the request whose answer to find.
+
+    Returns:
+        The answer, or ``None`` when the line is something else.
+    """
+    try:
+        message = json.loads(line)
+    except ValueError:
+        return None
+    if isinstance(message, dict) and message.get("id") == request_id and "method" not in message:
+        return message
+    return None
 
 
 def _watch(
@@ -44,25 +102,41 @@ def _watch(
 ) -> None:
     """Read the CLI's output for the sign-in URL, then clear the quota cache when it exits.
 
+    For ``agy acp`` the answer to ``authenticate`` ends the sign-in: the
+    module then stops agy, which would otherwise wait for more requests.
+
     Args:
         process: The running sign-in command.
-        state: Gets ``url`` when the CLI prints one.
-        found: Set when the URL is known or the output ends.
+        state: Gets ``url`` when the CLI prints one, and ``signed_in`` when
+            agy answers ``authenticate`` with a result.
+        found: Set when the URL is known, agy answers, or the output ends.
         done: Set after the CLI exits and the quota cache is clear.
     """
     for line in process.stdout or ():
+        answer = _acp_answer(line) if state["acp"] else None
+        if answer is not None:
+            state["signed_in"] = "result" in answer
+            found.set()
+            _signal_group(process, signal.SIGTERM)
+            continue
+        # JSON-RPC lines hold links that are not the sign-in page.
+        if state["acp"] and line.lstrip().startswith("{"):
+            continue
         match = _URL.search(line)
         if match and state["url"] is None:
             state["url"] = match.group(0)
             found.set()
     found.set()
     process.wait()
+    if process.stdin is not None:
+        with contextlib.suppress(OSError):
+            process.stdin.close()
     clear_quota_cache()
     done.set()
 
 
 def _signal_group(process: subprocess.Popen[str], sig: signal.Signals) -> None:
-    """Send ``sig`` to the sign-in's whole process group.
+    """Send ``sig`` to the CLI command's whole process group.
 
     Args:
         process: The sign-in command, which leads its own process group.
@@ -115,7 +189,9 @@ def start_cli_login(cli: CliProvider, settings: Settings, *, url_wait: float = _
     Returns:
         ``{status, url, seconds_left}``. ``status`` is ``started``, or
         ``error`` when the CLI did not start, or exited before it printed
-        a sign-in page, whatever its exit code. ``url`` is the
+        a sign-in page, whatever its exit code. agy that answers
+        ``authenticate`` with a result is ``started`` even when it exited,
+        so the app reads the quota again and shows the sign-in. ``url`` is the
         sign-in page, or ``None`` when the CLI printed none. ``seconds_left``
         is the time until Skynet stops this sign-in, or ``None`` on ``error``.
         A second call while the first sign-in runs gets that sign-in's time
@@ -124,23 +200,40 @@ def start_cli_login(cli: CliProvider, settings: Settings, *, url_wait: float = _
     if cli not in LOGIN_ARGS:
         return {"status": "error", "url": None, "seconds_left": None}
     with _lock:
+        if cli in _signing_out:
+            return {"status": "error", "url": None, "seconds_left": None}
         running = _logins.get(cli)
         if running is not None and running[0].poll() is None:
             return _started(running[1])
+        acp = cli == "antigravity"
         try:
             process = subprocess.Popen(
                 [cli_binary(cli, settings), *LOGIN_ARGS[cli]],
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.PIPE if acp else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 cwd=tempfile.gettempdir(),
                 env=cli_env(),
                 start_new_session=True,
             )
         except OSError:
             return {"status": "error", "url": None, "seconds_left": None}
-        state: dict[str, Any] = {"url": None, "ends": time.monotonic() + _LOGIN_SECONDS}
+        if acp and process.stdin is not None:
+            try:
+                process.stdin.write("".join(json.dumps(request) + "\n" for request in _AGY_REQUESTS))
+                process.stdin.flush()
+            except OSError:
+                # agy exited at once; ``_watch`` sees the closed output.
+                pass
+        state: dict[str, Any] = {
+            "url": None,
+            "ends": time.monotonic() + _LOGIN_SECONDS,
+            "acp": acp,
+            "signed_in": False,
+        }
         _logins[cli] = (process, state)
     found = threading.Event()
     done = threading.Event()
@@ -149,6 +242,8 @@ def start_cli_login(cli: CliProvider, settings: Settings, *, url_wait: float = _
     timer.daemon = True
     timer.start()
     found.wait(url_wait)
+    if state["signed_in"]:
+        return _started(state)
     if state["url"] is None:
         try:
             process.wait(timeout=1)
@@ -159,3 +254,131 @@ def start_cli_login(cli: CliProvider, settings: Settings, *, url_wait: float = _
             # cache either way, so the next read shows the real state.
             return {"status": "error", "url": None, "seconds_left": None}
     return _started(state)
+
+
+def _agy_logout(process: subprocess.Popen[str]) -> tuple[bool, threading.Thread | None]:
+    """Send the ACP ``logout`` to ``agy acp`` and wait for its answer.
+
+    Args:
+        process: The running ``agy acp``, with stdin and stdout pipes.
+
+    Returns:
+        ``True`` when agy answers ``logout`` with a result in time, and the thread
+        that reads agy's output (``None`` when none started).
+    """
+    answer: dict[str, Any] = {}
+
+    def read() -> None:
+        """Keep the first answer to ``logout`` from agy's output."""
+        for line in process.stdout or ():
+            found = _acp_answer(line, _AGY_LOGOUT_ID)
+            if found is not None:
+                answer.update(found)
+                return
+
+    if process.stdin is None:
+        return False, None
+    reader = threading.Thread(target=read, daemon=True, name="antigravity-logout")
+    reader.start()
+    try:
+        process.stdin.write("".join(json.dumps(request) + "\n" for request in _AGY_LOGOUT_REQUESTS))
+        process.stdin.flush()
+    except OSError:
+        return False, reader
+    reader.join(_LOGOUT_SECONDS)
+    return "result" in answer, reader
+
+
+def sign_out_cli(cli: CliProvider, settings: Settings) -> dict[str, str]:
+    """Sign the CLI out, and stop a sign-in of that CLI that still runs.
+
+    Args:
+        cli: The CLI to sign out.
+        settings: Settings with the ``*_bin`` overrides.
+
+    Returns:
+        ``{status}``: ``signed_out`` when the CLI confirms it, else ``error``.
+    """
+    if cli not in LOGOUT_ARGS:
+        return {"status": "error"}
+    with _lock:
+        if cli in _signing_out:
+            return {"status": "error"}
+        _signing_out.add(cli)
+        running = _logins.pop(cli, None)
+    try:
+        return _sign_out(cli, settings, running)
+    finally:
+        with _lock:
+            _signing_out.discard(cli)
+
+
+def _sign_out(
+    cli: CliProvider,
+    settings: Settings,
+    running: tuple[subprocess.Popen[str], dict[str, Any]] | None,
+) -> dict[str, str]:
+    """Stop the old sign-in to its end, then run the CLI's sign-out command.
+
+    Args:
+        cli: The CLI to sign out.
+        settings: Settings with the ``*_bin`` overrides.
+        running: The sign-in of this CLI that ``sign_out_cli`` took over, if any.
+
+    Returns:
+        ``{status}``: ``signed_out`` when the CLI confirms it, else ``error``.
+    """
+    if running is not None and running[0].poll() is None:
+        # A sign-in still alive after the logout could save new credentials.
+        _signal_group(running[0], signal.SIGTERM)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            running[0].wait(timeout=_STOP_GRACE_SECONDS)
+        if running[0].poll() is None:
+            _signal_group(running[0], signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                running[0].wait(timeout=_STOP_GRACE_SECONDS)
+    acp = cli == "antigravity"
+    try:
+        process = subprocess.Popen(
+            [cli_binary(cli, settings), *LOGOUT_ARGS[cli]],
+            stdin=subprocess.PIPE if acp else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT if acp else subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=tempfile.gettempdir(),
+            env=cli_env(),
+            start_new_session=True,
+        )
+    except OSError:
+        return {"status": "error"}
+    reader: threading.Thread | None = None
+    try:
+        if acp:
+            ok, reader = _agy_logout(process)
+        else:
+            process.communicate(timeout=_LOGOUT_SECONDS)
+            ok = process.returncode == 0
+    except subprocess.TimeoutExpired:
+        ok = False
+    finally:
+        _signal_group(process, signal.SIGTERM)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=_STOP_GRACE_SECONDS)
+        if process.poll() is None:
+            _signal_group(process, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=_STOP_GRACE_SECONDS)
+        if reader is not None:
+            reader.join(_STOP_GRACE_SECONDS)
+        # The agy path skips communicate(), which is what closes the pipes for the others.
+        # A reader that still runs keeps stdout: closing it under a read can raise in the
+        # thread or block here, and the daemon thread ends when the pipe does.
+        alive = reader is not None and reader.is_alive()
+        for pipe in (process.stdin, None if alive else process.stdout):
+            if pipe is not None:
+                with contextlib.suppress(OSError):
+                    pipe.close()
+        clear_quota_cache()
+    return {"status": "signed_out" if ok else "error"}

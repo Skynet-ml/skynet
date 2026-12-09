@@ -54,9 +54,10 @@ declare global {
   var __APP_PUBLISHED_CATALOGS__: Record<string, UiCatalog> | undefined;
 }
 
-// Key prefixes that only Server Components resolve: the legal page text
-// (`LegalDocument` and the legal pages' metadata). The browser never needs them.
-const SERVER_ONLY_KEY_PREFIXES = ["legal.terms.", "legal.privacy.", "legal.chrome."];
+// Key prefixes left out of the page catalog: the legal page text (`LegalDocument`
+// and the legal pages' metadata). Server Components resolve them; the in-app
+// legal popup loads them on demand with `loadLegalMessages`.
+export const SERVER_ONLY_KEY_PREFIXES = ["legal.terms.", "legal.privacy.", "legal.chrome."];
 
 let clientMessages: UiCatalog | null = null;
 
@@ -140,6 +141,28 @@ export function getActiveMessages(): UiCatalog {
   const injected = window.__APP_MESSAGES__;
   if (injected !== undefined && injected !== clientMessages) clientMessages = injected;
   return clientMessages ?? {};
+}
+
+/**
+ * Install a newer browser catalog in development, where the inline shim ran
+ * only on the first page load. `getActiveMessages()` adopts it on the next read.
+ *
+ * Args:
+ *   catalog: The current browser catalog from the server.
+ */
+export function adoptDevMessages(catalog: UiCatalog): void {
+  if (typeof window !== "undefined") window.__APP_MESSAGES__ = catalog;
+}
+
+/**
+ * Add keys to the browser catalog, for strings the page catalog leaves out.
+ * `getActiveMessages()` adopts the new object on the next read.
+ *
+ * Args:
+ *   extra: The keys to add.
+ */
+export function mergeClientMessages(extra: UiCatalog): void {
+  if (typeof window !== "undefined") window.__APP_MESSAGES__ = { ...window.__APP_MESSAGES__, ...extra };
 }
 
 /**

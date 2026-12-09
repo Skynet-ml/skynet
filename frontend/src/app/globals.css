@@ -553,6 +553,12 @@
   textarea {
     unicode-bidi: plaintext;
   }
+  /* plaintext takes the direction from the first letter. An empty field has
+     none, so the caret fell back to LTR in Hebrew. Use the page direction
+     until the first letter. */
+  textarea:placeholder-shown {
+    unicode-bidi: isolate;
+  }
 }
 
 *,

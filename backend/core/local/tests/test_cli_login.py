@@ -1,12 +1,14 @@
-"""Tests for starting a local CLI's sign-in, with a fake CLI."""
+"""Tests for a local CLI's sign-in and sign-out, with a fake CLI."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
 import stat
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -137,11 +139,8 @@ def test_login_that_exits_cleanly_without_a_url_is_an_error(tmp_path: Path) -> N
 
 
 def test_login_commands_are_a_fixed_allowlist() -> None:
-    """Only Claude Code and Codex have a sign-in command, and each command has fixed arguments.
-
-    agy has no login command, and its sign-in screen needs a real terminal.
-    """
-    assert cli_login.LOGIN_ARGS == {"claude": ["auth", "login"], "codex": ["login"]}
+    """Each CLI's sign-in command has fixed arguments; agy signs in through its ACP server."""
+    assert cli_login.LOGIN_ARGS == {"claude": ["auth", "login"], "codex": ["login"], "antigravity": ["acp"]}
 
 
 def test_codex_login_runs_codex_login_only(tmp_path: Path) -> None:
@@ -164,15 +163,249 @@ def test_codex_login_runs_codex_login_only(tmp_path: Path) -> None:
     assert [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] == [["login"]]
 
 
-def test_a_cli_with_no_login_command_starts_nothing(tmp_path: Path) -> None:
-    """agy, or a CLI id outside the allowlist, gets an error before any process starts."""
-    log = tmp_path / "agy.log"
-    script = tmp_path / "agy"
-    script.write_text(f"#!{sys.executable}\nopen({str(log)!r}, 'w').write('ran')\n", encoding="utf-8")
+_OK = "reply({'jsonrpc': '2.0', 'id': request['id'], 'result': {}})"
+
+
+def _fake_agy(directory: Path, answer: str, logout: str = _OK) -> tuple[Settings, Path]:
+    """Write a fake ``agy acp`` that logs its arguments and requests, then answers them.
+
+    Args:
+        directory: Where the script and its log go.
+        answer: Python lines that run when ``authenticate`` arrives, with
+            ``reply(message)`` to print one JSON-RPC line.
+        logout: Python lines that run when ``logout`` arrives.
+
+    Returns:
+        Settings whose ``antigravity_bin`` is the fake, and the log path.
+    """
+    log = directory / "agy.log"
+    script = directory / "agy"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys, time\n"
+        f"log = open({str(log)!r}, 'a')\n"
+        "log.write(json.dumps(sys.argv[1:]) + '\\n'); log.flush()\n"
+        "def reply(message):\n"
+        "    print(json.dumps(message), flush=True)\n"
+        "for line in sys.stdin:\n"
+        "    request = json.loads(line)\n"
+        "    log.write(json.dumps([request['method'], request.get('params')]) + '\\n'); log.flush()\n"
+        "    if request['method'] == 'initialize':\n"
+        "        reply({'jsonrpc': '2.0', 'id': request['id'], 'result': {'link': 'https://example.test/docs'}})\n"
+        "    elif request['method'] == 'authenticate':\n"
+        + "".join(f"        {row}\n" for row in answer.splitlines())
+        + "    elif request['method'] == 'logout':\n"
+        + "".join(f"        {row}\n" for row in logout.splitlines()),
+        encoding="utf-8",
+    )
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
-    error = {"status": "error", "url": None, "seconds_left": None}
-    assert cli_login.start_cli_login("antigravity", Settings(antigravity_bin=str(script)), url_wait=0) == error
+    return Settings(antigravity_bin=str(script)), log
+
+
+def _wait_gone(cli: str) -> None:
+    """Wait until the sign-in's CLI exited and dropped its cached quota.
+
+    Args:
+        cli: The CLI id.
+    """
+    deadline = time.monotonic() + 5
+    while (cli in cli_quota._cache or cli_login._logins[cli][0].poll() is None) and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+
+def test_agy_signs_in_through_acp_authenticate_and_stops(tmp_path: Path) -> None:
+    """agy runs ``acp``, gets the Google sign-in request, and stops when it answers with a result."""
+    cli_quota._cache["antigravity"] = (time.monotonic(), {"status": "reconnect", "windows": []})
+    settings, log = _fake_agy(tmp_path, _OK + "\ntime.sleep(60)")
+    result = cli_login.start_cli_login("antigravity", settings, url_wait=5)
+    assert (result["status"], result["url"]) == ("started", None)
+    _wait_gone("antigravity")
+    assert cli_login._logins["antigravity"][0].poll() is not None
+    assert "antigravity" not in cli_quota._cache
+    assert [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] == [
+        ["acp"],
+        ["initialize", {"protocolVersion": 1, "clientCapabilities": {}}],
+        ["authenticate", {"methodId": "oauth-personal"}],
+    ]
+
+
+def test_agy_sign_in_that_agy_refuses_is_an_error(tmp_path: Path) -> None:
+    """An error answer to ``authenticate`` gives ``error`` and stops agy."""
+    settings, _log = _fake_agy(
+        tmp_path,
+        "reply({'jsonrpc': '2.0', 'id': request['id'], 'error': {'code': -32000, 'message': 'no'}})\ntime.sleep(60)",
+    )
+    assert cli_login.start_cli_login("antigravity", settings, url_wait=5) == {
+        "status": "error",
+        "url": None,
+        "seconds_left": None,
+    }
+    _wait_gone("antigravity")
+    assert cli_login._logins["antigravity"][0].poll() is not None
+
+
+def test_agy_sign_in_gives_a_printed_url_but_not_links_in_json_rpc(tmp_path: Path) -> None:
+    """A sign-in URL that agy prints as text is the link; links inside JSON-RPC answers are not."""
+    settings, _log = _fake_agy(
+        tmp_path,
+        "print('Open https://example.test/google-sign-in to sign in', file=sys.stderr, flush=True)\ntime.sleep(60)",
+    )
+    result = cli_login.start_cli_login("antigravity", settings, url_wait=5)
+    assert (result["status"], result["url"]) == ("started", "https://example.test/google-sign-in")
+
+
+def test_a_cli_outside_the_allowlist_starts_nothing() -> None:
+    """A CLI id outside the allowlist gets an error before any process starts."""
     unknown: Any = "sh"
+    error = {"status": "error", "url": None, "seconds_left": None}
     assert cli_login.start_cli_login(unknown, Settings(), url_wait=0) == error
     assert cli_login._logins == {}
+
+
+def test_sign_out_commands_are_a_fixed_allowlist() -> None:
+    """Each CLI's sign-out has fixed arguments; agy signs out through its ACP server."""
+    assert cli_login.LOGOUT_ARGS == {"claude": ["auth", "logout"], "codex": ["logout"], "antigravity": ["acp"]}
+
+
+def test_sign_out_runs_claude_auth_logout_and_clears_the_quota(tmp_path: Path) -> None:
+    """``claude auth logout`` that exits with 0 is ``signed_out``, and the cached quota goes."""
+    cli_quota._cache["claude"] = (time.monotonic(), {"status": "ok", "windows": []})
+    settings, log = _fake_cli(tmp_path, "sys.exit(0)\n")
+    assert cli_login.sign_out_cli("claude", settings) == {"status": "signed_out"}
+    assert [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] == [["auth", "logout"]]
+    assert "claude" not in cli_quota._cache
+
+
+def test_sign_out_that_fails_or_has_no_cli_is_an_error(tmp_path: Path) -> None:
+    """A sign-out command that fails, or a missing binary, gives ``error``."""
+    settings, _log = _fake_cli(tmp_path, "sys.exit(1)\n")
+    assert cli_login.sign_out_cli("claude", settings) == {"status": "error"}
+    assert cli_login.sign_out_cli("claude", Settings(claude_bin=str(tmp_path / "none"))) == {"status": "error"}
+    unknown: Any = "sh"
+    assert cli_login.sign_out_cli(unknown, Settings()) == {"status": "error"}
+
+
+def test_sign_out_that_hangs_is_stopped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A sign-out command that never exits is stopped and gives ``error``."""
+    monkeypatch.setattr(cli_login, "_LOGOUT_SECONDS", 0.3)
+    settings, _log = _fake_cli(tmp_path, "time.sleep(60)\n")
+    started = time.monotonic()
+    assert cli_login.sign_out_cli("claude", settings) == {"status": "error"}
+    assert time.monotonic() - started < 5
+
+
+def test_sign_out_stops_a_running_sign_in(tmp_path: Path) -> None:
+    """Sign-out stops a sign-in of the same CLI that still waits for the browser."""
+    settings, _log = _fake_cli(
+        tmp_path,
+        "if sys.argv[1:] == ['auth', 'login']:\n    print('https://example.test/x', flush=True)\n    time.sleep(60)\n",
+    )
+    assert cli_login.start_cli_login("claude", settings, url_wait=5)["status"] == "started"
+    login = cli_login._logins["claude"][0]
+    assert cli_login.sign_out_cli("claude", settings) == {"status": "signed_out"}
+    assert login.wait(timeout=5) is not None
+    assert "claude" not in cli_login._logins
+
+
+def test_sign_out_kills_a_sign_in_that_ignores_sigterm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A sign-in that ignores SIGTERM is killed before the sign-out command runs."""
+    monkeypatch.setattr(cli_login, "_STOP_GRACE_SECONDS", 0.3)
+    settings, log = _fake_cli(
+        tmp_path,
+        "import signal\n"
+        "if sys.argv[1:] == ['auth', 'login']:\n"
+        "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "    print('https://example.test/x', flush=True)\n"
+        "    time.sleep(60)\n",
+    )
+    assert cli_login.start_cli_login("claude", settings, url_wait=5)["status"] == "started"
+    login = cli_login._logins["claude"][0]
+    assert cli_login.sign_out_cli("claude", settings) == {"status": "signed_out"}
+    # The old sign-in is gone before sign_out_cli returns, not later.
+    assert login.poll() == -signal.SIGKILL
+    assert [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] == [
+        ["auth", "login"],
+        ["auth", "logout"],
+    ]
+
+
+def test_no_sign_in_starts_while_a_sign_out_runs(tmp_path: Path) -> None:
+    """A sign-in or a second sign-out of the same CLI is refused during a sign-out."""
+    settings, log = _fake_cli(tmp_path, "")
+    cli_login._signing_out.add("claude")
+    try:
+        assert cli_login.start_cli_login("claude", settings, url_wait=5)["status"] == "error"
+        assert cli_login.sign_out_cli("claude", settings) == {"status": "error"}
+    finally:
+        cli_login._signing_out.discard("claude")
     assert not log.exists()
+    # A finished sign-out frees the CLI again.
+    assert cli_login.sign_out_cli("claude", settings) == {"status": "signed_out"}
+    assert "claude" not in cli_login._signing_out
+
+
+def test_codex_sign_out_runs_codex_logout(tmp_path: Path) -> None:
+    """The Codex sign-out runs the configured ``codex`` binary with ``logout`` only."""
+    log = tmp_path / "codex.log"
+    script = tmp_path / "codex"
+    script.write_text(
+        f"#!{sys.executable}\nimport json, sys\nopen({str(log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n",
+        encoding="utf-8",
+    )
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    assert cli_login.sign_out_cli("codex", Settings(codex_bin=str(script))) == {"status": "signed_out"}
+    assert [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] == [["logout"]]
+
+
+def test_agy_signs_out_through_acp_logout(tmp_path: Path) -> None:
+    """agy runs ``acp``, gets ``initialize`` and ``logout``, and a result is ``signed_out``."""
+    cli_quota._cache["antigravity"] = (time.monotonic(), {"status": "ok", "windows": []})
+    settings, log = _fake_agy(tmp_path, _OK)
+    assert cli_login.sign_out_cli("antigravity", settings) == {"status": "signed_out"}
+    assert [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] == [
+        ["acp"],
+        ["initialize", {"protocolVersion": 1, "clientCapabilities": {}}],
+        ["logout", {}],
+    ]
+    assert "antigravity" not in cli_quota._cache
+
+
+def test_agy_sign_out_that_agy_refuses_or_ignores_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An error answer, or no answer in time, to ``logout`` gives ``error``."""
+    monkeypatch.setattr(cli_login, "_LOGOUT_SECONDS", 0.5)
+    refuses, _log = _fake_agy(
+        tmp_path, _OK, "reply({'jsonrpc': '2.0', 'id': request['id'], 'error': {'code': -32601, 'message': 'no'}})"
+    )
+    assert cli_login.sign_out_cli("antigravity", refuses) == {"status": "error"}
+    ignores, _log = _fake_agy(tmp_path, _OK, "time.sleep(60)")
+    assert cli_login.sign_out_cli("antigravity", ignores) == {"status": "error"}
+
+
+def test_agy_sign_out_returns_when_a_detached_child_keeps_its_output_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A child of agy outside its process group keeps stdout open; the sign-out still ends."""
+    # Long enough for the fake agy to start its detached child, so the test covers the open pipe.
+    monkeypatch.setattr(cli_login, "_LOGOUT_SECONDS", 1.5)
+    monkeypatch.setattr(cli_login, "_STOP_GRACE_SECONDS", 0.3)
+    pid_file = tmp_path / "child.pid"
+    settings, _log = _fake_agy(
+        tmp_path,
+        _OK,
+        "import subprocess\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)\n"
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        "time.sleep(60)",
+    )
+    result: dict[str, str] = {}
+    worker = threading.Thread(target=lambda: result.update(cli_login.sign_out_cli("antigravity", settings)))
+    worker.start()
+    worker.join(10)
+    try:
+        assert pid_file.exists(), "the detached child did not start"
+        assert not worker.is_alive(), "the sign-out blocked on agy's output"
+        assert result == {"status": "error"}
+    finally:
+        if pid_file.exists():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
