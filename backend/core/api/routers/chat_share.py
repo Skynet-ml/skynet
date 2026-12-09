@@ -451,7 +451,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             if row is None:
                 raise DomainError("agent.conversation.not_found", status=404)
             # A running turn could write scratch files after the delete below.
-            # A question also reads as not idle, but its turn has ended.
+            # A question also reads as not idle, but the turn that asked has ended.
             if turn_may_run(row):
                 raise DomainError("chat.share.transfer_busy", status=409)
             previous_owner = row.username
