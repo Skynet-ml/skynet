@@ -418,7 +418,7 @@
       "model_config": {
         "name": "subscription/claude/anthropic/claude-opus-5.5"
       },
-      "wizard_screen": "metric",
+      "wizard_screen": "artifact",
       "task_objective": "Make the client retry less."
     },
     "folder": {

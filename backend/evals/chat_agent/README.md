@@ -101,8 +101,9 @@ also gives 1.
   The agent also gets the `send_feedback` tool there; it cannot
   store feedback, because the chat holds no stored message.
 - The shell tools exist only on the Metric and Check screens. On the
-  Repository screen the agent has only the two read tools, and a read stops
-  at line 400. Thus `read-long-file-2` runs on the Metric screen.
+  Repository screen the agent has only the two read tools. A read returns
+  at most 400 lines, so `read-long-file-2` reads later parts with
+  `start_line`.
 
 ## Results on December 8, 2026
 
