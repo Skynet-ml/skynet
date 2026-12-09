@@ -63,8 +63,8 @@ ACTIVITY_APPROVAL = "approval"
 ACTIVITY_QUESTION = "question"
 # A live turn rewrites ``activity_at`` every ACTIVITY_BEAT_SECONDS. A working or
 # approval state with no write for ACTIVITY_STALE_SECONDS belongs to a turn that
-# crashed or lost its stream, so the list reads it as idle. A question has no
-# turn behind it, so it never goes stale; the next turn replaces it. A turn
+# crashed or lost its stream, so the list reads it as idle. A question waits
+# for the user, so it never goes stale; the next turn replaces it. A turn
 # that ran at the same time as another turn of the chat stores its end state
 # with an ``activity_at`` ACTIVITY_STALE_SECONDS in the future: the other turn
 # may still run, so the chat counts as busy until that time.

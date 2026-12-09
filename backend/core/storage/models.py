@@ -1919,7 +1919,8 @@ class AgentConversationModel(Base):
     ``repo_branch`` is the repository's branch; ``None`` is its default branch.
     ``activity`` is what the chat's latest turn does (``working``,
     ``approval`` or ``question``; ``None`` when idle), and ``activity_at`` is
-    that turn's last heartbeat. ``last_seen_at`` is when the owner last read
+    that turn's last heartbeat, or the time until which the chat counts as
+    busy after an overlapped turn ended. ``last_seen_at`` is when the owner last read
     the chat; it is unread when ``updated_at`` is later.
     """
 
