@@ -695,6 +695,20 @@ def test_job_goes_queued_running_completed_with_one_notice(engine: Engine) -> No
     assert notices[0].tool_calls[0]["payload"]["result"]["status"] == "completed"
 
 
+def test_a_job_notice_ends_the_chats_question(engine: Engine) -> None:
+    """A notice becomes the chat's last message, so the chat no longer waits on a question."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    with Session(engine) as session:
+        session.execute(update(AgentConversationModel).values(activity="question"))
+        session.commit()
+    jobs.claim()
+    jobs.finish(job.id, "completed")
+    with Session(engine) as session:
+        states = {row.id: row.activity for row in session.scalars(select(AgentConversationModel))}
+    assert states == {"chat-owner": None, "chat-other": "question"}
+
+
 def test_job_fails_with_a_reason(engine: Engine) -> None:
     """A failed job keeps its reason."""
     jobs = ArtifactJobStore(engine)

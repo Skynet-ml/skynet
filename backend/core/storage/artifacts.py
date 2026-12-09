@@ -2229,6 +2229,13 @@ def _notice(session: Session, row: ArtifactJobModel) -> None:
         session.add(message)
         session.flush()
         result["notice_id"] = message.id
+        # The app shows a question only while the asking reply is the chat's
+        # last message, and the notice is now the last one.
+        session.execute(
+            update(AgentConversationModel)
+            .where(AgentConversationModel.id == conversation_id, AgentConversationModel.activity == "question")
+            .values(activity=None)
+        )
     row.result = result
 
 
