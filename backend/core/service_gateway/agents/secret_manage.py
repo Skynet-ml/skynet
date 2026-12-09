@@ -4,8 +4,9 @@
 ``set_secret_hosts`` change the account, so the approval gate guards them by
 trust mode: Ask mode asks, Auto-review judges the call, and Yolo runs it. A
 ``set_secret_hosts`` call that adds a host asks in every trust mode
-(:func:`secret_hosts_added`): a new host can receive the secret. No
-tool here reads or returns a value; to change a value the agent uses
+(:func:`secret_hosts_added`): a new host can receive the secret. A
+``save_secret_from_command`` call that sends its value to any host asks in
+every trust mode too (:func:`secret_save_hosts`). No tool here reads or returns a value; to change a value the agent uses
 ``request_secret`` (the user types it) or ``save_secret_from_command``, which
 both replace a saved secret of the same name.
 """
@@ -28,8 +29,9 @@ Managing saved secrets: list_saved_secrets shows the names and hosts, never \
 values. delete_saved_secret removes one, and set_secret_hosts replaces the \
 hosts a secret may go to. To change a secret's value, call request_secret \
 (the user types it) or save_secret_from_command with the same name: the new \
-value replaces the old one. Those calls save only the one host you pass, so \
-call set_secret_hosts afterwards when the secret had more hosts."""
+value replaces the old one. request_secret saves only the one host you pass, \
+so call set_secret_hosts afterwards when the secret had more hosts. \
+save_secret_from_command keeps the secret's hosts and adds the host you pass."""
 
 
 def _row(view: SavedSecretView) -> dict[str, Any]:
@@ -63,6 +65,31 @@ def secret_hosts_added(store: SavedSecretStore, username: str, arguments: dict[s
         return False
     current = next((view.allowed_hosts for view in store.list(username) if view.name == name), ())
     return bool(set(hosts) - set(current))
+
+
+def secret_save_hosts(store: SavedSecretStore, username: str, arguments: dict[str, Any]) -> tuple[str, ...]:
+    """Name the hosts that a ``save_secret_from_command`` call sends the new value to.
+
+    The save keeps the secret's current hosts and adds the call's host, so a
+    new value for a secret that has a host reaches that host.
+
+    Args:
+        store: The saved-secret store.
+        username: The chat's user.
+        arguments: The call's arguments, as the tool receives them.
+
+    Returns:
+        The current hosts and the new host, or an empty tuple when the value reaches no host.
+    """
+    name = str(arguments.get("name") or "").strip()
+    current = next((view.allowed_hosts for view in store.list(username) if view.name == name), ())
+    host = str(arguments.get("host") or "").strip()
+    try:
+        added = clean_allowed_hosts([host]) if host else []
+    except ValueError:
+        # The tool refuses the same host and saves nothing.
+        added = []
+    return tuple(dict.fromkeys([*current, *added]))
 
 
 def secret_manage_tools(store: SavedSecretStore, username: str) -> list[dspy.Tool]:
@@ -177,4 +204,5 @@ __all__ = [
     "SET_SECRET_HOSTS_TOOL",
     "secret_hosts_added",
     "secret_manage_tools",
+    "secret_save_hosts",
 ]

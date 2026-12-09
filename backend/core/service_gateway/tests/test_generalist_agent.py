@@ -2286,25 +2286,39 @@ async def test_set_secret_hosts_asks_in_yolo_only_when_it_adds_a_host() -> None:
     assert await _pending_or_result("set_secret_hosts", "yolo", flag, name="K", hosts=[]) == "ran"
 
 
-async def test_save_secret_from_command_asks_in_yolo_only_when_its_host_is_new() -> None:
-    """A command save that sends the secret to a new host needs the user in every mode, as set_secret_hosts does."""
+async def test_save_secret_from_command_asks_in_yolo_when_its_value_reaches_a_host() -> None:
+    """A command save asks in every mode when its value goes to a current or a new host, as set_secret_hosts does."""
     seen: list[dict] = []
+    hosts: dict[str, tuple[str, ...]] = {"K": ("a.example.com",)}
+
+    def save_hosts(arguments: dict) -> tuple[str, ...]:
+        """Record the call and name the hosts that the saved value reaches.
+
+        Args:
+            arguments: The call's arguments.
+
+        Returns:
+            The secret's current hosts and the call's host.
+        """
+        seen.append(arguments)
+        return tuple(dict.fromkeys([*hosts.get(arguments["name"], ()), *filter(None, [arguments.get("host")])]))
+
     flag = _TurnAuthoringFlag()
-    flag.secret_hosts_added = lambda arguments: seen.append(arguments) or True
-    pending = await _pending_or_result(
-        "save_secret_from_command", "yolo", flag, name="K", command="op read x", host="new.example.com"
-    )
+    flag.secret_save_hosts = save_hosts
+    pending = await _pending_or_result("save_secret_from_command", "yolo", flag, name="K", command="op read x")
     assert isinstance(pending, dict)
     assert pending["tool"] == "save_secret_from_command"
-    assert seen == [{"name": "K", "hosts": ["new.example.com"]}]
-    assert await _pending_or_result("save_secret_from_command", "yolo", flag, name="K", command="op read x") == "ran"
-    flag.secret_hosts_added = lambda arguments: False
-    assert (
-        await _pending_or_result(
-            "save_secret_from_command", "yolo", flag, name="K", command="op read x", host="old.example.com"
-        )
-        == "ran"
+    assert pending["arguments"]["hosts"] == ["a.example.com"]
+    assert seen == [{"name": "K", "command": "op read x"}]
+    pending = await _pending_or_result(
+        "save_secret_from_command", "yolo", flag, name="NEW", command="op read x", host="new.example.com"
     )
+    assert isinstance(pending, dict)
+    assert pending["arguments"]["hosts"] == ["new.example.com"]
+    assert await _pending_or_result("save_secret_from_command", "yolo", flag, name="NEW", command="op read x") == "ran"
+    flag.secret_save_hosts = None
+    pending = await _pending_or_result("save_secret_from_command", "yolo", flag, name="NEW", command="op read x")
+    assert isinstance(pending, dict)
 
 
 async def test_a_stopped_pi_turn_ends_an_approval_wait_in_its_tool_thread() -> None:

@@ -17,6 +17,7 @@ from core.service_gateway.agents.secret_manage import (
     SET_SECRET_HOSTS_TOOL,
     secret_hosts_added,
     secret_manage_tools,
+    secret_save_hosts,
 )
 
 pytestmark = pytest.mark.usefixtures("vault_key")
@@ -113,3 +114,15 @@ def test_secret_hosts_added_finds_only_a_new_host(store: SavedSecretStore) -> No
     assert not secret_hosts_added(store, "alice", {"name": "API_KEY", "hosts": ["API.example.com."]})
     assert not secret_hosts_added(store, "alice", {"name": "API_KEY", "hosts": []})
     assert not secret_hosts_added(store, "alice", {"name": "API_KEY", "hosts": ["not a host"]})
+
+
+def test_secret_save_hosts_names_the_current_and_the_new_host(store: SavedSecretStore) -> None:
+    """A save of a secret with a host reaches that host; a new secret with no host, or a bad host, reaches none."""
+    assert secret_save_hosts(store, "alice", {"name": "API_KEY"}) == ("api.example.com",)
+    assert secret_save_hosts(store, "alice", {"name": "API_KEY", "host": "new.example.com"}) == (
+        "api.example.com",
+        "new.example.com",
+    )
+    assert secret_save_hosts(store, "alice", {"name": "OTHER", "host": "new.example.com"}) == ("new.example.com",)
+    assert secret_save_hosts(store, "alice", {"name": "OTHER"}) == ()
+    assert secret_save_hosts(store, "alice", {"name": "OTHER", "host": "not a host"}) == ()

@@ -133,6 +133,7 @@ from .secret_manage import (
     SET_SECRET_HOSTS_TOOL,
     secret_hosts_added,
     secret_manage_tools,
+    secret_save_hosts,
 )
 from .secret_request import SECRET_REQUEST_TOOL, secret_request_problem, secret_request_result, secret_request_tool
 from .skills import (
@@ -705,6 +706,8 @@ class _TurnAuthoringFlag:
         self.no_chat_rule: set[str] = set()
         # Tells whether a ``set_secret_hosts`` call adds a host; such a call asks in every trust mode.
         self.secret_hosts_added: Callable[[dict[str, Any]], bool] | None = None
+        # Names the hosts a ``save_secret_from_command`` call sends its value to; any host asks in every trust mode.
+        self.secret_save_hosts: Callable[[dict[str, Any]], tuple[str, ...]] | None = None
 
 
 _SAMPLE_STAGE_TOOL = "stage_sample_dataset_datasets_samples"
@@ -1075,8 +1078,11 @@ class _ApprovalGatedTool:
             pending_key = approval_key(call_id, self._approval_owner)
             # An injected policy must not be able to wave a protected
             # settings action through.
+            save_hosts = await self._secret_save_hosts(kwargs)
             gated = (
                 self._tool_name in _ALWAYS_CONFIRM_TOOLS
+                or save_hosts is None
+                or bool(save_hosts)
                 or await self._adds_secret_host(kwargs)
                 or self._needs_approval(self._tool_name, self._trust_mode)
             )
@@ -1109,7 +1115,8 @@ class _ApprovalGatedTool:
                 pending: dict[str, Any] = {
                     "id": call_id,
                     "tool": self._tool_name,
-                    "arguments": kwargs,
+                    # The card shows every host that the saved value goes to, not only the new one.
+                    "arguments": {**kwargs, "hosts": list(save_hosts)} if save_hosts else kwargs,
                     "chat_rule": self._rule_allowed(),
                 }
                 if denied:
@@ -1270,8 +1277,23 @@ class _ApprovalGatedTool:
         """
         return chat_rule_allowed(self._tool_name) and self._tool_name not in self._authoring_flag.no_chat_rule
 
+    async def _secret_save_hosts(self, kwargs: dict[str, Any]) -> tuple[str, ...] | None:
+        """Name the hosts that a ``save_secret_from_command`` call sends the new value to.
+
+        Args:
+            kwargs: The call's arguments.
+
+        Returns:
+            The hosts, an empty tuple for a save that reaches no host or for
+            any other tool, or ``None`` when the turn cannot check.
+        """
+        if self._tool_name != SAVE_SECRET_FROM_COMMAND_TOOL:
+            return ()
+        check = self._authoring_flag.secret_save_hosts
+        return None if check is None else await asyncio.to_thread(check, kwargs)
+
     async def _adds_secret_host(self, kwargs: dict[str, Any]) -> bool:
-        """Tell whether a ``set_secret_hosts`` or ``save_secret_from_command`` call gives the secret a new host.
+        """Tell whether a ``set_secret_hosts`` call gives the secret a new host.
 
         Args:
             kwargs: The call's arguments.
@@ -1279,13 +1301,7 @@ class _ApprovalGatedTool:
         Returns:
             True for a call that adds a host, or when the turn cannot check; False for every other tool.
         """
-        if self._tool_name == SAVE_SECRET_FROM_COMMAND_TOOL:
-            # The save replaces the secret's hosts with this one host.
-            host = str(kwargs.get("host") or "").strip()
-            if not host:
-                return False
-            kwargs = {"name": kwargs.get("name"), "hosts": [host]}
-        elif self._tool_name != SET_SECRET_HOSTS_TOOL:
+        if self._tool_name != SET_SECRET_HOSTS_TOOL:
             return False
         check = self._authoring_flag.secret_hosts_added
         return check is None or await asyncio.to_thread(check, kwargs)
@@ -5120,6 +5136,7 @@ async def _drive_generalist_agent(
             secret_store = SavedSecretStore(feedback_target.engine)
             manage_tools = secret_manage_tools(secret_store, feedback_target.username)
             authoring_flag.secret_hosts_added = partial(secret_hosts_added, secret_store, feedback_target.username)
+            authoring_flag.secret_save_hosts = partial(secret_save_hosts, secret_store, feedback_target.username)
         # The batch delete goes with the artifact routes: a stored chat with no wizard screen.
         if feedback_target is not None and "delete_artifact" in allowed_names:
             manage_tools.append(delete_artifacts_tool(ArtifactStore(feedback_target.engine), feedback_target.username))

@@ -8,8 +8,9 @@ result, its stream events and the logs carry the name, the size and the exit
 status only. The command's error output goes back only when the command
 printed nothing, because it can hold the value in a changed form. The
 approval gate guards the call as it guards ``exec_command``: Ask mode asks,
-Auto-review judges it, and Yolo runs it. A call whose host the saved secret
-does not have yet asks in every trust mode, as ``set_secret_hosts`` does.
+Auto-review judges it, and Yolo runs it. The save keeps the secret's hosts,
+so a call whose value goes to any host, current or new, asks in every trust
+mode (``secret_save_hosts``).
 """
 
 from __future__ import annotations
