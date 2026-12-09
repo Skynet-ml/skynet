@@ -4758,6 +4758,7 @@
   "submit.setup_tab.changed": "Bu kurulum, çalıştırma başlamadan önce değişti. Kontrol edin, ardından çalıştırmayı yeniden başlatın.",
   "submit.setup_tab.save_failed": "Bu sohbetin kurulumu kaydedilmedi. Bir sonraki değişikliğiniz yeniden dener.",
   "submit.setup_tab.empty": "Bu sohbette henüz kurulum yok.",
+  "submit.v2.metric.code_by_agent": "Kurulum ajanı run.py ve metric.py dosyalarını yazar.",
   "submit.v2.metric.code_in_changes": "Kurulum ajanı run.py ve metric.py dosyalarını yazar. Okumak ve düzenlemek için Dosyalar sekmesini açın.",
   "submit.v2.metric.open_changes": "Dosyaları aç",
   "agent.tool.save_secret_from_command.title": "Komuttan gizli anahtar kaydet",

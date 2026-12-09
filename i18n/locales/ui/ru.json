@@ -4758,6 +4758,7 @@
   "submit.setup_tab.changed": "Эта настройка изменилась до начала запуска. Проверьте её и запустите снова.",
   "submit.setup_tab.save_failed": "Настройка этого чата не сохранилась. Следующее изменение попробует снова.",
   "submit.setup_tab.empty": "В этом чате ещё нет настройки.",
+  "submit.v2.metric.code_by_agent": "Агент настройки пишет run.py и metric.py.",
   "submit.v2.metric.code_in_changes": "Агент настройки пишет run.py и metric.py. Откройте вкладку «Файлы», чтобы прочитать и изменить их.",
   "submit.v2.metric.open_changes": "Открыть файлы",
   "agent.tool.save_secret_from_command.title": "Сохранить секрет из команды",

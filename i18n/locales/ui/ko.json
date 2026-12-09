@@ -4758,6 +4758,7 @@
   "submit.setup_tab.changed": "실행이 시작되기 전에 이 설정이 변경되었습니다. 확인한 후 실행을 다시 시작하세요.",
   "submit.setup_tab.save_failed": "이 채팅의 설정을 저장하지 못했습니다. 다음 변경 시 다시 시도합니다.",
   "submit.setup_tab.empty": "이 채팅에는 아직 설정이 없습니다.",
+  "submit.v2.metric.code_by_agent": "설정 에이전트가 run.py와 metric.py를 작성합니다.",
   "submit.v2.metric.code_in_changes": "설정 에이전트가 run.py와 metric.py를 작성합니다. 파일 탭을 열어 읽고 편집하세요.",
   "submit.v2.metric.open_changes": "파일 열기",
   "agent.tool.save_secret_from_command.title": "명령으로 시크릿 저장",

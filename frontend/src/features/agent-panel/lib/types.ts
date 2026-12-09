@@ -42,8 +42,11 @@ export interface WizardState {
   repo_created_by_skynet?: boolean;
   /** Whether the user linked a GitHub account; unset until the wizard knows. */
   github_connected?: boolean;
-  /** The app's check that Skynet can reach `repo_checked`: still running, verified, or not; unset for a local folder. */
-  repo_check?: "checking" | "ok" | "unverified";
+  /**
+   * The app's check that Skynet can reach `repo_checked`: still running, verified (`ok`), failed with
+   * no answer from the host (`unchecked`, the run may go), or refused; unset for a local folder.
+   */
+  repo_check?: "checking" | "ok" | "unchecked" | "unverified";
   /** The repository `repo_check` is for; another value than `repository` means the status is stale. */
   repo_checked?: string;
   data_mode?: DataMode;

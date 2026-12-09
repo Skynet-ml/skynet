@@ -1130,7 +1130,9 @@ export function WizardV2Provider({
         if (!cancelled) setRepoCheck({ target: repoTarget, ok: true });
       })
       .catch((err: unknown) => {
-        if (!cancelled) setRepoCheck({ target: repoTarget, ok: !repoCheckRefused(err) });
+        if (cancelled) return;
+        const refused = repoCheckRefused(err);
+        setRepoCheck({ target: repoTarget, ok: !refused, unchecked: !refused });
       });
     return () => {
       cancelled = true;
