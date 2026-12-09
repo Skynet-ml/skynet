@@ -150,7 +150,7 @@ def _signal_group(process: subprocess.Popen[str], sig: signal.Signals) -> None:
 
 
 def _stop(process: subprocess.Popen[str], done: threading.Event) -> None:
-    """Stop a sign-in that nobody finished, with every process it started.
+    """Stop a sign-in that nobody finished or that the CLI refused, with every process it started.
 
     The npm ``codex`` wrapper starts the real binary as a child that shares
     its output pipe. A signal to the wrapper only leaves that child alive, and

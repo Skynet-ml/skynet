@@ -308,6 +308,22 @@ def test_agy_sign_in_after_a_refusal_starts_a_new_sign_in(tmp_path: Path, monkey
     assert [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()].count(["acp"]) == 2
 
 
+def test_agy_sign_in_after_a_late_refusal_starts_a_new_sign_in(tmp_path: Path) -> None:
+    """A click after agy refused later than the URL wait starts a new agy, not the refused sign-in."""
+    settings, log = _fake_agy(tmp_path, _IGNORE_SIGTERM + "time.sleep(1)\n" + _REFUSE + "\ntime.sleep(60)")
+    assert cli_login.start_cli_login("antigravity", settings, url_wait=0.2)["status"] == "started"
+    refused = cli_login._logins["antigravity"]
+    deadline = time.monotonic() + 10
+    while refused[1]["signed_in"] is not False and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert refused[1]["signed_in"] is False
+    assert refused[0].poll() is None
+    cli_login.start_cli_login("antigravity", settings, url_wait=0.2)
+    assert cli_login._logins["antigravity"][0] is not refused[0]
+    assert [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()].count(["acp"]) == 2
+    cli_login._signal_group(refused[0], signal.SIGKILL)
+
+
 def test_agy_sign_in_gives_a_printed_url_but_not_links_in_json_rpc(tmp_path: Path) -> None:
     """A sign-in URL that agy prints as text is the link; links inside JSON-RPC answers are not."""
     settings, _log = _fake_agy(
