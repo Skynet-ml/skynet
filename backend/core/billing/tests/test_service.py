@@ -1317,7 +1317,10 @@ def test_transactions_search_email_for_a_topup_credited_after_the_window(engine:
 
 
 def test_transactions_skip_email_search_for_a_non_email_username(engine: Engine, configured: None) -> None:
-    """A username that is not an address never matches a session by email, so history does not search."""
+    """A username that is not an address got no prefilled email, so history makes no email search.
+
+    Its Mac app purchases stay out of the history: a known gap for legacy usernames only.
+    """
     _seed_customer(engine, "plain-user")
     _seed_topup(engine, "plain-user", "pi_guest", datetime(2026, 8, 4, tzinfo=UTC))
     with patch("stripe.checkout.Session.list", return_value={"data": []}) as list_sessions:

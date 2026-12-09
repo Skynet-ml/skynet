@@ -294,6 +294,20 @@ TRANSACTION_LIMIT = 100
 _TOPUP_CREDIT_DELAY = timedelta(days=4)
 
 
+def _is_email(username: str) -> bool:
+    """Tell whether checkout prefills ``username`` as the Mac app buyer's email.
+
+    The history's email search uses the same rule, so the two stay in step.
+
+    Args:
+        username: Account username.
+
+    Returns:
+        True when the username looks like an email address.
+    """
+    return "@" in username
+
+
 @dataclass(frozen=True)
 class LedgerRow:
     """One usage-ledger entry as the wallet UI consumes it.
@@ -965,15 +979,16 @@ class StripeBillingService:
                 ):
                     checkouts[str(_stripe_value(checkout, "id", ""))] = checkout
             # Mac app sessions are not attached to the account's Customer (Stripe can make a new one for
-            # each purchase), so they are found by email. Another payer can type the same email, so only
-            # sessions this account started (its metadata) count. The email search runs only when the
-            # webhook credited a top-up in the window that the customer search did not return, so an
-            # account that never paid in the Mac app makes no extra Stripe call.
+            # each purchase), so they are found by the email that checkout prefilled. Another payer can
+            # type the same email, so only sessions this account started (its metadata) count. The
+            # search runs only when the webhook credited a top-up near the window (see
+            # _has_unlisted_topup) that the customer search did not return, so an account that never
+            # paid in the Mac app makes no extra Stripe call. A username that is not an address got no
+            # prefilled email, so nothing finds its Mac app sessions: a known gap for legacy usernames
+            # only, because registration requires an email.
             guests = (
                 stripe_mod.checkout.Session.list(customer_details={"email": username}, **query)
-                # A username that is not an address was never sent as customer_email, so no
-                # session matches it by email.
-                if "@" in username and self._has_unlisted_topup(username, start, end, checkouts.values())
+                if _is_email(username) and self._has_unlisted_topup(username, start, end, checkouts.values())
                 else {}
             )
         except stripe.StripeError as exc:
@@ -1188,8 +1203,8 @@ class StripeBillingService:
         # Stripe customer and shows no saved card: a stolen token cannot charge one. Saved
         # cards stay on the web page, behind the full sign-in.
         buyer: dict[str, Any] = (
-            # Stripe refuses a customer_email that is not an address; some usernames are not.
-            ({"customer_email": username} if "@" in username else {})
+            # Stripe refuses a customer_email that is not an address; some legacy usernames are not.
+            ({"customer_email": username} if _is_email(username) else {})
             if embedded
             else {
                 "customer": self.get_or_create_customer(username),
