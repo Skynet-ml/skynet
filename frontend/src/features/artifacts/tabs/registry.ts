@@ -1,7 +1,7 @@
 /**
- * The chat pane's tab model (SKY-1150). Changes, Tasks and Library are fixed tabs:
- * always shown, never closed. Setup, Data and Artifact tabs open on request, each
- * with a fixed id, so a second open of the same thing focuses its tab. At most one
+ * The chat pane's tab model (SKY-1150). Every tab opens on request and closes, as
+ * in Codex's side panel. Each tab has a fixed id, so a second open of the same
+ * thing focuses its tab. At most one
  * opened tab is a preview: the next preview replaces it, and a pin, an edit or a
  * double-click keeps it. The model is pure, so the pane, the chat and the saved
  * `pane_tabs` of a chat all read it the same way.
@@ -14,7 +14,7 @@ import type { ConnectorProvider } from "@/shared/lib/api";
 import type { ArtifactJobsState } from "../hooks/use-artifact-jobs";
 import type { PaneTab, UiLibrary } from "../hooks/use-artifacts";
 
-export type TabKind = "changes" | "tasks" | "library" | "artifact" | "setup" | "data";
+export type TabKind = "changes" | "tasks" | "library" | "artifact" | "setup" | "data" | "file";
 
 export const TAB_KINDS: readonly TabKind[] = [
   "changes",
@@ -23,16 +23,17 @@ export const TAB_KINDS: readonly TabKind[] = [
   "artifact",
   "setup",
   "data",
+  "file",
 ];
 
-/** The fixed tabs, in their order at the row's start. */
+/** The kinds whose selection the artifact pane holds; saves before closable tabs left them out of the row. */
 export const FIXED_KINDS: readonly TabKind[] = ["changes", "tasks", "library"];
 
 /** One opened tab, as `pane_tabs` stores it. */
 export interface OpenTab {
   id: string;
   kind: TabKind;
-  /** The artifact or dataset the tab shows; null for a tab with one instance (Setup). */
+  /** The artifact, dataset or file path the tab shows; null for a tab with one instance (Setup). */
   ref: string | null;
   pinned: boolean;
   preview: boolean;
@@ -41,7 +42,7 @@ export interface OpenTab {
 /** The opened tabs in the order they opened, and the selected tab's id. */
 export interface PaneTabs {
   tabs: readonly OpenTab[];
-  /** A fixed tab's kind or an opened tab's id; null selects Changes. */
+  /** An opened tab's id; null selects none. */
   active: string | null;
   /** Saved entries of tab kinds that this client does not know; a save keeps them. */
   unknown?: readonly unknown[];
@@ -67,6 +68,9 @@ export const EMPTY_TABS: PaneTabs = { tabs: [], active: null };
 
 // The backend keeps at most this many saved tabs (`pane_tabs` max_length, SKY-1148).
 const MAX_SAVED_TABS = 50;
+// The backend's `PaneTab` limits; one tab over them would fail the whole save.
+const MAX_ID = 200;
+const MAX_REF = 512;
 
 /** Sent by `openPaneTab`; the pane on screen opens or focuses the tab. */
 export const PANE_TAB_OPEN_EVENT = "skynet:pane-tab-open";
@@ -128,14 +132,59 @@ export function isTabKind(value: unknown): value is TabKind {
  *
  * Args:
  *   kind: The tab's kind.
- *   ref: The artifact or dataset id; ignored for the fixed tabs and Setup.
+ *   ref: The artifact or dataset id, or the file path; ignored for the fixed tabs and Setup.
  *
  * Returns:
- *   The kind for a fixed tab and Setup, `data:<ref>` and `artifact:<ref>` for the others.
+ *   The kind for a fixed tab and Setup, `<kind>:<ref>` for the others.
  */
 export function tabId(kind: TabKind, ref: string | null): string {
-  if (kind === "data" || kind === "artifact") return ref ? `${kind}:${ref}` : kind;
+  if (kind === "data" || kind === "artifact" || kind === "file") return ref ? `${kind}:${ref}` : kind;
   return kind;
+}
+
+/**
+ * The kinds that the Overview page opens again as an extra tab, each with its own
+ * view state. Setup shows one shared thing (the chat's draft), so a second open
+ * focuses its tab.
+ */
+export const MULTI_KINDS: readonly TabKind[] = ["changes", "tasks", "library", "data"];
+
+// An extra tab's id is its kind's first id with a number: `tasks#2`.
+const INSTANCE = /^(changes|tasks|library|data)#[1-9]\d*$/;
+
+/**
+ * Check that an id names an extra tab of a kind, opened beside its first tab.
+ *
+ * Args:
+ *   id: An opened tab's id.
+ *
+ * Returns:
+ *   True for an id such as `tasks#2`.
+ */
+export function isInstance(id: string): boolean {
+  return INSTANCE.test(id);
+}
+
+/**
+ * Open one more tab of a kind, after the tabs that are open, and select it.
+ *
+ * Args:
+ *   state: The opened tabs and the selection.
+ *   kind: One of `MULTI_KINDS`.
+ *   id: The extra tab's id, from a save; absent gives the lowest free number.
+ *
+ * Returns:
+ *   The new state; the same state for an id that is open already.
+ */
+export function addInstance(state: PaneTabs, kind: TabKind, id?: string): PaneTabs {
+  if (id && state.tabs.some((t) => t.id === id)) return state;
+  let next = id;
+  for (let n = 2; !next; n++) {
+    const candidate = `${tabId(kind, null)}#${n}`;
+    if (!state.tabs.some((t) => t.id === candidate)) next = candidate;
+  }
+  const tab: OpenTab = { id: next, kind, ref: null, pinned: false, preview: false };
+  return { ...state, tabs: [...state.tabs, tab], active: next };
 }
 
 /**
@@ -150,8 +199,6 @@ export function tabId(kind: TabKind, ref: string | null): string {
  */
 export function openTab(state: PaneTabs, request: TabRequest): PaneTabs {
   const id = tabId(request.kind, request.ref);
-  if (FIXED_KINDS.includes(request.kind))
-    return state.active === id ? state : { ...state, active: id };
   const existing = state.tabs.find((t) => t.id === id);
   if (existing) {
     // An open that is not a preview keeps a preview tab, as a double-click does.
@@ -219,7 +266,7 @@ export function pinTab(state: PaneTabs, id: string, pinned = true): PaneTabs {
  *   id: The tab to close.
  *
  * Returns:
- *   The new state; the same state for a fixed tab or an id that is not open.
+ *   The new state; the same state for an id that is not open.
  */
 export function closeTab(state: PaneTabs, id: string): PaneTabs {
   const at = state.tabs.findIndex((t) => t.id === id);
@@ -230,19 +277,18 @@ export function closeTab(state: PaneTabs, id: string): PaneTabs {
 }
 
 /**
- * Select a fixed tab or an opened tab.
+ * Select an opened tab.
  *
  * Args:
  *   state: The opened tabs and the selection.
- *   id: A fixed kind or an opened tab's id; null selects Changes.
+ *   id: An opened tab's id; null selects none.
  *
  * Returns:
  *   The new state; the same state for an id that is not a tab.
  */
 export function selectTab(state: PaneTabs, id: string | null): PaneTabs {
   if (state.active === id) return state;
-  const known =
-    id === null || FIXED_KINDS.includes(id as TabKind) || state.tabs.some((t) => t.id === id);
+  const known = id === null || state.tabs.some((t) => t.id === id);
   return known ? { ...state, active: id } : state;
 }
 
@@ -269,14 +315,14 @@ function asRecord(value: unknown): Record<string, unknown> | null {
  *   raw: The `tab` value: `{kind, ref, preview}`.
  *
  * Returns:
- *   The request, or null when the kind is unknown or an Artifact tab has no ref.
+ *   The request, or null when the kind is unknown or an Artifact or File tab has no ref.
  */
 export function parseTabRequest(raw: unknown): TabRequest | null {
   const tab = asRecord(raw);
   if (!tab || !isTabKind(tab.kind)) return null;
   const ref = typeof tab.ref === "string" && tab.ref ? tab.ref : null;
   // A Data tab with no ref is the dataset list (SKY-1153); an Artifact tab needs its artifact.
-  if (tab.kind === "artifact" && !ref) return null;
+  if ((tab.kind === "artifact" || tab.kind === "file") && !ref) return null;
   // A Data tab's ref goes into API paths, so only a dataset id's shape gets through.
   if (tab.kind === "data" && ref !== null && !isDatasetId(ref)) return null;
   return { kind: tab.kind, ref, preview: tab.preview === true };
@@ -351,12 +397,21 @@ export function parsePaneTabs(raw: unknown): PaneTabs {
       continue;
     }
     const request = parseTabRequest(item);
-    if (!request || FIXED_KINDS.includes(request.kind)) continue;
+    if (!request) continue;
     const pinned = isRecord(item) && item.pinned === true;
+    const id = isRecord(item) && typeof item.id === "string" ? item.id : "";
+    if (isInstance(id) && request.ref === null && id.startsWith(`${request.kind}#`)) {
+      state = addInstance(state, request.kind, id);
+      if (pinned) state = pinTab(state, id);
+      continue;
+    }
     state = openTab(state, { ...request, preview: request.preview && !pinned });
     if (pinned) state = pinTab(state, tabId(request.kind, request.ref));
   }
   const active = typeof value.active === "string" ? value.active : null;
+  // An old save selected a fixed tab with no row, so its selection opens that tab.
+  if (active && FIXED_KINDS.includes(active as TabKind) && !state.tabs.some((t) => t.id === active))
+    state = openTab(state, { kind: active as TabKind, ref: null, preview: false });
   const tabs = {
     tabs: state.tabs,
     active: selectTab(state, active).active === active ? active : null,
@@ -372,18 +427,22 @@ export function parsePaneTabs(raw: unknown): PaneTabs {
  *
  * Returns:
  *   A plain copy for the conversation PATCH, with at most 50 tabs. Over the cap,
- *   the oldest tabs that are not pinned and not selected go first.
+ *   the oldest tabs that are not pinned and not selected go first. A tab with a
+ *   file path too long for the backend is not saved.
  */
 export function paneTabsSnapshot(state: PaneTabs): PaneTabsSnapshot {
+  const fits = (t: OpenTab) => t.id.length <= MAX_ID && (t.ref?.length ?? 0) <= MAX_REF;
   const tabs: unknown[] = [
-    ...state.tabs.map(({ id, kind, ref, pinned, preview }) => ({ id, kind, ref, pinned, preview })),
+    ...state.tabs
+      .filter(fits)
+      .map(({ id, kind, ref, pinned, preview }) => ({ id, kind, ref, pinned, preview })),
     ...(state.unknown ?? []),
   ];
   while (tabs.length > MAX_SAVED_TABS) {
     const at = tabs.findIndex((t) => !isRecord(t) || (t.pinned !== true && t.id !== state.active));
     tabs.splice(Math.max(at, 0), 1);
   }
-  return { tabs, active: state.active };
+  return { tabs, active: state.active && state.active.length <= MAX_ID ? state.active : null };
 }
 
 // A pane on screen sets this while `openPaneTab` dispatches.
@@ -424,10 +483,6 @@ export interface TabContext {
   chatKey: string | null;
   /** Changes on each chat change, but not when a blank chat becomes a chat on its first turn. */
   paneChat: number;
-  /** The empty-tab ask actions that already sent their agent turn in this chat. */
-  asked: ReadonlySet<string>;
-  /** Mark one ask action as sent in this chat. */
-  markAsked: (id: string) => void;
   background: ArtifactJobsState;
   /** The job whose details the Tasks tab shows. */
   jobDetail: string | null;

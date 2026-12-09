@@ -40,6 +40,7 @@ from core.config import settings
 from core.local.picked_folders import is_picked
 from core.service_gateway.agents import connector_tools, docs_tools, pi_bridge, pi_react, web_tools
 from core.service_gateway.agents import generalist as generalist_module
+from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.code import AgentStoppedError, _agent_error_payload
 from core.service_gateway.agents.docs_retrieval import DocsCorpus
 from core.service_gateway.agents.feedback import FeedbackTarget
@@ -87,6 +88,8 @@ from core.service_gateway.agents.generalist import (
 )
 from core.service_gateway.agents.github_mcp import tool_from_mcp
 from core.service_gateway.agents.host_shell import HostCommandRunner
+from core.service_gateway.agents.pi_bridge import PiEventTranslator
+from core.service_gateway.agents.pi_react import ReactOnPi
 from core.service_gateway.agents.secret_import import checked_save_hosts
 from core.service_gateway.agents.tool_output import FLUSH_SECONDS, TOOL_OUTPUT_EVENT, ToolOutputStream, tool_stream
 from core.service_gateway.agents.workspace_tools import FOLDER_SHELL_TOOLS
@@ -101,6 +104,7 @@ from core.storage.models import (
     UserConnectorModel,
 )
 
+from .test_pi_react import _ScriptedLM as _PiScriptedLM
 from .test_pi_react import _simulated_pi
 
 
@@ -346,6 +350,63 @@ def _wizard_write(
         authoring_flag=flag,
     )
     return tool, calls, events
+
+
+async def _wizard_reply(steps: list[Any]) -> tuple[list[dict], list[str]]:
+    """Run one turn on the Pi stand-in whose tools are a recording ``update_wizard_state``.
+
+    Args:
+        steps: The scripted model replies; a list is one reply with several calls.
+
+    Returns:
+        The kwargs of each wizard write that reached the tool, and every tool
+        result the model read, in order.
+    """
+    tool, calls, _events = _wizard_write({"job_name": "Mail sorter"})
+    program = AgentProgram("user_message: str -> assistant_message: str", tools=[tool], max_iters=5)
+    translator = PiEventTranslator(
+        lambda _event: None, reply_tool="submit", reply_arg="assistant_message", pending_skip=frozenset()
+    )
+    lm = _PiScriptedLM([*steps, ("submit", {"assistant_message": "Done."})])
+    handlers = ReactOnPi(
+        program, {"user_message": "hi"}, cast(dspy.LM, lm), translator=translator, output_field="assistant_message"
+    )
+    await _simulated_pi(binary="pi", handlers=handlers, translator=translator, prompt="hi")
+    return calls, [message["content"] for message in lm.requests[-1]["messages"] if message["role"] == "tool"]
+
+
+@pytest.mark.asyncio
+async def test_wizard_writes_of_one_reply_pass_the_order_check_in_any_order() -> None:
+    """An Inputs write before the Task write of the same reply is not out of order (finding i)."""
+    task = {"task_objective": "Sort mail", "repository": "acme/bot"}
+    calls, results = await _wizard_reply(
+        [[("update_wizard_state", {"data_mode": "single"}), ("update_wizard_state", task)]]
+    )
+    assert calls == [{"data_mode": "single"}, task]
+    assert not any("Out of order" in result for result in results)
+
+
+@pytest.mark.asyncio
+async def test_wizard_write_out_of_order_after_the_whole_reply_is_refused() -> None:
+    """A lone Inputs write with no Task write in its reply is still refused."""
+    alone = {"data_mode": "single"}
+    calls, results = await _wizard_reply([("update_wizard_state", alone)])
+    assert calls == []
+    expected = validate_wizard_patch_order(alone, WizardState(job_name="Mail sorter"))
+    assert expected is not None
+    assert expected.startswith("Out of order")
+    assert results == [expected]
+
+
+@pytest.mark.asyncio
+async def test_wizard_write_in_order_only_in_a_later_reply_is_refused() -> None:
+    """The Task write of the next reply does not lift a refusal of the earlier reply."""
+    task = {"task_objective": "Sort mail", "repository": "acme/bot"}
+    calls, results = await _wizard_reply(
+        [("update_wizard_state", {"data_mode": "single"}), ("update_wizard_state", task)]
+    )
+    assert calls == [task]
+    assert results[0].startswith("Out of order")
 
 
 @pytest.mark.asyncio
@@ -1169,6 +1230,75 @@ def test_repo_target_needs_a_repository_not_a_starting_version() -> None:
     assert validate_wizard_patch_order({"data_mode": "single"}, chosen) is None
 
 
+def test_an_empty_objective_is_named_not_blamed_on_the_repository() -> None:
+    """A set repository with an empty objective names the objective, so the agent does not re-ask for the repo."""
+    state = cast(WizardState, {"job_name": "Bot", "repository": "acme/bot", "wizard_screen": "artifact"})
+    assert _screen_problems("artifact", state) == ["task_objective is empty"]
+    bare = cast(WizardState, {"job_name": "Bot", "wizard_screen": "artifact"})
+    assert _screen_problems("artifact", bare) == [
+        "task_objective is empty",
+        "repository must be set as owner/name",
+    ]
+
+
+def test_a_blank_objective_holds_the_task_screens() -> None:
+    """An objective of only spaces holds the brief and the Task step and names the field."""
+    state = cast(WizardState, {"task_objective": "   ", "repository": "acme/bot"})
+    assert _screen_problems("brief", state) == ["task_objective is empty"]
+    assert _screen_problems("artifact", state) == ["task_objective is empty"]
+
+
+def test_an_unverified_repository_holds_the_task_step() -> None:
+    """A repository Skynet could not reach blocks the Task step; a checked one passes."""
+    base = {"task_objective": "Fix flaky tests", "repository": "acme/bot", "repo_checked": "acme/bot"}
+    unverified = cast(WizardState, {**base, "repo_check": "unverified"})
+    [problem] = _screen_problems("artifact", unverified)
+    assert "could not verify" in problem
+    assert "acme/bot" in problem
+    assert _screen_problems("artifact", cast(WizardState, {**base, "repo_check": "ok"})) == []
+
+
+def test_a_repository_still_being_checked_holds_the_task_step() -> None:
+    """A check in progress, or a check of another repository, holds the Task step until the check ends."""
+    base = {"task_objective": "Fix flaky tests", "repository": "acme/bot"}
+    checking = cast(WizardState, {**base, "repo_check": "checking", "repo_checked": "acme/bot"})
+    stale = cast(WizardState, {**base, "repo_check": "ok", "repo_checked": "acme/old"})
+    for state in (checking, stale):
+        [problem] = _screen_problems("artifact", state)
+        assert "still checking" in problem
+
+
+def test_no_repository_check_or_a_local_folder_skips_the_check() -> None:
+    """A client that sends no check, and a local folder run, keep the old Task step rule."""
+    plain = cast(WizardState, {"task_objective": "Fix flaky tests", "repository": "acme/bot"})
+    assert _screen_problems("artifact", plain) == []
+    local = cast(
+        WizardState,
+        {
+            "task_objective": "Fix flaky tests",
+            "repo_provider": "local",
+            "repo_path": "/work/bot",
+            "repo_check": "unverified",
+        },
+    )
+    assert _screen_problems("artifact", local) == []
+
+
+@pytest.mark.asyncio
+async def test_continue_refused_while_the_repository_is_unverified() -> None:
+    """Continue on the Task step does not move on past an unverified repository."""
+    state = {
+        **_READY,
+        "wizard_screen": "artifact",
+        "repository": "acme/bot",
+        "repo_check": "unverified",
+        "repo_checked": "acme/bot",
+    }
+    result = await _nav_tools(state)["continue_to_next_screen"].acall()
+    assert isinstance(result, str)
+    assert "could not verify" in result
+
+
 def test_artifact_screen_offers_listing_and_creating_repositories() -> None:
     """The artifact screen keeps the repo list and create tools next to the wizard write."""
     allowed = tools_for(WizardState())
@@ -1765,6 +1895,8 @@ async def test_sample_listing_carries_the_reply_language() -> None:
         ({"spending_limit_usd": 3.7}, False),
         ({"max_cost_cents": 300}, True),
         ({"spending_limit_usd": None}, False),
+        # 0 is "no limit": the MCP client drops null arguments.
+        ({"spending_limit_usd": 0}, False),
         ({}, False),
     ],
 )
@@ -2646,7 +2778,7 @@ async def test_continue_after_a_repository_write_ignores_a_stale_artifact_kind()
 def test_system_prompt_sends_code_requests_to_the_metric_screen() -> None:
     """Outside the wizard the prompt points code requests at the wizard's Metric screen."""
     prompt = " ".join((GENERALIST_SYSTEM_PROMPT or "").split())
-    assert "send them to the Metric screen" in prompt
+    assert "open the Setup tab on the Metric step" in prompt
 
 
 def _approval_engine():

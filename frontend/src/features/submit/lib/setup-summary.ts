@@ -49,3 +49,32 @@ export function setupSummaryOf(input: SetupSummaryInput): {
     budgetUncapped: input.budgetUncapped,
   };
 }
+
+/**
+ * The screen of a chat's setup while its Setup tab is closed: the screen the
+ * tab opens on, as the wizard frame picks it. The chat sends it as
+ * `wizard_screen`, so the agent knows the screen of the chat's own draft.
+ *
+ * Args:
+ *   input.stored: The server holds a draft for this chat.
+ *   input.syncing: The chat's draft has not loaded yet.
+ *   input.screens: The screens of the step on view.
+ *   input.restored: The setup came back from a saved draft, so the frame
+ *     reopens on the saved screen.
+ *   input.saved: The screen the frame showed last, if any.
+ *
+ * Returns:
+ *   The screen id, or null while the draft loads or when the chat has none.
+ */
+export function closedSetupScreen(input: {
+  stored: boolean;
+  syncing: boolean;
+  screens: readonly string[];
+  restored: boolean;
+  saved: string | null;
+}): string | null {
+  if (input.syncing || !input.stored) return null;
+  // The same pick as the frame's `reopenedPage`: a saved screen of another step opens the first.
+  const page = input.restored && input.saved !== null ? Math.max(0, input.screens.indexOf(input.saved)) : 0;
+  return input.screens[page] ?? null;
+}

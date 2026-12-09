@@ -1,68 +1,78 @@
 "use client";
 
-/** The empty-tab line and its one ask action, shared by the Tasks and Library tabs (SKY-1154). */
+/**
+ * The loading line, the load error and the empty state that the artifact pane's list tabs
+ * (Tasks, Data, Artifacts) share, so the three tabs look and act the same (SKY-1154).
+ */
 
 import * as React from "react";
 
+import { msg } from "@/shared/lib/messages";
+import { EmptyState as SharedEmptyState } from "@/shared/ui/empty-state";
+import type { Icon } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 
-import type { TabContext } from "./registry";
-
 /**
- * Send a prompt to the chat's agent and show the chat, once per tab and chat.
+ * Show an icon tile, one line and an optional action, centered in the tab as the Data tab shows its
+ * empty list.
  *
  * Args:
- *   ctx: The pane's context.
- *   id: The tab whose ask action this is.
- *   prompt: The prompt for the agent.
- *
- * Returns:
- *   The action, or undefined when the pane cannot reach the agent. Each send is a
- *   paid agent turn, so the pane lets each tab send once in a chat.
- */
-export function askAgent(
-  ctx: TabContext,
-  id: "tasks" | "library",
-  prompt: () => string,
-): (() => void) | undefined {
-  const send = ctx.onSendError;
-  if (!send) return undefined;
-  // Two clicks before the next render share this closure, so the flag stops the second one.
-  let sent = false;
-  return () => {
-    if (sent || ctx.asked.has(id)) return;
-    sent = true;
-    ctx.markAsked(id);
-    send(prompt());
-    ctx.onShowChat?.();
-  };
-}
-
-/**
- * Show one line and an optional action.
- *
- * Args:
+ *   icon: The tab's icon.
  *   text: The line.
  *   action: The button label; required with onAction.
  *   onAction: The action; without it no button shows.
- *   disabled: The action already ran.
  */
 export function EmptyState({
+  icon,
   text,
-  disabled = false,
   ...rest
-}: { text: string; disabled?: boolean } & (
+}: { icon: Icon; text: string } & (
   | { action: string; onAction: () => void }
   | { action?: string; onAction?: undefined }
 )) {
   return (
-    <div data-empty className="flex flex-col items-start gap-2 p-1">
-      <p className="text-sm text-muted-foreground">{text}</p>
-      {rest.onAction && (
-        <Button variant="outline" size="xs" disabled={disabled} onClick={rest.onAction}>
-          {rest.action}
-        </Button>
-      )}
+    <div data-empty className="flex flex-1 items-center justify-center p-6">
+      <SharedEmptyState
+        icon={icon}
+        iconWrap="tile"
+        title={text}
+        className="max-w-xs py-0 text-balance"
+      >
+        {rest.onAction && (
+          <Button variant="outline" size="sm" onClick={rest.onAction}>
+            {rest.action}
+          </Button>
+        )}
+      </SharedEmptyState>
+    </div>
+  );
+}
+
+/** Show the line a list tab shows before its first read ends. */
+export function TabLoading() {
+  return (
+    <p data-loading role="status" className="p-4 text-sm text-muted-foreground">
+      {msg("artifacts.loading")}
+    </p>
+  );
+}
+
+/**
+ * Show the line and the Retry button a list tab shows when its first read fails.
+ *
+ * Args:
+ *   text: The line that says what did not load.
+ *   onRetry: Reads again.
+ */
+export function TabLoadError({ text, onRetry }: { text: string; onRetry: () => void }) {
+  return (
+    <div data-load-error className="flex flex-col items-start gap-2 p-4">
+      <p role="alert" className="text-sm text-muted-foreground">
+        {text}
+      </p>
+      <Button variant="outline" size="xs" onClick={onRetry}>
+        {msg("artifacts.retry")}
+      </Button>
     </div>
   );
 }

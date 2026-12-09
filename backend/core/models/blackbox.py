@@ -933,7 +933,7 @@ class BlackboxRunRequest(BaseModel):
     )
     shinka: BlackboxShinkaSettings | None = None
     token_source: Literal["managed", "byok", "subscription"] = "managed"
-    is_private: bool = False
+    is_private: bool = True
     economy_mode: bool = Field(
         default=False,
         description=(

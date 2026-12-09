@@ -72,6 +72,9 @@ REQUEST_SHAPES: dict[int, dict[str, str]] = {
     # model cli_provider and proposer host_cli "antigravity": the Antigravity CLI runs a
     # This Mac model and the host proposer (SKY-1145).
     34: {"blackbox": "696c3e16d9723a70"},
+    # is_private defaults to True. The new re: entries in allowed_hosts change only
+    # a validator, so they do not move this hash.
+    35: {"blackbox": "cfb27310f8d5e580"},
 }
 
 

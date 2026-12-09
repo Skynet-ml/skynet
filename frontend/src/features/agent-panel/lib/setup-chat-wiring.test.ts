@@ -1303,7 +1303,50 @@ test("a live queued start tells the wizard to read the chat's draft (SKY-1164)",
   // The start sends no field and no pulse; only this call makes the wizard read the draft the start wrote.
   assert.match(
     source(panel),
-    /if \(!wizardCtx\) return;\n(?:\s*\/\/.*\n)*\s*if \(tabAction\?\.type === "open" && ev\.tool === "start_optimization"\) wizardCtx\.noteSetupStart\(\);/,
+    /if \(!wizardCtx\) return;\n(?:\s*\/\/.*\n)*\s*if \(tabAction\?\.type === "open" && ev\.tool === "start_optimization"\)\s+\{?\s*wizardCtx\.noteSetupStart\(\);/,
   );
   assert.match(source(wizard), /serverWrites: wizardCtx\?\.setupStartTick \?\? 0,/);
+});
+
+// The first screen a start opens comes from no screen, so the move effect
+// sends it nothing. Without this kickoff the agent stopped after the start.
+function setupStart(options: {
+  // The chat the start's tool result came from.
+  from?: string;
+  // The screen the tab shows at each check, after the start's turn ended.
+  screens: (string | null)[];
+  busy?: boolean;
+  conversation?: string;
+}) {
+  const setupStartRef = { current: null as string | null };
+  const handle = expression(panel, "handleToolEnd", {
+    setupStartRef, paneMoveRef: { current: null }, screenOpeningRef: { current: null },
+    parseAgentNavigation: () => null, opensSetup, setupHandoffRef: { current: null },
+    router: { push: () => {} }, SUBMIT_TOOLS: new Set(),
+    wizardCtx: { wizardScreen: null, wizardInPane: false, noteSetupStart: () => {} },
+    extractWizardPatch: () => ({}), parseScreenNav: () => null,
+    paneTabAction: () => ({ type: "open", tab: "setup" }), openPaneTab: () => {}, requestSetupLaunch: () => {},
+  });
+  handle({ id: "t1", tool: "start_optimization", status: "ok", result: {} }, { isActive: true, conversationId: options.from ?? "c1" });
+  const kicked: string[] = [];
+  for (const paneScreen of options.screens) {
+    runEffect("setupStartRef.current === null", {
+      setupStartRef, paneScreen, opensWithKickoff, activeBusy: options.busy ?? false,
+      agentConversationId: options.conversation ?? "c1",
+      setKickoffScreen: (screen: string) => kicked.push(screen),
+    });
+  }
+  return kicked;
+}
+
+test("the screen a start_optimization opens in the chat's Setup tab gets its kickoff once", () => {
+  assert.deepEqual(setupStart({ screens: ["brief"] }), ["brief"]);
+  // The tab shows its screen only after the start's turn ended.
+  assert.deepEqual(setupStart({ screens: [null, "brief", "metric"] }), ["brief"]);
+});
+
+test("a start's kickoff waits for its turn to end and stays with its own chat", () => {
+  assert.deepEqual(setupStart({ screens: ["brief"], busy: true }), []);
+  assert.deepEqual(setupStart({ screens: ["brief"], conversation: "c2" }), []);
+  assert.deepEqual(setupStart({ screens: ["check"] }), []);
 });

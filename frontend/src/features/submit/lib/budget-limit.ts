@@ -40,6 +40,22 @@ export function budgetShortfall(
   return null;
 }
 
+/**
+ * The spending limit and the balance when the balance is lower than the
+ * limit, or null when the run may start. The Run button holds on it. A limit
+ * of 0 or "No limit" caps nothing, so it compares nothing. An unset limit or
+ * a balance that has not loaded (or a This Mac run, which no balance funds)
+ * holds nothing here.
+ */
+export function limitAboveBalance({
+  uncapped,
+  limit,
+  balance,
+}: BudgetChoice): { limit: number; balance: number } | null {
+  if (uncapped || limit == null || limit <= 0 || balance == null || balance >= limit) return null;
+  return { limit, balance };
+}
+
 /** The wizard screens that set the spending limit. */
 const LIMIT_SCREENS: ReadonlySet<string> = new Set(["budget"]);
 

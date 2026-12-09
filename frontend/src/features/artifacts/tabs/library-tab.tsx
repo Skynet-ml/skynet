@@ -2,14 +2,13 @@
 
 import * as React from "react";
 
-import { msg } from "@/shared/lib/messages";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { Books } from "@/shared/ui/icons";
-import { Button } from "@/shared/ui/primitives/button";
 
 import { LibraryList } from "../components/LibraryList";
 import { ShareNotice } from "../components/ShareNotice";
-import { askAgent, EmptyState } from "./empty-state";
-import type { TabProps, TabView } from "./registry";
+import { EmptyState, TabLoadError, TabLoading } from "./empty-state";
+import type { TabProps, TabRequest, TabView } from "./registry";
 
 const LIBRARY_PARAM = "library";
 
@@ -19,8 +18,25 @@ export function libraryHref(): string {
 }
 
 /**
+ * Open the Library tab that a `/chat?library` link asks for, once, and take the
+ * parameter out of the URL so a reload does not open it again.
+ *
+ * Args:
+ *   open: Opens the tab in this pane.
+ */
+export function useLibraryLink(open: (request: TabRequest) => void): void {
+  React.useEffect(() => {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has(LIBRARY_PARAM)) return;
+    url.searchParams.delete(LIBRARY_PARAM);
+    window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+    open({ kind: "library", ref: null, preview: false });
+  }, [open]);
+}
+
+/**
  * The Library tab: the user's UI library and received shares, with a dot for a
- * new share (SKY-1057), and one line with one action when all are empty (SKY-1154).
+ * new share (SKY-1057), and one line when all are empty.
  */
 export const libraryTab: TabView = {
   name: () => msg("artifacts.library.tab"),
@@ -38,37 +54,21 @@ export const libraryTab: TabView = {
   Body: ({ ctx }: TabProps) => {
     const { entries, artifacts, shares, loaded, error, reload } = ctx.library;
     const none = entries.length === 0 && artifacts.length === 0 && shares.length === 0;
-    // Empty lists before every read succeeds are unknown, not empty, so they get no ask action.
+    // Empty lists before every read succeeds are unknown, not empty.
     if (none && !loaded) {
       return error ? (
-        <div data-load-error className="flex flex-col items-start gap-2 p-4">
-          <p role="alert" className="text-sm text-muted-foreground">
-            {msg("artifacts.library.load_failed")}
-          </p>
-          <Button variant="outline" size="xs" onClick={reload}>
-            {msg("artifacts.retry")}
-          </Button>
-        </div>
+        <TabLoadError text={msg("artifacts.library.load_failed")} onRetry={reload} />
       ) : (
-        <p data-loading role="status" className="p-4 text-sm text-muted-foreground">
-          {msg("artifacts.loading")}
-        </p>
+        <TabLoading />
       );
     }
     if (none) {
-      const ask = askAgent(ctx, "library", () => msg("artifacts.library.empty_all.ask_prompt"));
       return (
-        <div className="p-3">
-          {ask ? (
-            <EmptyState
-              text={msg("artifacts.library.empty_all.text")}
-              action={msg("artifacts.library.empty_all.ask")}
-              onAction={ask}
-              disabled={ctx.asked.has("library")}
-            />
-          ) : (
-            <EmptyState text={msg("artifacts.library.empty_all.text")} />
-          )}
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          <EmptyState
+            icon={Books}
+            text={formatMsg("artifacts.tab_empty", { tab: msg("artifacts.library.tab") })}
+          />
         </div>
       );
     }

@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  addInstance,
   closeTab,
   EMPTY_TABS,
   isDatasetId,
+  isInstance,
   keepTab,
   markPaneTabShown,
   openPaneTab,
@@ -30,6 +32,7 @@ test("the registry lists every tab kind", () => {
     "artifact",
     "changes",
     "data",
+    "file",
     "library",
     "setup",
     "tasks",
@@ -51,10 +54,13 @@ test("an open of an id that is open focuses its tab and opens no second one", ()
   assert.equal(state.active, "setup");
 });
 
-test("a fixed kind only selects; it never joins the opened tabs", () => {
-  const state = openTab(EMPTY_TABS, { kind: "tasks", ref: null, preview: true });
-  assert.deepEqual(state.tabs, []);
+test("Changes, Tasks and Library open as tabs, once each", () => {
+  let state = openTab(EMPTY_TABS, { kind: "tasks", ref: null, preview: false });
+  state = openTab(state, { kind: "changes", ref: null, preview: false });
+  state = openTab(state, { kind: "tasks", ref: null, preview: false });
+  assert.deepEqual(ids(state), ["tasks", "changes"]);
   assert.equal(state.active, "tasks");
+  assert.deepEqual(ids(closeTab(state, "tasks")), ["changes"]);
 });
 
 test("a new preview replaces the old preview in its place", () => {
@@ -196,12 +202,15 @@ test("saved pane tabs restore; a missing or broken value is empty", () => {
     ],
     active: "setup",
   });
-  assert.deepEqual(ids(saved), [`data:${DS2}`, "setup"]);
-  assert.equal(saved.tabs[1]?.pinned, true);
-  assert.equal(saved.tabs[1]?.preview, false);
+  assert.deepEqual(ids(saved), ["tasks", `data:${DS2}`, "setup"]);
+  assert.equal(saved.tabs[2]?.pinned, true);
+  assert.equal(saved.tabs[2]?.preview, false);
   assert.equal(saved.active, "setup");
   assert.equal(parsePaneTabs({ tabs: [], active: "data:gone" }).active, null);
-  assert.equal(parsePaneTabs({ tabs: [], active: "library" }).active, "library");
+  // An old save selected a fixed tab with no row; the restore opens that tab.
+  const old = parsePaneTabs({ tabs: [], active: "library" });
+  assert.deepEqual(ids(old), ["library"]);
+  assert.equal(old.active, "library");
   assert.deepEqual(parsePaneTabs(paneTabsSnapshot(saved)), saved);
 });
 
@@ -251,6 +260,21 @@ test("a Data tab takes only a dataset id, so its ref cannot reach other API path
   assert.deepEqual(ids(restored), [`data:${DS1}`]);
 });
 
+test("a file tab is keyed by its path, and a path too long for the backend is not saved", () => {
+  assert.equal(tabId("file", "src/a.py"), "file:src/a.py");
+  let state = openTab(EMPTY_TABS, { kind: "file", ref: "src/a.py", preview: true });
+  state = openTab(state, { kind: "file", ref: "src/b.py", preview: true });
+  assert.deepEqual(ids(state), ["file:src/b.py"], "the next preview replaces the file preview");
+  const long = `${"d/".repeat(150)}x.py`;
+  state = openTab(state, { kind: "file", ref: long, preview: false });
+  const saved = paneTabsSnapshot(state);
+  assert.deepEqual(
+    saved.tabs.map((t) => (t as { id: string }).id),
+    ["file:src/b.py"],
+  );
+  assert.equal(saved.active, null, "a selected tab whose id is too long is not saved as selected");
+});
+
 test("each chat's empty saved tabs are a new object", () => {
   assert.notEqual(parsePaneTabs(null), parsePaneTabs(null));
 });
@@ -274,4 +298,34 @@ test("a save keeps at most 50 tabs and drops the oldest tabs that are not pinned
     tabs.slice(0, 3).map((t) => t.id),
     ["data:d0", "data:d1", "data:d4"],
   );
+});
+
+test("an extra tab of a kind gets the lowest free number, its own id and the selection", () => {
+  let state = openTab(EMPTY_TABS, { kind: "tasks", ref: null, preview: false });
+  state = addInstance(state, "tasks");
+  state = addInstance(state, "tasks");
+  assert.deepEqual(ids(state), ["tasks", "tasks#2", "tasks#3"]);
+  assert.equal(state.active, "tasks#3");
+  state = addInstance(closeTab(state, "tasks#2"), "tasks");
+  assert.deepEqual(ids(state), ["tasks", "tasks#3", "tasks#2"]);
+  // A saved id that is open already changes nothing.
+  assert.equal(addInstance(state, "tasks", "tasks#3"), state);
+  assert.ok(isInstance("library#2") && isInstance("data#12") && isInstance("changes#2"));
+  assert.ok(!isInstance("tasks") && !isInstance("setup#2") && !isInstance("tasks#0"));
+});
+
+test("saved extra tabs come back with their ids and selection", () => {
+  const saved = parsePaneTabs({
+    tabs: [
+      { id: "data", kind: "data", ref: null },
+      { id: "data#2", kind: "data", ref: null, pinned: true },
+      // An id that does not match its kind falls back to the kind's own tab.
+      { id: "tasks#2", kind: "library", ref: null },
+    ],
+    active: "data#2",
+  });
+  assert.deepEqual(ids(saved), ["data", "data#2", "library"]);
+  assert.equal(saved.active, "data#2");
+  assert.equal(saved.tabs[1].pinned, true);
+  assert.deepEqual(parsePaneTabs(paneTabsSnapshot(saved)), saved);
 });

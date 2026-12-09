@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { setupSummaryOf, type SetupSummaryInput } from "./setup-summary.ts";
+import { closedSetupScreen, setupSummaryOf, type SetupSummaryInput } from "./setup-summary.ts";
 
 const base: SetupSummaryInput = {
   stored: true,
@@ -40,4 +40,20 @@ test("an uncapped setup says so apart from an unknown limit", () => {
 test("a chat with no saved draft, or a draft still loading, has no summary", () => {
   assert.equal(setupSummaryOf({ ...base, stored: false }), null);
   assert.equal(setupSummaryOf({ ...base, syncing: true }), null);
+});
+
+test("a closed Setup tab reports the screen the tab opens on", () => {
+  const screens = ["metric", "harden", "overview"];
+  const live = { stored: true, syncing: false, screens };
+  assert.equal(closedSetupScreen({ ...live, restored: false, saved: "harden" }), "metric");
+  assert.equal(closedSetupScreen({ ...live, restored: true, saved: "harden" }), "harden");
+  assert.equal(closedSetupScreen({ ...live, restored: true, saved: "brief" }), "metric");
+  assert.equal(closedSetupScreen({ ...live, restored: true, saved: null }), "metric");
+});
+
+test("a closed Setup tab reports no screen without a loaded draft", () => {
+  const screens = ["brief", "artifact"];
+  assert.equal(closedSetupScreen({ stored: false, syncing: false, screens, restored: false, saved: null }), null);
+  assert.equal(closedSetupScreen({ stored: true, syncing: true, screens, restored: false, saved: null }), null);
+  assert.equal(closedSetupScreen({ stored: true, syncing: false, screens: [], restored: false, saved: null }), null);
 });

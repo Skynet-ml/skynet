@@ -1,6 +1,6 @@
 /** Artifacts (SKY-1048): the right pane's tabs, the viewer and the chat's open channel. */
 
-export { PaneHost } from "./components/PaneHost";
+export { PaneHost, type FilePickerProps } from "./components/PaneHost";
 export { ArtifactDialog } from "./tabs/artifact-tab";
 export { ChatSetupContext } from "./tabs/setup-tab";
 export { clickDatasetLink, datasetHref, openDatasetTab } from "./tabs/data-tab";

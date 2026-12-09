@@ -23,6 +23,7 @@ import {
 } from "@/shared/types/unified-run";
 import type { TokenSourceMode } from "@/features/billing";
 import type { RepoHost, SandboxProviderCatalog } from "@/shared/lib/api";
+import { isSecretHost, MAX_SECRET_HOSTS, parseSecretHosts } from "@/shared/lib/secret-hosts";
 import type { RunFloor } from "./run-floor";
 
 export type WizardStepId = "task" | "inputs" | "optimizer" | "metric";
@@ -279,7 +280,7 @@ export function initialWizardV2State(
     meta: {
       name: "",
       description: "",
-      isPrivate: false,
+      isPrivate: true,
       tokenSource: "managed",
     },
   };
@@ -292,7 +293,17 @@ const hasModel = (config: ModelConfig | null): boolean => Boolean(config?.name.t
  * move on. There is no separate confirm: Continue is the confirmation.
  */
 export function taskIssue(task: TaskSlice): string | null {
-  return repoIssue(task.repo) ?? envClashIssue(task.repo) ?? secretsIssue(task.repo.secrets ?? []);
+  return objectiveIssue(task) ?? repoTaskIssue(task.repo);
+}
+
+/** The issue of an empty or blank Objective: no run starts without one. */
+export function objectiveIssue(task: Pick<TaskSlice, "objective">): string | null {
+  return task.objective.trim() ? null : "submit.v2.task.issue.objective";
+}
+
+/** The task step's issue that the repository card shows: its own fields only. */
+export function repoTaskIssue(repo: RepoDraft): string | null {
+  return repoIssue(repo) ?? envClashIssue(repo) ?? secretsIssue(repo.secrets ?? []);
 }
 
 /** The issue of a local draft whose `.env` clashes are not all picked; no silent default (SKY-994). */
@@ -309,24 +320,17 @@ export function isRepoPath(repository: string, host: RepoHost = "github"): boole
   return (host === "gitlab" ? GITLAB_PATH_PATTERN : REPO_NAME_PATTERN).test(repository);
 }
 const COMMIT_SHA = /^[0-9a-f]{40}$/i;
-// The server's REPO_SECRET_NAME_PATTERN and REPO_SECRET_HOST_PATTERN
-// (backend/core/models/blackbox.py); keep them in step.
+// The server's REPO_SECRET_NAME_PATTERN (backend/core/models/blackbox.py); keep them in step.
 const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
-const SECRET_HOST = /^(\*\.)?[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+$/;
-const MAX_ALLOWED_HOSTS = 20;
 const MAX_SECRET_VALUE = 16384;
 const MAX_SECRETS = 100;
 
 /**
  * The allowed hosts as the server stores them: split on commas or spaces,
- * lower case, without trailing dots, in order, without repeats.
+ * cleaned, in order, without repeats. A `re:` regex entry keeps its case.
  */
 export function parseAllowedHosts(text: string): string[] {
-  const hosts = text
-    .split(/[\s,]+/)
-    .map((host) => host.replace(/\.+$/, "").toLowerCase())
-    .filter(Boolean);
-  return [...new Set(hosts)];
+  return parseSecretHosts(text);
 }
 
 /** What a repository secret still lacks, or null when the server takes it. */
@@ -336,7 +340,7 @@ function secretIssue(secret: RepoSecretDraft): string | null {
   // The server counts code points, not UTF-16 units.
   if ([...secret.value].length > MAX_SECRET_VALUE) return "submit.v2.repo.issue.secret_value_long";
   const hosts = parseAllowedHosts(secret.allowedHosts);
-  if (hosts.length > MAX_ALLOWED_HOSTS || hosts.some((host) => host.length > 253 || !SECRET_HOST.test(host)))
+  if (hosts.length > MAX_SECRET_HOSTS || !hosts.every(isSecretHost))
     return "submit.v2.repo.issue.secret_hosts";
   return null;
 }
@@ -457,6 +461,56 @@ export function agentRepoFields(repo: RepoDraft): {
     // The agent reads the tree the run starts from: the pinned commit, else the branch.
     repo_branch: repo.commit.trim() || repo.branch.trim() || undefined,
     repo_path: undefined,
+  };
+}
+
+/** The app's last finished check that Skynet can reach a hosted repository. */
+export interface RepoCheck {
+  /** The `host:owner/name` the check was for (`repoCheckTarget`). */
+  target: string;
+  /** True when the host listed the repository's branches for Skynet. */
+  ok: boolean;
+}
+
+/**
+ * The `host:owner/name` that a hosted draft's check is for, or null when no
+ * check runs: a local folder, or a name that `repoIssue` already holds.
+ */
+export function repoCheckTarget(repo: RepoDraft): string | null {
+  if (isLocalRepo(repo)) return null;
+  const repository = repo.repository.trim();
+  const host = repo.provider ?? "github";
+  return isRepoPath(repository, host) ? `${host}:${repository}` : null;
+}
+
+/**
+ * The issue of a hosted repository that Skynet has not verified, or null when
+ * it may run. A run on a repository that does not exist, or that Skynet's
+ * access cannot see, fails only at the start, so the task step holds. A check
+ * of another repository (`check.target`) is stale and clears nothing.
+ */
+export function repoCheckIssue(repo: RepoDraft, check: RepoCheck | null): string | null {
+  const target = repoCheckTarget(repo);
+  if (!target) return null;
+  if (!check || check.target !== target) return "submit.v2.repo.issue.checking";
+  return check.ok ? null : "submit.v2.repo.issue.unverified";
+}
+
+/**
+ * The repository check as the setup agent reads it. `repo_checked` names the
+ * repository the status is for, so the server sees a status that the agent
+ * made stale by picking another repository in the same turn.
+ */
+export function agentRepoCheckFields(
+  repo: RepoDraft,
+  check: RepoCheck | null,
+): { repo_check: "checking" | "ok" | "unverified" | undefined; repo_checked: string | undefined } {
+  if (!repoCheckTarget(repo)) return { repo_check: undefined, repo_checked: undefined };
+  const issue = repoCheckIssue(repo, check);
+  return {
+    repo_check:
+      issue === null ? "ok" : issue === "submit.v2.repo.issue.unverified" ? "unverified" : "checking",
+    repo_checked: repo.repository.trim(),
   };
 }
 
@@ -733,6 +787,8 @@ export interface WizardV2Context {
   optimizerCatalogLoading: boolean;
   /** An i18n key or the exact error text. */
   runBlockedReason: string | null;
+  /** The app's last finished check that Skynet can reach the hosted repository (`repoCheckIssue`). */
+  repoCheck: RepoCheck | null;
   /**
    * The command that the run's ascent.toml names in `[metric] entry`, from
    * the server's contract check; null for a Python entry, no entry, or no

@@ -6,6 +6,7 @@ import io
 import tarfile
 import unicodedata
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -992,12 +993,62 @@ def _host_failures(archive: Path, allowed_hosts: dict[str, list[str]] | None) ->
 
 @pytest.mark.parametrize(
     "allowed",
-    [["mapstools.googleapis.com"], ["*.googleapis.com"]],
+    [
+        ["mapstools.googleapis.com"],
+        ["*.googleapis.com"],
+        ["api.example.com", "mapstools.googleapis.com"],
+        [r"re:[a-z]+\.googleapis\.com"],
+    ],
 )
 def test_a_service_host_on_the_secret_list_passes(tmp_path: Path, allowed: list[str]) -> None:
-    """A ``[services]`` url host on the secret's list, exact or below a suffix, passes (E52)."""
+    """A ``[services]`` url host that matches one entry of the list passes: exact, suffix or regex (E52)."""
     archive = _archive(tmp_path, {CONSTRAINTS_FILE: _MAPS})
     assert _host_failures(archive, {"GOOGLE_MAPS_KEY": allowed}) == []
+
+
+def test_a_regex_entry_that_matches_only_part_of_the_host_fails(tmp_path: Path) -> None:
+    """A regex entry must match the whole host, so a partial match is not allowed (E52)."""
+    archive = _archive(tmp_path, {CONSTRAINTS_FILE: _MAPS})
+
+    [failure] = _host_failures(archive, {"GOOGLE_MAPS_KEY": [r"re:maps\.googleapis\.com"]})
+
+    assert failure.code == I18nKey.REPO_GATE_SECRET_HOST_NOT_ALLOWED
+
+
+def _two_host_constraints() -> Any:
+    """Build constraints where one secret goes to two hosts.
+
+    The pinned parser still refuses this file, so the test builds the parsed
+    shape directly to check the gate's own per-host rule.
+
+    Returns:
+        An object with the ``services`` and ``mcp_roles`` that the gate reads.
+    """
+    service = SimpleNamespace(secrets=("API_KEY",), host="eu.api.example.com")
+    other = SimpleNamespace(secrets=("API_KEY",), host="us.api.example.com")
+    return SimpleNamespace(services={"eu": service, "us": other}, mcp_roles={})
+
+
+@pytest.mark.parametrize(
+    "allowed",
+    [["eu.api.example.com", "us.api.example.com"], [r"re:(eu|us)\.api\.example\.com"]],
+)
+def test_a_secret_that_goes_to_two_allowed_hosts_passes(allowed: list[str]) -> None:
+    """A secret may go to several hosts when each host matches the allowed list (E52)."""
+    failures = repo_gate._secret_failures(_two_host_constraints(), {"API_KEY"}, {}, {"API_KEY": allowed}, "cloud")
+    assert failures == []
+
+
+def test_a_secret_that_goes_to_a_host_off_the_list_fails_for_that_host() -> None:
+    """Each receiving host is checked, so the one host that is not on the list fails (E52)."""
+    failures = repo_gate._secret_failures(
+        _two_host_constraints(), {"API_KEY"}, {}, {"API_KEY": ["eu.api.example.com"]}, "cloud"
+    )
+
+    [failure] = failures
+    assert failure.key == "[services.us] secrets"
+    assert failure.code == I18nKey.REPO_GATE_SECRET_HOST_NOT_ALLOWED
+    assert failure.params["host"] == "us.api.example.com"
 
 
 @pytest.mark.parametrize("allowed_hosts", [None, {}, {"GOOGLE_MAPS_KEY": []}])

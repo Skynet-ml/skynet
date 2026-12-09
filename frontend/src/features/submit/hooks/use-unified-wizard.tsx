@@ -16,7 +16,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
 
-import { useWizardStateOptional } from "@/features/agent-panel";
+import { pulseKeysAfter, useWizardStateOptional } from "@/features/agent-panel";
 import { useConnectors } from "@/features/connectors";
 import { useBalance, usePricingTerms } from "@/features/billing";
 import {
@@ -42,8 +42,10 @@ import {
   setupDraftApi,
   submitRepoRun,
   importLocalEnvSecrets,
+  listGithubBranches,
   listSavedSecrets,
   SAVED_SECRETS_CHANGED_EVENT,
+  type RepoHost,
   type SavedSecret,
 } from "@/shared/lib/api";
 import { runHref, type ApiSource } from "@/shared/lib/api-route";
@@ -60,12 +62,14 @@ import { resolveOptimizer, type OptimizerCatalogResponse } from "@/shared/types/
 import type { ColumnRole } from "@/shared/ui/column-role-row";
 import { SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 
+import { runAboveBalanceMessage } from "../components/TotalBudgetCard";
 import { emptyModelConfig } from "../constants";
 import {
   chosenLimit,
   followDefaultLimit,
   limitCleared as isLimitCleared,
   localRunUncapped,
+  limitAboveBalance,
   restoreSavedLimit,
   runBalance,
 } from "../lib/budget-limit";
@@ -114,18 +118,21 @@ import { canEnterStep, canMoveForward } from "../lib/wizard-steps";
 import { createStepViewTracker } from "../lib/wizard-telemetry";
 import {
   WIZARD_V2_STEPS,
+  agentRepoCheckFields,
   agentRepoFields,
   defaultModels,
   deleteWorkspaceFile,
   initialWizardV2State,
   isLocalRepo,
   presetEngine,
+  repoCheckTarget,
   sandboxCatalogForRepo,
   withRepository,
   withTaskPatch,
   type InputsSlice,
   type MetaSlice,
   type OptimizerSlice,
+  type RepoCheck,
   type TaskSlice,
   type WizardStepId,
   type WizardV2Context,
@@ -659,7 +666,7 @@ export function WizardV2Provider({
   const searchParams = useSearchParams();
   const cloneFrom = cloneId !== undefined ? cloneId : searchParams.get("clone");
   const [state, dispatch] = useReducer(reducer, undefined, () =>
-    initialWizardV2State(level, readPref("optimizerMaxRuns")),
+    initialWizardV2State(level),
   );
   // The user or the agent changed the setup; automatic changes do not count.
   const editedRef = useRef(false);
@@ -798,9 +805,14 @@ export function WizardV2Provider({
     contract.trim() && checkedContract?.text === contract ? checkedContract.proposer : null;
   // The check of the current text has not answered yet: a launch waits for it.
   const contractPending = Boolean(contract.trim()) && checkedContract?.text !== contract;
+  // The app's last finished check that Skynet can reach the hosted
+  // repository; the task step and Run hold until it verifies the current one.
+  const [repoCheck, setRepoCheck] = useState<RepoCheck | null>(null);
+  const repoTarget = repoCheckTarget(state.task.repo);
   const stepIssue = useCallback(
-    (step: WizardStepId) => computeStepIssue(state, step, optimizerCatalog, { metricCommand }),
-    [state, optimizerCatalog, metricCommand],
+    (step: WizardStepId) =>
+      computeStepIssue(state, step, optimizerCatalog, { metricCommand, repoCheck }),
+    [state, optimizerCatalog, metricCommand, repoCheck],
   );
 
   // The Optimizer step is blocked only once it has a setup to judge; before
@@ -877,9 +889,9 @@ export function WizardV2Provider({
 
   // While the wizard's agent works, missing code reads as being written.
   const agentWriting = useWizardStateOptional()?.agentBusy ?? false;
-  const runBlockedReason = useMemo(
-    () => blockedReason(state, optimizerCatalog, { agentWriting, metricCommand }),
-    [state, optimizerCatalog, agentWriting, metricCommand],
+  const stepsBlockedReason = useMemo(
+    () => blockedReason(state, optimizerCatalog, { agentWriting, metricCommand, repoCheck }),
+    [state, optimizerCatalog, agentWriting, metricCommand, repoCheck],
   );
 
   const metricCallsModel = scorerCallsModel(state.workspace.metricCode);
@@ -944,6 +956,15 @@ export function WizardV2Provider({
     { available: shownBalance.available, totalCents: shownBalance.totalCents },
     localRun,
   );
+  // The balance must cover the spending limit, or Run holds and says both amounts.
+  const overBalance = limitAboveBalance({
+    uncapped: budgetUncapped,
+    limit: maxCostCents,
+    balance: balanceCents,
+  });
+  const runBlockedReason =
+    stepsBlockedReason ??
+    (overBalance ? runAboveBalanceMessage(overBalance.limit, overBalance.balance) : null);
   const { chooseBudgetUncapped, writeCloneLimit, writeAgentLimit, markRestored } = useLocalRunLimit(
     {
       localRun,
@@ -984,7 +1005,7 @@ export function WizardV2Provider({
       const next = fromAgent
         ? withAgentDraftPrefs(loaded, {
             level: levelRef.current,
-            maxRuns: readPref("optimizerMaxRuns"),
+            maxRuns: null,
             engine: readPref("optimizerEngine"),
             catalog: optimizerCatalogRef.current,
             screenLimit: {
@@ -1093,6 +1114,27 @@ export function WizardV2Provider({
   useEffect(() => {
     wizardCtxRef.current = wizardCtx;
   }, [wizardCtx]);
+  // A host account linked or dropped changes what Skynet can see, so the check runs again.
+  const repoHostLinked = repoTarget
+    ? connectors.byProvider(repoTarget.slice(0, repoTarget.indexOf(":")) as RepoHost)?.connected
+    : undefined;
+  useEffect(() => {
+    if (!repoTarget) return;
+    const split = repoTarget.indexOf(":");
+    const host = repoTarget.slice(0, split) as RepoHost;
+    let cancelled = false;
+    // The host lists the branches only of a repository that exists and that Skynet can read.
+    listGithubBranches(repoTarget.slice(split + 1), host)
+      .then(() => {
+        if (!cancelled) setRepoCheck({ target: repoTarget, ok: true });
+      })
+      .catch(() => {
+        if (!cancelled) setRepoCheck({ target: repoTarget, ok: false });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [repoTarget, repoHostLinked]);
 
   const firstBlockedStep = (): WizardStepId | null => {
     for (const step of WIZARD_V2_STEPS) {
@@ -1363,9 +1405,13 @@ export function WizardV2Provider({
   // agent state outlives a chat switch, so a pulse from before the mount
   // belongs to the last chat and does not replay here.
   const agentPulseTick = wizardCtx?.agentPulseTick ?? 0;
+  // One turn's tool results can land in one render: every write since the
+  // last applied pulse counts, not only the latest.
+  const appliedPulseRef = useRef(agentPulseTick);
   useAgentPulse(agentPulseTick, () => {
     const shared = wizardCtx?.state;
-    const keys = wizardCtx?.agentPulseKeys ?? [];
+    const keys = pulseKeysAfter(wizardCtx?.agentPulseLog ?? [], appliedPulseRef.current);
+    appliedPulseRef.current = agentPulseTick;
     if (!shared || keys.length === 0) return;
     editedRef.current = true;
     noteAgentWrite();
@@ -1525,6 +1571,7 @@ export function WizardV2Provider({
       task_objective: task.objective || undefined,
       task_background: task.background || undefined,
       ...agentRepoFields(task.repo),
+      ...agentRepoCheckFields(task.repo, repoCheck),
       github_connected: githubConnected,
       data_mode: inputs.mode ?? undefined,
       staged_dataset_id: inputs.stagedDatasetId ?? undefined,
@@ -1581,6 +1628,7 @@ export function WizardV2Provider({
     runFloor,
     cloning,
     githubConnected,
+    repoCheck,
   ]);
 
   const agentWritesDraft = lock === "agent" || (wizardCtx?.agentWritingFields?.length ?? 0) > 0;
@@ -1645,6 +1693,7 @@ export function WizardV2Provider({
     optimizerCatalog: exposedCatalog,
     optimizerCatalogLoading,
     runBlockedReason,
+    repoCheck,
     metricCommand,
     proposerCommand,
     ensureBudget,

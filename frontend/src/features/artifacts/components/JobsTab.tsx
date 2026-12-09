@@ -8,6 +8,8 @@ import { runHref } from "@/shared/lib/api-route";
 import { formatDuration } from "@/shared/lib/formatters";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { cn } from "@/shared/lib/utils";
+import { PANE_INPUT_CLASS, PANE_ROW_CLASS } from "@/shared/ui/list-row";
 import {
   ArrowLeft,
   ArrowsDownUp,
@@ -17,9 +19,11 @@ import {
   CheckCircle,
   CircleNotch,
   DotsThree,
+  FunnelSimple,
   Globe,
   Hourglass,
   Info,
+  Pulse,
   Square,
   Warning,
 } from "@/shared/ui/icons";
@@ -52,7 +56,7 @@ import {
   type ArtifactJob,
   type ChatRun,
 } from "../lib/api";
-import { EmptyState } from "../tabs/empty-state";
+import { EmptyState, TabLoadError, TabLoading } from "../tabs/empty-state";
 
 type JobStatus = ArtifactJob["status"];
 
@@ -169,7 +173,7 @@ function MessageForm({ job, onDone }: { job: ArtifactJob; onDone: () => void }) 
           maxLength={4000}
           aria-label={msg("artifacts.jobs_tab.message_placeholder")}
           placeholder={msg("artifacts.jobs_tab.message_placeholder")}
-          className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          className={cn(PANE_INPUT_CLASS, "flex-1")}
           onChange={(e) => setText(e.target.value)}
         />
         <Button type="submit" variant="outline" size="xs" disabled={sending || !text.trim()}>
@@ -207,7 +211,7 @@ function JobRow({
     stopArtifactJob(job.id).then(onChanged, () => setStopFailed(true));
   };
   return (
-    <li data-job={job.id} className="space-y-1.5 rounded-lg border border-border/60 px-3 py-2">
+    <li data-job={job.id} className={cn("space-y-1.5", PANE_ROW_CLASS)}>
       <div className="flex items-center gap-2">
         <JobStatusIcon status={job.status} />
         <button
@@ -289,7 +293,7 @@ function RunRow({ run, onChanged }: { run: ChatRun; onChanged: () => void }) {
     cancelJob(run.id).then(onChanged, () => setStopFailed(true));
   };
   return (
-    <li data-run={run.id} className="space-y-1 rounded-lg border border-border/60 px-3 py-2">
+    <li data-run={run.id} className={cn("space-y-1", PANE_ROW_CLASS)}>
       <div className="flex items-center gap-2">
         <span
           aria-hidden
@@ -555,8 +559,6 @@ export function JobsTab({
   detailId,
   onDetail,
   onChanged,
-  onAskAgent,
-  askUsed = false,
   loaded,
   error,
 }: {
@@ -567,10 +569,6 @@ export function JobsTab({
   onDetail: (jobId: string | null) => void;
   /** A job or a run changed here, so the lists read again. */
   onChanged: () => void;
-  /** Ask the chat's agent to start an optimization; without it the empty list shows no action. */
-  onAskAgent?: () => void;
-  /** The ask action already sent its agent turn in this chat. */
-  askUsed?: boolean;
   /** A read of the lists succeeded, so empty lists mean the chat has no tasks. */
   loaded: boolean;
   /** The last read failed. */
@@ -583,39 +581,20 @@ export function JobsTab({
   const shown = React.useMemo(() => sortTasks(filterTasks(all, filter), sort), [all, filter, sort]);
   const detail = detailId ? jobs.find((j) => j.id === detailId) : undefined;
   if (detail) return <JobDetail key={detail.id} job={detail} onBack={() => onDetail(null)} />;
-  // Empty lists before a good read are unknown, not empty: the ask action there could start a second run.
+  // Empty lists before a good read are unknown, not empty.
   if (all.length === 0 && !loaded)
-    return (
-      <div className="min-h-0 flex-1 overflow-y-auto p-3">
-        {error ? (
-          <div data-load-error className="flex flex-col items-start gap-2 p-1">
-            <p role="alert" className="text-sm text-muted-foreground">
-              {msg("artifacts.jobs_tab.load_failed")}
-            </p>
-            <Button variant="outline" size="xs" onClick={onChanged}>
-              {msg("artifacts.retry")}
-            </Button>
-          </div>
-        ) : (
-          <p data-loading role="status" className="p-1 text-sm text-muted-foreground">
-            {msg("artifacts.loading")}
-          </p>
-        )}
-      </div>
+    return error ? (
+      <TabLoadError text={msg("artifacts.jobs_tab.load_failed")} onRetry={onChanged} />
+    ) : (
+      <TabLoading />
     );
   if (all.length === 0)
     return (
-      <div className="min-h-0 flex-1 overflow-y-auto p-3">
-        {onAskAgent ? (
-          <EmptyState
-            text={msg("artifacts.jobs_tab.empty.none")}
-            action={msg("artifacts.jobs_tab.empty.ask")}
-            onAction={onAskAgent}
-            disabled={askUsed}
-          />
-        ) : (
-          <EmptyState text={msg("artifacts.jobs_tab.empty.none")} />
-        )}
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        <EmptyState
+          icon={Pulse}
+          text={formatMsg("artifacts.tab_empty", { tab: msg("artifacts.jobs_tab.label") })}
+        />
       </div>
     );
   return (
@@ -623,6 +602,7 @@ export function JobsTab({
       <TasksHeader filter={filter} onFilter={setFilter} sort={sort} onSort={setSort} />
       {shown.length === 0 ? (
         <EmptyState
+          icon={FunnelSimple}
           text={msg("artifacts.jobs_tab.empty.filtered")}
           action={msg("artifacts.jobs_tab.empty.clear_filter")}
           onAction={() => setFilter("all")}

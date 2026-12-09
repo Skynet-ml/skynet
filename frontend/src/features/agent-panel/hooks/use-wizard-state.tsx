@@ -8,11 +8,14 @@ import { carryLineCommentId, type LineComment } from "@/shared/ui/agent/line-com
 import type { ScreenNav, ScreenNavigator } from "../lib/screen-agent";
 import { nextReturnScreen, reachedReturnScreen, runScreenNav } from "../lib/screen-agent";
 import type { FileEdit } from "../lib/turn-edits";
+import { appendPulse, type AgentPulse } from "../lib/agent-pulse";
 import { mergedPatch, rolesFields } from "../lib/wizard-write";
 import type { ScreenNote, WizardState } from "../lib/types";
 
 type WizardKey = keyof WizardState;
 type WriteSource = "user" | "agent";
+
+const NO_KEYS: readonly string[] = [];
 
 interface WizardStateContextValue {
   state: WizardState;
@@ -25,6 +28,12 @@ interface WizardStateContextValue {
    * tick) to detect new pulses.
    */
   agentPulseKeys: readonly string[];
+  /**
+   * The recent agent writes, oldest first, each with the tick it bumped.
+   * Several writes can land in one render (one turn's tool results), so a
+   * consumer joins every entry after the last tick it applied.
+   */
+  agentPulseLog: readonly AgentPulse[];
   setField: (key: WizardKey, value: WizardState[WizardKey], source?: WriteSource) => void;
   applyAgentPatch: (patch: Partial<WizardState>) => void;
   clearField: (key: WizardKey) => void;
@@ -190,8 +199,14 @@ const Ctx = React.createContext<WizardStateContextValue | null>(null);
 export function WizardStateProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = React.useState<WizardState>({});
   const [overridden, setOverridden] = React.useState<Set<string>>(() => new Set());
-  const [pulseTick, setPulseTick] = React.useState(0);
-  const [pulseKeys, setPulseKeys] = React.useState<readonly string[]>([]);
+  const [pulseLog, setPulseLog] = React.useState<readonly AgentPulse[]>([]);
+  const pulseTick = pulseLog.at(-1)?.tick ?? 0;
+  const pulseKeys = pulseLog.at(-1)?.keys ?? NO_KEYS;
+  const pushPulse = React.useCallback((keys: readonly string[]) => {
+    setPulseLog((prev) => {
+      return appendPulse(prev, keys);
+    });
+  }, []);
   const agentWrittenRef = React.useRef<Set<string>>(new Set());
   // One state for the screen and its frame: a reader never sees a new screen
   // with the old frame's flag (SKY-1160).
@@ -334,11 +349,10 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
           next.delete(key);
           return next;
         });
-        setPulseKeys([key]);
-        setPulseTick((t) => t + 1);
+        pushPulse([key]);
       }
     },
-    [],
+    [pushPulse],
   );
 
   const applyAgentPatch = React.useCallback((patch: Partial<WizardState>) => {
@@ -369,9 +383,8 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       }
       return changed ? next : prev;
     });
-    setPulseKeys(keys);
-    setPulseTick((t) => t + 1);
-  }, []);
+    pushPulse(keys);
+  }, [pushPulse]);
 
   const clearField = React.useCallback<WizardStateContextValue["clearField"]>((key) => {
     setState((prev) => {
@@ -395,7 +408,10 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
     // Clear the pulse keys (but don't bump the tick) so a wizard mounting
     // afterwards early-returns from its incoming-sync effect instead of
     // replaying the last agent write onto an otherwise-empty form.
-    setPulseKeys([]);
+    setPulseLog((prev) => {
+      const tick = prev.at(-1)?.tick ?? 0;
+      return tick === 0 ? prev : [{ tick, keys: NO_KEYS }];
+    });
     setAutoFeedback(null);
     setWriteBefore({});
     setLineComments([]);
@@ -410,6 +426,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       overriddenFields,
       agentPulseTick: pulseTick,
       agentPulseKeys: pulseKeys,
+      agentPulseLog: pulseLog,
       setField,
       applyAgentPatch,
       clearField,
@@ -469,6 +486,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       overriddenFields,
       pulseTick,
       pulseKeys,
+      pulseLog,
       setField,
       applyAgentPatch,
       clearField,
