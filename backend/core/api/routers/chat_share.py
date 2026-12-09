@@ -1,8 +1,9 @@
 """Google-Drive-style sharing for agent chats.
 
-The chat twin of :mod:`core.api.routers.dataset_share`. A shared chat is
-read-only for everyone but its owner; a visitor can fork it into a chat of
-their own. Routes:
+The chat twin of :mod:`core.api.routers.dataset_share`. A viewer reads a
+shared chat and can fork it into a chat of their own. A named ``editor`` can
+also open the real chat, rename it and send turns in it; the chat stays its
+owner's. An "anyone with the link" link grants only ``viewer``. Routes:
 
 * ``GET    /agent/conversations/{id}/sharing`` — current sharing config (owner).
 * ``PUT    /agent/conversations/{id}/sharing`` — set the general-access policy.
@@ -35,7 +36,6 @@ from ...service_gateway.agents.attachment_sandbox import rewrite_paths
 from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
-    AgentScratchFileModel,
     ChatMediaModel,
     ChatShareGrantModel,
     ChatShareLinkModel,
@@ -47,6 +47,7 @@ from ..chat_access import (
     get_grant,
     get_link_by_token,
     list_grants,
+    may_continue,
     require_owner,
     resolve_share_access,
 )
@@ -55,7 +56,6 @@ from ..sharing_access import (
     GENERAL_ACCESS_ANYONE,
     GENERAL_ACCESS_RESTRICTED,
     LINK_GRANT_MARKER,
-    LINK_ROLES,
     MEMBER_ROLES,
     ShareRole,
 )
@@ -74,7 +74,9 @@ from .chat_media import copy_chat_media, load_media_data, media_response
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
 _GENERAL_ACCESS_VALUES = (GENERAL_ACCESS_RESTRICTED, GENERAL_ACCESS_ANYONE)
-_LINK_ROLE_VALUES = tuple(sorted(LINK_ROLES))
+# An editor continues the owner's real chat, and only a named grant allows that
+# (see ``may_continue``), so a chat link grants no more than ``viewer``.
+_CHAT_LINK_ROLES = (str(ShareRole.viewer),)
 
 
 class ChatSharingMember(BaseModel):
@@ -253,13 +255,14 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             The updated :class:`ChatSharingState`.
 
         Raises:
-            DomainError: 400 when ``general_access`` or ``general_role`` is invalid.
+            DomainError: 400 when ``general_access`` or ``general_role`` is invalid;
+                a chat link may grant only ``viewer``.
         """
         if req.general_access not in _GENERAL_ACCESS_VALUES:
             raise DomainError("share.invalid_general_access", status=400, allowed=", ".join(_GENERAL_ACCESS_VALUES))
-        if req.general_role is not None and req.general_role not in LINK_ROLES:
+        if req.general_role is not None and req.general_role not in _CHAT_LINK_ROLES:
             raise DomainError(
-                "share.invalid_role", status=400, role=req.general_role, allowed=", ".join(_LINK_ROLE_VALUES)
+                "share.invalid_role", status=400, role=req.general_role, allowed=", ".join(_CHAT_LINK_ROLES)
             )
         with Session(job_store.engine) as session:
             owner = require_owner(session, conversation_id, current_user)
@@ -474,7 +477,10 @@ def create_chat_share_router(*, job_store) -> APIRouter:
     def get_shared_chat(token: str, current_user: AuthenticatedUserDep) -> SharedChatResponse:
         """Return the shared chat's turns for a read-only view.
 
-        The owner's workspace binding and pane tabs stay private.
+        The owner's workspace binding and pane tabs stay private. The reported
+        role is ``owner`` or ``editor`` only when the caller may open the real
+        chat (:func:`may_continue`); an admin or a link visitor gets ``viewer``,
+        so the page shows the read-only view and not a chat that answers 403.
 
         Args:
             token: The share token from the URL.
@@ -484,7 +490,13 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             The :class:`SharedChatResponse`.
         """
         with Session(job_store.engine) as session:
-            row, role = _shared_row(session, token, current_user)
+            row, _access = _shared_row(session, token, current_user)
+            if row.username == current_user.username:
+                role = ShareRole.owner
+            elif may_continue(session, row, current_user.username):
+                role = ShareRole.editor
+            else:
+                role = ShareRole.viewer
             detail = conversation_detail(session, row).model_copy(update={"workspace": None, "pane_tabs": None})
             return SharedChatResponse(
                 conversation_id=row.id, role=role.value, owner=row.username.strip().lower(), conversation=detail
@@ -529,10 +541,11 @@ def create_chat_share_router(*, job_store) -> APIRouter:
         summary="Copy a shared chat into a new chat owned by the caller",
     )
     def fork_shared_chat(token: str, current_user: AuthenticatedUserDep) -> ConversationSummary:
-        """Copy every turn and scratch file of a shared chat into a new chat.
+        """Copy every turn of a shared chat into a new chat.
 
-        The copy drops the owner's repository binding. It gets its own copies
-        of the chat's files, which the caller owns.
+        The copy drops the owner's repository binding and the owner's scratch
+        files, which the shared view does not show. It gets its own copies of
+        the files that the turns attach, which the caller owns.
 
         Args:
             token: The share token from the URL.
@@ -589,17 +602,6 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                     created_at=m.created_at,
                 )
                 for m in msgs
-            )
-            session.add_all(
-                AgentScratchFileModel(
-                    conversation_id=row.id,
-                    path=scratch.path,
-                    content=scratch.content,
-                    updated_at=scratch.updated_at,
-                )
-                for scratch in session.scalars(
-                    select(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id == source.id)
-                ).all()
             )
             session.commit()
             session.refresh(row)

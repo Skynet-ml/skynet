@@ -39,6 +39,7 @@ import { LocalShareNotice, LocalVisibilityStatus } from "@/shared/ui/local-share
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 
 export const ROLE_OPTIONS: MemberRole[] = ["viewer", "editor"];
+const LINK_ROLE_OPTIONS: LinkRole[] = ["viewer", "editor"];
 
 // Sentinel value for the per-member role dropdown's "transfer ownership" item
 // (not a real role — selecting it opens the transfer confirmation instead).
@@ -82,6 +83,8 @@ export interface ShareTarget<S extends ObjectSharingState> {
   transfer: (username: string) => Promise<unknown>;
   /** The app path a link token opens, for example ``/share/{token}``. */
   linkPath: (token: string) => string;
+  /** The tiers an "anyone with the link" link may grant; viewer and editor when unset. */
+  linkRoles?: LinkRole[];
 }
 
 /**
@@ -146,6 +149,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
   const isOwner = !!state?.owner && state.owner.toLowerCase() === me;
 
   const plan = shareDialogPlan(target.kind, isLocalMode());
+  const linkRoles = target.linkRoles ?? LINK_ROLE_OPTIONS;
 
   const shareUrl = state?.token ? shareLinkUrl(target.linkPath(state.token)) : null;
 
@@ -447,7 +451,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                           </SelectItem>
                         </SelectContent>
                       </Select>
-                      {state.general_access === "anyone" && (
+                      {state.general_access === "anyone" && linkRoles.length > 1 && (
                         // Drive-style: pick the tier the link grants (caps at editor).
                         <Select
                           value={state.general_role}
@@ -462,8 +466,11 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="viewer">{roleLabel("viewer")}</SelectItem>
-                            <SelectItem value="editor">{roleLabel("editor")}</SelectItem>
+                            {linkRoles.map((option) => (
+                              <SelectItem key={option} value={option}>
+                                {roleLabel(option)}
+                              </SelectItem>
+                            ))}
                           </SelectContent>
                         </Select>
                       )}
