@@ -64,7 +64,10 @@ ACTIVITY_QUESTION = "question"
 # A live turn rewrites ``activity_at`` every ACTIVITY_BEAT_SECONDS. A working or
 # approval state with no write for ACTIVITY_STALE_SECONDS belongs to a turn that
 # crashed or lost its stream, so the list reads it as idle. A question has no
-# turn behind it, so it never goes stale; the next turn replaces it.
+# turn behind it, so it never goes stale; the next turn replaces it. A turn
+# that ran at the same time as another turn of the chat stores its end state
+# with an ``activity_at`` ACTIVITY_STALE_SECONDS in the future: the other turn
+# may still run, so the chat counts as busy until that time.
 ACTIVITY_BEAT_SECONDS = 30
 ACTIVITY_STALE_SECONDS = 90
 
@@ -249,6 +252,21 @@ def row_activity(row: AgentConversationModel) -> Literal["idle", "working", "wai
     if datetime.now(UTC) - _utc(row.activity_at) > timedelta(seconds=ACTIVITY_STALE_SECONDS):
         return "idle"
     return "waiting" if row.activity == ACTIVITY_APPROVAL else "working"
+
+
+def turn_may_run(row: AgentConversationModel) -> bool:
+    """Tell whether a turn of the chat may still run.
+
+    Args:
+        row: Loaded ``AgentConversationModel``.
+
+    Returns:
+        True for a working or approval state with a fresh heartbeat, and
+        for an end state whose ``activity_at`` is still in the future.
+    """
+    if row.activity_at is not None and _utc(row.activity_at) > datetime.now(UTC):
+        return True
+    return row.activity != ACTIVITY_QUESTION and row_activity(row) != "idle"
 
 
 def row_workspace(row: AgentConversationModel) -> ConversationWorkspace | None:

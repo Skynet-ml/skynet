@@ -1200,7 +1200,7 @@ def _close_all(runners: list[CommandRunner]) -> None:
             logger.exception("A chat command runner failed to close")
 
 
-def stop_chat_runner(conversation_id: str) -> threading.Thread:
+def stop_chat_runner(conversation_id: str, owner: str | None = None) -> threading.Thread | None:
     """Stop a chat's commands and its box, and delete its Mac workspace, when the chat is deleted or changes owner.
 
     A close can wait on a command that is starting or on the box's stop, so
@@ -1208,11 +1208,18 @@ def stop_chat_runner(conversation_id: str) -> threading.Thread:
 
     Args:
         conversation_id: The chat.
+        owner: Stop only this owner's runner; ``None`` stops any runner.
+            After a transfer, the new owner's first turn can cache its own
+            runner before this stop, and :func:`chat_runner` already closed
+            the previous owner's runner then.
 
     Returns:
-        The started thread that closes the runner.
+        The started thread that closes the runner, or None when the cached
+        runner is another owner's.
     """
     with _RUNNERS_LOCK:
+        if owner is not None and conversation_id in _RUNNERS and _RUNNER_OWNERS.get(conversation_id) != owner:
+            return None
         runner = _RUNNERS.pop(conversation_id, None)
         _RUNNERS_USED.pop(conversation_id, None)
         _RUNNER_OWNERS.pop(conversation_id, None)
