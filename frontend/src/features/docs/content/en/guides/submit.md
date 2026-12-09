@@ -117,7 +117,7 @@ You can run the optimization again on a schedule after it succeeds. Each schedul
 
 ### Ready to run
 
-The last screen shows a summary in five tabs: **General**, **Data**, **Models**, **Budget** and **Reward**. Check the setup, then start the optimization.
+The last screen shows a summary in three tabs: **General**, **Models** and **Budget**. Check the setup, then start the optimization.
 
 The summary also shows the run's visibility. New runs are public by default. Change it later in the **Share and privacy** dialog on the run page. Read [Share and publish](/docs/guides/sharing).
 

@@ -79,7 +79,7 @@ Then run the check. The check runs your setup, the `[run]` entry and your scorer
 
 ## 6. Start and watch
 
-The summary screen shows "Ready to run". Its tabs are General, Data, Models, Budget and Reward. Check the setup, then start the optimization.
+The summary screen shows "Ready to run". Its tabs are General, Models and Budget. Check the setup, then start the optimization.
 
 Open the run from your optimizations list to watch it. Skynet pushes each candidate to its own branch in your new repository. The `skynet/best` branch always points at the best version. Read [Results](/docs/guides/results) to understand the scores and the winning version.
 

@@ -279,7 +279,6 @@
   "submit.v2.edge_case.bool.false": "아니요",
   "submit.v2.overview.tabs_label": "실행 요약",
   "submit.v2.overview.tab.general": "일반",
-  "submit.v2.overview.tab.data": "데이터",
   "submit.v2.overview.tab.models": "모델",
   "submit.v2.overview.tab.budget": "예산",
   "submit.v2.overview.row.name": "실행 이름",

@@ -115,7 +115,7 @@ Optimizasyon başarılı olduktan sonra onu bir zamanlamayla yeniden çalıştı
 
 ### Çalıştırmaya hazır
 
-Son ekran beş sekmede bir özet gösterir: **Genel**, **Veri**, **Modeller**, **Bütçe** ve **Ödül**. Kurulumu kontrol edin, ardından optimizasyonu başlatın.
+Son ekran üç sekmede bir özet gösterir: **Genel**, **Modeller** ve **Bütçe**. Kurulumu kontrol edin, ardından optimizasyonu başlatın.
 
 Özet, çalıştırmanın görünürlüğünü de gösterir. Yeni çalıştırmalar varsayılan olarak herkese açıktır. Bunu daha sonra çalıştırma sayfasındaki **Paylaşım ve gizlilik** iletişim kutusunda değiştirin. [Paylaşma ve yayımlama](/docs/guides/sharing) sayfasını okuyun.
 

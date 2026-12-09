@@ -115,7 +115,7 @@ Puoi eseguire di nuovo l'ottimizzazione secondo una pianificazione dopo che è r
 
 ### Pronto per l'avvio
 
-L'ultima schermata mostra un riepilogo in cinque schede: **Generale**, **Dati**, **Modelli**, **Budget** e **Ricompensa**. Controlla la configurazione, poi avvia l'ottimizzazione.
+L'ultima schermata mostra un riepilogo in tre schede: **Generale**, **Modelli** e **Budget**. Controlla la configurazione, poi avvia l'ottimizzazione.
 
 Il riepilogo mostra anche la visibilità dell'esecuzione. Le nuove esecuzioni sono pubbliche per impostazione predefinita. Puoi cambiarla in seguito nella finestra **Condivisione e privacy** della pagina dell'esecuzione. Leggi [Condividere e pubblicare](/docs/guides/sharing).
 

@@ -279,7 +279,6 @@
   "submit.v2.edge_case.bool.false": "いいえ",
   "submit.v2.overview.tabs_label": "実行の概要",
   "submit.v2.overview.tab.general": "一般",
-  "submit.v2.overview.tab.data": "データ",
   "submit.v2.overview.tab.models": "モデル",
   "submit.v2.overview.tab.budget": "予算",
   "submit.v2.overview.row.name": "実行名",
