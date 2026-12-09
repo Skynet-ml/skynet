@@ -295,9 +295,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const setupMessagesRef = React.useRef<AgentMessage[]>([]);
   const screenOpeningRef = React.useRef<string | null>(null);
   const shownScreenRef = React.useRef<string | null>(null);
+  // The screen a wizard frame shows. A closed Setup tab's screen scopes the
+  // agent, but it gets no kickoff or move turn: the user cannot see it.
+  const framedScreen = wizardCtx?.wizardFramed ? (wizardCtx.wizardScreen ?? null) : null;
   // The Setup tab's screen. Only the agent's own move there sends it a turn:
   // a user who moves the tab's wizard has not asked the agent for anything.
-  const paneScreen = wizardCtx?.wizardInPane ? wizardCtx.wizardScreen : null;
+  const paneScreen = wizardCtx?.wizardInPane ? framedScreen : null;
   const paneScreenRef = React.useRef(paneScreen);
   const paneMoveRef = React.useRef<{ to: string | null } | null>(null);
   // The chat whose agent just opened its Setup tab with start_optimization. That
@@ -946,7 +949,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const backgroundBusy = agent.backgroundBusyCount > 0;
   React.useEffect(() => {
     if (kickoffScreen === null) return;
-    if (kickoffScreen !== (wizardCtx?.wizardScreen ?? null) || (cloned && !userSpoke)) {
+    if (kickoffScreen !== framedScreen || (cloned && !userSpoke)) {
       setKickoffScreen(null);
       return;
     }
@@ -961,7 +964,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     sendToAgent(SCREEN_KICKOFF, undefined, { hidden: true });
   }, [
     kickoffScreen,
-    wizardCtx?.wizardScreen,
+    framedScreen,
     cloned,
     userSpoke,
     panelDock,

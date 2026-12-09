@@ -468,8 +468,23 @@ export function agentRepoFields(repo: RepoDraft): {
 export interface RepoCheck {
   /** The `host:owner/name` the check was for (`repoCheckTarget`). */
   target: string;
-  /** True when the host listed the repository's branches for Skynet. */
+  /**
+   * False only when the host answered that the repository does not exist or
+   * that Skynet may not read it (`repoCheckRefused`).
+   */
   ok: boolean;
+}
+
+/**
+ * Whether a failed repository check is the host's clear answer that the
+ * repository does not exist or that Skynet may not read it. Other failures
+ * leave the repository not checked, so they do not hold the run: an unlinked
+ * GitLab or Bitbucket account (a run reads a public repository with no token,
+ * SKY-568), a rate limit, a host error or a network drop.
+ */
+export function repoCheckRefused(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === "connectors.not_found" || code === "connectors.rejected";
 }
 
 /**
@@ -484,10 +499,11 @@ export function repoCheckTarget(repo: RepoDraft): string | null {
 }
 
 /**
- * The issue of a hosted repository that Skynet has not verified, or null when
- * it may run. A run on a repository that does not exist, or that Skynet's
- * access cannot see, fails only at the start, so the task step holds. A check
- * of another repository (`check.target`) is stale and clears nothing.
+ * The issue of a hosted repository whose check is not done or that the host
+ * refused (`repoCheckRefused`), or null when it may run. A run on a repository
+ * that does not exist, or that Skynet's access cannot see, fails only at the
+ * start, so the task step holds. A check of another repository
+ * (`check.target`) is stale and clears nothing.
  */
 export function repoCheckIssue(repo: RepoDraft, check: RepoCheck | null): string | null {
   const target = repoCheckTarget(repo);

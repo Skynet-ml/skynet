@@ -1270,7 +1270,7 @@ test("in a chat's Setup tab, a screen move by the user, or to another screen tha
 test("the kickoff for a screen of a chat's Setup tab goes out, though no /submit screen shows", () => {
   const sent: unknown[][] = [];
   const context: Record<string, unknown> = {
-    kickoffScreen: "eval", wizardCtx: { wizardScreen: "eval", wizardInPane: true },
+    kickoffScreen: "eval", framedScreen: "eval",
     cloned: false, userSpoke: false, panelDock: "side", activeBusy: false, backgroundBusy: false,
     compacting: false, setKickoffScreen: () => {}, kickedScreensRef: { current: new Set() },
     kickoffTurnRef: { current: null }, liveChatRef: { current: { messages: [] } }, SCREEN_KICKOFF,
@@ -1278,6 +1278,34 @@ test("the kickoff for a screen of a chat's Setup tab goes out, though no /submit
   };
   runEffect("sendToAgent(SCREEN_KICKOFF", context);
   assert.deepEqual(sent, [[SCREEN_KICKOFF, { hidden: true }]]);
+});
+
+test("a closed Setup tab's screen scopes the agent but gets no kickoff or move turn", () => {
+  const framed = (wizardCtx: unknown) => expression(panel, "framedScreen", { wizardCtx });
+  const pane = (wizardCtx: { wizardInPane: boolean }) =>
+    expression(panel, "paneScreen", { wizardCtx, framedScreen: framed(wizardCtx) });
+  const closed = { wizardScreen: "brief", wizardInPane: true, wizardFramed: false };
+  const open = { ...closed, wizardFramed: true };
+  assert.deepEqual([framed(closed), pane(closed)], [null, null]);
+  assert.deepEqual([framed(open), pane(open)], ["brief", "brief"]);
+  assert.equal(framed({ wizardScreen: "brief", wizardInPane: false, wizardFramed: true }), "brief");
+  // The closed tab's publisher marks its screen as not framed.
+  const frame = source("src/features/submit/components/v2/UnifiedWizard.tsx");
+  assert.match(frame, /if \(!framed\) setWizardScreen\?\.\(screen, true, false\);/);
+  // A start whose tab closed before its turn ended waits: the closed tab's screen sends no kickoff.
+  assert.deepEqual(setupStart({ screens: [pane(closed)] }), []);
+  // A pending kickoff whose tab closed is dropped, not sent.
+  const sent: unknown[] = [];
+  const cleared: unknown[] = [];
+  runEffect("sendToAgent(SCREEN_KICKOFF", {
+    kickoffScreen: "brief", framedScreen: framed(closed),
+    cloned: false, userSpoke: false, panelDock: "side", activeBusy: false, backgroundBusy: false,
+    compacting: false, setKickoffScreen: (v: unknown) => cleared.push(v),
+    kickedScreensRef: { current: new Set() }, kickoffTurnRef: { current: null },
+    liveChatRef: { current: { messages: [] } }, SCREEN_KICKOFF,
+    sendToAgent: (text: string) => sent.push(text),
+  });
+  assert.deepEqual([sent, cleared], [[], [null]]);
 });
 
 test("a done start with a queued Setup tab is a card; a running or refused start stays a step (SKY-1164)", async () => {

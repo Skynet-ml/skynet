@@ -40,7 +40,7 @@ const {
 } = await import("./wizard-v2.ts");
 const { optimizerHeaderKey, stepPages } = await import("./wizard-pages.ts");
 const { agentRepoFields, isLocalRepo, repoIssue, sandboxCatalogForRepo, withLocalFolder } = await import("./wizard-v2.ts");
-const { agentRepoCheckFields, repoCheckIssue, repoCheckTarget } = await import("./wizard-v2.ts");
+const { agentRepoCheckFields, repoCheckIssue, repoCheckRefused, repoCheckTarget } = await import("./wizard-v2.ts");
 
 // A repository run whose interview found it needs data, so every step shows.
 function filledState() {
@@ -320,6 +320,21 @@ test("a hosted repository that Skynet could not verify holds the task step", () 
     repo_check: undefined,
     repo_checked: undefined,
   });
+});
+
+test("only the host's not-found or forbidden answer holds a repository check", () => {
+  // The connector routes map a host 404 to `not_found` and a 401 or 403 to `rejected`.
+  assert.equal(repoCheckRefused({ status: 404, code: "connectors.not_found" }), true);
+  assert.equal(repoCheckRefused({ status: 409, code: "connectors.rejected" }), true);
+  // An unlinked GitLab or Bitbucket account: a run still reads a public repository.
+  assert.equal(repoCheckRefused({ status: 409, code: "connectors.not_connected" }), false);
+  assert.equal(repoCheckRefused({ status: 502, code: "connectors.provider_error" }), false);
+  assert.equal(repoCheckRefused({ status: 502, code: "connectors.unreachable" }), false);
+  assert.equal(repoCheckRefused({ status: 429, code: "connectors.rate_limited" }), false);
+  assert.equal(repoCheckRefused({ status: 500 }), false);
+  // A network drop reaches the caller as a plain Error with no code.
+  assert.equal(repoCheckRefused(new Error("network")), false);
+  assert.equal(repoCheckRefused(null), false);
 });
 
 test("an empty or blank objective holds the task step and names the Objective", () => {
