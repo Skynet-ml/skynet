@@ -516,6 +516,8 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
             {transferBodyBefore}
             <bdi className="font-mono font-medium text-foreground">{transferTarget}</bdi>
             {transferBodyAfter}
+            {/* A chat's temporary files and folder link are the old owner's; the transfer drops them. */}
+            {target.kind === "chat" ? ` ${msg("share.transfer.chat_note")}` : null}
           </>
         }
         cancelLabel={msg("share.transfer.cancel")}

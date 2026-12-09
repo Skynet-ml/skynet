@@ -2951,6 +2951,7 @@
   "share.transfer.action": "نقل الملكية",
   "share.transfer.cancel": "إلغاء",
   "share.transfer.confirm_body": "هل تريد نقل الملكية إلى {name}؟ ستصبح محرّرًا وتفقد امتيازات المالك.",
+  "share.transfer.chat_note": "يحذف النقل الملفات المؤقتة للمحادثة ويزيل ربطها بالمستودع أو المجلد.",
   "share.transfer.confirm_cta": "نقل الملكية",
   "share.transfer.confirm_title": "نقل الملكية؟",
   "share.transfer.success": "نُقلت الملكية إلى {name}",

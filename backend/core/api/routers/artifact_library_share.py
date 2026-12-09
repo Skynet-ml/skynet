@@ -168,6 +168,11 @@ def create_artifact_library_share_router(*, job_store) -> APIRouter:
         Returns:
             The active link row.
         """
+        # Lock the entry row first, so two concurrent calls (a double click)
+        # cannot both see no link and mint two active links.
+        session.execute(
+            select(ArtifactLibraryEntryModel.id).where(ArtifactLibraryEntryModel.id == entry_id).with_for_update()
+        )
         link = get_active_link(session, entry_id)
         if link is None:
             link = ArtifactLibraryShareLinkModel(
@@ -180,6 +185,32 @@ def create_artifact_library_share_router(*, job_store) -> APIRouter:
             )
             session.add(link)
         return link
+
+    def _claim_role(
+        session: Session, link: ArtifactLibraryShareLinkModel, entry: ArtifactLibraryEntryModel, username: str
+    ) -> str | None:
+        """Return the role that a claim of ``link`` gives ``username`` in the library.
+
+        It reads the rule of :func:`claim_shared_entry` and writes nothing.
+
+        Args:
+            session: Open DB session.
+            link: The active link.
+            entry: The link's entry.
+            username: The caller's normalized username.
+
+        Returns:
+            ``owner``, ``editor`` or ``viewer``, or None when the claim gives no access.
+        """
+        if (
+            normalize_username(entry.username) != username
+            and link.general_access == GENERAL_ACCESS_ANYONE
+            and link.general_role in MEMBER_ROLES
+        ):
+            existing = get_grant(session, entry.id, username)
+            if existing is None or existing.created_by == LINK_GRANT_MARKER:
+                return link.general_role
+        return ArtifactLibraryStore.entry_role(session, username, entry)
 
     def _sync_link_memberships(session: Session, entry_id: str, link: ArtifactLibraryShareLinkModel) -> None:
         """Align link memberships with the link's current policy.
@@ -450,20 +481,26 @@ def create_artifact_library_share_router(*, job_store) -> APIRouter:
 
         Returns:
             ``{entry_id, role, owner, title, kind, latest_version, updated_at}``.
+            ``role`` is the role that a claim of the link gives the caller.
 
         Raises:
             DomainError: 404 when the token is unknown or revoked, or the
-                caller has no access.
+                caller has no access; the same callers get 404 from the claim.
         """
         with Session(job_store.engine) as session:
-            role = resolve_share_access(session, token, current_user)
-            link = get_link_by_token(session, token) if role is not None else None
+            access = resolve_share_access(session, token, current_user)
+            link = get_link_by_token(session, token) if access is not None else None
             row = session.get(ArtifactLibraryEntryModel, link.entry_id) if link is not None else None
+            # The admin tier does not reach the library, so the summary uses
+            # the claim's rule and not the share-access role.
+            role = None
+            if link is not None and row is not None:
+                role = _claim_role(session, link, row, normalize_username(current_user.username))
             if role is None or row is None:
                 raise DomainError("artifacts.share.not_found", status=404)
             return {
                 "entry_id": row.id,
-                "role": role.value,
+                "role": role,
                 "owner": row.username,
                 "title": row.title,
                 "kind": row.kind,

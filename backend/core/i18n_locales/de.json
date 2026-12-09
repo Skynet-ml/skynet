@@ -204,6 +204,7 @@
     "agent.approval.unknown_call_id": "Keine ausstehende Genehmigung für die angegebene call_id.",
     "agent.media.changed": "Eine Datei hat sich beim Speichern des Chats geändert. Versuchen Sie es erneut.",
     "agent.steer_pending_full": "Das Limit ausstehender Nachrichten ist erreicht. Stelle diese Nachricht stattdessen in die Warteschlange.",
+    "chat.share.transfer_busy": "Im Chat läuft gerade ein Durchgang. Warte, bis er fertig ist, oder stoppe ihn, und übertrage die Inhaberschaft dann erneut.",
     "agent.status.tool_end": "Werkzeug abgeschlossen.",
     "agent.status.tool_start": "Agent ruft Werkzeug auf…",
     "agent.turn.not_found": "Agentendurchlauf nicht gefunden oder abgelaufen.",

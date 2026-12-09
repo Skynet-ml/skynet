@@ -204,6 +204,7 @@
     "agent.approval.unknown_call_id": "Aucune approbation en attente pour le call_id indiqué.",
     "agent.media.changed": "Un fichier a changé pendant l'enregistrement du chat. Réessayez.",
     "agent.steer_pending_full": "La limite de messages en attente est atteinte. Ajoutez plutôt ce message à la file.",
+    "chat.share.transfer_busy": "Le chat exécute un tour. Attendez qu'il se termine ou arrêtez-le, puis transférez à nouveau la propriété.",
     "agent.status.tool_end": "Outil terminé.",
     "agent.status.tool_start": "L'agent appelle l'outil…",
     "agent.turn.not_found": "Tour de l'agent introuvable ou expiré.",

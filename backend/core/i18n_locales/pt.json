@@ -204,6 +204,7 @@
     "agent.approval.unknown_call_id": "Não há nenhuma aprovação pendente para o call_id indicado.",
     "agent.media.changed": "Um ficheiro foi alterado enquanto a conversa era guardada. Tente novamente.",
     "agent.steer_pending_full": "O limite de mensagens pendentes foi atingido. Adicione esta mensagem à fila.",
+    "chat.share.transfer_busy": "O chat está executando um turno. Aguarde a conclusão ou interrompa-o e depois transfira a propriedade novamente.",
     "agent.status.tool_end": "Ferramenta concluída.",
     "agent.status.tool_start": "O agente está a invocar a ferramenta…",
     "agent.turn.not_found": "Turno do agente não encontrado ou expirado.",

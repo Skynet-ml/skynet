@@ -2951,6 +2951,7 @@
   "share.transfer.action": "انتقال مالکیت",
   "share.transfer.cancel": "لغو",
   "share.transfer.confirm_body": "مالکیت به {name} منتقل شود؟ شما ویرایشگر می‌شوید و امتیازهای مالک را از دست می‌دهید.",
+  "share.transfer.chat_note": "انتقال، فایل‌های موقت گفتگو را حذف می‌کند و پیوند آن به مخزن یا پوشه را برمی‌دارد.",
   "share.transfer.confirm_cta": "انتقال مالکیت",
   "share.transfer.confirm_title": "انتقال مالکیت؟",
   "share.transfer.success": "مالکیت به {name} منتقل شد",

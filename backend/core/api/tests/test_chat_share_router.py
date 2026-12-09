@@ -8,7 +8,7 @@ share with.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -31,6 +31,7 @@ from ...storage.models import (
 from ...storage.remote import RemoteDBJobStore
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
+from ..routers import chat_share as chat_share_mod
 from ..routers import generalist_agent as agent_mod
 from ..routers.agent_history import create_agent_history_router
 from ..routers.chat_media import create_chat_media_router
@@ -41,6 +42,21 @@ _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
 _BOB = AuthenticatedUser(username="bob", role="user", groups=())
 _CAROL = AuthenticatedUser(username="carol", role="user", groups=())
 _ADMIN = AuthenticatedUser(username="root", role="admin", groups=())
+
+
+@pytest.fixture(autouse=True)
+def stopped_runners(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record each chat whose sandbox the share router stops, and stop none.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        The chat ids, in call order.
+    """
+    stopped: list[str] = []
+    monkeypatch.setattr(chat_share_mod, "stop_chat_runner", stopped.append)
+    return stopped
 
 
 class _MemStore(RemoteDBJobStore):
@@ -314,8 +330,60 @@ def test_transfer_drops_the_old_owner_environment() -> None:
     assert body["pane_tabs"] is None
 
 
+def test_transfer_stops_the_chat_sandbox(stopped_runners: list[str]) -> None:
+    """Transfer stops the cached sandbox, so the new owner's turn gets a new box.
+
+    Args:
+        stopped_runners: The chats whose sandbox the router stopped.
+    """
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice = _client(store, _ALICE)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
+    assert stopped_runners == []
+    assert alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"}).status_code == 200
+    assert stopped_runners == [chat_id]
+
+
+@pytest.mark.parametrize("activity", ["working", "approval"])
+def test_transfer_refuses_while_a_turn_runs(activity: str, stopped_runners: list[str]) -> None:
+    """A chat with a live turn keeps its owner and its files; a stale turn does not block.
+
+    Args:
+        activity: The running turn's state.
+        stopped_runners: The chats whose sandbox the router stopped.
+    """
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice = _client(store, _ALICE)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
+    with Session(store.engine) as session:
+        session.execute(
+            update(AgentConversationModel)
+            .where(AgentConversationModel.id == chat_id)
+            .values(activity=activity, activity_at=datetime.now(UTC))
+        )
+        session.commit()
+    resp = alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"})
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["code"] == "chat.share.transfer_busy"
+    assert stopped_runners == []
+    with Session(store.engine) as session:
+        row = session.get(AgentConversationModel, chat_id)
+        assert row is not None
+        assert row.username == "alice"
+        assert session.scalars(select(AgentScratchFileModel.path)).all() == ["notes.md"]
+        session.execute(
+            update(AgentConversationModel)
+            .where(AgentConversationModel.id == chat_id)
+            .values(activity_at=datetime.now(UTC) - timedelta(hours=1))
+        )
+        session.commit()
+    assert alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"}).status_code == 200
+
+
 def test_shared_with_me_lists_a_chat_once_with_two_live_links() -> None:
-    """A second live link (a double-click race) does not list the chat twice."""
+    """A second live link (a double-click race) lists the chat once, under the newest link."""
     store = _MemStore()
     chat_id = _chat(store)
     alice, bob = _client(store, _ALICE), _client(store, _BOB)
@@ -326,14 +394,15 @@ def test_shared_with_me_lists_a_chat_once_with_two_live_links() -> None:
                 token="second",
                 conversation_id=chat_id,
                 created_by="alice",
-                created_at=datetime.now(UTC),
+                created_at=datetime.now(UTC) + timedelta(minutes=1),
                 general_access="restricted",
                 general_role="viewer",
             )
         )
         session.commit()
     items = bob.get("/agent/shared-with-me").json()
-    assert [i["conversation_id"] for i in items] == [chat_id]
+    assert [(i["conversation_id"], i["token"]) for i in items] == [(chat_id, "second")]
+    assert alice.get(f"/agent/conversations/{chat_id}/sharing").json()["token"] == "second"
 
 
 def _add_media(store: _MemStore, media_id: str, conversation_id: str | None, owner: str = "alice") -> None:

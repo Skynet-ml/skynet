@@ -2951,6 +2951,7 @@
   "share.transfer.action": "Transferir la propiedad",
   "share.transfer.cancel": "Cancelar",
   "share.transfer.confirm_body": "¿Transferir la propiedad a {name}? Pasarás a ser editor y perderás los privilegios de propietario.",
+  "share.transfer.chat_note": "La transferencia elimina los archivos temporales del chat y quita su vínculo con un repositorio o una carpeta.",
   "share.transfer.confirm_cta": "Transferir la propiedad",
   "share.transfer.confirm_title": "¿Transferir la propiedad?",
   "share.transfer.success": "Propiedad transferida a {name}",

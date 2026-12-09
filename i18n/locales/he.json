@@ -219,6 +219,7 @@
     "agent.approval.unknown_call_id": "אין אישור ממתין ל-call_id שצוין.",
     "agent.media.changed": "קובץ השתנה בזמן שהצ'אט נשמר. נסו שוב.",
     "agent.steer_pending_full": "מכסת ההודעות הממתינות מלאה. הוסף/י את ההודעה לתור במקום זאת.",
+    "chat.share.transfer_busy": "הצ'אט מריץ תור כרגע. המתינו לסיומו או עצרו אותו, ואז העבירו את הבעלות שוב.",
     "agent.status.tool_start": "הסוכן מפעיל כלי…",
     "agent.status.tool_end": "הכלי סיים לפעול.",
     "agent.turn.not_found": "סבב הסוכן לא נמצא או שפג תוקפו.",

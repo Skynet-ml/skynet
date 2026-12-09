@@ -98,6 +98,7 @@
     "agent.approval.unknown_call_id": "No pending approval for the given call_id.",
     "agent.media.changed": "A file changed while the chat was saving. Try again.",
     "agent.steer_pending_full": "The pending message limit is full. Queue this message instead.",
+    "chat.share.transfer_busy": "The chat is running a turn. Wait for it to finish or stop it, then transfer ownership again.",
     "agent.status.tool_end": "Tool finished.",
     "agent.status.tool_start": "Agent invoking tool…",
     "agent.turn.not_found": "Agent turn not found or expired.",

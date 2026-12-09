@@ -6,10 +6,12 @@ with a general-access policy, claim, transfer, and the tiers each one gives.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from sqlalchemy.orm import Session
 
-from ...storage.models import ArtifactLibraryShareGrantModel
+from ...storage.models import ArtifactLibraryShareGrantModel, ArtifactLibraryShareLinkModel
 from ..auth import AuthenticatedUser
 from ..routers.artifact_library_share import create_artifact_library_share_router
 from .test_artifact_library_router import _ALICE, _BOB, _Harness
@@ -159,13 +161,17 @@ def test_a_link_claim_lists_the_entry_until_the_link_is_restricted(harness: _Har
 
 
 def test_claim_returns_the_role_the_library_applies(harness: _Harness) -> None:
-    """A named viewer under an editor link claims as viewer; an admin claims at the link tier."""
+    """A named viewer under an editor link claims as viewer; an admin claims at the link tier.
+
+    The summary reports the same role as the claim, and the same 404.
+    """
     entry_id = _entry(harness)
     _invite(harness, entry_id, "viewer")
     token = harness.client.put(
         f"/artifact-library/{entry_id}/sharing", json={"general_access": "anyone", "general_role": "editor"}
     ).json()["token"]
     harness.as_user(_BOB)
+    assert harness.client.get(f"/artifact-library/share/{token}").json()["role"] == "viewer"
     assert harness.client.post(f"/artifact-library/share/{token}/claim").json() == {
         "entry_id": entry_id,
         "role": "viewer",
@@ -173,13 +179,39 @@ def test_claim_returns_the_role_the_library_applies(harness: _Harness) -> None:
     [listed] = harness.client.get("/artifact-library").json()
     assert listed["role"] == "viewer"
     harness.as_user(_ADMIN)
+    assert harness.client.get(f"/artifact-library/share/{token}").json()["role"] == "editor"
     assert harness.client.post(f"/artifact-library/share/{token}/claim").json()["role"] == "editor"
     harness.as_user(_ALICE)
     harness.client.put(f"/artifact-library/{entry_id}/sharing", json={"general_access": "restricted"})
     harness.as_user(_ADMIN)
+    assert harness.client.get(f"/artifact-library/share/{token}").status_code == 404
     assert harness.client.post(f"/artifact-library/share/{token}/claim").status_code == 404
+    harness.as_user(_CAROL)
+    assert harness.client.get(f"/artifact-library/share/{token}").status_code == 404
     harness.as_user(_ALICE)
+    assert harness.client.get(f"/artifact-library/share/{token}").json()["role"] == "owner"
     assert harness.client.post(f"/artifact-library/share/{token}/claim").json()["role"] == "owner"
+
+
+def test_sharing_reports_the_newest_of_two_live_links(harness: _Harness) -> None:
+    """With two live links (an old double-click race), the config names the newest one every time."""
+    entry_id = _entry(harness)
+    first = harness.client.put(f"/artifact-library/{entry_id}/sharing", json={"general_access": "anyone"}).json()
+    with Session(harness.store.engine) as session:
+        session.add(
+            ArtifactLibraryShareLinkModel(
+                token="second",
+                entry_id=entry_id,
+                created_by=_ALICE.username,
+                created_at=datetime.now(UTC) + timedelta(minutes=1),
+                general_access="restricted",
+                general_role="viewer",
+            )
+        )
+        session.commit()
+    assert first["token"] != "second"
+    state = harness.client.get(f"/artifact-library/{entry_id}/sharing").json()
+    assert (state["token"], state["general_access"]) == ("second", "restricted")
 
 
 def test_transfer_moves_ownership_and_demotes_the_old_owner(harness: _Harness) -> None:

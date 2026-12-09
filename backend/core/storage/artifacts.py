@@ -1267,6 +1267,13 @@ class ArtifactLibraryStore:
         """
         now = datetime.now(UTC)
         row.updated_at = now
+        # Two saves to one shared entry (two members' autosaves) would both
+        # read one number and both insert it, so read the number under a lock.
+        row.latest_version = session.scalars(
+            select(ArtifactLibraryEntryModel.latest_version)
+            .where(ArtifactLibraryEntryModel.id == row.id)
+            .with_for_update()
+        ).one()
         if manifest.get("message_id") is not None:
             latest = session.get(ArtifactLibraryVersionModel, (row.id, row.latest_version))
             if (

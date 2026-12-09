@@ -2951,6 +2951,7 @@
   "share.transfer.action": "转移所有权",
   "share.transfer.cancel": "取消",
   "share.transfer.confirm_body": "将所有权转移给 {name}？你将成为编辑者并失去所有者权限。",
+  "share.transfer.chat_note": "转移会删除对话的临时文件，并移除其与仓库或文件夹的关联。",
   "share.transfer.confirm_cta": "转移所有权",
   "share.transfer.confirm_title": "转移所有权？",
   "share.transfer.success": "所有权已转移给 {name}",

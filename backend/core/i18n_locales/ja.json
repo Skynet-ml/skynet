@@ -204,6 +204,7 @@
     "agent.approval.unknown_call_id": "指定された call_id に対する保留中の承認はありません。",
     "agent.media.changed": "チャットの保存中にファイルが変更されました。もう一度お試しください。",
     "agent.steer_pending_full": "保留中のメッセージ数が上限に達しました。このメッセージをキューに追加してください。",
+    "chat.share.transfer_busy": "チャットのターンが実行中です。完了を待つか停止してから、もう一度所有権を移行してください。",
     "agent.status.tool_end": "ツールが完了しました。",
     "agent.status.tool_start": "エージェントがツールを呼び出しています…",
     "agent.turn.not_found": "エージェントのターンが見つからないか、期限切れです。",

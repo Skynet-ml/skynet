@@ -124,6 +124,7 @@ class I18nKey(StrEnum):
     BUDGET_MODEL_PRICE_UNKNOWN = 'budget.model_price_unknown'
     BUDGET_NOT_FOUND = 'budget.not_found'
     BUDGET_PENDING = 'budget.pending'
+    CHAT_SHARE_TRANSFER_BUSY = 'chat.share.transfer_busy'
     CONNECTORS_EXPIRED = 'connectors.expired'
     CONNECTORS_FILE_UNSUPPORTED = 'connectors.file_unsupported'
     CONNECTORS_HF_DATASET_NOT_FOUND = 'connectors.hf_dataset_not_found'

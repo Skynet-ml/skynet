@@ -2951,6 +2951,7 @@
   "share.transfer.action": "オーナー権限を譲渡",
   "share.transfer.cancel": "キャンセル",
   "share.transfer.confirm_body": "オーナー権限を {name} に譲渡しますか？あなたは編集者となり、オーナー権限を失います。",
+  "share.transfer.chat_note": "移行すると、チャットの一時ファイルが削除され、リポジトリまたはフォルダーへのリンクも解除されます。",
   "share.transfer.confirm_cta": "オーナー権限を譲渡",
   "share.transfer.confirm_title": "オーナー権限を譲渡しますか？",
   "share.transfer.success": "オーナー権限を {name} に譲渡しました",

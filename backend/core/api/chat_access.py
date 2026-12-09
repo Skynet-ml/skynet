@@ -36,13 +36,15 @@ def get_active_link(session: Session, conversation_id: str) -> ChatShareLinkMode
         conversation_id: Chat to look up.
 
     Returns:
-        The active :class:`ChatShareLinkModel`, or ``None``.
+        The newest active :class:`ChatShareLinkModel`, or ``None``.
     """
     return session.scalars(
-        select(ChatShareLinkModel).where(
+        select(ChatShareLinkModel)
+        .where(
             ChatShareLinkModel.conversation_id == conversation_id,
             ChatShareLinkModel.revoked_at.is_(None),
         )
+        .order_by(ChatShareLinkModel.created_at.desc())
     ).first()
 
 

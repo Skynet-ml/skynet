@@ -204,6 +204,7 @@
     "agent.approval.unknown_call_id": "No hay ninguna aprobación pendiente para el call_id indicado.",
     "agent.media.changed": "Un archivo cambió mientras se guardaba el chat. Inténtalo de nuevo.",
     "agent.steer_pending_full": "Se alcanzó el límite de mensajes pendientes. Añade este mensaje a la cola.",
+    "chat.share.transfer_busy": "El chat está ejecutando un turno. Espera a que termine o detenlo, y luego vuelve a transferir la propiedad.",
     "agent.status.tool_end": "Herramienta finalizada.",
     "agent.status.tool_start": "El agente está invocando la herramienta…",
     "agent.turn.not_found": "No se encontró el turno del agente o ha caducado.",

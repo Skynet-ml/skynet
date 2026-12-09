@@ -204,6 +204,7 @@
     "agent.approval.unknown_call_id": "Verilen call_id için bekleyen bir onay yok.",
     "agent.media.changed": "Sohbet kaydedilirken bir dosya değişti. Yeniden deneyin.",
     "agent.steer_pending_full": "Bekleyen mesaj sınırına ulaşıldı. Bu mesajı kuyruğa ekleyin.",
+    "chat.share.transfer_busy": "Sohbette şu anda bir tur çalışıyor. Bitmesini bekleyin ya da durdurun, sonra sahipliği yeniden aktarın.",
     "agent.status.tool_end": "Araç tamamlandı.",
     "agent.status.tool_start": "Aracı, aracı çağırıyor…",
     "agent.turn.not_found": "Aracı turu bulunamadı veya süresi doldu.",

@@ -2059,6 +2059,7 @@
   "share.transfer.action": "העבר/העבירי בעלות",
   "share.transfer.cancel": "בטל/י",
   "share.transfer.confirm_body": "להעביר את הבעלות אל {name}? לאחר מכן תהפוך/תהפכי לעורך/ת ותאבד/י את הרשאות הבעלים.",
+  "share.transfer.chat_note": "ההעברה מוחקת את הקבצים הזמניים של הצ'אט ומסירה את הקישור שלו למאגר או לתיקייה.",
   "share.transfer.confirm_cta": "העבר/העבירי בעלות",
   "share.transfer.confirm_title": "להעביר בעלות?",
   "share.transfer.success": "הבעלות הועברה אל {name}",
