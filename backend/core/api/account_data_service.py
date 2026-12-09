@@ -78,6 +78,8 @@ from ..storage.models import (
     ArtifactConnectorGrantModel,
     ArtifactJobModel,
     ArtifactLibraryEntryModel,
+    ArtifactLibraryShareGrantModel,
+    ArtifactLibraryShareLinkModel,
     ArtifactLibraryVersionModel,
     ArtifactModel,
     ArtifactShareModel,
@@ -86,6 +88,8 @@ from ..storage.models import (
     BillingOpenRouterKeyModel,
     BillingProviderKeyModel,
     ChatMediaModel,
+    ChatShareGrantModel,
+    ChatShareLinkModel,
     ConversationEmbeddingModel,
     DatasetBlobModel,
     DatasetModel,
@@ -820,7 +824,14 @@ def delete_account(
     # Versions cascade from their entry in Postgres; SQLite runs with foreign keys off.
     entry_ids = select(ArtifactLibraryEntryModel.id).where(ArtifactLibraryEntryModel.username == username)
     _run_delete(delete(ArtifactLibraryVersionModel).where(ArtifactLibraryVersionModel.entry_id.in_(entry_ids)))
+    _run_delete(delete(ArtifactLibraryShareLinkModel).where(ArtifactLibraryShareLinkModel.entry_id.in_(entry_ids)))
+    _run_delete(delete(ArtifactLibraryShareGrantModel).where(ArtifactLibraryShareGrantModel.entry_id.in_(entry_ids)))
     _run_delete(delete(ArtifactLibraryEntryModel).where(ArtifactLibraryEntryModel.username == username))
+    _run_delete(delete(ArtifactLibraryShareLinkModel).where(ArtifactLibraryShareLinkModel.created_by == username))
+    _run_delete(
+        delete(ArtifactLibraryShareGrantModel).where(ArtifactLibraryShareGrantModel.grantee_username == username)
+    )
+    _run_delete(delete(ArtifactLibraryShareGrantModel).where(ArtifactLibraryShareGrantModel.created_by == username))
     _run_delete(delete(ArtifactShareModel).where(ArtifactShareModel.created_by == username))
     # A share to this address holds the address even when no account matched it.
     _run_delete(
@@ -846,6 +857,11 @@ def delete_account(
         )
         _run_delete(delete(AgentMessageModel).where(AgentMessageModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id.in_(conversation_ids)))
+        _run_delete(delete(ChatShareLinkModel).where(ChatShareLinkModel.conversation_id.in_(conversation_ids)))
+        _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.conversation_id.in_(conversation_ids)))
+    _run_delete(delete(ChatShareLinkModel).where(ChatShareLinkModel.created_by == username))
+    _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.grantee_username == username))
+    _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.created_by == username))
     _run_delete(delete(ConversationEmbeddingModel).where(ConversationEmbeddingModel.username == username))
     _run_delete(delete(AgentConversationModel).where(AgentConversationModel.username == username))
 

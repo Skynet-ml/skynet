@@ -537,7 +537,7 @@ def scratch_host_runner(conversation_id: str, folder: Path) -> HostCommandRunner
 
 
 def stop_host_runner(conversation_id: str) -> None:
-    """Stop a deleted chat's commands in its folder; the folder itself stays.
+    """Stop a deleted or transferred chat's commands in its folder; the folder itself stays.
 
     Args:
         conversation_id: The chat.

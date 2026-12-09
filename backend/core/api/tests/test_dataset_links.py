@@ -224,3 +224,39 @@ def test_overview_to_base_fields_surfaces_source_dataset_id() -> None:
     fields = overview_to_base_fields({PAYLOAD_OVERVIEW_SOURCE_DATASET_ID: "ds-123"})
     assert fields["source_dataset_id"] == "ds-123"
     assert overview_to_base_fields({})["source_dataset_id"] is None
+
+
+def test_save_attached_file_stores_the_staged_rows_as_an_upload() -> None:
+    """The chat's attached file becomes an owned library dataset, and the staged rows stay."""
+    store = _MemStore()
+    client = _client(store, _ALICE)
+    staged_id = store.stage_dataset(username="alice", dataset_filename="cfca.xlsx", rows=_ROWS)
+
+    saved = client.post("/datasets/library/from-chat", json={"name": "CFCA", "staged_dataset_id": staged_id})
+    assert saved.status_code == 200, saved.text
+    body = saved.json()
+    assert body["dataset"]["name"] == "CFCA"
+    assert body["dataset"]["source"] == "upload"
+    assert body["deduplicated"] is False
+    rows = client.get(f"/datasets/library/{body['dataset']['id']}/rows").json()
+    assert rows["rows"] == _ROWS
+    assert store.get_staged_dataset(staged_id, "alice") == _ROWS
+
+    again = client.post("/datasets/library/from-chat", json={"name": "CFCA", "staged_dataset_id": staged_id})
+    assert again.status_code == 200, again.text
+    assert again.json()["deduplicated"] is True
+    assert again.json()["dataset"]["id"] == body["dataset"]["id"]
+
+
+def test_save_attached_file_needs_the_callers_own_staged_rows() -> None:
+    """No staged id, an unknown id, or another user's id gives a 404 and saves nothing."""
+    store = _MemStore()
+    staged_id = store.stage_dataset(username="alice", dataset_filename="cfca.xlsx", rows=_ROWS)
+    bob = _client(store, _BOB)
+
+    assert bob.post("/datasets/library/from-chat", json={"name": "CFCA"}).status_code == 404
+    unknown = bob.post("/datasets/library/from-chat", json={"name": "CFCA", "staged_dataset_id": "nope"})
+    assert unknown.status_code == 404
+    stolen = bob.post("/datasets/library/from-chat", json={"name": "CFCA", "staged_dataset_id": staged_id})
+    assert stolen.status_code == 404
+    assert bob.get("/datasets/library").json()["datasets"] == []

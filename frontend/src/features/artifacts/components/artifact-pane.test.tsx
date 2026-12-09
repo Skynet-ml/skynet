@@ -56,6 +56,7 @@ const {
 const { formatMsg, msg } = await import("@/shared/lib/messages");
 const { apiUrl } = await import("@/shared/lib/api");
 const { PaneHost } = await import("./PaneHost");
+const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const CHANGES_TEXT = "changes-pane";
 // The Changes tab and each opened tab's select button. Tasks and Library are fixed
 // tabs after Changes; a close button and a preview's select button carry an aria-label.
@@ -190,10 +191,11 @@ async function mount(node: React.ReactNode) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
-  await act(async () => root.render(node));
+  await act(async () => root.render(<TooltipProvider>{node}</TooltipProvider>));
   return {
     host,
-    render: (next: React.ReactNode) => act(async () => root.render(next)),
+    render: (next: React.ReactNode) =>
+      act(async () => root.render(<TooltipProvider>{next}</TooltipProvider>)),
     unmount: async () => {
       await act(async () => root.unmount());
       host.remove();
@@ -730,168 +732,6 @@ const finished = (over: Record<string, unknown> = {}) =>
     ...over,
   });
 
-// The agent's tools save versions with no message id, so the chat card alone decides "Show in chat".
-const NO_MESSAGE = (url: string) =>
-  Promise.resolve(
-    url.endsWith("/versions")
-      ? Response.json([
-          { artifact_id: "a1", number: 1, content: "# v1", message_id: null, created_at: "" },
-        ])
-      : Response.json({
-          id: "a1",
-          title: "Plan",
-          kind: "markdown",
-          content: "# v1",
-          latest_version: 1,
-        }),
-  );
-
-void it("Show in chat shows while the version's chat card is on the page, and goes with the card", async () => {
-  respond = NO_MESSAGE;
-  const page = (card: boolean) => (
-    <>
-      {card ? <ArtifactCard call={finished({ id: "c-show", endedAt: 0 })} /> : null}
-      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
-    </>
-  );
-  const view = await mount(page(true));
-  await act(async () => void openArtifact({ id: "a1" }));
-  await flush();
-  const button = () => view.host.querySelector(`[aria-label="${msg("artifacts.show_in_chat")}"]`);
-  assert.ok(button(), "the card is on the page");
-  await view.render(page(false));
-  await flush();
-  assert.equal(button(), null, "no card, no button");
-  await view.unmount();
-  respond = RESPOND;
-});
-
-void it("Show in chat counts only a card in the pane's own wizard step", async () => {
-  respond = NO_MESSAGE;
-  const button = () => view.host.querySelector(`[aria-label="${msg("artifacts.show_in_chat")}"]`);
-  const view = await mount(
-    <>
-      <div hidden>
-        <ArtifactCard call={finished({ id: "c-other-step", endedAt: 0 })} />
-      </div>
-      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
-    </>,
-  );
-  await act(async () => void openArtifact({ id: "a1" }));
-  await flush();
-  assert.ok(
-    view.host.querySelector('[data-artifact-card="a1:1"]'),
-    "the other step holds the card",
-  );
-  assert.equal(button(), null, "a card in a step off screen is no target");
-  await view.unmount();
-
-  const step = (hidden: boolean) => (
-    <div hidden={hidden}>
-      <ArtifactCard call={finished({ id: "c-same-step", endedAt: 0 })} />
-      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
-    </div>
-  );
-  const same = await mount(step(false));
-  await act(async () => void openArtifact({ id: "a1" }));
-  await flush();
-  await same.render(step(true));
-  await flush();
-  await same.render(step(false));
-  await flush();
-  assert.ok(
-    same.host.querySelector(`[aria-label="${msg("artifacts.show_in_chat")}"]`),
-    "the step's own card comes back with the step",
-  );
-  await same.unmount();
-  respond = RESPOND;
-});
-
-void it("Show in chat waits for a chat that the host shows in a later render", async () => {
-  respond = NO_MESSAGE;
-  const g = globalThis as { CSS?: unknown };
-  const hadCss = "CSS" in g;
-  if (!hadCss) g.CSS = { escape: (v: string) => v };
-  const proto = dom.window.HTMLElement.prototype as {
-    scrollIntoView?: (this: HTMLElement) => void;
-  };
-  const oldScroll = proto.scrollIntoView;
-  const hiddenAtScroll: boolean[] = [];
-  proto.scrollIntoView = function () {
-    // The pane also scrolls its selected tab into view; only the chat's scroll counts here.
-    if (this.closest("[data-chat]")) hiddenAtScroll.push(Boolean(this.closest(".hidden")));
-  };
-  const view = await mount(
-    <>
-      <div className="hidden" data-chat="">
-        <ArtifactCard call={finished({ id: "c-late-chat", endedAt: 0 })} />
-      </div>
-      <PaneHost
-        changes={<p>{CHANGES_TEXT}</p>}
-        onShowChat={() => {
-          setTimeout(() => view.host.querySelector("[data-chat]")?.classList.remove("hidden"), 5);
-        }}
-      />
-    </>,
-  );
-  await act(async () => void openArtifact({ id: "a1" }));
-  await flush();
-  const button = document.querySelector<HTMLElement>(
-    `[aria-label="${msg("artifacts.show_in_chat")}"]`,
-  );
-  assert.ok(button);
-  await act(async () => button.click());
-  await act(async () => new Promise<void>((r) => setTimeout(r, 30)));
-  assert.deepEqual(hiddenAtScroll, [false], "the scroll waits until the chat shows");
-  assert.equal(document.activeElement, view.host.querySelector('[data-artifact-card="a1:1"]'));
-  await view.unmount();
-  proto.scrollIntoView = oldScroll;
-  if (!oldScroll) delete proto.scrollIntoView;
-  if (!hadCss) delete g.CSS;
-  respond = RESPOND;
-});
-
-void it("Show in chat picks a version's card on screen over one that stays hidden", async () => {
-  respond = NO_MESSAGE;
-  const g = globalThis as { CSS?: unknown };
-  const hadCss = "CSS" in g;
-  if (!hadCss) g.CSS = { escape: (v: string) => v };
-  const proto = dom.window.HTMLElement.prototype as { scrollIntoView?: () => void };
-  const oldScroll = proto.scrollIntoView;
-  proto.scrollIntoView = () => {};
-  const view = await mount(
-    <>
-      <div hidden>
-        <ArtifactCard call={finished({ id: "c-step-copy", endedAt: 0 })} />
-      </div>
-      <div className="hidden">
-        <ArtifactCard call={finished({ id: "c-hidden-copy", endedAt: 0 })} />
-      </div>
-      <div data-shown="">
-        <ArtifactCard call={finished({ id: "c-shown-copy", endedAt: 0 })} />
-      </div>
-      <PaneHost changes={<p>{CHANGES_TEXT}</p>} />
-    </>,
-  );
-  await act(async () => void openArtifact({ id: "a1" }));
-  await flush();
-  const button = document.querySelector<HTMLElement>(
-    `[aria-label="${msg("artifacts.show_in_chat")}"]`,
-  );
-  assert.ok(button);
-  await act(async () => button.click());
-  await act(async () => new Promise<void>((r) => setTimeout(r, 30)));
-  assert.equal(
-    document.activeElement,
-    view.host.querySelector('[data-shown] [data-artifact-card="a1:1"]'),
-  );
-  await view.unmount();
-  proto.scrollIntoView = oldScroll;
-  if (!oldScroll) delete proto.scrollIntoView;
-  if (!hadCss) delete g.CSS;
-  respond = RESPOND;
-});
-
 void it("Send to agent sends the error and shows the chat", async () => {
   respond = (url) =>
     Promise.resolve(
@@ -981,8 +821,11 @@ void it("a finished card is a button that names the artifact", async () => {
   await flush();
   const button = view.host.querySelector("button");
   assert.equal(button?.getAttribute("data-artifact-card"), "a1:1");
-  assert.ok(button?.getAttribute("aria-label"));
   assert.match(button?.textContent ?? "", /Plan/);
+  assert.ok(
+    button?.querySelector("[data-open-icon] svg"),
+    "an icon, not a word, marks the open action",
+  );
   await view.unmount();
 });
 
@@ -993,12 +836,10 @@ void it("every card state's title takes its direction from its own text and fill
   const TITLE = "A long dashboard for the sales team";
   const titleSpan = (root: ParentNode) => {
     const span = [...root.querySelectorAll("span")].find((s) => s.textContent === TITLE);
-    const column = span?.parentElement?.classList;
-    assert.ok(
-      column?.contains("flex") && column.contains("flex-col") && column.contains("min-w-0"),
-    );
-    assert.ok(column?.contains("flex-1"), "the column fills the card");
-    for (const name of ["w-full", "truncate"]) assert.ok(span?.classList.contains(name), name);
+    assert.ok(span?.parentElement?.classList.contains("flex"), "the row is a flex box");
+    // The title is the row's one growing item, so it fills the card and truncates at its own end.
+    for (const name of ["flex-1", "min-w-0", "truncate"])
+      assert.ok(span?.classList.contains(name), name);
     return span;
   };
   const markup = (c: never) => {

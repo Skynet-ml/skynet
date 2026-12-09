@@ -35,6 +35,7 @@ from ...models import (
     BulkDeleteByIdsSkipped,
 )
 from ...service_gateway.agents.attachment_sandbox import rewrite_paths, stop_chat_runner
+from ...service_gateway.agents.generalist import ASK_USER_TOOL
 from ...service_gateway.embedding_pipeline.embeddings import get_embedder
 from ...storage.artifacts import release_conversation_artifacts
 from ...storage.models import (
@@ -46,6 +47,7 @@ from ...storage.models import (
 )
 from ...storage.scratch_files import carry_scratch_files
 from ..auth import AuthenticatedUser, get_authenticated_user
+from ..chat_access import may_continue
 from ..errors import DomainError
 from ._helpers import enforce_storage_quota
 from .chat_media import attach_media_to_chat
@@ -62,8 +64,11 @@ ACTIVITY_APPROVAL = "approval"
 ACTIVITY_QUESTION = "question"
 # A live turn rewrites ``activity_at`` every ACTIVITY_BEAT_SECONDS. A working or
 # approval state with no write for ACTIVITY_STALE_SECONDS belongs to a turn that
-# crashed or lost its stream, so the list reads it as idle. A question has no
-# turn behind it, so it never goes stale; the next turn replaces it.
+# crashed or lost its stream, so the list reads it as idle. A question waits
+# for the user, so it never goes stale; the next turn replaces it. A turn
+# that ran at the same time as another turn of the chat stores its end state
+# with an ``activity_at`` ACTIVITY_STALE_SECONDS in the future: the other turn
+# may still run, so the chat counts as busy until that time.
 ACTIVITY_BEAT_SECONDS = 30
 ACTIVITY_STALE_SECONDS = 90
 
@@ -231,6 +236,37 @@ def _utc(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
+def _asked_question(calls: list[dict[str, Any]]) -> bool:
+    """Tell whether a turn ends on a question with answers to pick; mirrors the frontend ``askedChoices``.
+
+    Args:
+        calls: The turn's tool calls, in order.
+
+    Returns:
+        Whether the latest finished ``ask_user`` call offers two or more labelled options.
+    """
+    call = next((c for c in reversed(calls) if c.get("tool") == ASK_USER_TOOL and c.get("status") == "done"), None)
+    result = (call.get("payload") or {}).get("result") if call else None
+    options = result.get("options") if isinstance(result, dict) else None
+    if not isinstance(options, list):
+        return False
+    labels = [o.get("label") for o in options if isinstance(o, dict)]
+    return sum(1 for label in labels if isinstance(label, str) and label.strip()) >= 2
+
+
+def ends_on_question(role: str, tool_calls: list[dict[str, Any]] | None) -> bool:
+    """Tell whether a chat whose newest message is this one waits on a question, as the app shows it.
+
+    Args:
+        role: The newest message's role.
+        tool_calls: The newest message's tool calls.
+
+    Returns:
+        Whether the message is an assistant reply that ends on a question.
+    """
+    return role == "assistant" and _asked_question(tool_calls or [])
+
+
 def row_activity(row: AgentConversationModel) -> Literal["idle", "working", "waiting"]:
     """Read what a conversation's latest turn does now.
 
@@ -248,6 +284,21 @@ def row_activity(row: AgentConversationModel) -> Literal["idle", "working", "wai
     if datetime.now(UTC) - _utc(row.activity_at) > timedelta(seconds=ACTIVITY_STALE_SECONDS):
         return "idle"
     return "waiting" if row.activity == ACTIVITY_APPROVAL else "working"
+
+
+def turn_may_run(row: AgentConversationModel) -> bool:
+    """Tell whether a turn of the chat may still run.
+
+    Args:
+        row: Loaded ``AgentConversationModel``.
+
+    Returns:
+        True for a working or approval state with a fresh heartbeat, and
+        for an end state whose ``activity_at`` is still in the future.
+    """
+    if row.activity_at is not None and _utc(row.activity_at) > datetime.now(UTC):
+        return True
+    return row.activity != ACTIVITY_QUESTION and row_activity(row) != "idle"
 
 
 def row_workspace(row: AgentConversationModel) -> ConversationWorkspace | None:
@@ -422,22 +473,28 @@ def create_agent_history_router(*, job_store) -> APIRouter:
 
         Args:
             conversation_id: UUID of the conversation to load.
-            user: Authenticated caller; must own the conversation.
+            user: Authenticated caller; must own the conversation or hold
+                its ``editor`` grant.
 
         Returns:
             A ``ConversationDetail`` carrying the thread header plus messages
-            ordered ``created_at`` ascending.
+            ordered ``created_at`` ascending. An editor who is not the owner
+            gets no ``workspace`` or ``pane_tabs``.
 
         Raises:
-            DomainError: 404 when unknown, 403 when the caller does not own it.
+            DomainError: 404 when unknown, 403 when the caller may not open it.
         """
         with Session(job_store.engine) as session:
             row = session.get(AgentConversationModel, conversation_id)
             if row is None:
                 raise DomainError("agent.conversation.not_found", status=404)
-            if row.username != user.username:
+            if not may_continue(session, row, user.username):
                 raise DomainError("agent.conversation.forbidden", status=403)
-            return conversation_detail(session, row)
+            detail = conversation_detail(session, row)
+            if row.username != user.username:
+                # The owner's workspace binding and pane tabs (a local path) stay private.
+                detail = detail.model_copy(update={"workspace": None, "pane_tabs": None})
+            return detail
 
     @router.patch(
         "/agent/conversations/{conversation_id}",
@@ -456,14 +513,15 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             req: Partial update body; at least one field must be supplied.
                 An explicit ``workspace: null`` unbinds the chat; an explicit
                 ``pane_tabs: null`` clears the saved tabs.
-            user: Authenticated caller; must own the row.
+            user: Authenticated caller; must own the row. A member with the
+                ``editor`` grant may change only the title.
 
         Returns:
             The updated row projected as ``ConversationSummary``.
 
         Raises:
             DomainError: 422 when no field supplied, 404 when unknown,
-                403 when the caller does not own the row, 400 when a local
+                403 when the caller may not make the change, 400 when a local
                 folder binding is refused (see :func:`bind_workspace`).
         """
         sent = req.model_fields_set
@@ -473,7 +531,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             row = session.get(AgentConversationModel, conversation_id)
             if row is None:
                 raise DomainError("agent.conversation.not_found", status=404)
-            if row.username != user.username:
+            if row.username != user.username and (sent - {"title"} or not may_continue(session, row, user.username)):
                 raise DomainError("agent.conversation.forbidden", status=403)
             if req.title is not None:
                 row.title = cast(Any, req.title.strip())
@@ -506,17 +564,21 @@ def create_agent_history_router(*, job_store) -> APIRouter:
 
         Args:
             conversation_id: UUID of the conversation the user read.
-            user: Authenticated caller; must own the row.
+            user: Authenticated caller; must own the row or hold its
+                ``editor`` grant.
 
         Raises:
-            DomainError: 404 when unknown, 403 when the caller does not own it.
+            DomainError: 404 when unknown, 403 when the caller may not open it.
         """
         with Session(job_store.engine) as session:
             row = session.get(AgentConversationModel, conversation_id)
             if row is None:
                 raise DomainError("agent.conversation.not_found", status=404)
             if row.username != user.username:
-                raise DomainError("agent.conversation.forbidden", status=403)
+                if not may_continue(session, row, user.username):
+                    raise DomainError("agent.conversation.forbidden", status=403)
+                # The read mark is the owner's: an editor's read leaves it alone.
+                return
             row.last_seen_at = cast(Any, datetime.now(UTC))
             session.commit()
 
@@ -597,6 +659,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 repository=source.repository,
                 repo_path=source.repo_path,
                 repo_branch=source.repo_branch,
+                # The app shows the question of a last copied reply that asks one.
+                activity=ACTIVITY_QUESTION if kept and ends_on_question(kept[-1].role, kept[-1].tool_calls) else None,
                 created_at=now,
                 updated_at=now,
                 last_seen_at=now,

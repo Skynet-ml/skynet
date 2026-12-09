@@ -17,6 +17,7 @@ import {
   LIST_ROW_META_DOT_CLASS,
   LIST_ROW_SELECTED_CLASS,
   LIST_ROW_TITLE_CLASS,
+  PANE_ROW_CLASS,
 } from "@/shared/ui/list-row";
 import {
   cloneDataset,
@@ -46,6 +47,7 @@ export function DatasetCard({
   onChanged,
   selected,
   onToggleSelect,
+  compact = false,
 }: {
   dataset: DatasetSummary;
   onOpen: (dataset: DatasetSummary) => void;
@@ -53,6 +55,8 @@ export function DatasetCard({
   selected: boolean;
   /** ``shiftKey`` is true on shift-click, extending the view's range anchor. */
   onToggleSelect: (shiftKey: boolean) => void;
+  /** Draw the row as the artifact pane's list tabs draw theirs, with no icon tile. */
+  compact?: boolean;
 }) {
   const isOwner = dataset.role === "owner";
   const [renameOpen, setRenameOpen] = React.useState(false);
@@ -128,7 +132,11 @@ export function DatasetCard({
             onOpen(dataset);
           }
         }}
-        className={cn(LIST_ROW_CLASS, selected && LIST_ROW_SELECTED_CLASS)}
+        className={cn(
+          LIST_ROW_CLASS,
+          compact && cn("gap-2 bg-transparent sm:gap-2 sm:px-3", PANE_ROW_CLASS),
+          selected && LIST_ROW_SELECTED_CLASS,
+        )}
       >
         {/* Shared-in datasets can't be bulk-deleted, so their checkbox is an
             invisible placeholder that keeps the rows column-aligned. */}
@@ -140,13 +148,15 @@ export function DatasetCard({
             ariaLabel={formatMsg("shared.selection.select_named", { name: dataset.name })}
           />
         </span>
-        <span className={LIST_ROW_ICON_CLASS}>
-          <Database className="size-4" />
-        </span>
+        {!compact && (
+          <span className={LIST_ROW_ICON_CLASS}>
+            <Database className="size-4" />
+          </span>
+        )}
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <p className={LIST_ROW_TITLE_CLASS} dir="auto">
+            <p className={cn(LIST_ROW_TITLE_CLASS, compact && "font-medium tracking-normal")} dir="auto">
               {dataset.name}
             </p>
             {!isOwner && (

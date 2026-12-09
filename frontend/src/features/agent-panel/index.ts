@@ -19,10 +19,16 @@ export {
   CONVERSATION_DELETED_EVENT,
   deleteConversation,
   forkConversation,
+  forkSharedChat,
   getConversation,
+  getSharedChat,
   listConversations,
+  listSharedChats,
   savePaneTabs,
+  type SharedChat,
+  type SharedChatItem,
 } from "./lib/conversation-api";
+export { sharedChatMediaResolver } from "./lib/chat-media";
 export { readPaneTabs, subscribePaneTabs, takeAdopted } from "./lib/pane-tabs-api";
 export { ConversationList } from "./components/ConversationDrawer";
 export {

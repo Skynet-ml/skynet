@@ -44,7 +44,7 @@ export function ShareNotice({ share }: { share: ReceivedShare }) {
     <section
       data-share={share.id}
       aria-label={msg("artifacts.share.notice_label")}
-      className="flex flex-col gap-2 border-b border-border/60 bg-muted/40 px-3 py-2.5 text-sm"
+      className="flex flex-col gap-2 rounded-lg border border-border/60 bg-muted/40 px-3 py-2 text-sm"
     >
       <p dir="auto" className="text-foreground">
         {formatMsg(share.update ? "artifacts.share.notice_update" : "artifacts.share.notice", params)}

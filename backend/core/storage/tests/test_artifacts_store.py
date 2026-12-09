@@ -187,6 +187,22 @@ def test_rewrite_and_update_append_versions(engine: Engine) -> None:
     ]
 
 
+def test_writes_of_one_message_make_one_version(engine: Engine) -> None:
+    """Writes from the message that made the newest version replace it, so one turn makes one version."""
+    store = ArtifactStore(engine)
+    created = store.create(
+        _OWNER, conversation_id="chat-owner", kind="code", title="t", content="a = 1", message_id="turn-1"
+    )
+    store.rewrite(_OWNER, created.id, content="a = 2", message_id="turn-1")
+    same = store.update(_OWNER, created.id, old_string="a = 2", new_string="a = 3", message_id="turn-1")
+    later = store.rewrite(_OWNER, created.id, content="a = 4", message_id="turn-2")
+    assert same.latest_version == 1
+    assert same.content == "a = 3"
+    assert later.latest_version == 2
+    versions = store.list_versions(_OWNER, created.id)
+    assert [(v.number, v.content, v.message_id) for v in versions] == [(1, "a = 3", "turn-1"), (2, "a = 4", "turn-2")]
+
+
 @pytest.mark.parametrize(
     ("content", "old_string", "count"), [("x", "a", 0), ("aa", "a", 2), ("aaaa", "a", 2), ("aaa", "aa", 2)]
 )
@@ -677,6 +693,20 @@ def test_job_goes_queued_running_completed_with_one_notice(engine: Engine) -> No
     assert len(notices) == 1
     assert (notices[0].role, notices[0].conversation_id) == ("assistant", "chat-owner")
     assert notices[0].tool_calls[0]["payload"]["result"]["status"] == "completed"
+
+
+def test_a_job_notice_ends_the_chats_question(engine: Engine) -> None:
+    """A notice becomes the chat's last message, so the chat no longer waits on a question."""
+    jobs = ArtifactJobStore(engine)
+    job = jobs.create(_OWNER, _artifact(engine), _SCRIPT)
+    with Session(engine) as session:
+        session.execute(update(AgentConversationModel).values(activity="question"))
+        session.commit()
+    jobs.claim()
+    jobs.finish(job.id, "completed")
+    with Session(engine) as session:
+        states = {row.id: row.activity for row in session.scalars(select(AgentConversationModel))}
+    assert states == {"chat-owner": None, "chat-other": "question"}
 
 
 def test_job_fails_with_a_reason(engine: Engine) -> None:

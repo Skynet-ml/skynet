@@ -3,7 +3,15 @@
 // the job routes (SKY-1053) and the UI library and share routes (SKY-1057).
 // Every artifact call and type of the frontend goes through this module.
 
-import { apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
+import {
+  apiUrl,
+  fetchWithAuthRetry,
+  type GeneralAccess,
+  type LinkRole,
+  type MemberRole,
+  type ShareRole,
+} from "@/shared/lib/api";
+import type { ObjectSharingState } from "@/shared/ui/share-dialog";
 
 import type { BridgeApi } from "./bridge-host";
 import type { BridgeRowWrite, ModelEstimate } from "./bridge-protocol";
@@ -21,7 +29,6 @@ import type {
   LibraryOpenResult,
   LibrarySaveResult,
   ReceivedShare,
-  SentShare,
 } from "./types";
 
 /**
@@ -59,6 +66,16 @@ function send(method: "POST" | "PUT" | "PATCH", body: unknown): RequestInit {
 
 const one = (id: string) => `/artifacts/${encodeURIComponent(id)}`;
 const bridge = (id: string) => `${one(id)}/bridge`;
+
+/** Rename an artifact; its versions and storage stay. */
+export function renameArtifact(id: string, title: string): Promise<Artifact> {
+  return call(one(id), send("PATCH", { title }));
+}
+
+/** Delete an artifact and all its versions. A saved library copy stays. */
+export function deleteArtifact(id: string): Promise<void> {
+  return call(one(id), { method: "DELETE" });
+}
 
 export function getArtifact(id: string): Promise<Artifact> {
   return call(one(id));
@@ -214,20 +231,6 @@ export function openLibraryEntry(entryId: string, conversationId: string): Promi
   return call(`${libraryPath(entryId)}/open`, send("POST", { conversation_id: conversationId }));
 }
 
-/** Share an artifact's newest version by email. The answer is the same for an unknown email. */
-export function shareArtifact(artifactId: string, email: string): Promise<{ result: "sent" }> {
-  return call("/artifact-library/shares", send("POST", { artifact_id: artifactId, email }));
-}
-
-export function listSentShares(artifactId: string): Promise<SentShare[]> {
-  return call(`/artifact-library/shares/sent?artifact_id=${encodeURIComponent(artifactId)}`);
-}
-
-/** Stop a share that the receiver did not answer yet. */
-export function stopShare(shareId: string): Promise<SentShare> {
-  return call(`${sharePath(shareId)}/stop`, { method: "POST" });
-}
-
 export function listReceivedShares(): Promise<ReceivedShare[]> {
   return call("/artifact-library/shares/received");
 }
@@ -239,6 +242,55 @@ export function acceptShare(shareId: string): Promise<LibrarySaveResult> {
 
 export function declineShare(shareId: string): Promise<void> {
   return call(`${sharePath(shareId)}/decline`, { method: "POST" });
+}
+
+/** The sharing state of a library entry: the same model as runs and datasets. */
+export type ArtifactSharingState = ObjectSharingState & { share_path: string | null };
+
+const sharingPath = (entryId: string) => `${libraryPath(entryId)}/sharing`;
+const memberPath = (entryId: string, username: string) =>
+  `${sharingPath(entryId)}/members/${encodeURIComponent(username)}`;
+
+export function getArtifactSharing(entryId: string): Promise<ArtifactSharingState> {
+  return call(sharingPath(entryId));
+}
+
+/** Set the entry's link policy (general access and the link's tier). */
+export function putArtifactSharing(
+  entryId: string,
+  body: { general_access: GeneralAccess; general_role?: LinkRole },
+): Promise<ArtifactSharingState> {
+  return call(sharingPath(entryId), send("PUT", body));
+}
+
+/** Invite a user to an entry, or replace their tier. */
+export function addArtifactShareMember(
+  entryId: string,
+  body: { username: string; role: MemberRole },
+): Promise<ArtifactSharingState> {
+  return call(`${sharingPath(entryId)}/members`, send("POST", body));
+}
+
+export function updateArtifactShareMember(
+  entryId: string,
+  username: string,
+  body: { role: MemberRole },
+): Promise<ArtifactSharingState> {
+  return call(memberPath(entryId, username), send("PATCH", body));
+}
+
+export function removeArtifactShareMember(entryId: string, username: string): Promise<ArtifactSharingState> {
+  return call(memberPath(entryId, username), { method: "DELETE" });
+}
+
+/** Make an existing member the owner of the entry (owner only). */
+export function transferArtifactOwnership(entryId: string, username: string): Promise<ArtifactSharingState> {
+  return call(`${sharingPath(entryId)}/transfer`, send("POST", { username }));
+}
+
+/** Redeem an entry's share link: the entry joins the caller's library with the link's tier. */
+export function claimSharedArtifact(token: string): Promise<{ entry_id: string; role: ShareRole }> {
+  return call(`/artifact-library/share/${encodeURIComponent(token)}/claim`, { method: "POST" });
 }
 
 /** Read an artifact's setup stage. A `null` state means the artifact did not come from a share. */

@@ -56,6 +56,7 @@ from core.service_gateway.agents.generalist import (
     GITHUB_CREATE_REPO_TOOL,
     GO_BACK_TOOL,
     REMEMBER_TOOL,
+    SAVE_ATTACHED_DATASET_TOOL,
     SCREEN_FOCUS,
     ApprovalRegistry,
     ThinkingSummaries,
@@ -4435,6 +4436,7 @@ async def test_the_folder_shell_tools_never_ask_for_approval() -> None:
 # The job tools of SKY-1053 come and go with the page tools, in one prompt section.
 _ARTIFACT_NAMES = {
     "create_artifact",
+    "save_attached_dataset_to_library",
     "rewrite_artifact",
     "update_artifact",
     "get_artifact",
@@ -4860,6 +4862,29 @@ async def test_scope_artifact_tool_sends_no_chat_id_to_a_route_by_artifact_id() 
 
 
 @pytest.mark.asyncio
+async def test_scope_artifact_tool_sends_the_turn_id_as_the_message_id() -> None:
+    """A write gets the turn's id as its message id, so the writes of one turn make one version."""
+    tool, seen = _artifact_tool("update_artifact", {"artifact_id", "old_string", "new_string", "message_id"})
+
+    scoped = generalist_module.scope_artifact_tool(tool, "c1", "turn-1")
+    await scoped.func(artifact_id="a1", old_string="a", new_string="b", message_id="m9")
+
+    assert "message_id" not in (scoped.args or {})
+    assert seen == {"artifact_id": "a1", "old_string": "a", "new_string": "b", "message_id": "turn-1"}
+
+
+@pytest.mark.asyncio
+async def test_scope_artifact_tool_sends_no_turn_id_to_a_tool_without_a_message_id() -> None:
+    """A read takes no message id, so the turn's id stays out of its call."""
+    tool, seen = _artifact_tool("get_artifact", {"artifact_id"})
+
+    scoped = generalist_module.scope_artifact_tool(tool, "c1", "turn-1")
+    await scoped.func(artifact_id="a1")
+
+    assert seen == {"artifact_id": "a1"}
+
+
+@pytest.mark.asyncio
 async def test_scope_artifact_tool_starts_a_job_from_the_turns_chat() -> None:
     """A job start gets the turn's chat id, so the job reports to the chat that started it."""
     tool, seen = _artifact_tool("job_start", {"artifact_id", "kind", "command", "conversation_id"})
@@ -4955,6 +4980,9 @@ async def test_stored_chat_turn_creates_an_artifact_in_its_chat(monkeypatch: pyt
     assert offered >= _ARTIFACT_NAMES
     assert not offered & _UNGIVEN_ARTIFACT_NAMES
     assert "* Artifacts:" in lm.requests[0]["messages"][0]["content"]
+    turn_id = seen.pop("message_id")
+    assert isinstance(turn_id, str)
+    assert len(turn_id) == 32
     assert seen == {"conversation_id": "c1", "kind": "html", "title": "Runs", "content": "<p>runs</p>"}
     ends = [e["data"] for e in events if e["event"] == "tool_end"]
     assert [(e["tool"], e["status"]) for e in ends] == [("create_artifact", "ok")]
@@ -5434,3 +5462,72 @@ async def test_restored_title_reaches_the_create_route(monkeypatch: pytest.Monke
     assert len(created) == 1
     assert created[0]["title"] == "Runs"
     assert created[0]["conversation_id"] == "c1"
+
+
+@pytest.mark.asyncio
+async def test_save_attached_file_tool_sends_the_chats_own_staged_id() -> None:
+    """The save tool gets the chat's staged id, never an id the model typed, and asks first in Ask mode."""
+    tool, seen = _make_recording_tool(SAVE_ATTACHED_DATASET_TOOL)
+    wrapped = _wrap_tool_with_approval(
+        tool,
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        outer_loop=asyncio.get_running_loop(),
+        staged_dataset_id="ds_123",
+        wizard_state=WizardState(),
+    )
+    assert await cast(Any, wrapped.func)._async_body(name="CFCA", staged_dataset_id="guessed") == "ok"
+    assert seen == {"name": "CFCA", "staged_dataset_id": "ds_123"}
+    assert _needs_approval(SAVE_ATTACHED_DATASET_TOOL, "ask")
+    assert SAVE_ATTACHED_DATASET_TOOL in generalist_module._ARTIFACT_TOOLS
+    assert SAVE_ATTACHED_DATASET_TOOL in tools_for(WizardState())
+
+
+@pytest.mark.asyncio
+async def test_save_attached_file_tool_without_a_file_asks_for_it_again() -> None:
+    """With no staged file the save tool fails with a clear steer and never calls the route."""
+    tool, seen = _make_recording_tool(SAVE_ATTACHED_DATASET_TOOL)
+    events: list[dict] = []
+    wrapped = _wrap_tool_with_approval(
+        tool,
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=WizardState(),
+    )
+    with pytest.raises(ValueError, match="attach the file in this chat once more"):
+        await cast(Any, wrapped.func)._async_body(name="CFCA", staged_dataset_id="guessed")
+    assert seen == {}
+    assert next(e for e in events if e["event"] == "tool_end")["data"]["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_save_attached_file_tool_maps_an_expired_file_to_the_same_steer() -> None:
+    """A 404 from the route (the staged rows expired) gives the same steer as no file."""
+
+    async def _not_found(**_kwargs: Any) -> Any:
+        """Fail as the MCP tool does on a 404."""
+        raise RuntimeError("Failed to call a MCP tool: HTTP error 404: Not Found - dataset.staged.not_found")
+
+    tool = dspy.Tool(func=_not_found, name=SAVE_ATTACHED_DATASET_TOOL)
+    wrapped = _wrap_tool_with_approval(
+        tool,
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        outer_loop=asyncio.get_running_loop(),
+        staged_dataset_id="ds_expired",
+        wizard_state=WizardState(),
+    )
+    with pytest.raises(ValueError, match="attach the file in this chat once more"):
+        await cast(Any, wrapped.func)._async_body(name="CFCA")
+
+
+def test_the_prompt_saves_an_attached_file_instead_of_asking_again() -> None:
+    """The artifact rules name the save tool and forbid a second upload request."""
+    # The prompt wraps its lines, so the phrases are matched with single spaces.
+    prompt = " ".join(GENERALIST_SYSTEM_PROMPT.split())
+    assert "save_attached_dataset_to_library" in prompt
+    assert "Never ask the user to upload or pick an attached file again" in prompt

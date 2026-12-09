@@ -670,6 +670,13 @@ _SENSITIVE_SEGMENTS = frozenset(
 # None of them returns a stored credential.
 _REVIEWED_SENSITIVE_OPEN = frozenset(
     {
+        "/agent/conversations/{conversation_id}/sharing",
+        "/agent/conversations/{conversation_id}/sharing/members",
+        "/agent/conversations/{conversation_id}/sharing/members/{username}",
+        "/agent/conversations/{conversation_id}/sharing/transfer",
+        "/agent/share/{token}",
+        "/agent/share/{token}/fork",
+        "/agent/share/{token}/media/{media_id}",
         "/datasets/library/{dataset_id}/sharing",
         "/datasets/library/{dataset_id}/sharing/members",
         "/datasets/library/{dataset_id}/sharing/members/{username}",

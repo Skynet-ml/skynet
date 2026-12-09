@@ -4,6 +4,7 @@ export { PaneHost } from "./components/PaneHost";
 export { ArtifactDialog } from "./tabs/artifact-tab";
 export { ChatSetupContext } from "./tabs/setup-tab";
 export { clickDatasetLink, datasetHref, openDatasetTab } from "./tabs/data-tab";
+export { libraryHref } from "./tabs/library-tab";
 export {
   openPaneTab,
   PANE_TAB_OPEN_EVENT,
@@ -19,7 +20,7 @@ export {
   type TabRequest,
   type TabView,
 } from "./tabs/registry";
-export { cardKey, useChatCard } from "./components/VersionSwitcher";
+export { cardKey } from "./components/VersionSwitcher";
 export { kindLabel, titleDir } from "./components/ArtifactHeader";
 export { HardeningViewFrame } from "./components/ArtifactPane";
 export { JobStatusIcon, jobReasonLabel, jobStatusLabel, jobTitle } from "./components/JobsTab";
@@ -30,7 +31,7 @@ export {
   refreshArtifactJobs,
   useJobsPaneListening,
 } from "./hooks/use-artifact-jobs";
-export { getArtifactJob, setArtifactBudget, stopArtifactJob } from "./lib/api";
+export { claimSharedArtifact, getArtifactJob, setArtifactBudget, stopArtifactJob } from "./lib/api";
 export {
   ARTIFACT_BUDGET_EVENT,
   ARTIFACT_QUESTION_CLOSE_EVENT,

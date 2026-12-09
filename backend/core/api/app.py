@@ -111,10 +111,12 @@ from .routers.api_tokens import create_api_tokens_router
 from .routers.artifact_bridge import create_artifact_bridge_router
 from .routers.artifact_jobs import create_artifact_jobs_router
 from .routers.artifact_library import create_artifact_library_router
+from .routers.artifact_library_share import create_artifact_library_share_router
 from .routers.artifact_runtime import FramePreflightMiddleware, create_artifact_runtime_router
 from .routers.artifacts import create_artifacts_router
 from .routers.billing import create_billing_router
 from .routers.chat_media import create_chat_media_router
+from .routers.chat_share import create_chat_share_router
 from .routers.code_agent import create_code_agent_router
 from .routers.code_validation import create_code_validation_router
 from .routers.connectors import create_connectors_router
@@ -1365,6 +1367,7 @@ def create_app(
     app.include_router(create_artifact_bridge_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifact_jobs_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifact_library_router(job_store=job_store), tags=["Optimizations"])
+    app.include_router(create_artifact_library_share_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifact_runtime_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_agent_ide_completion_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_api_tokens_router(job_store=job_store), tags=["Settings"])
@@ -1394,6 +1397,7 @@ def create_app(
     app.include_router(create_datasets_router(job_store=job_store), tags=["Datasets"])
     app.include_router(create_dataset_library_router(job_store=job_store), tags=["Datasets"])
     app.include_router(create_dataset_share_router(job_store=job_store), tags=["Datasets"])
+    app.include_router(create_chat_share_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_shared_with_me_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_continuous_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_connectors_router(job_store=job_store), tags=["Connectors"])
