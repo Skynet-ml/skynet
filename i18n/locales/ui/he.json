@@ -1418,6 +1418,7 @@
   "export.table.failed": "הייצוא נכשל",
   "legal.privacy_link": "מדיניות פרטיות",
   "legal.source_link": "קוד מקור (AGPL-3.0)",
+  "legal.load_failed": "המסמך לא נטען. סגור/י את החלון ונסה/י שוב.",
   "legal.chrome.home_aria": "דף הבית של {term.appName}",
   "legal.chrome.contents_aria": "סעיפי המסמך",
   "legal.chrome.last_updated": "עודכן לאחרונה",

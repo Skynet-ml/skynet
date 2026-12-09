@@ -12,9 +12,8 @@ export const LEGAL_CONFIG = {
   websiteLabel: "skynetml.com",
   websiteUrl: "https://skynetml.com",
 
-  // Dates shown on both documents (ISO, formatted per UI locale). Update
-  // lastUpdated whenever the text changes.
-  effectiveDate: "2026-08-11",
+  // Date shown on both documents (ISO, formatted per UI locale). Update it
+  // whenever the text changes.
   lastUpdated: "2026-11-27",
 
   // The service is operated by an individual (sole proprietor); this legal name is

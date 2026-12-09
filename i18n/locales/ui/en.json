@@ -229,6 +229,7 @@
   "legal.terms_link": "Terms of Service",
   "legal.privacy_link": "Privacy Policy",
   "legal.source_link": "Source code (AGPL-3.0)",
+  "legal.load_failed": "The document did not load. Close this window and try again.",
   "legal.chrome.home_aria": "{term.appName} home",
   "legal.chrome.contents_aria": "Document sections",
   "legal.chrome.last_updated": "Last updated",

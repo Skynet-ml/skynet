@@ -1531,10 +1531,8 @@ mcp = "eval/.mcp.json"
   secret of the run, also to the secret's own host. The call fails with
   "secret NAME can go only in a request header" and the host name. The run
   record shows the call as `refused`.
-- In one file, each secret goes to one host only: the host of the `url`
-  that uses it. A file that sends the same `${NAME}` to two hosts fails. A
-  saved secret can still allow many hosts, so other runs and files can send
-  the same key to another host on its list.
+- Each secret goes to one host only: the host of the `url` that uses it. A
+  file that sends the same `${NAME}` to two hosts fails.
 - In this version, no proposer reaches a `[proposer] mcp` server or its
   `headers`. The harness step loads no MCP servers, so the setup check
   refuses `[proposer] mcp` for every engine (see the proposer settings

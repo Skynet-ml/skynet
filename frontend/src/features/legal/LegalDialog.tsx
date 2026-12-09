@@ -30,14 +30,21 @@ export function LegalDialog({
   onClose: () => void;
 }) {
   const [ready, setReady] = React.useState(hasLegalMessages);
+  const [failed, setFailed] = React.useState(false);
 
   React.useEffect(() => {
     if (kind === null || ready) return;
     let active = true;
-    void loadLegalMessages().then((legal) => {
-      mergeClientMessages(legal);
-      if (active) setReady(true);
-    });
+    setFailed(false);
+    loadLegalMessages().then(
+      (legal) => {
+        mergeClientMessages(legal);
+        if (active) setReady(true);
+      },
+      () => {
+        if (active) setFailed(true);
+      },
+    );
     return () => {
       active = false;
     };
@@ -56,7 +63,13 @@ export function LegalDialog({
           {msg(kind === "privacy" ? "legal.privacy_link" : "legal.terms_link")}
         </DialogTitle>
         <div className="min-h-0 overflow-y-auto overscroll-contain px-3 pb-3 text-foreground sm:px-4 sm:pb-4">
-          {kind && ready ? <LegalDocumentBody document={document} kind={kind} compact /> : null}
+          {kind && ready ? (
+            <LegalDocumentBody document={document} kind={kind} compact />
+          ) : kind && failed ? (
+            <p role="alert" className="py-8 text-center text-sm text-muted-foreground">
+              {msg("legal.load_failed")}
+            </p>
+          ) : null}
         </div>
       </DialogContent>
     </Dialog>

@@ -529,7 +529,12 @@ export function RichMarkdownEditor({
     // The key holds every field of `paint`.
   }, [paintKey]);
 
-  const attrKey = JSON.stringify([attributes, className, disabled, placeholder, empty]);
+  // An empty draft has no letter for "auto" to read, so it falls back to
+  // LTR and the caret starts on the left in Hebrew. Use the page direction
+  // until the first letter, then follow the text. The direction is in the
+  // key, so a language switch on an empty draft moves the caret too.
+  const dir = empty ? getActiveDir() : "auto";
+  const attrKey = JSON.stringify([attributes, className, disabled, placeholder, dir]);
   React.useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -537,10 +542,7 @@ export function RichMarkdownEditor({
       class: cn("rich-md outline-none", className),
       role: "textbox",
       "aria-multiline": "true",
-      // An empty draft has no letter for "auto" to read, so it falls back to
-      // LTR and the caret starts on the left in Hebrew. Use the page direction
-      // until the first letter, then follow the text.
-      dir: empty ? getActiveDir() : "auto",
+      dir,
     };
     if (placeholder) attrs["aria-placeholder"] = placeholder;
     if (disabled) attrs["aria-disabled"] = "true";

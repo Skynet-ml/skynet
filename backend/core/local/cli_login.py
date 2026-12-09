@@ -139,7 +139,7 @@ def _signal_group(process: subprocess.Popen[str], sig: signal.Signals) -> None:
     """Send ``sig`` to the CLI command's whole process group.
 
     Args:
-        process: The sign-in command, which leads its own process group.
+        process: The sign-in or sign-out command, which leads its own process group.
         sig: The signal to send.
     """
     # macOS answers EPERM, not ESRCH, for a group whose processes all exited
