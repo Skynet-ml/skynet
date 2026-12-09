@@ -382,6 +382,63 @@ def test_transfer_refuses_while_a_turn_runs(activity: str, stopped_runners: list
     assert alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"}).status_code == 200
 
 
+def test_a_turn_that_read_the_owner_blocks_a_transfer(stopped_runners: list[str]) -> None:
+    """A turn marks the chat working when it reads the owner, so a transfer after that read gets 409.
+
+    Args:
+        stopped_runners: The chats whose sandbox the router stopped.
+    """
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice = _client(store, _ALICE)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
+    claim = _turn_owner(store, chat_id, "alice", False)
+    assert claim.owner == "alice"
+    assert claim.beat is not None
+    resp = alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"})
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["code"] == "chat.share.transfer_busy"
+    assert stopped_runners == []
+    with Session(store.engine) as session:
+        row = session.get(AgentConversationModel, chat_id)
+        assert row is not None
+        assert row.username == "alice"
+
+
+def test_a_turn_that_stops_early_releases_its_mark() -> None:
+    """A turn that stops before it streams puts back the activity it replaced, so a transfer passes."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice = _client(store, _ALICE)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
+    asked = datetime.now(UTC) - timedelta(minutes=5)
+    with Session(store.engine) as session:
+        session.execute(
+            update(AgentConversationModel)
+            .where(AgentConversationModel.id == chat_id)
+            .values(activity="question", activity_at=asked)
+        )
+        session.commit()
+    claim = _turn_owner(store, chat_id, "alice", False)
+    agent_mod._release_turn_claim(store, chat_id, claim)
+    with Session(store.engine) as session:
+        row = session.get(AgentConversationModel, chat_id)
+        assert row is not None
+        assert row.activity == "question"
+    assert alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"}).status_code == 200
+
+
+def test_a_turn_after_a_transfer_uses_the_new_owner() -> None:
+    """A turn that starts after a transfer reads the new owner, so the old owner's turn is a guest turn."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice = _client(store, _ALICE)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
+    assert alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"}).status_code == 200
+    assert _turn_owner(store, chat_id, "alice", False).owner == "bob"
+    assert _turn_owner(store, chat_id, "bob", False).owner == "bob"
+
+
 def test_shared_with_me_lists_a_chat_once_with_two_live_links() -> None:
     """A second live link (a double-click race) lists the chat once, under the newest link."""
     store = _MemStore()
@@ -528,9 +585,9 @@ def test_editor_turn_runs_in_the_owner_chat() -> None:
     alice = _client(store, _ALICE)
     alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"})
     alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "carol", "role": "viewer"})
-    assert _turn_owner(store, chat_id, "bob", False) == "alice"
-    assert _turn_owner(store, chat_id, "alice", True) == "alice"
-    assert _turn_owner(store, None, "bob", True) == "bob"
+    assert _turn_owner(store, chat_id, "bob", False).owner == "alice"
+    assert _turn_owner(store, chat_id, "alice", True).owner == "alice"
+    assert _turn_owner(store, None, "bob", True).owner == "bob"
     with pytest.raises(DomainError):
         _turn_owner(store, chat_id, "bob", True)
     assert _ensure_conversation(store, chat_id, "bob", "next")[0] == chat_id
@@ -552,7 +609,7 @@ def test_editor_may_not_edit_or_regenerate() -> None:
     _client(store, _ALICE).post(
         f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"}
     )
-    assert _turn_owner(store, chat_id, "alice", False, True) == "alice"
+    assert _turn_owner(store, chat_id, "alice", False, True).owner == "alice"
     with pytest.raises(DomainError) as refused:
         _turn_owner(store, chat_id, "bob", False, True)
     assert refused.value.status_code == 403

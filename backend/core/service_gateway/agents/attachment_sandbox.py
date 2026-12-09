@@ -1080,6 +1080,7 @@ class _LocalFilesRunner(LocalCommandRunner):
 
 _RUNNERS: dict[str, CommandRunner] = {}
 _RUNNERS_USED: dict[str, float] = {}
+_RUNNER_OWNERS: dict[str, str] = {}
 _RUNNERS_LOCK = threading.Lock()
 
 
@@ -1099,6 +1100,9 @@ def local_workspace(conversation_id: str) -> Path:
 def chat_runner(engine: Any, username: str, conversation_id: str) -> CommandRunner:
     """Return the chat's command runner, and make it on the chat's first use.
 
+    A runner made for another owner holds that owner's files, so it closes
+    and the chat gets a new one (an ownership transfer, SKY-1175).
+
     Args:
         engine: The SQLAlchemy engine of ``chat_media``.
         username: The chat's owner.
@@ -1111,6 +1115,9 @@ def chat_runner(engine: Any, username: str, conversation_id: str) -> CommandRunn
     with _RUNNERS_LOCK:
         stale = _take_stale_runners(now)
         runner = _RUNNERS.get(conversation_id)
+        if runner is not None and _RUNNER_OWNERS.get(conversation_id) != username:
+            stale.append(runner)
+            runner = None
         if runner is None:
             load = chat_file_loader(engine, username, conversation_id)
             runner = (
@@ -1119,6 +1126,7 @@ def chat_runner(engine: Any, username: str, conversation_id: str) -> CommandRunn
                 else SandboxCommandRunner(conversation_id, load)
             )
             _RUNNERS[conversation_id] = runner
+            _RUNNER_OWNERS[conversation_id] = username
         _RUNNERS_USED[conversation_id] = now
     if stale:
         threading.Thread(target=_close_all, args=(stale,), name="chat-sandbox-sweep", daemon=True).start()
@@ -1175,6 +1183,7 @@ def _take_stale_runners(now: float) -> list[CommandRunner]:
     stale = [conversation_id for conversation_id, used in _RUNNERS_USED.items() if used < cutoff]
     for conversation_id in stale:
         _RUNNERS_USED.pop(conversation_id, None)
+        _RUNNER_OWNERS.pop(conversation_id, None)
     return [runner for conversation_id in stale if (runner := _RUNNERS.pop(conversation_id, None)) is not None]
 
 
@@ -1192,10 +1201,10 @@ def _close_all(runners: list[CommandRunner]) -> None:
 
 
 def stop_chat_runner(conversation_id: str) -> threading.Thread:
-    """Stop a chat's commands and its box, and delete its Mac workspace, when the chat is deleted.
+    """Stop a chat's commands and its box, and delete its Mac workspace, when the chat is deleted or changes owner.
 
     A close can wait on a command that is starting or on the box's stop, so
-    it runs in its own thread and the delete request does not wait for it.
+    it runs in its own thread and the request does not wait for it.
 
     Args:
         conversation_id: The chat.
@@ -1206,13 +1215,14 @@ def stop_chat_runner(conversation_id: str) -> threading.Thread:
     with _RUNNERS_LOCK:
         runner = _RUNNERS.pop(conversation_id, None)
         _RUNNERS_USED.pop(conversation_id, None)
+        _RUNNER_OWNERS.pop(conversation_id, None)
     thread = threading.Thread(target=_close_chat, args=(conversation_id, runner), name="chat-sandbox-stop", daemon=True)
     thread.start()
     return thread
 
 
 def _close_chat(conversation_id: str, runner: CommandRunner | None) -> None:
-    """Close a deleted chat's runner, or delete its Mac workspace when it has none, and its folder copy.
+    """Close a deleted or transferred chat's runner, or delete its Mac workspace when it has none, and its folder copy.
 
     Args:
         conversation_id: The chat.

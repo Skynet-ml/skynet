@@ -191,7 +191,8 @@ def create_artifact_library_share_router(*, job_store) -> APIRouter:
     ) -> str | None:
         """Return the role that a claim of ``link`` gives ``username`` in the library.
 
-        It reads the rule of :func:`claim_shared_entry` and writes nothing.
+        It writes nothing. :func:`claim_shared_entry` writes the grant that
+        this rule gives, and the shared summary reads the same rule.
 
         Args:
             session: Open DB session.
@@ -542,33 +543,26 @@ def create_artifact_library_share_router(*, job_store) -> APIRouter:
                 raise DomainError("artifacts.share.not_found", status=404)
             entry_id = link.entry_id
             username = normalize_username(current_user.username)
-            if (
-                normalize_username(entry.username) != username
-                and link.general_access == GENERAL_ACCESS_ANYONE
-                and link.general_role in MEMBER_ROLES
-            ):
-                existing = get_grant(session, entry_id, username)
+            existing = get_grant(session, entry_id, username)
+            claimed = _claim_role(session, link, entry, username)
+            # The link sets the tier of a link membership; a named invite keeps its own.
+            if claimed in MEMBER_ROLES and (existing is None or existing.created_by == LINK_GRANT_MARKER):
                 if existing is None:
                     session.add(
                         ArtifactLibraryShareGrantModel(
                             entry_id=entry_id,
                             grantee_username=username,
-                            role=link.general_role,
+                            role=claimed,
                             created_by=LINK_GRANT_MARKER,
                             created_at=datetime.now(UTC),
                         )
                     )
                 else:
-                    if existing.created_by == LINK_GRANT_MARKER:
-                        existing.role = link.general_role
-                    # Opening the link again brings a hidden entry back.
-                    existing.hidden_at = None
-                session.commit()
-            else:
-                existing = get_grant(session, entry_id, current_user.username)
-                if existing is not None and existing.hidden_at is not None:
-                    existing.hidden_at = None
-                    session.commit()
+                    existing.role = claimed
+            if existing is not None:
+                # Opening the link again brings a hidden entry back.
+                existing.hidden_at = None
+            session.commit()
             # The library reads the owner or a member grant, never the link
             # tier or the admin tier, so the answer names that role.
             applied = ArtifactLibraryStore.entry_role(session, username, entry)

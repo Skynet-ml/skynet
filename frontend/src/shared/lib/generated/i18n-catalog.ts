@@ -179,7 +179,7 @@ export const I18N_MESSAGES = {
   "budget.model_price_unknown": "אין מחיר מחירון ידוע עבור {model}, ולכן הריצה לא יכולה לעצור בתקרה שלה. בחרו ללא תקרה או מודל אחר.",
   "budget.not_found": "התקציב הזה אינו זמין לחשבון שלך. יש לפתוח תקציב הגדרה חדש.",
   "budget.pending": "החיוב עבור השימוש עדיין מתעדכן. יש להמתין לסיום העבודה הפעילה לפני ההמשך.",
-  "chat.share.transfer_busy": "הצ'אט מריץ תור כרגע. המתינו לסיומו או עצרו אותו, ואז העבירו את הבעלות שוב.",
+  "chat.share.transfer_busy": "הצ'אט מריץ סבב כרגע. המתינו לסיומו או עצרו אותו, ואז העבירו את הבעלות שוב.",
   "connectors.expired": "פג תוקף ההתחברות ל-{provider}. חברו מחדש מההגדרות.",
   "connectors.file_unsupported": "לא ניתן לקרוא את הקובץ כטבלה. פורמטים נתמכים: CSV, TSV, JSON, JSONL ו-Parquet.",
   "connectors.hf_dataset_not_found": "ה{term.dataset} {repo_id} לא נמצא ב-Hugging Face, או שלחשבון שלכם אין גישה אליו.",

@@ -62,8 +62,7 @@ from ..sharing_access import (
 )
 from ._helpers import enforce_storage_quota
 from .agent_history import (
-    ACTIVITY_APPROVAL,
-    ACTIVITY_WORKING,
+    ACTIVITY_QUESTION,
     ConversationDetail,
     ConversationSummary,
     _fetch_previews,
@@ -199,7 +198,9 @@ def create_chat_share_router(*, job_store) -> APIRouter:
         # Lock the chat row first, so two concurrent calls (a double click)
         # cannot both see no link and mint two active links.
         session.execute(
-            select(AgentConversationModel.id).where(AgentConversationModel.id == conversation_id).with_for_update()
+            select(AgentConversationModel.id)
+            .where(AgentConversationModel.id == conversation_id)
+            .with_for_update(key_share=True)
         )
         link = get_active_link(session, conversation_id)
         if link is None:
@@ -429,10 +430,15 @@ def create_chat_share_router(*, job_store) -> APIRouter:
         """
         new_owner = req.username.strip().lower()
         with Session(job_store.engine) as session:
-            # A turn that starts now writes its heartbeat to this row, so it
-            # waits for the transfer, and the busy check below reads fresh state.
+            # A turn reads the owner and marks the row ``working`` under this
+            # same lock (generalist_agent._turn_owner). So the busy check below
+            # sees every turn that read the old owner and whose heartbeat is
+            # not stale, and a turn that starts later waits for the commit and
+            # reads the new owner.
             session.execute(
-                select(AgentConversationModel.id).where(AgentConversationModel.id == conversation_id).with_for_update()
+                select(AgentConversationModel.id)
+                .where(AgentConversationModel.id == conversation_id)
+                .with_for_update(key_share=True)
             )
             owner = require_owner(session, conversation_id, current_user)
             if owner is not None and new_owner == owner:
@@ -444,7 +450,8 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             if row is None:
                 raise DomainError("agent.conversation.not_found", status=404)
             # A running turn could write scratch files after the delete below.
-            if row.activity in (ACTIVITY_WORKING, ACTIVITY_APPROVAL) and row_activity(row) != "idle":
+            # A question also reads as not idle, but its turn has ended.
+            if row.activity != ACTIVITY_QUESTION and row_activity(row) != "idle":
                 raise DomainError("chat.share.transfer_busy", status=409)
             row.username = new_owner
             # The binding, the tabs and the scratch files are the old owner's
@@ -474,11 +481,12 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                         created_at=datetime.now(UTC),
                     )
                 )
+            # The cached sandbox holds the old owner's files and was built for
+            # them. It stops before the commit, so no turn of the new owner can
+            # take it.
+            stop_chat_runner(conversation_id)
             session.commit()
-            state = _sharing_state(session, conversation_id, new_owner)
-        # The cached sandbox holds the old owner's files and was built for them.
-        stop_chat_runner(conversation_id)
-        return state
+            return _sharing_state(session, conversation_id, new_owner)
 
     def _shared_row(session: Session, token: str, user: AuthenticatedUser) -> tuple[AgentConversationModel, ShareRole]:
         """Resolve a share token to its chat row and the caller's role.

@@ -22,6 +22,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import Engine
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ...storage.artifacts import (
@@ -362,9 +363,9 @@ def autosave_to_library(engine: Engine, username: str, artifact_id: str) -> None
         ArtifactLibraryStore(engine).save(username, artifact_id, columns=columns)
     except (ArtifactNotFoundError, ArtifactLibraryFullError, ArtifactTextUnstorableError):
         return
-    except Exception:
-        # The artifact write committed before this save; a library failure
-        # (such as a version race on a shared entry) must not fail it.
+    except SQLAlchemyError:
+        # The artifact write committed before this save; a database failure of
+        # the library (such as a version race on a shared entry) must not fail it.
         logger.exception("Failed to save an artifact to the library")
 
 

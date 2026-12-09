@@ -234,6 +234,9 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
       setState(null);
     } catch (err) {
       toast.error(userErrorMessage(err, msg("share.save_failed")));
+      // The invite above can land before a refused transfer, so reload the
+      // members to show it. A failed reload keeps the current list.
+      load().then(setState, () => undefined);
     } finally {
       setTransferring(false);
     }

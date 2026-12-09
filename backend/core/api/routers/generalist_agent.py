@@ -26,13 +26,13 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from functools import partial
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal, NamedTuple, cast
 from uuid import uuid4
 
 import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 
@@ -702,14 +702,27 @@ def _change_chat_environment(
     return {"workspace": workspace.model_dump() if workspace else None}
 
 
+class TurnClaim(NamedTuple):
+    """The owner a turn reads, and the ``working`` mark it writes with that read."""
+
+    owner: str
+    beat: datetime | None = None
+    prior_activity: str | None = None
+    prior_at: datetime | None = None
+
+
 def _turn_owner(
     job_store, conversation_id: str | None, username: str, attaches_media: bool, replaces_turns: bool = False
-) -> str:
+) -> TurnClaim:
     """Return the owner of the chat a turn goes to, and refuse what an editor may not do.
 
     An editor's turn adds to the owner's chat and bills the editor's own
     wallet. It never uses the owner's command box, repository, folder or
     files (see the router's ``guest`` turn).
+
+    The turn marks the chat ``working`` under the same row lock that an
+    ownership transfer takes. So a transfer either sees this turn and refuses,
+    or commits first and this read gets the new owner.
 
     Args:
         job_store: The store whose engine holds the conversation, or None.
@@ -720,25 +733,56 @@ def _turn_owner(
             regenerates a reply, which deletes stored turns.
 
     Returns:
-        The chat owner's username; ``username`` for a new or unknown chat,
-        which :func:`_ensure_conversation` handles.
+        The chat owner's username, with the mark's heartbeat and the activity
+        it replaced. A new or unknown chat gets ``username`` and no mark;
+        :func:`_ensure_conversation` handles it.
 
     Raises:
         DomainError: 403 when an editor attaches files, edits or regenerates
             a turn, or sends a turn to a chat bound to the owner's local folder.
     """
     if job_store is None or not conversation_id:
-        return username
+        return TurnClaim(username)
     with Session(job_store.engine) as session:
-        row = session.get(AgentConversationModel, conversation_id)
-        if row is None or row.username == username:
-            return username
+        row = session.scalars(
+            select(AgentConversationModel)
+            .where(AgentConversationModel.id == conversation_id)
+            .with_for_update(key_share=True)
+        ).first()
+        if row is None:
+            return TurnClaim(username)
         # The editor's files would be stored as theirs, out of the owner's
         # reach, an edit or a regenerate deletes the owner's history, and the
         # local folder is on the owner's computer.
-        if attaches_media or replaces_turns or row.repo_provider == LOCAL_PROVIDER:
+        if row.username != username and (attaches_media or replaces_turns or row.repo_provider == LOCAL_PROVIDER):
             raise DomainError("agent.conversation.forbidden", status=403)
-        return row.username
+        claim = TurnClaim(row.username, datetime.now(UTC), row.activity, row.activity_at)
+        row.activity = ACTIVITY_WORKING
+        row.activity_at = claim.beat
+        session.commit()
+    return claim
+
+
+def _release_turn_claim(job_store, conversation_id: str | None, claim: TurnClaim) -> None:
+    """Put back the activity that a turn's mark replaced, when the turn stops before it streams; never raise.
+
+    Args:
+        job_store: Job-store instance whose engine backs the DB session.
+        conversation_id: The turn's chat; ``None`` for a new chat, which has no mark.
+        claim: The turn's claim. Nothing changes when a later turn owns the row.
+    """
+    if claim.beat is None or not conversation_id:
+        return
+    try:
+        with Session(job_store.engine) as session:
+            session.execute(
+                update(AgentConversationModel)
+                .where(AgentConversationModel.id == conversation_id, AgentConversationModel.activity_at == claim.beat)
+                .values(activity=claim.prior_activity, activity_at=claim.prior_at)
+            )
+            session.commit()
+    except Exception:
+        logger.exception("Failed to release the turn's activity mark")
 
 
 def _ensure_conversation(
@@ -1271,6 +1315,7 @@ async def _wrap_with_persistence(
     wizard_state_before: dict[str, Any] | None = None,
     user_message_id: int | None = None,
     steer_ids: dict[str, int] | None = None,
+    claimed_beat: datetime | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Mirror upstream SSE events, accumulate state, persist on ``done``.
 
@@ -1298,6 +1343,8 @@ async def _wrap_with_persistence(
             sends it back with that message, so a compaction finds its row.
         steer_ids: The saved row of each steered text, by text; each
             ``steer_applied`` event takes its id from here.
+        claimed_beat: The ``working`` heartbeat that :func:`_turn_owner`
+            wrote for this turn, or ``None`` when it wrote none.
 
     Yields:
         The same ``{event, data}`` mappings the SSE serializer expects, with
@@ -1328,7 +1375,7 @@ async def _wrap_with_persistence(
     # wrote; ``pending_beat`` covers a write whose thread is still running.
     tracking = bool(conversation_id and job_store is not None)
     activity_state: str | None = ACTIVITY_WORKING
-    written_beats: list[datetime] = []
+    written_beats: list[datetime] = [claimed_beat] if claimed_beat else []
     pending_beat: datetime | None = None
     activity_lock = asyncio.Lock()
     beat_task: asyncio.Task[None] | None = None
@@ -2256,7 +2303,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             return cid, ttl, user_message_id, held
 
         await asyncio.to_thread(enforce_llm_balance, job_store, current_user.username)
-        owner = await asyncio.to_thread(
+        claim = await asyncio.to_thread(
             _turn_owner,
             job_store,
             req.conversation_id if req.persist else None,
@@ -2264,42 +2311,54 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             bool(req.media_ids),
             req.edit_user_text is not None or req.regenerate,
         )
-        # An editor's turn gets no tool that reaches the owner's command box, repository binding, folder,
-        # files, saved secrets or connectors: the chat's runner is keyed by the chat, not by the caller.
-        guest = owner != current_user.username
+        owner = claim.owner
+        # The claim's ``working`` mark keeps an ownership transfer out until the
+        # persistence wrapper takes it over; a turn that stops before then puts it back.
+        try:
+            # An editor's turn gets no tool that reaches the owner's command box, repository binding, folder,
+            # files, saved secrets or connectors: the chat's runner is keyed by the chat, not by the caller.
+            guest = owner != current_user.username
 
-        wizard_state: WizardState = {**req.wizard_state}  # type: ignore[typeddict-item]
-        model_config = await _turn_model_config(current_user.username, req.model, req.reasoning_effort, req.fast_mode)
-        window = await asyncio.to_thread(_context_window, model_config.name)
-        if req.media_ids and engine is None:
-            raise HTTPException(status_code=503, detail="Chat media storage is not available.")
-        media = (
-            await asyncio.to_thread(load_owned_media, engine, current_user.username, req.media_ids)
-            if req.media_ids
-            else []
-        )
-        image_rows, media_references = _split_media(media, await asyncio.to_thread(_sees_images, model_config))
-        images = await asyncio.to_thread(_image_data_uris, engine, image_rows) if image_rows else []
-        # Model routing can refuse the turn with a 4xx. Store nothing before it
-        # passes: the client gets no conversation_meta for a refused turn and
-        # would resend it as a new edit.
-        conversation_id, title, user_message_id, held_media = await asyncio.to_thread(_setup_turn)
-        if "wizard_screen" not in wizard_state:
-            # A plain chat works in its stored environment; the setup screens send their own source.
-            # An editor's turn gets no environment: the stored binding is the owner's.
-            wizard_state = await asyncio.to_thread(
-                _plain_chat_state, job_store, None if guest else conversation_id, wizard_state
+            wizard_state: WizardState = {**req.wizard_state}  # type: ignore[typeddict-item]
+            model_config = await _turn_model_config(
+                current_user.username, req.model, req.reasoning_effort, req.fast_mode
             )
-        file_runner, file_tools = (
-            (None, []) if guest else await asyncio.to_thread(chat_command_tools, engine, owner, conversation_id)
-        )
-        if file_runner is None and conversation_id and not settings.local_mode and _repo_checkout(wizard_state):
-            # A setup chat's checkout (SKY-945) uses the chat's box with no attached file. The turn takes the
-            # same cached runner here, so its shown cost holds the box time it debits.
-            file_runner = None if guest else chat_runner(engine, owner, conversation_id)
-        agent_message = _with_media_references(
-            rewrite_paths(req.user_message, held_media), media_references, held_media if file_tools else None
-        )
+            window = await asyncio.to_thread(_context_window, model_config.name)
+            if req.media_ids and engine is None:
+                raise HTTPException(status_code=503, detail="Chat media storage is not available.")
+            media = (
+                await asyncio.to_thread(load_owned_media, engine, current_user.username, req.media_ids)
+                if req.media_ids
+                else []
+            )
+            image_rows, media_references = _split_media(media, await asyncio.to_thread(_sees_images, model_config))
+            images = await asyncio.to_thread(_image_data_uris, engine, image_rows) if image_rows else []
+            # Model routing can refuse the turn with a 4xx. Store nothing before it
+            # passes: the client gets no conversation_meta for a refused turn and
+            # would resend it as a new edit.
+            conversation_id, title, user_message_id, held_media = await asyncio.to_thread(_setup_turn)
+            if "wizard_screen" not in wizard_state:
+                # A plain chat works in its stored environment; the setup screens send their own source.
+                # An editor's turn gets no environment: the stored binding is the owner's.
+                wizard_state = await asyncio.to_thread(
+                    _plain_chat_state, job_store, None if guest else conversation_id, wizard_state
+                )
+            file_runner, file_tools = (
+                (None, []) if guest else await asyncio.to_thread(chat_command_tools, engine, owner, conversation_id)
+            )
+            if file_runner is None and conversation_id and not settings.local_mode and _repo_checkout(wizard_state):
+                # A setup chat's checkout (SKY-945) uses the chat's box with no attached file. The turn takes the
+                # same cached runner here, so its shown cost holds the box time it debits.
+                file_runner = None if guest else chat_runner(engine, owner, conversation_id)
+            agent_message = _with_media_references(
+                rewrite_paths(req.user_message, held_media), media_references, held_media if file_tools else None
+            )
+            if not conversation_id:
+                await asyncio.to_thread(_release_turn_claim, job_store, req.conversation_id, claim)
+        except BaseException:
+            if claim.beat is not None:
+                await _finish_in_thread(_release_turn_claim, job_store, req.conversation_id, claim)
+            raise
         # A new chat gets a model title in parallel with the turn. The setup
         # wizard kickoff has no cut title and gets no model title either.
         title_task = (
@@ -2539,6 +2598,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             wizard_state_before=dict(wizard_state),
             user_message_id=user_message_id,
             steer_ids=steer_ids,
+            claimed_beat=claim.beat,
         )
         if title_task is not None and conversation_id:
             wrapped = with_title_event(wrapped, title_task, conversation_id, title or "")
