@@ -4085,6 +4085,7 @@
   "agent.tool.file.empty": "File vuoto",
   "agent.tool.file.lines": "{count, plural, one {# riga} other {# righe}}",
   "agent.tool.file.repeat": "Già letto prima in questa risposta",
+  "agent.tool.file.from_line": "dalla riga {line}",
   "agent.tool.folder.editable": "modificabile",
   "agent.tool.folder.empty": "Cartella vuota",
   "agent.tool.folder.files": "{count, plural, one {# file} other {# file}}",
