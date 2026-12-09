@@ -4460,7 +4460,6 @@
   "artifacts.overview.active": "{count} attive",
   "artifacts.overview.shared": "{count} condivisi con te",
   "artifacts.overview.local_only": "Solo chat locali",
-  "submit.agentic_ide.toggle_pane": "Mostra o nascondi il pannello laterale",
   "submit.agentic_ide.show_workspace": "Mostra area di lavoro",
   "submit.agentic_ide.hide_workspace": "Nascondi area di lavoro",
   "artifacts.untitled": "Senza titolo",

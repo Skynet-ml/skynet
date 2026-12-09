@@ -4460,7 +4460,6 @@
   "artifacts.overview.active": "Активных: {count}",
   "artifacts.overview.shared": "Поделились с вами: {count}",
   "artifacts.overview.local_only": "Только локальные чаты",
-  "submit.agentic_ide.toggle_pane": "Показать или скрыть боковую панель",
   "submit.agentic_ide.show_workspace": "Показать рабочую область",
   "submit.agentic_ide.hide_workspace": "Скрыть рабочую область",
   "artifacts.untitled": "Без названия",

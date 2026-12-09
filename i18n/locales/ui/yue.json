@@ -4460,7 +4460,6 @@
   "artifacts.overview.active": "{count} 個進行緊",
   "artifacts.overview.shared": "{count} 個同你分享咗",
   "artifacts.overview.local_only": "只限本機對話",
-  "submit.agentic_ide.toggle_pane": "顯示或隱藏側邊窗格",
   "submit.agentic_ide.show_workspace": "顯示工作區",
   "submit.agentic_ide.hide_workspace": "隱藏工作區",
   "artifacts.untitled": "未命名",

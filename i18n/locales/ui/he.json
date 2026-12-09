@@ -4481,7 +4481,6 @@
   "artifacts.overview.active": "{count} פעילות",
   "artifacts.overview.shared": "{count} שותפו איתך",
   "artifacts.overview.local_only": "רק בצ'אטים מקומיים",
-  "submit.agentic_ide.toggle_pane": "הצגה או הסתרה של החלונית הצדדית",
   "submit.agentic_ide.show_workspace": "הצגת סביבת העבודה",
   "submit.agentic_ide.hide_workspace": "הסתרת סביבת העבודה",
   "artifacts.untitled": "ללא שם",

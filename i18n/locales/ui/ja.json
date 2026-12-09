@@ -4460,7 +4460,6 @@
   "artifacts.overview.active": "{count} 件実行中",
   "artifacts.overview.shared": "{count} 件が共有されています",
   "artifacts.overview.local_only": "ローカルのチャットのみ",
-  "submit.agentic_ide.toggle_pane": "サイドパネルの表示/非表示",
   "submit.agentic_ide.show_workspace": "ワークスペースを表示",
   "submit.agentic_ide.hide_workspace": "ワークスペースを非表示",
   "artifacts.untitled": "無題",

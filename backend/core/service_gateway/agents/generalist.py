@@ -125,7 +125,7 @@ from .host_shell import (
     use_folder_tool,
 )
 from .pi_bridge import turn_stopped
-from .pi_react import reply_calls, run_react_turn_on_pi
+from .pi_react import run_react_turn_on_pi
 from .repo_browser import checkout_commit, checkout_fetcher
 from .scratch_tools import EDIT_SCRATCH_TOOL, SCRATCH_PROMPT, SCRATCH_TOOLS, WRITE_SCRATCH_TOOL, scratch_tools
 from .secret_import import (
@@ -1071,19 +1071,11 @@ class _ApprovalGatedTool:
                 )
                 if order_error is None and self._tool_name == "update_wizard_state":
                     # The dedup drops fields this turn already wrote, so the
-                    # order check must see those writes. Pi runs one reply's
-                    # calls in the model's order, so the check also counts the
-                    # wizard writes of the same reply: their order must not matter.
-                    siblings = {
-                        key: value
-                        for name, args in reply_calls()
-                        if name == "update_wizard_state"
-                        for key, value in args.items()
-                        if value is not None
-                    }
+                    # order check must see those writes. It counts only writes
+                    # that landed: a later write of the same reply can still be
+                    # refused or declined, and would leave Inputs with no Task.
                     order_error = validate_wizard_patch_order(
-                        kwargs,
-                        {**self._wizard_state, **self._authoring_flag.wizard_patch, **siblings},
+                        kwargs, cast(WizardState, {**self._wizard_state, **self._authoring_flag.wizard_patch})
                     )
                 if order_error:
                     self._emit(
@@ -1756,6 +1748,23 @@ def _task_ready(state: WizardState) -> bool:
     return bool(str(state.get(source) or "").strip())
 
 
+def _repo_check_pending(state: WizardState) -> bool:
+    """Tell whether the client's repository check of ``repository`` has not ended yet.
+
+    Args:
+        state: The wizard snapshot with this turn's writes merged in.
+
+    Returns:
+        True while the check runs, or while it judged another repository.
+    """
+    repository = str(state.get("repository") or "").strip()
+    check = state.get("repo_check")
+    if state.get("repo_provider") == LOCAL_REPO_PROVIDER or not repository or not check:
+        return False
+    # A repository this turn wrote has no check yet: the client checks it after the patch lands.
+    return check == "checking" or str(state.get("repo_checked") or "").strip() != repository
+
+
 def _repo_check_problem(state: WizardState) -> str | None:
     """Name what the client's repository check holds back on the Task step.
 
@@ -1769,9 +1778,12 @@ def _repo_check_problem(state: WizardState) -> str | None:
     check = state.get("repo_check")
     if state.get("repo_provider") == LOCAL_REPO_PROVIDER or not repository or not check:
         return None
-    # A repository this turn wrote has no check yet: the client checks it after the patch lands.
-    if check == "checking" or str(state.get("repo_checked") or "").strip() != repository:
-        return f"Skynet is still checking that it can reach the repository {repository}; wait for the check, then try again"
+    if _repo_check_pending(state):
+        return (
+            f"Skynet is still checking that it can reach the repository {repository}. The check ends only after "
+            "this turn, so do not try again now: end the turn, and tell the user that Continue works once the "
+            "check passes"
+        )
     if check == "unverified":
         return (
             f"Skynet could not verify the repository {repository}: it does not exist, or Skynet's access cannot see it. "
@@ -2536,7 +2548,9 @@ def screen_turn_guard(
         if turn.end_refused or turn.screen_moved or turn.asked or any(mark in reply for mark in _QUESTION_MARKS):
             return None
         current = cast(WizardState, {**state, **turn.wizard_patch})
-        problems = _screen_problems(screen, current)
+        # A repository check ends only after the turn, so no question can settle it.
+        pending = _repo_check_problem(current) if _repo_check_pending(current) else None
+        problems = [problem for problem in _screen_problems(screen, current) if problem != pending]
         issue = str(state.get("screen_issue") or "").strip()
         # The issue predates this turn's writes, and a write to this screen can
         # fix it (a lower limit fixes "limit above balance"); drop it then. A
@@ -2809,7 +2823,11 @@ def _continue_refusal(state: WizardState, turn: _TurnAuthoringFlag, note: str | 
         The refusal the agent reads, or ``None`` when the move can go.
     """
     screen = str(state.get("wizard_screen") or "")
-    problems = _screen_problems(screen, cast(WizardState, {**state, **turn.wizard_patch}))
+    current = cast(WizardState, {**state, **turn.wizard_patch})
+    problems = _screen_problems(screen, current)
+    # "Try again" would loop: the repository check ends only after this turn.
+    if _repo_check_pending(current) and problems == [_repo_check_problem(current)]:
+        return "Can't continue in this turn: " + problems[0] + "."
     issue = str(state.get("screen_issue") or "").strip()
     # The wizard's own check ran on the turn-start values; once this turn
     # wrote fields it is stale, and the backend checks above stand alone.

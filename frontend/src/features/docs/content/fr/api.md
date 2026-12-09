@@ -115,7 +115,7 @@ Champs importants :
 - `scorer.metric_code` définit `score(repo_path, case, output=None)`. `output` est ce que l'entrée `[run]` a renvoyé pour le cas. L'onglet `ascent.toml` montre l'entrée `[run]` du dépôt d'exemple. `scorer.model` est le modèle que votre code et votre évaluateur peuvent appeler via la passerelle de modèles.
 - `strategy.mode` vaut `auto` (par défaut) ou `single`. Avec `single`, définissez `strategy.engine` sur le nom d'un moteur renvoyé par `GET /blackbox/engines`.
 - `max_cost_cents` est le plafond de dépenses de cette exécution, en cents de dollar américain.
-- `is_private` vaut `false` par défaut. Passez-le à `true` pour garder l'exécution privée.
+- `is_private` vaut `true` par défaut. Passez-le à `false` pour rendre l'exécution publique.
 
 Lisez [Métriques et évaluateurs](/docs/concepts/scorers) pour les règles de `metric_code`.
 
