@@ -35,7 +35,6 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator, Callable
-from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -60,11 +59,6 @@ from .pi_bridge import (
 from .steering import STEER_APPLIED_EVENT, SteerInbox, claim_delivery
 
 logger = logging.getLogger(__name__)
-
-# Pi runs the calls of one model reply one after another, in the model's
-# order. A tool whose check must not depend on that order reads the whole
-# reply through :func:`reply_calls`.
-_REPLY_CALLS: ContextVar[tuple[tuple[str, dict[str, Any]], ...]] = ContextVar("pi_reply_calls", default=())
 
 # How long a stopped turn holds its lock for a tool thread to see the stop.
 _TOOL_STOP_WAIT_SECONDS = 10.0
@@ -133,38 +127,6 @@ def _wire_message(message: dict[str, Any]) -> dict[str, Any] | None:
     if role == "user":
         return {"role": "user", "content": message.get("content")}
     return None
-
-
-def reply_calls() -> tuple[tuple[str, dict[str, Any]], ...]:
-    """Return every call of the model reply whose tool runs now.
-
-    Returns:
-        ``(tool name, arguments)`` for each call of the reply, in the model's
-        order, the running call included; empty outside a Pi tool call.
-    """
-    return _REPLY_CALLS.get()
-
-
-def _output_calls(output: Any) -> list[tuple[str, dict[str, Any]]]:
-    """Read the tool calls of one native ``dspy.LM`` output.
-
-    Args:
-        output: One LM output: the text, or a dict with ``tool_calls``.
-
-    Returns:
-        ``(tool name, arguments)`` for each call. Arguments that are not a
-        JSON object read as empty.
-    """
-    calls = (output.get("tool_calls") or []) if isinstance(output, dict) else []
-    parsed: list[tuple[str, dict[str, Any]]] = []
-    for index, call in enumerate(calls):
-        function = _wire_call(index, call)["function"]
-        try:
-            args = json.loads(function["arguments"])
-        except ValueError:
-            args = {}
-        parsed.append((function["name"], args if isinstance(args, dict) else {}))
-    return parsed
 
 
 async def _in_thread(func: Callable[..., Any], args: dict[str, Any]) -> Any:
@@ -575,7 +537,6 @@ class ReactOnPi:
         self._calls = 0
         self._forcing = False
         self._last_tools: list[str] = []
-        self._reply_calls: list[tuple[str, dict[str, Any]]] = []
         self._tail: list[dict[str, Any]] = []
         self._lock = asyncio.Lock()
         self.reply: str | None = None
@@ -617,8 +578,6 @@ class ReactOnPi:
                 return ToolOutcome(f"Unknown tool: {name}. You can call: {callable_tools}.", is_error=True)
             try:
                 # Gated tools block on the event loop for approvals, so they run off it.
-                # The tool thread and the coroutine it hands to the outer loop copy this context.
-                _REPLY_CALLS.set(tuple(self._reply_calls))
                 value = await _in_thread(tool, args)
             except Exception as error:
                 return ToolOutcome(
@@ -769,7 +728,6 @@ class ReactOnPi:
             async for piece in _paced(output_chunk(output), names, budget):
                 yield piece
         self._last_tools = [names[index] for index in sorted(names)]
-        self._reply_calls = _output_calls(outputs[0] if outputs else "")
 
     async def force_submit(self, final_text: str) -> None:
         """Make one ``submit`` call with the guard off after a plain-text final message.
@@ -900,7 +858,6 @@ class ReactOnPi:
                 if streamed is None:
                     raise AgentReplyFormatError("The model stopped in the middle of a tool call")
                 self._last_tools = [call.name for call in streamed]
-                self._reply_calls = [(call.name, json.loads(call.arguments)) for call in streamed]
                 yield _delta_chunk({}, "tool_calls")
                 return
             output = outputs[0] if outputs else ""
@@ -917,7 +874,6 @@ class ReactOnPi:
                 calls = [call for call in calls if call.name == SUBMIT_TOOL]
             if calls:
                 self._last_tools = [call.name for call in calls]
-                self._reply_calls = [(call.name, dict(call.args or {})) for call in calls]
                 wire = [
                     {
                         "id": call.id or f"call_{self._calls}_{index}",

@@ -4458,7 +4458,6 @@
   "artifacts.overview.active": "{count} نشطة",
   "artifacts.overview.shared": "{count} تمت مشاركتها معك",
   "artifacts.overview.local_only": "المحادثات المحلية فقط",
-  "submit.agentic_ide.toggle_pane": "إظهار اللوحة الجانبية أو إخفاؤها",
   "submit.agentic_ide.show_workspace": "إظهار مساحة العمل",
   "submit.agentic_ide.hide_workspace": "إخفاء مساحة العمل",
   "artifacts.untitled": "بلا عنوان",

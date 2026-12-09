@@ -4458,7 +4458,6 @@
   "artifacts.overview.active": "{count} فعال",
   "artifacts.overview.shared": "{count} با شما به اشتراک گذاشته شد",
   "artifacts.overview.local_only": "فقط گفتگوهای محلی",
-  "submit.agentic_ide.toggle_pane": "نمایش یا پنهان کردن پنل کناری",
   "submit.agentic_ide.show_workspace": "نمایش فضای کار",
   "submit.agentic_ide.hide_workspace": "پنهان کردن فضای کار",
   "artifacts.untitled": "بدون عنوان",

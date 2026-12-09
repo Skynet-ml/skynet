@@ -4458,7 +4458,6 @@
   "artifacts.overview.active": "{count} सक्रिय",
   "artifacts.overview.shared": "{count} आपके साथ साझा किए गए",
   "artifacts.overview.local_only": "केवल लोकल चैट",
-  "submit.agentic_ide.toggle_pane": "साइड पैन दिखाएँ या छिपाएँ",
   "submit.agentic_ide.show_workspace": "वर्कस्पेस दिखाएँ",
   "submit.agentic_ide.hide_workspace": "वर्कस्पेस छिपाएँ",
   "artifacts.untitled": "बिना शीर्षक",

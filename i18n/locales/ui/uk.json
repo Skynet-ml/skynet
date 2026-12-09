@@ -4458,7 +4458,6 @@
   "artifacts.overview.active": "Активних: {count}",
   "artifacts.overview.shared": "Поділилися з вами: {count}",
   "artifacts.overview.local_only": "Лише локальні чати",
-  "submit.agentic_ide.toggle_pane": "Показати або сховати бічну панель",
   "submit.agentic_ide.show_workspace": "Показати робочу область",
   "submit.agentic_ide.hide_workspace": "Сховати робочу область",
   "artifacts.untitled": "Без назви",

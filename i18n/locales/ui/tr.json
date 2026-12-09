@@ -4458,7 +4458,6 @@
   "artifacts.overview.active": "{count} etkin",
   "artifacts.overview.shared": "{count} sizinle paylaşıldı",
   "artifacts.overview.local_only": "Yalnızca yerel sohbetler",
-  "submit.agentic_ide.toggle_pane": "Yan paneli göster veya gizle",
   "submit.agentic_ide.show_workspace": "Çalışma alanını göster",
   "submit.agentic_ide.hide_workspace": "Çalışma alanını gizle",
   "artifacts.untitled": "Adsız",

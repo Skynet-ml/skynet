@@ -4458,7 +4458,6 @@
   "artifacts.overview.active": "{count}개 실행 중",
   "artifacts.overview.shared": "{count}개가 나와 공유됨",
   "artifacts.overview.local_only": "로컬 채팅만 해당",
-  "submit.agentic_ide.toggle_pane": "사이드 패널 표시 또는 숨기기",
   "submit.agentic_ide.show_workspace": "작업 공간 표시",
   "submit.agentic_ide.hide_workspace": "작업 공간 숨기기",
   "artifacts.untitled": "제목 없음",

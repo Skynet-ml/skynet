@@ -199,8 +199,8 @@ def _secret_failures(
 ) -> list[GateFailure]:
     """List each ``${NAME}`` that cannot be filled at run start (E50, E52, E53).
 
-    A user-bound name needs a secret in the run, and each host that receives
-    it must match an entry of that secret's ``allowed_hosts``. A managed name needs a host
+    A user-bound name needs a secret in the run, and the host that receives
+    it must be on that secret's ``allowed_hosts``. A managed name needs a host
     in the connector catalog for which Skynet holds a key. Every MCP server
     is http now (E64), so every name has a host.
 
@@ -214,33 +214,30 @@ def _secret_failures(
     Returns:
         One failure per name that cannot be filled, in file order.
     """
-    uses: list[tuple[str, str, str, str | None, str]] = [
-        (name, f"[services.{service}]", service, None, spec.host or "")
+    uses: list[tuple[str, str, str, str | None]] = [
+        (name, f"[services.{service}]", service, None)
         for service, spec in constraints.services.items()
         for name in spec.secrets
     ]
     uses += [
-        (name, f"{label} mcp", server.name, role.mcp or "-", server.host)
+        (name, f"{label} mcp", server.name, role.mcp or "-")
         for label, role in constraints.mcp_roles.items()
         for server in role.mcp_servers
         for name in server.secrets
     ]
+    hosts = constraints.secret_hosts
     failures: list[GateFailure] = []
     seen: set[str] = set()
-    checked: set[tuple[str, str]] = set()
-    for name, setting, owner, mcp_path, host in uses:
-        if bindings.get(name) != MANAGED_BINDING and name in secret_names:
-            # One secret may go to several hosts; each one must be allowed.
-            if (name, host) not in checked:
-                checked.add((name, host))
-                failure = _host_failure(name, host, allowed_hosts.get(name, ()), setting, place)
-                if failure is not None:
-                    failures.append(failure)
-            continue
+    for name, setting, owner, mcp_path in uses:
         if name in seen:
             continue
         seen.add(name)
         if bindings.get(name) != MANAGED_BINDING:
+            if name in secret_names:
+                failure = _host_failure(name, hosts.get(name, ""), allowed_hosts.get(name, ()), setting, place)
+                if failure is not None:
+                    failures.append(failure)
+                continue
             if mcp_path is None:
                 failure = _failure(
                     f"{setting} secrets", place, I18nKey.REPO_GATE_MISSING_SECRET, service=owner, secret=name
@@ -256,6 +253,7 @@ def _secret_failures(
                 )
             failures.append(failure)
             continue
+        host = hosts.get(name, "")
         if not managed_key_host(host):
             known = ", ".join(key for key in CONNECTORS if managed_key_host(key))
             failures.append(
@@ -276,7 +274,7 @@ def _host_failure(name: str, host: str, allowed: Collection[str], setting: str, 
 
     Args:
         name: The secret's name.
-        host: A host that receives the secret.
+        host: The one host that receives the secret.
         allowed: The secret's allowed hosts.
         setting: The ``ascent.toml`` setting that uses the secret.
         place: Where the run's sandbox runs.

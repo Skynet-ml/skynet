@@ -4479,7 +4479,6 @@
   "artifacts.overview.active": "{count} active",
   "artifacts.overview.shared": "{count} shared with you",
   "artifacts.overview.local_only": "Local chats only",
-  "submit.agentic_ide.toggle_pane": "Show or hide the side pane",
   "submit.agentic_ide.show_workspace": "Show workspace",
   "submit.agentic_ide.hide_workspace": "Hide workspace",
   "artifacts.untitled": "Untitled",

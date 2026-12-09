@@ -4458,7 +4458,6 @@
   "artifacts.overview.active": "{count} aktiv",
   "artifacts.overview.shared": "{count} mit dir geteilt",
   "artifacts.overview.local_only": "Nur lokale Chats",
-  "submit.agentic_ide.toggle_pane": "Seitenbereich ein- oder ausblenden",
   "submit.agentic_ide.show_workspace": "Arbeitsbereich anzeigen",
   "submit.agentic_ide.hide_workspace": "Arbeitsbereich ausblenden",
   "artifacts.untitled": "Ohne Titel",

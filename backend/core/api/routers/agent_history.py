@@ -428,7 +428,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
 
         Returns:
             A ``ConversationDetail`` carrying the thread header plus messages
-            ordered ``created_at`` ascending.
+            ordered ``created_at`` ascending. An editor who is not the owner
+            gets no ``workspace`` or ``pane_tabs``.
 
         Raises:
             DomainError: 404 when unknown, 403 when the caller may not open it.
@@ -439,7 +440,11 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 raise DomainError("agent.conversation.not_found", status=404)
             if not may_continue(session, row, user.username):
                 raise DomainError("agent.conversation.forbidden", status=403)
-            return conversation_detail(session, row)
+            detail = conversation_detail(session, row)
+            if row.username != user.username:
+                # The owner's workspace binding and pane tabs (a local path) stay private.
+                detail = detail.model_copy(update={"workspace": None, "pane_tabs": None})
+            return detail
 
     @router.patch(
         "/agent/conversations/{conversation_id}",

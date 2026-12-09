@@ -376,14 +376,32 @@ async def _wizard_reply(steps: list[Any]) -> tuple[list[dict], list[str]]:
 
 
 @pytest.mark.asyncio
-async def test_wizard_writes_of_one_reply_pass_the_order_check_in_any_order() -> None:
-    """An Inputs write before the Task write of the same reply is not out of order (finding i)."""
+async def test_wizard_writes_of_one_reply_pass_the_order_check_in_order() -> None:
+    """A Task write that lands lets an Inputs write later in the same reply pass."""
     task = {"task_objective": "Sort mail", "repository": "acme/bot"}
+    calls, results = await _wizard_reply(
+        [[("update_wizard_state", task), ("update_wizard_state", {"data_mode": "single"})]]
+    )
+    assert calls == [task, {"data_mode": "single"}]
+    assert not any("Out of order" in result for result in results)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "task",
+    [
+        {"task_objective": "Sort mail", "repository": "acme/bot"},
+        # The placeholder refuses the Task write, so nothing of it lands.
+        {"task_objective": "null", "repository": "acme/bot"},
+    ],
+)
+async def test_wizard_write_counts_only_the_writes_that_landed(task: dict[str, str]) -> None:
+    """A later Task write of the same reply does not let an earlier Inputs write pass."""
     calls, results = await _wizard_reply(
         [[("update_wizard_state", {"data_mode": "single"}), ("update_wizard_state", task)]]
     )
-    assert calls == [{"data_mode": "single"}, task]
-    assert not any("Out of order" in result for result in results)
+    assert {"data_mode": "single"} not in calls
+    assert results[0].startswith("Out of order")
 
 
 @pytest.mark.asyncio
@@ -1268,6 +1286,25 @@ def test_a_repository_still_being_checked_holds_the_task_step() -> None:
         assert "still checking" in problem
 
 
+@pytest.mark.asyncio
+async def test_a_pending_repository_check_ends_the_turn_instead_of_a_retry() -> None:
+    """Continue and the end guard tell the agent to end the turn: the check ends only after it."""
+    state = {
+        "wizard_screen": "artifact",
+        "task_objective": "Fix flaky tests",
+        "repository": "acme/bot",
+        "repo_check": "checking",
+        "repo_checked": "acme/bot",
+    }
+    refusal = await _nav_tools(state)[CONTINUE_TOOL].acall()
+    assert isinstance(refusal, str)
+    assert "end the turn" in refusal
+    assert "then try again" not in refusal
+    guard, _, events = _turn_guard(state)
+    assert guard is None or guard({"assistant_message": "Skynet is checking the repository."}) is None
+    assert events == []
+
+
 def test_no_repository_check_or_a_local_folder_skips_the_check() -> None:
     """A client that sends no check, and a local folder run, keep the old Task step rule."""
     plain = cast(WizardState, {"task_objective": "Fix flaky tests", "repository": "acme/bot"})
@@ -1344,7 +1381,7 @@ def test_a_local_folder_run_completes_the_task_step_with_its_folder_alone() -> N
         {"job_name": "Bot", "task_objective": "Fix flaky tests", "wizard_screen": "artifact", "repo_provider": "local"},
     )
     assert _screen_problems("artifact", local) == ["repo_path must name the local folder; the user picks it in the app"]
-    assert _screen_problems("artifact", cast(WizardState, {**local, "repo_path": "  "})) != []
+    assert _screen_problems("artifact", {**local, "repo_path": "  "}) != []
     chosen = cast(WizardState, {**local, "repo_path": "/Users/me/shop"})
     assert _screen_problems("artifact", chosen) == []
     assert validate_wizard_patch_order({"data_mode": "single"}, chosen) is None

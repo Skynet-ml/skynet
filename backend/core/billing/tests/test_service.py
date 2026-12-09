@@ -27,7 +27,7 @@ from alembic.operations import Operations
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, inspect
+from sqlalchemy import Column, Engine, Integer, MetaData, String, Table, create_engine, inspect
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -1168,7 +1168,7 @@ def test_transactions_map_invoice_and_refund_status(engine: object, configured: 
     assert kwargs["expand"] == ["data.payment_intent.latest_charge", "data.invoice"]
 
 
-def test_transactions_include_guest_checkouts_this_account_started(engine: object, configured: None) -> None:
+def test_transactions_include_guest_checkouts_this_account_started(engine: Engine, configured: None) -> None:
     """Mac app purchases have no Stripe customer; history finds them by email and keeps only this account's."""
     service = StripeBillingService(engine=engine)
 
@@ -1181,7 +1181,7 @@ def test_transactions_include_guest_checkouts_this_account_started(engine: objec
             "currency": "usd",
             "payment_status": "paid",
             "metadata": {"username": owner, "cents": "1000", "pack_id": "custom"},
-            "payment_intent": {"latest_charge": {}},
+            "payment_intent": {"id": f"pi_{session_id}", "latest_charge": {}},
             "invoice": {},
         }
 
@@ -1190,6 +1190,7 @@ def test_transactions_include_guest_checkouts_this_account_started(engine: objec
         _checkout("cs_other", 3, "other@x.com"),
         _checkout("cs_new", 5, "u@x.com"),
     ]
+    _seed_topup(engine, "u@x.com", "pi_cs_new", datetime(2026, 8, 5, tzinfo=UTC))
     with patch("stripe.checkout.Session.list", return_value={"data": guests}) as list_sessions:
         snapshot = service.get_transactions(
             "u@x.com", datetime(2026, 7, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC)
@@ -1199,6 +1200,89 @@ def test_transactions_include_guest_checkouts_this_account_started(engine: objec
     (call,) = list_sessions.call_args_list
     assert call.kwargs["customer_details"] == {"email": "u@x.com"}
     assert "customer" not in call.kwargs
+
+
+def _seed_topup(engine: Engine, username: str, payment_intent: str, at: datetime) -> None:
+    """Insert the top-up ledger row that the checkout webhook writes.
+
+    Args:
+        engine: The SQLite engine to write to.
+        username: Account the top-up credited.
+        payment_intent: PaymentIntent id of the paid checkout.
+        at: Time of the ledger row.
+    """
+    with Session(engine) as session:
+        session.add(
+            WalletLedgerModel(
+                username=username,
+                delta_cents=1000,
+                kind="topup",
+                description="Top-up",
+                stripe_payment_intent_id=payment_intent,
+                created_at=at,
+            )
+        )
+        session.commit()
+
+
+@pytest.mark.parametrize("ledger_pi", [None, "pi_hosted"])
+def test_transactions_skip_email_search_without_an_unlisted_topup(
+    engine: Engine, configured: None, ledger_pi: str | None
+) -> None:
+    """Without a credited top-up that the customer search missed, history makes no email search."""
+    _seed_customer(engine, "u@x.com")
+    if ledger_pi is not None:
+        _seed_topup(engine, "u@x.com", ledger_pi, datetime(2026, 8, 2, tzinfo=UTC))
+    # An old Mac app top-up before the window does not start the email search.
+    _seed_topup(engine, "u@x.com", "pi_old_guest", datetime(2026, 6, 2, tzinfo=UTC))
+    hosted = {
+        "id": "cs_hosted",
+        "created": int(datetime(2026, 8, 2, tzinfo=UTC).timestamp()),
+        "amount_total": 1000,
+        "payment_status": "paid",
+        "metadata": {"username": "u@x.com", "cents": "1000"},
+        "payment_intent": {"id": "pi_hosted", "latest_charge": {}},
+    }
+    with patch("stripe.checkout.Session.list", return_value={"data": [hosted]}) as list_sessions:
+        snapshot = StripeBillingService(engine=engine).get_transactions(
+            "u@x.com", datetime(2026, 7, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC)
+        )
+    assert [entry.id for entry in snapshot.entries] == ["cs_hosted"]
+    assert snapshot.available is True
+    (call,) = list_sessions.call_args_list
+    assert call.kwargs["customer"] == "cus_u@x.com"
+
+
+def test_transactions_search_email_when_a_topup_is_not_on_the_customer(engine: Engine, configured: None) -> None:
+    """A Mac app top-up next to hosted purchases adds the email search and merges both lists."""
+    _seed_customer(engine, "u@x.com")
+    _seed_topup(engine, "u@x.com", "pi_hosted", datetime(2026, 8, 2, tzinfo=UTC))
+    _seed_topup(engine, "u@x.com", "pi_guest", datetime(2026, 8, 4, tzinfo=UTC))
+
+    def _checkout(session_id: str, day: int) -> dict[str, object]:
+        """Build a completed checkout session that this account started on day `day` of August 2026."""
+        return {
+            "id": session_id,
+            "created": int(datetime(2026, 8, day, tzinfo=UTC).timestamp()),
+            "amount_total": 1000,
+            "payment_status": "paid",
+            "metadata": {"username": "u@x.com", "cents": "1000"},
+            "payment_intent": {"id": f"pi_{session_id.removeprefix('cs_')}", "latest_charge": {}},
+        }
+
+    def _list(**kwargs: object) -> dict[str, object]:
+        """Return the hosted session for the customer search and the guest one for the email search."""
+        return {"data": [_checkout("cs_hosted", 2)] if "customer" in kwargs else [_checkout("cs_guest", 4)]}
+
+    with patch("stripe.checkout.Session.list", side_effect=_list) as list_sessions:
+        snapshot = StripeBillingService(engine=engine).get_transactions(
+            "u@x.com", datetime(2026, 7, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC)
+        )
+    assert [entry.id for entry in snapshot.entries] == ["cs_guest", "cs_hosted"]
+    assert [call.kwargs.get("customer_details") for call in list_sessions.call_args_list] == [
+        None,
+        {"email": "u@x.com"},
+    ]
 
 
 def test_payment_method_portal_deep_links_and_returns_to_billing(

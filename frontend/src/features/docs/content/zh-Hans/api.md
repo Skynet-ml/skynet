@@ -115,7 +115,7 @@ entry = "serve.py:serve"
 - `scorer.metric_code` 定义 `score(repo_path, case, output=None)`。`output` 是 `[run]` 入口为该用例返回的值。`ascent.toml` 标签页显示示例仓库的 `[run]` 入口。`scorer.model` 是你的代码和评分器可以通过模型网关调用的模型。
 - `strategy.mode` 取值为 `auto`（默认）或 `single`。使用 `single` 时，把 `strategy.engine` 设为 `GET /blackbox/engines` 返回的某个引擎名称。
 - `max_cost_cents` 是本次运行的支出上限，单位为美分。
-- `is_private` 默认为 `false`。设为 `true` 可将运行设为私有。
+- `is_private` 默认为 `true`。设为 `false` 可将运行设为公开。
 
 关于 `metric_code` 的规则，请阅读[指标与评分器](/docs/concepts/scorers)。
 
