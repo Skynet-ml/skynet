@@ -702,25 +702,30 @@ def _change_chat_environment(
     return {"workspace": workspace.model_dump() if workspace else None}
 
 
-def _turn_owner(job_store, conversation_id: str | None, username: str, attaches_media: bool) -> str:
+def _turn_owner(
+    job_store, conversation_id: str | None, username: str, attaches_media: bool, replaces_turns: bool = False
+) -> str:
     """Return the owner of the chat a turn goes to, and refuse what an editor may not do.
 
-    An editor's turn runs in the owner's chat: it uses the chat's files, which
-    belong to the owner, and bills the editor's own wallet.
+    An editor's turn adds to the owner's chat and bills the editor's own
+    wallet. It never uses the owner's command box, repository, folder or
+    files (see the router's ``guest`` turn).
 
     Args:
         job_store: The store whose engine holds the conversation, or None.
         conversation_id: The chat of the turn; ``None`` for a new chat.
         username: The caller.
         attaches_media: True when the turn attaches files.
+        replaces_turns: True when the turn edits a user message or
+            regenerates a reply, which deletes stored turns.
 
     Returns:
         The chat owner's username; ``username`` for a new or unknown chat,
         which :func:`_ensure_conversation` handles.
 
     Raises:
-        DomainError: 403 when an editor attaches files, or sends a turn to a
-            chat bound to the owner's local folder.
+        DomainError: 403 when an editor attaches files, edits or regenerates
+            a turn, or sends a turn to a chat bound to the owner's local folder.
     """
     if job_store is None or not conversation_id:
         return username
@@ -729,8 +734,9 @@ def _turn_owner(job_store, conversation_id: str | None, username: str, attaches_
         if row is None or row.username == username:
             return username
         # The editor's files would be stored as theirs, out of the owner's
-        # reach, and the local folder is on the owner's computer.
-        if attaches_media or row.repo_provider == LOCAL_PROVIDER:
+        # reach, an edit or a regenerate deletes the owner's history, and the
+        # local folder is on the owner's computer.
+        if attaches_media or replaces_turns or row.repo_provider == LOCAL_PROVIDER:
             raise DomainError("agent.conversation.forbidden", status=403)
         return row.username
 
@@ -2255,7 +2261,11 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             req.conversation_id if req.persist else None,
             current_user.username,
             bool(req.media_ids),
+            req.edit_user_text is not None or req.regenerate,
         )
+        # An editor's turn gets no tool that reaches the owner's command box, repository binding, folder,
+        # files, saved secrets or connectors: the chat's runner is keyed by the chat, not by the caller.
+        guest = owner != current_user.username
 
         wizard_state: WizardState = {**req.wizard_state}  # type: ignore[typeddict-item]
         model_config = await _turn_model_config(current_user.username, req.model, req.reasoning_effort, req.fast_mode)
@@ -2275,12 +2285,17 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         conversation_id, title, user_message_id, held_media = await asyncio.to_thread(_setup_turn)
         if "wizard_screen" not in wizard_state:
             # A plain chat works in its stored environment; the setup screens send their own source.
-            wizard_state = await asyncio.to_thread(_plain_chat_state, job_store, conversation_id, wizard_state)
-        file_runner, file_tools = await asyncio.to_thread(chat_command_tools, engine, owner, conversation_id)
+            # An editor's turn gets no environment: the stored binding is the owner's.
+            wizard_state = await asyncio.to_thread(
+                _plain_chat_state, job_store, None if guest else conversation_id, wizard_state
+            )
+        file_runner, file_tools = (
+            (None, []) if guest else await asyncio.to_thread(chat_command_tools, engine, owner, conversation_id)
+        )
         if file_runner is None and conversation_id and not settings.local_mode and _repo_checkout(wizard_state):
             # A setup chat's checkout (SKY-945) uses the chat's box with no attached file. The turn takes the
             # same cached runner here, so its shown cost holds the box time it debits.
-            file_runner = chat_runner(engine, owner, conversation_id)
+            file_runner = None if guest else chat_runner(engine, owner, conversation_id)
         agent_message = _with_media_references(
             rewrite_paths(req.user_message, held_media), media_references, held_media if file_tools else None
         )
@@ -2303,6 +2318,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         auto_review_send = _auto_review_sender(model_config, current_user.username, getattr(job_store, "engine", None))
         compaction_cents: float | None = None
         steer_ids: dict[str, int] = {}
+        # The agent offers its stored-chat tools (scratch files, checkout box, Mac shell and folder, connectors,
+        # saved secrets) only with a target, so an editor's turn gets none of them.
         feedback_target = (
             FeedbackTarget(
                 engine=engine,
@@ -2310,7 +2327,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 conversation_id=conversation_id,
                 user_message_id=user_message_id,
             )
-            if engine is not None and conversation_id and user_message_id is not None
+            if engine is not None and conversation_id and user_message_id is not None and not guest
             else None
         )
 
@@ -2430,7 +2447,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 file_tools=file_tools or None,
                 change_environment=(
                     partial(_change_chat_environment, job_store, conversation_id, current_user.username)
-                    if conversation_id and job_store is not None
+                    if conversation_id and job_store is not None and not guest
                     else None
                 ),
             ):

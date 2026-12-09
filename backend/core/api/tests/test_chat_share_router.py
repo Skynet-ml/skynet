@@ -1,4 +1,4 @@
-"""Tests for chat sharing: owner-only management, the read-only view and fork.
+"""Tests for chat sharing: owner-only management, the read-only view, fork and editor turns.
 
 Mounts the chat sharing router on one in-memory SQLite store and switches the
 acting user per client, so one store backs the owner and the people they
@@ -7,7 +7,9 @@ share with.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -17,6 +19,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from ...config import settings
 from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
@@ -27,6 +30,7 @@ from ...storage.models import (
 from ...storage.remote import RemoteDBJobStore
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
+from ..routers import generalist_agent as agent_mod
 from ..routers.agent_history import create_agent_history_router
 from ..routers.chat_media import create_chat_media_router
 from ..routers.chat_share import create_chat_share_router
@@ -358,3 +362,136 @@ def test_editor_turn_runs_in_the_owner_chat() -> None:
         session.commit()
     with pytest.raises(DomainError):
         _turn_owner(store, chat_id, "bob", False)
+
+
+def test_editor_may_not_edit_or_regenerate() -> None:
+    """An editor's edit or regenerate is refused before it deletes a turn; the owner's passes the check."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    _client(store, _ALICE).post(
+        f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"}
+    )
+    assert _turn_owner(store, chat_id, "alice", False, True) == "alice"
+    with pytest.raises(DomainError) as refused:
+        _turn_owner(store, chat_id, "bob", False, True)
+    assert refused.value.status_code == 403
+
+
+def _agent_client(store: _MemStore, user: AuthenticatedUser) -> TestClient:
+    """Build a client over the generalist agent router, authed as ``user``.
+
+    Args:
+        store: Backing store.
+        user: Identity the auth dependency resolves to.
+
+    Returns:
+        A test client whose ``DomainError``s render the production ``code`` envelope.
+    """
+    app = FastAPI()
+    app.include_router(agent_mod.create_generalist_agent_router(job_store=store))
+    app.dependency_overrides[get_authenticated_user] = lambda: user
+
+    @app.exception_handler(DomainError)
+    async def _domain_error_handler(_request, exc: DomainError) -> JSONResponse:
+        """Mirror the app-level envelope so tests can assert on ``code``."""
+        return JSONResponse(status_code=exc.status_code, content={"code": exc.code})
+
+    return TestClient(app)
+
+
+@pytest.fixture
+def agent_turns(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Run each agent turn as one reply, and record the arguments the agent gets.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        The keyword arguments of each agent run.
+    """
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
+    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username: None)
+    monkeypatch.setattr(agent_mod, "charge_chat_sandbox", lambda *a, **k: 0)
+    monkeypatch.setattr(agent_mod, "chat_command_tools", lambda engine, username, cid: ("runner", ["exec_command"]))
+    monkeypatch.setattr(agent_mod, "chat_runner", lambda engine, username, cid: pytest.fail("checkout box opened"))
+
+    async def reply(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the agent's arguments and give a one-reply turn.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        seen.append(kwargs)
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "test-model"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", reply)
+    return seen
+
+
+def test_editor_turn_gets_none_of_the_owner_tools(agent_turns: list[dict[str, Any]]) -> None:
+    """An editor's turn gets no command box, repository, folder, secret or connector tools; the owner's does."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    _client(store, _ALICE).post(
+        f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"}
+    )
+    body = {"user_message": "next", "chat_history": [], "wizard_state": {}, "conversation_id": chat_id}
+    for user in (_BOB, _ALICE):
+        resp = _agent_client(store, user).post("/optimizations/generalist-agent", json=body)
+        assert resp.status_code == 200, resp.text
+    editor, owner = agent_turns
+    assert editor["file_tools"] is None
+    assert editor["feedback_target"] is None
+    assert editor["change_environment"] is None
+    assert "repository" not in editor["wizard_state"]
+    assert owner["file_tools"] == ["exec_command"]
+    assert owner["feedback_target"] is not None
+    assert owner["change_environment"] is not None
+    assert owner["wizard_state"]["repository"] == "alice/private"
+
+
+def test_editor_setup_turn_opens_no_checkout_box(agent_turns: list[dict[str, Any]]) -> None:
+    """An editor's setup-screen turn with a repository opens no box, since the chat's box is the owner's."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    _client(store, _ALICE).post(
+        f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"}
+    )
+    body = {
+        "user_message": "next",
+        "chat_history": [],
+        "wizard_state": {"wizard_screen": "brief", "repository": "alice/private"},
+        "conversation_id": chat_id,
+    }
+    resp = _agent_client(store, _BOB).post("/optimizations/generalist-agent", json=body)
+    assert resp.status_code == 200, resp.text
+    assert "checkout box opened" not in resp.text
+    assert agent_turns[0]["file_tools"] is None
+    assert agent_turns[0]["feedback_target"] is None
+
+
+@pytest.mark.parametrize("change", [{"regenerate": True}, {"edit_user_text": "hi"}])
+def test_editor_edit_or_regenerate_keeps_the_owner_history(
+    agent_turns: list[dict[str, Any]], change: dict[str, Any]
+) -> None:
+    """An editor's edit or regenerate gets 403 and deletes none of the owner's turns."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    _client(store, _ALICE).post(
+        f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"}
+    )
+    body = {"user_message": "hi", "chat_history": [], "wizard_state": {}, "conversation_id": chat_id, **change}
+    resp = _agent_client(store, _BOB).post("/optimizations/generalist-agent", json=body)
+    assert resp.status_code == 403
+    assert resp.json()["code"] == "agent.conversation.forbidden"
+    assert agent_turns == []
+    with Session(store.engine) as session:
+        contents = session.scalars(
+            select(AgentMessageModel.content).where(AgentMessageModel.conversation_id == chat_id)
+        ).all()
+    assert contents == ["hi", "hello"]
