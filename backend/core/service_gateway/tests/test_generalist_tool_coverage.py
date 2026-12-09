@@ -8,6 +8,7 @@ import pytest
 
 from core.api.app import create_app
 from core.registry.core import ServiceRegistry
+from core.service_gateway.agents.artifact_manage import DELETE_ARTIFACTS_TOOL
 from core.service_gateway.agents.generalist import (
     _ALWAYS_TOOLS,
     _ARTIFACT_TOOLS,
@@ -81,7 +82,9 @@ def test_every_generalist_tool_name_matches_an_agent_route(agent_tool_names: set
 
 def test_every_gated_tool_name_matches_an_agent_route(agent_tool_names: set[str]) -> None:
     """A stale approval entry means a renamed tool lost its approval card."""
-    assert sorted((_DESTRUCTIVE_TOOLS | _SAFE_MUTATIONS) - agent_tool_names) == []
+    # The bulk delete is a local tool that runs in the agent, not a route.
+    local = {DELETE_ARTIFACTS_TOOL}
+    assert sorted((_DESTRUCTIVE_TOOLS | _SAFE_MUTATIONS) - agent_tool_names - local) == []
 
 
 def test_every_agent_route_is_exposed_or_deliberately_hidden(agent_tool_names: set[str]) -> None:

@@ -19,7 +19,7 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
 from ..api.errors import DomainError
-from ..models.blackbox import REPO_SECRET_HOST_PATTERN, REPO_SECRET_NAME_PATTERN
+from ..models.blackbox import REPO_SECRET_NAME_PATTERN, clean_secret_host
 from ..storage.models import UserSecretModel
 from .vault import vault_cipher
 
@@ -61,20 +61,15 @@ def clean_allowed_hosts(hosts: Sequence[str]) -> list[str]:
     """Normalize the hosts a saved secret may go to, as a run's ``allowed_hosts`` does.
 
     Args:
-        hosts: Exact hosts or ``*.suffix`` patterns, as given.
+        hosts: Exact hosts, ``*.suffix`` patterns or ``re:`` regexes, as given.
 
     Returns:
-        The lower-case hosts without a trailing dot, in order, without repeats.
+        The cleaned entries, in order, without repeats.
 
     Raises:
-        ValueError: When an entry is not an exact host or ``*.`` and a suffix
-            of two or more labels.
+        ValueError: When :func:`clean_secret_host` refuses an entry.
     """
-    cleaned = [host.strip().rstrip(".").lower() for host in hosts]
-    for host in cleaned:
-        if len(host) > 253 or not REPO_SECRET_HOST_PATTERN.match(host):
-            raise ValueError(f"Allowed host '{host}' must be a host such as api.example.com, or *.example.com.")
-    return list(dict.fromkeys(cleaned))
+    return list(dict.fromkeys(clean_secret_host(host) for host in hosts))
 
 
 class SavedSecretStore:
@@ -145,6 +140,32 @@ class SavedSecretStore:
                 row.secret_ciphertext = ciphertext
             row.allowed_hosts = list(allowed_hosts)
             row.updated_at = now
+            session.commit()
+            session.refresh(row)
+            return _view(row)
+
+    def set_allowed_hosts(self, username: str, name: str, allowed_hosts: Sequence[str]) -> SavedSecretView | None:
+        """Replace the hosts of one saved secret and keep its value.
+
+        Args:
+            username: Owner of the secret.
+            name: Environment variable name of the secret.
+            allowed_hosts: The new hosts, already cleaned by
+                :func:`clean_allowed_hosts`.
+
+        Returns:
+            The masked view, or None when the user has no secret of that name.
+        """
+        with Session(self._engine) as session:
+            row = (
+                session.query(UserSecretModel)
+                .filter(UserSecretModel.username == username, UserSecretModel.name == name)
+                .first()
+            )
+            if row is None:
+                return None
+            row.allowed_hosts = list(allowed_hosts)
+            row.updated_at = datetime.now(UTC)
             session.commit()
             session.refresh(row)
             return _view(row)

@@ -1,0 +1,665 @@
+"""Find the user's installed Claude Code skills and give the chat agent a ``Skill`` tool.
+
+The Mac app's chat finds skills the way the Claude Code app does, in the same
+order, so the same skills appear: managed policy skills, the user's skills
+(``~/.claude/skills``), the project's ``.claude/skills`` folders from the chat
+folder up to the git root, the legacy ``commands`` folders, and the skills of
+each enabled plugin. Unlike Claude Code, a parent folder counts only inside
+the home folder, so a shared folder such as ``/tmp`` gives no skills. A skill is ``<root>/<name>/SKILL.md`` with YAML
+frontmatter. The first source wins a name clash.
+
+The system prompt lists each skill as ``- name: description``. The ``Skill``
+tool returns the skill body with its arguments filled in, as Claude Code
+sends it. Skills load only in local mode: a hosted server must never read its
+own home folder as if it were the user's.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import dspy
+import yaml
+
+SKILL_TOOL = "Skill"
+SKILL_FILE = "SKILL.md"
+MANAGED_SKILLS_DIR = Path("/Library/Application Support/ClaudeCode/.claude/skills")
+# Claude Code skips skill files above this size.
+MAX_SKILL_BYTES = 1_000_000
+# Claude Code cuts each listed description to this many characters.
+MAX_DESCRIPTION_CHARS = 1536
+# Claude Code keeps the whole listing near this many characters.
+LISTING_BUDGET_CHARS = 8000
+FALLBACK_DESCRIPTION_CHARS = 100
+LISTING_HEADER = "The following skills are available for use with the Skill tool:"
+_PLUGIN_NAME_RE = re.compile(r"[^a-zA-Z0-9_-]")
+_FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
+_OVERRIDE_OFF = "off"
+_OVERRIDE_NAME_ONLY = "name-only"
+_OVERRIDE_USER_ONLY = "user-invocable-only"
+# A skill the user picks from the composer's @ menu arrives as `$name`, as in Codex.
+_MENTION_RE = re.compile(r"(?<![\w$])\$([A-Za-z0-9_][A-Za-z0-9_:.-]*)")
+
+
+@dataclass(frozen=True)
+class Skill:
+    """One installed skill.
+
+    Attributes:
+        name: The name the model invokes it by.
+        description: The listed description, ``when_to_use`` included.
+        path: The skill's ``SKILL.md`` (or legacy command file).
+        body: The text after the frontmatter.
+        arguments: Named arguments from the frontmatter, in order.
+        model_invocable: False when the model may not call it.
+        name_only: True when the listing shows only the name.
+        conditional: True when the skill waits for files that match ``paths``.
+    """
+
+    name: str
+    description: str
+    path: Path
+    body: str
+    arguments: tuple[str, ...] = ()
+    model_invocable: bool = True
+    name_only: bool = False
+    conditional: bool = False
+
+    @property
+    def base_dir(self) -> Path:
+        """Return the folder that holds the skill."""
+        return self.path.parent
+
+
+@dataclass
+class _Found:
+    """The skills found so far, with the names and real paths they took."""
+
+    skills: list[Skill] = field(default_factory=list)
+    names: set[str] = field(default_factory=set)
+    real_paths: set[str] = field(default_factory=set)
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    """Read a JSON object file.
+
+    Args:
+        path: The file.
+
+    Returns:
+        Its object, or ``{}`` when it is missing or not an object.
+    """
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _merged_settings(config_dir: Path, project_dirs: Iterable[Path]) -> dict[str, Any]:
+    """Merge the user and project settings keys that skill loading reads.
+
+    Args:
+        config_dir: The user's Claude config folder.
+        project_dirs: Project folders, outermost first.
+
+    Returns:
+        ``{"enabledPlugins": {...}, "skillOverrides": {...}}``; later files win.
+    """
+    files = [config_dir / "settings.json"]
+    for project in project_dirs:
+        files += [project / ".claude" / "settings.json", project / ".claude" / "settings.local.json"]
+    merged: dict[str, dict[str, Any]] = {"enabledPlugins": {}, "skillOverrides": {}}
+    for path in files:
+        data = _read_json(path)
+        for key, target in merged.items():
+            value = data.get(key)
+            if isinstance(value, dict):
+                target.update(value)
+    return merged
+
+
+def _split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
+    """Split a skill file into its frontmatter and body.
+
+    Args:
+        text: The whole file.
+
+    Returns:
+        The frontmatter fields (``{}`` when absent or broken) and the body.
+    """
+    match = _FRONTMATTER_RE.match(text)
+    if match is None:
+        return {}, text
+    try:
+        fields = yaml.safe_load(match.group(1))
+    except yaml.YAMLError:
+        # Claude Code still loads a skill whose frontmatter does not parse, with no fields.
+        fields = None
+    return (fields if isinstance(fields, dict) else {}), text[match.end() :]
+
+
+def _fallback_description(body: str) -> str:
+    """Take the first non-empty body line as the description, as Claude Code does.
+
+    Args:
+        body: The skill body.
+
+    Returns:
+        The line without leading ``#`` marks, cut to 100 characters.
+    """
+    for line in body.splitlines():
+        line = line.strip().lstrip("#").strip()
+        if line:
+            return line[:FALLBACK_DESCRIPTION_CHARS]
+    return ""
+
+
+def _argument_names(value: Any) -> tuple[str, ...]:
+    """Read the ``arguments`` frontmatter field.
+
+    Args:
+        value: A list of names, a list of ``{name}`` dicts, or a space-separated string.
+
+    Returns:
+        The argument names in order.
+    """
+    if isinstance(value, str):
+        return tuple(value.split())
+    if isinstance(value, list):
+        names = [item.get("name") if isinstance(item, dict) else item for item in value]
+        return tuple(str(name) for name in names if name)
+    return ()
+
+
+def _load_skill(name: str, path: Path, overrides: Mapping[str, Any]) -> Skill | None:
+    """Read one skill file.
+
+    Args:
+        name: The invoke name.
+        path: The ``SKILL.md`` or command file.
+        overrides: The ``skillOverrides`` setting.
+
+    Returns:
+        The skill, or ``None`` when it is too large, unreadable or turned off.
+    """
+    override = overrides.get(name)
+    if override == _OVERRIDE_OFF:
+        return None
+    try:
+        if path.stat().st_size > MAX_SKILL_BYTES:
+            return None
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    fields, body = _split_frontmatter(text)
+    description = str(fields.get("description") or "").strip() or _fallback_description(body)
+    if when := str(fields.get("when_to_use") or "").strip():
+        description = f"{description} - {when}" if description else when
+    return Skill(
+        name=name,
+        description=description,
+        path=path,
+        body=body,
+        arguments=_argument_names(fields.get("arguments")),
+        model_invocable=fields.get("disable-model-invocation") is not True and override != _OVERRIDE_USER_ONLY,
+        name_only=override == _OVERRIDE_NAME_ONLY,
+        conditional=bool(fields.get("paths")),
+    )
+
+
+def _add(found: _Found, name: str, path: Path, overrides: Mapping[str, Any]) -> None:
+    """Add one skill unless its name or real file is already taken.
+
+    Args:
+        found: The skills found so far.
+        name: The invoke name.
+        path: The skill file.
+        overrides: The ``skillOverrides`` setting.
+    """
+    real = os.path.realpath(path)
+    if name in found.names or real in found.real_paths:
+        return
+    skill = _load_skill(name, path, overrides)
+    if skill is None:
+        return
+    found.names.add(name)
+    found.real_paths.add(real)
+    found.skills.append(skill)
+
+
+def _skill_dirs(root: Path, *, skip: frozenset[str] = frozenset()) -> list[tuple[str, Path]]:
+    """List the ``<name>/SKILL.md`` skills of one skills folder, sorted by name.
+
+    Args:
+        root: The skills folder.
+        skip: Folder names to leave out.
+
+    Returns:
+        ``(name, SKILL.md path)`` pairs for each folder or link that holds one.
+    """
+    try:
+        entries = sorted(os.scandir(root), key=lambda entry: entry.name)
+    except OSError:
+        return []
+    pairs = []
+    for entry in entries:
+        if entry.name in skip or entry.name.startswith("."):
+            continue
+        if not (entry.is_dir() or entry.is_symlink()):
+            continue
+        skill_file = Path(entry.path) / SKILL_FILE
+        if skill_file.is_file():
+            pairs.append((entry.name, skill_file))
+    return pairs
+
+
+def _command_files(root: Path) -> list[tuple[str, Path]]:
+    """List the legacy commands of one ``commands`` folder, sorted by name.
+
+    A ``*.md`` file is one command, and a folder with ``SKILL.md`` is one skill.
+    Commands in subfolders take ``folder:name`` names, as in Claude Code.
+
+    Args:
+        root: The commands folder.
+
+    Returns:
+        ``(name, file)`` pairs.
+    """
+    if not root.is_dir():
+        return []
+    pairs = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
+        here = Path(dirpath)
+        prefix = here.relative_to(root).parts
+        if SKILL_FILE in filenames and here != root:
+            pairs.append((":".join(prefix), here / SKILL_FILE))
+            dirnames.clear()
+            continue
+        dirnames[:] = [name for name in dirnames if not name.startswith(".")]
+        pairs.extend(
+            (":".join([*prefix, filename.removesuffix(".md")]), here / filename)
+            for filename in filenames
+            if filename.endswith(".md") and not filename.startswith(".")
+        )
+    return sorted(pairs)
+
+
+def _git_root(start: Path) -> Path | None:
+    """Find the folder that holds ``.git`` at or above ``start``.
+
+    Args:
+        start: The project folder.
+
+    Returns:
+        The git root, or ``None`` outside a repository.
+    """
+    for folder in (start, *start.parents):
+        if (folder / ".git").exists():
+            return folder
+    return None
+
+
+def _main_checkout(git_root: Path) -> Path | None:
+    """Find the main repository of a git worktree.
+
+    Args:
+        git_root: A git root whose ``.git`` may be a worktree link file.
+
+    Returns:
+        The main checkout, or ``None`` when ``git_root`` is not a worktree.
+    """
+    link = git_root / ".git"
+    if not link.is_file():
+        return None
+    try:
+        line = link.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not line.startswith("gitdir:"):
+        return None
+    gitdir = (git_root / line.removeprefix("gitdir:").strip()).resolve()
+    # A worktree's gitdir is <main>/.git/worktrees/<name>.
+    if gitdir.parent.name != "worktrees" or gitdir.parent.parent.name != ".git":
+        return None
+    return gitdir.parent.parent.parent
+
+
+def _project_dirs(project: Path | None, home: Path, config_dir: Path) -> list[Path]:
+    """List the project folders whose ``.claude`` folders count, nearest first.
+
+    Args:
+        project: The chat's folder, or ``None``.
+        home: The user's home folder.
+        config_dir: The user's Claude config folder, which is never a project folder.
+
+    Returns:
+        The folders from ``project`` up to its git root, then the main checkout
+        of a worktree. Only ``project`` itself and folders inside the home
+        folder count.
+    """
+    if project is None:
+        return []
+    project = project.resolve()
+    stop = _git_root(project)
+
+    def owned(folder: Path) -> bool:
+        """Tell whether a folder other than ``project`` may give skills.
+
+        A folder outside the home folder can be shared (``/tmp``,
+        ``/Users/Shared``) or another user's, and any app can put skills there.
+
+        Args:
+            folder: A parent folder or the main checkout.
+
+        Returns:
+            True for a folder inside the home folder, not the home folder itself.
+        """
+        return folder != home and folder.is_relative_to(home)
+
+    folders: list[Path] = []
+    for folder in (project, *project.parents):
+        if folder != project and not owned(folder):
+            break
+        if (folder / ".claude").resolve() != config_dir.resolve():
+            folders.append(folder)
+        if folder == stop:
+            break
+    if stop is not None and (main := _main_checkout(stop)) is not None and owned(main) and main not in folders:
+        folders.append(main)
+    return folders
+
+
+def _load_plugin(found: _Found, root: Path, default_name: str, overrides: Mapping[str, Any]) -> None:
+    """Add the skills and commands of one plugin folder.
+
+    Args:
+        found: The skills found so far.
+        root: The plugin folder.
+        default_name: The plugin name when its manifest has none.
+        overrides: The ``skillOverrides`` setting.
+    """
+    manifest = _read_json(root / ".claude-plugin" / "plugin.json") or _read_json(root / "plugin.json")
+    plugin = _PLUGIN_NAME_RE.sub("-", str(manifest.get("name") or default_name))
+    if (root / SKILL_FILE).is_file():
+        # A plugin with a root SKILL.md is itself one skill.
+        _add(found, plugin, root / SKILL_FILE, overrides)
+    extra = manifest.get("skills")
+    roots = [root / "skills", *(root / str(p) for p in (extra if isinstance(extra, list) else [extra]) if p)]
+    for skills_root in roots:
+        if (skills_root / SKILL_FILE).is_file():
+            _add(found, f"{plugin}:{_PLUGIN_NAME_RE.sub('-', skills_root.name)}", skills_root / SKILL_FILE, overrides)
+            continue
+        for name, path in _skill_dirs(skills_root):
+            _add(found, f"{plugin}:{_PLUGIN_NAME_RE.sub('-', name)}", path, overrides)
+    for name, path in _command_files(root / "commands"):
+        _add(found, f"{plugin}:{name}", path, overrides)
+
+
+def _synced_root(config_dir: Path, state_file: Path) -> Path | None:
+    """Find the synced plugins folder of the signed-in Claude account.
+
+    Args:
+        config_dir: The user's Claude config folder.
+        state_file: Claude Code's global state file, which names the signed-in account.
+
+    Returns:
+        ``plugins/synced/<organization>_<account>``, or ``None`` when no account is signed in.
+    """
+    state = _read_json(state_file)
+    account = state.get("oauthAccount")
+    if not isinstance(account, dict) or not account.get("organizationUuid") or not account.get("accountUuid"):
+        return None
+    root = config_dir / "plugins" / "synced" / f"{account['organizationUuid']}_{account['accountUuid']}"
+    return root if root.is_dir() else None
+
+
+def _plugin_skills(
+    found: _Found, config_dir: Path, state_file: Path, enabled: Mapping[str, Any], overrides: Mapping[str, Any]
+) -> None:
+    """Add the skills of each installed or account-synced plugin that is not turned off.
+
+    Args:
+        found: The skills found so far.
+        config_dir: The user's Claude config folder.
+        state_file: Claude Code's global state file.
+        enabled: The ``enabledPlugins`` setting.
+        overrides: The ``skillOverrides`` setting.
+    """
+    installed = _read_json(config_dir / "plugins" / "installed_plugins.json").get("plugins")
+    if not isinstance(installed, dict):
+        installed = {}
+    for plugin_id, records in sorted(installed.items()):
+        if enabled.get(plugin_id) is False:
+            continue
+        record = records[0] if isinstance(records, list) and records else records
+        if isinstance(record, dict) and record.get("installPath"):
+            _load_plugin(found, Path(record["installPath"]), plugin_id.split("@", 1)[0], overrides)
+    if (synced := _synced_root(config_dir, state_file)) is None:
+        return
+    for entry in sorted(path for path in synced.iterdir() if path.is_dir()):
+        meta = _read_json(synced / f"{entry.name}.meta.json")
+        name = entry.name.split("~", 1)[0]
+        if meta.get("installation_preference") == "disabled":
+            continue
+        if enabled.get(f"{name}@{meta.get('marketplace_name')}") is False:
+            continue
+        _load_plugin(found, entry, name, overrides)
+
+
+def discover_skills(
+    project: str | os.PathLike[str] | None,
+    *,
+    home: Path | None = None,
+    environ: Mapping[str, str] | None = None,
+    managed_dir: Path = MANAGED_SKILLS_DIR,
+) -> list[Skill]:
+    """Find the user's skills in Claude Code's order.
+
+    Args:
+        project: The chat's folder, or ``None`` for a chat with no folder.
+        home: The user's home folder; the process home by default.
+        environ: The environment; the process environment by default.
+        managed_dir: The managed policy skills folder.
+
+    Returns:
+        Every skill, first source first; a later skill with a taken name is dropped.
+    """
+    environ = os.environ if environ is None else environ
+    home = (home or Path.home()).resolve()
+    config_dir = Path(environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
+    # Claude Code keeps its global state in the config folder only when CLAUDE_CONFIG_DIR moves it.
+    state_file = config_dir / ".claude.json" if environ.get("CLAUDE_CONFIG_DIR") else home / ".claude.json"
+    projects = _project_dirs(Path(project) if project else None, home, config_dir)
+    settings = _merged_settings(config_dir, reversed(projects))
+    overrides = settings["skillOverrides"]
+    found = _Found()
+    roots: list[tuple[Path, frozenset[str]]] = []
+    if not environ.get("CLAUDE_CODE_DISABLE_POLICY_SKILLS"):
+        roots.append((managed_dir, frozenset()))
+    roots.append((config_dir / "skills", frozenset({"synced"})))
+    roots += [(folder / ".claude" / "skills", frozenset()) for folder in projects]
+    for root, skip in roots:
+        for name, path in _skill_dirs(root, skip=skip):
+            _add(found, name, path, overrides)
+    for root in [config_dir / "commands", *(folder / ".claude" / "commands" for folder in projects)]:
+        for name, path in _command_files(root):
+            _add(found, name, path, overrides)
+    _plugin_skills(found, config_dir, state_file, settings["enabledPlugins"], overrides)
+    return found.skills
+
+
+def listed_skills(skills: Iterable[Skill]) -> list[Skill]:
+    """Keep the skills the model may see and call.
+
+    Args:
+        skills: Every found skill.
+
+    Returns:
+        The model-invocable skills that wait for no file match.
+    """
+    return [skill for skill in skills if skill.model_invocable and not skill.conditional]
+
+
+def skills_prompt(skills: Iterable[Skill], budget: int = LISTING_BUDGET_CHARS) -> str | None:
+    """Write the skill listing for the system prompt, as Claude Code does.
+
+    Args:
+        skills: The listed skills.
+        budget: The listing's character budget.
+
+    Returns:
+        The header and one ``- name: description`` line per skill, or ``None`` with no skills.
+    """
+    skills = list(skills)
+    if not skills:
+        return None
+
+    def cut(text: str, limit: int) -> str:
+        return text if len(text) <= limit else f"{text[: max(limit - 1, 0)]}…"
+
+    def lines(limit: int) -> list[str]:
+        out = []
+        for skill in skills:
+            description = "" if skill.name_only or limit <= 0 else cut(skill.description, limit)
+            out.append(f"- {skill.name}: {description}" if description else f"- {skill.name}")
+        return out
+
+    full = lines(MAX_DESCRIPTION_CHARS)
+    if sum(len(line) + 1 for line in full) <= budget:
+        return "\n".join([LISTING_HEADER, *full])
+    # Over budget, the descriptions get shorter and every name stays.
+    names = sum(len(skill.name) + 5 for skill in skills)
+    share = (budget - names) // len(skills)
+    shortened = lines(share) if share >= 20 else lines(0)
+    note = "Some descriptions are shortened. Call the Skill tool by name to read a skill in full."
+    return "\n".join([LISTING_HEADER, *shortened, note])
+
+
+def _fill_arguments(body: str, args: str, names: tuple[str, ...]) -> str:
+    """Put the call's arguments into the skill body, as Claude Code does.
+
+    Args:
+        body: The skill body.
+        args: The argument text.
+        names: The skill's named arguments.
+
+    Returns:
+        The body with ``$ARGUMENTS``, ``$ARGUMENTS[n]``, ``$n`` and ``$<name>`` filled in, or
+        with ``ARGUMENTS: <args>`` appended when it has no placeholder.
+    """
+    parts = args.split()
+    filled = re.sub(
+        r"\$ARGUMENTS\[(\d+)\]",
+        lambda match: parts[int(match.group(1))] if int(match.group(1)) < len(parts) else "",
+        body,
+    )
+    filled = filled.replace("$ARGUMENTS", args)
+    filled = re.sub(
+        r"\$(\d+)\b", lambda match: parts[int(match.group(1))] if int(match.group(1)) < len(parts) else "", filled
+    )
+    for index, name in enumerate(names):
+        filled = re.sub(rf"\${re.escape(name)}\b", parts[index] if index < len(parts) else "", filled)
+    if filled == body and args:
+        filled = f"{body}\nARGUMENTS: {args}"
+    return filled
+
+
+def skill_text(skill: Skill, args: str, session_id: str) -> str:
+    """Build the text Claude Code sends when a skill runs.
+
+    Args:
+        skill: The skill.
+        args: The call's arguments.
+        session_id: The chat id, for ``${CLAUDE_SESSION_ID}``.
+
+    Returns:
+        ``Base directory for this skill: <dir>`` and the filled-in body.
+    """
+    body = skill.body.replace("${CLAUDE_SKILL_DIR}", str(skill.base_dir)).replace("${CLAUDE_SESSION_ID}", session_id)
+    return f"Base directory for this skill: {skill.base_dir}\n\n{_fill_arguments(body, args.strip(), skill.arguments)}"
+
+
+def mentioned_skills(message: str, skills: Iterable[Skill]) -> list[Skill]:
+    """Find the skills the user named as ``$name`` in a message.
+
+    Args:
+        message: The user's message.
+        skills: Every found skill; a user may name one the model may not call.
+
+    Returns:
+        Each named skill once, in message order.
+    """
+    by_name = {skill.name: skill for skill in skills}
+    picked: dict[str, Skill] = {}
+    for match in _MENTION_RE.finditer(message):
+        # A name can end a sentence, so a trailing period is not part of it.
+        name = match.group(1).rstrip(".:")
+        if name in by_name:
+            picked.setdefault(name, by_name[name])
+    return list(picked.values())
+
+
+def mentions_prompt(skills: Iterable[Skill], session_id: str) -> str | None:
+    """Give the agent the skills the user picked, as Claude Code runs a ``/skill``.
+
+    Args:
+        skills: The skills the user named.
+        session_id: The chat id.
+
+    Returns:
+        Each skill's instructions under a header, or ``None`` with no skills.
+    """
+    parts = [f'<skill name="{skill.name}">\n{skill_text(skill, "", session_id)}\n</skill>' for skill in skills]
+    if not parts:
+        return None
+    header = "The user picked these skills for this message. Follow their instructions:"
+    return "\n\n".join([header, *parts])
+
+
+def skill_tool(skills: Iterable[Skill], session_id: str) -> dspy.Tool:
+    """Build the ``Skill`` tool over the listed skills.
+
+    Args:
+        skills: The skills the model may call.
+        session_id: The chat id.
+
+    Returns:
+        The unwrapped tool.
+    """
+    by_name = {skill.name: skill for skill in skills}
+
+    async def run_skill(skill: str, args: str = "") -> dict[str, Any]:
+        """Run one skill.
+
+        Args:
+            skill: The skill name.
+            args: Optional arguments.
+
+        Returns:
+            ``{"result": "Launching skill: <name>", "instructions": ...}``, or ``{"error": ...}``.
+        """
+        name = skill.strip().lstrip("/")
+        found = by_name.get(name)
+        if found is None:
+            return {"error": f"Unknown skill: {name}. Use a name from the skill list."}
+        return {"result": f"Launching skill: {name}", "instructions": skill_text(found, args or "", session_id)}
+
+    return dspy.Tool(
+        run_skill,
+        name=SKILL_TOOL,
+        desc=(
+            "Run a skill from the skill list in the system prompt. When a skill fits the task, call this tool "
+            "first and then follow the instructions it returns."
+        ),
+        arg_desc={
+            "skill": "The skill name, for example review or pdf-viewer:open.",
+            "args": "Optional arguments for the skill.",
+        },
+    )

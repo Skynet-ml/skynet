@@ -50,6 +50,12 @@ Object.assign(globalThis, {
   localStorage: dom.window.localStorage,
   customElements: dom.window.customElements,
   IS_REACT_ACT_ENVIRONMENT: true,
+  // The chip's tooltip measures its trigger when focus returns to it; jsdom has no ResizeObserver.
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
 });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 // The provider icons read a media query on import; jsdom has none.
@@ -140,8 +146,8 @@ void test("a folder pick binds the chat to the local folder", async () => {
   try {
     await React.act(async () => view.item("Open folder…")!.click());
     assert.deepEqual(view.sent, [{ provider: "local", repository: null, path: "/Users/me/projects/ranker" }]);
-    assert.equal(view.chip().textContent, "ranker");
-    assert.equal(view.chip().title, "‎/Users/me/projects/ranker");
+    // The chip shows only its icon; the name is in its tooltip.
+    assert.equal(view.chip().textContent, "");
   } finally {
     await view.unmount();
   }
@@ -152,8 +158,7 @@ void test("a cancelled folder dialog changes nothing", async () => {
   try {
     await React.act(async () => view.item("Open folder…")!.click());
     assert.deepEqual(view.sent, []);
-    assert.equal(view.chip().textContent, "Environment");
-    assert.equal(view.chip().title, "");
+    assert.equal(view.chip().textContent, "");
   } finally {
     await view.unmount();
   }

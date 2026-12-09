@@ -72,7 +72,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from ...billing.env_connectors import host_allowed
-from ...models.blackbox import REPO_SECRET_NAME_PATTERN
+from ...models.blackbox import REPO_SECRET_NAME_PATTERN, secret_host_domain
 from ..optimization.blackbox.docker_egress_proxy import (
     CALL_EVENT,
     _open_upstream,
@@ -647,7 +647,9 @@ class LocalEgressProxy:
             )
             .add_extension(x509.SubjectKeyIdentifier.from_public_key(public_key), critical=False)
         )
-        domains = sorted({host.removeprefix("*.") for secret in self._hosted.values() for host in secret.allowed_hosts})
+        domains = sorted(
+            {secret_host_domain(host) for secret in self._hosted.values() for host in secret.allowed_hosts}
+        )
         if domains:
             # A leaked CA then still cannot sign for a host that no secret approves.
             builder = builder.add_extension(

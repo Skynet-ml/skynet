@@ -221,6 +221,77 @@ async def test_model_relay_streams_sse_and_keeps_a_failure() -> None:
     assert failing.failed.is_set()
 
 
+async def test_slow_model_call_sends_sse_keepalive_comments(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model call that waits (a slow provider, a retry) streams SSE comments, not a silent body.
+
+    Pi's HTTP client cuts a body that stays silent for five minutes, and the
+    turn then failed with ``PiBridgeError: terminated``.
+    """
+    monkeypatch.setattr(pi_bridge, "_KEEPALIVE_SECONDS", 0.01)
+
+    class _Slow(_Handlers):
+        """Handlers whose model call waits a little before its first chunk."""
+
+        async def complete(self, body: dict[str, Any]) -> AsyncIterator[str]:
+            """Wait, then answer with one chunk.
+
+            Args:
+                body: Pi's request.
+
+            Yields:
+                Stream chunks as JSON strings.
+            """
+            await pi_bridge.asyncio.sleep(0.1)
+            yield json.dumps({"choices": [{"index": 0, "delta": {"content": "late"}}]})
+
+    async with _client(_BridgeApp(_Slow(), _TOKEN)) as client:
+        lines = (await client.post("/v1/chat/completions", json={})).text.splitlines()
+    assert lines[0] == ": keepalive"
+    data = [line for line in lines if line.startswith("data: ")]
+    assert data == ['data: {"choices": [{"index": 0, "delta": {"content": "late"}}]}', "data: [DONE]"]
+
+
+async def test_dropped_model_stream_cancels_the_waiting_model_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When the server stops during a model call that sends keepalives, the call is cancelled."""
+    monkeypatch.setattr(pi_bridge, "_KEEPALIVE_SECONDS", 0.01)
+    started = pi_bridge.asyncio.Event()
+    cancelled = pi_bridge.asyncio.Event()
+
+    class _Stuck(_Handlers):
+        """Handlers whose model call never sends a chunk on its own."""
+
+        async def complete(self, body: dict[str, Any]) -> AsyncIterator[str]:
+            """Wait until cancelled.
+
+            Args:
+                body: Pi's request.
+
+            Yields:
+                Nothing.
+
+            Raises:
+                asyncio.CancelledError: When the bridge cancels the call.
+            """
+            started.set()
+            try:
+                await pi_bridge.asyncio.sleep(3600)
+            except pi_bridge.asyncio.CancelledError:
+                cancelled.set()
+                raise
+            yield "never"
+
+    app = _BridgeApp(_Stuck(), _TOKEN)
+    async with pi_bridge._serve(app) as base_url:
+        client = httpx.AsyncClient(base_url=base_url, headers={"authorization": f"Bearer {_TOKEN}"})
+        request = pi_bridge.asyncio.ensure_future(client.post("/v1/chat/completions", json={}))
+        await pi_bridge.asyncio.wait_for(started.wait(), timeout=5)
+        await pi_bridge.asyncio.sleep(0.05)
+    request.cancel()
+    await pi_bridge.asyncio.gather(request, return_exceptions=True)
+    await client.aclose()
+    await pi_bridge.asyncio.wait_for(cancelled.wait(), timeout=5)
+
+
 async def test_server_shutdown_cancels_running_tool_calls() -> None:
     """A tool call that still runs when the turn's server stops is cancelled and awaited."""
     started = pi_bridge.asyncio.Event()

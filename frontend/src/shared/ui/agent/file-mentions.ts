@@ -1,4 +1,4 @@
-/** The "@path" file mention menu's matching and insertion, as in Codex. */
+/** The "@" menu's matching and insertion, as in Codex: skills, then files. */
 
 /** The "@query" the caret sits at the end of, or null when there is none. */
 export function mentionAt(text: string, caret: number): { start: number; query: string } | null {
@@ -41,4 +41,35 @@ export function insertMention(
   const token = `@${path} `;
   const rest = text.slice(caret).replace(/^ /, "");
   return { text: text.slice(0, start) + token + rest, caret: start + token.length };
+}
+
+/** An installed skill that the "@" menu lists. */
+export interface SkillMention {
+  name: string;
+  description: string;
+}
+
+/**
+ * Skills that match the query, name matches first, at most `limit`.
+ * A pick puts "$name" in the draft, as Codex does, so a name with whitespace is left out.
+ */
+export function matchSkills(
+  skills: readonly SkillMention[],
+  query: string,
+  limit = 6,
+): SkillMention[] {
+  const q = query.toLowerCase();
+  const rank = (skill: SkillMention) => {
+    const name = skill.name.toLowerCase();
+    if (name.startsWith(q)) return 0;
+    if (name.includes(q)) return 1;
+    return skill.description.toLowerCase().includes(q) ? 2 : -1;
+  };
+  return skills
+    .filter((skill) => !/\s/.test(skill.name))
+    .map((skill) => ({ skill, r: rank(skill) }))
+    .filter((x) => x.r >= 0)
+    .sort((a, b) => a.r - b.r)
+    .slice(0, limit)
+    .map((x) => x.skill);
 }

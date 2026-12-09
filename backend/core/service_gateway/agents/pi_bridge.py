@@ -441,13 +441,29 @@ class _BridgeApp:
                 self._fail(PiBridgeError("The agent turn stopped before this model call"))
                 yield b'data: {"error": {"message": "The agent turn stopped"}}\n\n'
                 return
+            chunks = self._handlers.complete(body).__aiter__()
+            pending: asyncio.Future[str] | None = None
             try:
-                async for chunk in self._handlers.complete(body):
+                while True:
+                    # Pi's HTTP client cuts a body that stays silent for five minutes
+                    # ("terminated"), and a slow provider with retries can wait that long.
+                    # Pi's SSE parser skips comment lines.
+                    pending = asyncio.ensure_future(chunks.__anext__())
+                    while not (await asyncio.wait({pending}, timeout=_KEEPALIVE_SECONDS))[0]:
+                        yield b": keepalive\n\n"
+                    try:
+                        chunk = pending.result()
+                    except StopAsyncIteration:
+                        break
                     yield f"data: {chunk}\n\n".encode()
             except Exception as error:
                 self._fail(error)
                 yield b'data: {"error": {"message": "Skynet model relay failed"}}\n\n'
                 return
+            finally:
+                # A dropped stream must not leave the metered model call running.
+                if pending is not None and not pending.done():
+                    pending.cancel()
             yield b"data: [DONE]\n\n"
 
         return StreamingResponse(stream(), media_type="text/event-stream")

@@ -1,0 +1,115 @@
+"""Tests for the chat tools that list, delete and re-host saved secrets."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import pytest
+
+from core.api.tests.test_connectors_router import _MemStore, vault_key  # noqa: F401 - fixture re-export
+from core.connectors.saved_secrets import SavedSecretStore
+from core.service_gateway.agents.generalist import _needs_approval, chat_rule_allowed
+from core.service_gateway.agents.secret_manage import (
+    DELETE_SAVED_SECRET_TOOL,
+    LIST_SAVED_SECRETS_TOOL,
+    SET_SECRET_HOSTS_TOOL,
+    secret_hosts_added,
+    secret_manage_tools,
+)
+
+pytestmark = pytest.mark.usefixtures("vault_key")
+
+_VALUE = "test-only-value-1234"
+
+
+@pytest.fixture
+def store() -> SavedSecretStore:
+    """Build a store on an in-memory database with one saved secret.
+
+    Returns:
+        The store; alice owns ``API_KEY`` for ``api.example.com``.
+    """
+    secrets = SavedSecretStore(_MemStore().engine)
+    secrets.save("alice", "API_KEY", _VALUE, ["api.example.com"])
+    return secrets
+
+
+def tools(store: SavedSecretStore, username: str = "alice") -> dict[str | None, Any]:
+    """Build the tools for one user, by name.
+
+    Args:
+        store: The store.
+        username: The chat's user.
+
+    Returns:
+        The tools by name.
+    """
+    return {tool.name: tool for tool in secret_manage_tools(store, username)}
+
+
+def call(tool: Any, **kwargs: Any) -> Any:
+    """Run one tool call.
+
+    Args:
+        tool: The tool.
+        **kwargs: The call's arguments.
+
+    Returns:
+        The tool result.
+    """
+    return asyncio.run(tool.func(**kwargs))
+
+
+def test_the_list_has_names_and_hosts_but_no_value(store: SavedSecretStore) -> None:
+    """The list shows each secret's name and hosts, and never its value."""
+    rows = call(tools(store)[LIST_SAVED_SECRETS_TOOL])
+    assert [(row["name"], row["hosts"]) for row in rows] == [("API_KEY", ["api.example.com"])]
+    assert _VALUE not in json.dumps(rows)
+    assert call(tools(store, "bob")[LIST_SAVED_SECRETS_TOOL]) == []
+
+
+def test_set_hosts_keeps_the_value(store: SavedSecretStore) -> None:
+    """A host change replaces the hosts and leaves the value as it was."""
+    result = call(tools(store)[SET_SECRET_HOSTS_TOOL], name="API_KEY", hosts=["API.other.com.", "*.example.com"])
+    assert result["status"] == "updated"
+    assert result["hosts"] == ["api.other.com", "*.example.com"]
+    assert _VALUE not in json.dumps(result)
+    secret_id = store.list("alice")[0].id
+    assert store.resolve("alice", secret_id, ["api.other.com"]) == _VALUE
+
+
+def test_set_hosts_refuses_a_bad_host_or_another_users_secret(store: SavedSecretStore) -> None:
+    """A bad host changes nothing, and another user's secret is not found."""
+    assert call(tools(store)[SET_SECRET_HOSTS_TOOL], name="API_KEY", hosts=["not a host"]).startswith("Error")
+    assert store.list("alice")[0].allowed_hosts == ("api.example.com",)
+    assert call(tools(store, "bob")[SET_SECRET_HOSTS_TOOL], name="API_KEY", hosts=[])["status"] == "not_found"
+
+
+def test_delete_removes_only_the_users_own_secret(store: SavedSecretStore) -> None:
+    """Another user cannot delete the secret; its owner can, once."""
+    delete = DELETE_SAVED_SECRET_TOOL
+    assert call(tools(store, "bob")[delete], name="API_KEY") == {"name": "API_KEY", "status": "not_found"}
+    assert call(tools(store)[delete], name="API_KEY") == {"name": "API_KEY", "status": "deleted"}
+    assert store.list("alice") == []
+    assert call(tools(store)[delete], name="API_KEY")["status"] == "not_found"
+
+
+def test_the_trust_mode_gates_the_changes() -> None:
+    """Ask mode asks for a change, Auto-review and Yolo do not, and reading never asks."""
+    for name in (DELETE_SAVED_SECRET_TOOL, SET_SECRET_HOSTS_TOOL):
+        assert _needs_approval(name, "ask")
+        assert not _needs_approval(name, "auto_safe")
+        assert not _needs_approval(name, "yolo")
+        assert not chat_rule_allowed(name)
+    assert not _needs_approval(LIST_SAVED_SECRETS_TOOL, "ask")
+
+
+def test_secret_hosts_added_finds_only_a_new_host(store: SavedSecretStore) -> None:
+    """A list with a new host counts as an addition; the same or fewer hosts, or a bad list, do not."""
+    assert secret_hosts_added(store, "alice", {"name": "API_KEY", "hosts": ["api.example.com", "new.example.com"]})
+    assert secret_hosts_added(store, "alice", {"name": "OTHER", "hosts": ["api.example.com"]})
+    assert not secret_hosts_added(store, "alice", {"name": "API_KEY", "hosts": ["API.example.com."]})
+    assert not secret_hosts_added(store, "alice", {"name": "API_KEY", "hosts": []})
+    assert not secret_hosts_added(store, "alice", {"name": "API_KEY", "hosts": ["not a host"]})

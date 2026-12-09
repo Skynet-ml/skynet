@@ -461,6 +461,61 @@ def test_run_secret_refuses_a_wide_or_bad_host(host: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("host", "allowed", "expected"),
+    [
+        ("eu-api.judge.example", [r"re:(eu|us)-api\.judge\.example"], True),
+        ("us-api.judge.example", [r"re:(eu|us)-api\.judge\.example"], True),
+        ("API-7.Judge.Example.", [r"re:api-\d+\.judge\.example"], True),
+        ("asia-api.judge.example", [r"re:(eu|us)-api\.judge\.example"], False),
+        ("x.eu-api.judge.example", [r"re:(eu|us)-api\.judge\.example"], False),
+        ("eu-api.judge.example.evil.test", [r"re:(eu|us)-api\.judge\.example"], False),
+        ("eu-api.judge.examplex", [r"re:(eu|us)-api\.judge\.example"], False),
+        ("evil.test", [r"re:evil\.test|api\.judge\.example"], False),
+        ("api.judge.example", [r"re:evil\.test|api\.judge\.example"], True),
+        ("maps.example.com", ["api.judge.example", r"re:[a-z]+\.example\.com"], True),
+    ],
+)
+def test_host_allowed_matches_a_regex_entry_in_full(host: str, allowed: list[str], expected: bool) -> None:
+    """A ``re:`` entry matches the whole host, and only below the literal domain it ends with.
+
+    A host that only contains a match, or a top-level alternative outside the
+    entry's domain, is refused.
+    """
+    assert host_allowed(host, allowed) is expected
+
+
+def test_run_secret_keeps_a_regex_entry_as_written() -> None:
+    """A ``re:`` entry keeps its case and dots; plain hosts beside it are still normalized."""
+    secret = BlackboxRepoSecret(
+        name="KEY", value="v", allowed_hosts=[r" re:api-\D\.example\.com ", "API.Example.org.", "api.example.org"]
+    )
+
+    assert secret.allowed_hosts == [r"re:api-\D\.example\.com", "api.example.org"]
+
+
+@pytest.mark.parametrize(
+    ("host", "reason"),
+    [
+        ("re:.*", "end with a literal domain"),
+        ("re:.+", "end with a literal domain"),
+        (r"re:.*\.com", "end with a literal domain"),
+        ("re:.*.example.com", "end with a literal domain"),
+        (r"re:(api\.example\.com)", "end with a literal domain"),
+        (r"re:api[\.example\.com", "not a valid regex"),
+        (r"re:(a+)+\.example\.com", "repeat a group"),
+        (r"re:(?=x)a\.example\.com", "lookaround"),
+        (r"re:a*b*c*d*\.example\.com", "at most 3"),
+        ("re:" + "a" * 200 + r"\.example\.com", "at most 200"),
+        ("re:", "end with a literal domain"),
+    ],
+)
+def test_run_secret_refuses_a_wide_slow_or_invalid_regex(host: str, reason: str) -> None:
+    """A ``re:`` entry must compile, end with a literal domain of two labels, and stay cheap to match."""
+    with pytest.raises(ValidationError, match=reason):
+        BlackboxRepoSecret(name="KEY", value="v", allowed_hosts=[host])
+
+
+@pytest.mark.parametrize(
     ("url", "user_secrets", "bindings", "secret_hosts", "allowed_hosts", "message"),
     [
         ("https://api.judge.example/v1", {}, {}, {"KEY": "api.judge.example"}, JUDGE, r"\$\{KEY\} has no value"),

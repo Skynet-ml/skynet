@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from ...billing.cli_dispatch import CHAT_TITLE_ROLE
 from ...models import ModelConfig
-from ...service_gateway.agents.chat_title import with_title_event
+from ...service_gateway.agents.chat_title import build_messages, with_title_event
 from ...storage.models import AgentConversationModel, Base
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -204,7 +204,7 @@ def test_new_chat_gets_the_model_title_in_the_stream_and_the_row(
     assert metas[0]["conversation_id"] == metas[1]["conversation_id"]
     assert metas[1]["cut_title"] == cut
     assert _titles(engine) == ["Tune the support bot prompt"]
-    assert lm.calls[0][1]["content"] == message
+    assert lm.calls[0][1]["content"] == build_messages(message)[1]["content"]
     title_meters = [m for m in metered if m["description"] == "Agent chat title"]
     assert title_meters == [
         {"username": _USER, "lms": [lm], "description": "Agent chat title", "token_source": "managed"}
@@ -265,7 +265,7 @@ def test_the_wizard_back_mark_does_not_reach_the_title_model(monkeypatch: pytest
     _use_lm(monkeypatch, lm)
     metas = _post(engine, agent_mod._WIZARD_BACK_MARK + " fix my csv upload")
     assert [m["title"] for m in metas] == ["fix my csv upload", "Fix the CSV upload"]
-    assert lm.calls[0][1]["content"] == "fix my csv upload"
+    assert lm.calls[0][1]["content"] == build_messages("fix my csv upload")[1]["content"]
 
 
 @pytest.mark.usefixtures("metered")

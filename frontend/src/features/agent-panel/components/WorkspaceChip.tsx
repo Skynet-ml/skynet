@@ -22,6 +22,7 @@ import {
   MinusCircle,
 } from "@/shared/ui/icons";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { listGithubBranches } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -168,30 +169,35 @@ export function WorkspaceChip({
   return (
     <>
       <PopoverPrimitive.Root open={menuOpen} onOpenChange={setMenuOpen}>
-        <PopoverPrimitive.Trigger asChild>
-          <button
-            type="button"
-            aria-label={msg("agent.workspace.menu_label")}
-            title={value ? `${ltrTitle(value)}${value.branch ? ` @ ${value.branch}` : ""}` : undefined}
-            className={cn(
-              "inline-flex h-9 min-h-[44px] min-w-0 max-w-48 shrink cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs transition-all duration-150 hover:bg-accent/60 active:scale-[0.97] md:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]",
-              value ? "text-foreground" : "text-muted-foreground",
-              menuOpen && "bg-accent/60",
-            )}
-          >
-            <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-            <span className="truncate" dir="auto">
-              {value ? workspaceShortName(value) : msg("agent.workspace.environment")}
-            </span>
-            <CaretUp
+        <TooltipButton
+          side="top"
+          tooltip={
+            value
+              ? `${ltrTitle(value)}${value.branch ? ` @ ${value.branch}` : ""}`
+              : msg("agent.workspace.environment")
+          }
+        >
+          <PopoverPrimitive.Trigger asChild>
+            <button
+              type="button"
+              aria-label={msg("agent.workspace.menu_label")}
               className={cn(
-                "size-3 shrink-0 text-muted-foreground transition-transform duration-200 motion-reduce:transition-none",
-                menuOpen && "rotate-180",
+                "inline-flex h-9 min-h-[44px] shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2 text-xs transition-all duration-150 hover:bg-accent/60 active:scale-[0.97] md:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]",
+                value ? "text-foreground" : "text-muted-foreground",
+                menuOpen && "bg-accent/60",
               )}
-              aria-hidden="true"
-            />
-          </button>
-        </PopoverPrimitive.Trigger>
+            >
+              <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+              <CaretUp
+                className={cn(
+                  "size-3 shrink-0 text-muted-foreground transition-transform duration-200 motion-reduce:transition-none",
+                  menuOpen && "rotate-180",
+                )}
+                aria-hidden="true"
+              />
+            </button>
+          </PopoverPrimitive.Trigger>
+        </TooltipButton>
         <PopoverPrimitive.Portal>
           <PopoverPrimitive.Content
             align="start"

@@ -5,6 +5,7 @@ export {
   localModelRefusalMessage,
   useLocalAgentMenuModels,
 } from "./hooks/use-local-status";
+export { useLocalSkills } from "./hooks/use-local-skills";
 export {
   MENU_GROUP_LABELS,
   menuModelGroup,

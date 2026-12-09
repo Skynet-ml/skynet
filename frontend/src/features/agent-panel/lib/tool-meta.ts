@@ -363,6 +363,50 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     severity: "info",
     icon: Key,
   },
+  // FolderAccessCard draws this one; each folder asks on its own, so it has no chat rule.
+  use_folder: {
+    title: () => msg("agent.tool.use_folder.title"),
+    description: () => msg("agent.tool.use_folder.description"),
+    confirmLabel: () => msg("agent.tool.use_folder.confirm"),
+    severity: "info",
+    icon: FolderOpen,
+  },
+  // A Mac command's output goes straight to the saved secrets; the agent never sees it.
+  save_secret_from_command: {
+    title: () => msg("agent.tool.save_secret_from_command.title"),
+    description: () => msg("agent.tool.save_secret_from_command.description"),
+    confirmLabel: () => msg("agent.tool.save_secret_from_command.confirm"),
+    severity: "info",
+    icon: Key,
+  },
+  delete_saved_secret: {
+    title: () => msg("agent.tool.delete_saved_secret.title"),
+    description: () => msg("agent.tool.delete_saved_secret.description"),
+    confirmLabel: () => msg("agent.tool.delete_saved_secret.confirm"),
+    severity: "destructive",
+    icon: Trash,
+  },
+  delete_artifact: {
+    title: () => msg("agent.tool.delete_artifact.title"),
+    description: () => msg("agent.tool.delete_artifact.description"),
+    confirmLabel: () => msg("agent.tool.delete_artifact.confirm"),
+    severity: "destructive",
+    icon: Trash,
+  },
+  delete_artifacts: {
+    title: () => msg("agent.tool.delete_artifacts.title"),
+    description: () => msg("agent.tool.delete_artifacts.description"),
+    confirmLabel: () => msg("agent.tool.delete_artifacts.confirm"),
+    severity: "destructive",
+    icon: Trash,
+  },
+  set_secret_hosts: {
+    title: () => msg("agent.tool.set_secret_hosts.title"),
+    description: () => msg("agent.tool.set_secret_hosts.description"),
+    confirmLabel: () => msg("agent.tool.set_secret_hosts.confirm"),
+    severity: "warning",
+    icon: Globe,
+  },
   // The setup agent's file tools ask only in Ask mode; they change the setup draft, never the repository.
   write_workspace_file: {
     title: () => msg("agent.tool.write_workspace_file.title"),
@@ -584,7 +628,9 @@ export function getToolMeta(tool: string): ToolMeta {
   // A read tool has no approval meta; keep its own icon so its running row
   // does not show the default check mark.
   const icon = TOOL_ICONS[tool] ?? (isArtifactTool(tool) ? FileText : DEFAULT_META.icon);
-  return { ...resolveMeta(DEFAULT_META), icon };
+  // A tool with a row title keeps it on its approval card instead of the generic "Tool action".
+  const title = TOOL_TITLES[tool];
+  return { ...resolveMeta(DEFAULT_META), icon, ...(title ? { title: title() } : {}) };
 }
 
 // A row title in TOOL_TITLES wins over the approval title, so a screen move's
