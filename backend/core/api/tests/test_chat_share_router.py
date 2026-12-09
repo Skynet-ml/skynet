@@ -418,14 +418,7 @@ def test_a_turn_that_stops_early_releases_its_mark() -> None:
     chat_id = _chat(store)
     alice = _client(store, _ALICE)
     alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
-    asked = datetime.now(UTC) - timedelta(minutes=5)
-    with Session(store.engine) as session:
-        session.execute(
-            update(AgentConversationModel)
-            .where(AgentConversationModel.id == chat_id)
-            .values(activity="question", activity_at=asked)
-        )
-        session.commit()
+    _set_question(store, chat_id)
     claim = _turn_owner(store, chat_id, "alice", False)
     agent_mod._release_turn_claim(store, chat_id, claim)
     with Session(store.engine) as session:
@@ -759,7 +752,7 @@ def _activity(store: _MemStore, chat_id: str) -> tuple[str | None, datetime | No
 
 
 def _set_question(store: _MemStore, chat_id: str) -> datetime:
-    """Store an old ``question`` state, which a released claim must put back.
+    """Store an asking reply and its old ``question`` state, which a released claim must put back.
 
     Args:
         store: Backing store.
@@ -775,6 +768,9 @@ def _set_question(store: _MemStore, chat_id: str) -> datetime:
             .where(AgentConversationModel.id == chat_id)
             .values(activity="question", activity_at=asked)
         )
+        options = [{"label": "Yes"}, {"label": "No"}]
+        calls = [{"id": "q1", "tool": "ask_user", "status": "done", "payload": {"result": {"options": options}}}]
+        session.add(AgentMessageModel(conversation_id=chat_id, role="assistant", content="", tool_calls=calls))
         session.commit()
     return asked
 
@@ -1331,8 +1327,8 @@ async def _held_turn(release: asyncio.Event) -> AsyncIterator[dict[str, Any]]:
 
 
 @pytest.mark.parametrize("asks_first", [True, False])
-async def test_the_last_turn_to_end_decides_the_question(monkeypatch: pytest.MonkeyPatch, asks_first: bool) -> None:
-    """The chat keeps a question only when the asking turn ends last, as the app does with the last message.
+async def test_the_newest_reply_decides_the_question(monkeypatch: pytest.MonkeyPatch, asks_first: bool) -> None:
+    """The chat keeps a question only when the asking reply is its newest message, as the app shows it.
 
     Args:
         monkeypatch: Pytest monkeypatch fixture.
@@ -1361,6 +1357,26 @@ async def test_the_last_turn_to_end_decides_the_question(monkeypatch: pytest.Mon
     assert [event async for event in second[0]][-1]["event"] == "done"
     assert (await chat.activity())[0] == (None if asks_first else "question")
     assert await chat.transfer() == 409
+
+
+async def test_a_released_claim_drops_an_answered_question(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A turn that stops after it stored the user's answer does not put the question back.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    chat = _Overlap(monkeypatch)
+    ask = asyncio.Event()
+    ask.set()
+    assert [event async for event in chat.turn(_long_turn(ask), await chat.claim())][-1]["event"] == "done"
+    assert (await chat.activity())[0] == "question"
+    unanswered = await chat.claim()
+    await chat.release(unanswered)
+    assert (await chat.activity())[0] == "question"
+    answered = await chat.claim()
+    agent_mod._persist_user_turn(chat.store, chat.chat_id, "Yes")
+    await chat.release(answered)
+    assert (await chat.activity())[0] is None
 
 
 async def _failed_turn(release: asyncio.Event) -> AsyncIterator[dict[str, Any]]:
@@ -1444,10 +1460,12 @@ def _turn_scope(body: bytes, spec_version: str) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("spec_version", ["2.4", "2.3"])
-async def test_a_turn_whose_stream_never_starts_puts_the_activity_back(
+async def test_a_turn_whose_stream_never_starts_releases_its_mark(
     agent_turns: list[dict[str, Any]], spec_version: str
 ) -> None:
-    """A failed header send, or a disconnect before the first body read, puts back the old state.
+    """A failed header send, or a disconnect before the first body read, releases the turn's mark.
+
+    The turn stored the user's answer first, so the old question does not come back.
 
     Args:
         agent_turns: The agent runs.
@@ -1490,7 +1508,7 @@ async def test_a_turn_whose_stream_never_starts_puts_the_activity_back(
     with contextlib.suppress(Exception):
         await app(_turn_scope(body, spec_version), receive, send)
     assert agent_turns == []
-    assert _activity(store, chat_id) == ("question", asked.replace(tzinfo=None))
+    assert _activity(store, chat_id) == (None, asked.replace(tzinfo=None))
 
 
 def test_a_transfer_whose_commit_fails_keeps_the_sandbox(
