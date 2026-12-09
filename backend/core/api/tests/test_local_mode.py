@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -22,6 +23,7 @@ from ...billing.service import GRANT_CENTS, grant_cents
 from ...config import settings
 from ...local.cli_catalog import CLI_MODELS
 from ...local.cli_probe import clear_probe_cache
+from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...models.blackbox import HOST_CLI_AUTO_KEY, BlackboxProposer
 from ...registry.core import ServiceRegistry
 from ...storage.models import (
@@ -143,6 +145,39 @@ def test_local_routes_are_404_outside_local_mode(local_client: TestClient) -> No
 
     assert status.status_code == 404
     assert session.status_code == 404
+
+
+def test_local_skills_lists_the_chat_folder_skills(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``/local/skills`` lists each found skill for a picked folder, 403s for another folder, and 404s outside local mode.
+
+    Args:
+        local_client: Client over the local routes.
+        monkeypatch: Pytest fixture used to turn on local mode and fake discovery.
+        tmp_path: Pytest's temporary directory, used as the state folder.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (tmp_path / PICKED_FOLDERS_FILE).write_text(json.dumps([str(repo)]), encoding="utf-8")
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    folders: list[str | None] = []
+
+    def fake_discover(folder: str | None) -> list[SimpleNamespace]:
+        folders.append(folder)
+        return [SimpleNamespace(name="review", description="Review the diff.")]
+
+    monkeypatch.setattr("core.api.routers.local_runtime.discover_skills", fake_discover)
+    assert local_client.get("/local/skills").status_code == 404
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    refused = local_client.get("/local/skills", params={"folder": str(tmp_path / "other")})
+    response = local_client.get("/local/skills", params={"folder": str(repo)})
+
+    assert refused.status_code == 403
+    assert response.status_code == 200
+    assert response.json() == {"skills": [{"name": "review", "description": "Review the diff."}]}
+    assert folders == [str(repo)]
 
 
 def test_local_session_signs_in_the_local_user(local_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -41,11 +41,43 @@ const M = schema.marks;
 const EXTERNAL = "rich-markdown-external";
 const REPAINT = "rich-markdown-repaint";
 const MENTION = /(?<=^|\s)@[^\s@]+/g;
+// The backend's skill mention pattern (skills.py `_MENTION_RE`).
+const SKILL = /(?<![\w$])\$([A-Za-z0-9_][A-Za-z0-9_:.-]*)/g;
+// A picked command or skill, as a tinted token like Claude Code's composer.
+const TOKEN = "rounded-[4px] bg-primary/15 text-primary";
+// A skill token is two pieces: the icon widget (left half) and the name (right half).
+const SKILL_NAME =
+  "rounded-e-[4px] bg-primary/15 text-primary pe-0.5 data-[skill-hover]:bg-primary/25";
+// Phosphor BookOpenText, bold weight: the icon of the Skills section in the `@` menu.
+const BOOK_PATH =
+  "M232,44H160a43.86,43.86,0,0,0-32,13.85A43.86,43.86,0,0,0,96,44H24A12,12,0,0,0,12,56V200a12,12,0,0,0,12,12H96a20,20,0,0,1,20,20,12,12,0,0,0,24,0,20,20,0,0,1,20-20h72a12,12,0,0,0,12-12V56A12,12,0,0,0,232,44ZM96,188H36V68H96a20,20,0,0,1,20,20V192.81A43.79,43.79,0,0,0,96,188Zm124,0H160a43.71,43.71,0,0,0-20,4.83V88a20,20,0,0,1,20-20h60ZM164,96h32a12,12,0,0,1,0,24H164a12,12,0,0,1,0-24Zm44,52a12,12,0,0,1-12,12H164a12,12,0,0,1,0-24h32A12,12,0,0,1,208,148Z";
 
-/** What the host paints as tokens: the slash command at the start, and `@path` mentions. */
+/** Build the book icon that replaces the `$` of a picked skill; `at` ties it to the name piece. */
+function skillIcon(name: string, at: number): HTMLElement {
+  const box = document.createElement("span");
+  box.className =
+    "cursor-text rounded-s-[4px] bg-primary/15 text-primary ps-0.5 data-[skill-hover]:bg-primary/25";
+  box.setAttribute("aria-hidden", "true");
+  box.dataset.skillIcon = "";
+  box.dataset.skillName = name;
+  box.dataset.skillAt = String(at);
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 256 256");
+  svg.setAttribute("fill", "currentColor");
+  svg.setAttribute("class", "inline size-[1em] me-0.5 align-[-0.125em]");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", BOOK_PATH);
+  svg.append(path);
+  box.append(svg);
+  return box;
+}
+
+/** What the host paints as tokens: the slash command at the start, `@path` mentions and `$skill` picks. */
 export interface EditorPaint {
   slashLength: number;
   mentions: boolean;
+  /** Installed skill names; only these `$name` tokens get the token style. */
+  skills: readonly string[];
 }
 
 export interface RichEditorHandle {
@@ -80,7 +112,7 @@ interface RichMarkdownEditorProps {
   handleRef?: React.Ref<RichEditorHandle>;
 }
 
-/** Paint the slash command and `@path` mentions without changing the text. */
+/** Paint the slash command, `@path` mentions and `$skill` picks without changing the text. */
 function paintPlugin(paintRef: React.RefObject<EditorPaint | undefined>) {
   return new Plugin({
     props: {
@@ -92,18 +124,39 @@ function paintPlugin(paintRef: React.RefObject<EditorPaint | undefined>) {
         if (paint.slashLength > 0 && first?.isTextblock)
           decos.push(
             Decoration.inline(1, 1 + Math.min(paint.slashLength, first.content.size), {
-              class: "text-primary",
+              class: TOKEN,
             }),
           );
-        if (paint.mentions)
+        const skills = new Set(paint.skills);
+        if (paint.mentions || skills.size)
           state.doc.descendants((node, pos) => {
             if (!node.isText || node.marks.some((m) => m.type === M.code)) return;
-            for (const m of node.text!.matchAll(MENTION))
-              decos.push(
-                Decoration.inline(pos + m.index, pos + m.index + m[0].length, {
-                  class: "text-primary",
-                }),
-              );
+            if (paint.mentions)
+              for (const m of node.text!.matchAll(MENTION))
+                decos.push(
+                  Decoration.inline(pos + m.index, pos + m.index + m[0].length, {
+                    class: "text-primary",
+                  }),
+                );
+            for (const m of node.text!.matchAll(SKILL))
+              if (skills.has(m[1]!)) {
+                const at = pos + m.index;
+                // The book icon stands in for the "$"; the text keeps `$name` for the backend.
+                // `data-skill-*` lets the composer find the token for its hover card.
+                decos.push(
+                  Decoration.widget(at, () => skillIcon(m[1]!, at), {
+                    key: `skill-icon:${m[1]}:${at}`,
+                    side: -1,
+                    ignoreSelection: true,
+                  }),
+                  Decoration.inline(at, at + 1, { class: "text-[length:0px]" }),
+                  Decoration.inline(at + 1, at + m[0].length, {
+                    class: SKILL_NAME,
+                    "data-skill-name": m[1]!,
+                    "data-skill-at": String(at),
+                  }),
+                );
+              }
           });
         return DecorationSet.create(state.doc, decos);
       },
@@ -466,7 +519,7 @@ export function RichMarkdownEditor({
     view.dispatch(tr);
   }, [value]);
 
-  const paintKey = paint ? `${paint.slashLength}:${paint.mentions}` : "";
+  const paintKey = paint ? `${paint.slashLength}:${paint.mentions}:${paint.skills.join(" ")}` : "";
   React.useLayoutEffect(() => {
     paintRef.current = paint;
     const view = viewRef.current;

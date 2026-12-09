@@ -53,6 +53,7 @@ import {
   WebPagesCard,
   WorkspaceWriteCard,
 } from "./ToolResultCards";
+import { FolderRequestCard } from "./FolderRequestCard";
 import { WalletCard } from "./WalletCard";
 import { TurnCheckCard } from "./TurnCheckCard";
 import { WizardBackCard, WizardContinueCard } from "./WizardNavCard";
@@ -93,6 +94,8 @@ const ARTIFACT_RENDERER: ToolRenderer = {
 const TOOL_KINDS: Record<string, ActivityKind> = {
   delete_job_optimizations: "act",
   bulk_delete_jobs_optimizations_bulk_delete_post: "act",
+  delete_artifact: "act",
+  delete_artifacts: "act",
   rename_job_optimizations: "act",
   toggle_pin_job_optimizations: "act",
   bulk_pin_jobs_optimizations_bulk_pin_post: "act",
@@ -624,6 +627,19 @@ const RENDERERS: Record<string, ToolRenderer> = {
     summary: pathSummary,
   },
   exec_command: { summary: (call) => commandSummary(argStr(call, "cmd")) },
+  request_folder: { card: (call) => <FolderRequestCard call={call} /> },
+  use_folder: { summary: (call) => argStr(call, "path") },
+  save_secret_from_command: { summary: (call) => argStr(call, "name") },
+  delete_saved_secret: { summary: (call) => argStr(call, "name") },
+  set_secret_hosts: { summary: (call) => argStr(call, "name") },
+  delete_artifact: { summary: (call) => shortId(argStr(call, "artifact_id")) ?? "" },
+  delete_artifacts: {
+    summary: (call) => {
+      const ids = getArgs(call).artifact_ids;
+      const count = Array.isArray(ids) ? ids.length : 0;
+      return formatMsg("agent.tool.delete_artifacts.summary", { p1: String(count) });
+    },
+  },
 
   ...Object.fromEntries(
     GITHUB_TOOLS.map((tool): [string, ToolRenderer] => [

@@ -33,7 +33,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import AsyncIterator, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -58,6 +60,11 @@ from .pi_bridge import (
 from .steering import STEER_APPLIED_EVENT, SteerInbox, claim_delivery
 
 logger = logging.getLogger(__name__)
+
+# Pi runs the calls of one model reply one after another, in the model's
+# order. A tool whose check must not depend on that order reads the whole
+# reply through :func:`reply_calls`.
+_REPLY_CALLS: ContextVar[tuple[tuple[str, dict[str, Any]], ...]] = ContextVar("pi_reply_calls", default=())
 
 # How long a stopped turn holds its lock for a tool thread to see the stop.
 _TOOL_STOP_WAIT_SECONDS = 10.0
@@ -126,6 +133,38 @@ def _wire_message(message: dict[str, Any]) -> dict[str, Any] | None:
     if role == "user":
         return {"role": "user", "content": message.get("content")}
     return None
+
+
+def reply_calls() -> tuple[tuple[str, dict[str, Any]], ...]:
+    """Return every call of the model reply whose tool runs now.
+
+    Returns:
+        ``(tool name, arguments)`` for each call of the reply, in the model's
+        order, the running call included; empty outside a Pi tool call.
+    """
+    return _REPLY_CALLS.get()
+
+
+def _output_calls(output: Any) -> list[tuple[str, dict[str, Any]]]:
+    """Read the tool calls of one native ``dspy.LM`` output.
+
+    Args:
+        output: One LM output: the text, or a dict with ``tool_calls``.
+
+    Returns:
+        ``(tool name, arguments)`` for each call. Arguments that are not a
+        JSON object read as empty.
+    """
+    calls = (output.get("tool_calls") or []) if isinstance(output, dict) else []
+    parsed: list[tuple[str, dict[str, Any]]] = []
+    for index, call in enumerate(calls):
+        function = _wire_call(index, call)["function"]
+        try:
+            args = json.loads(function["arguments"])
+        except ValueError:
+            args = {}
+        parsed.append((function["name"], args if isinstance(args, dict) else {}))
+    return parsed
 
 
 async def _in_thread(func: Callable[..., Any], args: dict[str, Any]) -> Any:
@@ -214,6 +253,180 @@ def output_chunk(output: Any) -> str:
             "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls" if calls else "stop"}],
         }
     )
+
+
+def _delta_chunk(delta: dict[str, Any], finish_reason: str | None = None) -> str:
+    """Build one stream chunk that carries one delta.
+
+    Args:
+        delta: The OpenAI delta, for example a piece of thinking or of a call's arguments.
+        finish_reason: The reason the reply ends, or ``None`` while it streams.
+
+    Returns:
+        One OpenAI stream chunk as JSON.
+    """
+    return json.dumps(
+        {
+            "id": "skynet-relay",
+            "object": "chat.completion.chunk",
+            "model": "skynet-relay",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+        }
+    )
+
+
+_THOUGHT_MARKER = "[[ ## next_thought ## ]]"
+_CALLS_MARKER = "[[ ## tool_calls ## ]]"
+# Only a call whose name comes before its arguments can stream: its name
+# opens the call in Pi.
+_CALL_HEAD = re.compile(r'"name"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"args"\s*:\s*(?=\{)')
+
+
+@dataclass
+class _LiveCall:
+    """One tool call of a text-protocol reply that streams to Pi."""
+
+    name: str
+    sent: bool
+    arguments: str = ""
+    closed: bool = False
+
+
+class _LiveTextReply:
+    """Turn the text of a streaming text-protocol reply into live Pi deltas.
+
+    Claude Code shows a tool call while the model writes its input, so a long
+    artifact fills the pane as it arrives. A text-protocol reply carries its
+    calls inside the text, so this reads the thought and each call's ``args``
+    object from the growing text and hands them on as they come.
+    """
+
+    def __init__(self, call_id: Callable[[int], str], keep: Callable[[str], bool]) -> None:
+        """Start reading one reply.
+
+        Args:
+            call_id: Gives the id of the call at each index.
+            keep: Tells whether a call with this name goes to Pi.
+        """
+        self._call_id = call_id
+        self._keep = keep
+        self._text = ""
+        self._thought: int | None = None
+        self._thought_done = False
+        self._thought_sent = False
+        self._scan: int | None = None
+        self._depth = 0
+        self._in_string = False
+        self._escaped = False
+        self.calls: list[_LiveCall] = []
+
+    def feed(self, piece: str) -> list[dict[str, Any]]:
+        """Read the next piece of the reply text.
+
+        Args:
+            piece: The new text.
+
+        Returns:
+            The OpenAI deltas to send now, in order.
+        """
+        self._text += piece
+        deltas = self._thought_deltas()
+        if self._scan is None and (at := self._text.find(_CALLS_MARKER)) >= 0:
+            self._scan = at + len(_CALLS_MARKER)
+        while self._scan is not None and self._step(deltas):
+            pass
+        return deltas
+
+    def finished_calls(self) -> list[_LiveCall] | None:
+        """Return the streamed calls once the reply ends.
+
+        Returns:
+            The calls sent to Pi, or ``None`` when one of them is cut off or
+            its arguments are not a JSON object.
+        """
+        sent = [call for call in self.calls if call.sent]
+        for call in sent:
+            try:
+                if not call.closed or not isinstance(json.loads(call.arguments), dict):
+                    return None
+            except ValueError:
+                return None
+        return sent
+
+    def _thought_deltas(self) -> list[dict[str, Any]]:
+        """Return the new thought text, without the whitespace around it.
+
+        Returns:
+            Zero or one thinking delta.
+        """
+        if self._thought_done:
+            return []
+        if self._thought is None:
+            at = self._text.find(_THOUGHT_MARKER)
+            if at < 0:
+                return []
+            self._thought = at + len(_THOUGHT_MARKER)
+        end = self._text.find("[[", self._thought)
+        self._thought_done = end >= 0
+        part = self._text[self._thought : end if end >= 0 else len(self._text)]
+        # A trailing "[" may open the next marker; trailing whitespace may end the thought.
+        held = part.rstrip("[").rstrip() if end < 0 else part.rstrip()
+        if not self._thought_sent:
+            skip = len(held) - len(held.lstrip())
+            self._thought += skip
+            held = held[skip:]
+        self._thought += len(held)
+        self._thought_sent = self._thought_sent or bool(held)
+        return [{"reasoning_content": held}] if held else []
+
+    def _step(self, deltas: list[dict[str, Any]]) -> bool:
+        """Read the next call head or arguments past the scan position.
+
+        Args:
+            deltas: Gets the deltas to send.
+
+        Returns:
+            True when the step closed a call and the next one may follow.
+        """
+        assert self._scan is not None
+        open_call = self.calls[-1] if self.calls and not self.calls[-1].closed else None
+        if open_call is None:
+            head = _CALL_HEAD.search(self._text, self._scan)
+            if head is None:
+                return False
+            name = json.loads(f'"{head.group(1)}"')
+            open_call = _LiveCall(name=name, sent=self._keep(name))
+            self.calls.append(open_call)
+            self._scan = head.end()
+            if open_call.sent:
+                index = sum(call.sent for call in self.calls) - 1
+                start = {"index": index, "id": self._call_id(index), "type": "function"}
+                deltas.append({"tool_calls": [{**start, "function": {"name": name, "arguments": ""}}]})
+        end = len(self._text)
+        for position in range(self._scan, len(self._text)):
+            char = self._text[position]
+            if self._escaped:
+                self._escaped = False
+            elif self._in_string:
+                self._escaped = char == "\\"
+                self._in_string = char != '"'
+            elif char == '"':
+                self._in_string = True
+            elif char == "{":
+                self._depth += 1
+            elif char == "}":
+                self._depth -= 1
+                if self._depth == 0:
+                    end = position + 1
+                    open_call.closed = True
+                    break
+        part = self._text[self._scan : end]
+        self._scan = end
+        open_call.arguments += part
+        if open_call.sent and part:
+            index = sum(call.sent for call in self.calls) - 1
+            deltas.append({"tool_calls": [{"index": index, "function": {"arguments": part}}]})
+        return open_call.closed
 
 
 def _sliced(chunk: dict[str, Any], names: dict[int, str]) -> list[dict[str, Any]]:
@@ -362,6 +575,7 @@ class ReactOnPi:
         self._calls = 0
         self._forcing = False
         self._last_tools: list[str] = []
+        self._reply_calls: list[tuple[str, dict[str, Any]]] = []
         self._tail: list[dict[str, Any]] = []
         self._lock = asyncio.Lock()
         self.reply: str | None = None
@@ -403,6 +617,8 @@ class ReactOnPi:
                 return ToolOutcome(f"Unknown tool: {name}. You can call: {callable_tools}.", is_error=True)
             try:
                 # Gated tools block on the event loop for approvals, so they run off it.
+                # The tool thread and the coroutine it hands to the outer loop copy this context.
+                _REPLY_CALLS.set(tuple(self._reply_calls))
                 value = await _in_thread(tool, args)
             except Exception as error:
                 return ToolOutcome(
@@ -529,44 +745,23 @@ class ReactOnPi:
         messages = self._messages(tail)
         budget = _PaceBudget()
         if not self._native:
-            async for piece in _paced(await self._text_protocol_reply(messages), {}, budget):
-                yield piece
+            async for piece in self._text_protocol_reply(messages):
+                async for paced in _paced(piece, {}, budget):
+                    yield paced
             return
-        kwargs = self._call_kwargs()
-        send, receive = anyio.create_memory_object_stream[Any](max_buffer_size=1024)
         names: dict[int, str] = {}
         streamed = False
-
-        def call() -> Any:
-            """Run the LM call with its chunks sent to the relay stream.
-
-            Returns:
-                The LM's outputs.
-            """
-            with dspy.context(send_stream=send):
-                return self._lm(messages=messages, **kwargs)
-
-        async def run() -> Any:
-            """Run the call off the event loop and close the stream after it.
-
-            Returns:
-                The LM's outputs.
-            """
-            async with send:
-                return await anyio.to_thread.run_sync(call)
-
-        task = asyncio.ensure_future(run())
-        async with receive:
-            async for chunk in receive:
-                streamed = True
-                for choice in getattr(chunk, "choices", None) or []:
-                    for call_delta in getattr(choice.delta, "tool_calls", None) or []:
-                        name = getattr(call_delta.function, "name", None) if call_delta.function else None
-                        if name:
-                            names[call_delta.index or 0] = name
-                async for piece in _paced(_chunk_json(chunk), names, budget):
-                    yield piece
-        outputs = await task
+        result: list[Any] = []
+        async for chunk in self._streamed_call(messages, self._call_kwargs(), result):
+            streamed = True
+            for choice in getattr(chunk, "choices", None) or []:
+                for call_delta in getattr(choice.delta, "tool_calls", None) or []:
+                    name = getattr(call_delta.function, "name", None) if call_delta.function else None
+                    if name:
+                        names[call_delta.index or 0] = name
+            async for piece in _paced(_chunk_json(chunk), names, budget):
+                yield piece
+        (outputs,) = result
         if not streamed:
             output = outputs[0] if outputs else ""
             for index, call in enumerate((output.get("tool_calls") or []) if isinstance(output, dict) else []):
@@ -574,6 +769,7 @@ class ReactOnPi:
             async for piece in _paced(output_chunk(output), names, budget):
                 yield piece
         self._last_tools = [names[index] for index in sorted(names)]
+        self._reply_calls = _output_calls(outputs[0] if outputs else "")
 
     async def force_submit(self, final_text: str) -> None:
         """Make one ``submit`` call with the guard off after a plain-text final message.
@@ -612,28 +808,101 @@ class ReactOnPi:
         self._last_tools = [SUBMIT_TOOL]
         await self._submit(args)
 
-    async def _text_protocol_reply(self, messages: list[dict[str, Any]]) -> str:
+    async def _streamed_call(
+        self, messages: list[dict[str, Any]], kwargs: dict[str, Any], result: list[Any]
+    ) -> AsyncIterator[Any]:
+        """Make one streamed LM call off the event loop and yield its chunks as they arrive.
+
+        A streamed call keeps bytes on the wire while the model writes, so the
+        request timeout only fires when the stream goes silent, as in Claude
+        Code's and Codex's stream idle timeouts. A whole-reply call sends no
+        byte until the model ends, so a long reply hit the timeout.
+
+        Args:
+            messages: The rendered prompt.
+            kwargs: Extra LM call arguments.
+            result: Gets the LM's outputs once the call ends. A cache hit
+                streams no chunks and only fills it.
+
+        Yields:
+            LiteLLM stream chunks.
+        """
+        send, receive = anyio.create_memory_object_stream[Any](max_buffer_size=1024)
+
+        def call() -> Any:
+            """Run the LM call with its chunks sent to the relay stream.
+
+            Returns:
+                The LM's outputs.
+            """
+            with dspy.context(send_stream=send):
+                return self._lm(messages=messages, **kwargs)
+
+        async def run() -> Any:
+            """Run the call off the event loop and close the stream after it.
+
+            Returns:
+                The LM's outputs.
+            """
+            async with send:
+                return await anyio.to_thread.run_sync(call)
+
+        task = asyncio.ensure_future(run())
+        async with receive:
+            async for chunk in receive:
+                yield chunk
+        result.append(await task)
+
+    async def _text_protocol_reply(self, messages: list[dict[str, Any]]) -> AsyncIterator[str]:
         """Call a model without native tool calls and hand Pi its calls natively.
 
         The model writes DSPy's ``[[ ## tool_calls ## ]]`` text protocol, as it
-        did in the DSPy loop. A reply that does not parse is resampled with a
-        fresh ``rollout_id`` so the LM cache does not return it again.
+        did in the DSPy loop. The call streams: its thinking, its thought and
+        each call's arguments reach Pi as they arrive, so the chat and the
+        artifact pane fill in while the model writes. A reply that streamed no
+        call is parsed once it ends. When it does not parse, it is resampled
+        with a fresh ``rollout_id`` so the LM cache does not return it again.
 
         Args:
             messages: The rendered prompt.
 
-        Returns:
-            One OpenAI stream chunk with the parsed tool calls.
+        Yields:
+            Thinking and tool-call chunks as they arrive, then the last chunk.
 
         Raises:
-            AgentReplyFormatError: When no attempt yields a tool call.
+            AgentReplyFormatError: When no attempt yields a tool call, or a
+                streamed call is cut off.
         """
         field = self._adapter._get_tool_call_output_field_name(self._signature)
         attempts = PARSE_RETRY_ATTEMPTS + 1
         problem = ""
         for attempt in range(attempts):
             kwargs = {"rollout_id": attempt} if attempt else {}
-            outputs = await asyncio.to_thread(self._lm, messages=messages, **kwargs)
+            result: list[Any] = []
+            thought = False
+            live = _LiveTextReply(
+                lambda index: f"call_{self._calls}_{index}",
+                lambda name: not self._forcing or name == SUBMIT_TOOL,
+            )
+            async for chunk in self._streamed_call(messages, kwargs, result):
+                for choice in getattr(chunk, "choices", None) or []:
+                    text = getattr(choice.delta, "reasoning_content", None)
+                    if text:
+                        thought = True
+                        yield _delta_chunk({"reasoning_content": text})
+                    for delta in live.feed(getattr(choice.delta, "content", None) or ""):
+                        yield _delta_chunk(delta)
+            (outputs,) = result
+            if any(call.sent for call in live.calls):
+                # Pi already holds these calls and cannot drop them, so the
+                # streamed calls are the reply and a resample cannot replace them.
+                streamed = live.finished_calls()
+                if streamed is None:
+                    raise AgentReplyFormatError("The model stopped in the middle of a tool call")
+                self._last_tools = [call.name for call in streamed]
+                self._reply_calls = [(call.name, json.loads(call.arguments)) for call in streamed]
+                yield _delta_chunk({}, "tool_calls")
+                return
             output = outputs[0] if outputs else ""
             text = (output.get("text") if isinstance(output, dict) else output) or ""
             try:
@@ -648,6 +917,7 @@ class ReactOnPi:
                 calls = [call for call in calls if call.name == SUBMIT_TOOL]
             if calls:
                 self._last_tools = [call.name for call in calls]
+                self._reply_calls = [(call.name, dict(call.args or {})) for call in calls]
                 wire = [
                     {
                         "id": call.id or f"call_{self._calls}_{index}",
@@ -655,8 +925,10 @@ class ReactOnPi:
                     }
                     for index, call in enumerate(calls)
                 ]
-                reasoning = output.get("reasoning_content") if isinstance(output, dict) else None
-                return output_chunk({"text": "", "reasoning_content": reasoning, "tool_calls": wire})
+                # Streamed thinking already reached Pi; a cache hit's did not.
+                reasoning = None if thought or not isinstance(output, dict) else output.get("reasoning_content")
+                yield output_chunk({"text": "", "reasoning_content": reasoning, "tool_calls": wire})
+                return
             problem = "the reply has no tool call"
         raise AgentReplyFormatError(
             f"The model did not answer in the tool-call text protocol after {attempts} attempts: {problem}"

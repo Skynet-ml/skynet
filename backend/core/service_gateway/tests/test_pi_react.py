@@ -21,6 +21,7 @@ import dspy
 import httpx
 import litellm
 import pytest
+from anyio.from_thread import run as run_from_thread
 from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices, Usage
 
 from core.config import settings
@@ -1330,6 +1331,108 @@ async def test_cli_reply_hands_pi_the_model_reasoning() -> None:
     (call,) = delta["tool_calls"]
     assert call["function"]["name"] == "_lookup"
     assert json.loads(call["function"]["arguments"]) == {"name": "a"}
+
+
+class _StreamingTextLM(_TextLM):
+    """A text-protocol LM that streams its reasoning before it returns the whole reply."""
+
+    def forward(self, prompt=None, messages=None, **kwargs):
+        """Send the next reply's reasoning to the active stream, then return the reply.
+
+        Args:
+            prompt: Unused legacy prompt.
+            messages: The rendered chat messages.
+            **kwargs: Provider kwargs.
+
+        Returns:
+            An OpenAI-shaped text response.
+        """
+        reply = self._replies[0]
+        send = dspy.settings.send_stream
+        if send is not None and isinstance(reply, tuple) and reply[1]:
+            for piece in (reply[1][:4], reply[1][4:]):
+                chunk = ModelResponseStream(choices=[StreamingChoices(delta=Delta(reasoning_content=piece))])
+                run_from_thread(send.send, chunk)
+        return super().forward(prompt=prompt, messages=messages, **kwargs)
+
+
+async def test_cli_reply_streams_its_reasoning_before_the_tool_call() -> None:
+    """A text-protocol call streams, so its thinking reaches Pi piece by piece and is not sent twice."""
+    handlers, _ = _handlers(_StreamingTextLM([(_text_calls(("_lookup", {"name": "a"})), "I need a.")]))
+
+    chunks = [json.loads(chunk) async for chunk in handlers.complete({"messages": [], "tools": []})]
+
+    deltas = [chunk["choices"][0]["delta"] for chunk in chunks]
+    assert [delta.get("reasoning_content") for delta in deltas] == ["I ne", "ed a.", None]
+    (call,) = deltas[-1]["tool_calls"]
+    assert call["function"]["name"] == "_lookup"
+
+
+class _ContentStreamingLM(_TextLM):
+    """A text-protocol LM that streams its reply text in small pieces, as the CLI routes do."""
+
+    def forward(self, prompt=None, messages=None, **kwargs):
+        """Send the next reply's text to the active stream in 5-character pieces, then return the reply.
+
+        Args:
+            prompt: Unused legacy prompt.
+            messages: The rendered chat messages.
+            **kwargs: Provider kwargs.
+
+        Returns:
+            An OpenAI-shaped text response.
+        """
+        reply = self._replies[0]
+        text = reply[0] if isinstance(reply, tuple) else reply
+        send = dspy.settings.send_stream
+        if send is not None:
+            for start in range(0, len(text), 5):
+                chunk = ModelResponseStream(choices=[StreamingChoices(delta=Delta(content=text[start : start + 5]))])
+                run_from_thread(send.send, chunk)
+        return super().forward(prompt=prompt, messages=messages, **kwargs)
+
+
+async def test_cli_reply_streams_its_thought_and_call_arguments_while_the_model_writes() -> None:
+    """The thought and the call's arguments reach Pi in pieces, before the reply ends, as in Claude Code."""
+    args = {"name": "a" * 60}
+    lm = _ContentStreamingLM(["[[ ## next_thought ## ]]\nI will look it up.\n\n" + _text_calls(("_lookup", args))])
+    handlers, _ = _handlers(lm)
+
+    chunks = [json.loads(chunk) async for chunk in handlers.complete({"messages": [], "tools": []})]
+
+    deltas = [chunk["choices"][0]["delta"] for chunk in chunks]
+    thought = [delta["reasoning_content"] for delta in deltas if delta.get("reasoning_content")]
+    assert "".join(thought) == "I will look it up."
+    call_chunks = [number for number, delta in enumerate(deltas) if delta.get("tool_calls")]
+    assert len(call_chunks) > 5
+    assert call_chunks[0] > max(number for number, delta in enumerate(deltas) if delta.get("reasoning_content"))
+    (call,) = _merge(chunks)["tool_calls"]
+    assert call["function"]["name"] == "_lookup"
+    assert json.loads(call["function"]["arguments"]) == args
+    assert chunks[-1]["choices"][0] == {"index": 0, "delta": {}, "finish_reason": "tool_calls"}
+    assert len(lm.requests) == 1
+
+
+async def test_cli_reply_cut_off_inside_a_streamed_call_fails_without_a_resample() -> None:
+    """Pi cannot drop a call it already holds, so a cut-off streamed call ends the turn and is not resampled."""
+    cut = '[[ ## tool_calls ## ]]\n{"tool_calls": [{"name": "_lookup", "args": {"name": "a'
+    lm = _ContentStreamingLM([cut, _text_calls(("_lookup", {"name": "a"}))])
+    handlers, _ = _handlers(lm)
+
+    with pytest.raises(AgentReplyFormatError, match="middle of a tool call"):
+        [chunk async for chunk in handlers.complete({"messages": [], "tools": []})]
+
+    assert len(lm.requests) == 1
+
+
+async def test_cli_turn_runs_tools_and_answers_through_streamed_replies() -> None:
+    """A CLI turn on Pi runs a streamed call and submits through a streamed reply."""
+    lm = _ContentStreamingLM([_text_calls(("_lookup", {"name": "a"})), _text_calls(("submit", {_REPLY: "Done."}))])
+
+    handlers, _ = await _run(lm)
+
+    assert handlers.reply == "Done."
+    assert len(lm.requests) == 2
 
 
 async def test_cli_reply_after_a_parse_retry_hands_pi_only_the_used_reasoning() -> None:

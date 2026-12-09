@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, quote_plus, unquote_plus, urlsplit
 
 from ..config import settings
+from ..models.blackbox import secret_host_matches
 from .credential_safety import DESKTOP_LINK_TOKEN_RE, REDACTED_CREDENTIAL, credential_fragments
 from .mcp_broker import ToolCall
 from .operation_pricing import ChargePolicy, operation_quote
@@ -505,14 +506,15 @@ def host_allowed(host: str, allowed: Collection[str]) -> bool:
 
     Args:
         host: The lower-case host of the url that receives the secret.
-        allowed: The secret's ``allowed_hosts``: exact hosts, or ``*.suffix``,
-            which matches each host below the suffix but not the suffix itself.
+        allowed: The secret's ``allowed_hosts``: exact hosts, ``*.suffix``,
+            which matches each host below the suffix but not the suffix
+            itself, or ``re:`` regexes, which must match the whole host.
 
     Returns:
         Whether one entry matches; ``False`` for an empty list.
     """
     host = host.rstrip(".").lower()
-    return any(host == entry or (entry.startswith("*.") and host.endswith(entry[1:])) for entry in allowed)
+    return any(secret_host_matches(host, entry) for entry in allowed)
 
 
 def _misplaced_secret(url: str, body: bytes, names: Collection[str]) -> str | None:

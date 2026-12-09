@@ -56,6 +56,7 @@ from ...sandbox.factory import create_environment
 from ...sandbox.resources import ResourceRequest, SandboxSpec
 from ...storage.models import ChatMediaModel
 from .folder_workspace import close_workspace
+from .host_shell import stop_host_runner
 from .local_command_runner import CommandSession, LocalCommandRunner, SessionTable, clamp_yield_ms
 from .repo_browser import RepoCheckoutError
 
@@ -1033,22 +1034,7 @@ class _LocalFilesRunner(LocalCommandRunner):
         with self._files_lock:
             if self._closed:
                 return "Error: this chat was deleted, so its file workspace is closed."
-            held, new = self._load_files(set(self._copied))
-            # A file that left the chat (a delete, or an edit that dropped it) leaves the workspace too.
-            root = self.workspace.resolve()
-            for media_id in self._copied - held:
-                folder = (self.workspace / "attachments" / media_id).resolve()
-                # A command can make ``attachments`` a link; never delete outside the workspace.
-                if root in folder.parents:
-                    shutil.rmtree(folder, ignore_errors=True)
-            self._copied &= held
-            for file in new:
-                try:
-                    _write_inside(self.workspace, attachment_path(file.id, file.name), file.data)
-                except OSError:
-                    logger.warning("Could not write a chat file into %s", self.workspace, exc_info=True)
-                    continue
-                self._copied.add(file.id)
+            self._write_files()
             self._sync_repo()
             note = self._repo.take_note()
             session = self.start(cmd, workdir)
@@ -1057,6 +1043,31 @@ class _LocalFilesRunner(LocalCommandRunner):
         return note + self.collect(
             session, started=started, yield_ms=clamp_yield_ms(yield_time_ms), max_output_tokens=max_output_tokens
         )
+
+    def write_files(self) -> None:
+        """Write the chat's new files to the workspace, and remove the files that left the chat."""
+        with self._files_lock:
+            if not self._closed:
+                self._write_files()
+
+    def _write_files(self) -> None:
+        """Bring ``attachments/`` in line with the chat's files; the caller holds the files lock."""
+        held, new = self._load_files(set(self._copied))
+        # A file that left the chat (a delete, or an edit that dropped it) leaves the workspace too.
+        root = self.workspace.resolve()
+        for media_id in self._copied - held:
+            folder = (self.workspace / "attachments" / media_id).resolve()
+            # A command can make ``attachments`` a link; never delete outside the workspace.
+            if root in folder.parents:
+                shutil.rmtree(folder, ignore_errors=True)
+        self._copied &= held
+        for file in new:
+            try:
+                _write_inside(self.workspace, attachment_path(file.id, file.name), file.data)
+            except OSError:
+                logger.warning("Could not write a chat file into %s", self.workspace, exc_info=True)
+                continue
+            self._copied.add(file.id)
 
     def close(self) -> None:
         """Stop every command, delete the workspace, and write no files again."""
@@ -1112,6 +1123,23 @@ def chat_runner(engine: Any, username: str, conversation_id: str) -> CommandRunn
     if stale:
         threading.Thread(target=_close_all, args=(stale,), name="chat-sandbox-sweep", daemon=True).start()
     return runner
+
+
+def write_local_chat_files(engine: Any, username: str, conversation_id: str) -> Path:
+    """Write a Mac chat's attached files to its workspace, for a shell that runs outside it.
+
+    Args:
+        engine: The SQLAlchemy engine of ``chat_media``.
+        username: The chat's owner.
+        conversation_id: The chat.
+
+    Returns:
+        The absolute ``attachments`` folder of the chat's workspace.
+    """
+    runner = chat_runner(engine, username, conversation_id)
+    if isinstance(runner, _LocalFilesRunner):
+        runner.write_files()
+    return local_workspace(conversation_id).resolve() / "attachments"
 
 
 def held_chat_runner(conversation_id: str) -> CommandRunner | None:
@@ -1198,6 +1226,7 @@ def _close_chat(conversation_id: str, runner: CommandRunner | None) -> None:
         shutil.rmtree(local_workspace(conversation_id), ignore_errors=True)
     # A setup chat's folder copy (SKY-997) goes with the chat.
     close_workspace(conversation_id)
+    stop_host_runner(conversation_id)
 
 
 def charge_chat_sandbox(engine: Any, username: str, runner: CommandRunner, *, settlement_key: str) -> int:
@@ -1361,6 +1390,8 @@ __all__: Iterable[str] = (
     "chat_runner",
     "command_tools",
     "held_chat_runner",
+    "local_workspace",
     "rewrite_paths",
     "stop_chat_runner",
+    "write_local_chat_files",
 )

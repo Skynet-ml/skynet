@@ -428,6 +428,16 @@ class LocalCommandRunner(SessionTable):
             "PYTHONDONTWRITEBYTECODE": "1",
         }
 
+    def unavailable(self) -> str | None:
+        """Return why commands cannot run on this machine, or None.
+
+        Returns:
+            The error text when macOS ``sandbox-exec`` is missing; None otherwise.
+        """
+        if sys.platform != "darwin" or not SANDBOX_EXEC.exists():
+            return "Error: commands need macOS sandbox-exec, and this machine has none."
+        return None
+
     def _argv(self, cmd: str) -> list[str]:
         """Wrap a shell command in the chat's ``sandbox-exec`` profile.
 
@@ -499,11 +509,11 @@ class LocalCommandRunner(SessionTable):
         Returns:
             The command's session, or the error text when it cannot start.
         """
+        if (problem := self.unavailable()) is not None:
+            return problem
         cwd = self._workdir(workdir)
         if cwd is None or not cwd.is_dir():
             return "Error: the workdir must stay inside the workspace and exist."
-        if sys.platform != "darwin" or not SANDBOX_EXEC.exists():
-            return "Error: commands need macOS sandbox-exec, and this machine has none."
         session = self.open()
         try:
             session.process = subprocess.Popen(

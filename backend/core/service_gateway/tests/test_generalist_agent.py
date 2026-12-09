@@ -7,7 +7,7 @@ import json
 import re
 import threading
 from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -37,6 +37,7 @@ from core.api.routers.artifact_library import LibrarySaveRequest, create_artifac
 from core.api.routers.artifacts import ArtifactCreateRequest, create_artifacts_router
 from core.api.routers.setup_draft import SETUP_DRAFT_WRITE_TOOLS
 from core.config import settings
+from core.local.picked_folders import is_picked
 from core.service_gateway.agents import connector_tools, docs_tools, pi_bridge, pi_react, web_tools
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.code import AgentStoppedError, _agent_error_payload
@@ -59,6 +60,7 @@ from core.service_gateway.agents.generalist import (
     ApprovalRegistry,
     ThinkingSummaries,
     ThinkingTrail,
+    TrustMode,
     WizardState,
     _clean_summary,
     _history_from_chat,
@@ -83,6 +85,9 @@ from core.service_gateway.agents.generalist import (
     validate_wizard_screen,
 )
 from core.service_gateway.agents.github_mcp import tool_from_mcp
+from core.service_gateway.agents.host_shell import HostCommandRunner
+from core.service_gateway.agents.secret_import import checked_save_hosts
+from core.service_gateway.agents.secret_manage import checked_secret_hosts
 from core.service_gateway.agents.tool_output import FLUSH_SECONDS, TOOL_OUTPUT_EVENT, ToolOutputStream, tool_stream
 from core.service_gateway.agents.workspace_tools import FOLDER_SHELL_TOOLS
 from core.service_gateway.artifacts import runtime as artifact_runtime
@@ -2185,6 +2190,249 @@ def _make_fake_tool(name: str, return_value: Any = "ok") -> dspy.Tool:
     return dspy.Tool(func=func, name=name, desc="test tool", args={}, arg_types={}, arg_desc={})
 
 
+async def _pending_or_result(
+    tool_name: str, trust_mode: TrustMode, flag: _TurnAuthoringFlag, **kwargs: Any
+) -> dict[str, Any] | str:
+    """Call a wrapped fake tool and return its approval card, or its result when no card shows.
+
+    Args:
+        tool_name: The tool name.
+        trust_mode: The chat's trust mode.
+        flag: The turn's flag, with its chat rules and checks.
+        **kwargs: The call's arguments.
+
+    Returns:
+        The ``pending_approval`` data, or the tool result.
+    """
+    events: list[dict] = []
+    tool = _wrap_tool_with_approval(
+        _make_fake_tool(tool_name, return_value="ran"),
+        trust_mode=trust_mode,
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        authoring_flag=flag,
+    )
+    call = asyncio.ensure_future(cast(Any, tool.func)._async_body(**kwargs))
+    for _ in range(200):
+        if call.done():
+            return call.result()
+        if pending := next((e["data"] for e in events if e["event"] == "pending_approval"), None):
+            call.cancel()
+            with suppress(asyncio.CancelledError):
+                await call
+            return pending
+        await asyncio.sleep(0.01)
+    raise AssertionError("the call neither ran nor asked")
+
+
+async def test_use_folder_asks_in_every_trust_mode_and_no_chat_rule_covers_it(tmp_path: Path) -> None:
+    """use_folder shows its card in Yolo too, and an earlier "allow for this chat" does not skip it.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+    """
+    project = tmp_path / "project"
+    project.mkdir()
+    flag = _TurnAuthoringFlag()
+    flag.chat_allowed = {"use_folder"}
+    modes: tuple[TrustMode, ...] = ("ask", "auto_safe", "yolo")
+    for mode in modes:
+        pending = await _pending_or_result("use_folder", mode, flag, path=str(project), reason="r")
+        assert isinstance(pending, dict)
+        assert pending["chat_rule"] is False
+        assert pending["arguments"]["path"] == str(project.resolve())
+
+
+async def test_use_folder_refuses_a_moved_or_hidden_folder_before_its_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A link, a '..', ~/Library or a hidden home folder gets a refusal and no card, so the card shows the granted folder.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Pytest's patcher.
+    """
+    home = tmp_path / "home"
+    for name in ("project", "other", "Library/Keychains", ".ssh"):
+        (home / name).mkdir(parents=True)
+    (home / "link").symlink_to(home / "other")
+    monkeypatch.setenv("HOME", str(home))
+    flag = _TurnAuthoringFlag()
+    for path in (home / "link", f"{home}/project/../other", home / "Library" / "Keychains", home / ".ssh"):
+        result = await _pending_or_result("use_folder", "yolo", flag, path=str(path), reason="r")
+        assert isinstance(result, str), path
+        assert result.startswith("Error:"), result
+
+
+async def test_a_chat_rule_does_not_cover_the_host_shell() -> None:
+    """With the Mac host runner on, a chat rule for exec_command or write_stdin does not skip the card."""
+    for name in ("exec_command", "write_stdin"):
+        flag = _TurnAuthoringFlag()
+        flag.chat_allowed = {name}
+        assert await _pending_or_result(name, "ask", flag) == "ran"
+        flag.no_chat_rule = {"exec_command", "write_stdin"}
+        pending = await _pending_or_result(name, "ask", flag)
+        assert isinstance(pending, dict)
+        assert pending["chat_rule"] is False
+
+
+async def test_auto_safe_with_no_review_asks_for_host_commands_and_secret_changes() -> None:
+    """With no auto-review (the Mac app, BYOK), Auto-safe asks for a Mac command or a secret change.
+
+    The Mac host shell adds exec_command and write_stdin for its turn. A web
+    chat's sandboxed command still runs with no card, and a turn with a review
+    sends these tools to the review.
+    """
+    calls: dict[str, dict[str, Any]] = {
+        "exec_command": {"cmd": "ls"},
+        "write_stdin": {"session_id": 1, "chars": "y"},
+        "save_secret_from_command": {"name": "K", "command": "op read x"},
+        "delete_saved_secret": {"name": "K"},
+        "set_secret_hosts": {"name": "K", "hosts": []},
+    }
+    web = _TurnAuthoringFlag()
+    assert await _pending_or_result("exec_command", "auto_safe", web, cmd="ls") == "ran"
+    for name, kwargs in calls.items():
+        flag = _TurnAuthoringFlag()
+        # As the turn sets them for a Mac chat with a host shell and the saved-secret tools.
+        flag.no_chat_rule |= {"exec_command", "write_stdin"}
+        flag.ask_without_review |= {"exec_command", "write_stdin"}
+        flag.secret_save_hosts = lambda _arguments: ()
+        flag.secret_current_hosts = lambda _arguments: ()
+        assert flag.auto_review is None
+        pending = await _pending_or_result(name, "auto_safe", flag, **kwargs)
+        assert isinstance(pending, dict), name
+        assert pending["tool"] == name
+        assert "auto_review" not in pending
+        assert await _pending_or_result(name, "yolo", flag, **kwargs) == "ran"
+        reviewer = _CountingReviewer()
+        flag.auto_review = cast(Any, reviewer)
+        assert isinstance(await _pending_or_result(name, "auto_safe", flag, **kwargs), dict)
+        assert reviewer.reviewed == [name]
+
+
+async def test_set_secret_hosts_asks_in_yolo_only_when_it_adds_a_host() -> None:
+    """A new host for a saved secret needs the user in every mode; removing hosts stays automatic."""
+    flag = _TurnAuthoringFlag()
+    flag.secret_current_hosts = lambda arguments: ("a.example.com",)
+    pending = await _pending_or_result(
+        "set_secret_hosts", "yolo", flag, name="K", hosts=["a.example.com", "new.example.com"]
+    )
+    assert isinstance(pending, dict)
+    assert pending["tool"] == "set_secret_hosts"
+    assert await _pending_or_result("set_secret_hosts", "yolo", flag, name="K", hosts=[]) == "ran"
+    flag.secret_current_hosts = None
+    assert isinstance(await _pending_or_result("set_secret_hosts", "yolo", flag, name="K", hosts=[]), dict)
+
+
+async def test_set_secret_hosts_runs_with_the_hosts_that_its_gate_read() -> None:
+    """The gate hands the hosts it read to the host change, and clears them when the call ends."""
+    seen: list[tuple[str, ...] | None] = []
+
+    async def set_hosts(**_kwargs: Any) -> str:
+        """Record the hosts that the host change sees.
+
+        Returns:
+            A fixed result.
+        """
+        seen.append(checked_secret_hosts.get())
+        return "ran"
+
+    flag = _TurnAuthoringFlag()
+    flag.secret_current_hosts = lambda _arguments: ("a.example.com",)
+    tool = _wrap_tool_with_approval(
+        dspy.Tool(func=set_hosts, name="set_secret_hosts", desc="test tool", args={}, arg_types={}, arg_desc={}),
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        outer_loop=asyncio.get_running_loop(),
+        authoring_flag=flag,
+    )
+    assert await cast(Any, tool.func)._async_body(name="K", hosts=[]) == "ran"
+    assert seen == [("a.example.com",)]
+    assert checked_secret_hosts.get() is None
+
+
+async def test_a_write_stdin_poll_skips_the_auto_safe_card_and_review() -> None:
+    """A write_stdin call with no input only reads output, so Auto-safe runs it; input and Ask mode still ask."""
+    flag = _TurnAuthoringFlag()
+    # As the turn sets them for a Mac chat with a host shell.
+    flag.no_chat_rule |= {"exec_command", "write_stdin"}
+    flag.ask_without_review |= {"exec_command", "write_stdin"}
+    assert await _pending_or_result("write_stdin", "auto_safe", flag, session_id=1) == "ran"
+    assert await _pending_or_result("write_stdin", "auto_safe", flag, session_id=1, chars="") == "ran"
+    assert isinstance(await _pending_or_result("write_stdin", "auto_safe", flag, session_id=1, chars="y"), dict)
+    assert isinstance(await _pending_or_result("write_stdin", "ask", flag, session_id=1), dict)
+    reviewer = _CountingReviewer()
+    flag.auto_review = cast(Any, reviewer)
+    assert await _pending_or_result("write_stdin", "auto_safe", flag, session_id=1) == "ran"
+    assert reviewer.reviewed == []
+
+
+async def test_save_secret_from_command_asks_in_yolo_when_its_value_reaches_a_host() -> None:
+    """A command save asks in every mode when its value goes to a current or a new host, as set_secret_hosts does."""
+    seen: list[dict] = []
+    hosts: dict[str, tuple[str, ...]] = {"K": ("a.example.com",)}
+
+    def save_hosts(arguments: dict) -> tuple[str, ...]:
+        """Record the call and name the hosts that the saved value reaches.
+
+        Args:
+            arguments: The call's arguments.
+
+        Returns:
+            The secret's current hosts and the call's host.
+        """
+        seen.append(arguments)
+        return tuple(dict.fromkeys([*hosts.get(arguments["name"], ()), *filter(None, [arguments.get("host")])]))
+
+    flag = _TurnAuthoringFlag()
+    flag.secret_save_hosts = save_hosts
+    pending = await _pending_or_result("save_secret_from_command", "yolo", flag, name="K", command="op read x")
+    assert isinstance(pending, dict)
+    assert pending["tool"] == "save_secret_from_command"
+    assert pending["arguments"]["hosts"] == ["a.example.com"]
+    assert seen == [{"name": "K", "command": "op read x"}]
+    pending = await _pending_or_result(
+        "save_secret_from_command", "yolo", flag, name="NEW", command="op read x", host="new.example.com"
+    )
+    assert isinstance(pending, dict)
+    assert pending["arguments"]["hosts"] == ["new.example.com"]
+    assert await _pending_or_result("save_secret_from_command", "yolo", flag, name="NEW", command="op read x") == "ran"
+    flag.secret_save_hosts = None
+    pending = await _pending_or_result("save_secret_from_command", "yolo", flag, name="NEW", command="op read x")
+    assert isinstance(pending, dict)
+
+
+async def test_a_command_save_runs_with_the_hosts_that_its_gate_checked() -> None:
+    """The gate hands its checked host list to the save, and clears it when the call ends."""
+    seen: list[tuple[str, ...] | None] = []
+
+    async def save(**_kwargs: Any) -> str:
+        """Record the checked hosts that the save sees.
+
+        Returns:
+            A fixed result.
+        """
+        seen.append(checked_save_hosts.get())
+        return "ran"
+
+    flag = _TurnAuthoringFlag()
+    flag.secret_save_hosts = lambda _arguments: ()
+    tool = _wrap_tool_with_approval(
+        dspy.Tool(func=save, name="save_secret_from_command", desc="test tool", args={}, arg_types={}, arg_desc={}),
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        outer_loop=asyncio.get_running_loop(),
+        authoring_flag=flag,
+    )
+    assert await cast(Any, tool.func)._async_body(name="K", command="op read x") == "ran"
+    assert seen == [()]
+    assert checked_save_hosts.get() is None
+
+
 async def test_a_stopped_pi_turn_ends_an_approval_wait_in_its_tool_thread() -> None:
     """When the Pi turn stops, the tool thread cancels the call waiting for approval and gives up."""
     events: list[dict] = []
@@ -3108,6 +3356,260 @@ async def test_stored_chat_turn_offers_send_feedback_and_stores_one_report(monke
     )
 
 
+async def test_a_mac_chat_on_a_picked_folder_asks_then_runs_a_host_command(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Mac plain chat runs exec_command in the picked folder after an Ask-mode card, and streams its output."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    (tmp_path / "marker.txt").write_text("here")
+    monkeypatch.setattr(generalist_module, "host_runner", lambda _conv, path: HostCommandRunner(Path(path)))
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="c1", username="bob", title="t"))
+        session.add(AgentMessageModel(conversation_id="c1", role="user", content="list the folder"))
+        session.commit()
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield an empty fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession([])
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    lm = _ScriptedLM([("exec_command", {"cmd": "ls"}), ("submit", {"assistant_message": "Done."})])
+    registry = ApprovalRegistry()
+    events: list[dict] = []
+    turn = asyncio.create_task(
+        generalist_module._drive_generalist_agent(
+            mcp_url="http://unused/mcp/",
+            wizard_state={"repo_provider": "local", "repo_path": str(tmp_path)},
+            chat_history=[],
+            user_message="list the folder",
+            trust_mode="ask",
+            registry=registry,
+            emit=events.append,
+            lm=lm,
+            reply_language="English",
+            feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+        )
+    )
+    for _ in range(500):
+        await asyncio.sleep(0.01)
+        if pending := next((e for e in events if e["event"] == "pending_approval"), None):
+            break
+    assert pending is not None
+    assert pending["data"]["tool"] == "exec_command"
+    assert registry.resolve(pending["data"]["id"], True) is True
+
+    assert await turn == "Done."
+    assert {"exec_command", "write_stdin"} <= set(events[0]["data"]["allowed_tools"])
+    [end] = [e["data"] for e in events if e["event"] == "tool_end" and e["data"]["tool"] == "exec_command"]
+    assert end["status"] == "ok"
+    assert "Process exited with code 0" in end["result"]
+    assert "marker.txt" in end["result"]
+    streamed = "".join(e["data"]["chunk"] for e in events if e["event"] == TOOL_OUTPUT_EVENT)
+    assert "marker.txt" in streamed
+
+
+@pytest.mark.parametrize("scratch_shell", [False, True])
+async def test_a_mac_chat_with_no_folder_gets_the_folder_tools_and_a_shell_only_when_the_switch_is_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scratch_shell: bool
+) -> None:
+    """A Mac plain chat with no folder asks for one with no approval, and has a scratch shell only when it is on.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+        tmp_path: Pytest's temporary directory.
+        scratch_shell: The value of ``SCRATCH_SHELL_ENABLED``.
+    """
+    monkeypatch.setattr(generalist_module, "SCRATCH_SHELL_ENABLED", scratch_shell)
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="c1", username="bob", title="t"))
+        session.add(AgentMessageModel(conversation_id="c1", role="user", content="run gcloud"))
+        session.commit()
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield an empty fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession([])
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    lm = _ScriptedLM(
+        [("request_folder", {"reason": "to run gcloud"}), ("submit", {"assistant_message": "Pick a folder."})]
+    )
+    events: list[dict] = []
+    reply = await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state={},
+        chat_history=[],
+        user_message="run gcloud",
+        trust_mode="ask",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        lm=lm,
+        reply_language="English",
+        feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+    )
+
+    assert reply == "Pick a folder."
+    allowed = set(events[0]["data"]["allowed_tools"])
+    shell_tools = {"exec_command", "write_stdin", "save_secret_from_command"}
+    assert "request_folder" in allowed
+    assert (shell_tools <= allowed) is scratch_shell
+    assert scratch_shell or not shell_tools & allowed
+    assert "use_folder" not in allowed
+    assert not [e for e in events if e["event"] == "pending_approval"]
+    [end] = [e["data"] for e in events if e["event"] == "tool_end" and e["data"]["tool"] == "request_folder"]
+    assert end["status"] == "ok"
+    prompt = str(lm.requests[0]["messages"])
+    assert "call request_folder" in prompt
+    assert ("Folder: this chat has no folder of the user" in prompt) is scratch_shell
+    assert ("Commands: this chat has no shell" in prompt) is not scratch_shell
+    assert (tmp_path / "chat-workspaces" / "c1" / "shell").is_dir() is scratch_shell
+
+
+async def test_a_mac_chat_on_a_picked_folder_can_move_to_a_new_folder_by_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Mac chat that has a folder gets use_folder for a new folder, but no folder picker."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+    monkeypatch.setattr(generalist_module, "host_runner", lambda _conv, path: HostCommandRunner(Path(path)))
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="c1", username="bob", title="t"))
+        session.add(AgentMessageModel(conversation_id="c1", role="user", content="hi"))
+        session.commit()
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield an empty fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession([])
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    events: list[dict] = []
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state={"repo_provider": "local", "repo_path": str(tmp_path)},
+        chat_history=[],
+        user_message="hi",
+        trust_mode="ask",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        lm=_ScriptedLM([("submit", {"assistant_message": "Hi."})]),
+        reply_language="English",
+        feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+        change_environment=lambda raw: {"workspace": raw},
+    )
+
+    allowed = set(events[0]["data"]["allowed_tools"])
+    assert {"use_folder", "set_environment"} <= allowed
+    assert "request_folder" not in allowed
+
+
+async def test_use_folder_asks_in_ask_mode_then_records_and_binds_the_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An approved use_folder call adds the folder to the picked list and stores it as the chat's environment."""
+    state_dir = tmp_path / "state"
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(state_dir))
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="c1", username="bob", title="t"))
+        session.add(AgentMessageModel(conversation_id="c1", role="user", content="fix my project"))
+        session.commit()
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield an empty fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession([])
+
+    stored: list[dict | None] = []
+
+    def change(raw: dict | None) -> dict:
+        """Record the new binding as the chat's environment.
+
+        Args:
+            raw: The new binding.
+
+        Returns:
+            The stored workspace.
+        """
+        stored.append(raw)
+        return {"workspace": raw}
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    lm = _ScriptedLM(
+        [
+            ("use_folder", {"path": str(project), "reason": "to fix the project"}),
+            ("submit", {"assistant_message": "Done."}),
+        ]
+    )
+    registry = ApprovalRegistry()
+    events: list[dict] = []
+    turn = asyncio.create_task(
+        generalist_module._drive_generalist_agent(
+            mcp_url="http://unused/mcp/",
+            wizard_state={},
+            chat_history=[],
+            user_message="fix my project",
+            trust_mode="ask",
+            registry=registry,
+            emit=events.append,
+            lm=lm,
+            reply_language="English",
+            feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+            change_environment=change,
+        )
+    )
+    for _ in range(500):
+        await asyncio.sleep(0.01)
+        if pending := next((e for e in events if e["event"] == "pending_approval"), None):
+            break
+    assert pending is not None
+    assert pending["data"]["tool"] == "use_folder"
+    assert registry.resolve(pending["data"]["id"], True) is True
+
+    assert await turn == "Done."
+    assert is_picked(str(project), str(state_dir))
+    assert stored
+    assert stored[-1] is not None
+    assert stored[-1]["repo_path"] == str(project.resolve())
+
+
 def _linked_chat(monkeypatch: pytest.MonkeyPatch) -> FeedbackTarget:
     """Store a chat for bob, who linked Hugging Face, while eve linked Google Drive.
 
@@ -3937,6 +4439,7 @@ _ARTIFACT_NAMES = {
     "update_artifact",
     "get_artifact",
     "list_artifacts",
+    "delete_artifact",
     "job_start",
     "job_stop",
     "job_list",
@@ -3947,8 +4450,8 @@ _ARTIFACT_NAMES = {
     "ui_library_save",
     "ui_library_update",
 }
-# The artifact routes the agent does not get in SKY-1047.
-_UNGIVEN_ARTIFACT_NAMES = {"list_artifact_versions", "get_artifact_version", "delete_artifact"}
+# The artifact routes the agent does not get in SKY-1047. The delete route is given since the user asked for it.
+_UNGIVEN_ARTIFACT_NAMES = {"list_artifact_versions", "get_artifact_version", "rename_artifact"}
 
 
 def test_chat_gets_the_artifact_tools() -> None:

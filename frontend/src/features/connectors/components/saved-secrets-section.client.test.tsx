@@ -31,7 +31,8 @@ Object.assign(globalThis, {
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
-(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ = buildActiveCatalog("en");
+(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
+  buildActiveCatalog("en");
 
 let saved: SavedSecret[] = [];
 const puts: Array<{ name: string; value: string; allowed_hosts: unknown }> = [];
@@ -39,7 +40,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const path = new URL(String(input), "https://api.example.test").pathname;
   const method = init?.method ?? "GET";
   const json = (body: unknown) =>
-    new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
   if (path === "/secrets" && method === "GET") return json({ secrets: saved });
   if (path === "/secrets" && method === "PUT") {
     const body = JSON.parse(String(init?.body));
@@ -56,7 +60,10 @@ after(() => dom.window.close());
 
 /** Type into a React input the way a user does. */
 function type(input: HTMLInputElement, text: string) {
-  const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!;
+  const setter = Object.getOwnPropertyDescriptor(
+    dom.window.HTMLInputElement.prototype,
+    "value",
+  )!.set!;
   setter.call(input, text);
   input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
 }
@@ -144,8 +151,14 @@ void test("a host that is not a host name disables Save (SKY-994)", async () => 
   }
 });
 
-void test("Edit fills the name and host, and saving replaces that host (SKY-1024)", async () => {
-  saved = [{ id: "s-1", name: "MAPS_KEY", allowed_hosts: ["maps.googleapis.com", "*.example.com"] } as SavedSecret];
+void test("Edit fills the name and every host, and saving replaces the hosts", async () => {
+  saved = [
+    {
+      id: "s-1",
+      name: "MAPS_KEY",
+      allowed_hosts: ["maps.googleapis.com", "*.example.com"],
+    } as SavedSecret,
+  ];
   puts.length = 0;
   const { container, field, unmount } = await mount();
   try {
@@ -153,13 +166,15 @@ void test("Edit fills the name and host, and saving replaces that host (SKY-1024
     assert.equal(container.querySelector("form"), null);
     await React.act(async () => button(container, "Edit MAPS_KEY").click());
     assert.equal(field("saved-secret-name").value, "MAPS_KEY");
-    assert.equal(field("saved-secret-host").value, "maps.googleapis.com");
+    assert.equal(field("saved-secret-host").value, "maps.googleapis.com, *.example.com");
     assert.equal(field("saved-secret-value").value, "");
     await React.act(async () => {
       type(field("saved-secret-value"), "new-value");
-      type(field("saved-secret-host"), "*.api.example.com");
+      type(field("saved-secret-host"), "*.example.com, *.api.example.com");
     });
-    await React.act(async () => container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+    await React.act(async () =>
+      container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click(),
+    );
     assert.deepEqual(puts[0], {
       name: "MAPS_KEY",
       value: "new-value",
@@ -176,7 +191,14 @@ void test("a wide host such as *.com disables Save (SKY-1024)", async () => {
   puts.length = 0;
   const { field, save, unmount } = await mount();
   try {
-    for (const host of ["*", "*.com", "localhost", "api\\d+\\.example\\.com"]) {
+    for (const host of [
+      "*",
+      "*.com",
+      "localhost",
+      "api\\d+\\.example\\.com",
+      "re:.*",
+      "api.example.com, *.com",
+    ]) {
       await React.act(async () => {
         type(field("saved-secret-name"), "MAPS_KEY");
         type(field("saved-secret-value"), "test-value");
@@ -184,6 +206,102 @@ void test("a wide host such as *.com disables Save (SKY-1024)", async () => {
       });
       assert.equal(save.disabled, true, host);
     }
+  } finally {
+    await unmount();
+  }
+});
+
+void test("several hosts and a regex save as one list", async () => {
+  saved = [];
+  puts.length = 0;
+  const { field, save, unmount } = await mount();
+  try {
+    await React.act(async () => {
+      type(field("saved-secret-name"), "API_KEY");
+      type(field("saved-secret-value"), "test-value");
+      type(field("saved-secret-host"), "Maps.GoogleAPIs.com, re:(eu|us)-api\\.example\\.com");
+    });
+    assert.equal(save.disabled, false);
+    await React.act(async () => save.click());
+    assert.deepEqual(puts[0]!.allowed_hosts, [
+      "maps.googleapis.com",
+      "re:(eu|us)-api\\.example\\.com",
+    ]);
+  } finally {
+    await unmount();
+  }
+});
+
+void test("Edit marks the row, and the host hint sits in a popover button and the input's description", async () => {
+  saved = [{ id: "s-1", name: "MAPS_KEY", allowed_hosts: ["maps.googleapis.com"] } as SavedSecret];
+  puts.length = 0;
+  const { container, field, unmount } = await mount();
+  try {
+    const row = () => button(container, "Edit MAPS_KEY").closest("li")!;
+    assert.equal(row().classList.contains("bg-muted/60"), false);
+    await React.act(async () => button(container, "Edit MAPS_KEY").click());
+    assert.equal(row().classList.contains("bg-muted/60"), true);
+    button(container, "About hosts");
+    const hint = container.querySelector("#saved-secret-host-hint");
+    assert.ok(hint);
+    assert.ok(hint.classList.contains("sr-only"));
+    assert.match(hint.textContent ?? "", /only to these hosts/);
+    assert.equal(
+      field("saved-secret-host")
+        .getAttribute("aria-describedby")
+        ?.includes("saved-secret-host-hint"),
+      true,
+    );
+  } finally {
+    await unmount();
+  }
+});
+
+/** Send a pointer event the way a mouse or a finger does. */
+function pointer(
+  target: Element,
+  type: "pointerover" | "pointerout",
+  pointerType: string,
+  relatedTarget: Element | null,
+) {
+  const event = new dom.window.MouseEvent(type, { bubbles: true, relatedTarget });
+  Object.defineProperty(event, "pointerType", { value: pointerType });
+  target.dispatchEvent(event);
+}
+
+void test("the host popover opens on mouse hover, a click pins or unpins it, a touch hover does nothing, and focus stays", async () => {
+  saved = [];
+  const { container, field, unmount } = await mount();
+  try {
+    const info = button(container, "About hosts");
+    const shown = () =>
+      document.body.textContent?.includes("only to these hosts") &&
+      !!document.querySelector("[data-radix-popper-content-wrapper]");
+    field("saved-secret-host").focus();
+    await React.act(async () => pointer(info, "pointerover", "touch", null));
+    assert.equal(shown(), false);
+    await React.act(async () => pointer(info, "pointerover", "mouse", null));
+    assert.equal(shown(), true);
+    await React.act(async () => pointer(info, "pointerout", "mouse", field("saved-secret-host")));
+    // Radix moves focus on close in a timer after the content unmounts, so wait for it.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(shown(), false);
+    assert.equal(
+      document.activeElement === field("saved-secret-host"),
+      true,
+      "focus left the host field",
+    );
+    // A click after a hover pins the hint: the mouse can leave and the hint stays.
+    await React.act(async () => pointer(info, "pointerover", "mouse", null));
+    await React.act(async () => info.click());
+    await React.act(async () => pointer(info, "pointerout", "mouse", field("saved-secret-host")));
+    assert.equal(shown(), true);
+    // A second click (also a keyboard press) closes it.
+    await React.act(async () => info.click());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(shown(), false);
+    await React.act(async () => info.click());
+    assert.equal(shown(), true);
   } finally {
     await unmount();
   }
