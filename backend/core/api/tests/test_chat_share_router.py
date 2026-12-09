@@ -7,7 +7,11 @@ share with.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import asyncio
+import contextlib
+import json
+import threading
+from collections.abc import AsyncIterator, MutableMapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -733,3 +737,352 @@ def test_editor_edit_or_regenerate_keeps_the_owner_history(
             select(AgentMessageModel.content).where(AgentMessageModel.conversation_id == chat_id)
         ).all()
     assert contents == ["hi", "hello"]
+
+
+def _activity(store: _MemStore, chat_id: str) -> tuple[str | None, datetime | None]:
+    """Read a chat's activity state and heartbeat.
+
+    Args:
+        store: Backing store.
+        chat_id: The chat.
+
+    Returns:
+        ``(activity, activity_at)``; SQLite drops the time zone.
+    """
+    with Session(store.engine) as session:
+        row = session.get(AgentConversationModel, chat_id)
+        assert row is not None
+        return row.activity, row.activity_at
+
+
+def _set_question(store: _MemStore, chat_id: str) -> datetime:
+    """Store an old ``question`` state, which a released claim must put back.
+
+    Args:
+        store: Backing store.
+        chat_id: The chat.
+
+    Returns:
+        The stored heartbeat.
+    """
+    asked = datetime.now(UTC) - timedelta(minutes=5)
+    with Session(store.engine) as session:
+        session.execute(
+            update(AgentConversationModel)
+            .where(AgentConversationModel.id == chat_id)
+            .values(activity="question", activity_at=asked)
+        )
+        session.commit()
+    return asked
+
+
+@pytest.mark.parametrize("role", ["viewer", None])
+def test_a_caller_who_may_not_continue_marks_nothing(
+    agent_turns: list[dict[str, Any]], stopped_runners: list[str], role: str | None
+) -> None:
+    """A viewer's or a stranger's turn gets 403, writes no mark and does not block a transfer.
+
+    Args:
+        agent_turns: The agent runs.
+        stopped_runners: The chats whose sandbox the router stopped.
+        role: The caller's grant; ``None`` for a stranger.
+    """
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice = _client(store, _ALICE)
+    if role is not None:
+        alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "carol", "role": role})
+    with pytest.raises(DomainError) as refused:
+        _turn_owner(store, chat_id, "carol", False)
+    assert refused.value.status_code == 403
+    body = {"user_message": "next", "chat_history": [], "wizard_state": {}, "conversation_id": chat_id}
+    resp = _agent_client(store, _CAROL).post("/optimizations/generalist-agent", json=body)
+    assert resp.status_code == 403
+    assert resp.json()["code"] == "agent.conversation.forbidden"
+    assert agent_turns == []
+    assert _activity(store, chat_id) == (None, None)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
+    assert alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"}).status_code == 200
+    assert stopped_runners == [chat_id]
+
+
+@pytest.mark.parametrize("status", [403, 422])
+def test_a_turn_refused_after_its_claim_puts_the_activity_back(
+    agent_turns: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """A turn that model routing refuses after the claim puts back the old state, so a transfer passes.
+
+    Args:
+        agent_turns: The agent runs.
+        monkeypatch: Pytest monkeypatch fixture.
+        status: The refusal's status.
+    """
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice = _client(store, _ALICE)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
+    asked = _set_question(store, chat_id)
+
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        """Refuse the turn's model.
+
+        Args:
+            *_args: The routing arguments.
+            **_kwargs: The routing options.
+
+        Raises:
+            DomainError: Always.
+        """
+        raise DomainError("models.refused", status=status)
+
+    monkeypatch.setattr(agent_mod, "route_agent_model", refuse)
+    body = {"user_message": "next", "chat_history": [], "wizard_state": {}, "conversation_id": chat_id}
+    resp = _agent_client(store, _ALICE).post("/optimizations/generalist-agent", json=body)
+    assert resp.status_code == status
+    assert agent_turns == []
+    assert _activity(store, chat_id) == ("question", asked.replace(tzinfo=None))
+    assert alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"}).status_code == 200
+
+
+def test_a_turn_whose_save_fails_puts_the_activity_back(
+    agent_turns: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn that runs unsaved after a failed save puts back the old state before it streams.
+
+    Args:
+        agent_turns: The agent runs.
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    store = _MemStore()
+    chat_id = _chat(store)
+    asked = _set_question(store, chat_id)
+
+    def fail(*_args: Any, **_kwargs: Any) -> int:
+        """Fail the user turn's save.
+
+        Args:
+            *_args: The save's arguments.
+            **_kwargs: The save's options.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(agent_mod, "_persist_user_turn", fail)
+    body = {"user_message": "next", "chat_history": [], "wizard_state": {}, "conversation_id": chat_id}
+    resp = _agent_client(store, _ALICE).post("/optimizations/generalist-agent", json=body)
+    assert resp.status_code == 200, resp.text
+    assert "conversation_meta" not in resp.text
+    assert len(agent_turns) == 1
+    assert _activity(store, chat_id) == ("question", asked.replace(tzinfo=None))
+
+
+async def test_a_running_turn_takes_its_mark_back_after_a_failed_later_claim(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A later claim that stops early hands the row back, and the running turn keeps its heartbeat and end state.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.02)
+    monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
+    # SQLite ignores the claim's row lock, which on Postgres orders the claim
+    # after any heartbeat write in flight; this lock stands in for it. It also
+    # covers every read: the threads share one SQLite connection, so a read's
+    # rollback could undo a heartbeat write that has not committed yet.
+    row_lock = threading.Lock()
+    write_activity = agent_mod._write_activity
+
+    def locked_write(*args: Any) -> bool:
+        """Write a heartbeat under the stand-in row lock.
+
+        Args:
+            *args: The ``_write_activity`` arguments.
+
+        Returns:
+            Whether the row changed.
+        """
+        with row_lock:
+            return write_activity(*args)
+
+    def locked_claim() -> agent_mod.TurnClaim:
+        """Claim the turn under the stand-in row lock.
+
+        Returns:
+            The later turn's claim.
+        """
+        with row_lock:
+            return _turn_owner(store, chat_id, "alice", False)
+
+    def locked_read() -> datetime | None:
+        """Read the chat's heartbeat under the stand-in row lock.
+
+        Returns:
+            The stored heartbeat.
+        """
+        with row_lock:
+            return _activity(store, chat_id)[1]
+
+    def locked_release(claim: agent_mod.TurnClaim) -> None:
+        """Release a claim under the stand-in row lock.
+
+        Args:
+            claim: The claim to release.
+        """
+        with row_lock:
+            agent_mod._release_turn_claim(store, chat_id, claim)
+
+    monkeypatch.setattr(agent_mod, "_write_activity", locked_write)
+    store = _MemStore()
+    chat_id = _chat(store)
+    first = _turn_owner(store, chat_id, "alice", False)
+    later_failed = asyncio.Event()
+    beats: list[datetime | None] = []
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Run while a later claim starts and fails, then end on a question.
+
+        Yields:
+            The turn's events.
+        """
+        yield {"event": "tool_start", "data": {"id": "q1", "tool": agent_mod.ASK_USER_TOOL}}
+        await later_failed.wait()
+        await asyncio.sleep(0.15)
+        beats.append(await asyncio.to_thread(locked_read))
+        await asyncio.sleep(0.1)
+        beats.append(await asyncio.to_thread(locked_read))
+        options = [{"label": "Yes"}, {"label": "No"}]
+        yield {"event": "tool_end", "data": {"id": "q1", "status": "ok", "result": {"options": options}}}
+        yield {"event": "done", "data": {"assistant_message": "Which one?"}}
+
+    wrapped = agent_mod._wrap_with_persistence(
+        turn(), job_store=store, conversation_id=chat_id, title="Plan", claimed_beat=first.beat
+    )
+    assert (await anext(wrapped))["event"] == "conversation_meta"
+    assert (await anext(wrapped))["event"] == "tool_start"
+    await asyncio.sleep(0.05)
+    later = await asyncio.to_thread(locked_claim)
+    await asyncio.sleep(0.05)
+    await asyncio.to_thread(locked_release, later)
+    restored = await asyncio.to_thread(locked_read)
+    later_failed.set()
+    events = [event async for event in wrapped]
+    assert events[-1]["event"] == "done"
+    assert restored is not None
+    assert beats[0] is not None
+    assert beats[0] > restored
+    assert beats[1] is not None
+    assert beats[1] > beats[0]
+    assert _activity(store, chat_id)[0] == "question"
+
+
+def _turn_scope(body: bytes, spec_version: str) -> dict[str, Any]:
+    """Build the ASGI scope of one turn request.
+
+    Args:
+        body: The JSON request body.
+        spec_version: The ASGI HTTP spec version the server reports.
+
+    Returns:
+        The scope.
+    """
+    return {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": spec_version},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/optimizations/generalist-agent",
+        "raw_path": b"/optimizations/generalist-agent",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())],
+        "client": ("test", 1),
+        "server": ("test", 80),
+    }
+
+
+@pytest.mark.parametrize("spec_version", ["2.4", "2.3"])
+async def test_a_turn_whose_stream_never_starts_puts_the_activity_back(
+    agent_turns: list[dict[str, Any]], spec_version: str
+) -> None:
+    """A failed header send, or a disconnect before the first body read, puts back the old state.
+
+    Args:
+        agent_turns: The agent runs.
+        spec_version: ``2.4`` sends with no disconnect watch, so its failed
+            send raises; ``2.3`` watches for a disconnect, which comes at once.
+    """
+    store = _MemStore()
+    chat_id = _chat(store)
+    asked = _set_question(store, chat_id)
+    app = _agent_client(store, _ALICE).app
+    body = json.dumps(
+        {"user_message": "next", "chat_history": [], "wizard_state": {}, "conversation_id": chat_id}
+    ).encode()
+    reads = 0
+
+    async def receive() -> dict[str, Any]:
+        """Give the body, then a disconnect.
+
+        Returns:
+            The ASGI message.
+        """
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            return {"type": "http.request", "body": body, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    async def send(message: MutableMapping[str, Any]) -> None:
+        """Fail the header send, as a closed socket does.
+
+        Args:
+            message: The ASGI message.
+
+        Raises:
+            OSError: For the response start.
+        """
+        if message["type"] == "http.response.start":
+            raise OSError("socket closed")
+
+    with contextlib.suppress(Exception):
+        await app(_turn_scope(body, spec_version), receive, send)
+    assert agent_turns == []
+    assert _activity(store, chat_id) == ("question", asked.replace(tzinfo=None))
+
+
+def test_a_transfer_whose_commit_fails_keeps_the_sandbox(
+    monkeypatch: pytest.MonkeyPatch, stopped_runners: list[str]
+) -> None:
+    """A transfer that fails to commit leaves the old owner's sandbox and ownership in place.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        stopped_runners: The chats whose sandbox the router stopped.
+    """
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice = _client(store, _ALICE)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
+
+    def fail(_session: Session) -> None:
+        """Fail the commit.
+
+        Args:
+            _session: The session.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("commit failed")
+
+    monkeypatch.setattr(Session, "commit", fail)
+    with pytest.raises(RuntimeError):
+        alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"})
+    monkeypatch.undo()
+    assert stopped_runners == []
+    with Session(store.engine) as session:
+        row = session.get(AgentConversationModel, chat_id)
+        assert row is not None
+        assert row.username == "alice"
