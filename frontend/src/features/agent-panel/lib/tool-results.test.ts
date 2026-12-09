@@ -105,6 +105,34 @@ void test("a fetched page and a crawl read as pages", () => {
   assert.equal(webPages("Could not fetch"), null);
 });
 
+void test("a cut note that names the next part still marks the file as cut", () => {
+  for (const note of [
+    "... (file cut here; call read_repo_file with start_line=3 for the next part)",
+    "... (file cut here; the rest is past the read size limit)",
+  ]) {
+    assert.deepEqual(numberedFile(`   1 a\n   2 b\n${note}`), {
+      kind: "file",
+      lines: [
+        { n: 1, text: "a" },
+        { n: 2, text: "b" },
+      ],
+      cut: true,
+    });
+  }
+});
+
+void test("a numbered line keeps a line separator or a carriage return inside its text", () => {
+  assert.deepEqual(numberedFile(" 401 c\u2028d\n 402 a\rb\n 403 e\fg"), {
+    kind: "file",
+    lines: [
+      { n: 401, text: "c\u2028d" },
+      { n: 402, text: "a\rb" },
+      { n: 403, text: "e\fg" },
+    ],
+    cut: false,
+  });
+});
+
 void test("a numbered file reads its lines and the cut mark; a note stays a note", () => {
   assert.deepEqual(numberedFile("   1 import os\n   2 \n  10 x = 1\n... (file cut here)"), {
     kind: "file",

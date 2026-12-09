@@ -55,6 +55,8 @@ FILES_PER_FOLDER = 12
 FOLDER_DEPTH = 2
 FILE_BYTES = 40_000
 FILE_LINES = 400
+# A part holds FILE_LINES lines and FILE_BYTES bytes; the parts reach this many bytes of one file.
+FILE_SCAN_BYTES = 400_000
 READS_PER_TURN = 10
 KEY_FILE_BYTES = 6_000
 # The run's 200 MB cap is on the gzip pack, so the raw files the agent hashes may sum far above it.
@@ -267,8 +269,9 @@ class RepoBrowser:
         self._unhidden: tuple[set[str], list[dict[str, Any]], list[tuple[str, str]]] | None = None
         # What the agent opened, in order, so its result can name the files.
         self.files_read: list[str] = []
-        # Files read_repo_file returned this turn: a repeat would put the whole file in every later call again (SKY-796).
-        self._shown: set[str] = set()
+        # Parts read_repo_file returned this turn, as (path, first line): a repeat would put the same text in
+        # every later call again (SKY-796).
+        self._shown: set[tuple[str, int]] = set()
 
     def _read_text(self, path: str, limit: int) -> tuple[str, bool]:
         """Read one text file from the repository host.
@@ -490,40 +493,77 @@ class RepoBrowser:
 
         return self._tool(run)
 
-    def read_repo_file(self, path: str) -> RepoRead:
-        """Read one file of the repository.
+    def read_repo_file(self, path: str, start_line: int = 1) -> RepoRead:
+        """Read one part of one file of the repository.
 
         Open the files that tell you what the project does and how it is
         judged: the README, the package or build manifest, the entry point,
-        existing tests, and the files the optimizer may change. Long files
-        come back cut.
+        existing tests, and the files the optimizer may change. A long file
+        comes back one part at a time, and the cut note names the line the
+        next part starts at.
 
         Args:
             path: File path inside the repository, exactly as the tree shows it.
+            start_line: The first line of the part, counted from 1.
 
         Returns:
-            The file's text with line numbers, ``{"note": ...}`` when this
-            turn already read it, or ``{"error": ...}`` when it does not exist.
+            The part's text with line numbers, ``{"note": ...}`` when this
+            turn already read the part, or ``{"error": ...}`` when the file
+            or the line does not exist.
         """
         clean = path.strip().strip("/")
-        if clean in self._shown and clean in self._files:
-            return {"note": f"{clean} was already read in this turn. Use the text from that read."}
+        first = max(start_line, 1)
+        if (clean, first) in self._shown and clean in self._files:
+            part = clean if first == 1 else f"{clean} from line {first}"
+            return {"note": f"{part} was already read in this turn. Use the text from that read."}
 
         def run() -> RepoRead:
-            """Fetch the file."""
+            """Fetch the file and cut one part from it."""
             if clean not in self._files:
                 return {
                     "error": f"No file named {clean!r} in the {source_noun(self.provider)}. "
                     "Check the tree for the exact path."
                 }
-            text, truncated = self._read_text(clean, FILE_BYTES)
-            lines = text.splitlines()
-            cut = truncated or len(lines) > FILE_LINES
-            body = "\n".join(f"{i + 1:>4} {line}" for i, line in enumerate(lines[:FILE_LINES]))
+            text, truncated = self._read_text(clean, FILE_SCAN_BYTES)
+            # Only a line feed ends a line, as in an editor: splitlines also breaks at form feeds and U+2028.
+            lines = text.split("\n")
+            if not lines[-1]:
+                lines.pop()
+            elif (
+                truncated and len(lines) > 1 and not lines[-1].endswith("\r") and len(lines[-1].encode()) <= FILE_BYTES
+            ):
+                # The byte cap can end in the middle of a line, and a half line must not pass as a whole one.
+                # A carriage return at the cut is the end of a whole CRLF line; a bare one inside a line is too
+                # rare to tell apart. A half line longer than a part stays, because it comes back marked as cut.
+                lines.pop()
+            lines = [line.removesuffix("\r") for line in lines]
+            if first > max(len(lines), 1):
+                if truncated:
+                    return {"error": f"Line {first} of {clean} is past the read size limit of {FILE_SCAN_BYTES} bytes."}
+                return {"error": f"{clean} has only {len(lines)} line{'' if len(lines) == 1 else 's'}."}
+            page: list[str] = []
+            size = 0
+            for line in lines[first - 1 : first - 1 + FILE_LINES]:
+                raw = line.encode()
+                size += len(raw) + 1
+                if page and size > FILE_BYTES:
+                    break
+                if len(raw) > FILE_BYTES:
+                    line = (
+                        raw[:FILE_BYTES].decode(errors="ignore")
+                        + " ... (line cut here; the rest of this line cannot be read)"
+                    )
+                page.append(line)
+            last = first + len(page) - 1
+            body = "\n".join(f"{first + i:>4} {line}" for i, line in enumerate(page))
+            if last < len(lines):
+                body += f"\n... (file cut here; call read_repo_file with start_line={last + 1} for the next part)"
+            elif truncated:
+                body += "\n... (file cut here; the rest is past the read size limit)"
             if clean not in self.files_read:
                 self.files_read.append(clean)
-            self._shown.add(clean)
-            return body + ("\n... (file cut here)" if cut else "")
+            self._shown.add((clean, first))
+            return body
 
         return self._tool(run)
 
