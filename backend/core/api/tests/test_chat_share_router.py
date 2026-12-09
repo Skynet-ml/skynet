@@ -1316,7 +1316,7 @@ async def test_a_beat_that_committed_and_raised_keeps_a_transfer_out(monkeypatch
 
 
 async def _held_turn(release: asyncio.Event) -> AsyncIterator[dict[str, Any]]:
-    """Wait, then end with a plain reply.
+    """Run one long tool call, then end with a plain reply.
 
     Args:
         release: Set to end the turn.
@@ -1324,13 +1324,15 @@ async def _held_turn(release: asyncio.Event) -> AsyncIterator[dict[str, Any]]:
     Yields:
         The turn's events.
     """
+    yield {"event": "tool_start", "data": {"id": "t1", "tool": "read_file"}}
     await release.wait()
+    yield {"event": "tool_end", "data": {"id": "t1", "status": "ok", "result": {}}}
     yield {"event": "done", "data": {"assistant_message": "Done."}}
 
 
 @pytest.mark.parametrize("asks_first", [True, False])
-async def test_an_overlapping_turn_keeps_the_question(monkeypatch: pytest.MonkeyPatch, asks_first: bool) -> None:
-    """A question survives another turn's beats and plain end, in either end order.
+async def test_the_last_turn_to_end_decides_the_question(monkeypatch: pytest.MonkeyPatch, asks_first: bool) -> None:
+    """The chat keeps a question only when the asking turn ends last, as the app does with the last message.
 
     Args:
         monkeypatch: Pytest monkeypatch fixture.
@@ -1344,15 +1346,21 @@ async def test_an_overlapping_turn_keeps_the_question(monkeypatch: pytest.Monkey
     assert (await anext(asking))["event"] == "tool_start"
     plain = chat.turn(_held_turn(plain_end), await chat.claim())
     assert (await anext(plain))["event"] == "conversation_meta"
-    await asyncio.sleep(0.1)
-    for turn, release in [(asking, ask), (plain, plain_end)] if asks_first else [(plain, plain_end), (asking, ask)]:
-        release.set()
-        assert [event async for event in turn][-1]["event"] == "done"
-        if asks_first and turn is asking:
-            await asyncio.sleep(0.1)
-            assert (await chat.activity())[0] == "question"
-            assert await chat.transfer() == 409
-    assert (await chat.activity())[0] == "question"
+    assert (await anext(plain))["event"] == "tool_start"
+    first, second = ((asking, ask), (plain, plain_end)) if asks_first else ((plain, plain_end), (asking, ask))
+    first[1].set()
+    assert [event async for event in first[0]][-1]["event"] == "done"
+    if asks_first:
+        for _ in range(250):
+            if (await chat.activity())[0] == "working":
+                break
+            await asyncio.sleep(0.02)
+        assert (await chat.activity())[0] == "working"
+    assert await chat.transfer() == 409
+    second[1].set()
+    assert [event async for event in second[0]][-1]["event"] == "done"
+    assert (await chat.activity())[0] == (None if asks_first else "question")
+    assert await chat.transfer() == 409
 
 
 def test_a_transfer_stops_only_the_previous_owners_runner(monkeypatch: pytest.MonkeyPatch) -> None:
