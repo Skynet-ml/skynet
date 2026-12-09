@@ -2938,6 +2938,7 @@
   "share.transfer.action": "소유권 이전",
   "share.transfer.cancel": "취소",
   "share.transfer.confirm_body": "{name}님에게 소유권을 이전하시겠습니까? 귀하는 편집자가 되며 소유자 권한을 잃게 됩니다.",
+  "share.transfer.chat_note": "이전하면 채팅의 임시 파일이 삭제되고 저장소 또는 폴더 연결이 해제됩니다.",
   "share.transfer.confirm_cta": "소유권 이전",
   "share.transfer.confirm_title": "소유권을 이전하시겠습니까?",
   "share.transfer.success": "{name}님에게 소유권이 이전됨",

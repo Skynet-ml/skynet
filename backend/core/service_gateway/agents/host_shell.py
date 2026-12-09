@@ -7,7 +7,8 @@ profile: in the real folder, with the user's login shell and its setup, the
 network, and the home folder. So ``gcloud``, ``git`` and ``npm`` work as in
 the user's terminal. The approval gate guards each command instead, as Claude
 Code's permission prompts do: Ask mode asks before every command,
-Auto-review judges it, and Yolo runs it.
+Auto-review judges it (and asks when the turn has no review, as in the Mac
+app), and Yolo runs it.
 
 A Mac plain chat with no folder gets no shell while ``SCRATCH_SHELL_ENABLED``
 is off. The agent asks for the user's folder when the task needs the user's
@@ -289,8 +290,9 @@ def scratch_profile() -> str:
     allows. The command keeps the internet and reads the system, but it may
     not connect to a service on the Mac's own addresses, and it may inspect
     only the processes of its own sandbox. It may write only in the chat's
-    own folder, its own temporary folder and its open streams. A deny list would leave every path that it forgets
-    writable, so every other write is denied. The command may not read the
+    own folder, its own temporary folder and its open streams. A deny list
+    would leave every path that it forgets writable, so every other write is
+    denied. The command may not read the
     user folders, other disks, or the shared folders that other users and apps
     write. It may read the shell startup files and a short list of tool setup
     folders, so gh and gcloud keep their logins. Keys and git settings stay
@@ -380,15 +382,18 @@ def scratch_profile() -> str:
 
 
 # Codex asks for a folder only when the task needs one: a named path asks the user, else a picker.
-FOLDER_REQUEST_PROMPT = """\
+FOLDER_REQUEST_PROMPT = (
+    """\
 User folders: when the request needs files in a folder of the user's (their \
 project or repository), call use_folder with its absolute path and the reason. \
 The user must allow it first, and a declined call gives no access. Name the \
 project folder, never the home folder or a system folder. When you do not know \
 the path, call request_folder with the reason: the chat shows the user a \
 folder picker. Then end your turn with \
-one short line that asks them to pick it. Do not ask for a folder for work \
-that the scratch folder can do."""
+one short line that asks them to pick it."""
+    # With the scratch shell off, a chat with no folder has no shell, so no scratch folder can do the work.
+    + (" Do not ask for a folder for work that the scratch folder can do." if SCRATCH_SHELL_ENABLED else "")
+)
 
 NO_FOLDER_SHELL_PROMPT = """\
 Commands: this chat has no shell until it has a folder of the user's. When \
@@ -532,7 +537,7 @@ def scratch_host_runner(conversation_id: str, folder: Path) -> HostCommandRunner
 
 
 def stop_host_runner(conversation_id: str) -> None:
-    """Stop a deleted chat's commands in its folder; the folder itself stays.
+    """Stop a deleted or transferred chat's commands in its folder; the folder itself stays.
 
     Args:
         conversation_id: The chat.

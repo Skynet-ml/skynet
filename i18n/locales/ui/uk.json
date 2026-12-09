@@ -2938,6 +2938,7 @@
   "share.transfer.action": "Передати право власності",
   "share.transfer.cancel": "Скасувати",
   "share.transfer.confirm_body": "Передати право власності {name}? Ви станете редактором і втратите права власника.",
+  "share.transfer.chat_note": "Під час передавання тимчасові файли чату видаляються, а його зв'язок із репозиторієм або папкою знімається.",
   "share.transfer.confirm_cta": "Передати право власності",
   "share.transfer.confirm_title": "Передати право власності?",
   "share.transfer.success": "Право власності передано {name}",

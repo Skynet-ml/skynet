@@ -22,7 +22,7 @@ import os
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
 import stripe
@@ -289,6 +289,23 @@ USAGE_ENTRY_LIMIT = 200
 # a concise payment-method list and a recent, date-filtered purchase history.
 PAYMENT_METHOD_LIMIT = 20
 TRANSACTION_LIMIT = 100
+# A top-up row can land well after its session: Stripe keeps an open Checkout Session for 24 hours
+# and retries a failed webhook for up to 3 days.
+_TOPUP_CREDIT_DELAY = timedelta(days=4)
+
+
+def _is_email(username: str) -> bool:
+    """Tell whether checkout prefills ``username`` as the Mac app buyer's email.
+
+    The history's email search uses the same rule, so the two stay in step.
+
+    Args:
+        username: Account username.
+
+    Returns:
+        True when the username looks like an email address.
+    """
+    return "@" in username
 
 
 @dataclass(frozen=True)
@@ -962,13 +979,16 @@ class StripeBillingService:
                 ):
                     checkouts[str(_stripe_value(checkout, "id", ""))] = checkout
             # Mac app sessions are not attached to the account's Customer (Stripe can make a new one for
-            # each purchase), so they are found by email. Another payer can type the same email, so only
-            # sessions this account started (its metadata) count. The email search runs only when the
-            # webhook credited a top-up in the window that the customer search did not return, so an
-            # account that never paid in the Mac app makes no extra Stripe call.
+            # each purchase), so they are found by the email that checkout prefilled. Another payer can
+            # type the same email, so only sessions this account started (its metadata) count. The
+            # search runs only when the webhook credited a top-up near the window (see
+            # _has_unlisted_topup) that the customer search did not return, so an account that never
+            # paid in the Mac app makes no extra Stripe call. A username that is not an address got no
+            # prefilled email, so nothing finds its Mac app sessions: a known gap for legacy usernames
+            # only, because registration requires an email.
             guests = (
                 stripe_mod.checkout.Session.list(customer_details={"email": username}, **query)
-                if self._has_unlisted_topup(username, start, checkouts.values())
+                if _is_email(username) and self._has_unlisted_topup(username, start, end, checkouts.values())
                 else {}
             )
         except stripe.StripeError as exc:
@@ -1020,14 +1040,17 @@ class StripeBillingService:
             )
         return BillingTransactionsSnapshot(available=True, entries=entries)
 
-    def _has_unlisted_topup(self, username: str, start: datetime, listed: Iterable[Any]) -> bool:
-        """Tell if the ledger holds a top-up since ``start`` that no listed checkout paid.
+    def _has_unlisted_topup(self, username: str, start: datetime, end: datetime, listed: Iterable[Any]) -> bool:
+        """Tell if the ledger holds a top-up for the window that no listed checkout paid.
 
         Args:
             username: Account whose top-up ledger rows are read.
             start: Lower bound on the ledger row time. A top-up row lands after its
                 session starts, so a row at or after ``start`` covers every session
                 in the window.
+            end: Upper bound on the session time. A session made near ``end`` can be
+                credited days later (session lifetime plus webhook retries), so rows
+                up to ``_TOPUP_CREDIT_DELAY`` after ``end`` count.
             listed: Checkout sessions already found, with an expanded ``payment_intent``.
 
         Returns:
@@ -1040,6 +1063,7 @@ class StripeBillingService:
                     WalletLedgerModel.username == username,
                     WalletLedgerModel.kind == "topup",
                     WalletLedgerModel.created_at >= start,
+                    WalletLedgerModel.created_at <= end + _TOPUP_CREDIT_DELAY,
                 )
             )
             return any(payment_intent is None or payment_intent not in paid for payment_intent in credited)
@@ -1179,7 +1203,8 @@ class StripeBillingService:
         # Stripe customer and shows no saved card: a stolen token cannot charge one. Saved
         # cards stay on the web page, behind the full sign-in.
         buyer: dict[str, Any] = (
-            {"customer_email": username}
+            # Stripe refuses a customer_email that is not an address; some legacy usernames are not.
+            ({"customer_email": username} if _is_email(username) else {})
             if embedded
             else {
                 "customer": self.get_or_create_customer(username),

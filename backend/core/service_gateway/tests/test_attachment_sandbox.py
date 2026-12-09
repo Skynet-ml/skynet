@@ -499,6 +499,19 @@ def test_web_runner_unused_for_a_lifetime_is_closed(monkeypatch: pytest.MonkeyPa
     assert boxes[0].stopped
 
 
+def test_a_runner_made_for_another_owner_is_replaced(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that a chat's runner made for its old owner closes, and the new owner gets a new one."""
+    monkeypatch.setattr(module.settings, "local_mode", False)
+    monkeypatch.setattr(module, "_RUNNERS", {})
+    monkeypatch.setattr(module, "_RUNNERS_USED", {})
+    monkeypatch.setattr(module, "_RUNNER_OWNERS", {})
+    old = module.chat_runner(None, "alice", "chat-1")
+    assert module.chat_runner(None, "alice", "chat-1") is old
+    new = module.chat_runner(None, "bob", "chat-1")
+    assert new is not old
+    assert module._RUNNERS["chat-1"] is new
+
+
 def test_stop_chat_runner_closes_the_box(monkeypatch: pytest.MonkeyPatch) -> None:
     """Check that stopping a chat's runner stops its box and forgets it."""
     boxes: list[FakeBox] = []

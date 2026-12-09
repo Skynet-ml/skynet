@@ -175,6 +175,7 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "chat.share.cannot_modify_self": "You cannot change or remove your own access.",
     "chat.share.member_not_found": "No member grant for '{username}' on this chat.",
     "chat.share.not_found": "Shared chat not found or the link was revoked.",
+    "chat.share.transfer_busy": "The chat is running a turn. Wait for it to finish or stop it, then transfer ownership again.",
     "dataset.share.cannot_grant_self": "You cannot invite yourself to a dataset you already own.",
     "dataset.share.cannot_modify_self": "You cannot change or remove your own access.",
     "dataset.share.member_not_found": "No member grant for '{username}' on this dataset.",

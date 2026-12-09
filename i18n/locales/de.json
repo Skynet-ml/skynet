@@ -207,6 +207,7 @@
     "agent.status.tool_end": "Werkzeug abgeschlossen.",
     "agent.status.tool_start": "Agent ruft Werkzeug auf…",
     "agent.turn.not_found": "Agentendurchlauf nicht gefunden oder abgelaufen.",
+    "chat.share.transfer_busy": "Im Chat läuft gerade ein Durchgang. Warte, bis er fertig ist, oder stoppe ihn, und übertrage die Inhaberschaft dann erneut.",
     "analytics.other_bucket": "Sonstige",
     "auth.account_not_found": "Dieses Konto existiert nicht mehr. Melden Sie sich erneut an.",
     "auth.invalid_token": "Das Authentifizierungstoken ist ungültig oder abgelaufen.",

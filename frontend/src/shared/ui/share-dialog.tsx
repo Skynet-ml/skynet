@@ -234,6 +234,9 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
       setState(null);
     } catch (err) {
       toast.error(userErrorMessage(err, msg("share.save_failed")));
+      // The invite above can land before a refused transfer, so reload the
+      // members to show it. A failed reload keeps the current list.
+      load().then(setState, () => undefined);
     } finally {
       setTransferring(false);
     }
@@ -516,6 +519,8 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
             {transferBodyBefore}
             <bdi className="font-mono font-medium text-foreground">{transferTarget}</bdi>
             {transferBodyAfter}
+            {/* A chat's temporary files and folder link are the old owner's; the transfer drops them. */}
+            {target.kind === "chat" ? ` ${msg("share.transfer.chat_note")}` : null}
           </>
         }
         cancelLabel={msg("share.transfer.cancel")}

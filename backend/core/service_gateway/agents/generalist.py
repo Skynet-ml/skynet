@@ -138,6 +138,8 @@ from .secret_manage import (
     DELETE_SAVED_SECRET_TOOL,
     SECRET_MANAGE_PROMPT,
     SET_SECRET_HOSTS_TOOL,
+    checked_secret_hosts,
+    secret_current_hosts,
     secret_hosts_added,
     secret_manage_tools,
     secret_save_hosts,
@@ -329,7 +331,7 @@ _SAFE_MUTATIONS: frozenset[str] = frozenset(
 # The scratch writes ask too: a later folder pick copies the scratch files into the user's project.
 # ``set_environment`` changes the chat's stored environment, as ``update_wizard_state`` changes the setup's.
 # ``save_secret_from_command`` runs a Mac command too, and saves its output as a secret.
-# Deleting or re-hosting a saved secret asks in Ask mode and goes to Auto-review, not to a prompt.
+# Deleting or re-hosting a saved secret asks in Ask mode and goes to the auto-review in Auto-safe.
 SET_ENVIRONMENT_TOOL = "set_environment"
 _ASK_FILE_TOOLS: frozenset[str] = frozenset(
     {
@@ -344,6 +346,12 @@ _ASK_FILE_TOOLS: frozenset[str] = frozenset(
         DELETE_SAVED_SECRET_TOOL,
         SET_SECRET_HOSTS_TOOL,
     }
+)
+# Auto-safe runs these only after the auto-review allows them. A turn with no review (BYOK, CLI or the
+# Mac app) asks for them instead: a saved secret's change cannot be undone. A Mac host shell adds its
+# own command tools for its turn (``_TurnAuthoringFlag.ask_without_review``).
+_ASK_WITHOUT_REVIEW_TOOLS: frozenset[str] = frozenset(
+    {SAVE_SECRET_FROM_COMMAND_TOOL, DELETE_SAVED_SECRET_TOOL, SET_SECRET_HOSTS_TOOL}
 )
 
 # "Allow for this chat" never covers these (SKY-706). Each call starts a paid
@@ -713,8 +721,11 @@ class _TurnAuthoringFlag:
         self.auto_review: AutoReviewer | None = None
         # Tools that no chat rule covers this turn: a Mac host command runs outside any sandbox box.
         self.no_chat_rule: set[str] = set()
-        # Tells whether a ``set_secret_hosts`` call adds a host; such a call asks in every trust mode.
-        self.secret_hosts_added: Callable[[dict[str, Any]], bool] | None = None
+        # Tools that Auto-safe asks for when ``auto_review`` is ``None``, instead of running them unreviewed.
+        self.ask_without_review: set[str] = set(_ASK_WITHOUT_REVIEW_TOOLS)
+        # Reads the hosts that a ``set_secret_hosts`` call's secret has now; a call that adds a host asks in
+        # every trust mode.
+        self.secret_current_hosts: Callable[[dict[str, Any]], tuple[str, ...]] | None = None
         # Names the hosts a ``save_secret_from_command`` call sends its value to; any host asks in every trust mode.
         self.secret_save_hosts: Callable[[dict[str, Any]], tuple[str, ...]] | None = None
 
@@ -1102,12 +1113,25 @@ class _ApprovalGatedTool:
             # An injected policy must not be able to wave a protected
             # settings action through.
             save_hosts = await self._secret_save_hosts(kwargs)
+            set_hosts_current = await self._secret_current_hosts(kwargs)
+            # A poll sends no input: it only reads the output of a command that the user already let run.
+            poll = self._tool_name == WRITE_STDIN_TOOL and not kwargs.get("chars")
             gated = (
                 self._tool_name in _ALWAYS_CONFIRM_TOOLS
                 or save_hosts is None
                 or bool(save_hosts)
-                or await self._adds_secret_host(kwargs)
+                or (
+                    self._tool_name == SET_SECRET_HOSTS_TOOL
+                    and (set_hosts_current is None or secret_hosts_added(set_hosts_current, kwargs))
+                )
                 or self._needs_approval(self._tool_name, self._trust_mode)
+                # With no auto-review, Auto-safe must not run a Mac command or a secret change unchecked.
+                or (
+                    self._trust_mode == "auto_safe"
+                    and self._authoring_flag.auto_review is None
+                    and self._tool_name in self._authoring_flag.ask_without_review
+                    and not poll
+                )
             )
             denied = False
             # A chat rule is the user's own choice, so it also skips the auto-review.
@@ -1119,6 +1143,7 @@ class _ApprovalGatedTool:
                 and not ruled
                 and self._authoring_flag.auto_review is not None
                 and not ("wizard_screen" in self._wizard_state and self._tool_name in _UNREVIEWED_SCREEN_TOOLS)
+                and not poll
                 and self._needs_approval(self._tool_name, "ask")
             ):
                 verdict = await self._authoring_flag.auto_review.review(self._tool_name, kwargs)
@@ -1204,6 +1229,8 @@ class _ApprovalGatedTool:
             token = tool_stream.set(stream)
             # The save sends the value only to the hosts that this gate checked and the user approved.
             hosts_token = checked_save_hosts.set(save_hosts) if save_hosts is not None else None
+            # The host change applies only while the secret still has the hosts that this gate read.
+            current_token = checked_secret_hosts.set(set_hosts_current) if set_hosts_current is not None else None
             try:
                 result = await self._original(*args, **kwargs)
             except Exception as exc:
@@ -1217,6 +1244,8 @@ class _ApprovalGatedTool:
                 tool_stream.reset(token)
                 if hosts_token is not None:
                     checked_save_hosts.reset(hosts_token)
+                if current_token is not None:
+                    checked_secret_hosts.reset(current_token)
                 stream.close()
             shown = self._keep_existing_job_name(_serialize_tool_result(result))
             if self._tool_name == "update_wizard_state":
@@ -1321,19 +1350,19 @@ class _ApprovalGatedTool:
         check = self._authoring_flag.secret_save_hosts
         return None if check is None else await asyncio.to_thread(check, kwargs)
 
-    async def _adds_secret_host(self, kwargs: dict[str, Any]) -> bool:
-        """Tell whether a ``set_secret_hosts`` call gives the secret a new host.
+    async def _secret_current_hosts(self, kwargs: dict[str, Any]) -> tuple[str, ...] | None:
+        """Read the hosts that a ``set_secret_hosts`` call's secret has now.
 
         Args:
             kwargs: The call's arguments.
 
         Returns:
-            True for a call that adds a host, or when the turn cannot check; False for every other tool.
+            The hosts, or ``None`` for any other tool or when the turn cannot read them.
         """
         if self._tool_name != SET_SECRET_HOSTS_TOOL:
-            return False
-        check = self._authoring_flag.secret_hosts_added
-        return check is None or await asyncio.to_thread(check, kwargs)
+            return None
+        read = self._authoring_flag.secret_current_hosts
+        return None if read is None else await asyncio.to_thread(read, kwargs)
 
     def _screen_move_refusal(self, kwargs: dict[str, Any]) -> str | None:
         """Run a screen move's or a folder grant's own refusal checks before its approval card.
@@ -5209,12 +5238,15 @@ async def _drive_generalist_agent(
             # One "allow for this chat" must not run every later command on the Mac with no prompt.
             authoring_flag.no_chat_rule |= {EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL}
             authoring_flag.chat_allowed -= authoring_flag.no_chat_rule
+            authoring_flag.ask_without_review |= {EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL}
             store = SavedSecretStore(target.engine)
             host_tools = [
                 *host_shell_tools(host, write_files if file_tools else None, scratch_root),
                 save_secret_tool(
                     host,
-                    lambda name, value, hosts: store.save(target.username, name, value, hosts),
+                    lambda name, value, hosts, current: (
+                        store.save_if_hosts(target.username, name, value, hosts, current) is not None
+                    ),
                     lambda name: next(
                         (view.allowed_hosts for view in store.list(target.username) if view.name == name), ()
                     ),
@@ -5269,7 +5301,7 @@ async def _drive_generalist_agent(
         if feedback_target is not None:
             secret_store = SavedSecretStore(feedback_target.engine)
             manage_tools = secret_manage_tools(secret_store, feedback_target.username)
-            authoring_flag.secret_hosts_added = partial(secret_hosts_added, secret_store, feedback_target.username)
+            authoring_flag.secret_current_hosts = partial(secret_current_hosts, secret_store, feedback_target.username)
             authoring_flag.secret_save_hosts = partial(secret_save_hosts, secret_store, feedback_target.username)
         # The batch delete goes with the artifact routes: a stored chat with no wizard screen.
         if feedback_target is not None and "delete_artifact" in allowed_names:

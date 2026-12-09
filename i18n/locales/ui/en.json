@@ -1955,6 +1955,7 @@
   "share.transfer.action": "Transfer ownership",
   "share.transfer.cancel": "Cancel",
   "share.transfer.confirm_body": "Transfer ownership to {name}? You'll become an editor and lose owner privileges.",
+  "share.transfer.chat_note": "The transfer deletes the chat's temporary files and removes its link to a repository or folder.",
   "share.transfer.confirm_cta": "Transfer ownership",
   "share.transfer.confirm_title": "Transfer ownership?",
   "share.transfer.success": "Ownership transferred to {name}",

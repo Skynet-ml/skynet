@@ -2938,6 +2938,7 @@
   "share.transfer.action": "स्वामित्व स्थानांतरित करें",
   "share.transfer.cancel": "रद्द करें",
   "share.transfer.confirm_body": "स्वामित्व {name} को स्थानांतरित करें? आप संपादक बन जाएँगे और स्वामी विशेषाधिकार खो देंगे।",
+  "share.transfer.chat_note": "स्थानांतरण चैट की अस्थायी फ़ाइलें हटा देता है और रिपॉज़िटरी या फ़ोल्डर से उसका लिंक हटा देता है।",
   "share.transfer.confirm_cta": "स्वामित्व स्थानांतरित करें",
   "share.transfer.confirm_title": "स्वामित्व स्थानांतरित करें?",
   "share.transfer.success": "स्वामित्व {name} को स्थानांतरित किया गया",

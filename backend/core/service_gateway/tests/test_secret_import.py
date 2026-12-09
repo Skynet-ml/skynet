@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -58,25 +59,58 @@ def no_hosts(name: str) -> tuple[str, ...]:
     return ()
 
 
-def call(tool: Any, **kwargs: Any) -> Any:
-    """Run the tool's coroutine.
+def recorder(saved: list[Any]) -> Callable[[str, str, list[str], Sequence[str]], bool]:
+    """Build a save callback that records ``(name, value, hosts)`` and saves.
+
+    Args:
+        saved: The list that receives each save.
+
+    Returns:
+        The callback.
+    """
+
+    def save(name: str, value: str, hosts: list[str], _current: Sequence[str]) -> bool:
+        """Record one save.
+
+        Args:
+            name: The secret's name.
+            value: The value.
+            hosts: The new hosts.
+            _current: The hosts the tool read.
+
+        Returns:
+            True: the save went through.
+        """
+        saved.append((name, value, hosts))
+        return True
+
+    return save
+
+
+def call(tool: Any, checked: tuple[str, ...] | None = (), **kwargs: Any) -> Any:
+    """Run the tool's coroutine with the hosts that the approval gate checked.
 
     Args:
         tool: The dspy tool.
+        checked: The checked hosts, or ``None`` for a call that the gate did not check.
         **kwargs: The call's arguments.
 
     Returns:
         The tool's result.
     """
-    return asyncio.run(tool.func(**kwargs))
+    token = checked_save_hosts.set(checked)
+    try:
+        return asyncio.run(tool.func(**kwargs))
+    finally:
+        checked_save_hosts.reset(token)
 
 
 @on_mac
 def test_the_value_is_saved_and_never_returned(runner: HostCommandRunner) -> None:
     """Check that only the command's own output is saved, and the result holds no value."""
     saved: list[tuple[str, str, list[str]]] = []
-    tool = save_secret_tool(runner, lambda *args: saved.append(args), no_hosts)
-    result = call(tool, name="MY_KEY", command=f"printf '%s\\n' {VALUE}", host="api.example.com")
+    tool = save_secret_tool(runner, recorder(saved), no_hosts)
+    result = call(tool, ("api.example.com",), name="MY_KEY", command=f"printf '%s\\n' {VALUE}", host="api.example.com")
     assert saved == [("MY_KEY", VALUE, ["api.example.com"])]
     assert result == {"name": "MY_KEY", "status": "saved", "bytes": len(VALUE), "host": "api.example.com"}
     assert VALUE not in json.dumps(result)
@@ -86,7 +120,7 @@ def test_the_value_is_saved_and_never_returned(runner: HostCommandRunner) -> Non
 def test_the_value_goes_through_a_pipe_not_a_file(runner: HostCommandRunner) -> None:
     """Check that the command writes its value to a pipe, so no other command can read it from a file."""
     saved: list[tuple[str, str, list[str]]] = []
-    tool = save_secret_tool(runner, lambda *args: saved.append(args), no_hosts)
+    tool = save_secret_tool(runner, recorder(saved), no_hosts)
     call(tool, name="MY_KEY", command="if [ -p /dev/stdout ]; then printf piped; else printf file; fi", host="")
     assert saved == [("MY_KEY", "piped", [])]
 
@@ -118,8 +152,8 @@ def test_a_new_value_keeps_the_hosts_that_the_secret_has(
         asked.append(name)
         return ["a.example.com", "b.example.com"]
 
-    tool = save_secret_tool(runner, lambda *args: saved.append(args), hosts_of)
-    call(tool, name="MY_KEY", command=f"printf %s {VALUE}", host=host)
+    tool = save_secret_tool(runner, recorder(saved), hosts_of)
+    call(tool, tuple(expected), name="MY_KEY", command=f"printf %s {VALUE}", host=host)
     assert saved == [("MY_KEY", VALUE, expected)]
     assert asked == ["MY_KEY"]
 
@@ -133,12 +167,8 @@ def test_the_save_uses_only_the_hosts_that_the_gate_checked(
 ) -> None:
     """Check that a host added after the approval check stops the save, and the same hosts in any order save."""
     saved: list[tuple[str, str, list[str]]] = []
-    tool = save_secret_tool(runner, lambda *args: saved.append(args), lambda name: ["a.example.com", "b.example.com"])
-    token = checked_save_hosts.set(checked)
-    try:
-        result = call(tool, name="MY_KEY", command=f"printf %s {VALUE}", host="")
-    finally:
-        checked_save_hosts.reset(token)
+    tool = save_secret_tool(runner, recorder(saved), lambda name: ["a.example.com", "b.example.com"])
+    result = call(tool, checked, name="MY_KEY", command=f"printf %s {VALUE}", host="")
     assert bool(saved) is saves
     assert result["status"] == ("saved" if saves else "not_saved")
     assert VALUE not in json.dumps(result)
@@ -148,7 +178,7 @@ def test_the_save_uses_only_the_hosts_that_the_gate_checked(
 def test_a_failed_command_that_printed_a_value_returns_no_error_output(runner: HostCommandRunner) -> None:
     """Check that a failure after output gives the exit code only: the errors can hold the value in another form."""
     saved: list[Any] = []
-    tool = save_secret_tool(runner, lambda *args: saved.append(args), no_hosts)
+    tool = save_secret_tool(runner, recorder(saved), no_hosts)
     result = call(tool, name="MY_KEY", command=f"echo {VALUE}; echo '\"{VALUE[::-1]}\"' >&2; exit 3")
     assert saved == []
     assert result["status"] == "not_saved"
@@ -161,7 +191,7 @@ def test_a_failed_command_that_printed_a_value_returns_no_error_output(runner: H
 def test_a_failed_command_that_printed_nothing_returns_its_error_output(runner: HostCommandRunner) -> None:
     """Check that a command with no output gives its error output, so the agent can fix the command."""
     result = call(
-        save_secret_tool(runner, lambda *_: None, no_hosts), name="MY_KEY", command="echo 'no such secret' >&2; exit 4"
+        save_secret_tool(runner, recorder([]), no_hosts), name="MY_KEY", command="echo 'no such secret' >&2; exit 4"
     )
     assert result["exit_code"] == 4
     assert result["stderr"] == "no such secret"
@@ -171,7 +201,7 @@ def test_a_failed_command_that_printed_nothing_returns_its_error_output(runner: 
 def test_empty_output_saves_nothing(runner: HostCommandRunner) -> None:
     """Check that a command that prints nothing saves nothing."""
     saved: list[Any] = []
-    result = call(save_secret_tool(runner, lambda *args: saved.append(args), no_hosts), name="MY_KEY", command="true")
+    result = call(save_secret_tool(runner, recorder(saved), no_hosts), name="MY_KEY", command="true")
     assert saved == []
     assert result["reason"] == "The command printed nothing."
 
@@ -180,8 +210,12 @@ def test_empty_output_saves_nothing(runner: HostCommandRunner) -> None:
 def test_a_store_refusal_is_reported(runner: HostCommandRunner) -> None:
     """Check that a store error becomes a result, not a crash."""
 
-    def refuse(*_: Any) -> None:
-        """Refuse the save as a full store does."""
+    def refuse(*_: Any) -> bool:
+        """Refuse the save as a full store does.
+
+        Raises:
+            DomainError: Always.
+        """
         raise DomainError("secrets.limit_reached", status=422, limit=200)
 
     result = call(save_secret_tool(runner, refuse, no_hosts), name="MY_KEY", command=f"echo {VALUE}")
@@ -205,6 +239,42 @@ def test_a_scratch_command_that_names_a_user_folder_does_not_run(tmp_path: Path)
     )
     result = call(tool, name="OK", command="cat ~/Documents/key.txt")
     assert result.startswith("Error: the command did not run.")
+
+
+@on_mac
+def test_a_store_that_sees_new_hosts_saves_nothing(runner: HostCommandRunner) -> None:
+    """Check that a host change between the tool's read and the store's write stops the save."""
+    seen: list[tuple[list[str], Sequence[str]]] = []
+
+    def changed(_name: str, _value: str, hosts: list[str], current: Sequence[str]) -> bool:
+        """Refuse the save as the store does when the hosts changed.
+
+        Args:
+            _name: The secret's name.
+            _value: The value.
+            hosts: The new hosts.
+            current: The hosts the tool read.
+
+        Returns:
+            False: the hosts changed.
+        """
+        seen.append((hosts, current))
+        return False
+
+    tool = save_secret_tool(runner, changed, lambda name: ["a.example.com"])
+    result = call(tool, ("a.example.com",), name="MY_KEY", command=f"printf %s {VALUE}")
+    assert seen == [(["a.example.com"], ["a.example.com"])]
+    assert result["status"] == "not_saved"
+    assert "hosts changed" in result["reason"]
+
+
+def test_a_call_that_the_gate_did_not_check_runs_nothing(tmp_path: Path) -> None:
+    """Check that the tool refuses, and runs no command, when no approval check set the hosts."""
+    marker = tmp_path / "ran"
+    tool = save_secret_tool(HostCommandRunner(tmp_path), lambda *_: pytest.fail("saved"), no_hosts)
+    result = call(tool, None, name="OK", command=f"touch {marker}")
+    assert result.startswith("Error: not saved.")
+    assert not marker.exists()
 
 
 def test_the_trust_mode_gates_the_tool() -> None:

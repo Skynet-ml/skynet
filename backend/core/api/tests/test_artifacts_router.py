@@ -15,6 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -409,6 +410,48 @@ def test_every_artifact_version_goes_to_the_library(harness: _Harness) -> None:
     entries = library.list_entries("alice")
     assert [(entry.title, entry.latest_version) for entry in entries] == [("Notes", 3)]
     assert library.list_entries("bob") == []
+
+
+def test_one_turn_makes_one_library_version(harness: _Harness) -> None:
+    """Writes from one chat message merge into one library version; the next message adds one."""
+    library = ArtifactLibraryStore(harness.store.engine)
+    aid = harness.create(message_id="m1")["id"]
+    for word in ("two", "three"):
+        harness.client.post(f"/artifacts/{aid}/rewrite", json={"content": f"# {word}", "message_id": "m1"})
+    [entry] = library.list_entries("alice")
+    assert entry.latest_version == 1
+    assert library.get("alice", entry.id)[1] == "# three"
+    harness.client.post(f"/artifacts/{aid}/rewrite", json={"content": "# four", "message_id": "m2"})
+    [entry] = library.list_entries("alice")
+    assert entry.latest_version == 2
+    assert library.get("alice", entry.id)[1] == "# four"
+
+
+def test_a_library_error_does_not_fail_the_artifact_write(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A library save that fails (a version race on a shared entry) is logged; the write still succeeds.
+
+    Args:
+        harness: The harness.
+        monkeypatch: Pytest monkeypatch fixture.
+        caplog: Pytest log capture fixture.
+    """
+    created = harness.create()
+
+    def _fail(*_args: object, **_kwargs: object) -> None:
+        """Fail as a lost version race fails.
+
+        Raises:
+            IntegrityError: Always.
+        """
+        raise IntegrityError("INSERT", {}, Exception("duplicate version"))
+
+    monkeypatch.setattr(ArtifactLibraryStore, "save", _fail)
+    response = harness.client.post(f"/artifacts/{created['id']}/rewrite", json={"content": "# two"})
+    assert response.status_code == 200, response.text
+    assert harness.client.get(f"/artifacts/{created['id']}").json()["content"] == "# two"
+    assert "Failed to save an artifact to the library" in caplog.text
 
 
 def test_a_full_library_does_not_fail_the_artifact_write(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
