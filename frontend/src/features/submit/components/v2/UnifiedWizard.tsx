@@ -54,11 +54,11 @@ import { MetricStep } from "./MetricStep";
 import { OptimizerStep } from "./OptimizerStep";
 import { TaskStep } from "./TaskStep";
 
-const STEP_VIEWS: Record<WizardStepId, (page: number, back: () => void) => ReactNode> = {
+const STEP_VIEWS: Record<WizardStepId, (page: number, back: () => void, pane: boolean) => ReactNode> = {
   task: (page) => <TaskStep page={page} />,
   inputs: () => <InputsStep />,
   optimizer: (page) => <OptimizerStep page={page} />,
-  metric: (page, back) => <MetricStep page={page} onBack={back} />,
+  metric: (page, back, pane) => <MetricStep page={page} onBack={back} pane={pane} />,
 };
 
 const FIRST_PAGES: Record<WizardStepId, number> = { task: 0, inputs: 0, optimizer: 0, metric: 0 };
@@ -630,7 +630,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
               animate={active ? "center" : "enter"}
               transition={{ duration: active ? 0.1 : 0 }}
             >
-              {STEP_VIEWS[step](Math.min(pages[step], stepPages(step, w.state).length - 1), back)}
+              {STEP_VIEWS[step](Math.min(pages[step], stepPages(step, w.state).length - 1), back, pane)}
             </motion.div>
           );
         })}

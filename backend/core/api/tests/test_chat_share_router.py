@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import json
 import threading
+import time
 from collections.abc import AsyncIterator, MutableMapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -59,7 +60,9 @@ def stopped_runners(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         The chat ids, in call order.
     """
     stopped: list[str] = []
-    monkeypatch.setattr(chat_share_mod, "stop_chat_runner", stopped.append)
+    monkeypatch.setattr(
+        chat_share_mod, "stop_chat_runner", lambda conversation_id, _owner=None: stopped.append(conversation_id)
+    )
     return stopped
 
 
@@ -974,6 +977,323 @@ async def test_a_running_turn_takes_its_mark_back_after_a_failed_later_claim(mon
     assert beats[1] is not None
     assert beats[1] > beats[0]
     assert _activity(store, chat_id)[0] == "question"
+
+
+class _Overlap:
+    """Two or more turns of one chat that run at the same time, on one store.
+
+    SQLite ignores the row lock that orders the activity writes, the claims
+    and the transfer on Postgres, and the threads share one SQLite
+    connection; ``lock`` stands in for the row lock.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Build the store and the chat, and share it with bob as a viewer.
+
+        Args:
+            monkeypatch: Pytest monkeypatch fixture.
+        """
+        self.lock = threading.Lock()
+        write_activity = agent_mod._write_activity
+
+        def locked_write(*args: Any) -> bool:
+            """Write the activity under the stand-in row lock.
+
+            Args:
+                *args: The ``_write_activity`` arguments.
+
+            Returns:
+                What ``_write_activity`` returns.
+            """
+            with self.lock:
+                return write_activity(*args)
+
+        monkeypatch.setattr(agent_mod, "_write_activity", locked_write)
+        monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
+        self.store = _MemStore()
+        self.chat_id = _chat(self.store)
+        self.alice = _client(self.store, _ALICE)
+        self.alice.post(
+            f"/agent/conversations/{self.chat_id}/sharing/members", json={"username": "bob", "role": "viewer"}
+        )
+
+    async def claim(self) -> agent_mod.TurnClaim:
+        """Claim a turn of the chat for alice.
+
+        Returns:
+            The claim.
+        """
+
+        def locked() -> agent_mod.TurnClaim:
+            """Claim under the stand-in row lock.
+
+            Returns:
+                The claim.
+            """
+            with self.lock:
+                return _turn_owner(self.store, self.chat_id, "alice", False)
+
+        return await asyncio.to_thread(locked)
+
+    async def release(self, claim: agent_mod.TurnClaim) -> None:
+        """Release a claim whose turn stops before it streams.
+
+        Args:
+            claim: The claim.
+        """
+
+        def locked() -> None:
+            """Release under the stand-in row lock."""
+            with self.lock:
+                agent_mod._release_turn_claim(self.store, self.chat_id, claim)
+
+        await asyncio.to_thread(locked)
+
+    async def activity(self) -> tuple[str | None, datetime | None]:
+        """Read the chat's activity state and heartbeat.
+
+        Returns:
+            ``(activity, activity_at)``.
+        """
+
+        def locked() -> tuple[str | None, datetime | None]:
+            """Read under the stand-in row lock.
+
+            Returns:
+                ``(activity, activity_at)``.
+            """
+            with self.lock:
+                return _activity(self.store, self.chat_id)
+
+        return await asyncio.to_thread(locked)
+
+    async def transfer(self) -> int:
+        """Try to transfer the chat to bob.
+
+        Returns:
+            The response status.
+        """
+
+        def locked() -> int:
+            """Transfer under the stand-in row lock.
+
+            Returns:
+                The response status.
+            """
+            with self.lock:
+                url = f"/agent/conversations/{self.chat_id}/sharing/transfer"
+                return self.alice.post(url, json={"username": "bob"}).status_code
+
+        return await asyncio.to_thread(locked)
+
+    def turn(self, source: AsyncIterator[dict[str, Any]], claim: agent_mod.TurnClaim) -> AsyncIterator[dict[str, Any]]:
+        """Wrap a turn's events as the router does.
+
+        Args:
+            source: The turn's events.
+            claim: The turn's claim.
+
+        Returns:
+            The wrapped stream.
+        """
+        return agent_mod._wrap_with_persistence(
+            source,
+            job_store=self.store,
+            conversation_id=self.chat_id,
+            title="Plan",
+            claimed_beat=claim.beat,
+            claim_overlaps=claim.overlaps,
+        )
+
+    async def wait_for_working(self, after: datetime) -> None:
+        """Wait until a running turn's beat rewrites the row as ``working``.
+
+        Args:
+            after: The beat must be later than this time.
+        """
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            activity, at = await self.activity()
+            if activity == "working" and at is not None and at.replace(tzinfo=UTC) > after:
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("the running turn did not take the row back")
+
+
+async def _long_turn(release: asyncio.Event) -> AsyncIterator[dict[str, Any]]:
+    """Run one long tool call, then end on a question.
+
+    Args:
+        release: Set to end the turn.
+
+    Yields:
+        The turn's events.
+    """
+    yield {"event": "tool_start", "data": {"id": "q1", "tool": agent_mod.ASK_USER_TOOL}}
+    await release.wait()
+    options = [{"label": "Yes"}, {"label": "No"}]
+    yield {"event": "tool_end", "data": {"id": "q1", "status": "ok", "result": {"options": options}}}
+    yield {"event": "done", "data": {"assistant_message": "Which one?"}}
+
+
+async def _short_turn() -> AsyncIterator[dict[str, Any]]:
+    """End at once with a plain reply.
+
+    Yields:
+        The turn's events.
+    """
+    yield {"event": "done", "data": {"assistant_message": "Done."}}
+
+
+@pytest.mark.parametrize("beats", [False, True])
+async def test_a_later_turn_that_ends_first_keeps_a_transfer_out(monkeypatch: pytest.MonkeyPatch, beats: bool) -> None:
+    """A turn that starts and ends while an earlier turn runs leaves the chat busy, and the earlier end state stays.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        beats: Whether the earlier turn beats after the later turn ends;
+            without beats, only the later turn's end hold keeps the chat busy.
+    """
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.02 if beats else 3600)
+    chat = _Overlap(monkeypatch)
+    first_claim = await chat.claim()
+    assert not first_claim.overlaps
+    release = asyncio.Event()
+    first = chat.turn(_long_turn(release), first_claim)
+    assert (await anext(first))["event"] == "conversation_meta"
+    assert (await anext(first))["event"] == "tool_start"
+    later_claim = await chat.claim()
+    assert later_claim.overlaps
+    later_events = [event async for event in chat.turn(_short_turn(), later_claim)]
+    assert later_events[-1]["event"] == "done"
+    ended = datetime.now(UTC)
+    assert await chat.transfer() == 409
+    if beats:
+        await chat.wait_for_working(ended)
+        assert await chat.transfer() == 409
+    release.set()
+    first_events = [event async for event in first]
+    assert first_events[-1]["event"] == "done"
+    activity, at = await chat.activity()
+    assert activity == "question"
+    assert at is not None
+    assert at.replace(tzinfo=UTC) > datetime.now(UTC)
+    assert await chat.transfer() == 409
+    with Session(chat.store.engine) as session:
+        session.execute(
+            update(AgentConversationModel)
+            .where(AgentConversationModel.id == chat.chat_id)
+            .values(activity_at=datetime.now(UTC) - timedelta(seconds=1))
+        )
+        session.commit()
+    assert await chat.transfer() == 200
+
+
+async def test_two_failed_later_claims_keep_a_running_turn_busy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two later claims that overlap and both stop early leave the running turn's chat busy and its end state.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.02)
+    chat = _Overlap(monkeypatch)
+    release = asyncio.Event()
+    first = chat.turn(_long_turn(release), await chat.claim())
+    assert (await anext(first))["event"] == "conversation_meta"
+    assert (await anext(first))["event"] == "tool_start"
+    second = await chat.claim()
+    third = await chat.claim()
+    await chat.release(second)
+    await chat.release(third)
+    released = datetime.now(UTC)
+    assert await chat.transfer() == 409
+    await chat.wait_for_working(released)
+    assert await chat.transfer() == 409
+    release.set()
+    assert [event async for event in first][-1]["event"] == "done"
+    assert (await chat.activity())[0] == "question"
+    assert await chat.transfer() == 409
+
+
+async def test_a_turn_alone_ends_with_no_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A turn that ran alone stores its end state at once, so a transfer passes right after it.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.02)
+    chat = _Overlap(monkeypatch)
+    release = asyncio.Event()
+    turn = chat.turn(_long_turn(release), await chat.claim())
+    assert (await anext(turn))["event"] == "conversation_meta"
+    assert (await anext(turn))["event"] == "tool_start"
+    await asyncio.sleep(0.05)
+    assert await chat.transfer() == 409
+    release.set()
+    assert [event async for event in turn][-1]["event"] == "done"
+    activity, at = await chat.activity()
+    assert activity == "question"
+    assert at is not None
+    assert at.replace(tzinfo=UTC) <= datetime.now(UTC)
+    assert await chat.transfer() == 200
+
+
+async def test_a_turn_ends_after_a_beat_that_committed_and_raised(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A beat write that commits and then raises stays the turn's own, so the turn still stores its end state.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.02)
+    chat = _Overlap(monkeypatch)
+    locked_write = agent_mod._write_activity
+    failed = threading.Event()
+
+    def write_then_raise(*args: Any) -> bool:
+        """Raise once after a running beat's write commits.
+
+        Args:
+            *args: The ``_write_activity`` arguments.
+
+        Returns:
+            What ``_write_activity`` returns.
+
+        Raises:
+            OSError: After the first running beat's commit.
+        """
+        result = locked_write(*args)
+        if not failed.is_set() and not args[-1]:
+            failed.set()
+            raise OSError("connection lost after the commit")
+        return result
+
+    monkeypatch.setattr(agent_mod, "_write_activity", write_then_raise)
+    release = asyncio.Event()
+    turn = chat.turn(_long_turn(release), await chat.claim())
+    assert (await anext(turn))["event"] == "conversation_meta"
+    assert (await anext(turn))["event"] == "tool_start"
+    assert await asyncio.to_thread(failed.wait, 5)
+    release.set()
+    assert [event async for event in turn][-1]["event"] == "done"
+    assert (await chat.activity())[0] == "question"
+
+
+def test_a_transfer_stops_only_the_previous_owners_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The transfer names the previous owner, so the stop leaves a runner the new owner already made.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    stops: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(
+        chat_share_mod, "stop_chat_runner", lambda conversation_id, owner=None: stops.append((conversation_id, owner))
+    )
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice = _client(store, _ALICE)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
+    assert alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"}).status_code == 200
+    assert stops == [(chat_id, "alice")]
 
 
 def _turn_scope(body: bytes, spec_version: str) -> dict[str, Any]:

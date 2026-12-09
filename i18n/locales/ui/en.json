@@ -3769,6 +3769,7 @@
   "submit.v2.optimizer.budget.max_iterations.guided": "Max rounds",
   "submit.v2.metric.title": "Code and metric",
   "submit.v2.metric.title.guided": "How it runs and how it's scored",
+  "submit.v2.metric.code_by_agent": "The setup agent writes run.py and metric.py.",
   "submit.v2.metric.code_in_changes": "The setup agent writes run.py and metric.py. Open the Files tab to read and edit them.",
   "submit.v2.metric.open_changes": "Open Files",
   "submit.v2.metric.files.error.length": "Enter a name of up to 120 characters.",

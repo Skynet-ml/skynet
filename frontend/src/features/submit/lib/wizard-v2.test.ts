@@ -316,6 +316,10 @@ test("a hosted repository that Skynet could not verify holds the task step", () 
     repo_check: "ok",
     repo_checked: "acme/bot",
   });
+  // A check that ended with no answer from the host lets the run go, but the agent must not read it as verified.
+  const unchecked = { target: "github:acme/bot", ok: true, unchecked: true };
+  assert.equal(repoCheckIssue(repo, unchecked), null);
+  assert.deepEqual(agentRepoCheckFields(repo, unchecked), { repo_check: "unchecked", repo_checked: "acme/bot" });
   assert.deepEqual(agentRepoCheckFields(withLocalFolder(repo, "/Users/me/app"), null), {
     repo_check: undefined,
     repo_checked: undefined,

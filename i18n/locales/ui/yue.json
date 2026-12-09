@@ -4756,6 +4756,7 @@
   "submit.setup_tab.changed": "呢個設定喺運行開始之前改咗。請檢查一下，然後再開始運行。",
   "submit.setup_tab.save_failed": "呢個對話嘅設定儲存唔到。你下次改嘢會再試。",
   "submit.setup_tab.empty": "呢個對話仲未有設定。",
+  "submit.v2.metric.code_by_agent": "設定代理會寫 run.py 同 metric.py。",
   "submit.v2.metric.code_in_changes": "設定代理會寫 run.py 同 metric.py。打開「檔案」分頁就可以睇同改佢哋。",
   "submit.v2.metric.open_changes": "打開檔案",
   "agent.tool.save_secret_from_command.title": "由指令儲存密鑰",

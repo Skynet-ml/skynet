@@ -4756,6 +4756,7 @@
   "submit.setup_tab.changed": "रन शुरू होने से पहले यह सेटअप बदल गया। इसे जाँचें, फिर रन दोबारा शुरू करें।",
   "submit.setup_tab.save_failed": "इस चैट का सेटअप सहेजा नहीं गया। आपका अगला बदलाव फिर से कोशिश करेगा।",
   "submit.setup_tab.empty": "इस चैट में अभी कोई सेटअप नहीं है।",
+  "submit.v2.metric.code_by_agent": "सेटअप एजेंट run.py और metric.py लिखता है।",
   "submit.v2.metric.code_in_changes": "सेटअप एजेंट run.py और metric.py लिखता है। उन्हें पढ़ने और संपादित करने के लिए फ़ाइलें टैब खोलें।",
   "submit.v2.metric.open_changes": "फ़ाइलें खोलें",
   "agent.tool.save_secret_from_command.title": "कमांड से सीक्रेट सहेजें",

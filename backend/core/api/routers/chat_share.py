@@ -62,7 +62,6 @@ from ..sharing_access import (
 )
 from ._helpers import enforce_storage_quota
 from .agent_history import (
-    ACTIVITY_QUESTION,
     ConversationDetail,
     ConversationSummary,
     _fetch_previews,
@@ -70,7 +69,7 @@ from .agent_history import (
     _media_ids,
     _row_to_summary,
     conversation_detail,
-    row_activity,
+    turn_may_run,
 )
 from .chat_media import copy_chat_media, load_media_data, media_response
 
@@ -434,7 +433,9 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             # same lock (generalist_agent._turn_owner). So the busy check below
             # sees every turn that read the old owner and whose heartbeat is
             # not stale, and a turn that starts later waits for the commit and
-            # reads the new owner.
+            # reads the new owner. Each running turn rewrites the mark at each
+            # beat, and a turn that overlapped another one ends with a future
+            # ``activity_at``, so an earlier end never clears a running turn.
             session.execute(
                 select(AgentConversationModel.id)
                 .where(AgentConversationModel.id == conversation_id)
@@ -451,8 +452,9 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 raise DomainError("agent.conversation.not_found", status=404)
             # A running turn could write scratch files after the delete below.
             # A question also reads as not idle, but its turn has ended.
-            if row.activity != ACTIVITY_QUESTION and row_activity(row) != "idle":
+            if turn_may_run(row):
                 raise DomainError("chat.share.transfer_busy", status=409)
+            previous_owner = row.username
             row.username = new_owner
             # The binding, the tabs and the scratch files are the old owner's
             # environment; the new owner's next turn must not load them.
@@ -484,9 +486,9 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             session.commit()
             # The cached sandbox holds the old owner's files. It stops only
             # after the commit, so a failed transfer keeps the old owner's box.
-            # The runner cache is keyed by owner, so a new owner's turn that
-            # runs before this stop never takes the old box either.
-            stop_chat_runner(conversation_id)
+            # A new owner's turn that runs before this stop closes the old box
+            # and caches its own, which this stop leaves running.
+            stop_chat_runner(conversation_id, previous_owner)
             return _sharing_state(session, conversation_id, new_owner)
 
     def _shared_row(session: Session, token: str, user: AuthenticatedUser) -> tuple[AgentConversationModel, ShareRole]:

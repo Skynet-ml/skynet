@@ -4756,6 +4756,7 @@
   "submit.setup_tab.changed": "Esta configuração mudou antes de a execução começar. Verifique-a e inicie a execução novamente.",
   "submit.setup_tab.save_failed": "A configuração deste chat não foi salva. Sua próxima alteração tentará de novo.",
   "submit.setup_tab.empty": "Este chat ainda não tem configuração.",
+  "submit.v2.metric.code_by_agent": "O agente de configuração escreve run.py e metric.py.",
   "submit.v2.metric.code_in_changes": "O agente de configuração escreve run.py e metric.py. Abra a aba Arquivos para lê-los e editá-los.",
   "submit.v2.metric.open_changes": "Abrir arquivos",
   "agent.tool.save_secret_from_command.title": "Salvar um segredo a partir de um comando",

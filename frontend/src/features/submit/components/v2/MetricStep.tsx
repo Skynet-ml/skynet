@@ -12,7 +12,6 @@ import {
   type RepoHost,
 } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
-import { Button } from "@/shared/ui/primitives/button";
 import { useWizardV2 } from "../../hooks/use-unified-wizard";
 import { useHardening } from "../../hooks/use-hardening";
 import { indexRepoTree, repoFolderName, type RepoSource } from "../../lib/repo-files";
@@ -21,6 +20,7 @@ import { withScorerImports } from "../../lib/scorer-dependencies";
 import { metricRepoSource } from "../../lib/metric-repo-source";
 import { METRIC_FILE, RUN_FILE, repoIssue, type WizardV2State } from "../../lib/wizard-v2";
 import { HardenMetricScreen } from "./HardenMetricScreen";
+import { MetricFilesHint } from "./MetricFilesHint";
 import { RunOverview } from "./RunOverview";
 import { WizardScreen } from "./WizardScreen";
 
@@ -130,7 +130,16 @@ export function useTaskRepoFiles(
  * and the user reads and edits them in the chat's Changes tab. Then hardening, where an attacker model tries to game the metric. Then
  * the overview, which holds Run, so the run button never covers the editors.
  */
-export function MetricStep({ page, onBack }: { page: number; onBack: () => void }) {
+export function MetricStep({
+  page,
+  onBack,
+  pane = false,
+}: {
+  page: number;
+  onBack: () => void;
+  /** The wizard sits in a chat's pane, whose host opens the Files tab; /submit has no pane. */
+  pane?: boolean;
+}) {
   const { state, patchWorkspace, guided, metricCommand } = useWizardV2();
   const { workspace } = state;
 
@@ -175,15 +184,11 @@ export function MetricStep({ page, onBack }: { page: number; onBack: () => void 
             {workspace.metricCode.trim() && <p>{msg("submit.v2.metric.command_ignores_code")}</p>}
           </div>
         )}
-        <div className="flex flex-col items-start gap-3 px-4 py-5 text-sm text-muted-foreground sm:px-6">
-          <p>{msg("submit.v2.metric.code_in_changes")}</p>
-          <Button
-            variant="outline"
-            onClick={() => openPaneTab({ kind: "changes", ref: null, preview: false })}
-          >
-            {msg("submit.v2.metric.open_changes")}
-          </Button>
-        </div>
+        <MetricFilesHint
+          onOpenFiles={
+            pane ? () => openPaneTab({ kind: "changes", ref: null, preview: false }) : undefined
+          }
+        />
       </WizardScreen>
       <WizardScreen active={page === 1} className="overflow-y-auto px-4 py-5 sm:px-6 sm:py-6">
         {metricCommand ? (

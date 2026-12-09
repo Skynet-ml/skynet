@@ -1552,7 +1552,8 @@ class WizardState(TypedDict, total=False):
     repo_created_by_skynet: bool
     # Whether the user linked a GitHub account; absent while the wizard does not know yet.
     github_connected: bool
-    # The client's reach check of ``repository``: "checking", "ok" or "unverified".
+    # The client's reach check of ``repository``: "checking", "ok" (verified), "unchecked" (the host
+    # gave no answer, so the run may go unverified) or "unverified".
     # Only the client can call the host as the user, so the backend trusts it; absent from older clients.
     repo_check: str
     # The repository that ``repo_check`` judged; a different ``repository`` means the check is stale.
@@ -4028,7 +4029,10 @@ SCREEN_FOCUS: dict[str, str] = {
         "offer to create one with ``create_github_repository`` (a ``name`` the user agrees to and the "
         "``objective`` from ``task_objective``); the user approves it, and the wizard selects the new "
         "repository. When ``github_connected`` is false, tell the user to link GitHub with the Connect "
-        "GitHub button on this screen; never ask for a token.\n"
+        "GitHub button on this screen; never ask for a token. "
+        "Say that Skynet verified the repository only when ``repo_check`` is ``ok``. When it is ``unchecked``, "
+        "the app could not check the repository (for example a rate limit or a host error): the run can go, "
+        "but never say that the repository is verified.\n"
         "* A run checks out the repository's default branch; the wizard has no branch setting. When the "
         "user names another branch, say so, and say they can make that branch the default on GitHub.\n"
         "* Before you describe the repository, read its root with ``list_repo_folder`` (it shows the README "

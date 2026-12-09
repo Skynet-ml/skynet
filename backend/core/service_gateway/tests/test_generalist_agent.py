@@ -68,6 +68,8 @@ from core.service_gateway.agents.generalist import (
     _history_from_chat,
     _needs_approval,
     _never_ask,
+    _repo_check_pending,
+    _repo_check_problem,
     _screen_complete,
     _screen_problems,
     _TurnAuthoringFlag,
@@ -1275,6 +1277,25 @@ def test_an_unverified_repository_holds_the_task_step() -> None:
     assert "could not verify" in problem
     assert "acme/bot" in problem
     assert _screen_problems("artifact", cast(WizardState, {**base, "repo_check": "ok"})) == []
+
+
+def test_an_unchecked_repository_does_not_hold_the_task_step() -> None:
+    """A check the host gave no answer to lets the run go, and the prompt keeps it apart from a verified one."""
+    state = cast(
+        WizardState,
+        {
+            "task_objective": "Fix flaky tests",
+            "repository": "acme/bot",
+            "repo_check": "unchecked",
+            "repo_checked": "acme/bot",
+        },
+    )
+    assert not _repo_check_pending(state)
+    assert _repo_check_problem(state) is None
+    assert _screen_problems("artifact", state) == []
+    prompt = SCREEN_FOCUS["artifact"]
+    assert "only when ``repo_check`` is ``ok``" in prompt
+    assert "never say that the repository is verified" in prompt
 
 
 def test_a_repository_still_being_checked_holds_the_task_step() -> None:

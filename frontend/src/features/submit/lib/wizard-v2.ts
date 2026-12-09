@@ -473,6 +473,11 @@ export interface RepoCheck {
    * that Skynet may not read it (`repoCheckRefused`).
    */
   ok: boolean;
+  /**
+   * True when the check failed with no answer from the host (a rate limit, a
+   * host error, a network drop). The run may go, but nothing verified the repository.
+   */
+  unchecked?: boolean;
 }
 
 /**
@@ -520,12 +525,21 @@ export function repoCheckIssue(repo: RepoDraft, check: RepoCheck | null): string
 export function agentRepoCheckFields(
   repo: RepoDraft,
   check: RepoCheck | null,
-): { repo_check: "checking" | "ok" | "unverified" | undefined; repo_checked: string | undefined } {
+): {
+  repo_check: "checking" | "ok" | "unchecked" | "unverified" | undefined;
+  repo_checked: string | undefined;
+} {
   if (!repoCheckTarget(repo)) return { repo_check: undefined, repo_checked: undefined };
   const issue = repoCheckIssue(repo, check);
   return {
     repo_check:
-      issue === null ? "ok" : issue === "submit.v2.repo.issue.unverified" ? "unverified" : "checking",
+      issue === null
+        ? check?.unchecked
+          ? "unchecked"
+          : "ok"
+        : issue === "submit.v2.repo.issue.unverified"
+          ? "unverified"
+          : "checking",
     repo_checked: repo.repository.trim(),
   };
 }
