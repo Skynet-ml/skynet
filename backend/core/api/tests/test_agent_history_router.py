@@ -22,7 +22,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, update
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -363,6 +363,26 @@ def test_fork_past_the_last_user_turn_copies_every_turn() -> None:
     assert resp.status_code == 200, resp.text
     detail = client.get(f"/agent/conversations/{resp.json()['id']}").json()
     assert [m["content"] for m in detail["messages"]] == ["only", "reply"]
+
+
+def test_fork_keeps_the_question_of_its_last_reply() -> None:
+    """A fork waits on a question only when its last copied reply asks one."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "first"), ("assistant", "ask"), ("user", "Yes"), ("assistant", "done")])
+    options = [{"label": "Yes"}, {"label": "No"}]
+    calls = [{"id": "q1", "tool": "ask_user", "status": "done", "payload": {"result": {"options": options}}}]
+    with store._session_factory() as session:
+        session.execute(
+            update(AgentMessageModel)
+            .where(AgentMessageModel.conversation_id == "c-1", AgentMessageModel.content == "ask")
+            .values(tool_calls=calls)
+        )
+        session.commit()
+
+    asking = client.post("/agent/conversations/c-1/fork", json={"user_turns": 1})
+    whole = client.post("/agent/conversations/c-1/fork", json={"user_turns": 5})
+    assert (asking.json()["activity"], whole.json()["activity"]) == ("waiting", "idle")
 
 
 def test_fork_checks_the_owner() -> None:
