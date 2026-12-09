@@ -1354,15 +1354,17 @@ def _write_activity(
     beat in that time.
 
     The app shows a question only while the asking reply is the chat's last
-    message (frontend ``askedChoices``). So the last turn to end decides
-    the state. An asking turn always stores its question, also over another
-    turn's mark: it cannot tell a live mark from the last beat of a turn
-    that ended. A later beat or end of the other turn replaces the question.
+    message (frontend ``askedChoices``). So an end state is a question
+    exactly when the chat's newest stored message asks one, whichever turn
+    ends. Such a question also replaces another turn's mark: the turn
+    cannot tell a live mark from the last beat of a turn that ended. A
+    later beat of the other turn replaces the question.
 
     Args:
         job_store: Job-store instance whose engine backs the DB session.
         conversation_id: The turn's conversation.
-        activity: The new state, or ``None`` for idle.
+        activity: The new state of a running turn. An end state comes from
+            the chat's newest message.
         at: The heartbeat time to store.
         own: Every heartbeat this turn tried to write. A write can commit
             and still raise, so the turn cannot know which of them landed.
@@ -1381,10 +1383,19 @@ def _write_activity(
         ).first()
         if row is None:
             return overlaps
+        asks = False
         stored = row.activity_at.replace(tzinfo=row.activity_at.tzinfo or UTC) if row.activity_at else None
         foreign = stored is not None and stored not in own
         overlaps = overlaps or foreign
-        asks = ending and activity == ACTIVITY_QUESTION
+        if ending:
+            last = session.scalars(
+                select(AgentMessageModel)
+                .where(AgentMessageModel.conversation_id == conversation_id)
+                .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
+                .limit(1)
+            ).first()
+            asks = last is not None and last.role == "assistant" and _asked_question(last.tool_calls or [])
+            activity = ACTIVITY_QUESTION if asks else None
         if ending and foreign and not asks and row.activity != ACTIVITY_QUESTION and row_activity(row) != "idle":
             return overlaps
         row.activity = activity
@@ -1572,13 +1583,12 @@ async def _wrap_with_persistence(
             if lease_started:
                 await _hold_lease()
 
-    def _settle_sync(release: bool, end_activity: bool, final: str | None) -> None:
+    def _settle_sync(release: bool, end_activity: bool) -> None:
         """Free the agent's setup lease and store the turn's end activity; never raise.
 
         Args:
             release: Whether the turn took the lease.
             end_activity: Whether the turn tracks the chat's activity.
-            final: The end state to store.
         """
         if release:
             try:
@@ -1587,7 +1597,7 @@ async def _wrap_with_persistence(
                 logger.exception("Failed to release the agent's setup lease")
         if end_activity:
             try:
-                _store_activity_sync(final, True)
+                _store_activity_sync(None, True)
             except Exception:
                 logger.exception("Failed to store the chat's end activity")
 
@@ -1603,10 +1613,9 @@ async def _wrap_with_persistence(
         tracking = False
         if not (release or end_activity):
             return
-        final = ACTIVITY_QUESTION if _asked_question([tool_calls[t] for t in tool_order if t in tool_calls]) else None
         # One awaited call: a disconnect cancels the stream's anyio scope again
         # at every await, so a second await here would never run.
-        await _finish_in_thread(_settle_sync, release, end_activity, final)
+        await _finish_in_thread(_settle_sync, release, end_activity)
 
     async def _do_persist(content: str) -> None:
         """Write the accumulated turn exactly once; never raise.
