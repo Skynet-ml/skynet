@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field, StringConstraints, ValidationError, model
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from ...billing.byok_vault import refuse_managed_under_byok_only
 from ...billing.cli_dispatch import CHAT_TITLE_ROLE, NEXT_PROMPT_ROLE
@@ -738,8 +739,9 @@ def _turn_owner(
         :func:`_ensure_conversation` handles it.
 
     Raises:
-        DomainError: 403 when an editor attaches files, edits or regenerates
-            a turn, or sends a turn to a chat bound to the owner's local folder.
+        DomainError: 403 when the caller is neither the owner nor an editor,
+            or when an editor attaches files, edits or regenerates a turn, or
+            sends a turn to a chat bound to the owner's local folder.
     """
     if job_store is None or not conversation_id:
         return TurnClaim(username)
@@ -751,6 +753,10 @@ def _turn_owner(
         ).first()
         if row is None:
             return TurnClaim(username)
+        # A caller who may not send a turn must not mark the chat working:
+        # that mark would block the owner's transfer.
+        if not may_continue(session, row, username):
+            raise DomainError("agent.conversation.forbidden", status=403)
         # The editor's files would be stored as theirs, out of the owner's
         # reach, an edit or a regenerate deletes the owner's history, and the
         # local folder is on the owner's computer.
@@ -783,6 +789,37 @@ def _release_turn_claim(job_store, conversation_id: str | None, claim: TurnClaim
             session.commit()
     except Exception:
         logger.exception("Failed to release the turn's activity mark")
+
+
+class _TurnStreamingResponse(StreamingResponse):
+    """A turn's SSE response that runs ``on_close`` when it ends, also when the send fails."""
+
+    def __init__(self, content: AsyncIterator[str], on_close: Callable[[], Awaitable[None]], **kwargs: Any) -> None:
+        """Build the response.
+
+        Args:
+            content: The SSE body.
+            on_close: Runs once the response ends or fails.
+            **kwargs: The :class:`StreamingResponse` options.
+        """
+        super().__init__(content, **kwargs)
+        self._on_close = on_close
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Send the response, then run ``on_close``.
+
+        A disconnect before the first body read, or a header send that fails,
+        never starts the body, so the body's own ``finally`` never runs.
+
+        Args:
+            scope: The ASGI scope.
+            receive: The ASGI receive channel.
+            send: The ASGI send channel.
+        """
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._on_close()
 
 
 def _ensure_conversation(
@@ -1316,6 +1353,7 @@ async def _wrap_with_persistence(
     user_message_id: int | None = None,
     steer_ids: dict[str, int] | None = None,
     claimed_beat: datetime | None = None,
+    on_start: Callable[[], None] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Mirror upstream SSE events, accumulate state, persist on ``done``.
 
@@ -1345,17 +1383,17 @@ async def _wrap_with_persistence(
             ``steer_applied`` event takes its id from here.
         claimed_beat: The ``working`` heartbeat that :func:`_turn_owner`
             wrote for this turn, or ``None`` when it wrote none.
+        on_start: Called when the stream starts. From then on, this
+            generator's ``finally`` settles the turn's activity.
 
     Yields:
         The same ``{event, data}`` mappings the SSE serializer expects, with
         the leading ``conversation_meta`` envelope when persistence is active.
     """
-    if conversation_id and job_store is not None:
-        meta: dict[str, Any] = {"conversation_id": conversation_id, "title": title or ""}
-        if user_message_id is not None:
-            meta["user_message_id"] = user_message_id
-        yield {"event": "conversation_meta", "data": meta}
-
+    # No await comes between this call and the ``try`` below, so a turn whose
+    # stream starts always settles its activity there.
+    if on_start is not None:
+        on_start()
     assistant_buf: list[str] = []
     tool_calls: dict[str, dict[str, Any]] = {}
     tool_order: list[str] = []
@@ -1373,6 +1411,11 @@ async def _wrap_with_persistence(
     late_stats: dict[str, Any] | None = None
     # The row's activity is this turn's while the row holds a heartbeat it
     # wrote; ``pending_beat`` covers a write whose thread is still running.
+    # A later turn's claim replaces the heartbeat, and a claim that stops
+    # before it streams puts back this turn's last heartbeat. So a turn that
+    # finds a foreign heartbeat keeps its own and tries again at each beat: it
+    # takes the row back after a failed claim, and never orphans its mark or
+    # its end state.
     tracking = bool(conversation_id and job_store is not None)
     activity_state: str | None = ACTIVITY_WORKING
     written_beats: list[datetime] = [claimed_beat] if claimed_beat else []
@@ -1418,7 +1461,7 @@ async def _wrap_with_persistence(
         Args:
             state: The new state, or ``None`` for idle.
         """
-        nonlocal activity_state, tracking, written_beats, pending_beat
+        nonlocal activity_state, written_beats, pending_beat
         activity_state = state
         if not tracking:
             return
@@ -1435,8 +1478,6 @@ async def _wrap_with_persistence(
                 return
             if owned:
                 written_beats = [at]
-            else:
-                tracking = False
 
     async def _beat() -> None:
         """Rewrite the activity heartbeat while the turn runs."""
@@ -1474,7 +1515,9 @@ async def _wrap_with_persistence(
         # A cancel can land while the first hold still runs in its thread, so
         # the release keys on the start: it waits for that hold, then frees it.
         release = lease_started and not lease_closed
-        end_activity = tracking
+        # A turn closed before its first heartbeat write owns only its claim's
+        # heartbeat; with none, an unconditional write could hit a later turn's row.
+        end_activity = tracking and bool(written_beats or pending_beat)
         tracking = False
         if not (release or end_activity):
             return
@@ -1527,11 +1570,15 @@ async def _wrap_with_persistence(
         except Exception:
             logger.exception("Failed to persist assistant turn")
 
-    await _mark(ACTIVITY_WORKING)
-    if tracking:
-        beat_task = asyncio.create_task(_beat())
-
     try:
+        if conversation_id and job_store is not None:
+            meta: dict[str, Any] = {"conversation_id": conversation_id, "title": title or ""}
+            if user_message_id is not None:
+                meta["user_message_id"] = user_message_id
+            yield {"event": "conversation_meta", "data": meta}
+        await _mark(ACTIVITY_WORKING)
+        if tracking:
+            beat_task = asyncio.create_task(_beat())
         async for event in source:
             name = event.get("event")
             data = event.get("data") or {}
@@ -2313,7 +2360,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         )
         owner = claim.owner
         # The claim's ``working`` mark keeps an ownership transfer out until the
-        # persistence wrapper takes it over; a turn that stops before then puts it back.
+        # persistence wrapper takes it over; a turn that stops before then puts it
+        # back, here or in the response when the stream never starts.
         try:
             # An editor's turn gets no tool that reaches the owner's command box, repository binding, folder,
             # files, saved secrets or connectors: the chat's runner is keyed by the chat, not by the caller.
@@ -2582,6 +2630,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     event = {**event, "data": {**data, "stats": {**stats, "compaction_cents": compaction_cents}}}
                 yield event
 
+        stream_started = threading.Event()
         metered = stream_with_llm_metering(
             _turn_source(),
             job_store=job_store,
@@ -2599,11 +2648,19 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             user_message_id=user_message_id,
             steer_ids=steer_ids,
             claimed_beat=claim.beat,
+            on_start=stream_started.set,
         )
         if title_task is not None and conversation_id:
             wrapped = with_title_event(wrapped, title_task, conversation_id, title or "")
-        return StreamingResponse(
+
+        async def _release_unstarted() -> None:
+            """Put back the claim when the stream never started, so its wrapper never took the claim over."""
+            if claim.beat is not None and not stream_started.is_set():
+                await _finish_in_thread(_release_turn_claim, job_store, req.conversation_id, claim)
+
+        return _TurnStreamingResponse(
             sse_from_events(wrapped),
+            _release_unstarted,
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
