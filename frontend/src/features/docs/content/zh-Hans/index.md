@@ -18,7 +18,7 @@ Skynet 用来改进你已有的代码，或者它为你编写的代码。Skynet 
 
 ## 一个产品，多个引擎
 
-**Auto** 是每次运行的默认选项。它会尝试 GEPA、AutoResearch、Meta-Harness、AutoSaddler 和 ShinkaEvolve，然后从最好的版本继续运行 GEPA。你也可以选择单个引擎：GEPA、Best-of-N、AutoResearch、Meta-Harness、AutoSaddler 或 ShinkaEvolve。请阅读 [优化的工作原理](/docs/concepts/optimization) 和 [引擎](/docs/concepts/engines)。
+**Auto** 是每次运行的默认选项。它会尝试 GEPA、AutoResearch 和 ShinkaEvolve，然后从最好的版本继续运行 GEPA。你也可以选择单个引擎：GEPA、Best-of-N、AutoResearch 或 ShinkaEvolve。请阅读 [优化的工作原理](/docs/concepts/optimization) 和 [引擎](/docs/concepts/engines)。
 
 ## 一次运行如何进行
 

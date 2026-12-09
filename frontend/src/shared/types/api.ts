@@ -25,7 +25,7 @@ export interface ModelConfig {
   byok_provider?: string | null;
   // The CLI whose subscription runs the model; required when token_source is
   // "subscription" (local desktop build only).
-  cli_provider?: "codex" | "claude" | null;
+  cli_provider?: "codex" | "claude" | "antigravity" | null;
   base_url?: string | null;
   temperature?: number | null;
   max_tokens?: number | null;
@@ -300,15 +300,13 @@ export interface RunBillingOutcome {
 // Mirrors `backend/core/models/blackbox.py`. Scores are raw floats on whatever
 // scale the user's scorer returns — never percentages.
 
-/** A candidate is one text, or a dict of named parts (GEPA / meta_harness only). */
+/** A candidate is one text, or a dict of named parts. */
 export type BlackboxCandidate = string | Record<string, string>;
 
 export type BlackboxEngineId =
   | "gepa"
   | "best_of_n"
   | "autoresearch"
-  | "meta_harness"
-  | "autosaddler"
   | "shinka_evolve";
 export type BlackboxHarness =
   | "pi"
@@ -453,7 +451,7 @@ export interface BlackboxProposer {
   ralph?: boolean;
   // Local desktop build only: run the proposer as this signed-in CLI on the
   // host, confined to the run workspace unless the user grants full access.
-  host_cli?: "codex" | "claude" | null;
+  host_cli?: "codex" | "claude" | "antigravity" | null;
   // True when the server filled in host_cli, so a repository's [proposer]
   // entry still applies. A picked host_cli replaces it.
   host_cli_auto?: boolean;
@@ -462,12 +460,8 @@ export interface BlackboxProposer {
 
 export type BlackboxShinkaParentSelection = "weighted" | "power_law" | "beam_search";
 
-/** How ShinkaEvolve writes a version: one model call, or the Pi coding agent with file tools. */
-export type BlackboxShinkaEditor = "single_call" | "agent";
-
 /** ShinkaEvolve's search settings; a request without the block runs every default. */
 export interface BlackboxShinkaSettings {
-  editor: BlackboxShinkaEditor;
   num_islands: number;
   migration_interval: number;
   migration_rate: number;
@@ -476,10 +470,6 @@ export interface BlackboxShinkaSettings {
   exploitation_alpha: number;
   exploitation_ratio: number;
   num_beams: number;
-  patch_diff: number;
-  patch_full: number;
-  patch_cross: number;
-  max_patch_attempts: number;
   max_patch_resamples: number;
   archive_size: number;
   num_archive_inspirations: number;
@@ -541,9 +531,6 @@ export interface BlackboxRunRequest {
   // and BYOK calls run normally.
   economy_mode?: boolean;
   max_cost_cents?: number | null;
-  // A This Mac run's budget: the share of each CLI plan limit it may use, as
-  // an absolute percent of that limit. Null for no limit and for a Remote run.
-  plan_shares?: Array<{ cli: "codex" | "claude"; limit: string; percent: number }> | null;
   estimated_cents_low?: number | null;
   estimated_cents_high?: number | null;
 }

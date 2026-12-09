@@ -37,7 +37,13 @@ import httpx
 import litellm
 from sqlalchemy.engine import Engine
 
-from ..billing.budgets import CHUNK_CENTS, BudgetService
+from ..billing.budgets import (
+    CHUNK_CENTS,
+    BudgetInFlightError,
+    BudgetInsufficientError,
+    BudgetService,
+    BudgetUnreconciledError,
+)
 from ..billing.byok_upstreams import resolve_upstream
 from ..billing.cli_dispatch import CLI_EFFORT_KEY, CliDispatcher
 from ..billing.data_policy import DEFAULT_DATA_POLICY, DataPolicy, apply_data_policy
@@ -52,6 +58,7 @@ from ..billing.model_dispatch import (
 )
 from ..billing.openrouter_quotes import fetch_endpoint_prices, price_text_request, resolve_model_slug
 from ..billing.operation_pricing import ChargePolicy, UnpricedOperationError
+from ..billing.runtime import AdmissionPendingError, BudgetRuntime
 from ..config import settings
 from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED, TOKEN_SOURCE_SUBSCRIPTION
 from ..exceptions import InfrastructureInterruptionError, ServiceError
@@ -131,10 +138,17 @@ _HTTP_STATUS = re.compile(r"\(HTTP (\d{3})\)")
 _RETRYABLE_STATUSES = frozenset({408, 424, 429})
 # Only these answers say that the version itself is bad; any other failure says nothing of the version.
 _REFUSED_STATUSES = frozenset({400, 422})
+# A subscription call waits this long for covered work to settle. The loop makes one call at a time, so a longer
+# wait frees nothing.
+_SUBSCRIPTION_WAIT_SECONDS = 5.0
 
 
 class LeaseModelClient:
-    """Call the run's proposer model with no budget hold: the loop's lease pays for each call."""
+    """Call the run's proposer model with no budget hold: the loop's lease pays for each call.
+
+    A subscription call is the exception: its CLI dispatcher bills the call on the run's budget, and the loop takes
+    no lease for it (SKY-1144).
+    """
 
     def __init__(
         self,
@@ -144,6 +158,7 @@ class LeaseModelClient:
         managed_key: str,
         data_policy: DataPolicy = DEFAULT_DATA_POLICY,
         client: httpx.Client | None = None,
+        budget: BudgetRuntime | None = None,
     ) -> None:
         """Bind the client to the run's resolved proposer model.
 
@@ -153,6 +168,8 @@ class LeaseModelClient:
             managed_key: The worker's OpenRouter key, for a managed model.
             data_policy: The owner's model data privacy setting, for a managed call.
             client: The HTTP client of managed calls; tests give a fake transport.
+            budget: The run's spending authority, which counts each subscription call at API list price
+                and stops the run at its limit (SKY-1144); ``None`` meters nothing.
 
         Raises:
             ValueError: When the source is not managed, BYOK or subscription, the model has no key, a BYOK call
@@ -164,12 +181,19 @@ class LeaseModelClient:
         extra = dict(config.get("extra") or {})
         self._source = source
         self._cli: CliDispatcher | None = None
+        # The bound of each call on the loop's lease; see EngineLoop's ``model_max_cents``.
+        self.max_cents = MODEL_MAX_CENTS
         self._owns_client = False
         if source == TOKEN_SOURCE_SUBSCRIPTION:
-            # A local-mode run: the user's own CLI answers each call, and the wallet records it at zero cents.
+            # A local-mode run: the user's own CLI answers each call. The dispatcher settles each call at API
+            # list price on the run's budget, which moves no wallet money and stops the run at its limit. So the
+            # loop takes no lease for the call: a lease would hold part of the limit and bill the call twice.
+            self.max_cents = 0
             name = str(config.get("name") or extra.get("model") or "").strip("/").removeprefix("openrouter/")
             cli, slug = parse_subscription_model_id(name) or (config.get("cli_provider"), name)
-            self._cli = CliDispatcher(None, cli, slug, "optimization", settings)
+            if cli not in ("codex", "claude", "antigravity"):
+                raise UnpricedOperationError(f"No CLI can run the subscription model {name!r}.")
+            self._cli = CliDispatcher(budget, cli, slug, "optimization", settings)
             self._model = slug
             self._options = {
                 field: config[field] for field in ("temperature", "max_tokens") if config.get(field) is not None
@@ -308,13 +332,33 @@ class LeaseModelClient:
             request: The OpenAI chat request.
 
         Returns:
-            The reply at 0 cents: the subscription pays, not the run's budget.
+            The reply at 0 cents: the subscription pays, and the dispatcher already counted the call on the
+            run's budget at list price, so the loop commits it with no lease.
 
         Raises:
             ServiceError: When the CLI call fails or its answer cannot be read.
+            BudgetReached: When the run's settled list-price spend reached its limit before this call.
         """
         assert self._cli is not None
-        answer = self._cli.dispatch("/chat/completions", request)
+        while True:
+            try:
+                answer = self._cli.dispatch("/chat/completions", request)
+                break
+            except AdmissionPendingError as error:
+                runtime = self._cli.runtime
+                cause = error.__cause__
+                if (
+                    runtime is None
+                    or not isinstance(cause, BudgetInFlightError)
+                    or isinstance(cause, BudgetUnreconciledError)
+                ):
+                    raise
+                # The loop takes no lease for this call, so only another lane's call holds the rest of the limit.
+                # That call settles and frees what it did not use, so only a settled spend at the limit stops
+                # the run; until then this call waits again.
+                budget = runtime.service.get(runtime.budget_id, runtime.username)
+                if not budget.uncapped and budget.limit_spent_cents >= budget.total_cents:
+                    raise runtime.latch_refusal(BudgetInsufficientError(str(cause))) from error
         try:
             body = json.loads(answer.body)
         except ValueError as error:
@@ -795,6 +839,7 @@ def host_loop_job(
     runtime: SandboxRuntime,
     model: ModelCall,
     run_dir: Path | None = None,
+    model_max_cents: int = MODEL_MAX_CENTS,
 ) -> None:
     """Run one job on a new engine loop and send its events, as :func:`run_service_in_subprocess` does.
 
@@ -808,6 +853,7 @@ def host_loop_job(
         runtime: Opens the loop's command and metric boxes.
         model: The loop's model client.
         run_dir: The loop's local folder; a new temporary folder when ``None``.
+        model_max_cents: The lease bound of each model call; 0 for a client that bills each call itself.
     """
     run_id = str(host["run_id"])
     try:
@@ -857,7 +903,7 @@ def host_loop_job(
                 ),
                 metrics=RuntimeBoxSource(runtime, spec),
                 model=model,
-                model_max_cents=MODEL_MAX_CENTS,
+                model_max_cents=model_max_cents,
                 run_dir=folder,
                 hidden_hashes=hidden,
             )
@@ -936,13 +982,21 @@ def run_loop_job(payload: dict[str, Any], artifact_id: str, event_queue: Any, _s
             descriptor = payload["_budget_gateway_descriptor"]
             runtime = RemoteSandboxRuntime(descriptor["url"], descriptor["control_token"])
             managed_key = settings.openrouter_api_key.get_secret_value() if settings.openrouter_api_key else ""
+            engine = get_job_store().engine
             model = LeaseModelClient(
                 host["reflection_model"],
                 payload_token_source=host.get("token_source"),
                 managed_key=managed_key,
                 data_policy=host.get("data_policy", DEFAULT_DATA_POLICY),
+                budget=BudgetRuntime(
+                    BudgetService(engine=engine),
+                    username=str(host["username"]),
+                    budget_id=str(host["budget_id"]),
+                    generation=int(host["budget_generation"]),
+                    phase="run",
+                    wait_timeout=_SUBSCRIPTION_WAIT_SECONDS,
+                ),
             )
-            engine = get_job_store().engine
             objects = pack_store()
             if objects is None:
                 raise ValueError("SKYNET_TREE_BUCKET is not set")
@@ -958,6 +1012,7 @@ def run_loop_job(payload: dict[str, Any], artifact_id: str, event_queue: Any, _s
             objects=objects,
             runtime=runtime,
             model=model,
+            model_max_cents=model.max_cents,
         )
     finally:
         _close(model.close if model is not None else None, "model client")

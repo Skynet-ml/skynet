@@ -14,6 +14,7 @@ import { listenForBudgetQuestions } from "./ArtifactBudgetCard";
 import { ArtifactCard } from "./ArtifactCard";
 import { ArtifactJobCard } from "./ArtifactJobCard";
 import { ArtifactQuestionSlot } from "./ArtifactQuestionCard";
+import { commandSummary } from "./CommandBox";
 import { GithubReposCard } from "./GithubReposCard";
 import { JobSummaryCard } from "./JobSummaryCard";
 import { SearchResultsCard } from "./SearchResultsCard";
@@ -31,6 +32,7 @@ import {
 } from "./SetupToolCards";
 import { SubmitSummaryCard } from "./SubmitSummaryCard";
 import {
+  ChatTabCard,
   CreatedRepoCard,
   GithubToolCard,
   JobListCard,
@@ -43,6 +45,7 @@ import {
   RunLifecycleCard,
   SettingsListCard,
   SettingValuesCard,
+  SetupCard,
   SetupCheckCard,
   StatusCountsCard,
   ToolCardBoundary,
@@ -50,6 +53,7 @@ import {
   WebPagesCard,
   WorkspaceWriteCard,
 } from "./ToolResultCards";
+import { FolderRequestCard } from "./FolderRequestCard";
 import { WalletCard } from "./WalletCard";
 import { TurnCheckCard } from "./TurnCheckCard";
 import { WizardBackCard, WizardContinueCard } from "./WizardNavCard";
@@ -90,6 +94,8 @@ const ARTIFACT_RENDERER: ToolRenderer = {
 const TOOL_KINDS: Record<string, ActivityKind> = {
   delete_job_optimizations: "act",
   bulk_delete_jobs_optimizations_bulk_delete_post: "act",
+  delete_artifact: "act",
+  delete_artifacts: "act",
   rename_job_optimizations: "act",
   toggle_pin_job_optimizations: "act",
   bulk_pin_jobs_optimizations_bulk_pin_post: "act",
@@ -117,6 +123,9 @@ const TOOL_KINDS: Record<string, ActivityKind> = {
   change_setting: "act",
   change_protected_setting: "act",
   open_page: "act",
+  open_tab: "act",
+  start_optimization: "act",
+  launch_optimization: "act",
   validate_code_validate_code_post: "check",
   check_setup: "check",
   validate_datasets_validate_post: "check",
@@ -617,6 +626,20 @@ const RENDERERS: Record<string, ToolRenderer> = {
     card: (call) => <WorkspaceWriteCard call={call} />,
     summary: pathSummary,
   },
+  exec_command: { summary: (call) => commandSummary(argStr(call, "cmd")) },
+  request_folder: { card: (call) => <FolderRequestCard call={call} /> },
+  use_folder: { summary: (call) => argStr(call, "path") },
+  save_secret_from_command: { summary: (call) => argStr(call, "name") },
+  delete_saved_secret: { summary: (call) => argStr(call, "name") },
+  set_secret_hosts: { summary: (call) => argStr(call, "name") },
+  delete_artifact: { summary: (call) => shortId(argStr(call, "artifact_id")) ?? "" },
+  delete_artifacts: {
+    summary: (call) => {
+      const ids = getArgs(call).artifact_ids;
+      const count = Array.isArray(ids) ? ids.length : 0;
+      return formatMsg("agent.tool.delete_artifacts.summary", { p1: String(count) });
+    },
+  },
 
   ...Object.fromEntries(
     GITHUB_TOOLS.map((tool): [string, ToolRenderer] => [
@@ -671,6 +694,15 @@ const RENDERERS: Record<string, ToolRenderer> = {
     card: (call) => <OpenPageCard call={call} />,
     summary: (call) => argStr(call, "tab", "path") || null,
   },
+  open_tab: {
+    card: (call) => <ChatTabCard call={call} />,
+    summary: (call) => argStr(call, "kind") || null,
+  },
+  start_optimization: {
+    card: (call) => <SetupCard call={call} />,
+    summary: (call) => argStr(call, "clone_from") || null,
+  },
+  launch_optimization: { card: (call) => <ChatTabCard call={call} /> },
 
   create_github_repository_connectors_github_repos_post: {
     card: (call) => <CreatedRepoCard call={call} />,

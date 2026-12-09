@@ -1,7 +1,9 @@
 "use client";
 
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -13,11 +15,13 @@ import { motion } from "motion/react";
 import { toast } from "react-toastify";
 
 import { useWizardStateOptional } from "@/features/agent-panel";
-import { useAddFundsAction, useBalance } from "@/features/billing";
+import { ChatSetupContext } from "@/features/artifacts";
+import { useAddFundsAction } from "@/features/billing";
 import { useSettingsModal } from "@/features/settings";
 import { ascentTomlDiagnosticLines, checkAscentToml } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
+import { Button } from "@/shared/ui/primitives/button";
 
 import { slideVariants } from "../../constants";
 import { ExecutionBudgetProvider } from "../../hooks/use-execution-budget";
@@ -26,7 +30,6 @@ import {
   budgetContinueBlock,
   limitHoldsContinue,
   metricStepHeld,
-  runBalance,
   type BudgetShortfall,
 } from "../../lib/budget-limit";
 import { contractMissing } from "../../lib/repo-run";
@@ -36,13 +39,14 @@ import {
   readSessionValue,
   reopenedPage,
 } from "../../lib/session-state";
+import { draftReadOnly } from "../../lib/setup-draft-sync";
 import { stepPages } from "../../lib/wizard-pages";
-import { WIZARD_V2_STEPS, type WizardStepId } from "../../lib/wizard-v2";
+import { WIZARD_V2_STEPS, objectiveIssue, type WizardStepId } from "../../lib/wizard-v2";
+import { closedSetupScreen, setupSummaryOf } from "../../lib/setup-summary";
 import { WIZARD_STAGE, canMoveForward } from "../../lib/wizard-steps";
 import { SubmitNav } from "../SubmitNav";
 import { SubmitSplash } from "../SubmitSplash";
 import { SubmitStepper } from "../SubmitStepper";
-import { planShareOverMessage } from "../PlanShareCard";
 import { belowFloorMessage, limitAboveBalanceMessage, shortBalanceMessage } from "../TotalBudgetCard";
 import { shortfallToast } from "./shortfall-toast";
 import { InputsStep } from "./InputsStep";
@@ -50,11 +54,11 @@ import { MetricStep } from "./MetricStep";
 import { OptimizerStep } from "./OptimizerStep";
 import { TaskStep } from "./TaskStep";
 
-const STEP_VIEWS: Record<WizardStepId, (page: number, back: () => void) => ReactNode> = {
+const STEP_VIEWS: Record<WizardStepId, (page: number, back: () => void, pane: boolean) => ReactNode> = {
   task: (page) => <TaskStep page={page} />,
   inputs: () => <InputsStep />,
   optimizer: (page) => <OptimizerStep page={page} />,
-  metric: (page, back) => <MetricStep page={page} onBack={back} />,
+  metric: (page, back, pane) => <MetricStep page={page} onBack={back} pane={pane} />,
 };
 
 const FIRST_PAGES: Record<WizardStepId, number> = { task: 0, inputs: 0, optimizer: 0, metric: 0 };
@@ -64,6 +68,7 @@ const LIMIT_SCREENS = ["budget"] as const;
 
 // One toast per shortfall, however often Continue is pressed.
 const SHORTFALL_TOAST_ID = "submit-budget-shortfall";
+const OBJECTIVE_TOAST_ID = "submit-objective-empty";
 // A stalled check must not hold Continue silently; the timeout shows a toast.
 const SETUP_CHECK_TIMEOUT_MS = 15_000;
 const SETUP_CHECK_TOAST_ID = "submit-setup-check";
@@ -99,8 +104,65 @@ function arrowsBelongElsewhere(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest(ARROW_OWNERS) !== null;
 }
 
-function UnifiedWizardFrame() {
+/**
+ * The slim line above a chat's setup: the agent writes, another tab edits
+ * (with Take over), a newer draft waits (with Reload), the draft still
+ * loads, or the run starts.
+ */
+function SetupDraftBar() {
   const w = useWizardV2Shell();
+  const { lock, agentWriting, conflict, syncing, saveFailed, reload, takeOver } = w.draft;
+  const line =
+    "flex shrink-0 items-center gap-3 rounded-md border border-border/60 bg-muted/40 px-3 py-1.5 text-sm";
+  if (w.submitPhase === "sending")
+    return (
+      <p role="status" className={line}>
+        {msg("submit.setup_tab.starting")}
+      </p>
+    );
+  if (conflict)
+    return (
+      <div role="alert" className={line}>
+        <span className="min-w-0 flex-1">{msg("submit.setup_tab.conflict")}</span>
+        <Button size="sm" variant="outline" onClick={reload}>
+          {msg("submit.setup_tab.reload")}
+        </Button>
+      </div>
+    );
+  if (lock === "other")
+    return (
+      <div role="status" className={line}>
+        <span className="min-w-0 flex-1">{msg("submit.setup_tab.other_tab")}</span>
+        <Button size="sm" variant="outline" onClick={takeOver}>
+          {msg("submit.setup_tab.take_over")}
+        </Button>
+      </div>
+    );
+  if (agentWriting)
+    return (
+      <p role="status" className={`${line} text-muted-foreground`}>
+        {msg("submit.setup_tab.agent_writing")}
+      </p>
+    );
+  if (syncing)
+    return (
+      <p role="status" className={`${line} text-muted-foreground`}>
+        {msg("submit.setup_tab.loading")}
+      </p>
+    );
+  if (saveFailed)
+    return (
+      <p role="alert" className={line}>
+        {msg("submit.setup_tab.save_failed")}
+      </p>
+    );
+  return null;
+}
+
+function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
+  const w = useWizardV2Shell();
+  // In a chat, the fields wait while the draft loads, the agent or another tab holds it, or a newer one waits.
+  const readOnly = pane && draftReadOnly(w.draft);
   const current = w.state.step;
   const index = WIZARD_STAGE[current];
   const { steps } = w;
@@ -148,19 +210,16 @@ function UnifiedWizardFrame() {
         ? (stepPages(nextStep, w.state)[0] ?? null)
         : null;
   useEffect(() => keepSessionValue(WIZARD_SCREEN_KEY, visibleScreen), [visibleScreen]);
-  const { totalCents, available: balanceKnown, shown } = useBalance();
-  const { runFloor, budgetUncapped, maxCostCents } = w;
+  // A Web run spends the linked account's balance, not the Mac's wallet; a
+  // This Mac run spends neither (`balanceCents` is null).
+  const { runFloor, budgetUncapped, maxCostCents, balanceCents: balance } = w;
   const floorCents = runFloor?.floorCents ?? null;
-  // A Web run spends the linked account's balance, not the Mac's wallet.
-  const balance = runBalance(
-    w.runOn,
-    { available: balanceKnown, totalCents },
-    { available: shown.available, totalCents: shown.totalCents },
-  );
   // A run its limit or balance can't open would only fail at its first model
   // call, so Continue holds (the agent's too) on the screen that sets the
   // limit and on the last one before the metric step's editor and checks.
   const beforeMetric = steps[position + 1] === "metric" && page === pageCount - 1;
+  // No screen past the Objective opens while it is blank: the user's and the agent's Continue hold.
+  const objectiveHold = visibleScreen === "brief" ? objectiveIssue(w.state.task) : null;
   const shortfall = useMemo(
     () =>
       budgetContinueBlock(
@@ -173,13 +232,7 @@ function UnifiedWizardFrame() {
   );
   // The stepper holds too: no step past a held Continue, and never the
   // metric step while the run can't start, from wherever the user stands.
-  // A This Mac share above what its plan limit has left holds the same way.
-  const planHold =
-    w.planShareOver &&
-    (beforeMetric || (LIMIT_SCREENS as readonly string[]).includes(visibleScreen))
-      ? w.planShareOver
-      : null;
-  const metricBudgetHeld = useMemo(
+  const metricHeld = useMemo(
     () =>
       metricStepHeld(
         floorCents,
@@ -189,7 +242,6 @@ function UnifiedWizardFrame() {
       ),
     [floorCents, budgetUncapped, maxCostCents, balance, w.costSettled, w.limitCleared],
   );
-  const metricHeld = metricBudgetHeld || w.planShareOver !== null;
   const { openTo } = useSettingsModal();
   const addFunds = useAddFundsAction();
   // The hook returns a new object each render; a ref keeps ``forward`` stable.
@@ -203,8 +255,10 @@ function UnifiedWizardFrame() {
   const pricing =
     !w.costSettled &&
     (beforeMetric || (LIMIT_SCREENS as readonly string[]).includes(visibleScreen));
-  const [waitingOn, setWaitingOn] = useState<string | null>(null);
-  if (waitingOn !== null && waitingOn !== visibleScreen) setWaitingOn(null);
+  // ``agent``: the agent's own Continue started the wait, so the agent panel
+  // keeps its move mark until the move lands.
+  const [waitingOn, setWaitingOn] = useState<{ screen: string; agent: boolean } | null>(null);
+  if (waitingOn !== null && waitingOn.screen !== visibleScreen) setWaitingOn(null);
   // A repository run's ascent.toml must parse before the user leaves the
   // code screen. The server holds the agent's own moves on the same check.
   const setupText =
@@ -292,8 +346,12 @@ function UnifiedWizardFrame() {
   const moveForward = useCallback(
     (checkSetup: boolean) => {
       if (!inputsOpen) return;
+      if (objectiveHold) {
+        toast.error(v2Text(objectiveHold, w.guided), { toastId: OBJECTIVE_TOAST_ID });
+        return;
+      }
       if (pricing) {
-        setWaitingOn(visibleScreen);
+        setWaitingOn({ screen: visibleScreen, agent: !checkSetup });
         return;
       }
       const choice = { uncapped: budgetUncapped, limit: maxCostCents, balance };
@@ -313,12 +371,6 @@ function UnifiedWizardFrame() {
         );
         return;
       }
-      if (planHold !== null) {
-        toast.error(shortfallToast(planShareOverMessage(planHold), null), {
-          toastId: SHORTFALL_TOAST_ID,
-        });
-        return;
-      }
       const advance = () => {
         if (page < pageCount - 1) {
           setPages((p) => ({ ...p, [current]: page + 1 }));
@@ -334,6 +386,8 @@ function UnifiedWizardFrame() {
     [
       gateSetup,
       inputsOpen,
+      objectiveHold,
+      w.guided,
       pricing,
       visibleScreen,
       w.limitCleared,
@@ -342,7 +396,6 @@ function UnifiedWizardFrame() {
       maxCostCents,
       balance,
       shortfall,
-      planHold,
       openTo,
       page,
       pageCount,
@@ -398,7 +451,7 @@ function UnifiedWizardFrame() {
       const later =
         step !== undefined &&
         (steps.indexOf(step) > position || (step === current && target > page));
-      const open = inputsOpen && !pricing && shortfall === null && planHold === null;
+      const open = inputsOpen && !pricing && shortfall === null;
       // The stepper's own hold on the metric step (``metricStepHeld``).
       const held = step !== undefined && metricHeld && WIZARD_STAGE[step] >= WIZARD_STAGE.metric;
       // A step on the way with a problem (an optimizer that no longer fits
@@ -422,7 +475,6 @@ function UnifiedWizardFrame() {
       inputsOpen,
       pricing,
       shortfall,
-      planHold,
       metricHeld,
       agentForward,
       goTo,
@@ -439,17 +491,20 @@ function UnifiedWizardFrame() {
   const wizardCtx = useWizardStateOptional();
   const setWizardScreen = wizardCtx?.setWizardScreen;
   const setScreenIssue = wizardCtx?.setScreenIssue;
+  const setMoveHeld = wizardCtx?.setMoveHeld;
   const setScreenNavigator = wizardCtx?.setScreenNavigator;
   const setNextScreen = wizardCtx?.setNextScreen;
   const blockedIssue = w.stepIssue("inputs");
   const blockedText =
     !inputsOpen && blockedIssue
       ? v2Text(blockedIssue, w.guided)
-      : shortfall !== null
-        ? shortfallMessage(shortfall)
-        : planHold !== null
-          ? planShareOverMessage(planHold)
-          : null;
+      : objectiveHold
+        ? v2Text(objectiveHold, w.guided)
+        : shortfall !== null
+          ? shortfallMessage(shortfall)
+          : lastScreen
+            ? runDisabledReason
+            : null;
   const shareReopenedScreen = wizardCtx?.setReopenedScreen;
   useEffect(() => {
     shareReopenedScreen?.(reopenedScreen);
@@ -473,11 +528,15 @@ function UnifiedWizardFrame() {
   // Layout effects: the agent's go-back can arrive right after a Continue,
   // and it must not see the screen before it.
   useLayoutEffect(() => {
-    setWizardScreen?.(visibleScreen);
-  }, [visibleScreen, setWizardScreen]);
+    setWizardScreen?.(visibleScreen, pane);
+  }, [visibleScreen, pane, setWizardScreen]);
   useEffect(() => {
     setScreenIssue?.(blockedText);
   }, [blockedText, setScreenIssue]);
+  const moveHeld = waitingOn?.agent ?? false;
+  useEffect(() => {
+    setMoveHeld?.(moveHeld);
+  }, [moveHeld, setMoveHeld]);
   useLayoutEffect(() => {
     setNextScreen?.(nextScreen);
   }, [nextScreen, setNextScreen]);
@@ -495,10 +554,11 @@ function UnifiedWizardFrame() {
     () => () => {
       setWizardScreen?.(null);
       setScreenIssue?.(null);
+      setMoveHeld?.(false);
       setNextScreen?.(null);
       setScreenNavigator?.(null);
     },
-    [setWizardScreen, setScreenIssue, setNextScreen, setScreenNavigator],
+    [setWizardScreen, setScreenIssue, setMoveHeld, setNextScreen, setScreenNavigator],
   );
 
   useEffect(() => {
@@ -521,10 +581,9 @@ function UnifiedWizardFrame() {
   const reachable = (step: WizardStepId) =>
     WIZARD_STAGE[step] <= WIZARD_STAGE[current] ||
     (shortfall === null &&
-      planHold === null &&
       !(metricHeld && WIZARD_STAGE[step] >= WIZARD_STAGE.metric));
   const stepper =
-    shortfall === null && planHold === null && !metricHeld
+    shortfall === null && !metricHeld
       ? w
       : {
           ...w,
@@ -538,11 +597,16 @@ function UnifiedWizardFrame() {
     <div
       // Every step can hold its agent beside the form, so the frame stays wide.
       // The Metric step holds the IDE, which needs the full width for its editor.
-      className={`mx-auto flex h-[calc(100dvh-var(--header-height)-3rem)] w-full min-w-0 flex-col gap-4 md:-mt-4 md:gap-5 ${
-        current === "metric" ? "max-w-screen-2xl" : "max-w-6xl"
-      }`}
+      className={
+        pane
+          ? "flex h-full min-h-0 w-full min-w-0 flex-col gap-3 p-3"
+          : `mx-auto flex h-[calc(100dvh-var(--header-height)-3rem)] w-full min-w-0 flex-col gap-4 md:-mt-4 md:gap-5 ${
+              current === "metric" ? "max-w-screen-2xl" : "max-w-6xl"
+            }`
+      }
     >
-      <div className="shrink-0">
+      {pane && <SetupDraftBar />}
+      <div className="shrink-0" inert={readOnly}>
         <SubmitStepper w={stepper} />
       </div>
 
@@ -550,6 +614,7 @@ function UnifiedWizardFrame() {
       <div
         className={`relative min-h-0 overflow-hidden pt-[10px] ${lastScreen ? "flex-initial" : "flex-1"}`}
         data-tutorial="submit-wizard"
+        inert={readOnly}
       >
         {WIZARD_V2_STEPS.filter(mounted).map((step) => {
           const active = step === current;
@@ -565,13 +630,17 @@ function UnifiedWizardFrame() {
               animate={active ? "center" : "enter"}
               transition={{ duration: active ? 0.1 : 0 }}
             >
-              {STEP_VIEWS[step](Math.min(pages[step], stepPages(step, w.state).length - 1), back)}
+              {STEP_VIEWS[step](Math.min(pages[step], stepPages(step, w.state).length - 1), back, pane)}
             </motion.div>
           );
         })}
       </div>
 
-      <div className="shrink-0" data-toast-clearance>
+      <div
+        className={pane ? "sticky bottom-0 shrink-0 bg-background" : "shrink-0"}
+        data-toast-clearance
+        inert={readOnly}
+      >
         <SubmitNav
           w={{ ...w, runDisabledReason }}
           onBack={back}
@@ -585,6 +654,133 @@ function UnifiedWizardFrame() {
 
       <SubmitSplash w={w} />
     </div>
+  );
+}
+
+/**
+ * A chat's Setup tab: the wizard of the chat's draft, which `ChatSetupProvider`
+ * holds above the pane. The agent's queued launch runs the same submit as Run.
+ * Opening the tab starts the chat's setup, so it shows the wizard at once.
+ *
+ * Args:
+ *   launches: The agent's queued launches that no submit took yet.
+ *   onLaunched: Called once the queued launches are taken.
+ */
+export function ChatSetup({ launches, onLaunched }: { launches: number; onLaunched: () => void }) {
+  const chat = useContext(ChatSetupContext);
+  const w = useWizardV2Shell();
+  const { submit } = w;
+  const start = chat?.start;
+  useEffect(() => {
+    if (!chat?.started) start?.();
+  }, [chat?.started, start]);
+  // A launch waits for the chat's draft to load, so it never submits a blank setup.
+  const syncing = w.draft.syncing;
+  useEffect(() => {
+    if (launches <= 0 || syncing) return;
+    onLaunched();
+    start?.();
+    void submit();
+  }, [launches, syncing, onLaunched, submit, start]);
+  const showFrame = useContext(SetupFrameContext);
+  useLayoutEffect(() => {
+    showFrame?.(true);
+    return () => showFrame?.(false);
+  }, [showFrame]);
+  return <UnifiedWizardFrame pane />;
+}
+
+/** Tells `ChatSetupProvider` whether its Setup tab's frame is mounted. */
+const SetupFrameContext = createContext<((shown: boolean) => void) | null>(null);
+
+/**
+ * Keep the chat's setup screen in the shared wizard state while its Setup tab
+ * is closed, so the chat always sends the screen of its own draft. The open
+ * tab's frame publishes the screen itself, and this stays out of its way.
+ *
+ * Args:
+ *   framed: The Setup tab's frame is mounted.
+ */
+function SetupScreenPublisher({ framed }: { framed: boolean }) {
+  const setWizardScreen = useWizardStateOptional()?.setWizardScreen;
+  const { state, draft, restored } = useWizardV2Shell();
+  const screen = framed
+    ? null
+    : closedSetupScreen({
+        stored: draft.stored,
+        syncing: draft.syncing,
+        screens: stepPages(state.step, state),
+        restored,
+        saved: readSessionValue(WIZARD_SCREEN_KEY),
+      });
+  // A layout effect: it is an earlier sibling of the pane, so a frame that
+  // mounts in the same commit publishes after it and wins. No frame shows this
+  // screen, so the panel sends it no kickoff and no move turn.
+  useLayoutEffect(() => {
+    if (!framed) setWizardScreen?.(screen, true, false);
+  }, [framed, screen, setWizardScreen]);
+  useLayoutEffect(() => () => setWizardScreen?.(null), [setWizardScreen]);
+  return null;
+}
+
+/**
+ * Give the chat's setup card the setup's title, step progress and budget
+ * (SKY-1164). The chat thread renders outside this provider, so the summary
+ * goes through the shared wizard state.
+ */
+function SetupSummaryPublisher() {
+  const publish = useWizardStateOptional()?.setSetupSummary;
+  const { state, steps, stepIssue, maxCostCents, budgetUncapped, draft } = useWizardV2Shell();
+  const summary = setupSummaryOf({
+    stored: draft.stored,
+    syncing: draft.syncing,
+    title: state.meta.name,
+    steps,
+    current: state.step,
+    stepIssue,
+    maxCostCents,
+    budgetUncapped,
+  });
+  useEffect(() => {
+    publish?.(summary);
+  });
+  useEffect(() => () => publish?.(null), [publish]);
+  return null;
+}
+
+/**
+ * The wizard state of one chat, above the chat's pane, so a tab switch keeps it.
+ *
+ * Args:
+ *   accountId: The signed-in account.
+ *   conversationId: The chat; null until a new chat's first turn names it.
+ *   cloneId: A run to copy into the new chat's setup.
+ */
+export function ChatSetupProvider({
+  accountId,
+  conversationId,
+  cloneId,
+  children,
+}: {
+  accountId: string;
+  conversationId: string | null;
+  cloneId: string | null;
+  children: ReactNode;
+}) {
+  const [started, setStarted] = useState(cloneId !== null);
+  const start = useCallback(() => setStarted(true), []);
+  const chat = useMemo(() => ({ started, start }), [started, start]);
+  const [framed, setFramed] = useState(false);
+  return (
+    <ChatSetupContext.Provider value={chat}>
+      <ExecutionBudgetProvider>
+        <WizardV2Provider accountId={accountId} conversationId={conversationId} cloneId={cloneId}>
+          <SetupSummaryPublisher />
+          <SetupScreenPublisher framed={framed} />
+          <SetupFrameContext.Provider value={setFramed}>{children}</SetupFrameContext.Provider>
+        </WizardV2Provider>
+      </ExecutionBudgetProvider>
+    </ChatSetupContext.Provider>
   );
 }
 

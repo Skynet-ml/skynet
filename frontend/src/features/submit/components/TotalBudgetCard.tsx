@@ -13,12 +13,11 @@ import {
   Minus,
   Plus,
   Wallet,
-  WarningCircle,
+  XCircle,
 } from "@/shared/ui/icons";
 import { formatBudgetUsd, formatCentsUsd, type TokenSourceMode } from "@/features/billing";
 import { getSetupBilling } from "@/shared/lib/api";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
-import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 
@@ -45,12 +44,15 @@ import { StepCard } from "./blackbox/shared";
  * balance until it finishes, and stops in place if that balance runs out. Each
  * mode explains itself in the tooltip of its option; under "No limit" the card
  * is its header alone, as the floor and the ledger describe a limit.
+ *
+ * A This Mac run's limit is a usage limit at API value: the user's own plan
+ * pays, Skynet charges nothing, and no balance funds it (SKY-1144).
  */
 type BudgetContext = Pick<
   WizardV2Context,
   "runFloor" | "maxCostCents" | "setMaxCostCents" | "budgetUncapped" | "setBudgetUncapped"
 > &
-  Partial<Pick<WizardV2Context, "planBudget" | "balanceCents">> & {
+  Partial<Pick<WizardV2Context, "localRun" | "balanceCents" | "fillMaxCostCents">> & {
     setupSpent?: number;
     availableCents?: number | null;
   };
@@ -83,6 +85,15 @@ export function limitAboveBalanceMessage(limitCents: number): string {
   });
 }
 
+/** Why Run holds while the balance is lower than the spending limit: both amounts. */
+export function runAboveBalanceMessage(limitCents: number, balanceCents: number): string {
+  const locale = getActiveIntlLocale();
+  return formatMsg("submit.budget.error.run_above_balance", {
+    balance: formatCentsUsd(balanceCents, locale),
+    limit: formatCentsUsd(limitCents, locale),
+  });
+}
+
 /** Why Continue holds while the account's balance can't fund the run's opening hold. */
 export function shortBalanceMessage(neededCents: number): string {
   return formatMsg("submit.budget.error.balance", {
@@ -111,15 +122,17 @@ const isZero = (amount: string) => !/[1-9]/.test(amount);
 
 export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSourceMode }) {
   const { runFloor, maxCostCents, setMaxCostCents, budgetUncapped, setBudgetUncapped } = w;
+  // The default fill is not the user's edit, so it does not save a chat's draft.
+  const fillMaxCostCents = w.fillMaxCostCents ?? setMaxCostCents;
   const { budget, budgetBusy, budgetError, minimumTotalCents } = useExecutionBudget();
   const locale = getActiveIntlLocale();
   const [limitEdited, setLimitEdited] = useState(maxCostCents != null);
-  // A This Mac run charges no managed spend, so the card offers no limit and
-  // only says who pays; BudgetSection keeps its money budget uncapped.
-  const localMode = w.planBudget ?? isLocalMode();
+  const localRun = w.localRun === true;
+  const title = msg(localRun ? "submit.budget.local_label" : "submit.budget.label");
   const [setupFromWallet, setSetupFromWallet] = useState<boolean | null>(null);
   useEffect(() => {
-    if (localMode) return;
+    // Setup billing names who pays setup checks; a This Mac run pays nothing to Skynet.
+    if (localRun) return;
     let cancelled = false;
     getSetupBilling()
       .then((result) => {
@@ -129,7 +142,7 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
     return () => {
       cancelled = true;
     };
-  }, [localMode]);
+  }, [localRun]);
 
   // The field is typed in dollars; the wizard state stays in cents. The field
   // owns its text so the user can clear it or leave a typo visible with its
@@ -176,8 +189,8 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
     if (limitEdited || budgetUncapped || maxCostCents === startingLimit) return;
     if (maxCostCents != null && maxCostCents !== autoLimitRef.current) return;
     autoLimitRef.current = startingLimit;
-    setMaxCostCents(startingLimit);
-  }, [limitEdited, startingLimit, maxCostCents, budgetUncapped, setMaxCostCents]);
+    fillMaxCostCents(startingLimit);
+  }, [limitEdited, startingLimit, maxCostCents, budgetUncapped, fillMaxCostCents]);
   const minimumMessage =
     minimum == null
       ? null
@@ -189,7 +202,7 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
       ? budgetShortfall(floorCents, {
           uncapped: budgetUncapped,
           limit: parsed.value,
-          balance: w.balanceCents ?? null,
+          balance: localRun ? null : (w.balanceCents ?? null),
         })
       : null;
   const fieldError =
@@ -219,34 +232,36 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
 
   return (
     <StepCard
-      title={msg("submit.budget.label")}
+      title={title}
       trailing={
-        localMode ? undefined : (
-          <Segmented<"limit" | "uncapped">
-            size="sm"
-            label={msg("submit.budget.label")}
-            value={budgetUncapped ? "uncapped" : "limit"}
-            onChange={(value) => setBudgetUncapped(value === "uncapped")}
-            options={[
-              {
-                value: "limit",
-                label: msg("submit.budget.mode.limit"),
-                tip: msg(limitExplainerKey(budget ? !budget.setup_in_total : setupFromWallet)),
-              },
-              {
-                value: "uncapped",
-                label: msg("submit.budget.mode.uncapped"),
-                tip: msg("submit.budget.uncapped.warning"),
-              },
-            ]}
-          />
-        )
+        <Segmented<"limit" | "uncapped">
+          size="sm"
+          label={title}
+          value={budgetUncapped ? "uncapped" : "limit"}
+          onChange={(value) => setBudgetUncapped(value === "uncapped")}
+          options={[
+            {
+              value: "limit",
+              label: msg("submit.budget.mode.limit"),
+              tip: msg(
+                localRun
+                  ? "submit.budget.local_explainer"
+                  : limitExplainerKey(budget ? !budget.setup_in_total : setupFromWallet),
+              ),
+            },
+            {
+              value: "uncapped",
+              label: msg("submit.budget.mode.uncapped"),
+              tip: msg(localRun ? "submit.budget.local_uncapped_tip" : "submit.budget.uncapped.warning"),
+            },
+          ]}
+        />
       }
     >
-      {!localMode && !budgetUncapped && (
+      {!budgetUncapped && (
         <div className="space-y-2">
           <Label htmlFor="totalBudgetInput" className="sr-only">
-            {msg("submit.budget.label")}
+            {title}
           </Label>
           <div
             className={cn(
@@ -307,7 +322,7 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
               dir="auto"
             >
               {fieldError ? (
-                <WarningCircle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+                <XCircle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
               ) : (
                 <Info className="mt-px size-3.5 shrink-0" aria-hidden="true" />
               )}
@@ -355,7 +370,7 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
               className="flex items-start gap-1.5 text-xs leading-snug text-destructive"
               dir="auto"
             >
-              <WarningCircle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+              <XCircle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
               {budgetError}
             </p>
           )}
@@ -367,14 +382,15 @@ export function TotalBudgetCard({ w, mode }: { w: BudgetContext; mode: TokenSour
         </div>
       )}
 
-      {!localMode && !budgetUncapped && mode === "byok" && (
+      {!localRun && !budgetUncapped && mode === "byok" && (
         <p className="text-xs leading-relaxed text-muted-foreground" dir="auto">
           {msg("submit.budget.byok_note")}
         </p>
       )}
-      {localMode && (
+      {localRun && (
         <p className="text-xs leading-relaxed text-muted-foreground" dir="auto">
           {msg("submit.budget.local_note")}
+          {!budgetUncapped && ` ${msg("submit.budget.local_note_limit")}`}
         </p>
       )}
     </StepCard>

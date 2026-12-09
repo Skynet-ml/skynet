@@ -4,8 +4,10 @@ A :class:`CliDispatcher` stands where an ``OpenRouterDispatcher`` stands in the
 model gateway, so guests keep the OpenAI chat protocol (and native harnesses
 the Anthropic messages protocol) while the answer comes from ``claude`` or
 ``codex`` on the user's machine. The wallet
-records every call at zero cents; ``usage.cost`` carries the model's public
-list price so cost scores stay comparable with hosted runs.
+records every call at zero cents. The run budget records each call at the
+model's API list price, from the run's price snapshot, so a local run stops at
+its limit; ``usage.cost`` carries the same list price so cost scores stay
+comparable with hosted runs.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import shutil
 import tempfile
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -28,19 +31,17 @@ from pathlib import Path
 from typing import Any, get_args
 from uuid import uuid4
 
-import httpx
-
 from .. import config
 from ..config import Settings
-from ..local.calibration_state import IN_PROGRESS_KEY, CalibrationInProgressError, blocks_work
 from ..local.cli_catalog import CliProvider, RetiredEffort, cli_efforts, cli_fast, cli_model_arg, current_cli_slug
 from ..local.cli_probe import read_cli_limits, write_cli_limit
-from ..local.plan_share import enforce_call
+from .budgets import BudgetInsufficientError, BudgetSnapshot, BudgetUnreconciledError
 from .cli_runners import RUNNERS, CliCompletion, CliRunError, SubscriptionRateLimitedError
 from .model_dispatch import ModelHTTPResult
-from .openrouter_quotes import fetch_endpoint_prices
+from .openrouter_prices import TokenPrices
 from .operation_pricing import ChargePolicy, UnpricedOperationError, operation_quote
-from .runtime import BudgetRuntime, PaidResult
+from .pricing import ModelUsage, cached_token_prices, load_run_prices, usage_cost_usd
+from .runtime import AdmissionPendingError, BudgetRuntime, PaidResult
 
 __all__ = [
     "CHAT_TITLE_ROLE",
@@ -56,8 +57,10 @@ _MESSAGES_PATH = "/messages"
 _UNSUPPORTED_PATHS = frozenset({"/responses", "/embeddings"})
 _RETRY_DELAYS_SECONDS = (2.0, 4.0, 8.0)
 _MAX_REQUEST_BYTES = 32 * 1024 * 1024
-_PRICE_TIMEOUT_SECONDS = 10
-_CALIBRATION_MESSAGE = "A plan calibration is running; try again when it ends."
+# A CLI request has no output limit, so a call reserves its prompt plus a
+# typical answer; a longer answer settles the rest as an overage (SKY-1144).
+TYPICAL_OUTPUT_TOKENS = 4000
+_CHARS_PER_TOKEN = 4
 # The request field that carries the turn's effort to the CLI. A plain
 # ``reasoning_effort`` cannot do it: dspy adds ``"low"`` to a call whose LM has
 # no effort, so it would override the CLI's default on turns with no pick.
@@ -93,7 +96,9 @@ _latest_suggestion: dict[str, threading.Event] = {}
 # Seams for tests: the back-off sleep and the price lookup.
 _sleep: Callable[[float], None] = time.sleep
 _prices_lock = threading.Lock()
-_last_prices: dict[str, tuple[Decimal, Decimal]] = {}
+# Recently read run price snapshots, oldest first; a long-lived app runs many budgets.
+_run_prices: OrderedDict[str, dict[str, TokenPrices]] = OrderedDict()
+_RUN_PRICES_LIMIT = 64
 _semaphores_lock = threading.Lock()
 _semaphores: dict[tuple[str, int], threading.BoundedSemaphore] = {}
 _TOOL_KEY = '"tool_calls"'
@@ -162,27 +167,296 @@ def _stop_when_replaced(replaced: threading.Event, provider: str) -> Callable[[s
     return on_delta
 
 
-def _list_prices(model: str) -> tuple[Decimal, Decimal] | None:
-    """Return the model's public prompt and completion price per token.
+def _list_prices(model: str) -> TokenPrices | None:
+    """Return the model's known list prices without a network request.
 
     Args:
         model: OpenRouter catalog slug.
 
     Returns:
-        ``(prompt_usd, completion_usd)`` per token, the last value read when the
-        catalog is unreachable now, or ``None`` when it was never read.
+        The cached, listed or LiteLLM prices, or ``None`` when no table prices the model.
     """
-    try:
-        with httpx.Client(timeout=_PRICE_TIMEOUT_SECONDS, trust_env=False) as client:
-            data = fetch_endpoint_prices(model, client=client)
-        pricing = data["endpoints"][0]["pricing"]
-        prices = (Decimal(str(pricing["prompt"])), Decimal(str(pricing["completion"])))
-    except Exception:
+    return cached_token_prices(model)
+
+
+def model_list_prices(runtime: BudgetRuntime | None, settings: Settings, model: str) -> TokenPrices | None:
+    """Return the list prices that meter a model's calls in one run.
+
+    Args:
+        runtime: The run's spending authority, or ``None`` outside a run.
+        settings: Settings with ``local_state_dir``.
+        model: OpenRouter catalog slug.
+
+    Returns:
+        The price the run snapshotted at submit, else the known list price,
+        or ``None`` when no table prices the model.
+    """
+    if runtime is not None:
+        budget_id = str(runtime.budget_id)
         with _prices_lock:
-            return _last_prices.get(model)
-    with _prices_lock:
-        _last_prices[model] = prices
-    return prices
+            snapshot = _run_prices.get(budget_id)
+            if snapshot is not None:
+                _run_prices.move_to_end(budget_id)
+        if snapshot is None:
+            snapshot = load_run_prices(settings.local_state_dir, budget_id)
+            # A missing snapshot is read again on the next call, so a snapshot saved later is still used.
+            if snapshot:
+                with _prices_lock:
+                    _run_prices[budget_id] = snapshot
+                    while len(_run_prices) > _RUN_PRICES_LIMIT:
+                        _run_prices.popitem(last=False)
+        if model in snapshot:
+            return snapshot[model]
+    return _list_prices(model)
+
+
+def usage_list_usd(model: str, usage: Mapping[str, Any], prices: TokenPrices | None) -> Decimal:
+    """Price one CLI call's usage at list price, with each cache kind at its own rate.
+
+    1-hour cache writes of an Anthropic model cost 2x the snapshot's input rate, Anthropic's 1-hour
+    write price. Other models' 1-hour writes cost the 5-minute write rate.
+
+    Args:
+        model: OpenRouter catalog slug.
+        usage: The call's usage: ``prompt_tokens`` (cache tokens included),
+            ``completion_tokens``, ``cache_read_tokens`` and the cache write
+            counts ``cache_write_tokens``, ``cache_write_5m_tokens`` and ``cache_write_1h_tokens``.
+        prices: The model's list prices, or ``None``.
+
+    Returns:
+        The list price in USD; zero when the model has no price.
+    """
+    if prices is None:
+        return Decimal(0)
+    prompt = int(usage.get("prompt_tokens") or 0)
+    read = int(usage.get("cache_read_tokens") or 0)
+    writes = sum(int(usage.get(key) or 0) for key in ("cache_write_tokens", "cache_write_5m_tokens"))
+    write_1h = min(int(usage.get("cache_write_1h_tokens") or 0), max(0, prompt - read - writes))
+    anthropic = model.startswith("anthropic/") or model.rsplit("/", 1)[-1].startswith("claude")
+    long_rate = 2 * prices.prompt if write_1h and anthropic else None
+    cost = usage_cost_usd(
+        ModelUsage(
+            model=model,
+            input_tokens=prompt,
+            output_tokens=int(usage.get("completion_tokens") or 0),
+            cache_read_tokens=read,
+            cache_write_tokens=writes if long_rate is not None else writes + write_1h,
+        ),
+        prices,
+    )
+    if long_rate is not None:
+        # The listing has only the 5-minute write rate, and a 1-hour write costs more. The rate comes from the
+        # price snapshot, not a table lookup, so the meter stays at the run's frozen prices. usage_cost_usd
+        # priced the 1-hour writes as plain input, so only the rest of their rate is added here.
+        cost += write_1h * (long_rate - prices.prompt)
+    return Decimal(str(cost))
+
+
+def estimate_list_usd(model: str, prompt: str, prices: TokenPrices | None) -> Decimal:
+    """Estimate one CLI call's list price before it runs.
+
+    Args:
+        model: OpenRouter catalog slug.
+        prompt: The full prompt text.
+        prices: The model's list prices, or ``None``.
+
+    Returns:
+        The prompt and a typical answer at list price; zero when the model has no price.
+    """
+    tokens = -(-len(prompt) // _CHARS_PER_TOKEN)
+    return usage_list_usd(model, {"prompt_tokens": tokens, "completion_tokens": TYPICAL_OUTPUT_TOKENS}, prices)
+
+
+def metered_call(
+    runtime: BudgetRuntime,
+    policy: ChargePolicy,
+    run: Callable[[], tuple[Any, Decimal, dict[str, Any]]],
+    estimate_usd: Decimal,
+    quote_request: Mapping[str, Any],
+    quote_evidence: Mapping[str, Any],
+    *,
+    operation_key: str,
+    role: str | None,
+    attempt: int = 0,
+) -> Any:
+    """Run one subscription call under the run budget, at list price.
+
+    The call reserves its estimate, cut to the settled room left under a
+    capped limit. Another lane's in-flight call holds part of that room only
+    until it settles, so the reservation waits for it, and reads the room
+    again when that settle shrinks it. The call settles its list price up to
+    its reservation. A larger price settles the rest as more operations, up
+    to the limit; when the settled spend reaches the limit, the run stops, so
+    a run goes at most one call past its limit.
+
+    Args:
+        runtime: The run's spending authority.
+        policy: The subscription charge policy.
+        run: Runs the call and returns its value, its list price in USD and its evidence.
+        estimate_usd: The estimated list price.
+        quote_request: The request the quote binds.
+        quote_evidence: The provenance recorded with the quote.
+        operation_key: Stable identity of the call.
+        role: Model role attribution.
+        attempt: Retry number within the logical operation.
+
+    Returns:
+        The call's value.
+    """
+    spent: dict[str, Decimal] = {}
+    model = quote_evidence.get("model")
+    while True:
+        budget = runtime.service.get(runtime.budget_id, runtime.username)
+        room = _room_usd(budget, runtime, policy)
+        # An empty room keeps the full estimate, so the reservation refuses and stops the run.
+        bound = estimate_usd if room is None or room <= 0 else min(estimate_usd, room)
+        quote = operation_quote(quote_request, bound, policy, {**quote_evidence, "estimate_usd": str(estimate_usd)})
+
+        def send(bound: Decimal = bound) -> PaidResult[Any]:
+            """Run the call and settle its list price up to the reservation.
+
+            Args:
+                bound: This attempt's reservation in USD, bound now so a later loop pass cannot change it.
+
+            Returns:
+                The call's value, with its list price cut to ``bound``.
+            """
+            nonlocal model
+            value, actual, evidence = run()
+            spent["actual"] = actual
+            model = evidence.get("model") or model
+            return PaidResult(value=value, provider_usd=min(actual, bound), evidence=evidence)
+
+        try:
+            value = runtime.execute(
+                quote,
+                policy,
+                send,
+                operation_key=operation_key,
+                cost_kind="model",
+                role=role,
+                attempt=attempt,
+                latch=False,
+            )
+        except BudgetInsufficientError as error:
+            # The reservation waited for another lane's call, and that call's settle left less room than the
+            # bound. With new settled spend the room is read again; with none the refusal is final.
+            if room is not None and room > 0 and _settled_moved(runtime, budget):
+                continue
+            raise runtime.latch_refusal(error) from error
+        break
+    overage = spent.get("actual", Decimal(0)) - bound
+    if overage > 0:
+        _settle_overage(runtime, policy, overage, operation_key=operation_key, role=role, attempt=attempt, model=model)
+    return value
+
+
+def _room_usd(budget: BudgetSnapshot, runtime: BudgetRuntime, policy: ChargePolicy) -> Decimal | None:
+    """Return the list-price room that settled spend leaves under the run's limit.
+
+    Other lanes' in-flight reservations do not count: they hold the room only until they settle, and
+    the reservation waits for them (SKY-1144).
+
+    Args:
+        budget: The run's budget, read just before the reservation.
+        runtime: The run's spending authority.
+        policy: The subscription charge policy.
+
+    Returns:
+        The room in USD, or ``None`` for an uncapped budget.
+    """
+    if budget.uncapped:
+        return None
+    # The ledger keeps the runtime's kept cents out of every reservation, as the overage does.
+    return (
+        max(Decimal(0), Decimal(budget.total_cents) - budget.limit_spent_cents - runtime.keep_cents) * policy.cent_usd
+    )
+
+
+def _settled_moved(runtime: BudgetRuntime, budget: BudgetSnapshot) -> bool:
+    """Tell whether another lane settled spend after ``budget`` was read.
+
+    Args:
+        runtime: The run's spending authority.
+        budget: The earlier read of the run's budget.
+
+    Returns:
+        True when the settled spend against the limit changed since that read.
+    """
+    return runtime.service.get(runtime.budget_id, runtime.username).limit_spent_cents != budget.limit_spent_cents
+
+
+def _settle_overage(
+    runtime: BudgetRuntime,
+    policy: ChargePolicy,
+    overage_usd: Decimal,
+    *,
+    operation_key: str,
+    role: str | None,
+    attempt: int,
+    model: str | None,
+) -> None:
+    """Record the part of a call's list price above its reservation, and stop the run at its limit.
+
+    Other lanes' in-flight calls hold part of the limit only until they settle, so the overage waits for them
+    and stops the run only when the settled spend reaches the limit (SKY-1144).
+
+    Args:
+        runtime: The run's spending authority.
+        policy: The subscription charge policy.
+        overage_usd: The list price above the reservation.
+        operation_key: The call's operation key.
+        role: Model role attribution.
+        attempt: Retry number within the logical operation.
+        model: The call's model, so the Usage tab adds the overage to that model's row.
+    """
+    remaining = overage_usd
+    part = 0
+    while remaining > 0:
+        budget = runtime.service.get(runtime.budget_id, runtime.username)
+        if budget.uncapped:
+            bound = remaining
+        else:
+            # The ledger also keeps the runtime's kept cents out of every reservation.
+            settled_room = (
+                Decimal(budget.total_cents) - budget.limit_spent_cents - runtime.keep_cents
+            ) * policy.cent_usd
+            if settled_room <= 0:
+                break
+            bound = min(remaining, settled_room)
+        # The first part keeps its old key, so a retry of a call recorded before this change stays idempotent.
+        key = f"{operation_key}:overage" if part == 0 else f"{operation_key}:overage-{part}"
+        quote = operation_quote(
+            {"overage_of": key}, bound, policy, {"provider": "subscription", "overage": True, "model": model}
+        )
+        # The Usage tab reads "overage" and counts no call for this operation; the call itself counted.
+        evidence = {"overage": True, "overage_usd": str(bound), "model": model}
+        try:
+            runtime.execute(
+                quote,
+                policy,
+                lambda bound=bound, evidence=evidence: PaidResult(value=None, provider_usd=bound, evidence=evidence),
+                operation_key=key,
+                cost_kind="model",
+                role=role,
+                attempt=attempt,
+                latch=False,
+            )
+        except AdmissionPendingError as error:
+            if isinstance(error.__cause__, BudgetUnreconciledError):
+                # Old work blocks every reservation until a recovery reconciles it, so waiting cannot help.
+                break
+            continue
+        except BudgetInsufficientError:
+            # Only a spend that another lane settled after the read can make the ledger refuse a part that fit;
+            # with no new spend the refusal is final.
+            if runtime.service.get(runtime.budget_id, runtime.username).limit_spent_cents == budget.limit_spent_cents:
+                break
+            continue
+        remaining -= bound
+        part += 1
+    if remaining > 0:
+        runtime.latch_refusal(BudgetInsufficientError("The run's list-price spend reached its limit."))
 
 
 _step_cwd_lock = threading.Lock()
@@ -597,8 +871,9 @@ class CliDispatcher:
         """Bind one model role to a CLI.
 
         Args:
-            runtime: The spending authority that records each call at zero
-                cents, or ``None`` for API-side agents, which meter their own usage.
+            runtime: The spending authority that records each call at list
+                price with no wallet charge, or ``None`` for API-side agents,
+                which meter their own usage.
             cli: The CLI that serves this role first.
             model: OpenRouter catalog slug the guest names.
             role: Task, judge, optimization or agent attribution.
@@ -634,7 +909,7 @@ class CliDispatcher:
         protocol_headers: Mapping[str, str] | None = None,
         stream: _ChatStream | None = None,
     ) -> ModelHTTPResult:
-        """Answer one chat completion or Anthropic message and record it at zero cents.
+        """Answer one chat completion or Anthropic message and record it at list price.
 
         Args:
             path: The protocol path: ``/chat/completions`` or ``/messages``.
@@ -647,15 +922,13 @@ class CliDispatcher:
 
         Returns:
             The answer in the request's protocol, a 429 for a capped
-            subscription, a 502 for a failed CLI, a 422 for a path a CLI
-            cannot serve, or a 409 while a plan calibration runs.
+            subscription, a 502 for a failed CLI, or a 422 for a path a CLI
+            cannot serve or for a capped budget's model with no list price.
 
         Raises:
             UnpricedOperationError: When the request names another model or path.
         """
         del protocol_headers
-        if blocks_work(self.settings):
-            return _error(409, IN_PROGRESS_KEY, _CALIBRATION_MESSAGE)
         if path in _UNSUPPORTED_PATHS:
             return _error(
                 422, "subscription.unsupported_path", "Subscription models serve only chat completions and messages."
@@ -664,37 +937,33 @@ class CliDispatcher:
             raise UnpricedOperationError("This scoped route cannot dispatch a different model or API operation.")
         if self.runtime is None:
             return self._answer(path, request, stream)[0]
-        quote = operation_quote(
-            request, Decimal(0), self.policy, {"provider": "subscription", "cli": self.cli, "model": self.model}
-        )
+        prices = model_list_prices(self.runtime, self.settings, self.model)
+        if prices is None and not self.runtime.service.get(self.runtime.budget_id, self.runtime.username).uncapped:
+            # A capped budget must not meter a call at zero, so the call is refused as submit refuses the run.
+            return _error(
+                422, "budget.model_price_unknown", f"No list price is known for {self.model}.", model=self.model
+            )
+        chat = chat_request(request) if path == _MESSAGES_PATH else request
+        estimate = estimate_list_usd(self.model, render_prompt(chat), prices)
 
-        served: dict[str, Any] = {}
-
-        def send() -> PaidResult[ModelHTTPResult]:
-            """Run the CLI and report a zero charge with its usage as evidence."""
+        def run() -> tuple[ModelHTTPResult, Decimal, dict[str, Any]]:
+            """Run the CLI and return its answer, its list price and its evidence."""
             result, evidence = self._answer(path, request, stream)
-            served.update(evidence)
-            return PaidResult(value=result, provider_usd=Decimal(0), evidence=evidence)
+            usage = evidence.get("usage")
+            cost = usage.get("cost") if isinstance(usage, dict) else None
+            return result, Decimal(str(cost)) if cost is not None else Decimal(0), evidence
 
-        result = self.runtime.execute(
-            quote,
+        return metered_call(
+            self.runtime,
             self.policy,
-            send,
+            run,
+            estimate,
+            request,
+            {"provider": "subscription", "cli": self.cli, "model": self.model},
             operation_key=operation_key or str(uuid4()),
-            cost_kind="model",
             role=self.role,
             attempt=attempt,
         )
-        usage = served.get("usage")
-        if isinstance(usage, dict):
-            enforce_call(
-                self.runtime,
-                self.settings,
-                cli=str(served.get("cli") or self.cli),
-                model=self.model,
-                tokens=int(usage.get("total_tokens") or 0),
-            )
-        return result
 
     def stop_batch(self) -> None:
         """Do nothing: subscription calls never wait on a batch."""
@@ -765,10 +1034,6 @@ class CliDispatcher:
                     with contextlib.suppress(OSError, ValueError):
                         write_cli_limit(self.settings, provider, error.reset_at, error.message)  # type: ignore[arg-type]
                 continue
-            except CalibrationInProgressError:
-                evidence.update(cli=provider, status=409, failure=_CALIBRATION_MESSAGE, dispatched=False)
-                _note_capped_runs(evidence, capped_runs)
-                return _error(409, IN_PROGRESS_KEY, _CALIBRATION_MESSAGE), evidence
             except CliRunError as error:
                 evidence.update(cli=provider, status=502, failure=error.message)
                 if not error.started:
@@ -986,9 +1251,24 @@ class CliDispatcher:
         Returns:
             The OpenAI-shaped usage block with the subscription fields.
         """
-        prices = _list_prices(self.model)
+        prices = model_list_prices(self.runtime, self.settings, self.model)
+        cache = {
+            "cache_read_tokens": completion.cache_read_tokens,
+            "cache_write_5m_tokens": completion.cache_write_5m_tokens,
+            "cache_write_1h_tokens": completion.cache_write_1h_tokens,
+        }
         cost = (
-            float(prices[0] * completion.prompt_tokens + prices[1] * completion.completion_tokens)
+            float(
+                usage_list_usd(
+                    self.model,
+                    {
+                        "prompt_tokens": completion.prompt_tokens,
+                        "completion_tokens": completion.completion_tokens,
+                        **cache,
+                    },
+                    prices,
+                )
+            )
             if prices is not None
             else None
         )
@@ -1002,11 +1282,9 @@ class CliDispatcher:
             "model_ms": completion.model_ms,
             "token_source": "subscription",
             "cli_provider": provider,
-            # Display only: the Usage tab prices the cache split. These names differ
-            # from the provider fields that model history reads, so no count changes.
-            "cache_read_tokens": completion.cache_read_tokens,
-            "cache_write_5m_tokens": completion.cache_write_5m_tokens,
-            "cache_write_1h_tokens": completion.cache_write_1h_tokens,
+            # The cost above prices this cache split. These names differ from the
+            # provider fields that model history reads, so no count changes.
+            **cache,
         }
 
     def _success(

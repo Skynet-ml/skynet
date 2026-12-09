@@ -1,15 +1,28 @@
 import fs from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, screen, shell, type IpcMainInvokeEvent } from "electron";
-import { APP_SCHEME, appUrlFromArgv, appWindowUrl, HOSTED_APP_ORIGINS, hostedAppOrigin, parseLinkCallback, webDocsUrl } from "./app-url";
+import { APP_SCHEME, appUrlFromArgv, appWindowUrl, HOSTED_APP_ORIGINS, hostedAppOrigin, parseLinkCallback, appDocsUrl } from "./app-url";
 import { createFolderIn, isAppPageSender, rememberPickedFolder } from "./folders";
 import { HostedLinkClient, type LinkCheck, watchLink } from "./hosted-link";
 import { isOpenAppUrl, parseTheme, pickTheme, type Theme } from "./theme";
-import { childPath, probeClis, probeDocker, readCliLimits, searchDirs } from "./cli-detect";
+import { childPath, containerBin, probeClis, probeDocker, readCliLimits, searchDirs, type DockerStatus } from "./cli-detect";
+import { bundledContainerBin, ensureRuntime, removeSandboxes, type RuntimeCtx } from "./container-runtime";
 import { allocatePorts, type PortPlan } from "./ports";
+import { buildLogReport } from "./log-report";
 import { holdQuitUntilStopped, stopServices } from "./quit";
-import { databaseUrl, removeSandboxContainers, startPostgres, stopPostgres, type DockerCtx } from "./postgres";
-import { ensureSandboxImage } from "./sandbox-image";
+import {
+  BACKUP_DIR,
+  databaseUrl,
+  MigrationNoticeError,
+  OneTryChoice,
+  pgSocketDir,
+  setShuttingDown,
+  settleFirstInstall,
+  startPostgresWithMigration,
+  stopPostgres,
+  type CopyChoice,
+} from "./postgres";
+import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
 import { ensurePrivateDir, loadOrCreateSecrets } from "./secrets";
 import { finishSteps, loadStepTimes, newTimeline, saveStepTimes, startStep, type Timeline } from "./step-timing";
 import { clearPids, psStartOf, recordPid, sweepOrphans } from "./stack-pids";
@@ -29,6 +42,8 @@ const dataDir = process.env.SKYNET_DESKTOP_DATA_DIR || app.getPath("userData");
 const logsDir = path.join(dataDir, "logs");
 const localStateDir = path.join(dataDir, "local");
 ensurePrivateDir(dataDir);
+// Before the secrets step creates secrets.json, which would make a failed first start look like an earlier (Docker) install.
+settleFirstInstall(dataDir);
 fs.mkdirSync(logsDir, { recursive: true });
 fs.mkdirSync(localStateDir, { recursive: true });
 const desktopLog = fs.createWriteStream(path.join(logsDir, "desktop.log"), { flags: "a" });
@@ -39,9 +54,7 @@ function log(line: string): void {
 
 /** Bundled stack: inside the .app when packaged, `desktop/stage` in development. */
 const resourcesDir = app.isPackaged ? process.resourcesPath : path.join(__dirname, "..", "..", "stage");
-const uvBin = app.isPackaged
-  ? path.join(resourcesDir, "uv", "uv")
-  : path.join(resourcesDir, "uv", process.arch === "arm64" ? "arm64" : "x64", "uv");
+const uvBin = path.join(resourcesDir, "uv", "uv");
 
 if (process.env.SKYNET_DESKTOP_THEME === "light" || process.env.SKYNET_DESKTOP_THEME === "dark") {
   nativeTheme.themeSource = process.env.SKYNET_DESKTOP_THEME;
@@ -55,17 +68,20 @@ if (process.env.SKYNET_DESKTOP_LANG === "en" || process.env.SKYNET_DESKTOP_LANG 
 }
 
 let win: BrowserWindow | null = null;
-let state: OnboardingState = { kind: "checking", clis: [], docker: null };
+let state: OnboardingState = { kind: "checking", clis: [], runtime: null };
 let acceptedRateCap = false;
 let busy = false;
 let quitting = false;
 let relaunchAfterQuit = false;
-let dockerCtx: DockerCtx | null = null;
+let runtimeCtx: RuntimeCtx | null = null;
+// Docker is only for the one-time copy of the database of earlier versions.
+let dockerStatus: DockerStatus = { path: null, running: false, error: null };
+const copyChoice = new OneTryChoice();
 let api: ManagedProcess | null = null;
 let frontend: ManagedProcess | null = null;
 let postgresStarted = false;
 let frontendUrl: string | null = null;
-// The hosted app (docs links) for this build; replaced from the stamp when the stack starts.
+// The hosted app for this build; replaced from the stamp when the stack starts.
 let hostedOrigin: string = HOSTED_APP_ORIGINS.production;
 let sweptOrphans = false;
 let sweptSandboxes = false;
@@ -206,6 +222,8 @@ function stageRuntime(): { backendDir: string; frontendDir: string; bundleId: st
 
 async function check(): Promise<void> {
   if (busy) return;
+  // The copy_ask answer counts for this try only, also when the try stops before the postgres step.
+  const choice = copyChoice.take();
   busy = true;
   try {
     if (!sweptOrphans) {
@@ -219,14 +237,21 @@ async function check(): Promise<void> {
       });
     }
     await stopStack();
-    setState({ kind: "checking", clis: [], docker: null });
+    setState({ kind: "checking", clis: [], runtime: null });
     const login = await loginShellPath();
     const loginPath = childPath(login.path);
     const env = buildChildEnv(process.env, { PATH: loginPath });
     const dirs = searchDirs(login.path);
-    const [docker, clis] = await Promise.all([probeDocker(dirs, env), probeClis(dirs, env)]);
+    const bin = containerBin(bundledContainerBin(resourcesDir));
+    const [runtime, clis, docker] = await Promise.all([
+      ensureRuntime(bin, process.getSystemVersion(), env),
+      probeClis(dirs, env),
+      probeDocker(dirs, env),
+    ]);
+    if (runtime.error) log(`container runtime: ${runtime.error}`);
+    dockerStatus = docker;
     const next = computeOnboardingState({
-      docker,
+      runtime,
       clis,
       limits: readCliLimits(localStateDir),
       now: new Date(),
@@ -234,24 +259,25 @@ async function check(): Promise<void> {
     });
     setState(next);
     if (next.kind !== "starting") return;
-    dockerCtx = { docker: docker.path as string, env };
+    runtimeCtx = { bin: runtime.path as string, env, log };
     if (!sweptSandboxes) {
-      // Job containers from a crashed session are not removed by its quit path.
+      // Job VMs from a crashed session are not removed by its quit path.
       sweptSandboxes = true;
-      await removeSandboxContainers(dockerCtx);
+      await removeSandboxes(runtimeCtx);
     }
-    await startStack(next, loginPath);
+    await startStack(next, loginPath, choice);
   } catch (err) {
     if (quitting) return;
     const message = err instanceof Error ? err.message : String(err);
-    setState({ ...state, kind: "error", error: message });
+    const kind = err instanceof ImageMissingError ? "image_missing" : err instanceof MigrationNoticeError ? err.kind : "error";
+    setState({ ...state, kind, error: message, backupDir: path.join(dataDir, BACKUP_DIR) });
     await stopStack();
   } finally {
     busy = false;
   }
 }
 
-async function startStack(base: OnboardingState, loginPath: string): Promise<void> {
+async function startStack(base: OnboardingState, loginPath: string, choice: CopyChoice | null): Promise<void> {
   let timeline: Timeline = newTimeline(loadStepTimes(dataDir));
   const step = (name: string) => {
     // A quit during first-launch setup must not start the next service after shutdown ran.
@@ -259,8 +285,8 @@ async function startStack(base: OnboardingState, loginPath: string): Promise<voi
     timeline = startStep(timeline, name, Date.now());
     setState({ ...base, kind: "starting", step: name, timeline });
   };
-  const ctx = dockerCtx as DockerCtx;
-  const binEnv: Record<string, string> = { APP_DOCKER_BIN: ctx.docker };
+  const ctx = runtimeCtx as RuntimeCtx;
+  const binEnv: Record<string, string> = { APP_LOCAL_SANDBOX_PROVIDER: "apple_container", APP_CONTAINER_BIN: ctx.bin };
   for (const cli of base.clis) {
     if (cli.path && cli.versionOk) binEnv[`APP_${cli.id.toUpperCase()}_BIN`] = cli.path;
   }
@@ -270,11 +296,10 @@ async function startStack(base: OnboardingState, loginPath: string): Promise<voi
   log(created ? "created new local secrets" : "reused local secrets");
   if (replacedLegacy) log("replaced the keychain-encrypted secrets.bin; Postgres gets the new password");
   const ports: PortPlan = await allocatePorts();
-  log(`ports api=${ports.api} frontend=${ports.frontend} postgres=${ports.postgres}`);
+  log(`ports api=${ports.api} frontend=${ports.frontend}`);
 
   step("runtime");
   const staged = stageRuntime();
-  const { bundleId } = staged;
   const stampFile = path.join(staged.backendDir, "core", "hosted_target.txt");
   // `npm run dev` runs the checkout's backend and frontend with reload on save,
   // so a change shows in the app without a new bundle:stack.
@@ -297,12 +322,13 @@ async function startStack(base: OnboardingState, loginPath: string): Promise<voi
   log(`hosted app ${hostedOrigin}`);
 
   step("postgres");
+  const socketDir = pgSocketDir(dataDir);
+  ensurePrivateDir(socketDir);
   postgresStarted = true;
-  await startPostgres(ctx, ports.postgres, secrets.pgPassword);
+  await startPostgresWithMigration(ctx, { status: dockerStatus, env: ctx.env }, dataDir, socketDir, secrets.pgPassword, choice);
 
   step("sandbox");
-  // The image tag is the staged bundle id, so it builds from the staged copy.
-  const sandboxImage = await ensureSandboxImage(ctx, staged.backendDir, bundleId, path.join(logsDir, "sandbox-build.log"));
+  const sandboxImage = await ensureSandboxImage(ctx, sandboxImageDir(resourcesDir), path.join(logsDir, "sandbox-build.log"));
 
   const feOrigin = `http://127.0.0.1:${ports.frontend}`;
   const apiOrigin = `http://127.0.0.1:${ports.api}`;
@@ -322,7 +348,7 @@ async function startStack(base: OnboardingState, loginPath: string): Promise<voi
     // never disagree.
     PORT: String(ports.api),
     WORKER_ENABLED: "true",
-    REMOTE_DB_URL: databaseUrl(secrets.pgPassword, ports.postgres),
+    REMOTE_DB_URL: databaseUrl(secrets.pgPassword, socketDir),
     BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
     ALLOWED_ORIGINS: feOrigin,
     // The MCP OAuth authorize step sends the browser to this origin's
@@ -500,7 +526,8 @@ async function openApp(): Promise<void> {
   // Each check asks hosted, so the app is blocked within one interval when
   // hosted revokes the link or stops answering.
   if (client) stopLinkWatch = watchLink(() => client.verified(), (result) => void linkLost(result));
-  await loadAppUrl(frontendUrl);
+  // The app opens on the chat, as Claude Code and Codex do.
+  await loadAppUrl(new URL("/chat", frontendUrl).toString());
 }
 
 /**
@@ -631,7 +658,7 @@ function recordStarted(role: string, pid: number | undefined): void {
 // The web server keeps no state, so it gets a short grace period.
 const FRONTEND_STOP_GRACE_MS = 2_000;
 
-/** Stop the web server and the API, then Postgres and the sandbox containers. */
+/** Stop the web server and the API, then Postgres and the sandbox VMs. The container system keeps running. */
 async function stopStack(): Promise<void> {
   killActiveCommands();
   stopLinkWatch?.();
@@ -641,7 +668,7 @@ async function stopStack(): Promise<void> {
   signInUrl = null;
   const fe = frontend;
   const be = api;
-  const ctx = postgresStarted ? dockerCtx : null;
+  const ctx = postgresStarted ? runtimeCtx : null;
   frontend = null;
   api = null;
   frontendUrl = null;
@@ -652,7 +679,7 @@ async function stopStack(): Promise<void> {
       if (ctx) await stopPostgres(ctx);
     },
     sandboxes: async () => {
-      if (ctx) await removeSandboxContainers(ctx);
+      if (ctx) await removeSandboxes(ctx);
     },
   });
   postgresStarted = false;
@@ -676,13 +703,10 @@ function isAllowedUrl(target: string): boolean {
 
 function guardNavigation(event: Electron.Event, url: string): void {
   if (url.startsWith("file://")) return;
-  const docsUrl = frontendUrl === null ? null : webDocsUrl(url, frontendUrl, hostedOrigin);
   const appUrl = frontendUrl === null ? null : appWindowUrl(url, frontendUrl);
-  if (appUrl === url && docsUrl === null) return;
+  if (appUrl === url) return;
   event.preventDefault();
-  if (docsUrl !== null) {
-    void shell.openExternal(docsUrl);
-  } else if (appUrl !== null) {
+  if (appUrl !== null) {
     loadAppUrl(appUrl).catch((err) => log(`app page load failed: ${err instanceof Error ? err.message : String(err)}`));
   } else if (/^https?:\/\//.test(url)) void shell.openExternal(url);
 }
@@ -728,9 +752,10 @@ function createWindow(): void {
   win.on("enter-full-screen", sendInset);
   win.on("leave-full-screen", sendInset);
   win.webContents.setWindowOpenHandler(({ url }) => {
-    const docsUrl = frontendUrl === null ? null : webDocsUrl(url, frontendUrl, hostedOrigin);
-    if (docsUrl !== null) void shell.openExternal(docsUrl);
-    else if (/^https?:\/\//.test(url) && !isAllowedUrl(url)) void shell.openExternal(url);
+    const docsUrl = frontendUrl === null ? null : appDocsUrl(url, frontendUrl);
+    if (docsUrl !== null) {
+      loadAppUrl(docsUrl).catch((err) => log(`docs page load failed: ${err instanceof Error ? err.message : String(err)}`));
+    } else if (/^https?:\/\//.test(url) && !isAllowedUrl(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", guardNavigation);
@@ -747,6 +772,9 @@ function createWindow(): void {
 ipcMain.handle("onboarding:get-state", () => state);
 ipcMain.handle("onboarding:recheck", () => {
   void check();
+});
+ipcMain.handle("onboarding:copy-choice", (_event, choice: unknown) => {
+  if (copyChoice.offer(state.kind, busy, choice)) void check();
 });
 ipcMain.handle("onboarding:continue", () => {
   acceptedRateCap = true;
@@ -778,6 +806,19 @@ ipcMain.handle("onboarding:fit", (_event, height: unknown) => {
   win.setPosition(before.x, y);
 });
 ipcMain.handle("onboarding:open-logs", () => shell.openPath(logsDir));
+// The main process reads the logs and writes the clipboard, so the page never
+// gets file access and the report is masked before it leaves the app.
+ipcMain.handle("onboarding:copy-logs", () => {
+  clipboard.writeText(
+    buildLogReport({
+      logsDir,
+      version: app.getVersion(),
+      platform: `${process.platform} ${process.getSystemVersion()} ${process.arch}`,
+      step: state.step,
+      error: state.error,
+    }),
+  );
+});
 ipcMain.handle("onboarding:sign-in", () => {
   void signIn();
 });
@@ -787,7 +828,6 @@ ipcMain.on("theme:changed", (event, value: unknown) => {
   reportedTheme = theme;
   applyTheme();
 });
-ipcMain.handle("onboarding:open-docker", () => shell.openExternal("https://www.docker.com/products/docker-desktop/"));
 
 /** True when a folder call comes from the local web app page in the app window. */
 function fromAppPage(event: IpcMainInvokeEvent): boolean {
@@ -865,6 +905,7 @@ if (!app.requestSingleInstanceLock()) {
     holdQuitUntilStopped(
       () => {
         quitting = true;
+        setShuttingDown(true);
         const started = Date.now();
         stopStack()
           .catch((err: Error) => log(`shutdown error: ${err.message}`))

@@ -110,12 +110,18 @@ class SteerStore:
         with Session(self._engine) as session:
             self._lock_owner(session, owner)
             session.merge(AgentSteerTurnModel(owner=owner, steer_key=steer_key, max_chars=max_chars, created_at=now))
-            stale = select(AgentSteerTurnModel.owner, AgentSteerTurnModel.steer_key).where(
-                AgentSteerTurnModel.created_at < now - _STALE_AFTER
-            ).limit(_PURGE_BATCH_SIZE).with_for_update(skip_locked=True)
+            stale = (
+                select(AgentSteerTurnModel.owner, AgentSteerTurnModel.steer_key)
+                .where(AgentSteerTurnModel.created_at < now - _STALE_AFTER)
+                .limit(_PURGE_BATCH_SIZE)
+                .with_for_update(skip_locked=True)
+            )
             for old_owner, old_key in session.execute(stale).all():
-                session.execute(delete(AgentSteerTurnModel).where(
-                    AgentSteerTurnModel.owner == old_owner, AgentSteerTurnModel.steer_key == old_key))
+                session.execute(
+                    delete(AgentSteerTurnModel).where(
+                        AgentSteerTurnModel.owner == old_owner, AgentSteerTurnModel.steer_key == old_key
+                    )
+                )
             session.commit()
 
     @staticmethod
@@ -146,7 +152,10 @@ class SteerStore:
 
     @staticmethod
     def _check_pending(
-        messages: list[str], text: str, *, max_messages: int = STEER_PENDING_MAX_MESSAGES,
+        messages: list[str],
+        text: str,
+        *,
+        max_messages: int = STEER_PENDING_MAX_MESSAGES,
         max_chars: int = STEER_PENDING_MAX_CHARS,
     ) -> None:
         """Reject input that would exceed the pending count or character cap.
@@ -215,10 +224,16 @@ class SteerStore:
                 self._expire_local_key(key, now)
                 self._check_input(text, self._limits.get(key, STEER_TEXT_MAX_CHARS))
                 self._check_pending(
-                    [message for (username, key_name), waiting in self._local.items() if username == owner
-                     and self._local_updated.get((username, key_name), now) >= now - _STALE_AFTER
-                     for _, message in waiting], text,
-                    max_messages=STEER_OWNER_PENDING_MAX_MESSAGES, max_chars=STEER_OWNER_PENDING_MAX_CHARS,
+                    [
+                        message
+                        for (username, key_name), waiting in self._local.items()
+                        if username == owner
+                        and self._local_updated.get((username, key_name), now) >= now - _STALE_AFTER
+                        for _, message in waiting
+                    ],
+                    text,
+                    max_messages=STEER_OWNER_PENDING_MAX_MESSAGES,
+                    max_chars=STEER_OWNER_PENDING_MAX_CHARS,
                 )
                 self._check_pending([message for _, message in self._local.get(key, [])], text)
                 self._local.setdefault(key, []).append((message_id, text))
@@ -236,19 +251,21 @@ class SteerStore:
                 .limit(_PURGE_BATCH_SIZE)
                 .with_for_update(skip_locked=True)
             )
-            session.execute(
-                delete(AgentSteerMessageModel).where(AgentSteerMessageModel.id.in_(stale_ids))
-            )
+            session.execute(delete(AgentSteerMessageModel).where(AgentSteerMessageModel.id.in_(stale_ids)))
             pending = session.execute(
-                select(AgentSteerMessageModel.steer_key, AgentSteerMessageModel.text).where(
+                select(AgentSteerMessageModel.steer_key, AgentSteerMessageModel.text)
+                .where(
                     AgentSteerMessageModel.owner == owner,
                     AgentSteerMessageModel.taken_at.is_(None),
                     AgentSteerMessageModel.created_at >= now - _STALE_AFTER,
-                ).limit(STEER_OWNER_PENDING_MAX_MESSAGES)
+                )
+                .limit(STEER_OWNER_PENDING_MAX_MESSAGES)
             ).all()
             self._check_pending(
-                [message for _, message in pending], text,
-                max_messages=STEER_OWNER_PENDING_MAX_MESSAGES, max_chars=STEER_OWNER_PENDING_MAX_CHARS,
+                [message for _, message in pending],
+                text,
+                max_messages=STEER_OWNER_PENDING_MAX_MESSAGES,
+                max_chars=STEER_OWNER_PENDING_MAX_CHARS,
             )
             self._check_pending([message for key, message in pending if key == steer_key], text)
             session.add(
@@ -258,7 +275,12 @@ class SteerStore:
         return message_id
 
     def take(
-        self, owner: str, steer_key: str, ids: list[str] | None = None, *, max_chars: int | None = None,
+        self,
+        owner: str,
+        steer_key: str,
+        ids: list[str] | None = None,
+        *,
+        max_chars: int | None = None,
     ) -> list[tuple[str, str]]:
         """Claim unread messages for ``steer_key``, oldest first.
 
@@ -283,7 +305,8 @@ class SteerStore:
                 claimed = self._claimed.get(key, set())
                 wanted = set(ids) if ids is not None else None
                 taken = self._fitting_prefix(
-                    [m for m in waiting if m[0] not in claimed and (wanted is None or m[0] in wanted)], max_chars,
+                    [m for m in waiting if m[0] not in claimed and (wanted is None or m[0] in wanted)],
+                    max_chars,
                 )
                 taken_ids = {mid for mid, _ in taken}
                 if taken:
@@ -348,10 +371,17 @@ class SteerStore:
             return
         with Session(self._engine) as session:
             self._lock_owner(session, owner)
-            for row in session.scalars(select(AgentSteerMessageModel).where(
-                AgentSteerMessageModel.owner == owner, AgentSteerMessageModel.steer_key == steer_key,
-                AgentSteerMessageModel.id.in_(ids), AgentSteerMessageModel.claimed_at.is_not(None),
-                AgentSteerMessageModel.taken_at.is_(None)).with_for_update()):
+            for row in session.scalars(
+                select(AgentSteerMessageModel)
+                .where(
+                    AgentSteerMessageModel.owner == owner,
+                    AgentSteerMessageModel.steer_key == steer_key,
+                    AgentSteerMessageModel.id.in_(ids),
+                    AgentSteerMessageModel.claimed_at.is_not(None),
+                    AgentSteerMessageModel.taken_at.is_(None),
+                )
+                .with_for_update()
+            ):
                 row.taken_at = datetime.now(UTC)
                 row.claimed_at = None
             session.commit()
@@ -373,10 +403,16 @@ class SteerStore:
             return
         with Session(self._engine) as session:
             self._lock_owner(session, owner)
-            for row in session.scalars(select(AgentSteerMessageModel).where(
-                AgentSteerMessageModel.owner == owner, AgentSteerMessageModel.steer_key == steer_key,
-                AgentSteerMessageModel.id.in_([mid for mid, _ in messages]),
-                AgentSteerMessageModel.taken_at.is_(None)).with_for_update()):
+            for row in session.scalars(
+                select(AgentSteerMessageModel)
+                .where(
+                    AgentSteerMessageModel.owner == owner,
+                    AgentSteerMessageModel.steer_key == steer_key,
+                    AgentSteerMessageModel.id.in_([mid for mid, _ in messages]),
+                    AgentSteerMessageModel.taken_at.is_(None),
+                )
+                .with_for_update()
+            ):
                 row.claimed_at = None
             session.commit()
 

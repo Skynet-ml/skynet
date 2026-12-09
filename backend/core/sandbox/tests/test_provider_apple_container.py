@@ -11,6 +11,8 @@ import asyncio
 import json
 import logging
 import os
+import shlex
+import shutil
 import stat
 import sys
 import textwrap
@@ -20,14 +22,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.pool import StaticPool
 
 from core.sandbox import factory
-from core.sandbox.capabilities import SandboxSpecError
+from core.sandbox.capabilities import NetworkMode, SandboxSpecError
 from core.sandbox.environment import JOB_TAG, SandboxEnvironment
 from core.sandbox.errors import SandboxFatalError, SandboxInfraError, StartTimeoutError
 from core.sandbox.factory import PROVIDERS, ProductionNotAllowedError, create_environment, load_provider
 from core.sandbox.providers import apple_container as apple_provider
 from core.sandbox.providers.apple_container import (
+    DEFAULT_CONTAINER_BIN,
     AppleContainerEnvironment,
     _cli,
     _container_name,
@@ -37,8 +42,23 @@ from core.sandbox.providers.apple_container import (
 )
 from core.sandbox.resources import ResourceMode, ResourceRequest, SandboxSpec
 from core.sandbox.tests.test_environment import SandboxEnvironmentContract
+from core.storage.models import Base
+from core.storage.run_call_store import PostgresRunCallStore
+from core.worker.scoped_relay import CallRecorder
 
 IMAGE = "docker.io/library/python:3.12-slim"
+MOUNT_ARGS = [
+    "--tmpfs",
+    "/workspace:rw,exec,nosuid,mode=1777,size=4g",
+    "--tmpfs",
+    "/tmp:rw,exec,nosuid,mode=1777,size=1g",
+    "--tmpfs",
+    "/etc/codex:rw,noexec,nosuid,mode=0755,size=1m",
+    "--tmpfs",
+    "/run/skynet-exec:rw,noexec,nosuid,mode=1733,size=1m",
+    "--workdir",
+    "/workspace",
+]
 STATE_ENV = "SKYNET_FAKE_CONTAINER_STATE"
 
 FAKE_CONTAINER = textwrap.dedent(
@@ -99,6 +119,7 @@ FAKE_CONTAINER = textwrap.dedent(
         record = {"configuration": {"id": name, "labels": labels}, "status": "running", "args": args}
         (boxes / f"{name}.json").write_text(json.dumps(record))
         (state / "root" / name / "tmp").mkdir(parents=True, exist_ok=True)
+        (state / "root" / name / "run" / "skynet-exec").mkdir(parents=True, exist_ok=True)
         print(name)
     elif verb == "list":
         print(json.dumps([json.loads(path.read_text()) for path in sorted(boxes.glob("*.json"))]))
@@ -110,6 +131,40 @@ FAKE_CONTAINER = textwrap.dedent(
         missing(args[-1])
         (boxes / f"{args[-1]}.json").unlink()
         print(args[-1])
+    elif verb == "network":
+        networks = state / "networks"
+        networks.mkdir(exist_ok=True)
+        name = args[-1]
+        if args[1] == "create":
+            fail("network_create_error")
+            late = state / "network_create_late"
+            if late.exists():
+                # As for run: the client hangs, the server creates the network later.
+                if os.fork():
+                    time.sleep(30)
+                    sys.exit(0)
+                os.setsid()
+                devnull = os.open(os.devnull, os.O_RDWR)
+                for fd in (0, 1, 2):
+                    os.dup2(devnull, fd)
+                time.sleep(float(late.read_text()))
+            (networks / f"{name}.json").write_text(json.dumps(args))
+            print(name)
+        elif args[1] == "inspect":
+            if not (networks / f"{name}.json").exists():
+                sys.stderr.write(f"Error: notFound: network {name} not found\\n")
+                sys.exit(1)
+            gateway = state / "gateway"
+            address = gateway.read_text() if gateway.exists() else "127.0.0.1"
+            subnet = state / "subnet"
+            cidr = subnet.read_text() if subnet.exists() else "127.0.0.0/8"
+            print(json.dumps([{"id": name, "status": {"ipv4Gateway": address, "ipv4Subnet": cidr}}]))
+        elif args[1] == "delete":
+            if not (networks / f"{name}.json").exists():
+                sys.stderr.write(f"Error: notFound: network {name} not found\\n")
+                sys.exit(1)
+            (networks / f"{name}.json").unlink()
+            print(name)
     elif verb == "exec":
         rest = args[1:]
         while rest and rest[0].startswith("--"):
@@ -120,6 +175,9 @@ FAKE_CONTAINER = textwrap.dedent(
         root = state / "root" / name
         os.chdir(root)
         env = {"PATH": os.environ["PATH"], "TMPDIR": str(root / "tmp")}
+        # The host cannot write /run; map the exec state mount into this
+        # container's root, as the VM's tmpfs does.
+        command = [arg.replace("/run/skynet-exec", str(root / "run" / "skynet-exec")) for arg in command]
         os.execvpe(command[0], command, env)
     else:
         sys.stderr.write(f"fake container: unknown call {args}\\n")
@@ -180,7 +238,7 @@ def _verbs(state: Path) -> list[str]:
 
 
 def _spec(**overrides: Any) -> SandboxSpec:
-    """Return a small spec with an image.
+    """Return a small deny-all spec with an image.
 
     Args:
         **overrides: Spec fields to replace.
@@ -188,7 +246,13 @@ def _spec(**overrides: Any) -> SandboxSpec:
     Returns:
         The spec.
     """
-    return SandboxSpec(**{"lifetime_seconds": 300, "resources": ResourceRequest(cpus=1), "image": IMAGE, **overrides})
+    fields: dict[str, Any] = {
+        "lifetime_seconds": 300,
+        "resources": ResourceRequest(cpus=1),
+        "image": IMAGE,
+        "network_disabled": True,
+    }
+    return SandboxSpec(**{**fields, **overrides})
 
 
 def _run_args(state: Path) -> list[str]:
@@ -212,7 +276,7 @@ class TestAppleContainerEnvironmentContract(SandboxEnvironmentContract):
     provider_cls = AppleContainerEnvironment
 
     def make_spec(self, **overrides: Any) -> SandboxSpec:
-        """Return the contract spec with the test image.
+        """Return the contract spec with the test image and no network.
 
         Args:
             **overrides: Spec fields to replace.
@@ -220,7 +284,7 @@ class TestAppleContainerEnvironmentContract(SandboxEnvironmentContract):
         Returns:
             The spec.
         """
-        return super().make_spec(**{"image": IMAGE, **overrides})
+        return super().make_spec(**{"image": IMAGE, "network_disabled": True, **overrides})
 
     async def test_upload_then_download_round_trips(self, sandbox: SandboxEnvironment) -> None:
         """Read back the exact text, through a path relative to the container's cwd.
@@ -275,6 +339,17 @@ def test_preflight_fails_when_the_service_is_stopped(container_state: Path) -> N
         AppleContainerEnvironment.preflight()
 
 
+def test_preflight_uses_the_given_cli(container_state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the CLI that the caller names, for example the Mac app's bundled copy."""
+    monkeypatch.setattr(factory.settings, "app_environment", "")
+    bundled = AppleContainerEnvironment.default_container_bin
+    monkeypatch.setattr(AppleContainerEnvironment, "default_container_bin", str(container_state / "no-container"))
+    factory.preflight("apple_container", container_bin=bundled)
+    assert _calls(container_state) == [["system", "status"]]
+    with pytest.raises(SandboxFatalError, match="no-bundled-container"):
+        AppleContainerEnvironment.preflight(str(container_state / "no-bundled-container"))
+
+
 def test_preflight_fails_when_the_cli_is_missing(container_state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Raise SandboxFatalError when no ``container`` is on PATH."""
     monkeypatch.setattr(AppleContainerEnvironment, "default_container_bin", str(container_state / "no-container"))
@@ -300,10 +375,17 @@ def test_an_image_is_required() -> None:
         AppleContainerEnvironment(_spec(image=None))
 
 
-def test_a_disabled_network_is_refused() -> None:
-    """Refuse a spec that asks for no egress: the provider only has open egress."""
+def test_open_egress_is_refused() -> None:
+    """Refuse a spec that asks for open egress: the provider cannot restrict it (SKY-878)."""
     with pytest.raises(SandboxSpecError):
-        AppleContainerEnvironment(_spec(network_disabled=True))
+        AppleContainerEnvironment(_spec(network_disabled=False))
+
+
+def test_the_provider_has_only_the_modes_it_enforces() -> None:
+    """Offer deny-all and allowlist, never open egress (SKY-878)."""
+    assert AppleContainerEnvironment.capabilities.network_modes == frozenset(
+        {NetworkMode.DENY_ALL, NetworkMode.ALLOWLIST}
+    )
 
 
 def test_the_spec_image_wins_over_the_provider_image() -> None:
@@ -312,7 +394,7 @@ def test_the_spec_image_wins_over_the_provider_image() -> None:
 
 
 async def test_run_bounds_the_container_and_carries_the_job_label(container_state: Path) -> None:
-    """Start a detached container with the labels, the image and an idle process bounded by the lifetime."""
+    """Start a detached container with the job and owner labels, the image and an idle process bounded by the lifetime."""
     spec = _spec(lifetime_seconds=90.2, tags={JOB_TAG: "job-1"}, name="My Task")
     async with AppleContainerEnvironment(spec) as env:
         name = env.container_name
@@ -322,6 +404,8 @@ async def test_run_bounds_the_container_and_carries_the_job_label(container_stat
     assert args[:4] == ["run", "--detach", "--name", name]
     assert args[4:6] == ["--label", "skynet=sandbox"]
     assert args[6:8] == ["--label", "skynet.job=job-1"]
+    assert args[8:10] == ["--label", f"skynet.owner={os.getpid()}"]
+    assert args[10:13] == ["--network", "none", "--no-dns"]
     image_at = args.index(IMAGE)
     assert args[image_at + 1 : image_at + 3] == ["sh", "-c"]
     assert args[-1] == "91"
@@ -335,15 +419,15 @@ async def test_run_bounds_the_container_and_carries_the_job_label(container_stat
         (ResourceMode.AUTO, ["--cpus", "2", "--memory", "512M"]),
         (ResourceMode.LIMIT, ["--cpus", "2", "--memory", "512M"]),
         (ResourceMode.GUARANTEE, ["--cpus", "2", "--memory", "512M"]),
-        (ResourceMode.IGNORE, []),
+        (ResourceMode.IGNORE, ["--memory", "4096M"]),
     ],
 )
 def test_resources_follow_the_resource_mode(mode: ResourceMode, expected: list[str]) -> None:
-    """Size the VM in every mode but IGNORE, and never pass a disk size."""
+    """Size the VM in every mode, keep the CLI's CPU count for IGNORE, and never pass a disk size."""
     spec = _spec(resources=ResourceRequest(cpus=2, memory_mb=512, disk_mb=1024, mode=mode))
     args = AppleContainerEnvironment(spec)._run_args("box-1")
     image_at = args.index(IMAGE)
-    assert args[6:image_at] == expected
+    assert args[6:image_at] == ["--network", "none", "--no-dns", *expected, *MOUNT_ARGS]
     assert "1024" not in " ".join(args)
 
 
@@ -387,6 +471,23 @@ async def test_exec_timeout_kills_the_command_and_reports_timed_out(container_st
         plain = await env.exec("exit 124", timeout_sec=5)
         assert plain.exit_code == 124
         assert not plain.timed_out
+
+
+async def test_exec_state_stays_off_the_workload_tmp(container_state: Path) -> None:
+    """Keep the wrapper state in its own mount, so a full or locked /tmp still times out cleanly."""
+    async with AppleContainerEnvironment(_spec()) as env:
+        root = container_state / "root" / str(env.container_name)
+        (root / "tmp").chmod(0o555)
+        try:
+            result = await env.exec("sleep 30", timeout_sec=1)
+        finally:
+            (root / "tmp").chmod(0o755)
+        assert result.timed_out
+        assert result.exit_code == 124
+        assert list((root / "tmp").iterdir()) == []
+    assert apple_provider.EXEC_STATE_DIR == "/run/skynet-exec"
+    assert "/run/skynet-exec:rw,noexec,nosuid,mode=1733,size=1m" in apple_provider.TMPFS_MOUNTS
+    assert 'state="/run/skynet-exec/$1"' in apple_provider._EXEC_WRAPPER
 
 
 def _alive(pid: int) -> bool:
@@ -478,6 +579,37 @@ async def test_start_pulls_the_image_with_a_long_deadline_before_run(
     assert deadlines["run"] == apple_provider._CLI_TIMEOUT_SECONDS
 
 
+@pytest.mark.parametrize(
+    "image",
+    ["skynet-local-sandbox:0.4.1", "skynet-local-sandbox@sha256:" + "a" * 64],
+)
+async def test_the_mac_app_image_boots_with_no_pull(container_state: Path, image: str) -> None:
+    """Boot the Mac app's loaded image with no pull: no registry holds it (SKY-877)."""
+    async with AppleContainerEnvironment(_spec(image=image)):
+        pass
+    calls = _calls(container_state)
+    assert "image" not in _verbs(container_state)
+    assert calls[0][0] == "run"
+    assert image in calls[0]
+
+
+@pytest.mark.parametrize(("cpus", "memory"), [(1, "2048M"), (2, "4096M"), (4, "8192M")])
+def test_memory_defaults_to_two_gib_for_each_cpu(cpus: int, memory: str) -> None:
+    """Give the VM 2 GiB for each CPU when the spec asks for no memory, as Docker does."""
+    spec = _spec(resources=ResourceRequest(cpus=cpus, mode=ResourceMode.REQUEST))
+    args = AppleContainerEnvironment(spec)._run_args("box-1")
+    assert args[args.index("--memory") + 1] == memory
+
+
+async def test_run_mounts_the_harness_paths_and_works_in_the_workspace(container_state: Path) -> None:
+    """Mount the same sized tmpfs paths as the Docker box and start in /workspace."""
+    async with AppleContainerEnvironment(_spec()):
+        pass
+    args = _run_args(container_state)
+    image_at = args.index(IMAGE)
+    assert args[image_at - len(MOUNT_ARGS) : image_at] == MOUNT_ARGS
+
+
 async def test_a_failed_pull_raises_before_any_run(container_state: Path) -> None:
     """Raise SandboxInfraError for a failed pull and create no container."""
     (container_state / "pull_error").write_text("Error: failed to pull image: manifest unknown\n")
@@ -525,13 +657,15 @@ async def test_a_killed_run_gives_up_when_no_container_appears(
         return await real_cli(container_bin, args, **kwargs)
 
     monkeypatch.setattr(apple_provider, "_cli", short_run)
-    monkeypatch.setattr(AppleContainerEnvironment, "late_run_seconds", 0.3)
+    # A loaded CI runner can spend more than 0.3 s on one fake ``list`` call,
+    # so the window must hold at least two calls (SKY-1134).
+    monkeypatch.setattr(AppleContainerEnvironment, "late_run_seconds", 2.0)
     monkeypatch.setattr(apple_provider, "_LATE_POLL_SECONDS", 0.1)
     started = time.monotonic()
     with pytest.raises(SandboxInfraError, match="did not finish"):
         async with AppleContainerEnvironment(_spec()):
             pass
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < 10
     assert _verbs(container_state).count("list") >= 2
 
 
@@ -791,3 +925,217 @@ async def test_cli_raises_the_first_of_two_cancels() -> None:
     with pytest.raises(asyncio.CancelledError):
         await task
     assert seen == [("first",)]
+
+
+PROXY_PROBE = (
+    "import http.client, os, urllib.parse\n"
+    "proxy = urllib.parse.urlparse(os.environ['HTTPS_PROXY'])\n"
+    "connection = http.client.HTTPConnection(proxy.hostname, proxy.port, timeout=10)\n"
+    "connection.request('CONNECT', 'example.org:443')\n"
+    "print(connection.getresponse().status)\n"
+)
+
+
+def _allowlist_spec(**overrides: Any) -> SandboxSpec:
+    """Return a spec that may reach ``pypi.org`` only.
+
+    Args:
+        **overrides: Spec fields to replace.
+
+    Returns:
+        The spec.
+    """
+    return _spec(**{"network_disabled": False, "allowed_hosts": ("pypi.org",), "tags": {JOB_TAG: "job-1"}, **overrides})
+
+
+def _network_calls(state: Path) -> list[list[str]]:
+    """Return every logged ``container network`` call.
+
+    Args:
+        state: The fake's state directory.
+
+    Returns:
+        The argument lists, in order.
+    """
+    return [call for call in _calls(state) if call[0] == "network"]
+
+
+def _networks_left(state: Path) -> list[str]:
+    """Return the networks that the fake still holds.
+
+    Args:
+        state: The fake's state directory.
+
+    Returns:
+        The file names of the network records.
+    """
+    networks = state / "networks"
+    return sorted(path.name for path in networks.glob("*.json")) if networks.exists() else []
+
+
+async def test_a_deny_all_box_has_no_network_attachment(container_state: Path) -> None:
+    """Run a deny-all box with ``--network none --no-dns`` and create no network (SKY-878)."""
+    async with AppleContainerEnvironment(_spec()) as env:
+        assert env.network_policy is not None
+        assert env.network_policy.disabled
+    args = _run_args(container_state)
+    at = args.index("--network")
+    assert args[at : at + 3] == ["--network", "none", "--no-dns"]
+    assert _network_calls(container_state) == []
+
+
+async def test_an_allowlist_box_goes_out_only_through_the_host_proxy(container_state: Path) -> None:
+    """Put the box on its own host-only network, give it the proxy, and remove both at stop (SKY-878)."""
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    store = PostgresRunCallStore(engine)
+    recorder = CallRecorder(store, "job-1", "cand-1", "solver")
+    env = AppleContainerEnvironment(_allowlist_spec(), recorder=recorder)
+    await env.start()
+    try:
+        name = env.container_name
+        assert name is not None
+        network = f"{name}-net"
+        assert _network_calls(container_state)[:2] == [
+            [
+                "network",
+                "create",
+                "--internal",
+                "--label",
+                "skynet=sandbox",
+                "--label",
+                "skynet.job=job-1",
+                "--label",
+                f"skynet.owner={os.getpid()}",
+                network,
+            ],
+            ["network", "inspect", network],
+        ]
+        args = _run_args(container_state)
+        at = args.index("--network")
+        assert args[at : at + 3] == ["--network", network, "--no-dns"]
+        proxy = env._proxy
+        assert proxy is not None
+        assert proxy.address == "127.0.0.1"
+        assert (await env.exec("printenv HTTPS_PROXY")).stdout.strip() == proxy.url
+        probe = await env.exec(f"{sys.executable} -c {shlex.quote(PROXY_PROBE)}")
+        assert probe.stdout.strip() == "403"
+        process = proxy._process
+    finally:
+        await env.stop()
+    assert process is not None
+    assert process.returncode == 0
+    verbs = [call[:2] for call in _calls(container_state)]
+    assert verbs.index(["delete", name]) < verbs.index(["network", "delete"])
+    assert _networks_left(container_state) == []
+    [row] = store.list_calls("job-1", "cand-1")
+    assert (row["kind"], row["target"], row["status"]) == ("egress", "example.org", "refused")
+
+
+async def test_the_spec_env_wins_over_the_proxy_env(container_state: Path) -> None:
+    """Let a box that names its own proxy variable keep it."""
+    async with AppleContainerEnvironment(_allowlist_spec(env={"NO_PROXY": "internal.example"})) as env:
+        assert (await env.exec("printenv NO_PROXY")).stdout.strip() == "internal.example"
+
+
+async def test_a_refused_network_create_stops_the_start(container_state: Path) -> None:
+    """Raise an infra error, start no container and try the network delete (macOS before 26)."""
+    (container_state / "network_create_error").write_text("Error: unsupported: macOS 26 is required\n")
+    with pytest.raises(SandboxInfraError, match="could not create the network"):
+        await AppleContainerEnvironment(_allowlist_spec()).start()
+    assert "run" not in _verbs(container_state)
+    assert [call[1] for call in _network_calls(container_state)] == ["create", "delete"]
+
+
+@pytest.mark.parametrize(
+    ("gateway", "message"),
+    [
+        ("8.8.8.8", "public gateway"),
+        ("0.0.0.0", "public gateway"),
+        ("not-an-address", "no gateway"),
+        ("203.0.113.7", "did not start"),
+    ],
+)
+async def test_a_failed_proxy_start_removes_the_container_and_the_network(
+    container_state: Path, gateway: str, message: str
+) -> None:
+    """Raise an infra error and leave no container and no network when the proxy cannot start.
+
+    Args:
+        container_state: The fake's state directory.
+        gateway: The gateway address that the fake reports.
+        message: Part of the expected error.
+    """
+    (container_state / "gateway").write_text(gateway)
+    env = AppleContainerEnvironment(_allowlist_spec())
+    with pytest.raises(SandboxInfraError, match=message):
+        await env.start()
+    assert env._proxy is None
+    assert not list((container_state / "containers").glob("*.json"))
+    assert _networks_left(container_state) == []
+
+
+async def test_a_failed_run_removes_the_network(container_state: Path) -> None:
+    """Delete the box network when the container does not start."""
+    (container_state / "run_error").write_text("Error: invalidArgument: bad\n")
+    with pytest.raises(SandboxInfraError):
+        await AppleContainerEnvironment(_allowlist_spec()).start()
+    assert _networks_left(container_state) == []
+
+
+async def test_a_public_subnet_stops_the_start(container_state: Path) -> None:
+    """Refuse a network whose subnet is public, so the proxy never serves the internet."""
+    (container_state / "subnet").write_text("0.0.0.0/0")
+    with pytest.raises(SandboxInfraError, match="public subnet"):
+        await AppleContainerEnvironment(_allowlist_spec()).start()
+    assert _networks_left(container_state) == []
+
+
+async def test_a_network_that_a_killed_create_makes_late_is_deleted(
+    container_state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Delete the network that the server creates after the create client was killed at its deadline."""
+    (container_state / "network_create_late").write_text("1.5")
+    real_cli = apple_provider._cli
+
+    async def short_create(container_bin: str, args: list[str], **kwargs: Any) -> Any:
+        """Give ``network create`` a 0.5 s deadline and leave every other call alone."""
+        if args[:2] == ["network", "create"]:
+            kwargs["cli_seconds"] = 0.5
+        return await real_cli(container_bin, args, **kwargs)
+
+    monkeypatch.setattr(apple_provider, "_cli", short_create)
+    monkeypatch.setattr(AppleContainerEnvironment, "late_run_seconds", 10.0)
+    monkeypatch.setattr(apple_provider, "_LATE_POLL_SECONDS", 0.1)
+    with pytest.raises(SandboxInfraError, match="did not finish"):
+        await AppleContainerEnvironment(_allowlist_spec()).start()
+    assert "run" not in _verbs(container_state)
+    assert "inspect" in [call[1] for call in _network_calls(container_state)]
+    # The fake server creates the network 1.5 s after the create; wait past it.
+    await asyncio.sleep(1.5)
+    assert _networks_left(container_state) == []
+
+
+DIRECT_PROBE = "python3 -c \"import socket; socket.create_connection(('1.1.1.1', 443), timeout=5)\""
+PROXIED_PROBE = (
+    "python3 -c \"import urllib.request; print(urllib.request.urlopen('https://pypi.org/simple/', timeout=20).status)\""
+)
+
+
+@pytest.mark.skipif(
+    shutil.which(DEFAULT_CONTAINER_BIN) is None or os.environ.get("SKYNET_APPLE_CONTAINER_E2E") != "1",
+    reason="Needs the real container CLI on macOS 26 and SKYNET_APPLE_CONTAINER_E2E=1.",
+)
+async def test_real_vms_reach_no_ip_directly_and_listed_hosts_only_through_the_proxy() -> None:
+    """Fail a direct-IP connect from a deny-all and an allowlist VM, and reach a listed host through the proxy.
+
+    The isolation of the host-only network depends on the Mac's packet
+    forwarding, which no fake can show (SKY-878).
+    """
+    async with AppleContainerEnvironment(_spec(tags={JOB_TAG: "e2e-878"})) as deny_all:
+        assert not (await deny_all.exec(DIRECT_PROBE, timeout_sec=30)).ok
+    async with AppleContainerEnvironment(_allowlist_spec(tags={JOB_TAG: "e2e-878"})) as allowlist:
+        assert not (await allowlist.exec(DIRECT_PROBE, timeout_sec=30)).ok
+        proxied = await allowlist.exec(PROXIED_PROBE, timeout_sec=60)
+        assert proxied.ok, proxied.stderr
+        assert proxied.stdout.strip() == "200"

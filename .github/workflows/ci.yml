@@ -185,11 +185,11 @@ jobs:
             installed: prime
     steps:
       - uses: actions/checkout@v4
-      # Same uv and Python as the Dagger backend image (uv 0.9.13, Python 3.12).
+      # Same uv and Python as the Dagger backend image (uv 0.13.11, Python 3.12).
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v7
         with:
-          version: "0.9.13"
+          version: "0.13.11"
           python-version: "3.12"
           enable-cache: true
       - name: Install the backend with the provider extras
@@ -266,9 +266,9 @@ jobs:
           import core.service_gateway.optimization
           from gepa.oa import list_engines
           from gepa.optimize_anything import optimize_best_of
-          assert {'gepa', 'meta_harness', 'autoresearch', 'best_of_n'} <= set(list_engines())
+          assert {'gepa', 'autoresearch', 'best_of_n'} <= set(list_engines())
           from core.service_gateway.optimization.blackbox.registry import ENGINES
-          assert {'autosaddler', 'shinka_evolve'} <= set(ENGINES)
+          assert set(ENGINES) == {'gepa', 'best_of_n', 'autoresearch', 'shinka_evolve'}
           print('pip-path image imports OK')
           "
       - name: Pinned native optimizer runtime is installed

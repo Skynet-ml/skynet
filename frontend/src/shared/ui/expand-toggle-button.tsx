@@ -35,9 +35,9 @@ export function ExpandToggleButton({
       className={className}
     >
       {expanded ? (
-        <ArrowsIn className="size-[1.05rem] text-primary" aria-hidden="true" />
+        <ArrowsIn className="size-[1.05rem] text-primary dark:text-white" aria-hidden="true" />
       ) : (
-        <ArrowsOut className="size-[1.05rem] text-primary" aria-hidden="true" />
+        <ArrowsOut className="size-[1.05rem] text-primary dark:text-white" aria-hidden="true" />
       )}
     </Button>
   );

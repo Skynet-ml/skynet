@@ -6,8 +6,8 @@ import asyncio
 import json
 import re
 import threading
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -28,21 +28,24 @@ from sqlalchemy.pool import StaticPool
 
 from core.api import mcp_mount
 from core.api.auth import get_authenticated_user
+from core.api.errors import DomainError
 from core.api.routers import artifact_library as library_router
 from core.api.routers import artifacts as artifacts_router
 from core.api.routers.artifact_bridge import MAX_NEW_COLUMNS
 from core.api.routers.artifact_jobs import create_artifact_jobs_router
 from core.api.routers.artifact_library import LibrarySaveRequest, create_artifact_library_router
 from core.api.routers.artifacts import ArtifactCreateRequest, create_artifacts_router
+from core.api.routers.setup_draft import SETUP_DRAFT_WRITE_TOOLS
 from core.config import settings
-from core.service_gateway.agents import docs_tools, pi_bridge, pi_react, web_tools
+from core.local.picked_folders import is_picked
+from core.service_gateway.agents import connector_tools, docs_tools, pi_bridge, pi_react, web_tools
 from core.service_gateway.agents import generalist as generalist_module
+from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.code import AgentStoppedError, _agent_error_payload
 from core.service_gateway.agents.docs_retrieval import DocsCorpus
 from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import (
     _ASK_FOR_BUDGET,
-    _ASK_FOR_PLAN_SHARE,
     _BRIEF_MEASURE_SAVED,
     _SCREEN_ORDER,
     _WIZARD_NO_CHANGE,
@@ -54,15 +57,19 @@ from core.service_gateway.agents.generalist import (
     GITHUB_CREATE_REPO_TOOL,
     GO_BACK_TOOL,
     REMEMBER_TOOL,
+    SAVE_ATTACHED_DATASET_TOOL,
     SCREEN_FOCUS,
     ApprovalRegistry,
     ThinkingSummaries,
     ThinkingTrail,
+    TrustMode,
     WizardState,
     _clean_summary,
     _history_from_chat,
     _needs_approval,
     _never_ask,
+    _repo_check_pending,
+    _repo_check_problem,
     _screen_complete,
     _screen_problems,
     _TurnAuthoringFlag,
@@ -70,7 +77,6 @@ from core.service_gateway.agents.generalist import (
     approval_key,
     fallback_summary,
     note_sample_language,
-    plan_share_problems,
     plan_tool,
     scope_wizard_tool,
     screen_nav_tools,
@@ -83,6 +89,11 @@ from core.service_gateway.agents.generalist import (
     validate_wizard_screen,
 )
 from core.service_gateway.agents.github_mcp import tool_from_mcp
+from core.service_gateway.agents.host_shell import HostCommandRunner
+from core.service_gateway.agents.pi_bridge import PiEventTranslator
+from core.service_gateway.agents.pi_react import ReactOnPi
+from core.service_gateway.agents.secret_import import checked_save_hosts
+from core.service_gateway.agents.secret_manage import checked_secret_hosts
 from core.service_gateway.agents.tool_output import FLUSH_SECONDS, TOOL_OUTPUT_EVENT, ToolOutputStream, tool_stream
 from core.service_gateway.agents.workspace_tools import FOLDER_SHELL_TOOLS
 from core.service_gateway.artifacts import runtime as artifact_runtime
@@ -93,8 +104,10 @@ from core.storage.models import (
     AgentMessageModel,
     ArtifactJobModel,
     Base,
+    UserConnectorModel,
 )
 
+from .test_pi_react import _ScriptedLM as _PiScriptedLM
 from .test_pi_react import _simulated_pi
 
 
@@ -340,6 +353,81 @@ def _wizard_write(
         authoring_flag=flag,
     )
     return tool, calls, events
+
+
+async def _wizard_reply(steps: list[Any]) -> tuple[list[dict], list[str]]:
+    """Run one turn on the Pi stand-in whose tools are a recording ``update_wizard_state``.
+
+    Args:
+        steps: The scripted model replies; a list is one reply with several calls.
+
+    Returns:
+        The kwargs of each wizard write that reached the tool, and every tool
+        result the model read, in order.
+    """
+    tool, calls, _events = _wizard_write({"job_name": "Mail sorter"})
+    program = AgentProgram("user_message: str -> assistant_message: str", tools=[tool], max_iters=5)
+    translator = PiEventTranslator(
+        lambda _event: None, reply_tool="submit", reply_arg="assistant_message", pending_skip=frozenset()
+    )
+    lm = _PiScriptedLM([*steps, ("submit", {"assistant_message": "Done."})])
+    handlers = ReactOnPi(
+        program, {"user_message": "hi"}, cast(dspy.LM, lm), translator=translator, output_field="assistant_message"
+    )
+    await _simulated_pi(binary="pi", handlers=handlers, translator=translator, prompt="hi")
+    return calls, [message["content"] for message in lm.requests[-1]["messages"] if message["role"] == "tool"]
+
+
+@pytest.mark.asyncio
+async def test_wizard_writes_of_one_reply_pass_the_order_check_in_order() -> None:
+    """A Task write that lands lets an Inputs write later in the same reply pass."""
+    task = {"task_objective": "Sort mail", "repository": "acme/bot"}
+    calls, results = await _wizard_reply(
+        [[("update_wizard_state", task), ("update_wizard_state", {"data_mode": "single"})]]
+    )
+    assert calls == [task, {"data_mode": "single"}]
+    assert not any("Out of order" in result for result in results)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "task",
+    [
+        {"task_objective": "Sort mail", "repository": "acme/bot"},
+        # The placeholder refuses the Task write, so nothing of it lands.
+        {"task_objective": "null", "repository": "acme/bot"},
+    ],
+)
+async def test_wizard_write_counts_only_the_writes_that_landed(task: dict[str, str]) -> None:
+    """A later Task write of the same reply does not let an earlier Inputs write pass."""
+    calls, results = await _wizard_reply(
+        [[("update_wizard_state", {"data_mode": "single"}), ("update_wizard_state", task)]]
+    )
+    assert {"data_mode": "single"} not in calls
+    assert results[0].startswith("Out of order")
+
+
+@pytest.mark.asyncio
+async def test_wizard_write_out_of_order_after_the_whole_reply_is_refused() -> None:
+    """A lone Inputs write with no Task write in its reply is still refused."""
+    alone = {"data_mode": "single"}
+    calls, results = await _wizard_reply([("update_wizard_state", alone)])
+    assert calls == []
+    expected = validate_wizard_patch_order(alone, WizardState(job_name="Mail sorter"))
+    assert expected is not None
+    assert expected.startswith("Out of order")
+    assert results == [expected]
+
+
+@pytest.mark.asyncio
+async def test_wizard_write_in_order_only_in_a_later_reply_is_refused() -> None:
+    """The Task write of the next reply does not lift a refusal of the earlier reply."""
+    task = {"task_objective": "Sort mail", "repository": "acme/bot"}
+    calls, results = await _wizard_reply(
+        [("update_wizard_state", {"data_mode": "single"}), ("update_wizard_state", task)]
+    )
+    assert calls == [task]
+    assert results[0].startswith("Out of order")
 
 
 @pytest.mark.asyncio
@@ -793,16 +881,11 @@ def test_complete_metric_screen_rule_names_no_scoring_question() -> None:
     assert _SCORING_LATER not in prompt
 
 
-@pytest.mark.parametrize("plan_run", [False, True])
-def test_complete_budget_screen_still_asks_for_the_amount(plan_run: bool) -> None:
-    """A budget screen passes its checks with a filled-in limit, so the rule keeps the screen's own ask.
-
-    Args:
-        plan_run: The run uses the user's CLI plans, so the budget is a share.
-    """
-    prompt = _flat(screen_signature("budget", plan_run=plan_run, complete=True).instructions)
+def test_complete_budget_screen_still_asks_for_the_amount() -> None:
+    """A budget screen passes its checks with a filled-in limit, so the rule keeps the screen's own ask."""
+    prompt = _flat(screen_signature("budget", complete=True).instructions)
     assert "Ask only what this screen's own rules above still need from the user" in prompt
-    assert _flat(_ASK_FOR_PLAN_SHARE if plan_run else _ASK_FOR_BUDGET) in prompt
+    assert _flat(_ASK_FOR_BUDGET) in prompt
 
 
 @pytest.mark.parametrize(
@@ -955,12 +1038,44 @@ def test_system_prompt_names_the_screen_rule() -> None:
 
 
 def test_chat_outside_the_wizard_opens_the_setup_in_the_same_chat() -> None:
-    """A setup request outside the wizard opens /submit, which keeps the chat (SKY-631)."""
+    """A setup request outside the wizard fills the chat's Setup tab (SKY-631, SKY-1149)."""
     prompt = " ".join((GENERALIST_SYSTEM_PROMPT or "").split())
-    assert "``wizard_screen`` is absent, call ``open_page`` with ``path`` ``/submit``" in prompt
-    assert "open_page" in tools_for({})
+    assert "``wizard_screen`` is absent, call ``start_optimization``" in prompt
+    assert "call ``launch_optimization``" in prompt
+    assert "``open_tab`` shows a tab beside this chat" in prompt
+    assert "/submit" not in prompt
+    assert "no submit tool" not in prompt
+    assert {"open_tab", "start_optimization", "launch_optimization"} <= tools_for({})
     screen_prompt = " ".join((generalist_module.SCREEN_AGENT_PROMPT or "").split())
     assert "or from the chat in which the user asked for this setup" in screen_prompt
+
+
+def test_chat_tab_tools_have_their_approval_tiers() -> None:
+    """Open and start ask never, and a launch asks outside YOLO (SKY-1149, SKY-1164)."""
+    for mode in ("ask", "auto_safe", "yolo"):
+        assert _needs_approval("open_tab", mode) is False
+        assert _needs_approval("start_optimization", mode) is False
+    assert _needs_approval("launch_optimization", "ask") is True
+    assert _needs_approval("launch_optimization", "auto_safe") is True
+    assert generalist_module.chat_rule_allowed("start_optimization") is False
+    assert generalist_module.chat_rule_allowed("launch_optimization") is False
+
+
+def test_chat_tab_tools_bind_the_chat_and_leave_screen_agents() -> None:
+    """The tab tools get the turn's chat id, and a wizard screen agent never sees them."""
+    names = {"open_tab", "start_optimization", "launch_optimization"}
+    assert names <= generalist_module._CHAT_ARTIFACT_TOOLS
+    assert names <= generalist_module._ARTIFACT_TOOLS
+    state: WizardState = {"wizard_screen": "task"}
+    assert not names & screen_tools(tools_for(state), state)
+
+
+def test_setup_draft_write_tools_are_registered_chat_tools() -> None:
+    """Each lease tool is a real chat tool, so a renamed tool cannot silently drop the edit lease (SKY-1148)."""
+    assert "start_optimization" in SETUP_DRAFT_WRITE_TOOLS
+    assert tools_for({}) >= SETUP_DRAFT_WRITE_TOOLS
+    assert SETUP_DRAFT_WRITE_TOOLS <= generalist_module._CHAT_TAB_TOOLS
+    assert not {"open_tab", "launch_optimization"} & SETUP_DRAFT_WRITE_TOOLS
 
 
 _FULL_SNAPSHOT: dict[str, Any] = {
@@ -1136,6 +1251,113 @@ def test_repo_target_needs_a_repository_not_a_starting_version() -> None:
     assert validate_wizard_patch_order({"data_mode": "single"}, chosen) is None
 
 
+def test_an_empty_objective_is_named_not_blamed_on_the_repository() -> None:
+    """A set repository with an empty objective names the objective, so the agent does not re-ask for the repo."""
+    state = cast(WizardState, {"job_name": "Bot", "repository": "acme/bot", "wizard_screen": "artifact"})
+    assert _screen_problems("artifact", state) == ["task_objective is empty"]
+    bare = cast(WizardState, {"job_name": "Bot", "wizard_screen": "artifact"})
+    assert _screen_problems("artifact", bare) == [
+        "task_objective is empty",
+        "repository must be set as owner/name",
+    ]
+
+
+def test_a_blank_objective_holds_the_task_screens() -> None:
+    """An objective of only spaces holds the brief and the Task step and names the field."""
+    state = cast(WizardState, {"task_objective": "   ", "repository": "acme/bot"})
+    assert _screen_problems("brief", state) == ["task_objective is empty"]
+    assert _screen_problems("artifact", state) == ["task_objective is empty"]
+
+
+def test_an_unverified_repository_holds_the_task_step() -> None:
+    """A repository Skynet could not reach blocks the Task step; a checked one passes."""
+    base = {"task_objective": "Fix flaky tests", "repository": "acme/bot", "repo_checked": "acme/bot"}
+    unverified = cast(WizardState, {**base, "repo_check": "unverified"})
+    [problem] = _screen_problems("artifact", unverified)
+    assert "could not verify" in problem
+    assert "acme/bot" in problem
+    assert _screen_problems("artifact", cast(WizardState, {**base, "repo_check": "ok"})) == []
+
+
+def test_an_unchecked_repository_does_not_hold_the_task_step() -> None:
+    """A check the host gave no answer to lets the run go, and the prompt keeps it apart from a verified one."""
+    state = cast(
+        WizardState,
+        {
+            "task_objective": "Fix flaky tests",
+            "repository": "acme/bot",
+            "repo_check": "unchecked",
+            "repo_checked": "acme/bot",
+        },
+    )
+    assert not _repo_check_pending(state)
+    assert _repo_check_problem(state) is None
+    assert _screen_problems("artifact", state) == []
+    prompt = SCREEN_FOCUS["artifact"]
+    assert "only when ``repo_check`` is ``ok``" in prompt
+    assert "never say that the repository is verified" in prompt
+
+
+def test_a_repository_still_being_checked_holds_the_task_step() -> None:
+    """A check in progress, or a check of another repository, holds the Task step until the check ends."""
+    base = {"task_objective": "Fix flaky tests", "repository": "acme/bot"}
+    checking = cast(WizardState, {**base, "repo_check": "checking", "repo_checked": "acme/bot"})
+    stale = cast(WizardState, {**base, "repo_check": "ok", "repo_checked": "acme/old"})
+    for state in (checking, stale):
+        [problem] = _screen_problems("artifact", state)
+        assert "still checking" in problem
+
+
+@pytest.mark.asyncio
+async def test_a_pending_repository_check_ends_the_turn_instead_of_a_retry() -> None:
+    """Continue and the end guard tell the agent to end the turn: the check ends only after it."""
+    state = {
+        "wizard_screen": "artifact",
+        "task_objective": "Fix flaky tests",
+        "repository": "acme/bot",
+        "repo_check": "checking",
+        "repo_checked": "acme/bot",
+    }
+    refusal = await _nav_tools(state)[CONTINUE_TOOL].acall()
+    assert isinstance(refusal, str)
+    assert "end the turn" in refusal
+    assert "then try again" not in refusal
+    guard, _, events = _turn_guard(state)
+    assert guard is None or guard({"assistant_message": "Skynet is checking the repository."}) is None
+    assert events == []
+
+
+def test_no_repository_check_or_a_local_folder_skips_the_check() -> None:
+    """A client that sends no check, and a local folder run, keep the old Task step rule."""
+    plain = cast(WizardState, {"task_objective": "Fix flaky tests", "repository": "acme/bot"})
+    assert _screen_problems("artifact", plain) == []
+    local = cast(
+        WizardState,
+        {
+            "task_objective": "Fix flaky tests",
+            "repo_provider": "local",
+            "repo_path": "/work/bot",
+            "repo_check": "unverified",
+        },
+    )
+    assert _screen_problems("artifact", local) == []
+
+
+@pytest.mark.asyncio
+async def test_continue_refused_while_the_repository_is_unverified() -> None:
+    """Continue on the Task step does not move on past an unverified repository."""
+    state = {
+        **_READY,
+        "wizard_screen": "artifact",
+        "repository": "acme/bot",
+        "repo_check": "unverified",
+        "repo_checked": "acme/bot",
+    }
+    result = await _nav_tools(state)["continue_to_next_screen"].acall()
+    assert isinstance(result, str)
+    assert "could not verify" in result
+
+
 def test_artifact_screen_offers_listing_and_creating_repositories() -> None:
     """The artifact screen keeps the repo list and create tools next to the wizard write."""
     allowed = tools_for(WizardState())
@@ -1151,6 +1373,17 @@ def test_creating_a_repository_needs_approval() -> None:
     """A new GitHub repository is visible to the user, so even auto-safe asks first."""
     assert _needs_approval("create_github_repository_connectors_github_repos_post", "auto_safe") is True
     assert _needs_approval("create_github_repository_connectors_github_repos_post", "ask") is True
+
+
+def test_connector_import_asks_only_in_ask_mode_and_browse_never_asks() -> None:
+    """A connector import saves a dataset, so it asks as a safe mutation does; browse only reads (SKY-1151)."""
+    assert _needs_approval("huggingface_import", "ask") is True
+    assert _needs_approval("google_drive_import", "ask") is True
+    assert _needs_approval("huggingface_import", "auto_safe") is False
+    assert _needs_approval("huggingface_import", "yolo") is False
+    for mode in ("ask", "auto_safe", "yolo"):
+        assert _needs_approval("huggingface_browse", mode) is False
+        assert _needs_approval("google_drive_browse", mode) is False
 
 
 def test_prompts_offer_no_dspy_targets_or_optimizers() -> None:
@@ -1170,7 +1403,7 @@ def test_a_local_folder_run_completes_the_task_step_with_its_folder_alone() -> N
         {"job_name": "Bot", "task_objective": "Fix flaky tests", "wizard_screen": "artifact", "repo_provider": "local"},
     )
     assert _screen_problems("artifact", local) == ["repo_path must name the local folder; the user picks it in the app"]
-    assert _screen_problems("artifact", cast(WizardState, {**local, "repo_path": "  "})) != []
+    assert _screen_problems("artifact", {**local, "repo_path": "  "}) != []
     chosen = cast(WizardState, {**local, "repo_path": "/Users/me/shop"})
     assert _screen_problems("artifact", chosen) == []
     assert validate_wizard_patch_order({"data_mode": "single"}, chosen) is None
@@ -1721,6 +1954,8 @@ async def test_sample_listing_carries_the_reply_language() -> None:
         ({"spending_limit_usd": 3.7}, False),
         ({"max_cost_cents": 300}, True),
         ({"spending_limit_usd": None}, False),
+        # 0 is "no limit": the MCP client drops null arguments.
+        ({"spending_limit_usd": 0}, False),
         ({}, False),
     ],
 )
@@ -1782,153 +2017,25 @@ def test_scope_wizard_tool_names_only_current_screen_fields() -> None:
     assert "optimizer_choice" not in tool.desc
 
 
-_PLAN_BUDGET: dict[str, Any] = {
-    **_READY,
-    "wizard_screen": "budget",
-    "max_cost_cents": 500,
-    "spending_floor_cents": 370,
-    "plan_shares": [{"cli": "codex", "limit": "weekly", "percent": 5}],
-    "plan_remainders": [{"cli": "codex", "limit": "weekly", "remaining_percent": 8}],
-}
-
-
-def test_plan_run_budget_screen_takes_plan_shares_not_dollars() -> None:
-    """A This Mac budget screen exposes ``plan_shares`` and hides every dollar value."""
-    state = cast(WizardState, _PLAN_BUDGET)
-    tool = scope_wizard_tool(_wizard_tool(), state)
-    assert set(tool.args) == {"plan_shares", "job_name", "job_description", "is_private"}
-    assert "set only plan_shares" in tool.desc
-    snapshot = screen_snapshot(state)
-    assert "plan_shares" in snapshot["editable_fields"]
-    assert "spending_limit_usd" not in snapshot["editable_fields"]
-    assert snapshot["plan_remainders"] == _PLAN_BUDGET["plan_remainders"]
-    assert "max_cost_cents" not in snapshot
-    assert "spending_floor_cents" not in snapshot
-    assert validate_wizard_screen("update_wizard_state", {"spending_limit_usd": 5}, state)
-    instructions = screen_signature("budget", plan_run=True).instructions
-    assert "never ask for or set a dollar amount" in instructions
-    assert "propose 5%" in instructions
-    assert "other sessions on the same plan" in instructions
-    assert "spending_floor_cents" not in instructions
-
-
-def test_remote_budget_screen_is_unchanged_by_plan_shares() -> None:
-    """Without plan fields the budget screen still takes dollars only."""
-    state = cast(WizardState, {**_READY, "wizard_screen": "budget"})
-    assert "plan_shares" not in screen_snapshot(state)["editable_fields"]
-    assert validate_wizard_screen("update_wizard_state", {"plan_shares": []}, state)
-    assert "spending_floor_cents" in screen_signature("budget").instructions
-
-
-@pytest.mark.parametrize(
-    ("shares", "blocked"),
-    [
-        ([{"cli": "codex", "limit": "weekly", "percent": 8}], False),
-        ([{"cli": "codex", "limit": "weekly", "percent": 9}], True),
-        ([{"cli": "codex", "limit": "weekly", "percent": 0}], True),
-        ([{"cli": "claude", "limit": "model:opus", "percent": 100}], False),
-        ([{"cli": "claude", "limit": "model:opus", "percent": 101}], True),
-        ([{"cli": "gemini", "limit": "weekly", "percent": 5}], True),
-        ([{"cli": "codex", "limit": "daily", "percent": 5}], True),
-        ([{"cli": "codex", "limit": "model:", "percent": 5}], True),
-        ([{"cli": "codex", "limit": "model:" + "x" * 194, "percent": 5}], False),
-        ([{"cli": "codex", "limit": "model:" + "x" * 195, "percent": 5}], True),
-        ([{"cli": "codex", "limit": "weekly", "percent": "5"}], True),
-        ([{"cli": "codex", "limit": "weekly", "percent": float("nan")}], True),
-        ([{"cli": "codex", "limit": "weekly", "percent": -1}], True),
-        ([{"cli": "codex", "limit": "weekly", "percent": 2.5}], False),
-        ([{"cli": "claude", "limit": "weekly", "percent": 5}], True),
-        ([{"cli": "codex", "limit": "model:gpt", "percent": 5}], True),
-        ([], False),
-    ],
-)
-def test_plan_run_budget_screen_checks_shares(shares: list[dict[str, Any]], blocked: bool) -> None:
-    """Continue refuses a malformed share, one at or below 0, above 100, above what is left or for an unlisted limit."""
-    remainders = [
-        *_PLAN_BUDGET["plan_remainders"],
-        {"cli": "claude", "limit": "model:opus", "remaining_percent": None},
-        {"cli": "codex", "limit": "model:" + "x" * 194, "remaining_percent": None},
-    ]
-    state = {**_PLAN_BUDGET, "plan_shares": shares, "plan_remainders": remainders}
-    problems = _screen_problems("budget", cast(WizardState, state))
-    assert bool(problems) is blocked
-
-
-def test_plan_run_budget_screen_skips_the_remainder_of_a_limit_with_no_reading() -> None:
-    """A listed limit with no reading takes any share from above 0 to 100; an unlisted one is refused."""
+def test_budget_screen_ignores_the_removed_plan_fields() -> None:
+    """An old client that still sends plan fields gets the dollar budget screen (SKY-1144)."""
     state = cast(
         WizardState,
         {
-            **_PLAN_BUDGET,
-            "plan_remainders": [
-                {"cli": "codex", "limit": "weekly", "remaining_percent": 8},
-                {"cli": "claude", "limit": "model:opus", "remaining_percent": None},
-            ],
+            **_READY,
+            "wizard_screen": "budget",
+            "plan_shares": [{"cli": "codex", "limit": "weekly", "percent": 5}],
+            "plan_remainders": [{"cli": "codex", "limit": "weekly", "remaining_percent": 8}],
         },
     )
-    ok = [{"cli": "codex", "limit": "weekly", "percent": 8}, {"cli": "claude", "limit": "model:opus", "percent": 100}]
-    assert plan_share_problems(ok, state) == []
-    problems = plan_share_problems([{"cli": "claude", "limit": "weekly", "percent": 5}], state)
-    assert len(problems) == 1
-    assert "does not apply to this run" in problems[0]
-    assert "the codex weekly limit" in problems[0]
-    assert "the claude weekly limit for opus" in problems[0]
-
-
-def test_plan_share_problems_refuses_a_blank_model_name_without_remainders() -> None:
-    """With no ``plan_remainders``, a blank model name fails the same rule as ``BlackboxPlanShare.limit``."""
-    state = cast(WizardState, {key: value for key, value in _PLAN_BUDGET.items() if key != "plan_remainders"})
-    problems = plan_share_problems([{"cli": "claude", "limit": "model:   ", "percent": 5}], state)
-    assert len(problems) == 1
-    assert "is not valid" in problems[0]
-    assert plan_share_problems([{"cli": "codex", "limit": "model:gpt-5", "percent": 5}], state) == []
-
-
-@pytest.mark.asyncio
-async def test_wrap_refuses_a_plan_share_above_the_remainder() -> None:
-    """A share above what is left is refused before the wizard route runs."""
-    state = cast(WizardState, _PLAN_BUDGET)
-    tool = _wrap_tool_with_approval(
-        scope_wizard_tool(_make_fake_tool("update_wizard_state", return_value="should not run"), state),
-        trust_mode="yolo",
-        registry=ApprovalRegistry(),
-        emit=lambda _e: None,
-        outer_loop=asyncio.get_running_loop(),
-        wizard_state=state,
-    )
-    result = await asyncio.to_thread(tool, plan_shares=[{"cli": "codex", "limit": "weekly", "percent": 12}])
-    assert isinstance(result, str)
-    assert result.startswith("Refused")
-    assert "only 8% of it is left" in result
-
-
-@pytest.mark.asyncio
-async def test_wrap_applies_plan_shares_without_the_wizard_route() -> None:
-    """The route has no plan-share field, so a shares-only write never calls it and still patches the wizard."""
-    events: list[dict] = []
-    calls: list[dict] = []
-
-    async def route(**kwargs: Any) -> dict[str, Any]:
-        """Record the call."""
-        calls.append(kwargs)
-        return {"wizard_state": {}}
-
-    state = cast(WizardState, _PLAN_BUDGET)
-    tool = _wrap_tool_with_approval(
-        scope_wizard_tool(dspy.Tool(func=route, name="update_wizard_state", args={}, arg_types={}), state),
-        trust_mode="yolo",
-        registry=ApprovalRegistry(),
-        emit=events.append,
-        outer_loop=asyncio.get_running_loop(),
-        wizard_state=state,
-    )
-    shares = [{"cli": "codex", "limit": "weekly", "percent": 7}]
-    result = await asyncio.to_thread(tool, plan_shares=shares)
-    assert calls == []
-    assert result["wizard_state"] == {"plan_shares": shares}
-    end = next(event for event in events if event["event"] == "tool_end")
-    assert end["data"]["result"]["wizard_state"] == {"plan_shares": shares}
-    assert end["data"]["result"]["previous"] == {"plan_shares": _PLAN_BUDGET["plan_shares"]}
+    tool = scope_wizard_tool(_wizard_tool(), state)
+    assert set(tool.args) == {"spending_limit_usd", "job_name", "job_description", "is_private"}
+    snapshot = screen_snapshot(state)
+    assert "plan_shares" not in snapshot
+    assert "plan_remainders" not in snapshot
+    assert "spending_limit_usd" in snapshot["editable_fields"]
+    assert validate_wizard_screen("update_wizard_state", {"plan_shares": []}, state)
+    assert "spending_floor_cents" in screen_signature("budget").instructions
 
 
 def test_snapshot_drops_the_next_screen() -> None:
@@ -2274,6 +2381,249 @@ def _make_fake_tool(name: str, return_value: Any = "ok") -> dspy.Tool:
     return dspy.Tool(func=func, name=name, desc="test tool", args={}, arg_types={}, arg_desc={})
 
 
+async def _pending_or_result(
+    tool_name: str, trust_mode: TrustMode, flag: _TurnAuthoringFlag, **kwargs: Any
+) -> dict[str, Any] | str:
+    """Call a wrapped fake tool and return its approval card, or its result when no card shows.
+
+    Args:
+        tool_name: The tool name.
+        trust_mode: The chat's trust mode.
+        flag: The turn's flag, with its chat rules and checks.
+        **kwargs: The call's arguments.
+
+    Returns:
+        The ``pending_approval`` data, or the tool result.
+    """
+    events: list[dict] = []
+    tool = _wrap_tool_with_approval(
+        _make_fake_tool(tool_name, return_value="ran"),
+        trust_mode=trust_mode,
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        authoring_flag=flag,
+    )
+    call = asyncio.ensure_future(cast(Any, tool.func)._async_body(**kwargs))
+    for _ in range(200):
+        if call.done():
+            return call.result()
+        if pending := next((e["data"] for e in events if e["event"] == "pending_approval"), None):
+            call.cancel()
+            with suppress(asyncio.CancelledError):
+                await call
+            return pending
+        await asyncio.sleep(0.01)
+    raise AssertionError("the call neither ran nor asked")
+
+
+async def test_use_folder_asks_in_every_trust_mode_and_no_chat_rule_covers_it(tmp_path: Path) -> None:
+    """use_folder shows its card in Yolo too, and an earlier "allow for this chat" does not skip it.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+    """
+    project = tmp_path / "project"
+    project.mkdir()
+    flag = _TurnAuthoringFlag()
+    flag.chat_allowed = {"use_folder"}
+    modes: tuple[TrustMode, ...] = ("ask", "auto_safe", "yolo")
+    for mode in modes:
+        pending = await _pending_or_result("use_folder", mode, flag, path=str(project), reason="r")
+        assert isinstance(pending, dict)
+        assert pending["chat_rule"] is False
+        assert pending["arguments"]["path"] == str(project.resolve())
+
+
+async def test_use_folder_refuses_a_moved_or_hidden_folder_before_its_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A link, a '..', ~/Library or a hidden home folder gets a refusal and no card, so the card shows the granted folder.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Pytest's patcher.
+    """
+    home = tmp_path / "home"
+    for name in ("project", "other", "Library/Keychains", ".ssh"):
+        (home / name).mkdir(parents=True)
+    (home / "link").symlink_to(home / "other")
+    monkeypatch.setenv("HOME", str(home))
+    flag = _TurnAuthoringFlag()
+    for path in (home / "link", f"{home}/project/../other", home / "Library" / "Keychains", home / ".ssh"):
+        result = await _pending_or_result("use_folder", "yolo", flag, path=str(path), reason="r")
+        assert isinstance(result, str), path
+        assert result.startswith("Error:"), result
+
+
+async def test_a_chat_rule_does_not_cover_the_host_shell() -> None:
+    """With the Mac host runner on, a chat rule for exec_command or write_stdin does not skip the card."""
+    for name in ("exec_command", "write_stdin"):
+        flag = _TurnAuthoringFlag()
+        flag.chat_allowed = {name}
+        assert await _pending_or_result(name, "ask", flag) == "ran"
+        flag.no_chat_rule = {"exec_command", "write_stdin"}
+        pending = await _pending_or_result(name, "ask", flag)
+        assert isinstance(pending, dict)
+        assert pending["chat_rule"] is False
+
+
+async def test_auto_safe_with_no_review_asks_for_host_commands_and_secret_changes() -> None:
+    """With no auto-review (the Mac app, BYOK), Auto-safe asks for a Mac command or a secret change.
+
+    The Mac host shell adds exec_command and write_stdin for its turn. A web
+    chat's sandboxed command still runs with no card, and a turn with a review
+    sends these tools to the review.
+    """
+    calls: dict[str, dict[str, Any]] = {
+        "exec_command": {"cmd": "ls"},
+        "write_stdin": {"session_id": 1, "chars": "y"},
+        "save_secret_from_command": {"name": "K", "command": "op read x"},
+        "delete_saved_secret": {"name": "K"},
+        "set_secret_hosts": {"name": "K", "hosts": []},
+    }
+    web = _TurnAuthoringFlag()
+    assert await _pending_or_result("exec_command", "auto_safe", web, cmd="ls") == "ran"
+    for name, kwargs in calls.items():
+        flag = _TurnAuthoringFlag()
+        # As the turn sets them for a Mac chat with a host shell and the saved-secret tools.
+        flag.no_chat_rule |= {"exec_command", "write_stdin"}
+        flag.ask_without_review |= {"exec_command", "write_stdin"}
+        flag.secret_save_hosts = lambda _arguments: ()
+        flag.secret_current_hosts = lambda _arguments: ()
+        assert flag.auto_review is None
+        pending = await _pending_or_result(name, "auto_safe", flag, **kwargs)
+        assert isinstance(pending, dict), name
+        assert pending["tool"] == name
+        assert "auto_review" not in pending
+        assert await _pending_or_result(name, "yolo", flag, **kwargs) == "ran"
+        reviewer = _CountingReviewer()
+        flag.auto_review = cast(Any, reviewer)
+        assert isinstance(await _pending_or_result(name, "auto_safe", flag, **kwargs), dict)
+        assert reviewer.reviewed == [name]
+
+
+async def test_set_secret_hosts_asks_in_yolo_only_when_it_adds_a_host() -> None:
+    """A new host for a saved secret needs the user in every mode; removing hosts stays automatic."""
+    flag = _TurnAuthoringFlag()
+    flag.secret_current_hosts = lambda arguments: ("a.example.com",)
+    pending = await _pending_or_result(
+        "set_secret_hosts", "yolo", flag, name="K", hosts=["a.example.com", "new.example.com"]
+    )
+    assert isinstance(pending, dict)
+    assert pending["tool"] == "set_secret_hosts"
+    assert await _pending_or_result("set_secret_hosts", "yolo", flag, name="K", hosts=[]) == "ran"
+    flag.secret_current_hosts = None
+    assert isinstance(await _pending_or_result("set_secret_hosts", "yolo", flag, name="K", hosts=[]), dict)
+
+
+async def test_set_secret_hosts_runs_with_the_hosts_that_its_gate_read() -> None:
+    """The gate hands the hosts it read to the host change, and clears them when the call ends."""
+    seen: list[tuple[str, ...] | None] = []
+
+    async def set_hosts(**_kwargs: Any) -> str:
+        """Record the hosts that the host change sees.
+
+        Returns:
+            A fixed result.
+        """
+        seen.append(checked_secret_hosts.get())
+        return "ran"
+
+    flag = _TurnAuthoringFlag()
+    flag.secret_current_hosts = lambda _arguments: ("a.example.com",)
+    tool = _wrap_tool_with_approval(
+        dspy.Tool(func=set_hosts, name="set_secret_hosts", desc="test tool", args={}, arg_types={}, arg_desc={}),
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        outer_loop=asyncio.get_running_loop(),
+        authoring_flag=flag,
+    )
+    assert await cast(Any, tool.func)._async_body(name="K", hosts=[]) == "ran"
+    assert seen == [("a.example.com",)]
+    assert checked_secret_hosts.get() is None
+
+
+async def test_a_write_stdin_poll_skips_the_auto_safe_card_and_review() -> None:
+    """A write_stdin call with no input only reads output, so Auto-safe runs it; input and Ask mode still ask."""
+    flag = _TurnAuthoringFlag()
+    # As the turn sets them for a Mac chat with a host shell.
+    flag.no_chat_rule |= {"exec_command", "write_stdin"}
+    flag.ask_without_review |= {"exec_command", "write_stdin"}
+    assert await _pending_or_result("write_stdin", "auto_safe", flag, session_id=1) == "ran"
+    assert await _pending_or_result("write_stdin", "auto_safe", flag, session_id=1, chars="") == "ran"
+    assert isinstance(await _pending_or_result("write_stdin", "auto_safe", flag, session_id=1, chars="y"), dict)
+    assert isinstance(await _pending_or_result("write_stdin", "ask", flag, session_id=1), dict)
+    reviewer = _CountingReviewer()
+    flag.auto_review = cast(Any, reviewer)
+    assert await _pending_or_result("write_stdin", "auto_safe", flag, session_id=1) == "ran"
+    assert reviewer.reviewed == []
+
+
+async def test_save_secret_from_command_asks_in_yolo_when_its_value_reaches_a_host() -> None:
+    """A command save asks in every mode when its value goes to a current or a new host, as set_secret_hosts does."""
+    seen: list[dict] = []
+    hosts: dict[str, tuple[str, ...]] = {"K": ("a.example.com",)}
+
+    def save_hosts(arguments: dict) -> tuple[str, ...]:
+        """Record the call and name the hosts that the saved value reaches.
+
+        Args:
+            arguments: The call's arguments.
+
+        Returns:
+            The secret's current hosts and the call's host.
+        """
+        seen.append(arguments)
+        return tuple(dict.fromkeys([*hosts.get(arguments["name"], ()), *filter(None, [arguments.get("host")])]))
+
+    flag = _TurnAuthoringFlag()
+    flag.secret_save_hosts = save_hosts
+    pending = await _pending_or_result("save_secret_from_command", "yolo", flag, name="K", command="op read x")
+    assert isinstance(pending, dict)
+    assert pending["tool"] == "save_secret_from_command"
+    assert pending["arguments"]["hosts"] == ["a.example.com"]
+    assert seen == [{"name": "K", "command": "op read x"}]
+    pending = await _pending_or_result(
+        "save_secret_from_command", "yolo", flag, name="NEW", command="op read x", host="new.example.com"
+    )
+    assert isinstance(pending, dict)
+    assert pending["arguments"]["hosts"] == ["new.example.com"]
+    assert await _pending_or_result("save_secret_from_command", "yolo", flag, name="NEW", command="op read x") == "ran"
+    flag.secret_save_hosts = None
+    pending = await _pending_or_result("save_secret_from_command", "yolo", flag, name="NEW", command="op read x")
+    assert isinstance(pending, dict)
+
+
+async def test_a_command_save_runs_with_the_hosts_that_its_gate_checked() -> None:
+    """The gate hands its checked host list to the save, and clears it when the call ends."""
+    seen: list[tuple[str, ...] | None] = []
+
+    async def save(**_kwargs: Any) -> str:
+        """Record the checked hosts that the save sees.
+
+        Returns:
+            A fixed result.
+        """
+        seen.append(checked_save_hosts.get())
+        return "ran"
+
+    flag = _TurnAuthoringFlag()
+    flag.secret_save_hosts = lambda _arguments: ()
+    tool = _wrap_tool_with_approval(
+        dspy.Tool(func=save, name="save_secret_from_command", desc="test tool", args={}, arg_types={}, arg_desc={}),
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        outer_loop=asyncio.get_running_loop(),
+        authoring_flag=flag,
+    )
+    assert await cast(Any, tool.func)._async_body(name="K", command="op read x") == "ran"
+    assert seen == [()]
+    assert checked_save_hosts.get() is None
+
+
 async def test_a_stopped_pi_turn_ends_an_approval_wait_in_its_tool_thread() -> None:
     """When the Pi turn stops, the tool thread cancels the call waiting for approval and gives up."""
     events: list[dict] = []
@@ -2569,7 +2919,7 @@ async def test_continue_after_a_repository_write_ignores_a_stale_artifact_kind()
 def test_system_prompt_sends_code_requests_to_the_metric_screen() -> None:
     """Outside the wizard the prompt points code requests at the wizard's Metric screen."""
     prompt = " ".join((GENERALIST_SYSTEM_PROMPT or "").split())
-    assert "send them to the Metric screen" in prompt
+    assert "open the Setup tab on the Metric step" in prompt
 
 
 def _approval_engine():
@@ -3195,6 +3545,430 @@ async def test_stored_chat_turn_offers_send_feedback_and_stores_one_report(monke
         "generalist",
         "validate_code",
     )
+
+
+async def test_a_mac_chat_on_a_picked_folder_asks_then_runs_a_host_command(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Mac plain chat runs exec_command in the picked folder after an Ask-mode card, and streams its output."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    (tmp_path / "marker.txt").write_text("here")
+    monkeypatch.setattr(generalist_module, "host_runner", lambda _conv, path: HostCommandRunner(Path(path)))
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="c1", username="bob", title="t"))
+        session.add(AgentMessageModel(conversation_id="c1", role="user", content="list the folder"))
+        session.commit()
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield an empty fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession([])
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    lm = _ScriptedLM([("exec_command", {"cmd": "ls"}), ("submit", {"assistant_message": "Done."})])
+    registry = ApprovalRegistry()
+    events: list[dict] = []
+    turn = asyncio.create_task(
+        generalist_module._drive_generalist_agent(
+            mcp_url="http://unused/mcp/",
+            wizard_state={"repo_provider": "local", "repo_path": str(tmp_path)},
+            chat_history=[],
+            user_message="list the folder",
+            trust_mode="ask",
+            registry=registry,
+            emit=events.append,
+            lm=lm,
+            reply_language="English",
+            feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+        )
+    )
+    for _ in range(500):
+        await asyncio.sleep(0.01)
+        if pending := next((e for e in events if e["event"] == "pending_approval"), None):
+            break
+    assert pending is not None
+    assert pending["data"]["tool"] == "exec_command"
+    assert registry.resolve(pending["data"]["id"], True) is True
+
+    assert await turn == "Done."
+    assert {"exec_command", "write_stdin"} <= set(events[0]["data"]["allowed_tools"])
+    [end] = [e["data"] for e in events if e["event"] == "tool_end" and e["data"]["tool"] == "exec_command"]
+    assert end["status"] == "ok"
+    assert "Process exited with code 0" in end["result"]
+    assert "marker.txt" in end["result"]
+    streamed = "".join(e["data"]["chunk"] for e in events if e["event"] == TOOL_OUTPUT_EVENT)
+    assert "marker.txt" in streamed
+
+
+@pytest.mark.parametrize("scratch_shell", [False, True])
+async def test_a_mac_chat_with_no_folder_gets_the_folder_tools_and_a_shell_only_when_the_switch_is_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scratch_shell: bool
+) -> None:
+    """A Mac plain chat with no folder asks for one with no approval, and has a scratch shell only when it is on.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+        tmp_path: Pytest's temporary directory.
+        scratch_shell: The value of ``SCRATCH_SHELL_ENABLED``.
+    """
+    monkeypatch.setattr(generalist_module, "SCRATCH_SHELL_ENABLED", scratch_shell)
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="c1", username="bob", title="t"))
+        session.add(AgentMessageModel(conversation_id="c1", role="user", content="run gcloud"))
+        session.commit()
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield an empty fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession([])
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    lm = _ScriptedLM(
+        [("request_folder", {"reason": "to run gcloud"}), ("submit", {"assistant_message": "Pick a folder."})]
+    )
+    events: list[dict] = []
+    reply = await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state={},
+        chat_history=[],
+        user_message="run gcloud",
+        trust_mode="ask",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        lm=lm,
+        reply_language="English",
+        feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+    )
+
+    assert reply == "Pick a folder."
+    allowed = set(events[0]["data"]["allowed_tools"])
+    shell_tools = {"exec_command", "write_stdin", "save_secret_from_command"}
+    assert "request_folder" in allowed
+    assert (shell_tools <= allowed) is scratch_shell
+    assert scratch_shell or not shell_tools & allowed
+    assert "use_folder" not in allowed
+    assert not [e for e in events if e["event"] == "pending_approval"]
+    [end] = [e["data"] for e in events if e["event"] == "tool_end" and e["data"]["tool"] == "request_folder"]
+    assert end["status"] == "ok"
+    prompt = str(lm.requests[0]["messages"])
+    assert "call request_folder" in prompt
+    assert ("Folder: this chat has no folder of the user" in prompt) is scratch_shell
+    assert ("Commands: this chat has no shell" in prompt) is not scratch_shell
+    assert (tmp_path / "chat-workspaces" / "c1" / "shell").is_dir() is scratch_shell
+
+
+async def test_a_mac_chat_on_a_picked_folder_can_move_to_a_new_folder_by_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Mac chat that has a folder gets use_folder for a new folder, but no folder picker."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+    monkeypatch.setattr(generalist_module, "host_runner", lambda _conv, path: HostCommandRunner(Path(path)))
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="c1", username="bob", title="t"))
+        session.add(AgentMessageModel(conversation_id="c1", role="user", content="hi"))
+        session.commit()
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield an empty fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession([])
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    events: list[dict] = []
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state={"repo_provider": "local", "repo_path": str(tmp_path)},
+        chat_history=[],
+        user_message="hi",
+        trust_mode="ask",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        lm=_ScriptedLM([("submit", {"assistant_message": "Hi."})]),
+        reply_language="English",
+        feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+        change_environment=lambda raw: {"workspace": raw},
+    )
+
+    allowed = set(events[0]["data"]["allowed_tools"])
+    assert {"use_folder", "set_environment"} <= allowed
+    assert "request_folder" not in allowed
+
+
+async def test_use_folder_asks_in_ask_mode_then_records_and_binds_the_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An approved use_folder call adds the folder to the picked list and stores it as the chat's environment."""
+    state_dir = tmp_path / "state"
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(state_dir))
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="c1", username="bob", title="t"))
+        session.add(AgentMessageModel(conversation_id="c1", role="user", content="fix my project"))
+        session.commit()
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield an empty fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession([])
+
+    stored: list[dict | None] = []
+
+    def change(raw: dict | None) -> dict:
+        """Record the new binding as the chat's environment.
+
+        Args:
+            raw: The new binding.
+
+        Returns:
+            The stored workspace.
+        """
+        stored.append(raw)
+        return {"workspace": raw}
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    lm = _ScriptedLM(
+        [
+            ("use_folder", {"path": str(project), "reason": "to fix the project"}),
+            ("submit", {"assistant_message": "Done."}),
+        ]
+    )
+    registry = ApprovalRegistry()
+    events: list[dict] = []
+    turn = asyncio.create_task(
+        generalist_module._drive_generalist_agent(
+            mcp_url="http://unused/mcp/",
+            wizard_state={},
+            chat_history=[],
+            user_message="fix my project",
+            trust_mode="ask",
+            registry=registry,
+            emit=events.append,
+            lm=lm,
+            reply_language="English",
+            feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+            change_environment=change,
+        )
+    )
+    for _ in range(500):
+        await asyncio.sleep(0.01)
+        if pending := next((e for e in events if e["event"] == "pending_approval"), None):
+            break
+    assert pending is not None
+    assert pending["data"]["tool"] == "use_folder"
+    assert registry.resolve(pending["data"]["id"], True) is True
+
+    assert await turn == "Done."
+    assert is_picked(str(project), str(state_dir))
+    assert stored
+    assert stored[-1] is not None
+    assert stored[-1]["repo_path"] == str(project.resolve())
+
+
+def _linked_chat(monkeypatch: pytest.MonkeyPatch) -> FeedbackTarget:
+    """Store a chat for bob, who linked Hugging Face, while eve linked Google Drive.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        The stored chat's target, which carries the engine and the user.
+    """
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+    monkeypatch.setattr(connector_tools.hf, "current_token", lambda vault, username: "hf-tok")
+    monkeypatch.setattr(connector_tools.hf, "search_datasets", lambda token, search, limit: [{"id": "owner/set"}])
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="c1", username="bob", title="t"))
+        session.add(AgentMessageModel(conversation_id="c1", role="user", content="find a dataset"))
+        session.add(
+            UserConnectorModel(username="bob", provider="huggingface", auth_method="token", secret_ciphertext=b"x")
+        )
+        session.add(
+            UserConnectorModel(username="eve", provider="google_drive", auth_method="oauth", secret_ciphertext=b"x")
+        )
+        session.commit()
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield an empty fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession([])
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    return FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1)
+
+
+async def _linked_turn(
+    target: FeedbackTarget,
+    script: list[tuple[str, dict]],
+    events: list[dict],
+    *,
+    registry: ApprovalRegistry | None = None,
+    wizard_state: WizardState | None = None,
+) -> str:
+    """Run one Ask-mode turn of bob's stored chat.
+
+    Args:
+        target: The stored chat from ``_linked_chat``.
+        script: The scripted model's tool calls.
+        events: Collects the turn's events.
+        registry: The approval registry; a new one by default.
+        wizard_state: The wizard state; no screen by default.
+
+    Returns:
+        The reply.
+    """
+    return await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=wizard_state if wizard_state is not None else WizardState(),
+        chat_history=[],
+        user_message="find a dataset",
+        trust_mode="ask",
+        registry=registry or ApprovalRegistry(),
+        emit=events.append,
+        lm=_ScriptedLM(script),
+        reply_language="English",
+        feedback_target=target,
+    )
+
+
+@pytest.mark.asyncio
+async def test_stored_chat_turn_offers_only_the_linked_connector_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A user who linked Hugging Face and not Drive gets only the Hugging Face tools, and browse runs unasked (SKY-1151)."""
+    events: list[dict] = []
+
+    await _linked_turn(
+        _linked_chat(monkeypatch),
+        [("huggingface_browse", {"query": "squad"}), ("submit", {"assistant_message": "I found one."})],
+        events,
+    )
+
+    allowed = events[0]["data"]["allowed_tools"]
+    assert {"huggingface_browse", "huggingface_import"} <= set(allowed)
+    assert not [name for name in allowed if name.startswith("google_drive_")]
+    assert not [e for e in events if e["event"] == "pending_approval"]
+    ends = [e["data"] for e in events if e["event"] == "tool_end"]
+    assert [(e["tool"], e["status"]) for e in ends] == [("huggingface_browse", "ok")]
+
+
+@pytest.mark.asyncio
+async def test_wizard_screen_chat_gets_no_connector_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chat on a wizard screen gets no connector tools, even for a user who linked one (SKY-1151)."""
+    events: list[dict] = []
+
+    await _linked_turn(
+        _linked_chat(monkeypatch),
+        [("submit", {"assistant_message": "What is the task?"})],
+        events,
+        wizard_state=WizardState(wizard_screen="brief"),
+    )
+
+    allowed = events[0]["data"]["allowed_tools"]
+    assert not [name for name in allowed if name.endswith(("_browse", "_import"))]
+
+
+@pytest.mark.asyncio
+async def test_connector_import_waits_for_approval_in_ask_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In Ask mode a connector import sends pending_approval, and a declined import saves nothing (SKY-1151)."""
+    target = _linked_chat(monkeypatch)
+    imported: list[str] = []
+    monkeypatch.setattr(connector_tools.hf, "import_split", lambda *args: imported.append("called") or ([{"q": 1}], {}))
+    registry = ApprovalRegistry()
+    events: list[dict] = []
+    turn = asyncio.create_task(
+        _linked_turn(
+            target,
+            [
+                ("huggingface_import", {"ref": "owner/set/default/train"}),
+                ("submit", {"assistant_message": "You declined the import."}),
+            ],
+            events,
+            registry=registry,
+        )
+    )
+    for _ in range(300):
+        if turn.done() or any(e["event"] == "pending_approval" for e in events):
+            break
+        await asyncio.sleep(0.01)
+    pending = [e["data"] for e in events if e["event"] == "pending_approval"]
+
+    assert [p["tool"] for p in pending] == ["huggingface_import"]
+    assert registry.resolve(pending[0]["id"], False)
+    assert await turn == "You declined the import."
+    assert imported == []
+
+
+@pytest.mark.asyncio
+async def test_connector_error_shows_as_a_failed_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A connector tool that returns a typed error ends its tool row with status error (SKY-1151)."""
+    target = _linked_chat(monkeypatch)
+
+    def expired(vault: object, username: str) -> str:
+        """Fail as an expired Hugging Face token.
+
+        Args:
+            vault: Ignored.
+            username: Ignored.
+
+        Raises:
+            DomainError: Always.
+        """
+        raise DomainError("connectors.hf_expired", status=409)
+
+    monkeypatch.setattr(connector_tools.hf, "current_token", expired)
+    events: list[dict] = []
+
+    await _linked_turn(
+        target,
+        [("huggingface_browse", {"query": "squad"}), ("submit", {"assistant_message": "Reconnect it."})],
+        events,
+    )
+
+    ends = [e["data"] for e in events if e["event"] == "tool_end"]
+    assert [(e["tool"], e["status"]) for e in ends] == [("huggingface_browse", "error")]
+    assert ends[0]["result"]["reconnect"] is True
 
 
 @pytest.mark.asyncio
@@ -3852,10 +4626,12 @@ async def test_the_folder_shell_tools_never_ask_for_approval() -> None:
 # The job tools of SKY-1053 come and go with the page tools, in one prompt section.
 _ARTIFACT_NAMES = {
     "create_artifact",
+    "save_attached_dataset_to_library",
     "rewrite_artifact",
     "update_artifact",
     "get_artifact",
     "list_artifacts",
+    "delete_artifact",
     "job_start",
     "job_stop",
     "job_list",
@@ -3866,8 +4642,8 @@ _ARTIFACT_NAMES = {
     "ui_library_save",
     "ui_library_update",
 }
-# The artifact routes the agent does not get in SKY-1047.
-_UNGIVEN_ARTIFACT_NAMES = {"list_artifact_versions", "get_artifact_version", "delete_artifact"}
+# The artifact routes the agent does not get in SKY-1047. The delete route is given since the user asked for it.
+_UNGIVEN_ARTIFACT_NAMES = {"list_artifact_versions", "get_artifact_version", "rename_artifact"}
 
 
 def test_chat_gets_the_artifact_tools() -> None:
@@ -3906,8 +4682,9 @@ def test_artifact_rule_says_what_the_issue_asks() -> None:
     assert "longer than about 15 lines" in text
     assert "Do not make one for a short answer" in text
     assert "Make at most one artifact for each message, unless the user asks for more." in text
-    assert "``list_artifacts`` returns this chat's artifacts with their newest content" in text
-    assert "call ``get_artifact`` only for an artifact you did not just list" in text
+    assert "Artifacts and runs belong to the workspace, not to one chat" in text
+    assert "``list_artifacts`` returns the newest artifacts of the whole workspace with no content" in text
+    assert "Call ``get_artifact`` to read one." in text
     assert "Read the newest content before you change it." in text
     assert "For a small change, call ``update_artifact``" in text
     assert "For a large change, call ``rewrite_artifact``" in text
@@ -4274,6 +5051,41 @@ async def test_scope_artifact_tool_sends_no_chat_id_to_a_route_by_artifact_id() 
     assert seen == {"artifact_id": "a1", "content": "new"}
 
 
+@pytest.mark.asyncio
+async def test_scope_artifact_tool_sends_the_turn_id_as_the_message_id() -> None:
+    """A write gets the turn's id as its message id, so the writes of one turn make one version."""
+    tool, seen = _artifact_tool("update_artifact", {"artifact_id", "old_string", "new_string", "message_id"})
+
+    scoped = generalist_module.scope_artifact_tool(tool, "c1", "turn-1")
+    await scoped.func(artifact_id="a1", old_string="a", new_string="b", message_id="m9")
+
+    assert "message_id" not in (scoped.args or {})
+    assert seen == {"artifact_id": "a1", "old_string": "a", "new_string": "b", "message_id": "turn-1"}
+
+
+@pytest.mark.asyncio
+async def test_scope_artifact_tool_sends_no_turn_id_to_a_tool_without_a_message_id() -> None:
+    """A read takes no message id, so the turn's id stays out of its call."""
+    tool, seen = _artifact_tool("get_artifact", {"artifact_id"})
+
+    scoped = generalist_module.scope_artifact_tool(tool, "c1", "turn-1")
+    await scoped.func(artifact_id="a1")
+
+    assert seen == {"artifact_id": "a1"}
+
+
+@pytest.mark.asyncio
+async def test_scope_artifact_tool_starts_a_job_from_the_turns_chat() -> None:
+    """A job start gets the turn's chat id, so the job reports to the chat that started it."""
+    tool, seen = _artifact_tool("job_start", {"artifact_id", "kind", "command", "conversation_id"})
+
+    scoped = generalist_module.scope_artifact_tool(tool, "c2")
+    await scoped.func(artifact_id="a1", kind="script", command="echo", conversation_id="other")
+
+    assert set(scoped.args or {}) == {"artifact_id", "kind", "command"}
+    assert seen == {"artifact_id": "a1", "kind": "script", "command": "echo", "conversation_id": "c2"}
+
+
 def test_scope_artifact_tool_leaves_other_tools() -> None:
     """A tool that is not an artifact tool keeps its arguments and its call."""
     tool, _seen = _artifact_tool("list_models_for_agent", {"conversation_id"})
@@ -4358,6 +5170,9 @@ async def test_stored_chat_turn_creates_an_artifact_in_its_chat(monkeypatch: pyt
     assert offered >= _ARTIFACT_NAMES
     assert not offered & _UNGIVEN_ARTIFACT_NAMES
     assert "* Artifacts:" in lm.requests[0]["messages"][0]["content"]
+    turn_id = seen.pop("message_id")
+    assert isinstance(turn_id, str)
+    assert len(turn_id) == 32
     assert seen == {"conversation_id": "c1", "kind": "html", "title": "Runs", "content": "<p>runs</p>"}
     ends = [e["data"] for e in events if e["event"] == "tool_end"]
     assert [(e["tool"], e["status"]) for e in ends] == [("create_artifact", "ok")]
@@ -4672,6 +5487,7 @@ async def _projected_artifact_specs() -> dict[str, Any]:
     """
     app = FastAPI()
     app.include_router(create_artifacts_router(job_store=MagicMock()))
+    app.include_router(create_artifact_jobs_router(job_store=MagicMock()))
     mcp = FastMCP.from_fastapi(
         app=app,
         name="test",
@@ -4706,8 +5522,25 @@ async def test_projected_create_tool_asks_for_a_title_and_binds_the_chat() -> No
 
 
 @pytest.mark.asyncio
+async def test_projected_job_start_tool_binds_the_turns_chat() -> None:
+    """The real job start tool sends the turn's chat id at the top level, and the model cannot send one."""
+    specs = await _projected_artifact_specs()
+    session = _RecordingMCPSession()
+
+    tool = generalist_module.scope_artifact_tool(tool_from_mcp(cast(Any, session), specs["job_start"]), "c1")
+    with pytest.raises(ValueError, match="conversation_id"):
+        await tool.acall(artifact_id="a1", kind="script", command="echo", conversation_id="other")
+    await tool.acall(artifact_id="a1", kind="script", command="echo")
+
+    assert "conversation_id" not in (tool.args or {})
+    assert session.calls == [
+        ("job_start", {"artifact_id": "a1", "kind": "script", "command": "echo", "conversation_id": "c1"})
+    ]
+
+
+@pytest.mark.asyncio
 async def test_projected_artifact_tools_keep_their_own_arguments() -> None:
-    """The other artifact tools lose only the runtime ids, and only create and list get the chat id."""
+    """The other artifact tools lose only the runtime ids; the workspace list gets no chat id."""
     specs = await _projected_artifact_specs()
     session = _RecordingMCPSession()
     tools = {
@@ -4728,7 +5561,7 @@ async def test_projected_artifact_tools_keep_their_own_arguments() -> None:
         ("rewrite_artifact", {"artifact_id": "a1", "content": "new"}),
         ("update_artifact", {"artifact_id": "a1", "old_string": "x", "new_string": "y"}),
         ("get_artifact", {"artifact_id": "a1"}),
-        ("list_artifacts", {"conversation_id": "c1"}),
+        ("list_artifacts", {}),
     ]
 
 
@@ -4819,3 +5652,72 @@ async def test_restored_title_reaches_the_create_route(monkeypatch: pytest.Monke
     assert len(created) == 1
     assert created[0]["title"] == "Runs"
     assert created[0]["conversation_id"] == "c1"
+
+
+@pytest.mark.asyncio
+async def test_save_attached_file_tool_sends_the_chats_own_staged_id() -> None:
+    """The save tool gets the chat's staged id, never an id the model typed, and asks first in Ask mode."""
+    tool, seen = _make_recording_tool(SAVE_ATTACHED_DATASET_TOOL)
+    wrapped = _wrap_tool_with_approval(
+        tool,
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        outer_loop=asyncio.get_running_loop(),
+        staged_dataset_id="ds_123",
+        wizard_state=WizardState(),
+    )
+    assert await cast(Any, wrapped.func)._async_body(name="CFCA", staged_dataset_id="guessed") == "ok"
+    assert seen == {"name": "CFCA", "staged_dataset_id": "ds_123"}
+    assert _needs_approval(SAVE_ATTACHED_DATASET_TOOL, "ask")
+    assert SAVE_ATTACHED_DATASET_TOOL in generalist_module._ARTIFACT_TOOLS
+    assert SAVE_ATTACHED_DATASET_TOOL in tools_for(WizardState())
+
+
+@pytest.mark.asyncio
+async def test_save_attached_file_tool_without_a_file_asks_for_it_again() -> None:
+    """With no staged file the save tool fails with a clear steer and never calls the route."""
+    tool, seen = _make_recording_tool(SAVE_ATTACHED_DATASET_TOOL)
+    events: list[dict] = []
+    wrapped = _wrap_tool_with_approval(
+        tool,
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=WizardState(),
+    )
+    with pytest.raises(ValueError, match="attach the file in this chat once more"):
+        await cast(Any, wrapped.func)._async_body(name="CFCA", staged_dataset_id="guessed")
+    assert seen == {}
+    assert next(e for e in events if e["event"] == "tool_end")["data"]["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_save_attached_file_tool_maps_an_expired_file_to_the_same_steer() -> None:
+    """A 404 from the route (the staged rows expired) gives the same steer as no file."""
+
+    async def _not_found(**_kwargs: Any) -> Any:
+        """Fail as the MCP tool does on a 404."""
+        raise RuntimeError("Failed to call a MCP tool: HTTP error 404: Not Found - dataset.staged.not_found")
+
+    tool = dspy.Tool(func=_not_found, name=SAVE_ATTACHED_DATASET_TOOL)
+    wrapped = _wrap_tool_with_approval(
+        tool,
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        outer_loop=asyncio.get_running_loop(),
+        staged_dataset_id="ds_expired",
+        wizard_state=WizardState(),
+    )
+    with pytest.raises(ValueError, match="attach the file in this chat once more"):
+        await cast(Any, wrapped.func)._async_body(name="CFCA")
+
+
+def test_the_prompt_saves_an_attached_file_instead_of_asking_again() -> None:
+    """The artifact rules name the save tool and forbid a second upload request."""
+    # The prompt wraps its lines, so the phrases are matched with single spaces.
+    prompt = " ".join(GENERALIST_SYSTEM_PROMPT.split())
+    assert "save_attached_dataset_to_library" in prompt
+    assert "Never ask the user to upload or pick an attached file again" in prompt

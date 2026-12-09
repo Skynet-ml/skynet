@@ -9,7 +9,6 @@ import {
   ArrowCounterClockwise,
   ArrowSquareOut,
   Code,
-  Cube,
   CircleNotch,
   DownloadSimple,
   Eye,
@@ -17,6 +16,7 @@ import {
   GitDiff,
   GitPullRequest,
   Image as ImageIcon,
+  Trophy,
 } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import {
@@ -47,7 +47,7 @@ import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { readOnlyEditorHeight } from "@/shared/ui/code-editor-height";
 import { LazyCodeEditor as CodeEditor } from "@/shared/ui/lazy-code-editor";
 import { CandidatePreview } from "./CandidatePreview";
-import { VersionRail } from "./VersionRail";
+import { VersionRail } from "@/shared/ui/version-rail";
 import { RepoVersionBrowser } from "./RepoVersionBrowser";
 import {
   ADDED_BG,
@@ -461,7 +461,7 @@ export function BestVersionTab({
         onKeyDown={onKeyDown}
       >
         <header className="flex min-h-10 items-center gap-2 border-b border-border/50 bg-muted/30 px-3 py-1.5">
-          <Cube className="size-4 shrink-0 text-primary" aria-hidden="true" />
+          <Trophy className="size-4 shrink-0 text-primary" aria-hidden="true" />
           <HelpTip text={tip("blackbox.versions.section")} className="min-w-0">
             <h3 className="truncate text-sm font-semibold tracking-tight" dir="auto">
               {title}

@@ -25,20 +25,6 @@ export const OPTIMIZER_SOURCES: Partial<Record<OptimizerChoice, readonly Optimiz
       url: "https://github.com/karpathy/autoresearch",
     },
   ],
-  meta_harness: [
-    {
-      kind: "paper",
-      title: "Meta-Harness: End-to-End Optimization of Model Harnesses",
-      url: "https://arxiv.org/abs/2603.28052",
-    },
-  ],
-  autosaddler: [
-    {
-      kind: "paper",
-      title: "AutoSaddler: Automatic Harness Optimization with Durable Updates from Agent Execution Traces",
-      url: "https://arxiv.org/abs/2608.23041",
-    },
-  ],
   shinka_evolve: [
     {
       kind: "paper",

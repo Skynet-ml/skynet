@@ -208,13 +208,12 @@ def test_optimizer_choice_alone_is_echoed(wizard_client: TestClient) -> None:
     [
         {"data_mode": "many"},
         {"optimizer_choice": "grid_search"},
-        {"spending_limit_usd": 0},
         {"spending_limit_usd": -5},
         {"split_fractions": {"train": 0.5, "val": 0.1, "test": 0.1}},
     ],
 )
 def test_invalid_values_rejected(wizard_client: TestClient, body: dict) -> None:
-    """Unknown kinds, modes, optimizers, non-positive limits and bad splits are 422."""
+    """Unknown kinds, modes, optimizers, negative limits and bad splits are 422."""
     resp = wizard_client.post("/wizard/update", json=body)
 
     assert resp.status_code == 422
@@ -251,6 +250,14 @@ def test_spending_limit_null_removes_the_limit(wizard_client: TestClient) -> Non
     assert "max_cost_cents" in cleared.json()["wizard_state"]
     assert cleared.json()["wizard_state"]["max_cost_cents"] is None
     assert "max_cost_cents" not in untouched.json()["wizard_state"]
+
+
+def test_spending_limit_zero_removes_the_limit(wizard_client: TestClient) -> None:
+    """0 clears the limit, because the agent's MCP client drops null arguments."""
+    cleared = wizard_client.post("/wizard/update", json={"spending_limit_usd": 0})
+
+    assert cleared.status_code == 200
+    assert cleared.json()["wizard_state"] == {"max_cost_cents": None}
 
 
 _VALID_TOML = """

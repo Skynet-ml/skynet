@@ -116,8 +116,16 @@ def test_prompt_is_short_and_clips_the_message() -> None:
     """The system prompt stays short and a long paste is clipped."""
     messages = build_messages("fix   my\nbot " + "x" * 5000)
     assert len(messages[0]["content"]) < 300
-    assert messages[1]["content"].startswith("fix my bot ")
-    assert len(messages[1]["content"]) == chat_title.MESSAGE_CHARS
+    fenced = messages[1]["content"].split("<message>\n", 1)[1].removesuffix("\n</message>")
+    assert fenced.startswith("fix my bot ")
+    assert len(fenced) == chat_title.MESSAGE_CHARS
+
+
+def test_prompt_asks_for_a_title_in_the_user_turn() -> None:
+    """A CLI engine folds the system prompt into text, so the user turn itself asks for the title."""
+    user = build_messages("use gcloud and tell me what you can do")[1]["content"]
+    assert "Do not answer it" in user
+    assert user.endswith("<message>\nuse gcloud and tell me what you can do\n</message>")
 
 
 def test_write_chat_title_reads_the_first_output() -> None:

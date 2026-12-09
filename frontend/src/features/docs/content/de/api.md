@@ -115,7 +115,7 @@ Wichtige Felder:
 - `scorer.metric_code` definiert `score(repo_path, case, output=None)`. `output` ist das, was der `[run]`-Eintrag für den Fall zurückgibt. Der Tab `ascent.toml` zeigt den `[run]`-Eintrag des Beispiel-Repositorys. `scorer.model` ist das Modell, das Ihr Code und Ihr Scorer über das Modell-Gateway aufrufen können.
 - `strategy.mode` ist `auto` (der Standard) oder `single`. Setzen Sie bei `single` `strategy.engine` auf einen Engine-Namen aus `GET /blackbox/engines`.
 - `max_cost_cents` ist das Ausgabenlimit für diesen Durchlauf, in US-Cent.
-- `is_private` ist standardmäßig `false`. Setzen Sie es auf `true`, um den Durchlauf privat zu halten.
+- `is_private` ist standardmäßig `true`. Setzen Sie es auf `false`, um den Durchlauf öffentlich zu machen.
 
 Die Regeln für `metric_code` lesen Sie unter [Metriken und Scorer](/docs/concepts/scorers).
 

@@ -1,7 +1,6 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import {
   Select,
@@ -28,6 +27,7 @@ import {
   type SchedulePreset,
 } from "../lib/continuous-schedule";
 import { ScheduleCalendar } from "./ScheduleCalendar";
+import { TimePicker } from "./TimePicker";
 
 const PRESET_KEYS: Record<SchedulePreset, MessageKey> = {
   hourly: "continuous_tab.schedule.preset.hourly",
@@ -101,6 +101,7 @@ export function ScheduleEditor({
           label={msg("continuous_tab.schedule.label")}
           size="sm"
           className="hidden w-full sm:grid"
+          segmentClassName="px-1"
           options={PRESETS.map((p) => ({ value: p, label: msg(PRESET_KEYS[p]) }))}
         />
         <Select
@@ -170,23 +171,20 @@ export function ScheduleEditor({
           <Label htmlFor={`${idPrefix}-time`} className="text-xs text-muted-foreground">
             {msg(hourly ? "continuous_tab.schedule.start_at" : "continuous_tab.schedule.at")}
           </Label>
-          <Input
+          <TimePicker
             id={`${idPrefix}-time`}
-            type="time"
-            dir="ltr"
-            required
             value={value.time}
-            onChange={(e) => set({ time: e.target.value })}
-            className="w-32 bg-background"
+            onChange={(time) => set({ time })}
+            className="w-36 bg-background"
           />
         </div>
 
-        <div className={cn(field, "min-w-0 flex-1")}>
+        <div className={cn(field, "min-w-48 flex-1")}>
           <Label htmlFor={`${idPrefix}-zone`} className="text-xs text-muted-foreground">
             {msg("continuous_tab.schedule.timezone")}
           </Label>
           <Select value={value.timezone} onValueChange={(timezone) => set({ timezone })}>
-            <SelectTrigger id={`${idPrefix}-zone`} className="w-full min-w-48 bg-background">
+            <SelectTrigger id={`${idPrefix}-zone`} className="w-full bg-background">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

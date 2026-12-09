@@ -392,10 +392,22 @@ void test("a completed command shows as a token, and plain text shows no token",
   await composer.press("Tab");
   const token = document.querySelector(".text-primary");
   assert.equal(token?.textContent, "/name");
-  // Only the letters change color: no tint, ring or rounded box.
-  assert.doesNotMatch(token?.className ?? "", /bg-|shadow|rounded/);
+  // The same tinted token as a picked skill.
+  assert.match(token?.className ?? "", /rounded-\[4px\] bg-primary\/15 text-primary/);
   await composer.type("/usr/bin is a path");
 
+  await composer.unmount();
+});
+
+void test("a known $skill shows the book icon in place of the $, and the text keeps $name", async () => {
+  const composer = await mount("", false, undefined, undefined, {
+    skills: [{ name: "review", description: "Review the diff" }],
+  });
+  await composer.type("run $review and $other");
+  assert.equal(document.querySelectorAll("[data-skill-icon] svg").length, 1);
+  const name = [...document.querySelectorAll(".bg-primary\\/15")].map((el) => el.textContent);
+  assert.deepEqual(name, ["", "review"]);
+  assert.equal(composer.value(), "run $review and $other");
   await composer.unmount();
 });
 

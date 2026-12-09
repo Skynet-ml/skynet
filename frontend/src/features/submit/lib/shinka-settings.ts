@@ -10,7 +10,6 @@ import type { OptimizerChoice } from "@/shared/types/unified-run";
  * upstream `EvolutionConfig` defaults.
  */
 export const DEFAULT_SHINKA_SETTINGS: Readonly<BlackboxShinkaSettings> = {
-  editor: "single_call",
   num_islands: 2,
   migration_interval: 10,
   migration_rate: 0,
@@ -19,10 +18,6 @@ export const DEFAULT_SHINKA_SETTINGS: Readonly<BlackboxShinkaSettings> = {
   exploitation_alpha: 1,
   exploitation_ratio: 0.2,
   num_beams: 5,
-  patch_diff: 0.6,
-  patch_full: 0.3,
-  patch_cross: 0.1,
-  max_patch_attempts: 5,
   max_patch_resamples: 3,
   archive_size: 40,
   num_archive_inspirations: 1,
@@ -39,21 +34,10 @@ export const DEFAULT_SHINKA_SETTINGS: Readonly<BlackboxShinkaSettings> = {
   max_parallel_proposals: 2,
 };
 
-type ShinkaNumberField = {
+/** The numeric settings, each with a stepper of its own. */
+export type ShinkaStepperField = {
   [K in keyof BlackboxShinkaSettings]: BlackboxShinkaSettings[K] extends number ? K : never;
 }[keyof BlackboxShinkaSettings];
-
-export type ShinkaPatchKind = "patch_diff" | "patch_full" | "patch_cross";
-
-/** The numeric settings with a stepper of their own; the patch mix is edited as a whole. */
-export type ShinkaStepperField = Exclude<ShinkaNumberField, ShinkaPatchKind>;
-
-/** The change kinds, in the order the panel lists them. */
-export const SHINKA_PATCH_KINDS: readonly ShinkaPatchKind[] = [
-  "patch_diff",
-  "patch_full",
-  "patch_cross",
-];
 
 /** The inclusive ranges the backend validates, with the step the panel's steppers move by. */
 export const SHINKA_LIMITS: Readonly<
@@ -66,7 +50,6 @@ export const SHINKA_LIMITS: Readonly<
   exploitation_alpha: { min: 0, max: 10, step: 0.1 },
   exploitation_ratio: { min: 0, max: 1, step: 0.05 },
   num_beams: { min: 1, max: 20, step: 1 },
-  max_patch_attempts: { min: 1, max: 10, step: 1 },
   max_patch_resamples: { min: 1, max: 10, step: 1 },
   archive_size: { min: 1, max: 500, step: 5 },
   num_archive_inspirations: { min: 0, max: 10, step: 1 },
@@ -91,41 +74,6 @@ export const PARENT_SELECTION_FIELDS: Readonly<
 
 /** How many optimization models ShinkaEvolve takes beyond the first. */
 export const MAX_EXTRA_OPTIMIZATION_MODELS = 4;
-
-/**
- * Set one change kind's share of the mix, in whole percent, and rescale the
- * other two in proportion so the mix always sums to 100%. Working in whole
- * percents keeps the three shares summing to exactly 1, which the backend
- * checks within 1e-6. When the other two are both zero they split the rest
- * evenly.
- */
-export function setPatchPercent(
-  settings: BlackboxShinkaSettings,
-  kind: ShinkaPatchKind,
-  percent: number,
-): BlackboxShinkaSettings {
-  const value = Math.round(Math.min(100, Math.max(0, Number.isFinite(percent) ? percent : 0)));
-  const [first, second] = SHINKA_PATCH_KINDS.filter((k) => k !== kind) as [
-    ShinkaPatchKind,
-    ShinkaPatchKind,
-  ];
-  const rest = 100 - value;
-  const otherTotal = settings[first] + settings[second];
-  const firstPercent = Math.round(
-    otherTotal > 0 ? (rest * settings[first]) / otherTotal : rest / 2,
-  );
-  return {
-    ...settings,
-    [kind]: value / 100,
-    [first]: firstPercent / 100,
-    [second]: (rest - firstPercent) / 100,
-  };
-}
-
-/** The share as the whole percent the panel shows. */
-export function patchPercent(share: number): number {
-  return Math.round(share * 100);
-}
 
 /** Whether the choice takes extra optimization models: only ShinkaEvolve samples from a pool. */
 export function takesExtraModels(choice: OptimizerChoice): boolean {

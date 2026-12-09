@@ -4,23 +4,19 @@ Overlays only what Skynet owns — the scorer budget, the per-lane workspace,
 the job-log logger and the stop-at-score stopper — on GEPA's defaults; the
 eval server is the single scoring path, exactly like upstream ``gepa.oa``.
 
-A repository run on the worker engine loop (SKY-720) runs GEPA in the worker.
-A repository version is a tree id. The proposer asks the loop's model for each
-new version with no box open. It reads and writes files with no box: a tree id
-is the hash of its content, so a resume that writes the same files gets the
-same tree. Only the model's shell commands and the scoring open a box. Each
-model reply and each command is one step, so a resumed run replays GEPA to the
-same population.
+A run on the worker engine loop (SKY-720) runs GEPA in the worker, and every
+repository version is one harness step through ``ctx.propose`` (SKY-1093). A
+version is a tree id, and the harness edits the parent tree. Each harness step
+is committed, so a resumed run replays GEPA to the same population. A text run
+keeps GEPA's reflection model.
 """
 
 from __future__ import annotations
 
 import logging
 import math
-import re
 import shutil
 from collections.abc import Callable
-from decimal import Decimal
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -31,10 +27,9 @@ from gepa.gepa_launcher import EngineConfig, GEPAConfig, ReflectionConfig, Track
 from ....billing.usage_tags import usage_scope
 from ....constants import OPTIMIZER_NAME_GEPA, PROGRESS_CANDIDATE
 from ....exceptions import ServiceError
-from ....sandbox.trees import BoxFailureError, TreeRejectedError
-from ....worker.engine_loop import ModelCallFailedError
 from ..budget_stop import BudgetReached
 from ..trajectory import capture_proposal_prompts, current_proposal_iteration, trajectory_watch
+from . import loop_tools
 from .feedback import STR_CANDIDATE_KEY, emit_scorer_feedback, gepa_side_info
 from .harness_bridge import hashed_kind
 from .native_engines import ScoredThresholdStopper, record_text
@@ -49,21 +44,16 @@ from .protocol import (
     Task,
     engine_score,
     score_batch,
+    step_entry_refusal,
 )
-from .repo_tree import EXPLOITS_DIR, inside
+from .repo_tree import EXPLOITS_DIR, inside, patch_paths, with_git_headers
+from .repo_workspace import GIT
 from .upstream import GEPA_SOURCE
 
 logger = logging.getLogger(__name__)
-# One proposal's model replies; the proposal gives GEPA no new version when they run out.
-_MAX_TURNS = 6
-# A command's stdout and stderr, a read file and a folder listing each show at most this many characters.
-_OUTPUT_CHARS = 4000
 _FEEDBACK_RECORDS = 5
-# The error names the path, and a hidden path must not reach the proposer (SKY-353), so the note is fixed.
-_REJECTED_NOTE = "The command wrote a path that it may not write. Its output was discarded."
-# The line that opens a block. ``_blocks`` matches it one line at a time, so it does no backtracking across lines.
-# A space, a tab or the line end must follow the kind, so ```shell or ```file:a.py opens no block.
-_OPENING = re.compile(r"(`{3,})(sh|read|ls|file)(?:[ \t]+(.*))?$")
+# The seed patch goes into the seed tree under this name for one step, and the step removes it.
+_SEED_PATCH = ".skynet-gepa-seed.patch"
 _Found = TypeVar("_Found")
 
 
@@ -146,14 +136,20 @@ class GepaEngine:
             budget ran out before GEPA could report.
 
         Raises:
-            ServiceError: When a repository run is off the worker engine loop.
+            ServiceError: When a repository run is off the worker engine loop, or names a proposer setting that
+                the harness step does not run.
         """
-        proposer = _LoopRepoProposer.bind(ctx, task)
-        # On the loop a version is a tree id, so GEPA starts from a tree.
-        start = proposer.start_tree() if proposer is not None else task.seed_candidate
+        options = ctx.native_options
+        repo = options is not None and options.repo is not None
+        if options is not None and repo:
+            # A setting that the run would drop fails the run before GEPA pays to score the seed.
+            loop_tools.refuse_unsupported_proposer(options, "GEPA", file_proposer=True)
+        proposer = _HarnessProposer.bind(ctx, task)
+        # On the loop a repository version is a tree id, so GEPA starts from a tree.
+        start = proposer.start() if proposer is not None else task.seed_candidate
         if server.remaining <= 0:
             return Result(best_candidate=start or "", best_score=None, total_evals=0)
-        if proposer is None and ctx.native_options is not None and ctx.native_options.repo is not None:
+        if repo and proposer is None:
             raise ServiceError("GEPA runs a repository only on the worker engine loop.")
         run_dir = str(Path(ctx.run_dir) / self.name)
         if proposer is not None:
@@ -176,7 +172,8 @@ class GepaEngine:
                 run_dir=run_dir,
                 seed=ctx.seed,
                 max_metric_calls=server.remaining,
-                # On the loop, GEPA reads the proposer's ``total_cost``: the committed cost of its model steps.
+                # On the loop GEPA's cost stopper reads the proposer's ``total_cost``: the cost of this lane's
+                # harness steps. So an Auto lane stops at its share of the proposer budget (SKY-1093).
                 max_reflection_cost=ctx.proposer_token_budget_usd,
                 # ``batch_evaluator`` is GEPA's only scoring path here, and it
                 # scores a batch itself. GEPA's own pool would only nest a second pool over it.
@@ -335,68 +332,109 @@ class GepaEngine:
         )
 
 
-class _LoopRepoProposer:
-    """GEPA ``custom_candidate_proposer`` that writes repository versions with the loop's model.
+class _HarnessProposer:
+    """GEPA ``custom_candidate_proposer`` that writes each new repository version with one harness step.
 
-    A version is a tree id. The model reads files and writes whole files with no box, and each of its shell
-    commands opens one box. GEPA's cost stopper reads :attr:`total_cost`, so ``max_reflection_cost`` caps it.
+    A version is a tree id, and the harness edits the parent tree. Only repository runs use it; a text run
+    keeps ``_LaneReflection``.
     """
 
-    def __init__(self, ctx: EngineContext, seed: RepoSeed, task: Task) -> None:
-        """Record the loop's calls, the starting tree with its path rules, and the task.
+    def __init__(self, ctx: EngineContext, task: Task) -> None:
+        """Record the loop's context, the repository seed with its path rules, and the task.
 
         Args:
-            ctx: The loop's engine context, with ``call_model``, ``run_command``, ``put_files``,
-                ``read_file`` and ``list_files``.
-            seed: The starting tree and its path rules.
-            task: The task, for its goal and background.
+            ctx: The loop's engine context, with the run's harness proposer.
+            task: The task, for its seed, goal and background.
         """
+        assert ctx.repo_seed is not None
         self.ctx = ctx
-        self.seed = seed
+        self.seed: RepoSeed = ctx.repo_seed
         self.task = task
         self.failure: Exception | None = None
-        self.cost_cents = Decimal(0)
+        # Auto gives each lane its own run folder, so its name keys the lane's own harness steps. The label goes into
+        # the user's run log, so it holds no worker path.
+        self.session = f"gepa:{Path(ctx.run_dir).name}"
+
+    @property
+    def total_cost(self) -> float:
+        """Return the USD cost of this proposer's harness steps, which GEPA's reflection cost stopper reads.
+
+        Returns:
+            The summed cost of the steps with this proposer's session label.
+        """
+        return self.ctx.propose_cost_usd(self.session)
 
     @classmethod
-    def bind(cls, ctx: EngineContext, task: Task) -> _LoopRepoProposer | None:
-        """Return a proposer when the context comes from an engine loop that holds a repository seed.
+    def bind(cls, ctx: EngineContext, task: Task) -> _HarnessProposer | None:
+        """Return a proposer when the context is a repository run on an engine loop that runs harness steps.
 
         Args:
             ctx: The engine context.
             task: The task.
 
         Returns:
-            The proposer, or ``None`` when the context has no seed or no loop calls.
+            The proposer, or ``None`` for a text run, or when the context has no harness proposer or lacks a call
+            that the proposer needs.
         """
-        calls = (ctx.call_model, ctx.run_command, ctx.put_files, ctx.read_file, ctx.list_files)
-        if ctx.repo_seed is None or any(call is None for call in calls):
+        if ctx.repo_seed is None or ctx.proposer is None or ctx.list_files is None or ctx.tree_entries is None:
             return None
-        return cls(ctx, ctx.repo_seed, task)
+        return cls(ctx, task)
 
-    def start_tree(self) -> str:
-        """Return the tree GEPA starts from: the task's seed when it has one, else the run's seed tree.
+    def start(self) -> Any:
+        """Return the version GEPA starts from.
 
-        Auto's continuation gives the winner's tree id as the task's seed. The check reads the tree store with no
-        box and no step, and a tree id is the hash of its content, so a resume makes the same choice.
+        For a repository, Auto's continuation gives the winner's tree id as the task's seed, and a continuous
+        check or the user gives a patch against the run's seed. The tree check reads the tree store with no box
+        and no step. A patch becomes a tree in committed steps, and a tree id is the hash of its content, so a
+        resume makes the same choice.
 
         Returns:
-            The task's seed tree id, or the run's seed tree when the task's seed is empty.
+            The task's seed tree id, the seed patch applied to the run's seed tree, or the run's seed tree when
+            the task's seed is empty.
 
         Raises:
-            ServiceError: When the task's seed is not empty and is not a tree that the run can see.
+            ServiceError: When the task's seed is not empty, is not a tree that the run can see, and is
+                not a patch that applies to the run's seed tree within the path rules.
         """
         seed = self.task.seed_candidate
         if seed is None or seed == "":
             return self.seed.tree_id
-        if not isinstance(seed, str) or _unless_unseen(self.ctx.list_files, seed, "") is None:
-            # A silent fallback would optimize the run's seed in place of the version that the caller gave.
-            raise ServiceError("The GEPA seed is not a version of this run.")
-        return seed
+        assert self.ctx.list_files is not None
+        if isinstance(seed, str) and _unless_unseen(self.ctx.list_files, seed, "") is not None:
+            return seed
+        if isinstance(seed, str) and patch_paths(with_git_headers(seed)):
+            return self.applied(seed)
+        # A silent fallback would optimize the run's seed in place of the version that the caller gave.
+        raise ServiceError("The GEPA seed is not a version of this run.")
 
-    @property
-    def total_cost(self) -> float:
-        """Return the committed cost of this proposer's model calls in US dollars, with the billed failed calls."""
-        return float(self.cost_cents / 100)
+    def applied(self, patch: str) -> str:
+        """Apply a seed patch to the run's seed tree in one committed command step.
+
+        Args:
+            patch: The seed patch, as a continuous check or the user gives it.
+
+        Returns:
+            The tree with the patch applied.
+
+        Raises:
+            ServiceError: When the loop cannot run a command, the patch does not apply, or it changes a path
+                that the path rules protect.
+        """
+        if self.ctx.run_command is None or self.ctx.put_files is None:
+            raise ServiceError("The GEPA seed is not a version of this run.")
+        base = self.ctx.put_files({_SEED_PATCH: with_git_headers(patch).encode()}, self.seed.tree_id)
+        # The patch file leaves the tree also when git refuses the patch, so no version can hold it.
+        command = (
+            f"{GIT} apply --binary --whitespace=nowarn {_SEED_PATCH}; status=$?; rm -f {_SEED_PATCH}; exit $status"
+        )
+        result, tree = self.ctx.run_command(base, command)
+        if not result.ok:
+            raise ServiceError("The GEPA seed patch does not apply to the run's repository.")
+        _changed, refusal = self.changed(self.seed.tree_id, tree)
+        if refusal is not None:
+            logger.warning("The GEPA seed patch breaks the path rules: %s", refusal)
+            raise ServiceError("The GEPA seed patch changes a path that this run may not change.")
+        return tree
 
     def __call__(
         self,
@@ -405,80 +443,90 @@ class _LoopRepoProposer:
         components_to_update: list[str],
         **_: Any,
     ) -> dict[str, str]:
-        """Let the model read the parent version and write a new one.
+        """Write one new version of the first component GEPA asks to change (a repository run has one).
 
         Args:
-            candidate: The parent version's tree id, keyed by GEPA's single text component.
+            candidate: The parent version's tree id, under its component name.
             reflective_dataset: Per-component records of the cases GEPA reflects on.
-            components_to_update: The component GEPA asks to change.
+            components_to_update: The components GEPA asks to change.
             **_: GEPA's other proposer arguments, not used.
 
         Returns:
-            The new version's tree id under the same component key. An empty mapping when no reply wrote a
-            version other than the parent, or a model call failed: GEPA then skips the proposal and pays no
-            minibatch for a copy of the parent.
+            A mapping with one entry, the component's new tree id, or an empty mapping when the step wrote no
+            valid change, so GEPA skips a proposal that changes nothing and pays no minibatch for a copy of the parent.
 
         Raises:
-            Exception: Any error other than a failed model call, such as the loop's stop, a grant list that does
-                not resolve to a network policy, or a bug. The proposer keeps it, and the engine raises it after
-                GEPA returns.
+            Exception: Any error of a harness step, such as the loop's stop, a grant list that does not resolve to
+                a network policy, or a bug. The proposer keeps it, and the engine raises it after GEPA returns.
         """
         if self.failure is not None:
             raise self.failure
         try:
-            key = components_to_update[0] if components_to_update else next(iter(candidate))
-            parent = candidate[key]
-            messages: list[dict[str, Any]] = [
-                {"role": "user", "content": self.brief(reflective_dataset.get(key) or [])}
-            ]
-            for _turn in range(_MAX_TURNS):
-                reply = self.ctx.call_model(messages, None)
-                self.cost_cents += reply.cost_cents
-                messages.append({"role": "assistant", "content": reply.text})
-                blocks = _blocks(reply.text)
-                files = {argument.strip(): body for kind, argument, body in blocks if kind == "file"}
-                if files:
-                    note, tree_id = self.write(parent, files)
-                    if tree_id is not None:
-                        return {key: tree_id} if tree_id != parent else {}
-                elif not blocks:
-                    note = "Reply with one ```ls block, one ```read block, one ```sh block, or ```file blocks."
-                elif blocks[0][0] == "ls":
-                    note = self.listing(parent, blocks[0][2].strip())
-                elif blocks[0][0] == "read":
-                    note = self.read(parent, blocks[0][2].strip())
-                else:
-                    note = self.command(parent, blocks[0][2])
-                messages.append({"role": "user", "content": note})
-        except ModelCallFailedError as error:
-            # GEPA retries a failed batch from its first model call, which pays for each reply again. A failed call
-            # replays from its committed step, so ending the proposal gives the same population on a resume.
-            self.cost_cents += error.cost_cents
-            logger.info("GEPA proposal wrote no version after %s", type(error).__name__)
+            key = (components_to_update or list(candidate)[:1])[0]
+            new_tree = self.repository(candidate[key], reflective_dataset.get(key) or [])
+            return {} if new_tree is None else {key: new_tree}
         except Exception as error:
-            # GEPA logs every proposer error and retries the proposal, which pays for its model calls again and
-            # hides a bug, so each other error ends the run. A loop stop (a ``ScorerAbortError``) and a grant list
-            # with no network policy fail each later step the same way, and a replay raises the committed error at
-            # the same step, so a live run and its resume stop at the same place. The loop turns every budget
-            # error of a step into its stop, so no ``BudgetExhaustedError`` gets here: only the eval server raises
-            # it, and GEPA's scoring takes it to the engine's own budget path.
+            # GEPA logs every proposer error and retries the proposal, which pays for the harness step again and
+            # hides a bug, so each error ends the run. A replay raises the committed error at the same step, so a
+            # live run and its resume stop at the same place. The loop turns every budget error of a step into
+            # its stop, so no ``BudgetExhaustedError`` gets here: only the eval server raises it, and GEPA's
+            # scoring takes it to the engine's own budget path.
             self.failure = error
             raise
-        return {}
+
+    def repository(self, parent: str, records: list[dict[str, Any]]) -> str | None:
+        """Let the harness edit the parent tree, and keep the result when each changed path keeps the path rules.
+
+        Args:
+            parent: The parent version's tree id.
+            records: GEPA's reflective records for the cases this proposal targets.
+
+        Returns:
+            The new tree id, or ``None`` when the step changed nothing or broke a path rule.
+        """
+        new_tree = self.ctx.propose(self.brief(records), parent, session=self.session)
+        if new_tree == parent:
+            return None
+        changed, refusal = self.changed(parent, new_tree)
+        if refusal is not None:
+            # A step that breaks a rule gives no version; GEPA goes on to its next proposal.
+            logger.info("GEPA proposal broke the editing rules: %s", refusal)
+            return None
+        return new_tree if changed else None
+
+    def changed(self, parent: str, new_tree: str) -> tuple[list[str], str | None]:
+        """List the entries that a step added, changed or removed, and say why the change is refused.
+
+        File ids alone miss a new symlink, a gitlink, an empty folder and a mode-only change, so this compares the
+        full ``(mode, object_id)`` entries. A changed entry must be a file at a path that the path rules allow; an
+        entry that the start tree already held and the step left alone stays allowed.
+
+        Args:
+            parent: The tree the step started from.
+            new_tree: The tree the step left.
+
+        Returns:
+            The sorted paths whose entry differs, and the refusal reason or ``None``. Hidden paths never appear,
+            because ``tree_entries`` leaves them out.
+        """
+        assert self.ctx.tree_entries is not None
+        before, after = self.ctx.tree_entries(parent), self.ctx.tree_entries(new_tree)
+        changed = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+        refusal = step_entry_refusal(before, after, lambda path: self.path_problem(path) is None)
+        if refusal is not None:
+            problems = [problem for path in changed if (problem := self.path_problem(path))]
+            refusal = " ".join([refusal, *problems])
+        return changed, refusal
 
     def brief(self, records: list[dict[str, Any]]) -> str:
-        """Brief one proposal: the goal, the path rules, how the current version scored and the reply rules.
+        """Brief one harness step: the goal, what it may change, and how the current version scored.
 
         Args:
             records: GEPA's reflective records for the cases this proposal targets.
 
         Returns:
-            The first message of the proposal.
+            The task text of the harness step.
         """
-        # A hidden path must not reach the proposer, also when the repository rules name it (SKY-353).
-        editable = ", ".join(
-            "the whole repository" if p == "." else f"`{p}`" for p in self.seed.editable_paths if not self.hidden(p)
-        )
         lines = [
             "You are improving a code repository.",
             "",
@@ -486,6 +534,10 @@ class _LoopRepoProposer:
         ]
         if self.task.background:
             lines += ["", "Background:", self.task.background]
+        # A hidden path must not reach the proposer, also when the repository rules name it (SKY-353).
+        editable = ", ".join(
+            "the whole repository" if p == "." else f"`{p}`" for p in self.seed.editable_paths if not self.hidden(p)
+        )
         lines += ["", f"You may change: {editable or 'nothing'}. Leave everything else as it is."]
         constrained = [path for path in self.seed.constrained_paths if not self.hidden(path)]
         readonly = [path for path in self.seed.readonly_paths if not self.hidden(path)]
@@ -497,120 +549,14 @@ class _LoopRepoProposer:
         lines += [f"{index}. {record_text(record)}" for index, record in enumerate(records[:_FEEDBACK_RECORDS], 1)]
         if not records:
             lines.append("No feedback was recorded.")
-        lines += [
-            "",
-            "Each reply holds fenced blocks of one kind:",
-            "- An ```ls block holds one folder path, or nothing for the root. You get the files under it.",
-            "- A ```read block holds one file path. You get the file of the current version.",
-            "- A ```sh block runs one shell command in a checkout of the current version and shows you its "
-            "output. Use it to run tests. The command's changes are not kept. When the command writes a path "
-            "that it may not write, you get no output.",
-            "- ```file <path> blocks are your answer: each one holds the whole new text of one file. The new "
-            "version is the current version with these files. Use a longer fence when a file holds ```.",
-            f"You have {_MAX_TURNS} replies. You cannot run the evaluator.",
-        ]
+        lines += ["", "You cannot run the evaluator."]
         return "\n".join(lines)
 
-    def read(self, tree_id: str, path: str) -> str:
-        """Read one file of the parent version with no box.
-
-        Args:
-            tree_id: The parent version's tree.
-            path: The model's path.
-
-        Returns:
-            The note that holds the file, or why it cannot be read.
-        """
-        # The loop's ``read_file`` gives ``None`` for a hidden path, so a hidden file reads as missing (SKY-353).
-        data = _unless_unseen(self.ctx.read_file, tree_id, path)
-        if data is None:
-            return f"'{path}' is not a file of the current version."
-        return f"{path}:\n{_cut(data.decode('utf-8', errors='replace'))}"
-
-    def listing(self, tree_id: str, folder: str) -> str:
-        """List the files under one folder of the parent version with no box.
-
-        Args:
-            tree_id: The parent version's tree.
-            folder: The model's folder path; empty or ``.`` means the root.
-
-        Returns:
-            The note that holds the file paths, or why the folder cannot be listed.
-        """
-        # The loop's ``list_files`` leaves out the hidden paths and the exploits folder. It gives ``None`` for a
-        # folder whose files are all hidden, so that folder gets the answer of a missing one (SKY-353).
-        paths = _unless_unseen(self.ctx.list_files, tree_id, "" if folder in ("", ".") else folder)
-        if paths is None:
-            return f"'{folder}' is not a folder of the current version."
-        if not paths:
-            return f"'{folder}' is an empty folder of the current version."
-        return f"Files ({len(paths)}):\n" + _cut("\n".join(paths))
-
-    def command(self, tree_id: str, command: str) -> str:
-        """Run one of the model's commands over the parent version.
-
-        Args:
-            tree_id: The parent version's tree.
-            command: The model's shell command.
-
-        Returns:
-            The note that tells the model the command's result.
-        """
-        try:
-            result, _tree = self.ctx.run_command(tree_id, command, ())
-        except BoxFailureError as error:
-            return f"The command did not run: {error}"
-        except TreeRejectedError:
-            return _REJECTED_NOTE
-        return (
-            f"Exit code {result.exit_code}.\nstdout:\n{_cut(result.stdout, tail=True)}\n"
-            f"stderr:\n{_cut(result.stderr, tail=True)}"
-        )
-
-    def write(self, tree_id: str, files: dict[str, str]) -> tuple[str, str | None]:
-        """Write the model's files over the parent version, when each path keeps the run's path rules.
-
-        Args:
-            tree_id: The parent version's tree.
-            files: The new file text by path.
-
-        Returns:
-            The note for the model and ``None``, or an empty note and the new version's tree id.
-        """
-        problems = [
-            problem for path in files if (problem := self.path_problem(path) or self.folder_problem(tree_id, path))
-        ]
-        if problems:
-            return "The files break the editing rules: " + " ".join(problems), None
-        try:
-            new_tree = self.ctx.put_files({path: text.encode() for path, text in files.items()}, tree_id)
-        except ValueError as error:
-            return f"The files could not be written: {error}", None
-        # No ``LookupError`` is caught: ``start_tree`` checks the seed, and ``put_files`` gave each other parent.
-        return "", new_tree
-
-    def folder_problem(self, tree_id: str, path: str) -> str | None:
-        """Refuse a file at the path of a folder of the parent version.
-
-        Args:
-            tree_id: The parent version's tree.
-            path: The model's repository-relative path.
-
-        Returns:
-            The reason, or ``None`` when ``path`` is no folder.
-        """
-        # The loop's ``list_files`` gives ``None`` for a folder whose files are all hidden, so a file at its path
-        # writes as at a missing path, and the answer does not show that the folder exists (SKY-353).
-        if _unless_unseen(self.ctx.list_files, tree_id, path) is None:
-            return None
-        # A file at a folder's path replaces the whole folder, with the protected files in it.
-        return f"'{path}' may not be changed."
-
     def path_problem(self, path: str) -> str | None:
-        """Explain how writing ``path`` breaks the run's path rules.
+        """Explain how changing ``path`` breaks the run's path rules.
 
         Args:
-            path: The model's repository-relative path.
+            path: A repository-relative path that the harness step added, changed or removed.
 
         Returns:
             The reason, or ``None`` when the path is editable.
@@ -641,12 +587,11 @@ class _LoopRepoProposer:
         """Report whether a hidden path is ``path`` or holds it.
 
         Args:
-            path: The model's repository-relative path.
+            path: A repository-relative path.
 
         Returns:
             Whether the path is hidden.
         """
-        # ``put_files`` does not check hidden paths, so the proposer refuses them before it writes.
         return hashed_kind(self.seed.hidden_hashes, path) is not None
 
 
@@ -669,67 +614,6 @@ def _unless_unseen(call: Callable[[str, str], _Found], tree_id: str, path: str) 
         if type(error) is not LookupError:
             raise
         return None
-
-
-def _blocks(text: str) -> list[tuple[str, str, str]]:
-    """Find the fenced blocks of a model reply in time linear in its length.
-
-    A block opens at a line that starts with three or more backticks and a kind, and it closes at the next line
-    that holds the same fence alone, so a file that holds a shorter fence can use a longer one. A block with no
-    such line is no block, and the lines after its opening are searched again. The reply is untrusted, so a
-    pass from the end first finds each fence's next closing line: a regular expression over the whole reply
-    took seconds for a reply of many unclosed openings.
-
-    Args:
-        text: The reply.
-
-    Returns:
-        The kind, the rest of the opening line and the body of each block, in order. The body ends with its last
-        newline.
-    """
-    lines = text.split("\n")
-    closing: dict[str, int] = {}
-    openings: dict[int, tuple[re.Match[str], int]] = {}
-    for index in range(len(lines) - 1, -1, -1):
-        opening = _OPENING.match(lines[index])
-        if opening is not None:
-            if opening[1] in closing:
-                openings[index] = (opening, closing[opening[1]])
-        else:
-            fence = lines[index].rstrip(" \t")
-            if len(fence) >= 3 and fence.strip("`") == "":
-                closing[fence] = index
-    blocks = []
-    index = 0
-    while index < len(lines):
-        if index not in openings:
-            index += 1
-            continue
-        opening, end = openings[index]
-        blocks.append((opening[2], opening[3] or "", "".join(f"{line}\n" for line in lines[index + 1 : end])))
-        index = end + 1
-    return blocks
-
-
-def _cut(text: str, *, tail: bool = False) -> str:
-    """Cut a note's text to ``_OUTPUT_CHARS`` and say so, so the model does not write back a part as the whole file.
-
-    Args:
-        text: The text.
-        tail: Keep the last characters, as for a command's output, in place of the first ones.
-
-    Returns:
-        The text, with a notice when it was cut.
-    """
-    if len(text) <= _OUTPUT_CHARS:
-        return text
-    if tail:
-        dropped = len(text) - _OUTPUT_CHARS
-        return (
-            f"[cut: the first {dropped} of {len(text)} characters are not shown; read them with sh]\n"
-            + text[-_OUTPUT_CHARS:]
-        )
-    return f"{text[:_OUTPUT_CHARS]}\n[cut at {_OUTPUT_CHARS} of {len(text)} characters; read the rest with sh]"
 
 
 class _LaneReflection:

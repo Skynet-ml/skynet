@@ -115,7 +115,7 @@ entry = "serve.py:serve"
 - `scorer.metric_code` 定義 `score(repo_path, case, output=None)`。`output` 係 `[run]` 入口為個案例返回嘅值。`ascent.toml` 分頁顯示示例倉庫嘅 `[run]` 入口。`scorer.model` 係你嘅程式碼同評分器可以經模型閘道呼叫嘅模型。
 - `strategy.mode` 係 `auto`（預設）或者 `single`。用 `single` 嘅話，將 `strategy.engine` 設做 `GET /blackbox/engines` 入面其中一個引擎名稱。
 - `max_cost_cents` 係呢次運行嘅花費上限，單位係美仙。
-- `is_private` 預設係 `false`。設做 `true` 就可以將運行保持私人。
+- `is_private` 預設係 `true`。設做 `false` 就可以將運行公開。
 
 `metric_code` 嘅規則，請睇 [指標同評分器](/docs/concepts/scorers)。
 

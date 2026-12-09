@@ -23,7 +23,7 @@ from typing import Annotated, Any, Literal, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import or_, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, load_only
@@ -35,15 +35,19 @@ from ...models import (
     BulkDeleteByIdsSkipped,
 )
 from ...service_gateway.agents.attachment_sandbox import rewrite_paths, stop_chat_runner
+from ...service_gateway.agents.generalist import ASK_USER_TOOL
 from ...service_gateway.embedding_pipeline.embeddings import get_embedder
-from ...storage.artifacts import delete_conversation_artifacts
+from ...storage.artifacts import release_conversation_artifacts
 from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
+    AgentScratchFileModel,
     ChatMediaModel,
     JobModel,
 )
+from ...storage.scratch_files import carry_scratch_files
 from ..auth import AuthenticatedUser, get_authenticated_user
+from ..chat_access import may_continue
 from ..errors import DomainError
 from ._helpers import enforce_storage_quota
 from .chat_media import attach_media_to_chat
@@ -55,6 +59,18 @@ AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_us
 MAX_LIST = 100
 DEFAULT_LIST = 50
 LOCAL_PROVIDER = "local"
+ACTIVITY_WORKING = "working"
+ACTIVITY_APPROVAL = "approval"
+ACTIVITY_QUESTION = "question"
+# A live turn rewrites ``activity_at`` every ACTIVITY_BEAT_SECONDS. A working or
+# approval state with no write for ACTIVITY_STALE_SECONDS belongs to a turn that
+# crashed or lost its stream, so the list reads it as idle. A question waits
+# for the user, so it never goes stale; the next turn replaces it. A turn
+# that ran at the same time as another turn of the chat stores its end state
+# with an ``activity_at`` ACTIVITY_STALE_SECONDS in the future: the other turn
+# may still run, so the chat counts as busy until that time.
+ACTIVITY_BEAT_SECONDS = 30
+ACTIVITY_STALE_SECONDS = 90
 
 
 # The repository or local folder a chat is about. A ``local`` binding names the
@@ -63,16 +79,18 @@ class ConversationWorkspace(BaseModel):
     repo_provider: Literal["github", "gitlab", "bitbucket", "local"]
     repository: str | None = Field(default=None, max_length=255)
     repo_path: str | None = Field(default=None, max_length=4096)
+    repo_branch: str | None = Field(default=None, max_length=255)
 
     @model_validator(mode="after")
     def _one_source(self) -> ConversationWorkspace:
-        """Keep exactly the source field that the provider uses, stripped.
+        """Keep exactly the source field that the provider uses, stripped, and the branch of a repository.
 
         Returns:
-            The binding with its source field stripped.
+            The binding with its source field and branch stripped.
 
         Raises:
-            ValueError: When the provider's source field is blank or the other field is set.
+            ValueError: When the provider's source field is blank, the other
+                field is set, or a local folder has a branch.
         """
         local = self.repo_provider == LOCAL_PROVIDER
         used, unused = ("repo_path", "repository") if local else ("repository", "repo_path")
@@ -82,6 +100,11 @@ class ConversationWorkspace(BaseModel):
         if getattr(self, unused) is not None:
             raise ValueError(f"{unused} must be null for repo_provider {self.repo_provider!r}")
         setattr(self, used, value)
+        # A folder has no branch to pick; a blank branch is the repository's default branch.
+        branch = (self.repo_branch or "").strip()
+        if local and branch:
+            raise ValueError("repo_branch must be null for repo_provider 'local'")
+        self.repo_branch = branch or None
         return self
 
 
@@ -96,6 +119,29 @@ class ConversationSummary(BaseModel):
     updated_at: datetime
     preview: str | None = Field(default=None, description="Trimmed first user message.")
     workspace: ConversationWorkspace | None = None
+    activity: Literal["idle", "working", "waiting"] = Field(
+        default="idle", description="What the chat's latest turn does now; waiting means it needs the user."
+    )
+    last_seen_at: datetime | None = Field(default=None, description="When the owner last read the chat.")
+
+
+class PaneTab(BaseModel):
+    """One open tab of the chat pane."""
+
+    id: str = Field(min_length=1, max_length=200)
+    # A free string: a kind this server does not know stays, so a newer client keeps its tabs.
+    kind: str = Field(min_length=1, max_length=32)
+    ref: str | None = Field(default=None, max_length=512)
+    pinned: bool = False
+    preview: bool = False
+
+
+class PaneTabs(BaseModel):
+    """The chat pane's open tabs and the active one, as the client last saved them."""
+
+    tabs: list[PaneTab] = Field(default_factory=list, max_length=50)
+    # Not checked against ``tabs``: a fixed tab of the pane can be active and is not in the list.
+    active: str | None = Field(default=None, max_length=200)
 
 
 class ConversationDetail(BaseModel):
@@ -109,6 +155,7 @@ class ConversationDetail(BaseModel):
     updated_at: datetime
     messages: list[ConversationMessage]
     workspace: ConversationWorkspace | None = None
+    pane_tabs: PaneTabs | None = Field(default=None, description="The chat pane's saved tabs, or null when none.")
 
 
 class ConversationMessage(BaseModel):
@@ -144,6 +191,8 @@ class ConversationPatchRequest(BaseModel):
     pinned: bool | None = None
     # Explicit null unbinds the chat; an absent field keeps its binding.
     workspace: ConversationWorkspace | None = None
+    # Replaces the saved tabs; an explicit null clears them. A tab change is not chat activity.
+    pane_tabs: PaneTabs | None = None
 
 
 # Fork keeps every turn before the user turn with this 0-based number.
@@ -170,7 +219,86 @@ def _row_to_summary(row: AgentConversationModel, preview: str | None) -> Convers
         updated_at=cast(datetime, row.updated_at),
         preview=preview,
         workspace=row_workspace(row),
+        activity=row_activity(row),
+        last_seen_at=row.last_seen_at,
     )
+
+
+def _utc(value: datetime) -> datetime:
+    """Read a stored time as UTC; SQLite returns it without a time zone.
+
+    Args:
+        value: A time read from the database.
+
+    Returns:
+        The same time with a UTC time zone.
+    """
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _asked_question(calls: list[dict[str, Any]]) -> bool:
+    """Tell whether a turn ends on a question with answers to pick; mirrors the frontend ``askedChoices``.
+
+    Args:
+        calls: The turn's tool calls, in order.
+
+    Returns:
+        Whether the latest finished ``ask_user`` call offers two or more labelled options.
+    """
+    call = next((c for c in reversed(calls) if c.get("tool") == ASK_USER_TOOL and c.get("status") == "done"), None)
+    result = (call.get("payload") or {}).get("result") if call else None
+    options = result.get("options") if isinstance(result, dict) else None
+    if not isinstance(options, list):
+        return False
+    labels = [o.get("label") for o in options if isinstance(o, dict)]
+    return sum(1 for label in labels if isinstance(label, str) and label.strip()) >= 2
+
+
+def ends_on_question(role: str, tool_calls: list[dict[str, Any]] | None) -> bool:
+    """Tell whether a chat whose newest message is this one waits on a question, as the app shows it.
+
+    Args:
+        role: The newest message's role.
+        tool_calls: The newest message's tool calls.
+
+    Returns:
+        Whether the message is an assistant reply that ends on a question.
+    """
+    return role == "assistant" and _asked_question(tool_calls or [])
+
+
+def row_activity(row: AgentConversationModel) -> Literal["idle", "working", "waiting"]:
+    """Read what a conversation's latest turn does now.
+
+    Args:
+        row: Loaded ``AgentConversationModel``.
+
+    Returns:
+        ``waiting`` for a question or a fresh approval, ``working`` for a turn
+        with a fresh heartbeat, else ``idle``.
+    """
+    if row.activity == ACTIVITY_QUESTION:
+        return "waiting"
+    if row.activity not in (ACTIVITY_WORKING, ACTIVITY_APPROVAL) or row.activity_at is None:
+        return "idle"
+    if datetime.now(UTC) - _utc(row.activity_at) > timedelta(seconds=ACTIVITY_STALE_SECONDS):
+        return "idle"
+    return "waiting" if row.activity == ACTIVITY_APPROVAL else "working"
+
+
+def turn_may_run(row: AgentConversationModel) -> bool:
+    """Tell whether a turn of the chat may still run.
+
+    Args:
+        row: Loaded ``AgentConversationModel``.
+
+    Returns:
+        True for a working or approval state with a fresh heartbeat, and
+        for an end state whose ``activity_at`` is still in the future.
+    """
+    if row.activity_at is not None and _utc(row.activity_at) > datetime.now(UTC):
+        return True
+    return row.activity != ACTIVITY_QUESTION and row_activity(row) != "idle"
 
 
 def row_workspace(row: AgentConversationModel) -> ConversationWorkspace | None:
@@ -184,7 +312,14 @@ def row_workspace(row: AgentConversationModel) -> ConversationWorkspace | None:
     """
     if not row.repo_provider:
         return None
-    return ConversationWorkspace(repo_provider=row.repo_provider, repository=row.repository, repo_path=row.repo_path)
+    return ConversationWorkspace.model_validate(
+        {
+            "repo_provider": row.repo_provider,
+            "repository": row.repository,
+            "repo_path": row.repo_path,
+            "repo_branch": row.repo_branch,
+        }
+    )
 
 
 def bind_workspace(row: AgentConversationModel, workspace: ConversationWorkspace | None) -> None:
@@ -210,6 +345,26 @@ def bind_workspace(row: AgentConversationModel, workspace: ConversationWorkspace
     row.repo_provider = cast(Any, workspace.repo_provider if workspace else None)
     row.repository = cast(Any, workspace.repository if workspace else None)
     row.repo_path = cast(Any, workspace.repo_path if workspace else None)
+    row.repo_branch = cast(Any, workspace.repo_branch if workspace else None)
+
+
+def carry_scratch(engine: Any, conversation_id: str, workspace: ConversationWorkspace | None) -> dict[str, int] | None:
+    """Copy a chat's scratch files into the local folder it was just bound to.
+
+    Call it after :func:`bind_workspace` is committed. A repository cannot
+    take the files, so they stay with the chat.
+
+    Args:
+        engine: The engine that holds the chat.
+        conversation_id: The chat's id.
+        workspace: The stored binding.
+
+    Returns:
+        The counts of :func:`carry_scratch_files`, or ``None`` for no local folder.
+    """
+    if workspace is None or workspace.repo_provider != LOCAL_PROVIDER:
+        return None
+    return carry_scratch_files(engine, conversation_id, local_folder(cast(str, workspace.repo_path)))
 
 
 def create_agent_history_router(*, job_store) -> APIRouter:
@@ -275,12 +430,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     }
                     ordered = [rows_by_id[i] for i in page_ids if i in rows_by_id]
                     previews = _fetch_previews(session, list(rows_by_id.keys()))
-                    return [
-                        _row_to_summary(r, previews.get(cast(str, r.id))) for r in ordered
-                    ]
-            query = session.query(AgentConversationModel).filter(
-                AgentConversationModel.username == user.username
-            )
+                    return [_row_to_summary(r, previews.get(cast(str, r.id))) for r in ordered]
+            query = session.query(AgentConversationModel).filter(AgentConversationModel.username == user.username)
             if pinned is not None:
                 query = query.filter(AgentConversationModel.pinned == pinned)
             if query_clean:
@@ -322,22 +473,28 @@ def create_agent_history_router(*, job_store) -> APIRouter:
 
         Args:
             conversation_id: UUID of the conversation to load.
-            user: Authenticated caller; must own the conversation.
+            user: Authenticated caller; must own the conversation or hold
+                its ``editor`` grant.
 
         Returns:
             A ``ConversationDetail`` carrying the thread header plus messages
-            ordered ``created_at`` ascending.
+            ordered ``created_at`` ascending. An editor who is not the owner
+            gets no ``workspace`` or ``pane_tabs``.
 
         Raises:
-            DomainError: 404 when unknown, 403 when the caller does not own it.
+            DomainError: 404 when unknown, 403 when the caller may not open it.
         """
         with Session(job_store.engine) as session:
             row = session.get(AgentConversationModel, conversation_id)
             if row is None:
                 raise DomainError("agent.conversation.not_found", status=404)
-            if row.username != user.username:
+            if not may_continue(session, row, user.username):
                 raise DomainError("agent.conversation.forbidden", status=403)
-            return conversation_detail(session, row)
+            detail = conversation_detail(session, row)
+            if row.username != user.username:
+                # The owner's workspace binding and pane tabs (a local path) stay private.
+                detail = detail.model_copy(update={"workspace": None, "pane_tabs": None})
+            return detail
 
     @router.patch(
         "/agent/conversations/{conversation_id}",
@@ -349,29 +506,32 @@ def create_agent_history_router(*, job_store) -> APIRouter:
         req: ConversationPatchRequest,
         user: AuthenticatedUserDep,
     ) -> ConversationSummary:
-        """Patch ``title``, ``pinned`` and/or ``workspace`` on an owned conversation.
+        """Patch ``title``, ``pinned``, ``workspace`` and/or ``pane_tabs`` on an owned conversation.
 
         Args:
             conversation_id: UUID of the conversation to patch.
             req: Partial update body; at least one field must be supplied.
-                An explicit ``workspace: null`` unbinds the chat.
-            user: Authenticated caller; must own the row.
+                An explicit ``workspace: null`` unbinds the chat; an explicit
+                ``pane_tabs: null`` clears the saved tabs.
+            user: Authenticated caller; must own the row. A member with the
+                ``editor`` grant may change only the title.
 
         Returns:
             The updated row projected as ``ConversationSummary``.
 
         Raises:
             DomainError: 422 when no field supplied, 404 when unknown,
-                403 when the caller does not own the row, 400 when a local
+                403 when the caller may not make the change, 400 when a local
                 folder binding is refused (see :func:`bind_workspace`).
         """
-        if req.title is None and req.pinned is None and "workspace" not in req.model_fields_set:
+        sent = req.model_fields_set
+        if req.title is None and req.pinned is None and not sent & {"workspace", "pane_tabs"}:
             raise DomainError("agent.conversation.patch_requires_field", status=422)
         with Session(job_store.engine) as session:
             row = session.get(AgentConversationModel, conversation_id)
             if row is None:
                 raise DomainError("agent.conversation.not_found", status=404)
-            if row.username != user.username:
+            if row.username != user.username and (sent - {"title"} or not may_continue(session, row, user.username)):
                 raise DomainError("agent.conversation.forbidden", status=403)
             if req.title is not None:
                 row.title = cast(Any, req.title.strip())
@@ -379,10 +539,48 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 row.pinned = cast(Any, req.pinned)
             if "workspace" in req.model_fields_set:
                 bind_workspace(row, req.workspace)
-            row.updated_at = cast(Any, datetime.now(UTC))
+            if "pane_tabs" in sent:
+                row.pane_tabs = cast(Any, req.pane_tabs.model_dump() if req.pane_tabs is not None else None)
+            # Saving the open tabs alone does not move the chat up the list or mark it changed.
+            if req.title is not None or req.pinned is not None or "workspace" in sent:
+                now = datetime.now(UTC)
+                # A rename or pin is the user's own change: a read chat stays read.
+                if row.last_seen_at is not None and _utc(row.last_seen_at) >= _utc(row.updated_at):
+                    row.last_seen_at = cast(Any, now)
+                row.updated_at = cast(Any, now)
             session.commit()
             session.refresh(row)
+            if "workspace" in req.model_fields_set:
+                carry_scratch(job_store.engine, conversation_id, req.workspace)
             return _row_to_summary(row, None)
+
+    @router.post(
+        "/agent/conversations/{conversation_id}/seen",
+        status_code=204,
+        summary="Mark a conversation read",
+    )
+    def mark_conversation_seen(conversation_id: str, user: AuthenticatedUserDep) -> None:
+        """Store now as the time the owner last read the conversation.
+
+        Args:
+            conversation_id: UUID of the conversation the user read.
+            user: Authenticated caller; must own the row or hold its
+                ``editor`` grant.
+
+        Raises:
+            DomainError: 404 when unknown, 403 when the caller may not open it.
+        """
+        with Session(job_store.engine) as session:
+            row = session.get(AgentConversationModel, conversation_id)
+            if row is None:
+                raise DomainError("agent.conversation.not_found", status=404)
+            if row.username != user.username:
+                if not may_continue(session, row, user.username):
+                    raise DomainError("agent.conversation.forbidden", status=403)
+                # The read mark is the owner's: an editor's read leaves it alone.
+                return
+            row.last_seen_at = cast(Any, datetime.now(UTC))
+            session.commit()
 
     @router.delete(
         "/agent/conversations/{conversation_id}",
@@ -405,7 +603,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 raise DomainError("agent.conversation.not_found", status=404)
             if row.username != user.username:
                 raise DomainError("agent.conversation.forbidden", status=403)
-            delete_conversation_artifacts(session, [conversation_id])
+            release_conversation_artifacts(session, [conversation_id])
             session.delete(row)
             session.commit()
         stop_chat_runner(conversation_id)
@@ -460,8 +658,12 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 repo_provider=source.repo_provider,
                 repository=source.repository,
                 repo_path=source.repo_path,
+                repo_branch=source.repo_branch,
+                # The app shows the question of a last copied reply that asks one.
+                activity=ACTIVITY_QUESTION if kept and ends_on_question(kept[-1].role, kept[-1].tool_calls) else None,
                 created_at=now,
                 updated_at=now,
+                last_seen_at=now,
             )
             # The fork gets its own copies of the files, so deleting either
             # chat never removes a file that the other chat still shows. The
@@ -499,6 +701,19 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 )
                 for m in kept
             )
+            # The scratch store keys on the chat id, so the fork gets its own
+            # copies of the files that its copied turns can name.
+            session.add_all(
+                AgentScratchFileModel(
+                    conversation_id=row.id,
+                    path=scratch.path,
+                    content=scratch.content,
+                    updated_at=scratch.updated_at,
+                )
+                for scratch in session.scalars(
+                    select(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id == source.id)
+                ).all()
+            )
             session.commit()
             session.refresh(row)
             return _row_to_summary(row, _fetch_previews(session, [row.id]).get(row.id))
@@ -508,9 +723,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
         response_model=BulkDeleteByIdsResponse,
         summary="Delete many of the caller's conversations in one request",
     )
-    def bulk_delete_conversations(
-        body: BulkDeleteByIdsRequest, user: AuthenticatedUserDep
-    ) -> BulkDeleteByIdsResponse:
+    def bulk_delete_conversations(body: BulkDeleteByIdsRequest, user: AuthenticatedUserDep) -> BulkDeleteByIdsResponse:
         """Delete a batch of the caller's conversations, reporting per-id outcomes.
 
         Duplicate ids are deduplicated. Ownership is enforced per id by
@@ -545,7 +758,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     AgentConversationModel.username == user.username,
                 )
             }
-            delete_conversation_artifacts(session, list(owned))
+            release_conversation_artifacts(session, list(owned))
             for conversation_id in ordered_unique:
                 row = owned.get(conversation_id)
                 if row is None:
@@ -628,7 +841,27 @@ def conversation_detail(
         updated_at=cast(datetime, row.updated_at),
         messages=messages,
         workspace=row_workspace(row),
+        pane_tabs=_pane_tabs(row),
     )
+
+
+def _pane_tabs(row: AgentConversationModel) -> PaneTabs | None:
+    """Read the chat's saved pane tabs.
+
+    Args:
+        row: The conversation.
+
+    Returns:
+        The saved tabs, or ``None`` when none are saved or the stored value no
+        longer fits the shape; a bad value must not break the chat's read.
+    """
+    if row.pane_tabs is None:
+        return None
+    try:
+        return PaneTabs.model_validate(row.pane_tabs)
+    except ValidationError:
+        logger.warning("conversation %s has unreadable pane_tabs", row.id)
+        return None
 
 
 def _media_ids(m: AgentMessageModel) -> list[str]:

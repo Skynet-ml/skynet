@@ -1,7 +1,9 @@
-"""Routes that create, change, read and delete chat artifacts (SKY-1046). [INTERNAL]
+"""Routes that create, change, read and delete artifacts (SKY-1046). [INTERNAL]
 
-An artifact is a page the agent builds next to one chat. Every write stores a
-new immutable version with the full content. The routes carry the ``agent``
+An artifact is a page the agent builds. It is a workspace object: every chat
+of its owner can list, open and change it, and it names the chat that made
+it only as history. Every write stores a new immutable version with the full
+content. The routes carry the ``agent``
 tag, so the generalist calls them as tools.
 
 Every route answers 404 for an artifact of another account.
@@ -11,14 +13,16 @@ Hidden from the public Scalar reference.
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ...storage.artifacts import (
+    WORKSPACE_LIST_LIMIT,
     ArtifactContentTooLargeError,
     ArtifactEditMatchError,
     ArtifactKind,
@@ -33,18 +37,24 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..dataset_access import dataset_owner
 from ..errors import DomainError
 from ..sharing_access import _normalize_username
+from .artifact_library import autosave_to_library
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
 
 # The body of ``POST /artifacts``.
 class ArtifactCreateRequest(BaseModel):
-    conversation_id: str = Field(min_length=1, max_length=36, description="The chat the artifact belongs to.")
+    conversation_id: str = Field(min_length=1, max_length=36, description="The chat that makes the artifact.")
     kind: ArtifactKind = Field(description="What the content is and how the page shows it.")
     title: str = Field(min_length=1, max_length=200, description="The title.")
     content: str = Field(description="The full content of version 1. At most 1 MB in UTF-8.")
     dataset_id: str | None = Field(default=None, max_length=36, description="The dataset the artifact binds to.")
     message_id: str | None = Field(default=None, max_length=64, description="The chat message that made it.")
+
+
+# The body of ``PATCH /artifacts/{id}``.
+class ArtifactRenameRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200, description="The new title.")
 
 
 # The body of ``POST /artifacts/{id}/rewrite``.
@@ -63,13 +73,25 @@ class ArtifactUpdateRequest(BaseModel):
 # An artifact with the content of its newest version.
 class ArtifactResponse(BaseModel):
     id: str
-    conversation_id: str
+    conversation_id: str | None = Field(description="The chat that made it. Null after that chat is deleted.")
     kind: str
     title: str
     dataset_id: str | None
     budget_cap_cents: int | None = Field(description="The spend cap in cents. Null until the user sets it.")
     latest_version: int
     content: str
+    created_at: datetime
+    updated_at: datetime
+
+
+# One artifact in the workspace list, with no content.
+class ArtifactSummaryResponse(BaseModel):
+    id: str
+    conversation_id: str | None = Field(description="The chat that made it. Null after that chat is deleted.")
+    conversation_title: str | None = Field(description="The title of that chat.")
+    kind: str
+    title: str
+    latest_version: int
     created_at: datetime
     updated_at: datetime
 
@@ -224,6 +246,7 @@ def create_artifacts_router(*, job_store: Any) -> APIRouter:
             raise _unstorable() from None
         except ArtifactContentTooLargeError:
             raise _too_large() from None
+        autosave_to_library(job_store.engine, user.username, record.id)
         return _artifact(record)
 
     @router.post(
@@ -258,6 +281,7 @@ def create_artifacts_router(*, job_store: Any) -> APIRouter:
             raise _unstorable() from None
         except ArtifactContentTooLargeError:
             raise _too_large() from None
+        autosave_to_library(job_store.engine, user.username, record.id)
         return _artifact(record)
 
     @router.post(
@@ -300,29 +324,30 @@ def create_artifacts_router(*, job_store: Any) -> APIRouter:
             raise DomainError(code, status=422, count=exc.count) from None
         except ArtifactContentTooLargeError:
             raise _too_large() from None
+        autosave_to_library(job_store.engine, user.username, record.id)
         return _artifact(record)
 
     @router.get(
         "/artifacts",
-        response_model=list[ArtifactResponse],
+        response_model=list[ArtifactSummaryResponse],
         operation_id="list_artifacts",
-        summary="List the artifacts of a chat",
+        summary="List the artifacts of the workspace",
+        description=(
+            "List the caller's artifacts from every chat, newest change first, at most "
+            f"{WORKSPACE_LIST_LIMIT}. The list has no content: call get_artifact to read one."
+        ),
         tags=["agent"],
     )
-    def list_artifacts(
-        user: AuthenticatedUserDep,
-        conversation_id: Annotated[str, Query(min_length=1, max_length=36)],
-    ) -> list[ArtifactResponse]:
-        """List the caller's artifacts in one chat, oldest first.
+    def list_artifacts(user: AuthenticatedUserDep) -> list[ArtifactSummaryResponse]:
+        """List the caller's artifacts from every chat, newest change first.
 
         Args:
             user: The caller.
-            conversation_id: The chat.
 
         Returns:
-            The artifacts with their newest content.
+            The artifacts, without content.
         """
-        return [_artifact(record) for record in store.list_for_conversation(user.username, conversation_id)]
+        return [ArtifactSummaryResponse(**asdict(record)) for record in store.list_summaries(user.username)]
 
     @router.get(
         "/artifacts/{artifact_id}",
@@ -399,6 +424,36 @@ def create_artifacts_router(*, job_store: Any) -> APIRouter:
             return _version(store.get_version(user.username, artifact_id, number))
         except ArtifactNotFoundError:
             raise _not_found() from None
+
+    @router.patch(
+        "/artifacts/{artifact_id}",
+        response_model=ArtifactResponse,
+        operation_id="rename_artifact",
+        summary="Rename an artifact",
+        tags=["agent"],
+    )
+    def rename_artifact(artifact_id: str, body: ArtifactRenameRequest, user: AuthenticatedUserDep) -> ArtifactResponse:
+        """Rename one of the caller's artifacts.
+
+        Args:
+            artifact_id: The artifact.
+            body: The new title.
+            user: The caller; must own the artifact.
+
+        Returns:
+            The artifact after the change.
+
+        Raises:
+            DomainError: 404 when not found for the caller; 422 when the title
+                holds a NUL or a lone surrogate.
+        """
+        try:
+            record = store.rename(user.username, artifact_id, body.title)
+        except ArtifactNotFoundError:
+            raise _not_found() from None
+        except ArtifactTextUnstorableError:
+            raise _unstorable() from None
+        return _artifact(record)
 
     @router.delete(
         "/artifacts/{artifact_id}",

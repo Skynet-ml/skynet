@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appUrlFromArgv, appWindowUrl, hostedAppOrigin, LINK_CALLBACK, parseLinkCallback, webDocsUrl } from "../src/main/app-url";
+import { appUrlFromArgv, appWindowUrl, hostedAppOrigin, LINK_CALLBACK, parseLinkCallback, appDocsUrl } from "../src/main/app-url";
 
 describe("parseLinkCallback", () => {
   it("reads the code and the state of an approved link", () => {
@@ -74,26 +74,21 @@ describe("hostedAppOrigin", () => {
   });
 });
 
-describe("webDocsUrl", () => {
+describe("appDocsUrl", () => {
   const app = "http://127.0.0.1:48120";
-  const prod = "https://skynetml.com";
 
-  it("sends the app's docs pages to the web docs", () => {
-    expect(webDocsUrl("http://127.0.0.1:48120/docs", app, prod)).toBe("https://skynetml.com/docs");
-    expect(webDocsUrl("http://127.0.0.1:48120/docs/he/mcp?x=1#setup", app, prod)).toBe("https://skynetml.com/docs/he/mcp?x=1#setup");
-    expect(webDocsUrl("http://localhost:48120/docs/quickstart", app, prod)).toBe("https://skynetml.com/docs/quickstart");
-    expect(webDocsUrl("http://127.0.0.1:48120/docs.md", app, prod)).toBe("https://skynetml.com/docs.md");
-  });
-
-  it("uses the build's docs origin", () => {
-    expect(webDocsUrl("http://127.0.0.1:48120/docs/api", app, "https://staging.skynetml.com")).toBe("https://staging.skynetml.com/docs/api");
+  it("keeps the app's docs pages in the app window", () => {
+    expect(appDocsUrl("http://127.0.0.1:48120/docs", app)).toBe("http://127.0.0.1:48120/docs");
+    expect(appDocsUrl("http://127.0.0.1:48120/docs/he/mcp?x=1#setup", app)).toBe("http://127.0.0.1:48120/docs/he/mcp?x=1#setup");
+    expect(appDocsUrl("http://localhost:48120/docs/quickstart", app)).toBe("http://127.0.0.1:48120/docs/quickstart");
+    expect(appDocsUrl("http://127.0.0.1:48120/docs.md", app)).toBe("http://127.0.0.1:48120/docs.md");
   });
 
   it("leaves other app pages and other origins alone", () => {
-    expect(webDocsUrl("http://127.0.0.1:48120/", app, prod)).toBeNull();
-    expect(webDocsUrl("http://127.0.0.1:48120/docs-search?q=a", app, prod)).toBeNull();
-    expect(webDocsUrl("http://127.0.0.1:48120/runs/docs", app, prod)).toBeNull();
-    expect(webDocsUrl("http://127.0.0.1:48100/docs", app, prod)).toBeNull();
-    expect(webDocsUrl("https://skynetml.com/docs", app, prod)).toBeNull();
+    expect(appDocsUrl("http://127.0.0.1:48120/", app)).toBeNull();
+    expect(appDocsUrl("http://127.0.0.1:48120/docs-search?q=a", app)).toBeNull();
+    expect(appDocsUrl("http://127.0.0.1:48120/runs/docs", app)).toBeNull();
+    expect(appDocsUrl("http://127.0.0.1:48100/docs", app)).toBeNull();
+    expect(appDocsUrl("https://skynetml.com/docs", app)).toBeNull();
   });
 });

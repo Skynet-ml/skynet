@@ -4,8 +4,9 @@ Skynet Mac アプリは、Skynet を自分のコンピューター上で実行�
 
 ## 要件
 
-- Apple シリコン搭載の Mac。Intel 向けのビルドもありますが、Intel ハードウェアではテストされていません。
-- Docker Desktop が起動しており、**Use Rosetta for x86_64/amd64 emulation** がオンになっていること。
+- Apple silicon 搭載で macOS 26 以降の Mac。Intel 向けのビルドはありません。
+- Docker は不要です。アプリには Apple の `container` ランタイムが含まれています。Postgres と各ジョブのサンドボックスを、それぞれ専用の軽量 Linux VM で実行します。管理者パスワードは不要です。
+- 初回起動時のネットワーク接続。アプリは Linux カーネルと Postgres のイメージをダウンロードします。
 - サインイン済みのコーディング CLI が 1 つあること。
   - Claude Code (`claude`) 2.1.226 以降、または
   - Codex (`codex`) 0.160.0 以降。
@@ -44,33 +45,52 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 4. **Applications** から Skynet を開きます。
 
 > [!NOTE]
-> 初回起動には数分かかります。アプリはローカルのサンドボックスイメージをビルドし、データベースを準備します。
+> 初回起動には数分かかります。アプリは Linux カーネルと Postgres のイメージをダウンロードし、サンドボックスのイメージを読み込み、Python パッケージをインストールします。
 
 ## 起動時の処理
 
 アプリは次の手順を順番に行います。
 
-1. Docker と CLI を見つけられるように、ログインシェルから `PATH` を読み取ります。
-2. Docker とコーディング CLI をチェックします。
-3. Docker 内でローカルの Postgres データベースを起動します。
-4. `linux/amd64` 向けのサンドボックスイメージ `skynet-local-sandbox` をビルドします。Docker はこれを Rosetta 上で実行します。
+1. ログインシェルから `PATH` を読み取り、CLI を見つけます。
+2. macOS を確認し、同梱の Apple `container` ランタイムを起動します。次に、コーディング CLI を確認します。
+3. ローカルの Postgres データベースを専用の Linux VM で起動します。
+4. 同梱のサンドボックスイメージ `skynet-local-sandbox` を読み込みます。各ジョブはそれぞれ専用の Linux VM で実行されます。
 5. データベースのスキーマを更新します。
 6. ローカルの API とウェブアプリを起動し、ウィンドウにウェブアプリを表示します。
 
 ### オンボーディングのチェック
 
-アプリには、**Docker**、**Coding CLI**、**Signed in**、**Usage limit**、**Local services**、**Account** のチェックの一覧が表示されます。チェックに失敗すると、アプリは対処方法を示す画面を表示します。
+アプリには、**Container runtime**、**Coding CLI**、**Signed in**、**Usage limit**、**Local services**、**Account** のチェックの一覧が表示されます。チェックに失敗すると、アプリは対処方法を示す画面を表示します。
 
-| 画面                       | 対処方法                                                                   |
-| -------------------------- | -------------------------------------------------------------------------- |
-| **Install Docker Desktop** | Docker Desktop をインストールします。                                      |
-| **Start Docker**           | Docker Desktop を起動します。                                              |
-| **Install a coding CLI**   | Claude Code または Codex をインストールします。                            |
-| **Update your coding CLI** | CLI を上記の最小バージョンに更新します。                                   |
-| **Sign in to your CLI**    | ターミナルで CLI にサインインします。                                      |
-| **Usage limit reached**    | リセット時刻まで待ちます。リセット後、新しいジョブを再び開始できます。     |
+| 画面                             | 対処方法                                                                        |
+| -------------------------------- | ------------------------------------------------------------------------------- |
+| **Update macOS**                 | macOS 26 以降にアップデートします。                                             |
+| **Start the container runtime**  | ネットワーク接続を確認します。初回起動では Linux カーネルをダウンロードします。 |
+| **The sandbox image is missing** | アプリの完全なビルドをインストールします。                                      |
+| **Install a coding CLI**         | Claude Code または Codex をインストールします。                                 |
+| **Update your coding CLI**       | CLI を上記の最小バージョンに更新します。                                        |
+| **Sign in to your CLI**          | ターミナルで CLI にサインインします。                                           |
+| **Usage limit reached**          | リセット時刻まで待ちます。リセット後、新しいジョブを再び開始できます。          |
 
 問題を修正したら、**Check again** をクリックします。ログファイルを見るには、**Open logs** をクリックします。**Usage limit reached** 画面では、**Open Skynet anyway** をクリックできます。
+
+## Docker からデータを移行する
+
+以前のビルドでは、データベースを Docker に保存していました。新しいビルドの初回起動時に、アプリはそのデータを 1 回だけコピーします。Docker 内のデータは変更しません。
+
+- Docker が動作していて以前のデータベースがある場合、アプリはデータを新しいデータベースにコピーします。
+- Docker が停止しているか、インストールされていない場合、アプリはお知らせを表示します。データをコピーするには、Docker Desktop を起動してから **Try again** をクリックします。空のデータベースで始めるには、Docker を停止したまま **Try again** をクリックします。
+- コピーに失敗した場合は、問題を修正して **Try again** をクリックします。または **Start without old data** をクリックします。古いデータは Docker に残ります。
+
+空のデータベースで始めた場合、後で Docker が動作している状態で起動すると **Choose your database** 画面が表示されます。
+
+- **Keep the current database** は、今使っているデータベースを残します。
+- **Replace with the earlier data** は、それを Docker のデータで置き換えます。
+
+置き換えの前に、アプリは現在のデータベースのバックアップを `~/Library/Application Support/Skynet` 内の `backups/` フォルダーに保存します。置き換えに失敗した場合、アプリはバックアップを元に戻します。置き換えの途中でアプリが停止した場合、次回の起動時にバックアップを元に戻します。
+
+> [!NOTE]
+> コピーの後、`docker volume rm skynet-local-pgdata` で古いデータを削除できます。その後、Docker Desktop をアンインストールできます。
 
 ## ローカルでの実行
 
@@ -140,11 +160,10 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 | ------------ | ---------------- |
 | API          | 48100〜48119     |
 | ウェブアプリ | 48120〜48139     |
-| Postgres     | 48140〜48159     |
 
 アプリはデータを `~/Library/Application Support/Skynet` に保存します。`logs/` フォルダーには、`desktop.log`、`api.log`、`frontend.log`、`migrate.log`、`sandbox-build.log` があります。
 
-アプリを終了すると、ウェブアプリ、API、Postgres、すべてのジョブコンテナーが停止します。
+アプリを終了すると、Web アプリ、API、Postgres、すべてのジョブのサンドボックス VM が停止します。
 
 ### アプリをリセットする
 
@@ -154,8 +173,9 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 まずアプリを終了します。次に、以下を実行します。
 
 ```bash
-docker volume rm skynet-local-pgdata
+/Applications/Skynet.app/Contents/Resources/container/bin/container volume delete skynet-local-pgdata
 rm -rf ~/Library/Application\ Support/Skynet
+find ~ -maxdepth 1 -name '.skynet-pg-*' -exec rm -rf {} +
 ```
 
 ## 次のステップ

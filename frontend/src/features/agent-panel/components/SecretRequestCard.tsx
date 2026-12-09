@@ -4,6 +4,7 @@ import * as React from "react";
 
 import { listSavedSecrets, saveSecret } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { secretHostMatches } from "@/shared/lib/secret-hosts";
 import { cn } from "@/shared/lib/utils";
 import { CircleNotch, Key } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -34,7 +35,7 @@ export function SecretRequestCard({ payload, onResolve, className }: SecretReque
   // The saved value may be kept only when the user already approved this
   // host for it; a new host needs the value typed again with the host shown.
   // A request with no host (SKY-994) adds no host, so any saved value fits.
-  const alreadySaved = storedHosts !== null && (!host || storedHosts.includes(host));
+  const alreadySaved = storedHosts !== null && (!host || storedHosts.some((entry) => secretHostMatches(host, entry)));
   const withHost = (hosts: string[] | null) => [...new Set([...(hosts ?? []), ...(host ? [host] : [])])];
 
   React.useEffect(() => {

@@ -692,6 +692,7 @@ def workspace_tools(
     setup_secrets: Callable[[], list[SetupSecret]] | None = None,
     attachments: AttachmentLoader | None = None,
     shell: list[FolderWorkspace | str] | None = None,
+    movable: bool = False,
 ) -> list[dspy.Tool]:
     """Build the tools that read the repository and write the run's files.
 
@@ -716,16 +717,21 @@ def workspace_tools(
         shell: Holds the turn's :func:`open_folder_shell` result once the
             copy opens; a caller that opens the copy first puts its result
             here, and the shell tools use it.
+        movable: A plain chat whose agent can set its environment this turn;
+            it gets the read tools before it has a source.
 
     Returns:
         The four tools, unwrapped, on the Metric and Check screens, plus
         :data:`FOLDER_SHELL_TOOLS` for a local-folder run in the Mac app;
-        only the two read tools on the Repository screen; empty on any
-        other screen.
+        only the two read tools on the Repository screen and in a plain
+        chat bound to a folder or repository; empty otherwise.
     """
     # The Check screen fixes metric.py after a failed check, and only these tools write it.
     # The Repository screen reads the code it describes, and writes nothing (SKY-756).
-    if state.get("wizard_screen") not in ("metric", "check", "artifact"):
+    screen = state.get("wizard_screen")
+    # A plain chat reads the folder or repository it is bound to, and writes nothing.
+    bound = bool(state.get("repo_path") or state.get("repository"))
+    if screen not in ("metric", "check", "artifact") and not (screen is None and (bound or movable)):
         return []
     opened: list[tuple[RepoBrowser | None, str]] = []
     # The source ``opened`` holds, so a source set during the turn opens anew.
@@ -764,7 +770,12 @@ def workspace_tools(
         """
         async with lock:
             current = read_state()
-            source = (current.get("repository"), current.get("repo_branch"))
+            source = (
+                current.get("repo_provider"),
+                current.get("repository"),
+                current.get("repo_path"),
+                current.get("repo_branch"),
+            )
             if opened_for != [source]:
                 if opened and opened[0][0] is not None:
                     reads_spent[0] = opened[0][0]._reads
@@ -798,20 +809,21 @@ def workspace_tools(
             return await browse(RepoBrowser.overview)
         return await browse(lambda browser: browser.list_repo_folder(clean))
 
-    async def read_repo_file(path: str) -> RepoRead:
-        """Read one file of the repository with line numbers.
+    async def read_repo_file(path: str, start_line: int = 1) -> RepoRead:
+        """Read one part of one file of the repository with line numbers.
 
         Args:
             path: File path as the tree shows it.
+            start_line: The first line of the part, counted from 1.
 
         Returns:
             The text with line numbers, or ``{"error": ...}`` for a missing file,
-            a file the draft deletes, the read limit, a failed read, or a
-            repository that cannot open.
+            a missing line, a file the draft deletes, the read limit, a failed
+            read, or a repository that cannot open.
         """
         if (gone := deleted_error(path.strip().strip("/"))) is not None:
             return gone
-        return await browse(lambda browser: browser.read_repo_file(path))
+        return await browse(lambda browser: browser.read_repo_file(path, start_line))
 
     def target(path: str) -> tuple[str, str | None] | str:
         """Check one path the agent names and find where its text lives.
@@ -1362,14 +1374,17 @@ def workspace_tools(
             read_repo_file,
             name=READ_REPO_TOOL,
             desc=(
-                f"Read one file of the run's {noun}, with line numbers. Long files come back cut. Reads "
-                "count toward the turn's read limit."
+                f"Read one file of the run's {noun}, with line numbers. A long file comes back one part at a "
+                "time: the cut note names the start_line of the next part. Reads count toward the turn's read limit."
             ),
-            arg_desc={"path": f"File path inside the {noun}, exactly as the tree shows it."},
+            arg_desc={
+                "path": f"File path inside the {noun}, exactly as the tree shows it.",
+                "start_line": "The first line to return, counted from 1. Leave it out to read from the top.",
+            },
         ),
     ]
     # The Repository agent described a repository it never read, so it reads; it writes nothing (SKY-756).
-    if state.get("wizard_screen") == "artifact":
+    if screen in ("artifact", None):
         return reads
     return [
         *reads,

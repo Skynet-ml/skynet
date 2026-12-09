@@ -31,8 +31,7 @@ def upgrade() -> None:
     if op.get_bind().dialect.name != "postgresql":
         return
     op.execute(
-        "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS "
-        "accumulated_runtime_seconds DOUBLE PRECISION NOT NULL DEFAULT 0"
+        "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS accumulated_runtime_seconds DOUBLE PRECISION NOT NULL DEFAULT 0"
     )
 
 

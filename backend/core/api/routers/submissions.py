@@ -32,8 +32,11 @@ from ...billing.budgets import BudgetError, BudgetService
 from ...billing.byok_bridge import byok_upstream_routable
 from ...billing.byok_upstreams import UPSTREAMS, byok_model_prefix, resolve_upstream, validate_byok_novelty
 from ...billing.byok_vault import ProviderKeyView, account_byok_only, safe_connection_params
+from ...billing.host_agent import priced_host_slug
 from ...billing.model_gateway import SHINKA_EMBEDDING_MODEL
+from ...billing.openrouter_prices import TokenPrices
 from ...billing.operation_pricing import UnpricedOperationError
+from ...billing.pricing import list_token_prices, save_run_prices
 from ...billing.protected_credentials import ProtectedCredentialVault, protect_execution_credentials
 from ...config import settings
 from ...constants import (
@@ -60,12 +63,11 @@ from ...constants import (
     PAYLOAD_OVERVIEW_USERNAME,
     TOKEN_SOURCE_BYOK,
     TOKEN_SOURCE_MANAGED,
+    TOKEN_SOURCE_SUBSCRIPTION,
 )
 from ...exceptions import ServiceError
 from ...i18n_keys import I18nKey
-from ...local import plan_share
-from ...local.calibration_state import IN_PROGRESS_KEY, blocks_work
-from ...local.cli_quota import quota_age, read_cli_quotas
+from ...local.cli_catalog import current_cli_slug, parse_subscription_model_id
 from ...local.picked_folders import is_picked
 from ...models import (
     FEEDBACK_OPTIMIZERS,
@@ -91,8 +93,9 @@ from ...models.common import ModelConfig, OptimizationType
 from ...models.unified import METRIC_SIGNATURE, RUN_ENTRY
 from ...sandbox.bridge import default_provider
 from ...service_gateway.agents.folder_workspace import close_workspace
-from ...service_gateway.optimization.blackbox.registry import ENGINES
+from ...service_gateway.optimization.blackbox.loop_tools import HARNESS_STEP_ENGINES
 from ...service_gateway.optimization.blackbox.service import engine_catalog, validate_blackbox_payload
+from ...service_gateway.optimization.blackbox.upstream import AUTO_ENGINES
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
 from ...storage.models import AgentConversationModel, JobModel
 from ...storage.preflights import PreflightStore, setup_seed
@@ -121,9 +124,6 @@ logger = logging.getLogger(__name__)
 # Repository runs keep the legacy black-box family, which the preflight and
 # worker still read.
 _BLACKBOX_WORKFLOW = "anything"
-# Twice the 30-second quota cache time. An older good reading is the fallback
-# that a failed read serves, not a reading of the plan now.
-_PLAN_READING_MAX_AGE_SECONDS = 60.0
 
 
 class SubmissionInProgressError(DomainError):
@@ -138,46 +138,110 @@ class SubmissionInProgressError(DomainError):
         super().__init__("budget.pending", status=409)
 
 
-def _check_plan_shares(payload) -> dict[str, dict[str, Any]] | None:
-    """Refuse a plan share that names a missing limit or asks for more than its limit has left.
+def _snapshot_run_prices(payload, job_store, model_configs: list[ModelConfig]) -> dict[str, TokenPrices]:
+    """Read the list prices of a local run's subscription models at submit.
 
-    Plan shares limit the user's CLI subscriptions, which only a local run
-    uses, so another run drops them.
+    The run's meter reads this snapshot, so it needs no network during the
+    run and the prices do not move under a running budget (SKY-1144).
 
     Args:
-        payload: The repository request; its ``plan_shares`` may be cleared.
+        payload: The repository request. With an attached budget, that
+            budget sets the limit; otherwise ``max_cost_cents`` ``None``
+            means no limit.
+        job_store: Storage whose engine owns the attached budget.
+        model_configs: Executable configs with normalized per-model sources.
 
     Returns:
-        The quotas read now, the run's start readings, or ``None`` when the
-        run has no plan share. A good reading older than
-        ``_PLAN_READING_MAX_AGE_SECONDS`` is left out.
+        The list prices of each priced subscription model, and of the model
+        that host proposer turns bill, keyed by the slug its CLI runs. Empty
+        outside local mode.
 
     Raises:
-        DomainError: 422 ``budget.plan_share_limit_missing`` naming the CLI and
-            the limit, or 422 ``budget.plan_share_above_remainder`` naming the
-            CLI, the limit and the percent left.
+        DomainError: 422 ``budget.model_price_unknown`` naming the model, when
+            a capped run uses a subscription model, or a host proposer model,
+            with no known price. An uncapped run is never refused.
     """
     if not settings.local_mode:
-        payload.plan_shares = None
-    if not payload.plan_shares:
-        return None
-    # A failed read serves the last good quota for up to 15 minutes. That old
-    # reading is no fair remainder check and no start reading, so it counts as
-    # no reading: the run is not refused, and the meter takes a later baseline.
-    quotas = {
-        cli: quota
-        for cli, quota in read_cli_quotas(settings).items()
-        if quota.get("status") != "ok"
-        or ((age := quota_age(cli, quota)) is not None and age <= _PLAN_READING_MAX_AGE_SECONDS)
-    }
-    shares = [share.model_dump() for share in payload.plan_shares]
-    missing = plan_share.share_limit_missing(shares, quotas)
-    if missing is not None:
-        raise DomainError("budget.plan_share_limit_missing", status=422, **missing)
-    refused = plan_share.share_above_remainder(shares, quotas)
-    if refused is not None:
-        raise DomainError("budget.plan_share_above_remainder", status=422, **refused)
-    return quotas
+        return {}
+    slugs: list[str] = []
+    for config in model_configs:
+        if config.token_source != TOKEN_SOURCE_SUBSCRIPTION or config.cli_provider is None:
+            continue
+        # The same CLI and slug that the run's subscription route reads.
+        name = config.name.strip("/").removeprefix("openrouter/")
+        cli, slug = parse_subscription_model_id(name) or (config.cli_provider, name)
+        slug = current_cli_slug(cli, slug) or slug
+        if slug not in slugs:
+            slugs.append(slug)
+    host_cli = getattr(getattr(payload, "proposer", None), "host_cli", None)
+    if host_cli is not None:
+        # Host turns bill this slug, which can be the CLI's default when the CLI does not know the reflection model.
+        slug = priced_host_slug(host_cli, payload.reflection_model_settings.normalized_identifier())
+        if slug not in slugs:
+            slugs.append(slug)
+    if not slugs:
+        return {}
+    capped = _run_is_capped(payload, job_store)
+    prices = list_token_prices(slugs, retry=capped)
+    missing = next((slug for slug in slugs if slug not in prices), None)
+    if capped and missing is not None:
+        raise DomainError(I18nKey.BUDGET_MODEL_PRICE_UNKNOWN, status=422, model=missing)
+    return prices
+
+
+def run_budget_uncapped(max_cost_cents: int | None) -> bool:
+    """Tell whether a new run budget has no limit.
+
+    Only a local run may go without a limit, and only when it asks for none
+    (SKY-1144). Every path that creates a run budget uses this rule, so a
+    budget that a preflight made and a submit reuses has the same flag.
+
+    Args:
+        max_cost_cents: The request's limit, or ``None`` for no limit.
+
+    Returns:
+        True for a local run with no ``max_cost_cents``.
+    """
+    return settings.local_mode and max_cost_cents is None
+
+
+def takes_no_lease(reflection_source: str | None, run_source: str | None) -> bool:
+    """Tell whether a run's loop takes no lease, so the limit needs no room for one.
+
+    The loop resolves the reflection model's source the same way: its own source, else the run's
+    (``loop_host``). A local subscription run settles each call on its budget at list price, with no
+    lease and no wallet money, so a limit under one lease is valid for it (SKY-1144).
+
+    Args:
+        reflection_source: The reflection model config's own ``token_source``, or ``None``.
+        run_source: The run's ``token_source``.
+
+    Returns:
+        True for a local-mode run whose reflection model is a subscription model.
+    """
+    return settings.local_mode and (reflection_source or run_source) == TOKEN_SOURCE_SUBSCRIPTION
+
+
+def _run_is_capped(payload, job_store) -> bool:
+    """Tell whether a run has a spending limit.
+
+    An attached budget's own flag decides, because the wizard's "no limit"
+    budget can arrive with a ``max_cost_cents`` from the form.
+
+    Args:
+        payload: The repository request.
+        job_store: Storage whose engine owns the attached budget.
+
+    Returns:
+        False for an uncapped budget, or for no budget and no ``max_cost_cents``.
+    """
+    if payload.execution_budget_id is None:
+        return payload.max_cost_cents is not None
+    try:
+        budget = BudgetService(engine=job_store.engine).get(payload.execution_budget_id, payload.username)
+    except BudgetError as error:
+        raise budget_http_error(error) from error
+    return not budget.uncapped
 
 
 def _ensure_api_budget(
@@ -217,14 +281,15 @@ def _ensure_api_budget(
         # The account's choice applies only to a new budget; a replay keeps its stored flag.
         counts_setup = budget is None and (setup_in_total or not bills_setup_from_wallet(engine, user.username))
         if budget is None and settings.local_mode:
-            # Local mode charges no managed spend or platform fee, so the
-            # budget only records usage and never stops the run.
+            # Local mode charges no wallet, so it needs no balance check. The
+            # limit counts the run's calls at API list price and stops the run
+            # there; no limit means an uncapped budget (SKY-1144).
             total = payload.max_cost_cents or max(1, min(settings.local_grant_cents, MAX_CENTS))
             budget = service.create(
                 user.username,
                 total,
                 idempotency_key=budget_creation_key,
-                uncapped=True,
+                uncapped=run_budget_uncapped(payload.max_cost_cents),
                 setup_in_total=counts_setup,
             )
         elif budget is None:
@@ -321,7 +386,9 @@ def _protected_submission(payload, job_store, workflow: str, *, from_balance: bo
             if settings.local_mode
             else StripeBillingService(engine=job_store.engine).spendable_cents(payload.username)
         )
-        if not budget.uncapped:
+        if not budget.uncapped and not takes_no_lease(
+            payload.reflection_model_settings.token_source, payload.token_source
+        ):
             spent = int(budget.limit_spent_cents * CENT_SCALE)
             require_funded_lease(budget.total_cents, spendable, spent_units=spent, from_balance=from_balance)
         elif spendable is not None:
@@ -931,14 +998,17 @@ def _optimizer_option(
     available = True
     reason: str | None = None
     native_proposer = False
+    # The flag tells the wizard that the run takes a proposer, harness and commands. GEPA and Best-of-N take them
+    # since they run harness steps (SKY-1090), though their registry entry does not require a proposer (SKY-1119).
     if family == "auto":
         available = catalog.auto_available
         reason = catalog.auto_unavailable_reason
+        native_proposer = HARNESS_STEP_ENGINES.issuperset(AUTO_ENGINES)
     elif family == "blackbox":
         engine = next((entry for entry in catalog.engines if entry.id == resolved), None)
         available = engine is not None and engine.available
         reason = engine.unavailable_reason if engine is not None else None
-        native_proposer = ENGINES[resolved].requires_proposer if resolved in ENGINES else False
+        native_proposer = resolved in HARNESS_STEP_ENGINES
     return OptimizerOption(
         id=resolved,
         family=family,
@@ -1040,15 +1110,13 @@ def submit_repo_payload(
                 )
                 return cached
 
-    if blocks_work(settings):
-        raise DomainError(IN_PROGRESS_KEY, status=409)
     _enforce_submission_admission(job_store, payload.username)
 
     _requested_source = payload.token_source
     _model_configs, _token_sources_by_model = normalize_model_token_sources(payload)
     fill_proposer_host_cli(job_store, payload.username, payload)
     enforce_local_mode_sources(payload, _requested_source, _model_configs)
-    plan_quotas = _check_plan_shares(payload)
+    run_prices = _snapshot_run_prices(payload, job_store, _model_configs)
     # The BYOK gate runs before the balance gate, so a BYOK-only account that
     # picks a managed model gets the BYOK refusal, not an insufficient-funds one (SKY-960).
     _admit_byok_models(
@@ -1095,17 +1163,10 @@ def submit_repo_payload(
     enforce_job_quota(job_store, payload.username)
     enforce_storage_quota(job_store, payload.username, incoming_bytes=json_byte_size(payload_dump))
 
+    # The run's meter reads the snapshot from its first call, so it is saved before the job can start.
+    if run_prices:
+        save_run_prices(settings.local_state_dir, str(payload.execution_budget_id), run_prices)
     _create_submission_job(job_store, optimization_id, payload, normalized_key, verified)
-    # Only after the job row exists: a submit that fails earlier leaves no
-    # shares, so a retry on the same budget id stores its own shares.
-    if plan_quotas is not None and payload.plan_shares:
-        plan_share.register_run(
-            settings,
-            str(payload.execution_budget_id),
-            [share.model_dump() for share in payload.plan_shares],
-            plan_quotas,
-            [(config.cli_provider, config.normalized_identifier()) for config in _model_configs if config.cli_provider],
-        )
     if conversation_id is not None:
         _bind_setup_chat(job_store, optimization_id, payload.username, conversation_id)
         # The run has its own copy of the files now, so the setup chat's folder copy (SKY-997) goes.

@@ -15,7 +15,7 @@ interface TrustToggleProps {
   onCycle: () => void;
   className?: string;
   /** Borderless variant for the composer's control row, as tall as the
-   *  composer's other buttons. It shows the icon and the mode name. */
+   *  composer's other buttons. */
   plain?: boolean;
 }
 
@@ -52,8 +52,8 @@ export function TrustToggle({ mode, onCycle, className, plain }: TrustToggleProp
             })}
             className={cn(
               plain
-                ? "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs"
-                : "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[0.6875rem]",
+                ? "inline-flex size-9 shrink-0 items-center justify-center rounded-lg"
+                : "inline-flex items-center justify-center rounded-md border px-1.5 py-1",
               "min-h-[44px] transition-all duration-150 hover:bg-accent/60 active:scale-[0.97] cursor-pointer md:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]",
               className,
             )}
@@ -67,8 +67,8 @@ export function TrustToggle({ mode, onCycle, className, plain }: TrustToggleProp
                   }
             }
           >
+            {/* Only the icon shows; the name is in the aria-label and the tooltip. */}
             <Icon className={plain ? "size-4" : "size-3"} aria-hidden="true" />
-            <span className="font-medium leading-none">{label}</span>
           </button>
         </TooltipTrigger>
         <TooltipContent side="top" className="w-max max-w-[min(20rem,var(--radix-tooltip-content-available-width))] px-2 py-1.5 text-start text-wrap font-normal">

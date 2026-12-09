@@ -3,8 +3,8 @@
 Protected jobs enter one parent-owned sandbox before the optimizer starts.
 Scorer and agent commands then use private workspaces inside that boundary so
 they do not create duplicate managed-sandbox charges. Every managed runtime is
-the :class:`AsyncBridgeRuntime` over a ``core.sandbox`` provider: Docker in
-local mode, Vercel everywhere else. :class:`LocalSubprocessRuntime` remains an
+the :class:`AsyncBridgeRuntime` over a ``core.sandbox`` provider: Docker or
+Apple container in local mode, Vercel everywhere else. :class:`LocalSubprocessRuntime` remains an
 explicit test adapter.
 """
 
@@ -23,6 +23,7 @@ from ....config import Settings
 from ....exceptions import ServiceError
 from ....i18n import t
 from . import sandbox_runtime as _sandbox_runtime
+from .container_sandbox import container_sandbox_unavailable_reason
 
 # Re-exported: the scorer, agent and native runtimes and their tests import these names from here.
 from .sandbox_contract import (
@@ -256,6 +257,20 @@ def _probe_docker(settings: Settings) -> str | None:
     return None
 
 
+def local_sandbox_unavailable_reason(settings: Settings) -> str | None:
+    """Explain why the local sandbox provider cannot start boxes, or return ``None``.
+
+    Args:
+        settings: The backend settings with the local provider.
+
+    Returns:
+        A user-facing reason, or ``None`` when local boxes can start.
+    """
+    if settings.local_sandbox_provider == "apple_container":
+        return container_sandbox_unavailable_reason(settings)
+    return docker_sandbox_unavailable_reason(settings)
+
+
 def sandbox_unavailable_reason(settings: Settings) -> str | None:
     """Explain why this deployment cannot create agent sandboxes, or return ``None``.
 
@@ -268,7 +283,7 @@ def sandbox_unavailable_reason(settings: Settings) -> str | None:
     if current_sandbox_runtime() is not None:
         return None
     if settings.local_mode:
-        return docker_sandbox_unavailable_reason(settings)
+        return local_sandbox_unavailable_reason(settings)
     if vercel_sandbox is None:
         logger.info("Agent sandboxes unavailable: the vercel-sandbox package is not installed.")
         return _PACKAGE_MISSING
@@ -281,8 +296,9 @@ def sandbox_unavailable_reason(settings: Settings) -> str | None:
 def sandbox_runtime_from_settings(settings: Settings) -> SandboxRuntime | None:
     """Build the deployment's runtime from settings, or return ``None`` when unconfigured.
 
-    Local mode opens the ``core.sandbox`` Docker provider through the sync
-    bridge; every other deployment opens the Vercel provider the same way.
+    Local mode opens the ``core.sandbox`` Docker or Apple container provider
+    through the sync bridge; every other deployment opens the Vercel provider
+    the same way.
 
     Args:
         settings: The backend settings.
@@ -297,6 +313,10 @@ def sandbox_runtime_from_settings(settings: Settings) -> SandboxRuntime | None:
         return current_sandbox_runtime()
     if sandbox_unavailable_reason(settings) is not None:
         return None
+    if settings.local_mode and settings.local_sandbox_provider == "apple_container":
+        return AsyncBridgeRuntime(
+            "apple_container", image=settings.local_sandbox_image or None, container_bin=settings.container_bin
+        )
     if settings.local_mode:
         return AsyncBridgeRuntime("docker", image=settings.local_sandbox_image or None, docker_bin=settings.docker_bin)
     return AsyncBridgeRuntime("vercel")

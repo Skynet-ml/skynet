@@ -75,7 +75,12 @@ const { AgenticIde } = await import("./AgenticIde");
 const { DiffView, FileTree } = await import("./review/parts");
 const { buildTree, diffLines, statusOf } = await import("./review/lib");
 const { lineCommentId } = await import("@/shared/ui/agent/line-comments");
-const { WizardStateProvider, useWizardStateOptional } = await import("@/features/agent-panel");
+const {
+  GeneralistPanelProvider,
+  WizardStateProvider,
+  useGeneralistPanelStateOptional,
+  useWizardStateOptional,
+} = await import("@/features/agent-panel");
 const { SessionProvider } = await import("next-auth/react");
 
 after(() => dom.window.close());
@@ -104,7 +109,6 @@ function props(extra: Partial<Props> = {}): Props {
     onEdit: noop,
     onOpenFile: noop,
     comments: [],
-    onHide: noop,
     ...extra,
   };
 }
@@ -163,49 +167,40 @@ void test("the pane opens by itself on the draft's first change, on that change"
       onWrite={noop}
     />,
   );
-  const pane = ide.container.querySelector<HTMLElement>('section[aria-label="Changes"]')!;
+  const pane = ide.container.querySelector<HTMLElement>('section[aria-label="Pane"]')!;
   assert.equal(pane.hasAttribute("inert"), false, "the pane is open");
   assert.ok(header(pane, "a.py"), "the change shows its diff");
   await ide.unmount();
 });
 
-void test("Ctrl+Alt+B toggles the pane, and AltGr+B types its character", async () => {
-  const ide = await mount(
-    <AgenticIde
-      chat={<div />}
-      texts={{ "a.py": "x = 1\n" }}
-      repo={null}
-      busy={false}
-      onWrite={noop}
-    />,
+void test("each saved chat keeps its own pane state, and a chat seen first starts closed", async () => {
+  function Chat({ id }: { id: string }) {
+    const report = useGeneralistPanelStateOptional()?.reportChats;
+    React.useEffect(() => report?.(id, new Set(), new Set()), [report, id]);
+    return null;
+  }
+  // The chat page mounts the IDE after the panel reports the chat.
+  const at = (id: string, texts: Record<string, string> | null, busy = false) => (
+    <GeneralistPanelProvider>
+      <Chat id={id} />
+      {texts && (
+        <AgenticIde chat={<div />} texts={texts} repo={null} busy={busy} onWrite={noop} />
+      )}
+    </GeneralistPanelProvider>
   );
-  const pane = ide.container.querySelector<HTMLElement>('section[aria-label="Changes"]')!;
-  const press = async (altGraph: boolean) => {
-    const e = new dom.window.KeyboardEvent("keydown", {
-      code: "KeyB",
-      key: "b",
-      ctrlKey: true,
-      altKey: true,
-      bubbles: true,
-      cancelable: true,
-    });
-    Object.defineProperty(e, "getModifierState", {
-      value: (key: string) => altGraph && key === "AltGraph",
-    });
-    await React.act(async () => {
-      dom.window.dispatchEvent(e);
-    });
-    return e.defaultPrevented;
-  };
-  assert.equal(pane.hasAttribute("inert"), false, "the pane is open");
-
-  assert.equal(await press(true), false, "AltGr+B keeps its character");
-  assert.equal(pane.hasAttribute("inert"), false, "AltGr+B leaves the pane open");
-
-  assert.equal(await press(false), true);
-  assert.equal(pane.hasAttribute("inert"), true, "Ctrl+Alt+B hides the pane");
-  assert.equal(await press(false), true);
-  assert.equal(pane.hasAttribute("inert"), false, "Ctrl+Alt+B shows the pane again");
+  const open = (root: ParentNode) =>
+    !root.querySelector<HTMLElement>('section[aria-label="Pane"]')!.hasAttribute("inert");
+  const draft = { "a.py": "x = 1\n" };
+  const ide = await mount(at("hosted:pane-a", null));
+  await ide.render(at("hosted:pane-a", draft));
+  assert.equal(open(ide.container), false, "a draft that already had changes does not open the pane");
+  await ide.render(at("hosted:pane-a", draft, true));
+  await ide.render(at("hosted:pane-a", { ...draft, "b.py": "y = 2\n" }));
+  assert.equal(open(ide.container), true, "the agent's turn opens the pane");
+  await ide.render(at("hosted:pane-b", draft));
+  assert.equal(open(ide.container), false, "another chat starts closed");
+  await ide.render(at("hosted:pane-a", draft));
+  assert.equal(open(ide.container), true, "the first chat keeps its open pane");
   await ide.unmount();
 });
 
@@ -364,17 +359,10 @@ void test("a focus request opens that file", async () => {
   await pane.render(<ReviewPane {...base} request={{ path: "src/b.py", paths: ["src/b.py"] }} />);
   assert.equal(row().getAttribute("aria-current"), "true");
 
-  // An unchanged file has no diff, so it opens in its own tab.
+  // An unchanged file has no diff, so it opens in its editor.
   await pane.render(<ReviewPane {...base} request={{ path: "README.md" }} />);
-  const tab = [...pane.container.querySelectorAll('[role="tab"]')].find(
-    (t) => t.getAttribute("aria-selected") === "true",
-  )!;
-  assert.equal(tab.parentElement?.getAttribute("title"), "README.md");
-  // The tab names the panel, and the panel names the selected tab.
-  const panel = pane.container.querySelector('[role="tabpanel"]')!;
-  assert.equal(tab.getAttribute("aria-controls"), panel.id);
-  assert.equal(panel.getAttribute("aria-labelledby"), tab.id);
-  assert.equal(tab.querySelector("button"), null);
+  assert.equal(header(pane.container, "src/a.py"), null, "the diff list gives way to the file");
+  assert.ok(pane.container.textContent?.includes("Hi"));
   assert.deepEqual(opened, ["README.md"]);
   await pane.unmount();
 });
@@ -468,35 +456,6 @@ void test("a queued comment opens the pane at its line", async () => {
   await ide.unmount();
 });
 
-void test("Ctrl+Alt+B does nothing while the IDE is off screen", async () => {
-  const ide = await mount(
-    <AgenticIde
-      chat={<div />}
-      texts={{ "a.py": "x = 1\n" }}
-      repo={null}
-      busy={false}
-      onWrite={noop}
-    />,
-  );
-  const pane = ide.container.querySelector<HTMLElement>('section[aria-label="Changes"]')!;
-  // jsdom does not lay out, so the hidden step reports itself unseen here.
-  (ide.container.firstElementChild as HTMLElement).checkVisibility = () => false;
-  const e = new dom.window.KeyboardEvent("keydown", {
-    code: "KeyB",
-    key: "b",
-    ctrlKey: true,
-    altKey: true,
-    bubbles: true,
-    cancelable: true,
-  });
-  await React.act(async () => {
-    dom.window.dispatchEvent(e);
-  });
-  assert.equal(e.defaultPrevented, false, "the key keeps its default");
-  assert.equal(pane.hasAttribute("inert"), false, "the pane stays open");
-  await ide.unmount();
-});
-
 void test("the chat floats only while the IDE docks it", async () => {
   let state: ReturnType<typeof useWizardStateOptional>;
   function Probe() {
@@ -519,7 +478,15 @@ void test("the chat floats only while the IDE docks it", async () => {
   );
   const view = await mount(ide(<div />));
   await click(byLabel(view.container, "Enter full view")[0]!);
+  // The chat column eases shut first; the full view starts when its width ease ends.
+  assert.equal(state!.chatFloat, null, "the chat stays docked while its column eases shut");
+  const column = view.container.querySelector('section[aria-label="Chat"]')!;
+  assert.equal((column as HTMLElement).style.width, "0%", "the column eases to no width");
+  await React.act(async () => {
+    column.dispatchEvent(new dom.window.Event("transitionend", { bubbles: true }));
+  });
   assert.ok(state!.chatFloat, "the full view floats the docked chat");
+  assert.equal((state! as ReturnType<typeof useWizardStateOptional>)?.chatFloat?.expanded, false, "the floating chat starts as the composer only");
 
   // The wizard left the step: it keeps the IDE mounted, and the chat docks elsewhere.
   await view.render(ide(null));
@@ -624,10 +591,11 @@ void test("Next and Previous change step through a file's changes and wrap", asy
   await pane.unmount();
 });
 
-const selectedTab = (root: ParentNode) =>
-  [...root.querySelectorAll('[role="tab"]')].find(
-    (t) => t.getAttribute("aria-selected") === "true",
-  );
+// A file tab in the pane's strip names its file by its full path.
+const paneTab = (root: ParentNode, path: string) =>
+  [...root.querySelectorAll<HTMLElement>("button > span[title]")]
+    .find((s) => s.title === path)
+    ?.closest("button");
 // A tree row carries the file's name; only the file list's rows carry its path as a title.
 const treeRow = (root: ParentNode, name: string) =>
   [...root.querySelectorAll<HTMLElement>("aside button[style]")].find(
@@ -638,22 +606,24 @@ const flush = () =>
     for (let i = 0; i < 5; i++) await Promise.resolve();
   });
 
-void test("a tree row opens its file in place of a New tab page", async () => {
-  const pane = await mount(<ReviewPane {...props()} />);
-  await click(byLabel(pane.container, "New tab").find((el) => el.tagName === "BUTTON")!);
-  assert.equal(selectedTab(pane.container)?.textContent, "New tab");
-  const tabCount = pane.container.querySelectorAll('[role="tab"]').length;
-
-  await click(treeRow(pane.container, "README.md")!);
-  // The replaced tab fades out first.
-  await React.act(() => new Promise((resolve) => setTimeout(resolve, 400)));
-  assert.equal(selectedTab(pane.container)?.parentElement?.getAttribute("title"), "README.md");
-  assert.equal(pane.container.querySelectorAll('[role="tab"]').length, tabCount);
-  assert.equal(
-    [...pane.container.querySelectorAll('[role="tab"]')].some((t) => t.textContent === "New tab"),
-    false,
+void test("a tree row opens its file as a preview pane tab, and the next replaces it", async () => {
+  const repo = {
+    folder: "repo",
+    tree: Promise.resolve({ children: new Map(), files: new Set(["x.py", "y.py"]) }),
+    read: () => Promise.resolve({ text: "z = 1\n" }),
+  };
+  const ide = await mount(
+    <AgenticIde chat={<div />} texts={{ "a.py": "x = 1\n" }} repo={repo} busy={false} onWrite={noop} />,
   );
-  await pane.unmount();
+  await flush();
+  await click(treeRow(ide.container, "x.py")!);
+  await flush();
+  assert.ok(paneTab(ide.container, "x.py")?.closest(".italic"), "the opened file is a preview");
+  await click(treeRow(ide.container, "y.py")!);
+  await flush();
+  assert.equal(paneTab(ide.container, "x.py"), undefined, "the next preview replaces it");
+  assert.ok(paneTab(ide.container, "y.py"));
+  await ide.unmount();
 });
 
 void test("a diff header folds from its button, as the keyboard reaches it", async () => {
@@ -746,8 +716,7 @@ void test("a click on the tab of an unread file reads it again", async () => {
   assert.equal(attempt, 1);
   assert.ok(ide.container.textContent?.includes("Skynet could not read this file"));
 
-  const tab = [...ide.container.querySelectorAll('[role="tab"]')].find((t) => t.textContent === "x.py")!;
-  await click(tab);
+  await click(paneTab(ide.container, "src/x.py")!);
   await flush();
   assert.equal(attempt, 2);
   assert.ok(ide.container.textContent?.includes("Loading the file"), "the retry shows as loading");

@@ -396,7 +396,10 @@ def test_build_language_model_value_error_from_dspy_raises_service_error() -> No
 
 def test_build_language_model_service_error_message_contains_model_name() -> None:
     """The wrapped ``ServiceError`` message includes the offending model name."""
-    with patch("core.service_gateway.language_models.MeteredLM", side_effect=ValueError("nope")), pytest.raises(ServiceError, match="my-model-name"):
+    with (
+        patch("core.service_gateway.language_models.MeteredLM", side_effect=ValueError("nope")),
+        pytest.raises(ServiceError, match="my-model-name"),
+    ):
         build_language_model(_cfg(name="my-model-name"))
 
 

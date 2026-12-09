@@ -30,10 +30,7 @@ def upgrade() -> None:
     if op.get_bind().dialect.name != "postgresql":
         return
     op.execute("ALTER TABLE billing_customers ADD COLUMN IF NOT EXISTS grant_remaining BIGINT")
-    op.execute(
-        "ALTER TABLE billing_customers ADD COLUMN IF NOT EXISTS "
-        "grant_reset_at TIMESTAMP WITH TIME ZONE"
-    )
+    op.execute("ALTER TABLE billing_customers ADD COLUMN IF NOT EXISTS grant_reset_at TIMESTAMP WITH TIME ZONE")
 
 
 def downgrade() -> None:

@@ -4,8 +4,9 @@ Skynet Mac uygulaması Skynet'i kendi bilgisayarınızda çalıştırır. Model 
 
 ## Gereksinimler
 
-- Apple silicon işlemcili bir Mac. Intel derlemeleri vardır, ancak kimse onları Intel donanımında test etmedi.
-- Çalışır durumda ve **Use Rosetta for x86_64/amd64 emulation** seçeneği açık olan Docker Desktop.
+- Apple silicon ve macOS 26 veya daha yenisi olan bir Mac. Intel için derleme yoktur.
+- Docker gerekmez. Uygulama Apple `container` çalışma ortamını içerir. Bu ortam Postgres'i ve her işin sandbox'ını kendi hafif Linux VM'inde çalıştırır. Yönetici parolası gerekmez.
+- İlk açılışta ağ bağlantısı. Uygulama bir Linux çekirdeği ve Postgres imajını indirir.
 - Oturum açılmış bir kodlama CLI'ı:
   - Claude Code (`claude`) 2.1.226 veya daha yenisi, ya da
   - Codex (`codex`) 0.160.0 veya daha yenisi.
@@ -44,33 +45,52 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 4. Skynet'i **Applications** klasöründen açın.
 
 > [!NOTE]
-> İlk açılış birkaç dakika sürer. Uygulama yerel bir sandbox imajı oluşturur ve veritabanını hazırlar.
+> İlk açılış birkaç dakika sürer. Uygulama Linux çekirdeğini ve Postgres imajını indirir, sandbox imajını yükler ve Python paketlerini kurar.
 
 ## Açılışta ne olur
 
 Uygulama şu adımları sırayla uygular:
 
-1. Docker'ı ve CLI'ınızı bulabilmek için oturum açma kabuğunuzdan `PATH` değerini okur.
-2. Docker'ı ve kodlama CLI'ınızı kontrol eder.
-3. Docker içinde yerel bir Postgres veritabanı başlatır.
-4. `linux/amd64` için `skynet-local-sandbox` sandbox imajını oluşturur. Docker bu imajı Rosetta altında çalıştırır.
+1. CLI'nızı bulabilmek için oturum açma kabuğunuzdaki `PATH` değerini okur.
+2. macOS'u denetler ve içerdiği Apple `container` çalışma ortamını başlatır. Ardından kodlama CLI'nızı denetler.
+3. Yerel bir Postgres veritabanını kendi Linux VM'inde başlatır.
+4. İçerdiği `skynet-local-sandbox` sandbox imajını yükler. Her iş kendi Linux VM'inde çalışır.
 5. Veritabanı şemasını günceller.
 6. Yerel API'yi ve web uygulamasını başlatır ve web uygulamasını pencerede gösterir.
 
 ### Başlangıç kontrolleri
 
-Uygulama bir kontrol listesi gösterir: **Docker**, **Coding CLI**, **Signed in**, **Usage limit**, **Local services** ve **Account**. Bir kontrol başarısız olursa uygulama ne yapmanız gerektiğini söyleyen bir ekran gösterir:
+Uygulama bir kontrol listesi gösterir: **Container runtime**, **Coding CLI**, **Signed in**, **Usage limit**, **Local services** ve **Account**. Bir kontrol başarısız olursa uygulama ne yapmanız gerektiğini söyleyen bir ekran gösterir:
 
-| Ekran                      | Ne yapmalı                                                                        |
-| -------------------------- | --------------------------------------------------------------------------------- |
-| **Install Docker Desktop** | Docker Desktop'ı yükleyin.                                                        |
-| **Start Docker**           | Docker Desktop'ı başlatın.                                                        |
-| **Install a coding CLI**   | Claude Code veya Codex yükleyin.                                                  |
-| **Update your coding CLI** | CLI'ı yukarıdaki en düşük sürüme güncelleyin.                                     |
-| **Sign in to your CLI**    | Terminal'de CLI'a giriş yapın.                                                    |
-| **Usage limit reached**    | Sıfırlanma zamanını bekleyin. Yeni işler sıfırlamadan sonra yeniden başlayabilir. |
+| Ekran                            | Ne yapmalı                                                                        |
+| -------------------------------- | --------------------------------------------------------------------------------- |
+| **Update macOS**                 | macOS 26 veya daha yeni bir sürüme güncelleyin.                                   |
+| **Start the container runtime**  | Ağ bağlantınızı denetleyin. İlk başlatma Linux çekirdeğini indirir.               |
+| **The sandbox image is missing** | Uygulamanın tam bir derlemesini kurun.                                            |
+| **Install a coding CLI**         | Claude Code veya Codex yükleyin.                                                  |
+| **Update your coding CLI**       | CLI'ı yukarıdaki en düşük sürüme güncelleyin.                                     |
+| **Sign in to your CLI**          | Terminal'de CLI'a giriş yapın.                                                    |
+| **Usage limit reached**          | Sıfırlanma zamanını bekleyin. Yeni işler sıfırlamadan sonra yeniden başlayabilir. |
 
 Sorunu düzelttikten sonra **Check again** düğmesine tıklayın. Günlük dosyalarını görmek için **Open logs** düğmesine tıklayın. **Usage limit reached** ekranında **Open Skynet anyway** düğmesine tıklayabilirsiniz.
+
+## Verilerinizi Docker'dan taşıyın
+
+Uygulamanın önceki derlemeleri veritabanını Docker'da tutuyordu. Yeni bir derlemenin ilk açılışında uygulama bu verileri bir kez kopyalar. Docker'daki verileri değiştirmez.
+
+- Docker çalışıyorsa ve önceki veritabanınızı içeriyorsa, uygulama verileri yeni veritabanına kopyalar.
+- Docker durmuşsa veya kurulu değilse, uygulama bir bildirim gösterir. Verileri kopyalamak için Docker Desktop'ı başlatın, ardından **Try again** düğmesine tıklayın. Boş bir veritabanıyla başlamak için Docker'ı durmuş bırakın ve **Try again** düğmesine tıklayın.
+- Kopyalama başarısız olursa sorunu düzeltin ve **Try again** düğmesine tıklayın. Ya da **Start without old data** düğmesine tıklayın. Eski veriler Docker'da kalır.
+
+Boş bir veritabanıyla başladıysanız, daha sonra Docker çalışırken yapılan bir açılış **Choose your database** ekranını gösterir:
+
+- **Keep the current database** şu anda kullandığınız veritabanını tutar.
+- **Replace with the earlier data** onu Docker'daki verilerle değiştirir.
+
+Değiştirmeden önce uygulama, geçerli veritabanının bir yedeğini `~/Library/Application Support/Skynet` içindeki `backups/` klasörüne kaydeder. Değiştirme başarısız olursa uygulama yedeği geri yükler. Uygulama değiştirme sırasında durursa, sonraki açılış yedeği geri yükler.
+
+> [!NOTE]
+> Kopyalamadan sonra eski verileri `docker volume rm skynet-local-pgdata` ile kaldırabilirsiniz. Ardından Docker Desktop'ı kaldırabilirsiniz.
 
 ## Yerel çalıştırmalar
 
@@ -140,11 +160,10 @@ Tüm yerel hizmetler yalnızca `127.0.0.1` üzerinde dinler:
 | ------------- | ----------------- |
 | API           | 48100 ile 48119   |
 | Web uygulaması | 48120 ile 48139  |
-| Postgres      | 48140 ile 48159   |
 
 Uygulama verilerini `~/Library/Application Support/Skynet` içinde tutar. `logs/` klasörü `desktop.log`, `api.log`, `frontend.log`, `migrate.log` ve `sandbox-build.log` dosyalarını içerir.
 
-Uygulamadan çıktığınızda uygulama web uygulamasını, API'yi, Postgres'i ve tüm iş konteynerlerini durdurur.
+Uygulamadan çıktığınızda web uygulamasını, API'yi, Postgres'i ve tüm iş sandbox VM'lerini durdurur.
 
 ### Uygulamayı sıfırlayın
 
@@ -154,8 +173,9 @@ Uygulamadan çıktığınızda uygulama web uygulamasını, API'yi, Postgres'i v
 Önce uygulamadan çıkın. Ardından şunu çalıştırın:
 
 ```bash
-docker volume rm skynet-local-pgdata
+/Applications/Skynet.app/Contents/Resources/container/bin/container volume delete skynet-local-pgdata
 rm -rf ~/Library/Application\ Support/Skynet
+find ~ -maxdepth 1 -name '.skynet-pg-*' -exec rm -rf {} +
 ```
 
 ## Sonraki adımlar

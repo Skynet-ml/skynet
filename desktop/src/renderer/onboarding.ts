@@ -4,8 +4,13 @@ import { formatClock, runningView, stepPhase, stepTime as formatStepTime, totalE
 
 type Kind =
   | "checking"
-  | "docker_missing"
-  | "docker_stopped"
+  | "macos_too_old"
+  | "runtime_stopped"
+  | "image_missing"
+  | "copy_docker_stopped"
+  | "copy_docker_missing"
+  | "copy_ask"
+  | "copy_failed"
   | "no_cli"
   | "cli_too_old"
   | "not_logged_in"
@@ -29,12 +34,13 @@ interface Cli {
 interface State {
   kind: Kind;
   clis: Cli[];
-  docker: { path: string | null; running: boolean; error: string | null } | null;
+  runtime: { macos: string; macosOk: boolean; path: string | null; running: boolean; error: string | null } | null;
   resetAt?: string;
   limitMessage?: string;
   step?: string;
   timeline?: Timeline;
   error?: string;
+  backupDir?: string;
   signIn?: "waiting" | "unavailable" | "unreachable" | "failed" | "declined";
 }
 
@@ -42,10 +48,11 @@ interface Bridge {
   getState(): Promise<State>;
   recheck(): Promise<void>;
   continueAnyway(): Promise<void>;
+  chooseCopy(choice: "keep" | "replace" | "empty"): Promise<void>;
   copy(text: string): Promise<void>;
   fit(height: number): Promise<void>;
   openLogs(): Promise<void>;
-  openDockerDownload(): Promise<void>;
+  copyLogs(): Promise<void>;
   signIn(): Promise<void>;
   onState(listener: (state: State) => void): () => void;
 }
@@ -110,19 +117,74 @@ function command(text: string, label?: string): HTMLElement {
   return label ? el("div", { className: "cmd-group" }, [el("div", { className: "cmd-label", text: label }), row]) : row;
 }
 
+const ICONS = {
+  copy: [
+    "M8 8h11a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1z",
+    "M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3",
+  ],
+  check: ["M20 6 9 17l-5-5"],
+  folder: ["M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"],
+};
+
+function icon(paths: string[]): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of paths) {
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+/** A square icon button; its label shows as a tooltip and names it for screen readers. */
+function iconButton(label: string, paths: string[], onClick: (b: HTMLButtonElement) => void): HTMLButtonElement {
+  const b = el("button", { className: "icon-btn" }, [icon(paths)]);
+  b.type = "button";
+  b.dataset.tip = label;
+  b.setAttribute("aria-label", label);
+  b.addEventListener("click", () => onClick(b));
+  return b;
+}
+
+/**
+ * The error text with two icon buttons on its side: copy the error and the log
+ * tails as one report to paste into a coding agent, and open the logs folder.
+ */
+function errorBox(error: string, bridge: Bridge): HTMLElement {
+  const copy = iconButton(t("action.copy_logs"), ICONS.copy, (b) => {
+    void bridge.copyLogs().then(() => {
+      b.replaceChildren(icon(ICONS.check));
+      b.dataset.tip = t("action.copied");
+      setTimeout(() => {
+        b.replaceChildren(icon(ICONS.copy));
+        b.dataset.tip = t("action.copy_logs");
+      }, 1500);
+    });
+  });
+  const open = iconButton(t("action.logs"), ICONS.folder, () => void bridge.openLogs());
+  // The error text is English, so the box keeps the left-to-right layout in Hebrew too.
+  return el("div", { className: "error-box", dir: "ltr" }, [
+    el("pre", { className: "error-text", text: error }),
+    el("div", { className: "error-tools" }, [copy, open]),
+  ]);
+}
+
 type RowStatus = "ok" | "fail" | "active" | "pending";
 
 const CHECK_ORDER: Kind[][] = [
-  ["docker_missing", "docker_stopped"],
+  ["macos_too_old", "runtime_stopped"],
   ["no_cli", "cli_too_old"],
   ["not_logged_in"],
   ["rate_capped"],
-  ["starting", "error"],
+  ["starting", "error", "image_missing", "copy_docker_stopped", "copy_docker_missing", "copy_ask", "copy_failed"],
   ["sign_in", "ready"],
 ];
 
 function rowStatuses(state: State): { key: string; status: RowStatus }[] {
-  const keys = ["check.docker", "check.cli", "check.login", "check.limits", "check.stack", "check.account"];
+  const keys = ["check.runtime", "check.cli", "check.login", "check.limits", "check.stack", "check.account"];
   const at = CHECK_ORDER.findIndex((kinds) => kinds.includes(state.kind));
   return keys.map((key, i) => {
     if (state.kind === "checking") return { key, status: i === 0 ? "active" : "pending" };
@@ -222,12 +284,39 @@ function panelBody(state: State): Node[] {
   switch (state.kind) {
     case "checking":
       break;
-    case "docker_missing":
-      nodes.push(actions(button(t("docker_missing.action"), "primary", () => void bridge.openDockerDownload()), button(t("action.recheck"), "secondary", () => void bridge.recheck())));
-      break;
-    case "docker_stopped":
-      if (state.docker?.error) nodes.push(el("pre", { className: "detail", text: state.docker.error, dir: "ltr" }));
+    case "macos_too_old":
+      if (state.runtime?.macos) nodes.push(el("pre", { className: "detail", text: `macOS ${state.runtime.macos}`, dir: "ltr" }));
       nodes.push(actions(recheck));
+      break;
+    case "runtime_stopped":
+      if (state.runtime?.error) nodes.push(el("pre", { className: "detail", text: state.runtime.error, dir: "ltr" }));
+      nodes.push(actions(recheck));
+      break;
+    case "image_missing":
+      nodes.push(errorBox(state.error ?? "", bridge));
+      nodes.push(actions(recheck));
+      break;
+    case "copy_docker_stopped":
+    case "copy_docker_missing":
+      nodes.push(actions(button(t("action.retry"), "primary", () => void bridge.recheck())));
+      break;
+    case "copy_ask":
+      if (state.backupDir) nodes.push(el("pre", { className: "detail", text: state.backupDir, dir: "ltr" }));
+      nodes.push(
+        actions(
+          button(t("copy_ask.keep"), "primary", () => void bridge.chooseCopy("keep")),
+          button(t("copy_ask.replace"), "secondary", () => void bridge.chooseCopy("replace")),
+        ),
+      );
+      break;
+    case "copy_failed":
+      nodes.push(errorBox(state.error ?? "", bridge));
+      nodes.push(
+        actions(
+          button(t("action.retry"), "primary", () => void bridge.recheck()),
+          button(t("copy_failed.start_empty"), "secondary", () => void bridge.chooseCopy("empty")),
+        ),
+      );
       break;
     case "no_cli":
       for (const id of ["claude", "codex"] as const) nodes.push(command(INSTALL_COMMANDS[id], CLI_NAMES[id]));
@@ -271,8 +360,12 @@ function panelBody(state: State): Node[] {
     case "ready":
       break;
     case "error":
-      if (state.error) nodes.push(el("pre", { className: "detail detail-error", text: state.error, dir: "ltr" }));
-      nodes.push(actions(button(t("action.retry"), "primary", () => void bridge.recheck()), button(t("action.logs"), "secondary", () => void bridge.openLogs())));
+      nodes.push(errorBox(state.error ?? "", bridge));
+      nodes.push(
+        el("div", { className: "actions actions-full" }, [
+          button(t("action.retry"), "primary", () => void bridge.recheck()),
+        ]),
+      );
       break;
   }
   return nodes;

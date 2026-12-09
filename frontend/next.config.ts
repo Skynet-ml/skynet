@@ -55,17 +55,6 @@ const nextConfig: NextConfig = {
     rules: {
       // The docs content loader imports its Markdown pages as strings.
       "*.md": { condition: { query: "?raw" }, type: "text" },
-      // The submit IDE's monaco-vscode packages import stylesheets as
-      // namespaces, which Next 16.4 rejects. See monaco-css-import-loader.cjs.
-      "*.js": {
-        condition: {
-          all: [
-            { path: /node_modules\/@codingame\/monaco-vscode-/ },
-            { content: /import \* as [\w$]+ from '[^'\n]+\.css';/ },
-          ],
-        },
-        loaders: ["./monaco-css-import-loader.cjs"],
-      },
     },
   },
   experimental: {

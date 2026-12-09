@@ -17,7 +17,7 @@ include = ["core*"]
 ]
 "core.i18n_locales" = ["*.json"]
 "core.local" = ["assets/*.webp"]
-"core.service_gateway.optimization.blackbox" = ["shinka_requirements.txt", "autosaddler_requirements.txt"]
+"core.service_gateway.optimization.blackbox" = ["shinka_requirements.txt"]
 "core.sandbox.providers" = ["singularity_bootstrap.sh"]
 
 [project]
@@ -38,7 +38,7 @@ dependencies = [
     # gepa is pinned to an immutable upstream commit, not a PyPI release: the
     # black-box engines (core.service_gateway.optimization.blackbox) invoke the
     # upstream optimize_anything engines and recipes through gepa.oa — Best-of-N,
-    # Meta-Harness, AutoResearch and the omni composition Auto is built on — and
+    # AutoResearch and the omni composition Auto is built on — and
     # gepa.oa has no release yet. The commit still reports itself as 0.1.4, so it
     # also carries PxN batched sampling (gepa.strategies.proposal_sampling) and the
     # enable_tool_optimization adapter the training ground runs GEPA through.
@@ -111,7 +111,8 @@ dev = [
     "pytest>=7.4",
     "pytest-asyncio>=0.21",
     "pytest-xdist>=3.5",
-    "ruff>=0.11",
+    "ruff>=0.17.6",
+    "ty==1.0.0",
     # In-memory Redis double for core.api.rate_limit tests.
     "fakeredis>=2.21",
 ]
@@ -257,6 +258,11 @@ hf_sandbox = [
 # once a dspy release relaxes the pin.
 override-dependencies = [
     "gepa[dspy] @ git+https://github.com/gepa-ai/gepa@0632cdb5dcc052e690eab439e1b4a7e3e9cfe407",
+    # wcmatch < 11.2 has a ReDoS (GHSA-53pm-wgxf-c6qf), and the uv audit CI gate
+    # blocks it. novita-sandbox 2.1.4 caps wcmatch<11.0 in its metadata; <12 keeps
+    # e2b's own cap. Drop this override once a novita-sandbox release lifts its
+    # cap (SKY-1087).
+    "wcmatch>=11.2,<12",
 ]
 # prime-sandboxes 0.5.x pins connectrpc<0.12, and current e2b needs a newer
 # connectrpc. Without this, one universal lock downgrades e2b for every install.
@@ -268,6 +274,12 @@ conflicts = [
 [tool.ruff]
 target-version = "py311"
 line-length = 120
+
+[tool.ruff.format]
+# scripts/generate_i18n.py writes i18n_keys.py and its --check compares bytes.
+exclude = [
+    "core/i18n_keys.py",
+]
 
 [tool.ruff.lint]
 # Lean modern set: PEP 8 errors/style + naming + import order + pyupgrade,
@@ -304,6 +316,7 @@ ignore = [
     "RUF012",   # mutable class default — Pydantic Field handles this; tests overrideable
     "PT011",    # pytest.raises too broad — sometimes that's the point
     "ISC001",   # conflicts with ruff format
+    "ISC004",   # implicit concat in a collection — our multi-line messages are intentional
     "TID252",   # parent-relative imports — the subpackage layout is built on these
 ]
 
@@ -336,10 +349,15 @@ classmethod-decorators = [
 ]
 
 
-[tool.mypy]
-python_version = "3.11"
-ignore_missing_imports = true
-exclude = [".venv/"]
+# The baseline matches a venv with only the dev extra, as in CI. Other extras change
+# which imports resolve, so ty can report diagnostics that are not in the baseline.
+[tool.ty]
+baseline = "ty-baseline.json"
+
+[tool.ty.environment]
+python-version = "3.11"
+# CI and production run on Linux. A fixed platform keeps the baseline the same on macOS.
+python-platform = "linux"
 
 [tool.pytest.ini_options]
 # Unit tests live next to the code they cover under ``core/<subpkg>/tests/``

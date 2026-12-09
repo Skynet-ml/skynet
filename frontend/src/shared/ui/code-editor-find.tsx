@@ -21,11 +21,6 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { ArrowDown, ArrowUp, CaretDown, CaretRight, MagnifyingGlass, X } from "@/shared/ui/icons";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
-const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
-
-export const FIND_SHORTCUT = IS_MAC ? "⌘F" : "Ctrl+F";
-const REPLACE_SHORTCUT = IS_MAC ? "⌘⌥F" : "Ctrl+H";
-
 // Counting stops here so a pattern with thousands of hits never stalls the panel.
 const MATCH_COUNT_CAP = 10_000;
 // IDE-standard toggle glyphs (VS Code, JetBrains): not copy, so not translated.
@@ -205,16 +200,12 @@ function FindPanel({ view, listeners, replaceOpen, onReplaceOpenChange }: FindPa
       <div className="flex items-center gap-1">
         {!readOnly && (
           <TooltipButton
-            tooltip={formatMsg("shared.code_editor.find.toggle_replace", {
-              shortcut: REPLACE_SHORTCUT,
-            })}
+            tooltip={msg("shared.code_editor.find.toggle_replace")}
           >
             <button
               type="button"
               aria-expanded={showReplace}
-              aria-label={formatMsg("shared.code_editor.find.toggle_replace", {
-                shortcut: REPLACE_SHORTCUT,
-              })}
+              aria-label={msg("shared.code_editor.find.toggle_replace")}
               onClick={() => onReplaceOpenChange(!replaceOpen)}
               className={ICON_BUTTON_CLASS}
             >

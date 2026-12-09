@@ -116,9 +116,9 @@ def _parse_sse(resp: httpx.Response) -> list[dict[str, Any]]:
     data_lines: list[str] = []
     for line in resp.iter_lines():
         if line.startswith("event:"):
-            name = line[len("event:"):].strip()
+            name = line[len("event:") :].strip()
         elif line.startswith("data:"):
-            data_lines.append(line[len("data:"):].strip())
+            data_lines.append(line[len("data:") :].strip())
         elif line == "":
             if name is not None:
                 blob = "\n".join(data_lines)
@@ -201,12 +201,15 @@ def drive_turn(
         "trust_mode": trust_mode,
         "conversation_id": conversation_id,
     }
-    with httpx.Client(timeout=timeout) as client, client.stream(
-        "POST",
-        f"{SERVER}/optimizations/generalist-agent",
-        json=body,
-        headers={"Authorization": f"Bearer {token}"},
-    ) as resp:
+    with (
+        httpx.Client(timeout=timeout) as client,
+        client.stream(
+            "POST",
+            f"{SERVER}/optimizations/generalist-agent",
+            json=body,
+            headers={"Authorization": f"Bearer {token}"},
+        ) as resp,
+    ):
         resp.raise_for_status()
         events = _parse_sse(resp)
 
@@ -267,7 +270,9 @@ def drive_conversation(
             {"role": "assistant", "content": result["assistant_message"]},
         ]
         state = _latest_wizard_state_after(conv_id) or state
-        turns.append({"user": msg[:80], "assistant": result["assistant_message"][:120], "events": result["event_types"]})
+        turns.append(
+            {"user": msg[:80], "assistant": result["assistant_message"][:120], "events": result["event_types"]}
+        )
     return {
         "conversation_id": conv_id,
         "turns": turns,

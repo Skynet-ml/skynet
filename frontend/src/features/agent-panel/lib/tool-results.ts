@@ -239,13 +239,15 @@ export type FileView =
   | { kind: "repeat" }
   | NoResult;
 
-const NUMBERED_LINE = /^\s*(\d+) ?(.*)$/;
+// The text can hold U+2028 or a bare carriage return, which `.` does not match: only a line feed ends a row.
+const NUMBERED_LINE = /^\s*(\d+) ?([\s\S]*)$/;
 
-const FILE_CUT = "... (file cut here)";
+// The note continues after this text when it names the next start line, so the start is what marks a cut.
+const FILE_CUT = "... (file cut here";
 
 /**
  * ``read_repo_file``: the numbered lines, or text that is not a numbered
- * file as a note. A second read of a file in one turn comes as
+ * file as a note. A second read of the same part in one turn comes as
  * ``{"note": ...}`` and reads as a repeat (SKY-796). A failed read comes as
  * ``{"error": ...}``, which is not text, so the card marks it failed and
  * shows the error.
@@ -266,7 +268,7 @@ export function numberedFile(value: unknown): FileView | null {
   const raw = text.replace(/\s+$/, "");
   if (!raw) return { kind: "file", lines: [], cut: false };
   let rows = raw.split("\n");
-  const cut = (rows[rows.length - 1] ?? "").trim() === FILE_CUT;
+  const cut = (rows[rows.length - 1] ?? "").trim().startsWith(FILE_CUT);
   if (cut) rows = rows.slice(0, -1);
   if (!rows.length || !NUMBERED_LINE.test(rows[0] ?? "")) return { kind: "note", text: raw };
   return {
@@ -1009,6 +1011,73 @@ export function openedTarget(
   if (nav.kind === "settings" && str(nav.tab)) return { kind: "settings", target: str(nav.tab) };
   if (nav.kind === "route" && str(nav.path)) return { kind: "route", target: str(nav.path) };
   return null;
+}
+
+/** A chat tab the agent queued, by the tab's kind and what it shows. */
+export interface QueuedTab {
+  kind: string;
+  ref: string | null;
+  preview: boolean;
+}
+
+/**
+ * ``open_tab``, ``start_optimization`` and ``launch_optimization``: the
+ * action the chat queued, or why the tool refused it (SKY-1149).
+ *
+ * Args:
+ *   value: The tool result, ``{status: "queued", tab}``, ``{status:
+ *     "queued", action: "launch"}`` or ``{status: "error", code, missing?}``.
+ *
+ * Returns:
+ *   The queued tab or launch, the refusal with its missing fields, or null
+ *   for anything else.
+ */
+export function chatTabAction(
+  value: unknown,
+):
+  | { ok: true; tab: QueuedTab | null; launch: boolean }
+  | { ok: false; code: string; missing: string[] }
+  | null {
+  const r = asObj(value);
+  if (!r) return null;
+  if (r.status === "error" && str(r.code)) {
+    const missing = Array.isArray(r.missing) ? r.missing.filter((m): m is string => !!str(m)) : [];
+    return { ok: false, code: str(r.code), missing };
+  }
+  if (r.status !== "queued") return null;
+  const tab = asObj(r.tab);
+  if (tab && str(tab.kind)) {
+    const queued = {
+      kind: str(tab.kind),
+      ref: str(tab.ref) || null,
+      preview: tab.preview === true,
+    };
+    return { ok: true, tab: queued, launch: false };
+  }
+  return r.action === "launch" ? { ok: true, tab: null, launch: true } : null;
+}
+
+/**
+ * Whether a call shows the setup's own card in the chat, apart from the
+ * activity steps: only a ``start_optimization`` that returned a queued tab
+ * (SKY-1164). A running or failed start stays a step.
+ *
+ * Args:
+ *   call: The tool call: its tool, status and payload.
+ *
+ * Returns:
+ *   True for a done ``start_optimization`` whose result the chat queued.
+ */
+export function isSetupCardCall(call: {
+  tool: string;
+  status: string;
+  payload?: Record<string, unknown>;
+}): boolean {
+  return (
+    call.tool === "start_optimization" &&
+    call.status === "done" &&
+    chatTabAction(call.payload?.result)?.ok === true
+  );
 }
 
 /**

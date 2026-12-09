@@ -79,7 +79,7 @@ Führen Sie dann die Prüfung aus. Die Prüfung führt Ihr Setup, den `[run]`-Ei
 
 ## 6. Starten und beobachten
 
-Der Übersichtsbildschirm zeigt „Bereit zum Start“. Seine Tabs sind Allgemein, Daten, Modelle, Budget und Belohnung. Prüfen Sie die Einrichtung und starten Sie dann die Optimierung.
+Der Übersichtsbildschirm zeigt „Bereit zum Start“. Seine Tabs sind Allgemein, Modelle und Budget. Prüfen Sie die Einrichtung und starten Sie dann die Optimierung.
 
 Öffnen Sie den Durchlauf aus Ihrer Liste der Optimierungen, um ihn zu beobachten. Skynet pusht jeden Kandidaten auf einen eigenen Branch in Ihrem neuen Repository. Der Branch `skynet/best` zeigt immer auf die beste Version. Unter [Ergebnisse lesen](/docs/guides/results) erfahren Sie, wie Sie die Scores und die Gewinnerversion verstehen.
 

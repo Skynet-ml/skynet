@@ -1,5 +1,15 @@
 /** Shared look for the clickable library rows (datasets, labeling sessions). */
 
+/**
+ * One row of a list tab in the chat's artifact pane (Tasks, Data, Artifacts): the three
+ * tabs draw their rows with it so they look the same.
+ */
+export const PANE_ROW_CLASS = "rounded-lg border border-border/60 px-3 py-2";
+
+/** The small text field of an artifact pane tab, at the height of its xs buttons. */
+export const PANE_INPUT_CLASS =
+  "h-7 min-w-0 rounded-md border border-border bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
+
 export const LIST_ROW_CLASS =
   "group flex cursor-pointer flex-wrap items-center gap-3 rounded-2xl border border-input bg-background px-3 py-3 text-start transition-[background-color,border-color] duration-150 ease-out hover:bg-accent/55 focus-visible:border-ring focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:flex-nowrap sm:gap-3.5 sm:px-4";
 

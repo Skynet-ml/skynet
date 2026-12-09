@@ -369,6 +369,23 @@ def _shown(stored: list[TreeEntry]) -> dict[str, TreeEntry]:
     return {entry.name: entry for entry in stored if not is_git_part(entry.name)}
 
 
+def _unpaid(result: StepResult) -> tuple[dict[str, Any], None]:
+    """Give the step body of a model call that no lease pays for.
+
+    Args:
+        result: The model step's result.
+
+    Returns:
+        The body with a cost of 0, and no tree id.
+
+    Raises:
+        ValueError: When the call reports a cost: no lease can settle it.
+    """
+    if ledger_cents(result.cost_cents) != 0:
+        raise ValueError(f"step cost {result.cost_cents} is outside its bound of 0")
+    return {**result.body, "cost_cents": "0"}, None
+
+
 def _reply(record: dict[str, Any]) -> ModelReply:
     """Return the reply that a committed model step holds.
 
@@ -435,7 +452,9 @@ class EngineLoop:
             model: Calls the model with a prompt and the tool definitions (``None`` for no tools), and returns its
                 reply with the provider's cost in cents. The agent's lease is the one ledger path of a model call:
                 the loop settles the reply's cost there. So the client must not reserve or settle the call on the
-                budget itself, for example through :class:`BudgetRuntime`, or the call is billed twice. A failed
+                budget itself, for example through :class:`BudgetRuntime`, or the call is billed twice. The one
+                exception is a ``model_max_cents`` of 0: then the client bills each call itself, the loop takes no
+                lease for it, and the reply must cost 0. A failed
                 call that the provider billed raises :class:`ModelCallBilledError` with the cost, and the engine gets
                 the committed cost on its :class:`ModelCallFailedError`. When the client
                 cannot know the bill of a failed call, it raises any other error: the call fails with no cost, and
@@ -443,7 +462,8 @@ class EngineLoop:
                 2026-11-17). A :class:`UsagePendingError`, or its subclass :class:`ProviderFailedError`, can come
                 only from a client that bills through the budget runtime, so it stops the loop and the lease bills
                 nothing.
-            model_max_cents: The most that one model call can cost; at most one lease.
+            model_max_cents: The most that one model call can cost; at most one lease. 0 commits each call with no
+                lease, for a client that bills itself, such as a subscription run's CLI (SKY-1144).
             run_dir: The loop's local folder.
             registry: The capability registry that the grant lists resolve against.
             hidden_hashes: The run's hidden-path hashes, as in :attr:`RepoSeed.hidden_hashes`. Every candidate
@@ -539,6 +559,7 @@ class EngineLoop:
                 list_files=self.list_files,
                 log_owner=self._run.run_id,
                 file_ids=self.file_ids,
+                tree_entries=self.tree_entries,
                 record_step=self.evaluate,
                 **fields,
             )
@@ -701,7 +722,14 @@ class EngineLoop:
                     return StepResult(body, reply.cost_cents)
 
                 try:
-                    step_id = log.agent.step("model", self._model_max_cents, work)
+                    if self._model_max_cents == 0:
+                        # The client bills each call itself, so no lease holds part of the run's limit while
+                        # the call reserves its own cost (SKY-1144).
+                        step_id = log.agent.commit_unpaid(
+                            "model", self._run.grant_list_id, lambda: _unpaid(work()), bills_budget=True
+                        )
+                    else:
+                        step_id = log.agent.step("model", self._model_max_cents, work)
                     # The engine acts on the reply only once its step can never be lost, so a resume never
                     # repeats it.
                     self._durable(step_id)
@@ -854,6 +882,30 @@ class EngineLoop:
         with self._stops():
             self._check_links(tree_id)
             return {path: oid for path, oid in self._file_ids(tree_id, "") if hashed_kind(self._hidden, path) is None}
+
+    def tree_entries(self, tree_id: str) -> dict[str, tuple[str, str]]:
+        """Map each visible entry of a tree to its mode and object id with no box (SKY-1090).
+
+        Unlike :meth:`file_ids`, this also gives symlinks, other non-file entries and empty folders, so a caller
+        can see a change that no file content shows: a new link, a mode change or a new empty folder. A folder
+        with entries is given only through its entries. Hidden paths and ``.git`` stay out, as in
+        :meth:`file_ids`.
+
+        Args:
+            tree_id: The tree.
+
+        Returns:
+            ``(mode, object_id)`` by ``/``-separated path from the tree's root. The mode is ``file``, ``exec``,
+            ``symlink``, ``tree`` (an empty folder) or any other mode that the tree store holds.
+
+        Raises:
+            LoopStoppedError: When the loop stopped, or a symlink of the tree could show a hidden path, as
+                :meth:`_check_links` tells; the loop keeps it.
+            LookupError: When the run cannot see the tree or one of its folders.
+        """
+        with self._stops():
+            self._check_links(tree_id)
+            return dict(self._tree_entries(tree_id, ""))
 
     def remaining_cost_usd(self) -> float:
         """Read the run budget's room, and commit it as one step with no cost and no box.
@@ -1498,6 +1550,31 @@ class EngineLoop:
                 yield from self._file_ids(entry.object_id, f"{prefix}{name}/")
             elif entry.mode in {"file", "exec"}:
                 yield f"{prefix}{name}", entry.object_id
+
+    def _tree_entries(self, tree_id: str, prefix: str) -> Iterator[tuple[str, tuple[str, str]]]:
+        """Give the path, mode and object id of each visible entry below a folder, at any depth.
+
+        Args:
+            tree_id: The folder's tree id.
+            prefix: The folder's path from the tree's root, with a trailing ``/``, or ``""`` for the root.
+
+        Yields:
+            Each path from the tree's root, with its mode and object id. An empty folder is one entry; a folder
+            that holds only hidden paths is left out, as the box drops it (SKY-353).
+
+        Raises:
+            LookupError: When the run cannot see the folder or one below it.
+        """
+        for name, entry in self._entries(tree_id).items():
+            path = f"{prefix}{name}"
+            if hashed_kind(self._hidden, path) is not None:
+                continue
+            if entry.mode != "tree":
+                yield path, (entry.mode, entry.object_id)
+            elif not self._entries(entry.object_id):
+                yield path, ("tree", entry.object_id)
+            else:
+                yield from self._tree_entries(entry.object_id, f"{path}/")
 
     def _put_tree(
         self,

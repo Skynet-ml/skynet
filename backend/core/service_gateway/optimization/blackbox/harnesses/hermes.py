@@ -18,7 +18,16 @@ from .....exceptions import ServiceError
 from .....models.blackbox import BLACKBOX_HARNESS_HERMES
 from ..harness_bridge import parse_plain_output
 from . import HarnessSpec, register
-from .base import _PROMPT_ARG, ENV_API_KEY, ENV_MODEL, GatewayConfig, HarnessLaunch, _base_env, _version_check
+from .base import (
+    _PROMPT_ARG,
+    ENV_API_KEY,
+    ENV_HARNESS_DIR,
+    ENV_MODEL,
+    GatewayConfig,
+    HarnessLaunch,
+    _base_env,
+    _version_check,
+)
 
 HERMES_PACKAGE = "hermes-agent"
 # PyPI release of NousResearch/hermes-agent (MIT), checked on 2026-11-08.
@@ -35,22 +44,23 @@ HERMES_WHEEL_URL = (
 HERMES_WHEEL_SHA256 = "bd0bac012aee38a60894781f4597dc29ee7bedb3448540249921f10d3bef327f"
 # ``hermes-agent`` requires Python >= 3.11 and < 3.14.
 HERMES_PYTHON = "3.12"
-UV_VERSION = "0.9.13"
+UV_VERSION = "0.13.11"
 # PyPI's sha256 digests for four Linux wheels of uv :data:`UV_VERSION`: x86_64
 # manylinux_2_17, x86_64 musllinux_1_1, aarch64 manylinux_2_17 with
 # musllinux_1_1, and aarch64 manylinux_2_28. pip installs only a wheel that
 # matches one of them.
 UV_WHEEL_SHA256 = (
-    "6627d0abbaf58f9ff6e07e3f8522d65421230969aa2d7b10421339f0cb30dec4",
-    "d50cea327b994786866b2d12c073097b9c8d883d42f0c0408b2d968492f571a4",
-    "6a641ed7bcc8d317d22a7cb1ad0dfa41078c8e392f6f9248b11451abff0ccf50",
-    "6cca7671efacf6e2950eb86273ecce4a9a3f8bfa6ac04e8a17be9499bb3bb882",
+    "b9f975fabb8afc39d88273eaceb04cb366e0569cd2e318a2ee3e8c2c5ed00f60",
+    "8b1ed365d7ec421d1e90c7cc4f8e8e1c0b4b96ff03476c0444d38d36b58dcbc6",
+    "75619d657ccda5e364550551be6836f315d6fd23a70ed6157431a66d3f387a3b",
+    "b460ca5f5951b2370b422d7984f180c864113746e24c5f080232d3f1d8e9fe4e",
 )
 _UV_REQUIREMENT = f"uv=={UV_VERSION} " + " ".join(f"--hash=sha256:{digest}" for digest in UV_WHEEL_SHA256)
-# The gateway URL lives in these files rather than on the command line, so a
-# protected run's relay rewrite of generated files reaches both.
-HERMES_CONFIG_FILE = ".app/hermes/config.yaml"
-HERMES_BASE_URL_FILE = ".app/hermes/base_url"
+# The gateway URL lives in these files rather than on the command line, so the
+# proposer step's run-time substitution of the box URL reaches both. The paths
+# are relative to the harness folder, so no config enters the tree (SKY-1101).
+HERMES_CONFIG_FILE = "hermes/config.yaml"
+HERMES_BASE_URL_FILE = "hermes/base_url"
 HERMES_PROVIDER = "custom:runtime"
 # ``uv tool install`` puts its binaries here.
 _HERMES_PATH = 'export PATH="$HOME/.local/bin:$PATH"'
@@ -202,11 +212,11 @@ def _hermes_install() -> str:
         "python3 -m pip install -q --disable-pip-version-check --no-deps --only-binary :all: "
         '--require-hashes --target "$d/uv" -r "$d/uv.txt" && u="$d/uv/bin/uv"; }; }'
     )
-    # The bootstrap runs this inside its own ``set -eu`` script, so the step
-    # records its status with ``|| r=$?`` (exempt from ``set -e``) and removes
-    # the download folder before it fails, rather than with an EXIT trap that
-    # would replace the caller's. The ``mcp`` extra brings the MCP SDK: without
-    # it Hermes skips every ``mcp_servers`` entry with no error (SKY-620).
+    # The run command sets its own EXIT trap, which would replace one set here,
+    # so the install removes the download folder itself: ``|| r=$?`` keeps the
+    # cleanup after a failed step, and the install then exits with that status.
+    # The ``mcp`` extra brings the MCP SDK: without it Hermes skips every
+    # ``mcp_servers`` entry with no error (SKY-620).
     return (
         f"{_HERMES_PATH}; {_version_check('hermes', HERMES_VERSION_TOKEN)} || {{ "
         'd="$(mktemp -d)"; r=0; '
@@ -315,9 +325,9 @@ def _hermes_launch(
         f"{_HERMES_PATH}; {_MCP_CHECK if mcp_servers else ''}"
         'export HERMES_HOME="$(mktemp -d)" && '
         "trap 'rm -rf \"$HERMES_HOME\"' EXIT && "
-        f'cp {HERMES_CONFIG_FILE} "$HERMES_HOME/config.yaml" && '
+        f'cp "${ENV_HARNESS_DIR}/{HERMES_CONFIG_FILE}" "$HERMES_HOME/config.yaml" && '
         f'printf {shlex.quote(_UPDATE_CHECK_CACHE)} "$(date +%s)" > "$HERMES_HOME/.update_check" && '
-        f'OPENAI_API_KEY="${ENV_API_KEY}" OPENAI_BASE_URL="$(cat {HERMES_BASE_URL_FILE})" '
+        f'OPENAI_API_KEY="${ENV_API_KEY}" OPENAI_BASE_URL="$(cat "${ENV_HARNESS_DIR}/{HERMES_BASE_URL_FILE}")" '
         f'hermes --yolo chat --query={_PROMPT_ARG} -Q --model "${ENV_MODEL}" --provider {HERMES_PROVIDER} < /dev/null'
     )
     return HarnessLaunch(

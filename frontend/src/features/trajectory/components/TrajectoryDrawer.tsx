@@ -3,17 +3,17 @@
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   CaretRight,
-  CheckCircle,
+  Check,
   Code,
   Eye,
   Gauge,
   GitDiff,
   Hash,
   Hourglass,
+  type Icon,
   Terminal,
   TextAlignLeft,
   XCircle,
-  type Icon,
 } from "@/shared/ui/icons";
 import {
   useCallback,
@@ -61,7 +61,7 @@ import {
   meanOf,
   type AgentRunSummary,
   type PendingCase,
-} from "../lib/meta-harness";
+} from "../lib/climb";
 import { agentRunStatusKey, agentRunSucceeded } from "./AgentRunViewer";
 import { caseShade } from "../lib/case-shade";
 import { CaseResult, RenderFigure } from "./CaseResult";
@@ -1395,7 +1395,7 @@ function CaseRunRow({
 }) {
   const running = run.status === AGENT_RUN_STATUS_RUNNING;
   const ok = agentRunSucceeded(run);
-  const StatusIcon = ok ? CheckCircle : run.timed_out ? Hourglass : XCircle;
+  const StatusIcon = ok ? Check : run.timed_out ? Hourglass : XCircle;
   const tone = running
     ? "text-muted-foreground"
     : ok

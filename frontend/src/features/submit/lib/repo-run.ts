@@ -9,15 +9,14 @@
 import type { LocalEnvStatus } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
 import type { MessageKey } from "@/shared/lib/generated/ui-catalog";
+import { secretHostMatches } from "@/shared/lib/secret-hosts";
 import type { BlackboxEngineId, BlackboxRunRequest, BlackboxScorer, ModelConfig } from "@/shared/types/api";
 import type { HardeningJob, HardeningStatus } from "@/shared/types/hardening";
 import { prepareModelConfig } from "./model-config";
-import type { PlanShare } from "./plan-share";
 import { runModels, scanMetricDeclarations, scanMetricModel, storedMetricModel } from "./run-floor";
 import {
   envReplaceNames,
   isLocalRepo,
-  LOCAL_SANDBOX_PROVIDER,
   parseAllowedHosts,
   undecidedEnvClashes,
   type RepoDraft,
@@ -28,8 +27,6 @@ export interface RepoRunOptions {
   username: string;
   tokenSource: "managed" | "byok" | "subscription";
   maxCostCents: number | null;
-  /** A This Mac run's plan shares (`planSharesRequest`); null or absent for none. */
-  planShares?: PlanShare[] | null;
   /** The secrets saved on the account of the run's server, with their approved hosts; never values. */
   savedSecrets?: ReadonlyArray<{ id: string; name: string; allowed_hosts?: string[] }>;
   /** The command the run's ascent.toml names in `[metric] entry`, from the contract check; null for none. */
@@ -182,9 +179,8 @@ function savedServiceSecrets(
     const secret = byName.get(name);
     if (!secret || typed.has(name)) return [];
     const approved = secret.allowed_hosts ?? [];
-    const match =
-      approved.find((entry) => entry === host) ??
-      approved.find((entry) => entry.startsWith("*.") && host.endsWith(entry.slice(1)));
+    // An exact entry wins over a suffix or regex entry that also covers the host.
+    const match = approved.find((entry) => entry === host) ?? approved.find((entry) => secretHostMatches(host, entry));
     return match ? [{ name, saved_secret_id: secret.id, allowed_hosts: [match] }] : [];
   });
 }
@@ -498,7 +494,6 @@ export function repoRunRequest(
     username,
     tokenSource,
     maxCostCents,
-    planShares = null,
     savedSecrets = [],
     metricCommand = null,
   }: RepoRunOptions,
@@ -575,10 +570,9 @@ export function repoRunRequest(
         expected_field: inputs.expectedField,
       }),
     budget,
-    // A local folder never leaves this computer, so it runs only in the local box.
-    ...(local
-      ? { sandbox_provider: LOCAL_SANDBOX_PROVIDER }
-      : optimizer.sandboxProvider && { sandbox_provider: optimizer.sandboxProvider }),
+    // A local folder never leaves this computer. It names no provider, so the
+    // local server runs it in the box it is set to use (SKY-878).
+    ...(!local && optimizer.sandboxProvider && { sandbox_provider: optimizer.sandboxProvider }),
     // Auto composes the repository engines on the server; a named engine runs alone.
     strategy: auto ? { mode: "auto" } : { mode: "single", engine },
     proposer: optimizer.proposer,
@@ -617,7 +611,6 @@ export function repoRunRequest(
     token_source: tokenSource,
     is_private: meta.isPrivate,
     max_cost_cents: maxCostCents ?? undefined,
-    plan_shares: planShares,
   };
 }
 

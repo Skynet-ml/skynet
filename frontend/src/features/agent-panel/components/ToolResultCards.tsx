@@ -3,6 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 
+import { openPaneTab, titleDir } from "@/features/artifacts";
 import { getStatusLabel } from "@/shared/constants/job-status";
 import { ascentTomlDiagnosticText } from "@/shared/lib/api";
 import { runHref } from "@/shared/lib/api-route";
@@ -15,12 +16,21 @@ import { StepRow } from "@/shared/ui/agent/activity-steps";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { FileTypeIcon } from "@/shared/ui/file-tree";
-import { ArrowUpRight, Folder, Lock, ShieldCheck, Warning } from "@/shared/ui/icons";
+import {
+  ArrowSquareOut,
+  Folder,
+  Lock,
+  ShieldCheck,
+  SlidersHorizontal,
+  Warning,
+} from "@/shared/ui/icons";
 import { StatusBadge, StatusDot } from "@/shared/ui/status-badge";
 
+import { useWizardStateOptional } from "../hooks/use-wizard-state";
 import { resultErrorText, resultObject } from "../lib/setup-tool-results";
-import { getToolMeta, getToolTitle } from "../lib/tool-meta";
+import { getCallLabel, getToolMeta } from "../lib/tool-meta";
 import {
+  chatTabAction,
   flatPairs,
   githubFile,
   githubItem,
@@ -148,7 +158,7 @@ function ResultStep({
   children?: React.ReactNode;
 }) {
   const failed = call.status === "error" || (call.status === "done" && !ok);
-  const title = getToolTitle(call.tool);
+  const title = getCallLabel(call);
   const errorText = failed ? failText || resultErrorText(resultOf(call)) : "";
   // StepRow opens when it has any children; an array of nulls must not count.
   const body = React.Children.toArray(children).length ? children : undefined;
@@ -360,10 +370,14 @@ export function WebPagesCard({ call }: { call: AgentToolCall }) {
   );
 }
 
-/** ``read_repo_file``: the path and its line count. Opens to the numbered lines. */
+/**
+ * ``read_repo_file``: the path, the start line of a part read (SKY-1180) and
+ * the line count. Opens to the numbered lines.
+ */
 export function RepoFileCard({ call }: { call: AgentToolCall }) {
   const view = useResult(call, numberedFile);
   const path = argText(call, "path") || call.reason?.trim() || "";
+  const startLine = Number(argText(call, "start_line"));
   const file = view?.kind === "file" ? view : null;
   return (
     <ResultStep
@@ -374,6 +388,9 @@ export function RepoFileCard({ call }: { call: AgentToolCall }) {
         <Detail
           parts={[
             path && <PathDetail path={path} />,
+            Number.isInteger(startLine) &&
+              startLine > 1 &&
+              formatMsg("agent.tool.file.from_line", { line: startLine }),
             file &&
               (file.lines.length
                 ? countText("agent.tool.file.lines", file.lines.length)
@@ -1120,12 +1137,85 @@ export function OpenPageCard({ call }: { call: AgentToolCall }) {
           >
             <span className="min-w-0 truncate">{target}</span>
             {opened?.kind === "route" && (
-              <ArrowUpRight className="size-3 shrink-0 rtl:-scale-x-100" aria-hidden />
+              <ArrowSquareOut className="size-3 shrink-0 rtl:-scale-x-100" aria-hidden />
             )}
           </span>
         ) : undefined
       }
     />
+  );
+}
+
+const CHAT_TAB_ERRORS: Record<string, () => string> = {
+  chat_not_found: () => msg("agent.tool.chat_tab.error.chat_not_found"),
+  unknown_tab_kind: () => msg("agent.tool.chat_tab.error.unknown_tab_kind"),
+  unexpected_ref: () => msg("agent.tool.chat_tab.error.unexpected_ref"),
+  dataset_not_found: () => msg("agent.tool.chat_tab.error.dataset_not_found"),
+  artifact_not_found: () => msg("agent.tool.chat_tab.error.artifact_not_found"),
+  clone_not_found: () => msg("agent.tool.chat_tab.error.clone_not_found"),
+  storage_full: () => msg("agent.tool.chat_tab.error.storage_full"),
+  setup_too_large: () => msg("agent.tool.chat_tab.error.setup_too_large"),
+  setup_in_progress: () => msg("agent.tool.chat_tab.error.setup_in_progress"),
+  no_setup: () => msg("agent.tool.chat_tab.error.no_setup"),
+  // The missing fields are ids for the agent; the user reads one localized line.
+  setup_incomplete: () => msg("agent.tool.chat_tab.error.setup_incomplete"),
+};
+
+/**
+ * ``open_tab``, ``start_optimization`` and ``launch_optimization``: the tab
+ * the chat queued and what it shows, or why the tool refused (SKY-1149).
+ */
+export function ChatTabCard({ call }: { call: AgentToolCall }) {
+  const action = useResult(call, chatTabAction);
+  if (action && !action.ok) {
+    const failText = CHAT_TAB_ERRORS[action.code]?.() ?? action.code;
+    return <ResultStep call={call} ok={false} failText={failText} />;
+  }
+  // The kind is an id the agent sent, so it shows as code beside the ref.
+  const tab = action?.tab;
+  return (
+    <ResultStep
+      call={call}
+      ok={action !== null}
+      detail={
+        tab ? (
+          <span dir="ltr" className="min-w-0 truncate font-mono text-[0.6875rem]">
+            {tab.ref ? `${tab.kind}: ${tab.ref}` : tab.kind}
+          </span>
+        ) : undefined
+      }
+    />
+  );
+}
+
+/**
+ * ``start_optimization``: the chat's setup as a card, like an artifact's,
+ * with its title and live step progress. A click opens the Setup tab; the
+ * tool's result opens it as a preview (SKY-1164).
+ */
+export function SetupCard({ call }: { call: AgentToolCall }) {
+  const action = useResult(call, chatTabAction);
+  const summary = useWizardStateOptional()?.setupSummary ?? null;
+  // A start that failed keeps its failure row.
+  if (call.status !== "done" || !action?.ok) return <ChatTabCard call={call} />;
+  const name = summary?.title || msg("agent.tool.setup_card.untitled");
+  const meta = summary
+    ? formatMsg("agent.tool.setup_card.progress", { done: summary.done, total: summary.total })
+    : msg("artifacts.setup_tab");
+  return (
+    <button
+      type="button"
+      className="flex w-full cursor-pointer items-center gap-3 rounded-xl border border-border bg-card px-3 py-2 text-start transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+      onClick={() => openPaneTab({ kind: "setup", ref: null, preview: false })}
+    >
+      <SlidersHorizontal className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <span className="flex min-w-0 flex-1 flex-col items-start">
+        <span dir={titleDir(name)} className="block w-full truncate text-sm font-medium text-foreground">
+          {name}
+        </span>
+        <span className="block text-xs text-muted-foreground">{meta}</span>
+      </span>
+    </button>
   );
 }
 
@@ -1285,7 +1375,7 @@ export class ToolCardBoundary extends React.Component<
     return (
       <StepRow
         icon={getToolMeta(call.tool).icon}
-        label={getToolTitle(call.tool)}
+        label={getCallLabel(call)}
         detail={<span className="text-muted-foreground/70">{msg("agent.tool.card_error")}</span>}
         status={call.status}
         errorLabel={msg("agent_run.transcript.tool_failed")}

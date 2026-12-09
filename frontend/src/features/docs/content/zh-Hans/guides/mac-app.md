@@ -4,8 +4,9 @@ Skynet Mac 应用在你自己的电脑上运行 Skynet。它通过在你的 Mac 
 
 ## 要求
 
-- 一台搭载 Apple 芯片的 Mac。Intel 版本的构建存在，但还没有人在 Intel 硬件上测试过。
-- 正在运行的 Docker Desktop，并开启 **Use Rosetta for x86_64/amd64 emulation**。
+- 搭载 Apple silicon 且运行 macOS 26 或更高版本的 Mac。没有 Intel 版本。
+- 不需要 Docker。应用自带 Apple 的 `container` 运行时。它让 Postgres 和每个任务的沙盒各自运行在独立的轻量 Linux 虚拟机中。不需要管理员密码。
+- 首次启动时需要网络连接。应用会下载 Linux 内核和 Postgres 镜像。
 - 一个已登录的编程 CLI：
   - Claude Code（`claude`）2.1.226 或更新版本，或
   - Codex（`codex`）0.160.0 或更新版本。
@@ -44,33 +45,52 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 4. 从 **Applications**（应用程序）中打开 Skynet。
 
 > [!NOTE]
-> 首次启动需要几分钟。应用会构建本地沙箱镜像并准备数据库。
+> 首次启动需要几分钟。应用会下载 Linux 内核和 Postgres 镜像，加载沙盒镜像，并安装 Python 包。
 
 ## 启动时会发生什么
 
 应用按顺序执行以下步骤：
 
-1. 从你的登录 shell 读取 `PATH`，以便找到 Docker 和你的 CLI。
-2. 检查 Docker 和你的编程 CLI。
-3. 在 Docker 中启动本地 Postgres 数据库。
-4. 为 `linux/amd64` 构建沙箱镜像 `skynet-local-sandbox`。Docker 在 Rosetta 下运行它。
+1. 它从你的登录 shell 读取 `PATH`，以便找到你的 CLI。
+2. 它检查 macOS，并启动自带的 Apple `container` 运行时。然后它检查你的编程 CLI。
+3. 它在独立的 Linux 虚拟机中启动本地 Postgres 数据库。
+4. 它加载自带的沙盒镜像 `skynet-local-sandbox`。每个任务都在独立的 Linux 虚拟机中运行。
 5. 更新数据库模式（schema）。
 6. 启动本地 API 和 Web 应用，并在窗口中显示 Web 应用。
 
 ### 初始检查
 
-应用会显示一个检查列表：**Docker**、**Coding CLI**、**Signed in**、**Usage limit**、**Local services** 和 **Account**。如果某项检查失败，应用会显示一个页面，告诉你该怎么做：
+应用会显示一个检查列表：**Container runtime**、**Coding CLI**、**Signed in**、**Usage limit**、**Local services** 和 **Account**。如果某项检查失败，应用会显示一个页面，告诉你该怎么做：
 
-| 页面                       | 处理方法                                                 |
-| -------------------------- | -------------------------------------------------------- |
-| **Install Docker Desktop** | 安装 Docker Desktop。                                    |
-| **Start Docker**           | 启动 Docker Desktop。                                    |
-| **Install a coding CLI**   | 安装 Claude Code 或 Codex。                              |
-| **Update your coding CLI** | 把 CLI 更新到上面列出的最低版本。                        |
-| **Sign in to your CLI**    | 在终端中登录 CLI。                                       |
-| **Usage limit reached**    | 等到重置时间。重置后可以再次启动新作业。                 |
+| 页面                             | 处理方法                                  |
+| -------------------------------- | ----------------------------------------- |
+| **Update macOS**                 | 升级到 macOS 26 或更高版本。              |
+| **Start the container runtime**  | 检查网络连接。首次启动会下载 Linux 内核。 |
+| **The sandbox image is missing** | 安装完整版本的应用。                      |
+| **Install a coding CLI**         | 安装 Claude Code 或 Codex。               |
+| **Update your coding CLI**       | 把 CLI 更新到上面列出的最低版本。         |
+| **Sign in to your CLI**          | 在终端中登录 CLI。                        |
+| **Usage limit reached**          | 等到重置时间。重置后可以再次启动新作业。  |
 
 修复问题后，点击 **Check again**。点击 **Open logs** 查看日志文件。在 **Usage limit reached** 页面上，你可以点击 **Open Skynet anyway**。
+
+## 从 Docker 迁移数据
+
+应用的早期版本把数据库保存在 Docker 中。新版本首次启动时，应用会把这些数据复制一次。它不会改动 Docker 中的数据。
+
+- 如果 Docker 正在运行，并且存有你之前的数据库，应用会把数据复制到它的新数据库。
+- 如果 Docker 已停止或未安装，应用会显示一条通知。要复制数据，请启动 Docker Desktop，然后点击 **Try again**。要从空数据库开始，请保持 Docker 停止，然后点击 **Try again**。
+- 如果复制失败，请修复问题后点击 **Try again**。也可以点击 **Start without old data**。旧数据会保留在 Docker 中。
+
+如果你从空数据库开始，之后在 Docker 运行时再次启动应用，会显示 **Choose your database** 页面：
+
+- **Keep the current database** 保留你现在使用的数据库。
+- **Replace with the earlier data** 用 Docker 中的数据替换它。
+
+替换之前，应用会把当前数据库的备份保存到 `~/Library/Application Support/Skynet` 中的 `backups/` 文件夹。如果替换失败，应用会恢复备份。如果应用在替换过程中停止，下次启动时会恢复备份。
+
+> [!NOTE]
+> 复制完成后，你可以用 `docker volume rm skynet-local-pgdata` 删除旧数据。然后你可以卸载 Docker Desktop。
 
 ## 本地运行
 
@@ -140,11 +160,10 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 | -------- | -------------- |
 | API      | 48100 到 48119 |
 | Web 应用 | 48120 到 48139 |
-| Postgres | 48140 到 48159 |
 
 应用把数据保存在 `~/Library/Application Support/Skynet` 中。`logs/` 文件夹包含 `desktop.log`、`api.log`、`frontend.log`、`migrate.log` 和 `sandbox-build.log`。
 
-退出应用时，它会停止 Web 应用、API、Postgres 和所有作业容器。
+退出应用时，它会停止网页应用、API、Postgres 和所有任务沙盒虚拟机。
 
 ### 重置应用
 
@@ -154,8 +173,9 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 先退出应用，然后运行：
 
 ```bash
-docker volume rm skynet-local-pgdata
+/Applications/Skynet.app/Contents/Resources/container/bin/container volume delete skynet-local-pgdata
 rm -rf ~/Library/Application\ Support/Skynet
+find ~ -maxdepth 1 -name '.skynet-pg-*' -exec rm -rf {} +
 ```
 
 ## 后续步骤

@@ -66,7 +66,6 @@ dom.window.Range.prototype.getBoundingClientRect = emptyRect as never;
 const { createRoot } = await import("react-dom/client");
 const { AgenticIde } = await import("../AgenticIde");
 const { ReviewPane } = await import("./review-pane");
-const { restoreWorkspaceFile } = await import("../../lib/wizard-v2");
 
 after(() => dom.window.close());
 afterEach(() => {
@@ -157,7 +156,6 @@ void test("the Last turn source shows only the files the agent's last turn chang
       onEdit={noop}
       onOpenFile={noop}
       comments={[]}
-      onHide={noop}
     />
   );
   const solo = await mount(pane(null));
@@ -228,7 +226,6 @@ void test("under Last turn a file shows only the turn's own change, with no line
         onOpenFile={noop}
         comments={[{ id: "c1", path: "a.py", line: 1, text: "draft note" }]}
         onComment={noop}
-        onHide={noop}
       />
     </SessionProvider>,
   );
@@ -260,68 +257,26 @@ void test("under Last turn a file shows only the turn's own change, with no line
   await pane.unmount();
 });
 
-void test("the open tabs list shows each open tab and selects it", async () => {
-  const files = [
-    { path: "src/a.py", before: "x = 1\n", after: "x = 2\n" },
-    { path: "src/b.py", before: "y\n", after: "y\n" },
-  ];
-  const pane = await mount(
-    <ReviewPane
-      files={files}
-      request={null}
-      readOnly={false}
-      onEdit={noop}
-      onOpenFile={noop}
-      comments={[]}
-      onHide={noop}
-    />,
-  );
-  // Only Changes is open: a list of one tab adds nothing.
-  assert.equal(byLabel(pane.container, "Open tabs").length, 0);
-  await click(byLabel(pane.container, "Open in tab")[0]!);
-  const list = byLabel(pane.container, "Open tabs")[0]!;
-  await openMenu(list);
-  const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((el) =>
-    el.textContent?.trim(),
-  );
-  assert.deepEqual(items, ["Changes", "a.py"]);
-  // Only the file path reads left to right; "Changes" follows the UI direction.
-  assert.deepEqual(
-    [...document.querySelectorAll<HTMLElement>('[role="menuitem"] span.truncate')].map((el) =>
-      el.getAttribute("dir"),
-    ),
-    [null, "ltr"],
-  );
-  await click(menuItem("Changes")!);
-  const selected = pane.container.querySelector('[role="tab"][aria-selected="true"]');
-  assert.equal(selected?.textContent?.trim(), "Changes");
-  await pane.unmount();
-});
-
 void test("a deleted draft file lists struck through, and Restore takes the delete back", async () => {
   const restored: string[] = [];
   let setBusy: (busy: boolean) => void = noop;
-  // The wizard's workspace slice in small: Restore patches its deleted list.
   function Host() {
     const [busy, setBusyState] = React.useState(false);
     setBusy = setBusyState;
-    const [ws, setWs] = React.useState<{ files: Record<string, string>; deleted?: string[] }>({
-      files: { "a.py": "x = 1\n" },
-      deleted: ["src/old.py", "gone.py"],
-    });
+    const [deleted, setDeleted] = React.useState(["src/old.py", "gone.py"]);
     return (
-      <AgenticIde
-        chat={<div />}
-        texts={ws.files}
-        deleted={ws.deleted}
-        repo={null}
-        busy={busy}
-        onWrite={noop}
+      <ReviewPane
+        files={[{ path: "a.py", before: "", after: "x = 1\n" }]}
+        request={null}
+        readOnly={busy}
+        onEdit={noop}
+        onOpenFile={noop}
+        deleted={deleted}
         onRestore={(path) => {
           restored.push(path);
-          const patch = restoreWorkspaceFile(ws, path);
-          if (patch) setWs({ ...ws, ...patch });
+          setDeleted((d) => d.filter((other) => other !== path));
         }}
+        comments={[]}
       />
     );
   }
@@ -359,17 +314,18 @@ void test("a deleted draft file lists struck through, and Restore takes the dele
 void test("a draft that only deletes files shows the deletes in the diffs, not the empty state", async () => {
   const restored: string[] = [];
   const view = await mount(
-    <AgenticIde
-      chat={<div />}
-      texts={{}}
+    <ReviewPane
+      files={[]}
+      request={null}
+      readOnly={false}
+      onEdit={noop}
+      onOpenFile={noop}
       deleted={["src/old.py"]}
-      repo={null}
-      busy={false}
-      onWrite={noop}
       onRestore={(path) => restored.push(path)}
+      comments={[]}
     />,
   );
-  const panel = () => view.container.querySelector<HTMLElement>('[role="tabpanel"]')!;
+  const panel = () => view.container.querySelector<HTMLElement>(".ide-scroll.overflow-auto")!;
   assert.ok(!view.container.textContent?.includes("No changes yet"));
   assert.equal(panel().querySelector(".line-through")?.textContent, "src/old.py");
 
@@ -379,32 +335,5 @@ void test("a draft that only deletes files shows the deletes in the diffs, not t
   assert.ok(panel().textContent?.includes("src/old.py"));
   await click(byLabel(panel(), "Restore src/old.py")[0]!);
   assert.deepEqual(restored, ["src/old.py"]);
-  await view.unmount();
-});
-
-void test("the Last turn source lists no draft deletes", async () => {
-  const ide = (texts: Record<string, string>, busy: boolean) => (
-    <AgenticIde
-      chat={<div />}
-      texts={texts}
-      deleted={["old.py"]}
-      repo={null}
-      busy={busy}
-      onWrite={noop}
-      onRestore={noop}
-    />
-  );
-  const start = { "a.py": "x = 1\n" };
-  const view = await mount(ide(start, false));
-  await view.render(ide(start, true));
-  await view.render(ide({ "a.py": "x = 2\n" }, true));
-  await view.render(ide({ "a.py": "x = 2\n" }, false));
-  assert.ok(view.container.querySelector('[title="old.py"]'));
-
-  await openMenu(sourcePill(view.container)!);
-  await click(menuItem("Last turn")!);
-  assert.deepEqual(headers(view.container), ["a.py"]);
-  assert.equal(view.container.querySelector('[title="old.py"]'), null);
-  assert.equal(byLabel(view.container, "Restore old.py").length, 0);
   await view.unmount();
 });

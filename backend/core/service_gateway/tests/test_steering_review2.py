@@ -65,21 +65,29 @@ def test_post_purges_only_a_bounded_stale_batch() -> None:
     AgentSteerTurnModel.__table__.create(engine)
     stale = datetime.now(UTC) - timedelta(days=1)
     with Session(engine) as session:
-        session.add_all([
-            AgentSteerMessageModel(id=str(index), owner="alice", steer_key="old", text="x", created_at=stale)
-            for index in range(501)
-        ])
+        session.add_all(
+            [
+                AgentSteerMessageModel(id=str(index), owner="alice", steer_key="old", text="x", created_at=stale)
+                for index in range(501)
+            ]
+        )
         session.commit()
     store = SteerStore()
     store.bind_engine(engine)
     store.post("alice", "new", "new")
     with Session(engine) as session:
-        remaining = session.scalar(select(func.count()).select_from(AgentSteerMessageModel).where(
-            AgentSteerMessageModel.steer_key == "old",
-        ))
+        remaining = session.scalar(
+            select(func.count())
+            .select_from(AgentSteerMessageModel)
+            .where(
+                AgentSteerMessageModel.steer_key == "old",
+            )
+        )
     assert remaining == 401
-    assert any(tuple(column.name for column in index.columns) == ("created_at",)
-               for index in AgentSteerMessageModel.__table__.indexes)
+    assert any(
+        tuple(column.name for column in index.columns) == ("created_at",)
+        for index in AgentSteerMessageModel.__table__.indexes
+    )
 
 
 def test_full_withdraw_retains_delivery_proof_for_a_retry(store: SteerStore) -> None:

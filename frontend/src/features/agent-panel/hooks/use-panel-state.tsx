@@ -2,6 +2,8 @@
 
 import * as React from "react";
 
+import { workspaceKey, type ChatWorkspace } from "../lib/chat-workspace";
+
 interface PanelState {
   /** Element the chat renders into while a surface (the /chat page, the wizard) hosts it. */
   panelDock: HTMLElement | null;
@@ -11,8 +13,18 @@ interface PanelState {
   activeChatId: string | null;
   /** Chats with a turn still running, for the sidebar's busy dots. */
   busyChatIds: ReadonlySet<string>;
+  /** Chats that wait for the user's answer or approval, for the sidebar's question marks. */
+  waitingChatIds: ReadonlySet<string>;
   /** The panel reports its chats here. */
-  reportChats: (activeId: string | null, busyIds: ReadonlySet<string>) => void;
+  reportChats: (
+    activeId: string | null,
+    busyIds: ReadonlySet<string>,
+    waitingIds: ReadonlySet<string>,
+  ) => void;
+  /** The repository or folder of the chat on view, for the pane's Files tab. */
+  chatWorkspace: ChatWorkspace | null;
+  /** The panel reports the shown chat's workspace here. */
+  reportWorkspace: (workspace: ChatWorkspace | null) => void;
 }
 
 const NO_CHATS: ReadonlySet<string> = new Set();
@@ -42,12 +54,37 @@ export function GeneralistPanelProvider({ children }: { children: React.ReactNod
     return () => setPanelDock((prev) => (prev === el ? null : prev));
   }, []);
 
-  const [chats, setChats] = React.useState({ activeId: null as string | null, busyIds: NO_CHATS });
+  const [chats, setChats] = React.useState({
+    activeId: null as string | null,
+    busyIds: NO_CHATS,
+    waitingIds: NO_CHATS,
+  });
   // The busy set is a new object on each streamed chunk; keep the old one
   // while its ids stay the same, so the shell does not render again.
-  const reportChats = React.useCallback((activeId: string | null, busyIds: ReadonlySet<string>) => {
-    setChats((prev) =>
-      prev.activeId === activeId && sameIds(prev.busyIds, busyIds) ? prev : { activeId, busyIds },
+  const reportChats = React.useCallback(
+    (activeId: string | null, busyIds: ReadonlySet<string>, waitingIds: ReadonlySet<string>) => {
+      setChats((prev) =>
+        prev.activeId === activeId &&
+        sameIds(prev.busyIds, busyIds) &&
+        sameIds(prev.waitingIds, waitingIds)
+          ? prev
+          : { activeId, busyIds, waitingIds },
+      );
+    },
+    [],
+  );
+
+  const [chatWorkspace, setChatWorkspace] = React.useState<ChatWorkspace | null>(null);
+  // The panel builds a new object on each render; keep the old one while it names the same place.
+  const reportWorkspace = React.useCallback((workspace: ChatWorkspace | null) => {
+    setChatWorkspace((prev) =>
+      prev === workspace ||
+      (prev &&
+        workspace &&
+        workspaceKey(prev) === workspaceKey(workspace) &&
+        (prev.branch ?? null) === (workspace.branch ?? null))
+        ? prev
+        : workspace,
     );
   }, []);
 
@@ -57,9 +94,12 @@ export function GeneralistPanelProvider({ children }: { children: React.ReactNod
       registerPanelDock,
       activeChatId: chats.activeId,
       busyChatIds: chats.busyIds,
+      waitingChatIds: chats.waitingIds,
       reportChats,
+      chatWorkspace,
+      reportWorkspace,
     }),
-    [panelDock, registerPanelDock, chats, reportChats],
+    [panelDock, registerPanelDock, chats, reportChats, chatWorkspace, reportWorkspace],
   );
 
   return <PanelContext.Provider value={value}>{children}</PanelContext.Provider>;

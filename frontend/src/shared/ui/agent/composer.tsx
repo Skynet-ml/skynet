@@ -2,12 +2,22 @@
 
 import * as React from "react";
 import { toast } from "react-toastify";
-import { CaretRight, Check, CircleNotch, Microphone, Plus, Square, X } from "@/shared/ui/icons";
+import {
+  ArrowUp,
+  CaretRight,
+  Check,
+  CircleNotch,
+  Microphone,
+  Plus,
+  Square,
+  X,
+  BookOpenText,
+} from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
 
 import { useLocale } from "@/shared/providers";
 import { Button } from "@/shared/ui/primitives/button";
-import { TooltipButton, TooltipShortcuts, commandKey } from "@/shared/ui/tooltip-button";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { cn } from "@/shared/lib/utils";
 import { FileTypeIcon } from "@/shared/ui/file-tree";
 import type { EditorView } from "prosemirror-view";
@@ -42,11 +52,14 @@ import {
 } from "./slash-commands";
 import type { AgentMessage } from "./types";
 import { DictationWave } from "./dictation-wave";
-import { matchMentions, mentionAt } from "./file-mentions";
+import { matchMentions, matchSkills, mentionAt, type SkillMention } from "./file-mentions";
 import { RichMarkdownEditor, type RichEditorHandle } from "./rich-markdown/editor";
+import { useSkillHover } from "./skill-hover-card";
 import { enterIsEditing } from "./rich-markdown/rules";
 import { formatRecSeconds, useDictation } from "./use-dictation";
 import { useNextPrompt, type SuggestFetcher } from "./use-next-prompt";
+
+const NO_SKILLS: readonly SkillMention[] = [];
 
 interface ComposerProps {
   value: string;
@@ -56,6 +69,8 @@ interface ComposerProps {
   placeholder?: string;
   disabled?: boolean;
   streaming?: boolean;
+  /** CSS color for the rim light while streaming. Default: the brand orange. */
+  streamingHue?: string;
   sendAriaLabel?: string;
   stopAriaLabel?: string;
   /** Optional model selector chip rendered at the inline start of the control row. */
@@ -127,7 +142,12 @@ interface ComposerProps {
   sendsEmpty?: boolean;
   /** Repository file paths that "@" lists, as in Codex; a pick puts "@path " in the draft. */
   mentions?: readonly string[];
+  /** Installed skills that "@" lists above the files, as in Codex; a pick puts "$name " in the draft. */
+  skills?: readonly SkillMention[];
 }
+
+/** One "@" menu row: a skill or a repository file. */
+type MentionItem = { kind: "skill"; skill: SkillMention } | { kind: "file"; path: string };
 
 /** One slash menu row, with the composer model menu's row metrics and highlight. */
 function SlashRow({
@@ -235,6 +255,7 @@ export function Composer({
   placeholder,
   disabled,
   streaming,
+  streamingHue,
   sendAriaLabel = msg("auto.shared.ui.agent.composer.literal.1"),
   stopAriaLabel = msg("auto.shared.ui.agent.composer.literal.2"),
   modelMenu,
@@ -258,6 +279,7 @@ export function Composer({
   media,
   sendsEmpty = false,
   mentions,
+  skills,
 }: ComposerProps) {
   const inline = layout === "inline";
   const editorRef = React.useRef<RichEditorHandle | null>(null);
@@ -326,7 +348,12 @@ export function Composer({
       ? slashTokenLength(draft.text, slash.commands)
       : 0;
   // The editor compares the fields, so a new object each render is fine.
-  const paint = { slashLength: tokenLength, mentions: Boolean(mentions?.length) && !picking };
+  const skillHover = useSkillHover(picking || !skills ? NO_SKILLS : skills);
+  const paint = {
+    slashLength: tokenLength,
+    mentions: Boolean(mentions?.length) && !picking,
+    skills: !picking && skills ? skills.map((s) => s.name) : [],
+  };
   const pickingCommand = picking
     ? slash?.commands.find((c) => c.name === picking && !c.hidden && c.options?.length)
     : undefined;
@@ -353,7 +380,7 @@ export function Composer({
   const mentionListId = React.useId();
   const mentionKey = `${cursor.base + cursor.offset}:${draft.text}`;
   const mention =
-    mentions?.length &&
+    (mentions?.length || skills?.length) &&
     !menu &&
     focused &&
     !disabled &&
@@ -362,7 +389,16 @@ export function Composer({
     mentionDismissed !== mentionKey
       ? mentionAt(cursor.text, cursor.offset)
       : null;
-  const mentionItems = mention && mentions ? matchMentions(mentions, mention.query) : [];
+  const mentionItems: MentionItem[] = mention
+    ? [
+        ...(skills ? matchSkills(skills, mention.query) : []).map(
+          (skill): MentionItem => ({ kind: "skill", skill }),
+        ),
+        ...(mentions ? matchMentions(mentions, mention.query) : []).map(
+          (path): MentionItem => ({ kind: "file", path }),
+        ),
+      ]
+    : [];
   const mentionRow = Math.min(mentionIndex, Math.max(0, mentionItems.length - 1));
   const listId = mention ? mentionListId : slashListId;
   const slashRow = menu ? Math.min(slashIndex, menu.items.length - 1) : 0;
@@ -489,13 +525,15 @@ export function Composer({
   };
 
   const pickMention = (index: number) => {
-    const path = mentionItems[index];
+    const item = mentionItems[index];
     const view = editorRef.current?.view;
-    if (!mention || !path || !view) return;
-    // As insertMention: "@path " replaces the query, and one space after the cursor merges in.
+    if (!mention || !item || !view) return;
+    // As insertMention: the token replaces "@query", and one space after the cursor merges in.
+    // A skill goes in as "$name", the token the server and Codex read as a picked skill.
+    const token = item.kind === "skill" ? `$${item.skill.name} ` : `@${item.path} `;
     const from = cursor.base + mention.start;
     const to = cursor.base + cursor.offset + (cursor.text[cursor.offset] === " " ? 1 : 0);
-    view.dispatch(view.state.tr.insertText(`@${path} `, from, to).scrollIntoView());
+    view.dispatch(view.state.tr.insertText(token, from, to).scrollIntoView());
     setMentionIndex(0);
     view.focus();
   };
@@ -718,14 +756,19 @@ export function Composer({
           onReorderSteering={midTurn.reorderSteering}
         />
       )}
-      <ComposerLoader active={Boolean(streaming)} radius={16}>
+      <ComposerLoader active={Boolean(streaming)} radius={16} hue={streamingHue}>
         <div
           className={cn(
-            "relative rounded-2xl border border-border bg-muted/20 transition-colors",
-            "focus-within:border-primary-fill",
+            "relative rounded-2xl border border-border bg-muted/20 transition-colors duration-300",
+            "focus-within:border-[var(--composer-accent,var(--primary-fill))]",
+            // While the agent answers, the surface takes a faint tint of the rim light's
+            // color, so the border and the light read as one piece.
+            streaming &&
+              "border-[color-mix(in_srgb,var(--composer-accent,var(--primary-fill))_35%,var(--border))] bg-[color-mix(in_srgb,var(--composer-accent,var(--primary-fill))_6%,transparent)] focus-within:border-[color-mix(in_srgb,var(--composer-accent,var(--primary-fill))_55%,var(--border))]",
             inline && "flex min-h-[44px] items-end gap-1 p-1",
-            dropping && "border-primary-fill",
+            dropping && "border-[var(--composer-accent,var(--primary-fill))]",
           )}
+          style={streamingHue ? ({ "--composer-accent": streamingHue } as React.CSSProperties) : undefined}
           onDragEnter={(e) => {
             if (!canDrop || !dragsFiles(e)) return;
             e.preventDefault();
@@ -860,7 +903,7 @@ export function Composer({
             <div
               id={mentionListId}
               role="listbox"
-              aria-label={msg("agent.mention.menu")}
+              aria-label={msg(skills?.length ? "agent.mention.menu_all" : "agent.mention.menu")}
               data-state="open"
               onMouseDown={(e) => e.preventDefault()}
               className={cn(
@@ -868,34 +911,71 @@ export function Composer({
                 "flex max-h-72 flex-col overflow-y-auto overscroll-contain rounded-xl border border-border/70 bg-popover p-1 shadow-[var(--shadow-float)]",
               )}
             >
-              {mentionItems.map((path, i) => {
+              {mentionItems.map((item, i) => {
+                const heading =
+                  i === 0 || item.kind !== mentionItems[i - 1]!.kind ? (
+                    <p
+                      aria-hidden
+                      className="px-2.5 pb-0.5 pt-1.5 text-xs font-medium text-muted-foreground"
+                    >
+                      {msg(item.kind === "skill" ? "agent.mention.skills" : "agent.mention.menu")}
+                    </p>
+                  ) : null;
+                if (item.kind === "skill") {
+                  return (
+                    <React.Fragment key={`skill:${item.skill.name}`}>
+                      {heading}
+                      <SlashRow
+                        id={`${mentionListId}-${i}`}
+                        active={i === mentionRow}
+                        onPick={() => pickMention(i)}
+                        onHover={() => setMentionIndex(i)}
+                        icon={<BookOpenText className="size-4" />}
+                      >
+                        <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                          <bdi dir="ltr" className="shrink-0 text-foreground">
+                            {item.skill.name}
+                          </bdi>
+                          {item.skill.description && (
+                            <span className="min-w-0 truncate text-xs text-muted-foreground">
+                              {item.skill.description}
+                            </span>
+                          )}
+                        </span>
+                      </SlashRow>
+                    </React.Fragment>
+                  );
+                }
+                const path = item.path;
                 const cut = path.lastIndexOf("/") + 1;
                 return (
-                  <SlashRow
-                    key={path}
-                    id={`${mentionListId}-${i}`}
-                    active={i === mentionRow}
-                    onPick={() => pickMention(i)}
-                    onHover={() => setMentionIndex(i)}
-                    icon={<FileTypeIcon name={path} className="size-4" />}
-                  >
-                    {/* A path reads left to right inside a row that follows the page direction. */}
-                    <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                      <bdi dir="ltr" className="shrink-0 text-foreground">
-                        {path.slice(cut)}
-                      </bdi>
-                      {cut > 0 && (
-                        <bdi dir="ltr" className="min-w-0 truncate text-xs text-muted-foreground">
-                          {path.slice(0, cut - 1)}
+                  <React.Fragment key={`file:${path}`}>
+                    {heading}
+                    <SlashRow
+                      id={`${mentionListId}-${i}`}
+                      active={i === mentionRow}
+                      onPick={() => pickMention(i)}
+                      onHover={() => setMentionIndex(i)}
+                      icon={<FileTypeIcon name={path} className="size-4" />}
+                    >
+                      {/* A path reads left to right inside a row that follows the page direction. */}
+                      <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                        <bdi dir="ltr" className="shrink-0 text-foreground">
+                          {path.slice(cut)}
                         </bdi>
-                      )}
-                    </span>
-                  </SlashRow>
+                        {cut > 0 && (
+                          <bdi dir="ltr" className="min-w-0 truncate text-xs text-muted-foreground">
+                            {path.slice(0, cut - 1)}
+                          </bdi>
+                        )}
+                      </span>
+                    </SlashRow>
+                  </React.Fragment>
                 );
               })}
               {!mentionItems.length && (
                 <p aria-hidden className="px-2.5 py-1.5 text-xs text-muted-foreground">
-                  {msg("agent.mention.no_match")}
+                  {msg(skills?.length ? "agent.mention.no_match_all" : "agent.mention.no_match")}
                 </p>
               )}
             </div>
@@ -906,7 +986,7 @@ export function Composer({
             {menu && !menu.items.length
               ? msg("agent.slash.no_option_match")
               : mention && !mentionItems.length
-                ? msg("agent.mention.no_match")
+                ? msg(skills?.length ? "agent.mention.no_match_all" : "agent.mention.no_match")
                 : ""}
           </p>
           {/* The voice strip mounts with its text, so its state is read from here. */}
@@ -952,61 +1032,71 @@ export function Composer({
             </div>
           )}
           {!dictating ? (
-            <RichMarkdownEditor
-              handleRef={editorRef}
-              value={draft.text}
-              onChange={(text) => {
-                setSlashIndex(0);
-                setSlashDismissed(null);
-                setMentionIndex(0);
-                setMentionDismissed(null);
-                onChange(joinPastes({ ...draft, text }));
-              }}
-              onSelectionChange={(view) => setCursor(cursorBlock(view))}
-              onPaste={inline || !attachments ? undefined : handlePaste}
-              onKeyDown={handleKeyDown}
-              onFocus={() => setFocused(true)}
-              onBlur={() => {
-                setFocused(false);
-                // In a picker the draft is only the options' filter, so it
-                // must not stay behind as a message to send.
-                if (picking) {
-                  setPicking(null);
-                  onChange("");
-                }
-              }}
-              disabled={disabled || locked}
-              placeholder={placeholder}
-              paint={paint}
-              attributes={{
-                "aria-describedby": suggestion ? suggestionHintId : undefined,
-                role: menu || mention ? "combobox" : undefined,
-                "aria-autocomplete": menu || mention ? "list" : undefined,
-                "aria-controls": menu || mention ? listId : undefined,
-                "aria-expanded": menu || mention ? "true" : undefined,
-                "aria-activedescendant": slashActiveId,
-              }}
-              wrapperClassName={inline ? "min-w-0 flex-1" : undefined}
-              className={cn(
-                // The wheel must scroll a draft past the height cap, not the page (SKY-772).
-                // Codex's cap: the draft grows to a quarter of the window, in whole lines so the
-                // last line is never cut, plus the vertical padding.
-                "composer-scroll block w-full overflow-y-auto text-sm leading-[20px]",
-                "aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
-                inline
-                  ? "max-h-[calc(max(1lh,round(down,25dvh,1lh))_+_16px)] min-h-[44px] px-3 py-2 sm:min-h-9 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]"
-                  : "max-h-[calc(max(1lh,round(down,25dvh,1lh))_+_22px)] min-h-[44px] px-4 py-[11px] sm:min-h-[42px] [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]",
-              )}
+            // `contents` keeps the layout; the box only catches hovers on skill tokens.
+            <div
+              className="contents"
+              onPointerOver={skillHover.onPointerOver}
+              onPointerOut={skillHover.onPointerOut}
+              onPointerDown={skillHover.onPointerDown}
+              onKeyDown={skillHover.onKeyDown}
             >
-              {suggestion && (
-                <SuggestionGhost
-                  key={suggestion}
-                  text={suggestion}
-                  hintId={suggestionHintId}
-                  className={inline ? "px-3 py-2" : "px-4 py-[11px]"}
-                />
-              )}
-            </RichMarkdownEditor>
+              <RichMarkdownEditor
+                handleRef={editorRef}
+                value={draft.text}
+                onChange={(text) => {
+                  setSlashIndex(0);
+                  setSlashDismissed(null);
+                  setMentionIndex(0);
+                  setMentionDismissed(null);
+                  onChange(joinPastes({ ...draft, text }));
+                }}
+                onSelectionChange={(view) => setCursor(cursorBlock(view))}
+                onPaste={inline || !attachments ? undefined : handlePaste}
+                onKeyDown={handleKeyDown}
+                onFocus={() => setFocused(true)}
+                onBlur={() => {
+                  setFocused(false);
+                  // In a picker the draft is only the options' filter, so it
+                  // must not stay behind as a message to send.
+                  if (picking) {
+                    setPicking(null);
+                    onChange("");
+                  }
+                }}
+                disabled={disabled || locked}
+                placeholder={placeholder}
+                paint={paint}
+                attributes={{
+                  "aria-describedby": suggestion ? suggestionHintId : undefined,
+                  role: menu || mention ? "combobox" : undefined,
+                  "aria-autocomplete": menu || mention ? "list" : undefined,
+                  "aria-controls": menu || mention ? listId : undefined,
+                  "aria-expanded": menu || mention ? "true" : undefined,
+                  "aria-activedescendant": slashActiveId,
+                }}
+                wrapperClassName={inline ? "min-w-0 flex-1" : undefined}
+                className={cn(
+                  // The wheel must scroll a draft past the height cap, not the page (SKY-772).
+                  // Codex's cap: the draft grows to a quarter of the window, in whole lines so the
+                  // last line is never cut, plus the vertical padding.
+                  "composer-scroll block w-full overflow-y-auto text-sm leading-[20px]",
+                  "aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
+                  inline
+                    ? "max-h-[calc(max(1lh,round(down,25dvh,1lh))_+_16px)] min-h-[44px] px-3 py-2 sm:min-h-9 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]"
+                    : "max-h-[calc(max(1lh,round(down,25dvh,1lh))_+_22px)] min-h-[44px] px-4 py-[11px] sm:min-h-[42px] [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]",
+                )}
+              >
+                {suggestion && (
+                  <SuggestionGhost
+                    key={suggestion}
+                    text={suggestion}
+                    hintId={suggestionHintId}
+                    className={inline ? "px-3 py-2" : "px-4 py-[11px]"}
+                  />
+                )}
+              </RichMarkdownEditor>
+              {skillHover.card}
+            </div>
           ) : (
             <div
               className={cn(
@@ -1101,7 +1191,7 @@ export function Composer({
                     variant="ghost"
                     onClick={() => fileInputRef.current?.click()}
                     disabled={disabled || locked}
-                    className="shrink-0 rounded-full text-muted-foreground hover:text-foreground [@media(hover:none)_and_(pointer:coarse)]:size-11"
+                    className="shrink-0 rounded-lg text-muted-foreground hover:text-foreground [@media(hover:none)_and_(pointer:coarse)]:size-11"
                     aria-label={msg("agent.composer.attach")}
                   >
                     <Plus className="size-4" />
@@ -1137,7 +1227,7 @@ export function Composer({
                       disabled={
                         disabled || locked || dictation.starting || dictation.state.kind === "busy"
                       }
-                      className="shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+                      className="shrink-0 rounded-lg text-muted-foreground hover:text-foreground"
                       aria-label={msg("agent.composer.record")}
                     >
                       <Microphone className="size-4" />
@@ -1149,24 +1239,11 @@ export function Composer({
                 <TooltipButton
                   side="top"
                   tooltip={
-                    !streaming && sendBlocked ? (
-                      sendBlocked
-                    ) : (
-                      <TooltipShortcuts
-                        rows={
-                          streaming && midTurn
-                            ? [
-                                { label: msg("agent.composer.queue"), keys: ["Enter"] },
-                                {
-                                  label: msg("agent.pending.steer"),
-                                  keys: [commandKey(), "Enter"],
-                                },
-                                ...(onStop ? [{ label: stopAriaLabel, keys: ["Esc"] }] : []),
-                              ]
-                            : [{ label: sendAriaLabel, keys: ["Enter"] }]
-                        }
-                      />
-                    )
+                    !streaming && sendBlocked
+                      ? sendBlocked
+                      : streaming && midTurn
+                        ? msg("agent.composer.queue")
+                        : sendAriaLabel
                   }
                 >
                   <Button
@@ -1179,23 +1256,12 @@ export function Composer({
                     disabled={disabled || dictating || !canSend}
                     aria-label={streaming && midTurn ? msg("agent.composer.queue") : sendAriaLabel}
                   >
-                    <svg viewBox="0 0 24 24" fill="none" className="size-4">
-                      <path
-                        d="M12 2L12 22M12 2L5 9M12 2L19 9"
-                        stroke="currentColor"
-                        strokeWidth="2.5"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
+                    <ArrowUp className="size-4" aria-hidden="true" />
                   </Button>
                 </TooltipButton>
               )}
               {showStop && (
-                <TooltipButton
-                  tooltip={<TooltipShortcuts rows={[{ label: stopAriaLabel, keys: ["Esc"] }]} />}
-                  side="top"
-                >
+                <TooltipButton tooltip={stopAriaLabel} side="top">
                   <Button
                     type="button"
                     size="icon"

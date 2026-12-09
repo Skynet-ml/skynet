@@ -8,16 +8,22 @@ import { runHref } from "@/shared/lib/api-route";
 import { formatDuration } from "@/shared/lib/formatters";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { cn } from "@/shared/lib/utils";
+import { PANE_INPUT_CLASS, PANE_ROW_CLASS } from "@/shared/ui/list-row";
 import {
   ArrowLeft,
+  ArrowsDownUp,
   ArrowSquareOut,
   ChatText,
+  Check,
   CheckCircle,
   CircleNotch,
   DotsThree,
+  FunnelSimple,
   Globe,
   Hourglass,
   Info,
+  Pulse,
   Square,
   Warning,
 } from "@/shared/ui/icons";
@@ -30,7 +36,18 @@ import {
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
 
-import { isActiveJob, isActiveRun, isJobCostFinal } from "../hooks/use-artifact-jobs";
+import {
+  filterTasks,
+  isActiveJob,
+  isActiveRun,
+  isJobCostFinal,
+  sortTasks,
+  TASK_SORTS,
+  taskItems,
+  useTaskSort,
+  type TaskFilter,
+  type TaskSort,
+} from "../hooks/use-artifact-jobs";
 import {
   ArtifactApiError,
   messageArtifactJob,
@@ -39,6 +56,7 @@ import {
   type ArtifactJob,
   type ChatRun,
 } from "../lib/api";
+import { EmptyState, TabLoadError, TabLoading } from "../tabs/empty-state";
 
 type JobStatus = ArtifactJob["status"];
 
@@ -155,7 +173,7 @@ function MessageForm({ job, onDone }: { job: ArtifactJob; onDone: () => void }) 
           maxLength={4000}
           aria-label={msg("artifacts.jobs_tab.message_placeholder")}
           placeholder={msg("artifacts.jobs_tab.message_placeholder")}
-          className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          className={cn(PANE_INPUT_CLASS, "flex-1")}
           onChange={(e) => setText(e.target.value)}
         />
         <Button type="submit" variant="outline" size="xs" disabled={sending || !text.trim()}>
@@ -193,13 +211,22 @@ function JobRow({
     stopArtifactJob(job.id).then(onChanged, () => setStopFailed(true));
   };
   return (
-    <li data-job={job.id} className="space-y-1.5 rounded-lg border border-border/60 px-3 py-2">
+    <li data-job={job.id} className={cn("space-y-1.5", PANE_ROW_CLASS)}>
       <div className="flex items-center gap-2">
         <JobStatusIcon status={job.status} />
-        <span dir="auto" className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+        <button
+          type="button"
+          dir="auto"
+          className="min-w-0 flex-1 truncate text-start text-sm font-medium text-foreground rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          onClick={() => onDetail(job.id)}
+        >
           {title}
-        </span>
-        <Badge variant="secondary" size="sm">
+        </button>
+        <Badge variant="secondary" size="sm" data-kind-chip>
+          {msg("artifacts.jobs_tab.chip.job")}
+        </Badge>
+        {/* Only an agent job accepts a message, so the row says which kind of job it is. */}
+        <Badge variant="meta" size="sm" data-job-kind={job.kind}>
           {msg(job.kind === "agent" ? "artifacts.jobs_tab.chip.agent" : "artifacts.jobs_tab.chip.script")}
         </Badge>
         {job.network && (
@@ -266,16 +293,23 @@ function RunRow({ run, onChanged }: { run: ChatRun; onChanged: () => void }) {
     cancelJob(run.id).then(onChanged, () => setStopFailed(true));
   };
   return (
-    <li data-run={run.id} className="space-y-1 rounded-lg border border-border/60 px-3 py-2">
+    <li data-run={run.id} className={cn("space-y-1", PANE_ROW_CLASS)}>
       <div className="flex items-center gap-2">
         <span
           aria-hidden
           className="size-2 shrink-0 rounded-full"
           style={{ background: STATUS_DOT_COLOR[run.status] ?? STATUS_DOT_FALLBACK }}
         />
-        <span dir="auto" className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+        <a
+          href={runHref(run.id)}
+          dir="auto"
+          className="min-w-0 flex-1 truncate text-sm font-medium text-foreground rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
           {name}
-        </span>
+        </a>
+        <Badge variant="secondary" size="sm" data-kind-chip>
+          {msg("artifacts.jobs_tab.chip.optimization")}
+        </Badge>
         <span className="shrink-0 text-xs text-muted-foreground">{getStatusLabel(run.status)}</span>
         <RowMenu label={formatMsg("artifacts.jobs_tab.actions", { title: name })}>
           <DropdownMenuItem asChild>
@@ -447,10 +481,77 @@ function useNow(ticking: boolean): number {
   return now;
 }
 
+const FILTERS: ReadonlyArray<{ value: TaskFilter; label: () => string }> = [
+  { value: "all", label: () => msg("artifacts.jobs_tab.filter.all") },
+  { value: "optimizations", label: () => msg("artifacts.jobs_tab.filter.optimizations") },
+  { value: "jobs", label: () => msg("artifacts.jobs_tab.filter.jobs") },
+];
+
+const SORT_LABELS: Record<TaskSort, () => string> = {
+  active: () => msg("artifacts.jobs_tab.sort.active"),
+  newest: () => msg("artifacts.jobs_tab.sort.newest"),
+  oldest: () => msg("artifacts.jobs_tab.sort.oldest"),
+  cost: () => msg("artifacts.jobs_tab.sort.cost"),
+};
+
+function TasksHeader({
+  filter,
+  onFilter,
+  sort,
+  onSort,
+}: {
+  filter: TaskFilter;
+  onFilter: (filter: TaskFilter) => void;
+  sort: TaskSort;
+  onSort: (sort: TaskSort) => void;
+}) {
+  return (
+    <div className="flex items-center gap-2">
+      <div role="group" aria-label={msg("artifacts.jobs_tab.filter.label")} className="flex flex-1 flex-wrap gap-1">
+        {FILTERS.map((f) => (
+          <Button
+            key={f.value}
+            variant={filter === f.value ? "secondary" : "ghost"}
+            size="xs"
+            aria-pressed={filter === f.value}
+            data-filter={f.value}
+            onClick={() => onFilter(f.value)}
+          >
+            {f.label()}
+          </Button>
+        ))}
+      </div>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="xs" data-sort-menu aria-label={formatMsg("artifacts.jobs_tab.sort.label", { sort: SORT_LABELS[sort]() })}>
+            <ArrowsDownUp aria-hidden />
+            {SORT_LABELS[sort]()}
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {TASK_SORTS.map((s) => (
+            <DropdownMenuItem
+              key={s}
+              data-sort={s}
+              role="menuitemradio"
+              aria-checked={s === sort}
+              onSelect={() => onSort(s)}
+            >
+              <Check className={s === sort ? undefined : "invisible"} aria-hidden />
+              {SORT_LABELS[s]()}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+}
+
 /**
- * The Background tab (SKY-1069): the chat's artifact jobs and its
- * optimization runs, each in its own section with its own actions. A job's
- * details show its state, its end reason, its summary and its output.
+ * The Tasks tab (SKY-1069, SKY-1154): the chat's background jobs and its
+ * optimization runs in one list, with a kind chip on each row, a kind filter
+ * and a sort that the browser saves. A job's details show its state, its end
+ * reason, its summary and its output.
  */
 export function JobsTab({
   jobs,
@@ -458,43 +559,64 @@ export function JobsTab({
   detailId,
   onDetail,
   onChanged,
+  loaded,
+  error,
 }: {
   jobs: readonly ArtifactJob[];
   runs: readonly ChatRun[];
-  /** The job whose details show, or null for the lists. */
+  /** The job whose details show, or null for the list. */
   detailId: string | null;
   onDetail: (jobId: string | null) => void;
   /** A job or a run changed here, so the lists read again. */
   onChanged: () => void;
+  /** A read of the lists succeeded, so empty lists mean the chat has no tasks. */
+  loaded: boolean;
+  /** The last read failed. */
+  error: boolean;
 }) {
   const now = useNow(jobs.some(isActiveJob));
+  const [filter, setFilter] = React.useState<TaskFilter>("all");
+  const [sort, setSort] = useTaskSort();
+  const all = React.useMemo(() => taskItems(jobs, runs), [jobs, runs]);
+  const shown = React.useMemo(() => sortTasks(filterTasks(all, filter), sort), [all, filter, sort]);
   const detail = detailId ? jobs.find((j) => j.id === detailId) : undefined;
   if (detail) return <JobDetail key={detail.id} job={detail} onBack={() => onDetail(null)} />;
+  // Empty lists before a good read are unknown, not empty.
+  if (all.length === 0 && !loaded)
+    return error ? (
+      <TabLoadError text={msg("artifacts.jobs_tab.load_failed")} onRetry={onChanged} />
+    ) : (
+      <TabLoading />
+    );
+  if (all.length === 0)
+    return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        <EmptyState
+          icon={Pulse}
+          text={formatMsg("artifacts.tab_empty", { tab: msg("artifacts.jobs_tab.label") })}
+        />
+      </div>
+    );
   return (
-    <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
-      {jobs.length > 0 && (
-        <section aria-labelledby="artifact-jobs-heading" className="space-y-2">
-          <h3 id="artifact-jobs-heading" className="text-xs font-medium text-muted-foreground">
-            {msg("artifacts.jobs_tab.jobs")}
-          </h3>
-          <ul className="space-y-2">
-            {jobs.map((job) => (
-              <JobRow key={job.id} job={job} now={now} onDetail={onDetail} onChanged={onChanged} />
-            ))}
-          </ul>
-        </section>
-      )}
-      {runs.length > 0 && (
-        <section aria-labelledby="artifact-runs-heading" className="space-y-2">
-          <h3 id="artifact-runs-heading" className="text-xs font-medium text-muted-foreground">
-            {msg("artifacts.jobs_tab.runs")}
-          </h3>
-          <ul className="space-y-2">
-            {runs.map((run) => (
-              <RunRow key={run.id} run={run} onChanged={onChanged} />
-            ))}
-          </ul>
-        </section>
+    <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+      <TasksHeader filter={filter} onFilter={setFilter} sort={sort} onSort={setSort} />
+      {shown.length === 0 ? (
+        <EmptyState
+          icon={FunnelSimple}
+          text={msg("artifacts.jobs_tab.empty.filtered")}
+          action={msg("artifacts.jobs_tab.empty.clear_filter")}
+          onAction={() => setFilter("all")}
+        />
+      ) : (
+        <ul aria-label={msg("artifacts.jobs_tab.list")} className="space-y-2">
+          {shown.map((item) =>
+            item.kind === "job" ? (
+              <JobRow key={`job:${item.id}`} job={item.job} now={now} onDetail={onDetail} onChanged={onChanged} />
+            ) : (
+              <RunRow key={`run:${item.id}`} run={item.run} onChanged={onChanged} />
+            ),
+          )}
+        </ul>
       )}
     </div>
   );

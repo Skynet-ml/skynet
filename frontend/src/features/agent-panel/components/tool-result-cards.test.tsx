@@ -14,6 +14,7 @@ import type { AgentToolCall } from "@/shared/ui/agent/types";
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
 const {
+  ChatTabCard,
   CreatedRepoCard,
   GithubToolCard,
   JobListCard,
@@ -32,7 +33,8 @@ const {
   WorkspaceWriteCard,
 } = await import("./ToolResultCards");
 const { ToolCallRow } = await import("./ToolCallRow");
-const { TOOL_ICONS, getToolMeta } = await import("../lib/tool-meta");
+const { commandSummary, parseExecResult } = await import("./CommandBox");
+const { TOOL_ICONS, getToolLabel, getToolMeta, toolStepLabel } = await import("../lib/tool-meta");
 const { formatTemplate } = await import("@/shared/lib/i18n");
 const { ascentTomlDiagnosticLines } = await import("@/shared/lib/api");
 const localeDir = new URL("../../../../../i18n/locales/ui/", import.meta.url);
@@ -267,6 +269,16 @@ void describe("tool result cards", () => {
       <RepoFileCard call={call("read_repo_file", body, { path: "a.py" })} />,
     );
     assert.doesNotMatch(whole, /agent\.tool\.content\.cut/);
+  });
+
+  void it("a repo read of a later part shows its start line next to the path", () => {
+    const body = `2401 x`;
+    const read = (args: Record<string, unknown>) =>
+      renderToStaticMarkup(<RepoFileCard call={call("read_repo_file", body, args)} />);
+    assert.match(read({ path: "a.py", start_line: 2401 }), /a\.py.*agent\.tool\.file\.from_line/);
+    for (const args of [{ path: "a.py" }, { path: "a.py", start_line: 1 }]) {
+      assert.doesNotMatch(read(args), /agent\.tool\.file\.from_line/);
+    }
   });
 
   void it("the folder count counts only the folder's own items, not nested ones", () => {
@@ -676,6 +688,47 @@ void describe("tool result cards", () => {
     assert.doesNotMatch(opened, />keys</);
   });
 
+  void it("a chat tab card shows the queued tab, or the refusal with no raw field ids (SKY-1149)", () => {
+    const messages = {
+      "agent.tool.chat_tab.error.dataset_not_found": "No access",
+      "agent.tool.chat_tab.error.storage_full": "Storage full",
+      "agent.tool.chat_tab.error.setup_too_large": "Setup too large",
+    };
+    const tab = { kind: "data", ref: "ds-1", preview: false };
+    const queued = withMessages(messages, () =>
+      renderOpen(<ChatTabCard call={call("open_tab", { status: "queued", tab })} />),
+    );
+    assert.match(queued, />data: ds-1<\/span>/);
+    const missing = ["job_name", "metric_code"];
+    // An RTL text must not mix in the raw field ids, even where an old text has a slot.
+    const incomplete = withMessages(
+      { "agent.tool.chat_tab.error.setup_incomplete": "Setup incomplete {fields}" },
+      () =>
+        renderOpen(
+          <ChatTabCard
+            call={call("launch_optimization", { status: "error", code: "setup_incomplete", missing })}
+          />,
+        ),
+    );
+    assert.match(incomplete, />Setup incomplete/);
+    assert.doesNotMatch(incomplete, /job_name|metric_code/);
+    const refused = withMessages(messages, () =>
+      renderOpen(
+        <ChatTabCard call={call("open_tab", { status: "error", code: "dataset_not_found" })} />,
+      ),
+    );
+    assert.match(refused, />No access</);
+    for (const [code, text] of [
+      ["storage_full", "Storage full"],
+      ["setup_too_large", "Setup too large"],
+    ]) {
+      const write = withMessages(messages, () =>
+        renderOpen(<ChatTabCard call={call("start_optimization", { status: "error", code })} />),
+      );
+      assert.match(write, new RegExp(`>${text}<`));
+    }
+  });
+
   void it("a registry kind with more than 24 names shows 24 and a more row", () => {
     const modules = Array.from({ length: 26 }, (_, i) => `mod${i}`);
     const html = withMessages(
@@ -697,22 +750,35 @@ void describe("tool result cards", () => {
       renderToStaticMarkup(<ToolCallRow call={live("running")} />),
     );
     assert.match(running, /aria-expanded="false"/);
-    assert.match(running, />Live output</);
-    assert.match(running, /data-testid="tool-live-output"/);
+    // A shell command shows its live text in the shell box, with no status yet.
+    assert.match(running, /data-testid="tool-command"/);
+    assert.match(running, /data-testid="tool-command-output"/);
     assert.match(running, /building step 1\nbuilding step 2/);
+    assert.doesNotMatch(running, /tool-command-status/);
+    // The command shows two lines until clicked.
+    assert.match(running, /aria-expanded="false"[^>]*class="[^"]*line-clamp-2/);
 
     // A dropped stream fails the call with no result; the watched output stays.
     const dropped = withMessages(labels, () =>
       renderToStaticMarkup(<ToolCallRow call={live("error")} />),
     );
-    assert.match(dropped, />Live output</);
     assert.match(dropped, /building step 2/);
+    assert.doesNotMatch(dropped, /tool-command-status/);
+
+    // Any other tool's live text keeps the plain live output box.
+    const other: AgentToolCall = {
+      ...call("run_check", undefined, {}, "running"),
+      payload: { liveOutput: "checking" },
+    };
+    const plain = withMessages(labels, () => renderToStaticMarkup(<ToolCallRow call={other} />));
+    assert.match(plain, />Live output</);
+    assert.match(plain, /data-testid="tool-live-output"/);
 
     const done = renderOpen(
       <ToolCallRow call={call("exec_command", "Output:\nall done", { cmd: "make" })} />,
     );
     assert.doesNotMatch(done, /tool-live-output/);
-    assert.match(done, /Output:\nall done/);
+    assert.match(done, /data-testid="tool-command-output"[^>]*>all done</);
 
     // A result always wins over a stale live text.
     const stale: AgentToolCall = {
@@ -720,5 +786,139 @@ void describe("tool result cards", () => {
       payload: { result: "final", liveOutput: "stale live text" },
     };
     assert.doesNotMatch(renderOpen(<ToolCallRow call={stale} />), /stale live text/);
+  });
+
+  void it("a known tool reads by its verb, running then done; any other tool keeps its title", () => {
+    const row = (tool: string, status: AgentToolCall["status"]) =>
+      renderToStaticMarkup(<ToolCallRow call={call(tool, undefined, {}, status)} />);
+    assert.match(row("read_repo_file", "running"), />agent_run\.transcript\.verb\.reading</);
+    assert.match(row("read_repo_file", "done"), />agent_run\.transcript\.verb\.read</);
+    assert.match(row("search_code", "running"), />agent\.tool\.verb\.search\.running</);
+    assert.match(row("web_search", "done"), />agent\.tool\.verb\.web\.done</);
+    assert.match(row("list_repo_folder", "done"), />agent\.tool\.verb\.list\.done</);
+    assert.match(row("edit_workspace_file", "running"), />agent_run\.transcript\.verb\.editing</);
+    assert.match(row("exec_command", "running"), />agent_run\.transcript\.verb\.running</);
+    // A failed step keeps the done verb; the error mark says it failed.
+    assert.equal(getToolLabel("exec_command", "error"), "agent_run.transcript.verb.ran");
+    assert.equal(getToolLabel("send_feedback", "running"), "agent.tool.send_feedback.title");
+    assert.equal(getToolLabel("some_mcp_tool", "done"), "some mcp tool");
+    // A finished card reads by the same verb.
+    const card = renderToStaticMarkup(
+      <RepoFileCard
+        call={call("read_repo_file", { path: "a.py", content: "x" }, { path: "a.py" })}
+      />,
+    );
+    assert.match(card, />agent_run\.transcript\.verb\.read</);
+  });
+
+  void it("a shell command opens to the Codex shell box: header, $ command, output, exit status", () => {
+    const exec = (result: string, status: AgentToolCall["status"] = "done") =>
+      renderOpen(<ToolCallRow call={call("exec_command", result, { cmd: "npm test" }, status)} />);
+    const ok = exec("Wall time: 1.000 seconds\nProcess exited with code 0\nOutput:\nall green");
+    assert.match(ok, />agent\.tool\.command\.shell</);
+    assert.match(ok, /aria-label="\$ npm test"/);
+    assert.match(ok, />all green</);
+    assert.match(ok, /data-testid="tool-command-status"[^>]*>.*agent\.tool\.command\.success/);
+    // The open row shows no args or result sections for a command.
+    assert.doesNotMatch(ok, />auto\.features\.agent\.panel\.components\.toolcallrow\.literal\.3</);
+
+    const failed = withMessages({ "agent.tool.command.exit_code": "Exit code {code}" }, () =>
+      exec("Wall time: 1.000 seconds\nProcess exited with code 2\nOutput:\nboom"),
+    );
+    assert.match(failed, />Exit code 2</);
+
+    // A command still running states no exit code; neither does text in another shape.
+    assert.doesNotMatch(
+      exec("Wall time: 10.000 seconds\nProcess running with session ID 3\nOutput:\nhalf"),
+      /tool-command-status/,
+    );
+    const odd = exec("sandbox unavailable", "error");
+    assert.doesNotMatch(odd, /tool-command-status/);
+    assert.match(odd, /sandbox unavailable/);
+  });
+
+  void it("parseExecResult reads the output and the exit code, and states no code it was not sent", () => {
+    assert.deepEqual(
+      parseExecResult("Wall time: 0.1 seconds\nProcess exited with code 1\nOutput:\nx\nOutput:\ny"),
+      {
+        output: "x\nOutput:\ny",
+        exitCode: 1,
+      },
+    );
+    assert.deepEqual(parseExecResult("Output:\nonly"), { output: "only", exitCode: null });
+    assert.deepEqual(parseExecResult("plain"), { output: "plain", exitCode: null });
+    assert.deepEqual(
+      parseExecResult(
+        "Wall time: 1 seconds\nProcess running with session ID 4\nOriginal token count: 9\nOutput:\n",
+      ),
+      { output: "", exitCode: null },
+    );
+  });
+
+  void it("a shell command's step line names its first line", () => {
+    assert.equal(commandSummary("cd app\nnpm test"), "cd app");
+    assert.equal(commandSummary("  "), null);
+    assert.equal(commandSummary("x".repeat(80))?.length, 64);
+  });
+
+  void it("a call waiting for approval reads Awaiting approval and shimmers; an auto-review stop says so", () => {
+    const waiting = renderToStaticMarkup(
+      <ToolCallRow
+        call={call("exec_command", undefined, { cmd: "rm -rf build" }, "running")}
+        awaitingApproval
+      />,
+    );
+    assert.match(waiting, />agent\.tool\.awaiting_approval</);
+    assert.doesNotMatch(waiting, /agent_run\.transcript\.verb\.running/);
+    const denied: AgentToolCall = {
+      ...call("exec_command", "denied", { cmd: "rm -rf build" }, "error"),
+      autoReviewDenied: true,
+    };
+    const row = renderToStaticMarkup(<ToolCallRow call={denied} awaitingApproval />);
+    assert.match(row, />agent\.approval\.auto_review_denied</);
+    assert.doesNotMatch(row, /agent\.tool\.awaiting_approval/);
+    // A finished card names the stop the same way.
+    const card = renderToStaticMarkup(
+      <WorkspaceWriteCard
+        call={{
+          ...call("edit_workspace_file", { path: "a.py" }, { path: "a.py" }),
+          autoReviewDenied: true,
+        }}
+      />,
+    );
+    assert.match(card, />agent\.approval\.auto_review_denied</);
+    // Without either, the line keeps its verb.
+    assert.match(
+      renderToStaticMarkup(
+        <ToolCallRow call={call("exec_command", undefined, { cmd: "ls" }, "running")} />,
+      ),
+      />agent_run\.transcript\.verb\.running</,
+    );
+  });
+
+  // Codex: "Declined {command}", shown as a plain step, not as a failure.
+  void it("a call the user declined reads Declined with its command and has no error mark", () => {
+    const declined: AgentToolCall = {
+      ...call("exec_command", "declined", { cmd: "rm -rf build" }, "error"),
+      userDeclined: true,
+    };
+    const row = renderToStaticMarkup(<ToolCallRow call={declined} summary="rm -rf build" />);
+    assert.match(row, />agent\.tool\.declined</);
+    assert.match(row, /rm -rf build/);
+    assert.doesNotMatch(row, /toolcallrow\.literal\.7/, "no error mark");
+    assert.equal(toolStepLabel(declined, "rm -rf build"), "agent.tool.declined rm -rf build");
+    // The auto-review label wins when both marks are set.
+    assert.equal(toolStepLabel({ ...declined, autoReviewDenied: true }), "agent.approval.auto_review_denied");
+  });
+
+  void it("a finished text result uses the live output box: 144px high, faded edges, copy on hover", () => {
+    const done = renderOpen(<ToolCallRow call={call("search_code", "line 1\nline 2")} />);
+    const box = /<pre[^>]*data-testid="tool-result-output"[^>]*>/.exec(done)?.[0] ?? "";
+    assert.match(box, /max-h-36/);
+    assert.match(box, /rounded-lg/);
+    assert.match(box, /dir="ltr"/);
+    assert.match(done, /group-hover\/output:opacity-100/);
+    const failed = renderOpen(<ToolCallRow call={call("search_code", "boom", {}, "error")} />);
+    assert.match(failed, /data-testid="tool-result-output"[^>]*class="[^"]*text-\[#7A1E13\]/);
   });
 });

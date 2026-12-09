@@ -6,9 +6,9 @@ import {
   Database,
   MagnifyingGlass,
   PencilSimple,
+  ShareNetwork,
   Table,
   UploadSimple,
-  Users,
 } from "@/shared/ui/icons";
 import { toast } from "react-toastify";
 import { Button } from "@/shared/ui/primitives/button";
@@ -27,6 +27,7 @@ import { userErrorMessage } from "@/shared/lib/user-error";
 import { DATASET_UPLOAD_ACCEPT, parseDatasetFile } from "@/shared/lib/parse-dataset";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
 import { cn } from "@/shared/lib/utils";
+import { PANE_INPUT_CLASS } from "@/shared/ui/list-row";
 import { ImportFromMenu } from "@/features/connectors";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { useDatasets } from "../hooks/use-datasets";
@@ -37,29 +38,67 @@ import { DATASETS_LAYOUT_KEY, DatasetsSkeleton } from "./DatasetsSkeleton";
 import { rememberLayout } from "@/shared/lib/layout-hint";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 
+/** What the library shows while it has no datasets to list. */
+export type DatasetsViewState =
+  | { kind: "loading" }
+  | { kind: "error"; retry: () => void }
+  | { kind: "empty" };
+
 /**
- * Top-level /datasets page: the personal dataset library. Lists owned and
- * shared-in datasets as searchable cards over a usage meter, with a drag-in /
- * click upload that parses CSV/JSON/XLSX and saves a new entry. Clicking a card
- * (or arriving with ``?open=<id>``) opens that dataset's page, where it can be
- * viewed, edited, exported, tagged and traced to the optimizations that used it.
+ * The personal dataset library: the /datasets page and the chat pane's Data tab.
+ * Lists owned and shared-in datasets as searchable cards over a usage meter, with
+ * a drag-in / click upload that parses CSV/JSON/XLSX and saves a new entry.
+ * Clicking a card (or arriving with ``?open=<id>``) opens that dataset, where it
+ * can be viewed, edited, exported, tagged and traced to the optimizations that
+ * used it.
+ *
+ * Args:
+ *   onOpen: Opens a dataset in place of its page (the Data tab, SKY-1153). An
+ *     upload or an import then opens the new dataset too.
+ *   onListed: Gets each loaded list, so the Data tab's labels follow renames.
+ *   renderState: Draws the view while the library has no datasets to show (loading,
+ *     a failed read, or empty), in place of the page's own states (the Data tab). A
+ *     refetch with datasets on screen keeps the list.
+ *   className: Added to the view's root.
+ *   compact: Draws the header and the rows as the artifact pane's other list tabs draw
+ *     theirs: xs controls, a small search field and plain bordered rows (the Data tab).
  */
-export function DatasetsView() {
+export function DatasetsView({
+  onOpen,
+  onListed,
+  renderState,
+  className,
+  compact = false,
+}: {
+  onOpen?: (dataset: DatasetSummary) => void;
+  onListed?: (datasets: DatasetSummary[]) => void;
+  renderState?: (state: DatasetsViewState) => React.ReactNode;
+  className?: string;
+  compact?: boolean;
+} = {}) {
   const { datasets, loading, error, refetch } = useDatasets();
+  React.useEffect(() => {
+    if (datasets) onListed?.(datasets);
+  }, [datasets, onListed]);
   const handleImported = (dataset: DatasetSummary, provider: ConnectorProvider) => {
     track(TelemetryEvent.DatasetCreated, { source: provider, rows: dataset.row_count });
     refetch();
+    onOpen?.(dataset);
   };
   const searchParams = useSearchParams();
   const router = useRouter();
   const [search, setSearch] = React.useState("");
   const openDataset = React.useCallback(
     (dataset: DatasetSummary, replace = false) => {
+      if (onOpen) {
+        onOpen(dataset);
+        return;
+      }
       const href = `/datasets/${dataset.id}/edit?name=${encodeURIComponent(dataset.name)}`;
       if (replace) router.replace(href);
       else router.push(href);
     },
-    [router],
+    [router, onOpen],
   );
   const [dragging, setDragging] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
@@ -172,7 +211,7 @@ export function DatasetsView() {
       try {
         const parsed = await parseDatasetFile(file);
         const name = file.name.replace(/\.[^.]+$/, "") || file.name;
-        await saveDataset({
+        const saved = await saveDataset({
           name,
           source: "upload",
           dataset: parsed.rows,
@@ -181,6 +220,7 @@ export function DatasetsView() {
         track(TelemetryEvent.DatasetCreated, { source: "upload", rows: parsed.rows.length });
         toast.success(msg("datasets.toast.uploaded"));
         refetch();
+        onOpen?.(saved.dataset);
       } catch (err) {
         // The storage-budget 409 opens the shared quota modal centrally, so
         // suppress the redundant toast here (and at the other save producers).
@@ -191,7 +231,7 @@ export function DatasetsView() {
         setUploading(false);
       }
     },
-    [uploading, refetch],
+    [uploading, refetch, onOpen],
   );
 
   const datasetCount = loading || error ? null : datasets.length;
@@ -199,16 +239,22 @@ export function DatasetsView() {
     if (datasetCount != null) rememberLayout(DATASETS_LAYOUT_KEY, datasetCount);
   }, [datasetCount]);
 
-  if (loading) {
+  if (renderState && datasets.length === 0) {
+    if (loading) return renderState({ kind: "loading" });
+    if (error) return renderState({ kind: "error", retry: refetch });
+    return renderState({ kind: "empty" });
+  }
+
+  if (loading && !renderState) {
     return (
-      <div className="pb-16">
+      <div className={cn("pb-16", className)}>
         <DatasetsSkeleton />
       </div>
     );
   }
 
   return (
-    <div className="pb-16">
+    <div className={cn("pb-16", className)}>
       <input
         ref={fileInputRef}
         type="file"
@@ -220,7 +266,41 @@ export function DatasetsView() {
         }}
       />
 
-      {datasets.length > 0 && (
+      {datasets.length > 0 && compact ? (
+        <div className="flex items-center gap-2">
+          <input
+            type="text"
+            inputMode="search"
+            autoComplete="off"
+            spellCheck={false}
+            dir="auto"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && search) setSearch("");
+            }}
+            placeholder={msg("datasets.search.placeholder")}
+            aria-label={msg("datasets.search.placeholder")}
+            className={cn(PANE_INPUT_CLASS, "flex-1")}
+          />
+          <ImportFromMenu
+            variant="ghost"
+            size="xs"
+            onImported={handleImported}
+            data-telemetry="datasets-connector-import"
+          />
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={uploading}
+            data-telemetry="datasets-upload"
+          >
+            <UploadSimple aria-hidden />
+            {msg("datasets.upload")}
+          </Button>
+        </div>
+      ) : datasets.length > 0 ? (
         <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
           <SearchField
             value={search}
@@ -244,7 +324,7 @@ export function DatasetsView() {
             {msg("datasets.upload")}
           </Button>
         </div>
-      )}
+      ) : null}
 
       <div
         onDragOver={(e) => {
@@ -261,12 +341,17 @@ export function DatasetsView() {
           void handleFiles(e.dataTransfer.files);
         }}
         className={cn(
-          "mt-5 rounded-xl border border-dashed transition-colors duration-150",
+          "rounded-xl border border-dashed transition-colors duration-150",
+          compact ? "mt-3" : "mt-5",
           dragging ? "border-primary-fill/50 bg-primary-fill/[0.03]" : "border-transparent",
         )}
       >
         {error ? (
-          <EmptyState icon={Database} title={msg("datasets.error")} />
+          <EmptyState
+            icon={Database}
+            title={msg("datasets.error")}
+            action={{ label: msg("datasets.retry"), onClick: refetch }}
+          />
         ) : datasets.length === 0 ? (
           <EmptyState
             icon={Database}
@@ -285,7 +370,7 @@ export function DatasetsView() {
         ) : filtered.length === 0 ? (
           <EmptyState icon={MagnifyingGlass} title={msg("datasets.search.empty")} />
         ) : (
-          <div className="flex flex-col gap-2.5 p-0.5">
+          <div className={cn("flex flex-col", compact ? "gap-2" : "gap-2.5 p-0.5")}>
             {dragging && (
               <p className="pointer-events-none py-2 text-center text-sm font-medium text-primary/70">
                 {msg("datasets.upload.drop")}
@@ -297,6 +382,7 @@ export function DatasetsView() {
                 dataset={dataset}
                 onOpen={openDataset}
                 onChanged={refetch}
+                compact={compact}
                 selected={selectedIds.has(dataset.id)}
                 onToggleSelect={(shiftKey) => toggleSelected(dataset.id, shiftKey)}
               />
@@ -317,17 +403,13 @@ export function DatasetsView() {
           <>
             <SelectionAction
               label={msg("datasets.action.edit")}
-              onClick={() =>
-                router.push(
-                  `/datasets/${soleSelected.id}/edit?name=${encodeURIComponent(soleSelected.name)}`,
-                )
-              }
+              onClick={() => openDataset(soleSelected)}
             >
               <Table className="size-4" />
             </SelectionAction>
             {!isLocalMode() && (
               <SelectionAction label={msg("share.button")} onClick={() => setShareOpen(true)}>
-                <Users className="size-4" />
+                <ShareNetwork className="size-4" />
               </SelectionAction>
             )}
             <SelectionAction

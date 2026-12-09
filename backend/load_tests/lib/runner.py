@@ -103,16 +103,10 @@ async def run_load(
     try:
         tasks: list[asyncio.Task[None]] = []
         if isinstance(specs, list):
-            tasks.extend(
-                asyncio.create_task(_execute(real_client, metrics, sem, spec, on_response))
-                for spec in specs
-            )
+            tasks.extend(asyncio.create_task(_execute(real_client, metrics, sem, spec, on_response)) for spec in specs)
         else:
             tasks.extend(
-                [
-                    asyncio.create_task(_execute(real_client, metrics, sem, spec, on_response))
-                    async for spec in specs
-                ]
+                [asyncio.create_task(_execute(real_client, metrics, sem, spec, on_response)) async for spec in specs]
             )
         if tasks:
             await asyncio.gather(*tasks)

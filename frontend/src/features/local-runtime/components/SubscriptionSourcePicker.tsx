@@ -1,6 +1,6 @@
 "use client";
 
-import { MagicWand, Terminal } from "@/shared/ui/icons";
+import { MagicWand, TerminalWindow } from "@/shared/ui/icons";
 import type { CliProvider } from "@/features/billing";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { CLI_PROVIDERS, isCliProvider } from "../lib/subscription-model";
@@ -8,6 +8,7 @@ import { CLI_PROVIDERS, isCliProvider } from "../lib/subscription-model";
 const CLI_LABEL_KEYS: Record<CliProvider, MessageKey> = {
   codex: "subscription.cli.codex",
   claude: "subscription.cli.claude",
+  antigravity: "subscription.cli.antigravity",
 };
 
 export function cliLabel(cli: CliProvider): string {
@@ -33,7 +34,7 @@ export function hostCliChoices(): Array<{ value: string; label: string }> {
  */
 export function HostCliChoice({ value, label }: { value: string; label: string }) {
   if (value === HOST_CLI_OFF) return <>{label}</>;
-  const Icon = value === HOST_CLI_DEFAULT ? MagicWand : Terminal;
+  const Icon = value === HOST_CLI_DEFAULT ? MagicWand : TerminalWindow;
   return (
     <span className="flex items-center gap-2">
       <Icon className="size-4" aria-hidden="true" />

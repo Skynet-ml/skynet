@@ -2,16 +2,79 @@
 
 from __future__ import annotations
 
+import pkgutil
+
 import pytest
 
-from core.models.blackbox import BLACKBOX_HARNESSES
+from core.api.model_catalog import REASONING_EFFORTS
+from core.models.blackbox import BLACKBOX_HARNESS_PI, BLACKBOX_HARNESSES, BlackboxProposer
 
+from .. import harnesses
+from ..harness import reads_harness_dir
+from ..harness_bridge import PARSERS
 from ..harnesses import REGISTRY, HarnessSpec, register
+from ..harnesses.base import GatewayConfig
+from ..loop_tools import unsupported_proposer_settings
+from ..service import validate_blackbox_payload
+from .test_service import _payload
+
+_GATEWAY = GatewayConfig(url="http://gateway.invalid", api_key="key")
+# Every registered harness with no effort (its default) and with each level it declares (SKY-1104).
+_HARNESS_EFFORTS = [
+    (spec_id, effort)
+    for spec_id, spec in REGISTRY.items()
+    for effort in (None, *(spec.supported_efforts or REASONING_EFFORTS))
+]
 
 
 def test_model_harness_ids_match_the_registry() -> None:
     """Fail when a registered harness is missing from the request model's allowed ids."""
     assert (*REGISTRY, "custom") == BLACKBOX_HARNESSES
+
+
+def test_every_harness_module_registers_its_agent() -> None:
+    """Fail when a harness module registers no agent, or an agent has no module of its own (SKY-1104)."""
+    modules = {module.name for module in pkgutil.iter_modules(harnesses.__path__)} - {"base"}
+    assert modules == set(REGISTRY)
+    assert all(spec.launch.__module__ == f"{harnesses.__name__}.{spec_id}" for spec_id, spec in REGISTRY.items())
+
+
+def test_pi_is_the_default_harness() -> None:
+    """Keep Pi as the proposer that a run gets when it names no harness (SKY-1104)."""
+    assert BlackboxProposer().harness == BLACKBOX_HARNESS_PI
+    assert next(iter(REGISTRY)) == BLACKBOX_HARNESS_PI
+
+
+@pytest.mark.parametrize("spec_id", list(REGISTRY))
+def test_every_harness_has_a_working_launch_and_known_efforts(spec_id: str) -> None:
+    """Build each harness's launch, which reads its config from the step folder, at each effort it declares.
+
+    Args:
+        spec_id: The registered harness id.
+    """
+    spec = REGISTRY[spec_id]
+    assert spec.output_format in PARSERS
+    assert spec.supported_efforts is None or set(spec.supported_efforts) <= set(REASONING_EFFORTS)
+    assert reads_harness_dir(spec)
+    for effort in (None, *(spec.supported_efforts or REASONING_EFFORTS)):
+        launch = spec.launch("m", _GATEWAY, reasoning_effort=effort)
+        assert launch.run_command.strip()
+
+
+@pytest.mark.parametrize(("spec_id", "effort"), _HARNESS_EFFORTS)
+def test_submit_accepts_every_harness_at_each_effort_it_declares(spec_id: str, effort: str | None) -> None:
+    """Pass submit validation and the harness step's rules for each registered harness (SKY-1104).
+
+    Args:
+        spec_id: The registered harness id.
+        effort: The run's reasoning effort, or ``None`` for the harness default.
+    """
+    payload = _payload(
+        proposer={"harness": spec_id},
+        reflection_model_config={"name": "fake/model", "extra": {"reasoning_effort": effort} if effort else {}},
+    )
+    validate_blackbox_payload(payload, verify_scorer=False)
+    assert unsupported_proposer_settings(payload.proposer) == []
 
 
 def test_register_rejects_a_duplicate_id() -> None:

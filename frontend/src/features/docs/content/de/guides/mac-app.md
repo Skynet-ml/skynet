@@ -4,8 +4,9 @@ Die Skynet-Mac-App führt Skynet auf Ihrem eigenen Computer aus. Sie sendet Mode
 
 ## Voraussetzungen
 
-- Ein Mac mit Apple-Chip. Es gibt Intel-Builds, sie wurden aber nicht auf Intel-Hardware getestet.
-- Docker Desktop, gestartet, mit aktivierter Option **Use Rosetta for x86_64/amd64 emulation**.
+- Ein Mac mit Apple silicon und macOS 26 oder neuer. Es gibt keinen Build für Intel.
+- Kein Docker. Die App enthält die Apple-Laufzeit `container`. Sie führt Postgres und jede Job-Sandbox in einer eigenen schlanken Linux-VM aus. Sie brauchen kein Administratorpasswort.
+- Eine Netzwerkverbindung beim ersten Start. Die App lädt einen Linux-Kernel und das Postgres-Image herunter.
 - Eine angemeldete Coding-CLI:
   - Claude Code (`claude`) 2.1.226 oder neuer, oder
   - Codex (`codex`) 0.160.0 oder neuer.
@@ -44,33 +45,52 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 4. Öffnen Sie Skynet aus **Programme**.
 
 > [!NOTE]
-> Der erste Start dauert einige Minuten. Die App baut ein lokales Sandbox-Image und bereitet ihre Datenbank vor.
+> Der erste Start dauert einige Minuten. Die App lädt den Linux-Kernel und das Postgres-Image herunter, lädt das Sandbox-Image und installiert Python-Pakete.
 
 ## Was beim Start passiert
 
 Die App führt diese Schritte der Reihe nach aus:
 
-1. Sie liest den `PATH` aus Ihrer Login-Shell, damit sie Docker und Ihre CLI findet.
-2. Sie prüft Docker und Ihre Coding-CLI.
-3. Sie startet eine lokale Postgres-Datenbank in Docker.
-4. Sie baut das Sandbox-Image `skynet-local-sandbox` für `linux/amd64`. Docker führt es unter Rosetta aus.
+1. Sie liest den `PATH` aus Ihrer Login-Shell, damit sie Ihre CLI findet.
+2. Sie prüft macOS und startet die enthaltene Apple-Laufzeit `container`. Danach prüft sie Ihre Coding-CLI.
+3. Sie startet eine lokale Postgres-Datenbank in einer eigenen Linux-VM.
+4. Sie lädt das enthaltene Sandbox-Image `skynet-local-sandbox`. Jeder Job läuft in einer eigenen Linux-VM.
 5. Sie aktualisiert das Datenbankschema.
 6. Sie startet die lokale API und die Web-App und zeigt die Web-App im Fenster.
 
 ### Einrichtungsprüfungen
 
-Die App zeigt eine Liste von Prüfungen: **Docker**, **Coding CLI**, **Signed in**, **Usage limit**, **Local services** und **Account**. Schlägt eine Prüfung fehl, zeigt die App einen Bildschirm, der Ihnen sagt, was zu tun ist:
+Die App zeigt eine Liste von Prüfungen: **Container runtime**, **Coding CLI**, **Signed in**, **Usage limit**, **Local services** und **Account**. Schlägt eine Prüfung fehl, zeigt die App einen Bildschirm, der Ihnen sagt, was zu tun ist:
 
-| Bildschirm                 | Was zu tun ist                                                                    |
-| -------------------------- | --------------------------------------------------------------------------------- |
-| **Install Docker Desktop** | Installieren Sie Docker Desktop.                                                  |
-| **Start Docker**           | Starten Sie Docker Desktop.                                                       |
-| **Install a coding CLI**   | Installieren Sie Claude Code oder Codex.                                          |
-| **Update your coding CLI** | Aktualisieren Sie die CLI auf die oben genannte Mindestversion.                   |
-| **Sign in to your CLI**    | Melden Sie sich im Terminal bei der CLI an.                                       |
-| **Usage limit reached**    | Warten Sie bis zum Zurücksetzen. Danach können wieder neue Jobs starten.          |
+| Bildschirm                       | Was zu tun ist                                                                      |
+| -------------------------------- | ----------------------------------------------------------------------------------- |
+| **Update macOS**                 | Aktualisieren Sie auf macOS 26 oder neuer.                                          |
+| **Start the container runtime**  | Prüfen Sie Ihre Netzwerkverbindung. Der erste Start lädt den Linux-Kernel herunter. |
+| **The sandbox image is missing** | Installieren Sie einen vollständigen Build der App.                                 |
+| **Install a coding CLI**         | Installieren Sie Claude Code oder Codex.                                            |
+| **Update your coding CLI**       | Aktualisieren Sie die CLI auf die oben genannte Mindestversion.                     |
+| **Sign in to your CLI**          | Melden Sie sich im Terminal bei der CLI an.                                         |
+| **Usage limit reached**          | Warten Sie bis zum Zurücksetzen. Danach können wieder neue Jobs starten.            |
 
 Klicken Sie auf **Check again**, nachdem Sie das Problem behoben haben. Klicken Sie auf **Open logs**, um die Protokolldateien zu sehen. Auf dem Bildschirm **Usage limit reached** können Sie auf **Open Skynet anyway** klicken.
+
+## Ihre Daten aus Docker übernehmen
+
+Frühere Builds der App speicherten die Datenbank in Docker. Beim ersten Start eines neuen Builds kopiert die App diese Daten einmal. Die Daten in Docker ändert sie nicht.
+
+- Wenn Docker läuft und Ihre frühere Datenbank enthält, kopiert die App die Daten in ihre neue Datenbank.
+- Wenn Docker gestoppt oder nicht installiert ist, zeigt die App einen Hinweis. Um die Daten zu kopieren, starten Sie Docker Desktop und klicken Sie dann auf **Try again**. Um mit einer leeren Datenbank zu starten, klicken Sie auf **Try again** und lassen Sie Docker gestoppt.
+- Wenn das Kopieren fehlschlägt, beheben Sie das Problem und klicken Sie auf **Try again**. Oder klicken Sie auf **Start without old data**. Die alten Daten bleiben in Docker.
+
+Wenn Sie mit einer leeren Datenbank gestartet sind, zeigt ein späterer Start mit laufendem Docker den Bildschirm **Choose your database**:
+
+- **Keep the current database** behält die Datenbank, die Sie jetzt nutzen.
+- **Replace with the earlier data** ersetzt sie durch die Daten aus Docker.
+
+Vor dem Ersetzen speichert die App eine Sicherung der aktuellen Datenbank im Ordner `backups/` in `~/Library/Application Support/Skynet`. Wenn das Ersetzen fehlschlägt, stellt die App die Sicherung wieder her. Wenn die App während des Ersetzens stoppt, stellt der nächste Start die Sicherung wieder her.
+
+> [!NOTE]
+> Nach dem Kopieren können Sie die alten Daten mit `docker volume rm skynet-local-pgdata` entfernen. Danach können Sie Docker Desktop deinstallieren.
 
 ## Lokale Durchläufe
 
@@ -140,11 +160,10 @@ Alle lokalen Dienste lauschen nur auf `127.0.0.1`:
 | -------- | -------------- |
 | API      | 48100 bis 48119 |
 | Web-App  | 48120 bis 48139 |
-| Postgres | 48140 bis 48159 |
 
 Die App speichert ihre Daten in `~/Library/Application Support/Skynet`. Der Ordner `logs/` enthält `desktop.log`, `api.log`, `frontend.log`, `migrate.log` und `sandbox-build.log`.
 
-Wenn Sie die App beenden, stoppt sie die Web-App, die API, Postgres und alle Job-Container.
+Wenn Sie die App beenden, stoppt sie die Web-App, die API, Postgres und alle VMs der Job-Sandboxes.
 
 ### Die App zurücksetzen
 
@@ -154,8 +173,9 @@ Wenn Sie die App beenden, stoppt sie die Web-App, die API, Postgres und alle Job
 Beenden Sie zuerst die App. Führen Sie dann aus:
 
 ```bash
-docker volume rm skynet-local-pgdata
+/Applications/Skynet.app/Contents/Resources/container/bin/container volume delete skynet-local-pgdata
 rm -rf ~/Library/Application\ Support/Skynet
+find ~ -maxdepth 1 -name '.skynet-pg-*' -exec rm -rf {} +
 ```
 
 ## Nächste Schritte

@@ -3,11 +3,15 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 const unifiedRunUrl = new URL("../../../shared/types/unified-run.ts", import.meta.url).href;
+const secretHostsUrl = new URL("../../../shared/lib/secret-hosts.ts", import.meta.url).href;
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "@/shared/types/unified-run") {
       return { shortCircuit: true, url: unifiedRunUrl };
+    }
+    if (specifier === "@/shared/lib/secret-hosts") {
+      return { shortCircuit: true, url: secretHostsUrl };
     }
     return nextResolve(specifier, context);
   },
@@ -16,9 +20,12 @@ registerHooks({
 const {
   budgetContinueBlock,
   budgetShortfall,
+  chosenLimit,
   limitCleared,
+  limitAboveBalance,
   limitHoldsContinue,
   limitMissing,
+  localRunUncapped,
   metricStepHeld,
   runBalance,
 } = await import("./budget-limit.ts");
@@ -27,6 +34,21 @@ const { WIZARD_V2_STEPS, initialWizardV2State, withLevel, wizardSteps } = await 
 );
 
 const floor = 119;
+
+test("the run holds while the balance is lower than the spending limit, with both amounts", () => {
+  const over = (limit: number | null, balance: number | null, uncapped = false) =>
+    limitAboveBalance({ uncapped, limit, balance });
+
+  assert.deepEqual(over(5000, 1200), { limit: 5000, balance: 1200 });
+  assert.equal(over(5000, 5000), null);
+  assert.equal(over(5000, 9000), null);
+  // A limit of 0 means no limit, so there is nothing to compare.
+  assert.equal(over(0, 0), null);
+  assert.equal(over(5000, 1200, true), null);
+  // An unset limit or a balance that has not loaded holds nothing here.
+  assert.equal(over(null, 1200), null);
+  assert.equal(over(5000, null), null);
+});
 
 test("a capped run falls short under the floor and is clear at it", () => {
   const capped = (limit: number | null) =>
@@ -185,4 +207,52 @@ test("a limit cleared in Manual keeps Guided on the Optimizer step", () => {
   const onMetric = { ...guided, step: "metric" as const, furthestStep: "metric" as const };
   assert.ok(wizardSteps(onMetric, cleared).includes("optimizer"));
   assert.ok(!wizardSteps(onMetric, false).includes("optimizer"));
+});
+
+test("a This Mac run has no balance to fund, so its balance never holds it", () => {
+  const mac = { available: true, totalCents: 10 };
+  const web = { available: true, totalCents: 10 };
+  assert.equal(runBalance("local", mac, web, true), null);
+  assert.equal(runBalance("hosted", mac, web, true), null);
+  // A limit far above the missing balance still starts; only the floor holds.
+  const choice = { uncapped: false, limit: 5000, balance: runBalance("local", mac, web, true) };
+  assert.equal(budgetShortfall(floor, choice), null);
+  assert.deepEqual(budgetShortfall(floor, { ...choice, limit: 50 }), { kind: "limit", needed: floor });
+});
+
+test("a run that opens on or moves to This Mac starts at a forced No limit", () => {
+  assert.deepEqual(localRunUncapped(true, true, false, false, 1500, 500, true), { uncapped: true, forced: true });
+  // Already No limit, or no move: nothing to change.
+  assert.equal(localRunUncapped(true, true, true, false, 1500, 500, true), null);
+  assert.equal(localRunUncapped(true, false, false, false, 1500, 500, true), null);
+});
+
+test("leaving This Mac clears only a forced No limit", () => {
+  assert.deepEqual(localRunUncapped(false, false, true, true, 1500, 500, true), { uncapped: false, forced: false });
+  // A forced No limit over a limit never set gets the default limit back.
+  assert.deepEqual(localRunUncapped(false, false, true, true, null, 500, false), {
+    uncapped: false,
+    forced: false,
+    limit: 500,
+  });
+  // The user's own No limit stays.
+  assert.equal(localRunUncapped(false, false, true, false, 1500, 500, true), null);
+});
+
+test("the user's own choice is not forced, so leaving This Mac keeps it", () => {
+  // chooseBudgetUncapped writes forced false; Remote then changes nothing.
+  assert.equal(localRunUncapped(false, false, true, false, null, 500, false), null);
+  assert.equal(localRunUncapped(false, false, false, false, 2000, 500, true), null);
+});
+
+test("a cap from a clone or the agent clears No limit, and the This Mac default keeps it", () => {
+  assert.deepEqual(chosenLimit(2500), { uncapped: false, forced: false });
+  assert.deepEqual(chosenLimit(null), { uncapped: true, forced: false });
+  // A clone lands after the default set No limit: the clone's cap now holds.
+  const cloned = chosenLimit(2500);
+  assert.equal(localRunUncapped(true, false, cloned.uncapped, cloned.forced, 2500, 500, true, true), null);
+  // A later move back to This Mac does not replace the chosen cap.
+  assert.equal(localRunUncapped(true, true, false, false, 2500, 500, true, true), null);
+  // Leaving This Mac keeps it as well.
+  assert.equal(localRunUncapped(false, false, false, false, 2500, 500, true, true), null);
 });

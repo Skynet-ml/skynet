@@ -7,7 +7,7 @@ import json
 from .....models.blackbox import BLACKBOX_HARNESS_PRIME
 from ..harness_bridge import parse_pi_output
 from . import HarnessSpec, register
-from .base import _GUARD_PI_ARG, _PROMPT_ARG, PROVIDER, GatewayConfig, HarnessLaunch, _base_env
+from .base import _GUARD_PI_ARG, _PROMPT_ARG, ENV_HARNESS_DIR, PROVIDER, GatewayConfig, HarnessLaunch, _base_env
 from .pi import PI_EFFORTS, _pi_models_json
 
 # Prime Agent is a Pi fork that ships as a versioned npm tarball on its own
@@ -17,9 +17,9 @@ PRIME_AGENT_TARBALL = (
     "https://pub-728493de92a943e2a9b2d17b4719f318.r2.dev"
     f"/releases/v{PRIME_AGENT_VERSION}/prime-agent-{PRIME_AGENT_VERSION}.tgz"
 )
-# Its config dir; the run points ``PRIME_AGENT_CODING_AGENT_DIR`` here so the
-# models.json the box receives is the one it reads.
-_PRIME_AGENT_DIR = ".app/prime"
+# Its config dir under the harness folder; the run points ``PRIME_AGENT_CODING_AGENT_DIR`` here, so the
+# models.json the step writes is the one it reads and no config enters the tree (SKY-1101).
+_PRIME_AGENT_DIR = "prime"
 # The sandbox image ships a prebuilt kernel here because protected sandboxes
 # cannot download one; elsewhere it is absent and Prime Agent bootstraps its own.
 PRIME_AGENT_IMAGE_KERNEL = "/opt/prime-agent/kernel-venv/bin/python"
@@ -66,7 +66,7 @@ def _prime_agent_launch(model: str, gateway: GatewayConfig, *, reasoning_effort:
         install_command=_prime_agent_install(),
         files={f"{_PRIME_AGENT_DIR}/models.json": json.dumps(models_json, indent=2)},
         run_command=(
-            f'PRIME_AGENT_CODING_AGENT_DIR="$PWD/{_PRIME_AGENT_DIR}" '
+            f'PRIME_AGENT_CODING_AGENT_DIR="${ENV_HARNESS_DIR}/{_PRIME_AGENT_DIR}" '
             f'PRIME_AGENT_KERNEL_PYTHON="$([ -x {PRIME_AGENT_IMAGE_KERNEL} ] && echo {PRIME_AGENT_IMAGE_KERNEL})" '
             f"prime-agent --mode json --no-session --provider {PROVIDER} --model {model_arg} {_GUARD_PI_ARG}{_PROMPT_ARG}"
         ),

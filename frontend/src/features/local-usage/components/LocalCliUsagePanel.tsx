@@ -1,25 +1,24 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
-
-import { ClaudeCode } from "@lobehub/icons";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
 
 import type { CliProvider } from "@/features/billing";
 import { cliLabel } from "@/features/local-runtime";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
-import { HarnessLogo } from "@/shared/ui/harness-logo";
+import { CliLogo } from "@/shared/ui/cli-logo";
 import { cn } from "@/shared/lib/utils";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
-import { ArrowCounterClockwise, CheckCircle, Coins, Gift, Info, Warning } from "@/shared/ui/icons";
+import { ArrowCounterClockwise, Check, Coins, Crown, Envelope, Gift, Info, Key, SignOut, Warning } from "@/shared/ui/icons";
+import { InfoRows } from "@/shared/ui/info-rows";
 import { ComposerLoader } from "@/shared/ui/agent/composer-loader";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { ProgressBar } from "@/shared/ui/progress-bar";
 import { Segmented } from "@/shared/ui/segmented";
-import { postCliLogin, postCodexReset, useLocalCliUsage } from "../hooks/use-local-cli-usage";
+import { postCliLogin, postCliLogout, postCodexReset, useLocalCliUsage } from "../hooks/use-local-cli-usage";
 import {
   CLI_USAGE_WINDOWS,
   formatCount,
@@ -27,12 +26,15 @@ import {
   formatPercent,
   formatReset,
   formatTime,
+  afterSignOut,
+  markSignedOut,
   signInFrom,
   signInPollActive,
   SIGN_IN_POLL_MS,
   type CliAccount,
   type CliCredits,
   type CliLoginResult,
+  type CliLogoutStatus,
   type CliModelLimit,
   type CliProductShare,
   type CliSignIn,
@@ -42,8 +44,15 @@ import {
   type CliUsageWindow,
   type CodexResetOutcome,
 } from "../lib/cli-usage";
+import {
+  readFailedLogouts,
+  readLogouts,
+  setFailedLogout,
+  setRunningLogout,
+  subscribeLogouts,
+} from "../lib/logout-store";
 
-const CLI_ORDER: readonly CliProvider[] = ["claude", "codex"];
+const CLI_ORDER: readonly CliProvider[] = ["claude", "codex", "antigravity"];
 
 const WINDOW_KEYS: Record<CliUsageWindow, MessageKey> = {
   "5h": "localUsage.window.5h",
@@ -51,41 +60,55 @@ const WINDOW_KEYS: Record<CliUsageWindow, MessageKey> = {
 };
 
 // The backend refreshes an expired sign-in itself; this command is only for a CLI that is signed out.
-const LOGIN_COMMAND: Record<CliProvider, string> = { claude: "claude auth login", codex: "codex login" };
+const LOGIN_COMMAND: Record<CliProvider, string> = {
+  claude: "claude auth login",
+  codex: "codex login",
+  antigravity: "agy",
+};
+
+// Shown only when the in-app sign-out fails. agy has no sign-out command; its TUI signs out.
+const LOGOUT_COMMAND: Record<CliProvider, string | null> = {
+  claude: "claude auth logout",
+  codex: "codex logout",
+  antigravity: null,
+};
 
 const PANEL_ID = "local-cli-usage-panel";
 
-const LOGO_SIZE = 16;
-
-// Select and segment rules resize every bare <svg>; an inline size opts the brand glyph out.
-const GLYPH = { className: "text-inherit", style: { width: LOGO_SIZE, height: LOGO_SIZE } };
-
-function CliLogo({ cli }: { cli: CliProvider }) {
+/** An icon button whose tooltip and accessible name say the sign-in or sign-out action. */
+function AccessButton({
+  icon: Icon,
+  label,
+  onClick,
+  disabled,
+}: {
+  icon: ComponentType<{ className?: string; "aria-hidden"?: "true" }>;
+  label: string;
+  onClick: () => void;
+  disabled: boolean;
+}) {
   return (
-    <span aria-hidden="true" dir="ltr" className="inline-flex shrink-0">
-      {cli === "claude" ? (
-        <ClaudeCode.Avatar size={LOGO_SIZE} iconClassName={GLYPH.className} iconStyle={GLYPH.style} />
-      ) : (
-        <HarnessLogo harness="codex" size={LOGO_SIZE} />
-      )}
-    </span>
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          size="icon-sm"
+          variant="outline"
+          aria-label={label}
+          onClick={onClick}
+          disabled={disabled}
+        >
+          <Icon className="size-4" aria-hidden="true" />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent side="top" dir={getActiveDir()}>
+        {label}
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
-/** One label and value of the account tooltip, in the layout of a message's info tooltip. */
-function AccountRow({ label, value, dir }: { label: string; value: string; dir: "ltr" | "auto" }) {
-  return (
-    <>
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd dir={dir} className="min-w-0 text-end font-medium [overflow-wrap:anywhere]">
-        {value}
-      </dd>
-    </>
-  );
-}
-
-/** An info icon whose tooltip names the account and plan the CLI is signed in as. */
-function AccountInfo({ account }: { account: CliAccount }) {
+/** An info icon whose tooltip names the account and plan the CLI is signed in as, or says the CLI does not report them. */
+function AccountInfo({ cli, account }: { cli: CliProvider; account: CliAccount | null }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -102,12 +125,16 @@ function AccountInfo({ account }: { account: CliAccount }) {
         dir={getActiveDir()}
         className="max-w-(--radix-tooltip-content-available-width) text-start"
       >
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
-          <AccountRow label={msg("localUsage.account")} value={account.email} dir="ltr" />
-          {account.plan && (
-            <AccountRow label={msg("localUsage.plan")} value={account.plan} dir="auto" />
-          )}
-        </dl>
+        {account ? (
+          <InfoRows
+            rows={[
+              { icon: Envelope, label: msg("localUsage.account"), value: account.email, dir: "ltr" },
+              ...(account.plan ? [{ icon: Crown, label: msg("localUsage.plan"), value: account.plan, dir: "auto" as const }] : []),
+            ]}
+          />
+        ) : (
+          msg("localUsage.accountUnknown", { cli: cliLabel(cli) })
+        )}
       </TooltipContent>
     </Tooltip>
   );
@@ -246,7 +273,7 @@ function CodexCredits({
             )}
           >
             {success ? (
-              <CheckCircle className="size-4 shrink-0" aria-hidden="true" />
+              <Check className="size-4 shrink-0" aria-hidden="true" />
             ) : outcome === "error" ? (
               <Warning className="size-4 shrink-0" aria-hidden="true" />
             ) : null}
@@ -268,42 +295,146 @@ function CodexCredits({
   );
 }
 
-/** The signed-out notice, with a button that starts the CLI's own sign-in in the browser. */
-function SignIn({ cli, onSignIn }: { cli: CliProvider; onSignIn?: () => Promise<CliLoginResult> }) {
+/**
+ * Sign-in and sign-out for the shown CLI: an icon button for the CLI toggle row, and the notes for the card.
+ *
+ * Args:
+ *   cli: The CLI tab on show.
+ *   signedIn: Whether that CLI reports a signed-in account.
+ *   enabled: False when the CLI status is unknown, which shows neither part.
+ *   onSignIn: Starts the CLI's own sign-in; absent shows the terminal command instead.
+ *   onSignOut: Signs the CLI out; absent hides the sign-out button.
+ *
+ * Returns:
+ *   The button and the notes, each null when there is nothing to show.
+ */
+function useCliAccess(
+  cli: CliProvider,
+  signedIn: boolean,
+  enabled: boolean,
+  onSignIn?: (cli: CliProvider) => Promise<CliLoginResult>,
+  onSignOut?: (cli: CliProvider) => Promise<CliLogoutStatus>,
+): { button: ReactNode; notes: ReactNode } {
   const name = cliLabel(cli);
-  const [pending, setPending] = useState(false);
+  // A request keeps its own CLI busy until it ends, also while the user looks at another tab.
+  const [busy, setBusy] = useState<ReadonlySet<CliProvider>>(() => new Set());
+  // A logout outlives this component, so a panel that opens again during it reads the shared store.
+  const loggingOut = useSyncExternalStore(subscribeLogouts, readLogouts, readLogouts).has(cli);
+  const pending = busy.has(cli) || loggingOut;
   const [result, setResult] = useState<CliLoginResult | null>(null);
+  const [ownSignOutFailed, setSignOutFailed] = useState(false);
+  // The failure note also outlives this component, so a panel that opens again after the logout shows it.
+  const sharedSignOutFailed = useSyncExternalStore(
+    subscribeLogouts,
+    readFailedLogouts,
+    readFailedLogouts,
+  ).has(cli);
+  const signOutFailed = ownSignOutFailed || sharedSignOutFailed;
+  // A request that ends after the user moves to another tab or account state must not write its own result
+  // there, also when the user comes back to the same tab before it ends. So each reset counts, not the account
+  // text. The panel's shared sign-out note has its own rule, below.
+  const [shown, setShown] = useState(0);
+  // Notes about another CLI tab or an old account state must not carry over, not even for one frame.
+  const account = `${cli}:${signedIn}`;
+  const [shownAccount, setShownAccount] = useState(account);
+  // A sign-out shows on the click and comes back if the logout fails. That change is the request's own,
+  // so it keeps the request's result. Another tab is never the request's own.
+  const ownChange = pending && shownAccount.startsWith(`${cli}:`);
+  if (shownAccount !== account && !ownChange) {
+    setShownAccount(account);
+    setShown((n) => n + 1);
+    setResult(null);
+    setSignOutFailed(false);
+  }
+  // A CLI that is signed out for real needs no note about an old failed sign-out.
+  useEffect(() => {
+    if (!signedIn && !loggingOut) setFailedLogout(cli, false);
+  }, [cli, signedIn, loggingOut]);
+  // The shared note shows also when the logout fails after the user comes back to the tab, because the
+  // failure puts the CLI back to signed in. It goes when the user leaves the tab, so it does not stay forever.
+  const lastCli = useRef(cli);
+  useEffect(() => {
+    if (lastCli.current !== cli) setFailedLogout(lastCli.current, false);
+    lastCli.current = cli;
+  }, [cli]);
+  const liveShown = useRef(shown);
+  useEffect(() => {
+    liveShown.current = shown;
+  }, [shown]);
   // The backend stops a sign-in that nobody finishes, so the waiting note goes with it.
   useEffect(() => {
     if (result?.status !== "started") return;
     const timer = window.setTimeout(() => setResult(null), result.seconds_left * 1_000);
     return () => window.clearTimeout(timer);
   }, [result]);
-  if (!onSignIn) {
-    return (
-      <p className="flex items-start gap-1.5 text-sm text-[var(--warning)]">
-        <Warning className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-        {msg("localUsage.reconnect", { cli: name, command: LOGIN_COMMAND[cli] })}
-      </p>
-    );
+  if (!enabled) return { button: null, notes: null };
+  if (!signedIn && !onSignIn) {
+    return {
+      button: null,
+      notes: (
+        <p className="flex items-start gap-1.5 text-sm text-[var(--warning)]">
+          <Warning className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          {msg("localUsage.reconnect", { cli: name, command: LOGIN_COMMAND[cli] })}
+        </p>
+      ),
+    };
   }
-  const start = async () => {
-    setPending(true);
-    const next = await onSignIn().catch((): CliLoginResult => ({ status: "error", url: null, seconds_left: null }));
-    setPending(false);
+  const track = async <T,>(request: () => Promise<T>): Promise<T> => {
+    setBusy((current) => new Set(current).add(cli));
+    try {
+      return await request();
+    } finally {
+      setBusy((current) => {
+        const next = new Set(current);
+        next.delete(cli);
+        return next;
+      });
+    }
+  };
+  const signIn = async () => {
+    if (!onSignIn) return;
+    const started = shown;
+    const next = await track(() =>
+      onSignIn(cli).catch(
+        (): CliLoginResult => ({ status: "error", url: null, seconds_left: null }),
+      ),
+    );
+    if (liveShown.current !== started) return;
     setResult(next);
   };
-  return (
-    <div className="flex flex-col gap-2">
-      <div className="flex items-center gap-3">
-        <p className="flex min-w-0 flex-1 items-start gap-1.5 text-sm text-[var(--warning)]">
+  const signOut = async () => {
+    if (!onSignOut) return;
+    const started = shown;
+    setSignOutFailed(false);
+    const status = await track(() => onSignOut(cli).catch((): CliLogoutStatus => "error"));
+    if (liveShown.current !== started) return;
+    setSignOutFailed(status !== "signed_out");
+  };
+  const button = signedIn ? (
+    onSignOut && (
+      <AccessButton
+        icon={SignOut}
+        label={msg("localUsage.signOut")}
+        onClick={() => void signOut()}
+        disabled={pending}
+      />
+    )
+  ) : (
+    <AccessButton
+      icon={Key}
+      label={msg("localUsage.signIn")}
+      onClick={() => void signIn()}
+      disabled={pending}
+    />
+  );
+  const notes = (
+    <>
+      {!signedIn && (
+        <p className="flex items-start gap-1.5 text-sm text-[var(--warning)]">
           <Warning className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           {msg("localUsage.signedOut", { cli: name })}
         </p>
-        <Button size="sm" variant="outline" onClick={() => void start()} disabled={pending}>
-          {msg("localUsage.signIn")}
-        </Button>
-      </div>
+      )}
       <p aria-live="polite" className="text-xs text-muted-foreground empty:hidden">
         {result?.status === "started" && (
           <>
@@ -319,21 +450,27 @@ function SignIn({ cli, onSignIn }: { cli: CliProvider; onSignIn?: () => Promise<
           </>
         )}
         {result?.status === "error" && msg("localUsage.signInFailed", { command: LOGIN_COMMAND[cli] })}
+        {signedIn &&
+          signOutFailed &&
+          (LOGOUT_COMMAND[cli]
+            ? msg("localUsage.signOutFailed", { command: LOGOUT_COMMAND[cli] })
+            : msg("localUsage.signOutFailedTui", { cli: name, command: LOGIN_COMMAND[cli] }))}
       </p>
-    </div>
+    </>
   );
+  return { button, notes };
 }
 
 function CliQuota({
   entry,
   locale,
   onCodexReset,
-  onSignIn,
+  access,
 }: {
   entry: CliUsageEntry;
   locale: string;
   onCodexReset?: () => Promise<CodexResetOutcome>;
-  onSignIn?: (cli: CliProvider) => Promise<CliLoginResult>;
+  access: ReactNode;
 }) {
   const name = cliLabel(entry.cli);
   const { quota } = entry;
@@ -344,9 +481,7 @@ function CliQuota({
   const credits = entry.cli === "codex" ? (quota.credits ?? null) : null;
   return (
     <div className="flex flex-col gap-4">
-      {quota.status === "reconnect" && (
-        <SignIn cli={entry.cli} onSignIn={onSignIn ? () => onSignIn(entry.cli) : undefined} />
-      )}
+      {access}
       {quota.status === "unavailable" && <InlineErrorRow message={msg("localUsage.unavailable", { cli: name })} />}
       {quota.status === "ok" && windows.length === 0 && (
         <p className="text-sm text-muted-foreground">{msg("localUsage.noWindows", { cli: name })}</p>
@@ -387,6 +522,7 @@ export function LocalCliUsageView({
   defaultCli = "claude",
   onCodexReset,
   onSignIn,
+  onSignOut,
 }: {
   report: CliUsageReport | null;
   loading: boolean;
@@ -396,10 +532,19 @@ export function LocalCliUsageView({
   onCodexReset?: () => Promise<CodexResetOutcome>;
   /** Starts a CLI's own sign-in; absent shows the terminal command instead. */
   onSignIn?: (cli: CliProvider) => Promise<CliLoginResult>;
+  /** Signs a CLI out on this computer; absent hides the button. */
+  onSignOut?: (cli: CliProvider) => Promise<CliLogoutStatus>;
 }) {
   const locale = getActiveIntlLocale();
   const [cli, setCli] = useState<CliProvider>(defaultCli);
   const entry = report?.clis.find((item) => item.cli === cli);
+  const access = useCliAccess(
+    cli,
+    entry?.quota.status === "ok",
+    entry !== undefined && entry.quota.status !== "unavailable",
+    onSignIn,
+    onSignOut,
+  );
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center gap-1">
@@ -417,7 +562,10 @@ export function LocalCliUsageView({
           iconOnly
           controls={PANEL_ID}
         />
-        {entry?.quota.account && <AccountInfo account={entry.quota.account} />}
+        {entry?.quota.status === "ok" && (
+          <AccountInfo cli={entry.cli} account={entry.quota.account ?? null} />
+        )}
+        {access.button && <div className="ms-auto">{access.button}</div>}
       </div>
       <ComposerLoader active={!report && loading} radius={8}>
         <div id={PANEL_ID} className="rounded-lg border border-border p-4">
@@ -425,7 +573,15 @@ export function LocalCliUsageView({
           {!report && loading && (
             <p className="agent-shimmer-text text-sm text-muted-foreground">{msg("localUsage.loading")}</p>
           )}
-          {entry && <CliQuota key={entry.cli} entry={entry} locale={locale} onCodexReset={onCodexReset} onSignIn={onSignIn} />}
+          {entry && (
+            <CliQuota
+              key={entry.cli}
+              entry={entry}
+              locale={locale}
+              onCodexReset={onCodexReset}
+              access={access.notes}
+            />
+          )}
         </div>
       </ComposerLoader>
     </div>
@@ -434,8 +590,21 @@ export function LocalCliUsageView({
 
 /** How much of the local CLI subscriptions the user used. Renders nothing outside local mode. */
 export function LocalCliUsagePanel() {
-  const { report, loading, failed, reload } = useLocalCliUsage();
+  const { report: read, loading, failed, reload, patch } = useLocalCliUsage();
   const [signIn, setSignIn] = useState<CliSignIn | null>(null);
+  const signingOut = useSyncExternalStore(subscribeLogouts, readLogouts, readLogouts);
+  // A read during a logout still sees the CLI signed in, so each running sign-out shows over every read.
+  const report = useMemo(() => [...signingOut].reduce(markSignedOut, read), [read, signingOut]);
+  // When a logout ends, show the shared last report before paint: it has the logout's result, and this
+  // panel's own read can be from before the logout ended. Then read again.
+  const shownLogouts = useRef(signingOut);
+  useLayoutEffect(() => {
+    const ended = [...shownLogouts.current].some((cli) => !signingOut.has(cli));
+    shownLogouts.current = signingOut;
+    if (!ended) return;
+    patch((current) => current);
+    reload();
+  }, [signingOut, patch, reload]);
   // The cleanup clears both timers, so a new sign-in or an unmount leaves no old timer behind.
   useEffect(() => {
     if (signIn === null || !signInPollActive(report, signIn, Date.now())) return;
@@ -459,6 +628,20 @@ export function LocalCliUsagePanel() {
     }
     return result;
   };
+  const onSignOut = async (cli: CliProvider) => {
+    // Show the sign-out on the click: the CLI's logout command can take seconds. When the logout
+    // fails, the overlay goes and the panel shows the last read, which has the CLI signed in.
+    setFailedLogout(cli, false);
+    setRunningLogout(cli, true);
+    setSignIn((current) => afterSignOut(current, cli));
+    const status = await postCliLogout(cli).catch((): CliLogoutStatus => "error");
+    // The last read can be from before the logout ended, so keep the sign-out until the fresh read.
+    if (status === "signed_out") patch((current) => markSignedOut(current, cli));
+    // Set the note while the logout still runs, so the overlay's signed-out state does not clear it.
+    setFailedLogout(cli, status !== "signed_out");
+    setRunningLogout(cli, false);
+    return status;
+  };
   return (
     <LocalCliUsageView
       report={report}
@@ -466,6 +649,7 @@ export function LocalCliUsagePanel() {
       failed={failed}
       onCodexReset={onCodexReset}
       onSignIn={onSignIn}
+      onSignOut={onSignOut}
     />
   );
 }

@@ -72,7 +72,7 @@ def label(message):
 - **Auto** は既定の選択です。いくつかのエンジンを試し、その後、最も良いバージョンから GEPA を続けます。
 - **GEPA** は、リフレクションによってバージョンを進化させ、パレートフロントを維持します。
 - **Best-of-N** は、リフレクションモデルに独立した提案を求め、最も良いものを残します。
-- **AutoResearch**、**Meta-Harness**、**AutoSaddler**、**ShinkaEvolve** は、コーディングエージェントを使ってバージョンを提案します。
+- **AutoResearch**、**ShinkaEvolve** は、コーディングエージェントを使ってバージョンを提案します。
 
 エンジンは、許可したパスにあるファイルだけを変更します。各エンジンとその設定については、[エンジン](/docs/concepts/engines) をお読みください。
 
@@ -80,7 +80,7 @@ def label(message):
 
 **Auto** は、すべての実行で、ウィザードの既定の選択です。
 
-1. Auto は 5 つのエンジンで探索します。GEPA、AutoResearch、Meta-Harness、AutoSaddler、ShinkaEvolve です。
+1. Auto は 3 つのエンジンで探索します。GEPA、AutoResearch、ShinkaEvolve です。
 2. それらが見つけた最も良いバージョンを選びます。
 3. 予算がなくなるまで、そのバージョンから GEPA を続けます。
 

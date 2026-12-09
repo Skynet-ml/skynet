@@ -5,6 +5,7 @@ import * as React from "react";
 import { Check, MagicWand, Translate } from "@/shared/ui/icons";
 import { LOCALES, LOCALE_REGISTRY, type Locale } from "@/shared/lib/locale";
 import { msg } from "@/shared/lib/messages";
+import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { useLocale } from "@/shared/providers/locale-provider";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
@@ -108,7 +109,8 @@ export function LanguageSwitcher({ className }: { className?: string }) {
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           placeholder={msg("shared.language.search_placeholder")}
-          dir="auto"
+          // An empty "auto" field puts the caret on the left in Hebrew.
+          dir={query ? "auto" : getActiveDir()}
           aria-label={msg("shared.language.switch_aria")}
           className="mb-1 w-full rounded-md border-b border-border/60 bg-transparent px-2 py-1.5 text-sm text-foreground outline-none placeholder:text-muted-foreground/90"
         />

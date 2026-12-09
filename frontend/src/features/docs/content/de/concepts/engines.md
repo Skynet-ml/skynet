@@ -1,4 +1,4 @@
-Eine Engine ist die Suchmethode, die neue Versionen Ihres Repositorys vorschlägt. Skynet hat sechs native Engines und **Auto**. Jede Engine arbeitet mit Repositorys. Diese Seite erklärt, was jede tut, wann Sie sie wählen und welche Einstellungen sie hat.
+Eine Engine ist die Suchmethode, die neue Versionen Ihres Repositorys vorschlägt. Skynet hat vier native Engines und **Auto**. Jede Engine arbeitet mit Repositorys. Diese Seite erklärt, was jede tut, wann Sie sie wählen und welche Einstellungen sie hat.
 
 Lesen Sie zuerst [So funktioniert die Optimierung](/docs/concepts/optimization), wenn Sie nicht wissen, welche Engine zu Ihrer Aufgabe passt.
 
@@ -10,8 +10,6 @@ Lesen Sie zuerst [So funktioniert die Optimierung](/docs/concepts/optimization),
 | GEPA         | Nein                                         | Nein                           |
 | Best-of-N    | Nein                                         | Nein                           |
 | AutoResearch | Ja                                           | Nein                           |
-| Meta-Harness | Ja                                           | Ja                             |
-| AutoSaddler  | Ja                                           | Ja                             |
 | ShinkaEvolve | Nein. Es hat eine eigene Editor-Einstellung. | Ja                             |
 
 Der Assistent kennzeichnet GEPA und Auto als Optimierer, die den Feedback-Text Ihres Scorers verwenden.
@@ -20,7 +18,7 @@ Der Assistent kennzeichnet GEPA und Auto als Optimierer, die den Feedback-Text I
 
 Auto ist die Standardwahl für jeden Durchlauf. Es arbeitet in zwei Phasen:
 
-1. Es erkundet mit GEPA, AutoResearch, Meta-Harness, AutoSaddler und ShinkaEvolve.
+1. Es erkundet mit GEPA, AutoResearch und ShinkaEvolve.
 2. Es setzt GEPA ab der besten Version fort, die die Erkundung gefunden hat.
 
 **Wählen Sie sie, wenn** Sie nicht wissen, welche Engine passt. Hier fangen Sie am besten an.
@@ -43,18 +41,6 @@ Ein Coding-Agent führt Forschungsrunden aus. Er bearbeitet, bewertet und behäl
 
 **Wählen Sie sie, wenn** eine gute Änderung mehrere Untersuchungsschritte erfordert.
 
-## Meta-Harness
-
-Ein Coding-Agent schlägt in jeder Iteration eine Reihe von Kandidaten vor. Er nutzt den gesamten Verlauf der Kandidaten und Scores.
-
-**Wählen Sie sie, wenn** Sie einen Agenten möchten, der aus dem Verlauf aller früheren Versuche lernt. Mit **Kandidaten pro Iteration** legen Sie die Größe der Reihe fest.
-
-## AutoSaddler
-
-Ein Coding-Agent liest das Feedback Ihres Scorers und patcht die Version. Skynet behält nur Patches, die ein neuer Bewertungslauf bestätigt.
-
-**Wählen Sie sie, wenn** das Feedback Ihres Scorers auf klare, lokale Fehler zeigt.
-
 ## ShinkaEvolve
 
 „Entwickelt viele Versionen parallel auf Inseln und lernt, welche Modelle sie am meisten verbessern.“ Es ist eine evolutionäre Suche über eine Population von Kandidaten, mit Mutationen und Kreuzungen, die ein Modell schreibt.
@@ -68,18 +54,17 @@ Ein Coding-Agent liest das Feedback Ihres Scorers und patcht die Version. Skynet
 | Einstellung             | Standard | Bereich                                                        |
 | ----------------------- | -------- | -------------------------------------------------------------- |
 | Max. Bewertungsläufe    | 200      | 1 bis 100000                              |
-| Max. Iterationen        | Aus      | 1 bis 1000. Nur Meta-Harness, AutoSaddler und ShinkaEvolve.    |
+| Max. Iterationen        | Aus      | 1 bis 1000. Nur ShinkaEvolve.    |
 
 Ein Bewertungslauf ist ein Aufruf Ihres Scorers auf einem Fall. Die abschließende Neubewertung der Ausgangsversion und des Gewinners zählt nicht gegen **Max. Bewertungsläufe**.
 
 ### Einstellungen für den Coding-Agenten
 
-Diese Einstellungen gelten für AutoResearch, Meta-Harness und AutoSaddler.
+Diese Einstellungen gelten für AutoResearch.
 
 | Einstellung                     | Standard | Bereich                                            |
 | ------------------------------- | -------- | -------------------------------------------------- |
-| Coding-Agent                    | Codex    | Pi, Codex, OpenCode, OpenCode V2, Prime Agent, Aider, OpenHands, OpenHands SDK, Antigravity SDK, Goose, Hermes Agent, eve, DeerFlow, Cline, Code Puppy, Eigener Befehl   |
-| Kandidaten pro Iteration        | 3        | 1 bis 8. |
+| Coding-Agent                    | Pi       | Pi, Codex, OpenCode, OpenCode V2, Prime Agent, Aider, mini-SWE-agent, SWE-agent, OpenHands, OpenHands SDK, Qwen Code, Antigravity SDK, Fabric, Terminus, Goose, Hermes Agent, eve, Grok Build, DeerFlow, Cline, Kimi Code, Code Puppy, Eigener Befehl   |
 
 ### Einstellungen für ShinkaEvolve
 

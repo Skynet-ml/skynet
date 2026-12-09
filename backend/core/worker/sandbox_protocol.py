@@ -8,7 +8,7 @@ bare ``python3 -c`` before it sends the image a request it might not understand.
 # carries the optimizer itself, so this is the only contract the two share; bump
 # it whenever either shape changes, even by an added field: the image silently
 # drops a field its models do not know (``test_sandbox_protocol`` pins the shapes).
-SANDBOX_PROTOCOL = 29
+SANDBOX_PROTOCOL = 35
 
 # Only the current protocol is readable: every older image must be rebuilt. The
 # notes below record what each older protocol added. Protocol 13 added
@@ -30,8 +30,7 @@ SANDBOX_PROTOCOL = 29
 # Protocol 18 (SKY-753) added ``proposer.host_cli_auto``, and the image runs the
 # contract file's ``[proposer] entry`` and ``setup``. An older image ignores the
 # staged snapshot's ``file_proposer`` and runs the entry as a plain custom
-# command: it skips ``setup`` and ``ASCENT_TASK``, and AutoSaddler reflect
-# sessions get no default agent. The worker refuses every image before 18 for
+# command: it skips ``setup`` and ``ASCENT_TASK``. The worker refuses every image before 18 for
 # a run with a file proposer.
 # Protocol 19 (SKY-738) added ``scorer.command_metric`` and runs the contract
 # file's ``[metric] entry``. A run with the default entry reads the same on an
@@ -86,7 +85,29 @@ SANDBOX_PROTOCOL = 29
 # reads it and adds it to the upstream call, and an image's models ignore a
 # field they do not know, so an image at 26 to 28 runs the request the same way
 # and stays readable.
-READABLE_PROTOCOLS = frozenset({26, 27, 28, SANDBOX_PROTOCOL})
+# Protocol 30 (SKY-1090) makes Pi the default ``proposer.harness`` and runs
+# each candidate write as one harness step. Pi's launch files now live under
+# ``APP_HARNESS_DIR``, which an image before 30 does not set, so the worker
+# reads no image before 30.
+# Protocol 31 (SKY-1113) removes the ShinkaEvolve patch settings
+# ``patch_diff``, ``patch_full``, ``patch_cross`` and ``max_patch_attempts``.
+# An image at 30 still carries the old settings model and patch mix, so the
+# worker reads no image before 31.
+# Protocol 32 (SKY-1121) removes the ShinkaEvolve ``editor`` setting. An image
+# at 31 still carries the old settings model with ``editor``, so the worker
+# reads no image before 32.
+# Protocol 33 (SKY-1144) removes ``plan_shares``. A request without it
+# validates on an image at 32, whose field defaults to no share and which no
+# image reads, so an image at 32 runs the request the same way and stays
+# readable.
+# Protocol 34 (SKY-1145) adds ``antigravity`` to each model config's
+# ``cli_provider`` and to the proposer's ``host_cli``. An image at 33 refuses
+# that value at validation, so the worker reads no image before 34.
+# Protocol 35 changes the ``is_private`` default from False to True. No image
+# reads ``is_private``, so an image at 34 would run the request the same way.
+# The worker still reads only the current protocol, so it reads no image
+# before 35.
+READABLE_PROTOCOLS = frozenset({SANDBOX_PROTOCOL})
 
 # The first protocol whose image writes the run end verdict of ``[outcome]``.
 # A later bump that keeps the verdict must not refuse the images at this one.

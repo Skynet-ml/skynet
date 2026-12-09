@@ -25,12 +25,22 @@ from sqlalchemy import create_engine, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from core.billing import mcp_broker
-from core.billing.budgets import AGENT_LEASE_COST_KIND, BudgetBoundExceededError, BudgetError, BudgetService
+from core.billing import cli_dispatch, mcp_broker
+from core.billing.budgets import (
+    AGENT_LEASE_COST_KIND,
+    BudgetBoundExceededError,
+    BudgetError,
+    BudgetInFlightError,
+    BudgetService,
+    BudgetUnreconciledError,
+)
+from core.billing.model_dispatch import ModelHTTPResult
 from core.billing.model_gateway import ROUTE_KEY
 from core.billing.openrouter_quotes import price_text_request
 from core.billing.operation_pricing import ChargePolicy, UnpricedOperationError
-from core.billing.runtime import UsagePendingError
+from core.billing.pricing import TokenPrices
+from core.billing.runtime import AdmissionPendingError, BudgetRuntime, UsagePendingError
+from core.billing.signals import BudgetReached
 from core.constants import PROGRESS_LANE_STARTED
 from core.exceptions import (
     DETERMINISTIC_FAILURE,
@@ -1510,7 +1520,16 @@ def test_a_model_the_loop_cannot_bill_is_refused(
 class _FakeCli:
     """Stand in for a CLI dispatcher and keep each request."""
 
-    def __init__(self, cli: str, model: str, role: str, status: int, body: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        cli: str,
+        model: str,
+        role: str,
+        status: int,
+        body: dict[str, Any],
+        runtime: BudgetRuntime | None = None,
+        refusal: BaseException | None = None,
+    ) -> None:
         """Keep the route and the answer to give.
 
         Args:
@@ -1519,8 +1538,14 @@ class _FakeCli:
             role: The usage role.
             status: The HTTP status to answer with.
             body: The JSON body to answer with.
+            runtime: The spending authority the client gave the dispatcher.
+            refusal: The admission error to raise in place of the first answer, or ``None``.
         """
         self.route = (cli, model, role)
+        self.runtime = runtime
+        self.refusal = refusal
+        self.cli = cli
+        self.model = model
         self.status = status
         self.body = body
         self.requests: list[dict[str, Any]] = []
@@ -1536,28 +1561,39 @@ class _FakeCli:
             The fixed answer.
         """
         assert path == "/chat/completions"
+        if self.refusal is not None:
+            refusal, self.refusal = self.refusal, None
+            raise refusal
         self.requests.append(request)
         return SimpleNamespace(status=self.status, body=json.dumps(self.body).encode())
 
 
-def _subscription_client(monkeypatch: pytest.MonkeyPatch, status: int, body: dict[str, Any]) -> tuple[Any, list]:
+def _subscription_client(
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    body: dict[str, Any],
+    budget: BudgetRuntime | None = None,
+    refusal: BaseException | None = None,
+) -> tuple[Any, list]:
     """Build a subscription model client on a fake CLI dispatcher.
 
     Args:
         monkeypatch: The test's patcher.
         status: The fake CLI's HTTP status.
         body: The fake CLI's JSON body.
+        budget: The run's spending authority, or ``None``.
+        refusal: The admission error the fake raises in place of an answer, or ``None``.
 
     Returns:
         The client, and the list that gets the fake dispatcher.
     """
     made: list[_FakeCli] = []
 
-    def dispatcher(_runtime: Any, cli: str, model: str, role: str, _settings: Any) -> _FakeCli:
+    def dispatcher(runtime: BudgetRuntime | None, cli: str, model: str, role: str, _settings: Any) -> _FakeCli:
         """Make the fake dispatcher.
 
         Args:
-            _runtime: Unused spending authority.
+            runtime: The spending authority.
             cli: The CLI.
             model: The model slug.
             role: The usage role.
@@ -1566,7 +1602,7 @@ def _subscription_client(monkeypatch: pytest.MonkeyPatch, status: int, body: dic
         Returns:
             The fake.
         """
-        made.append(_FakeCli(cli, model, role, status, body))
+        made.append(_FakeCli(cli, model, role, status, body, runtime, refusal))
         return made[-1]
 
     monkeypatch.setattr(loop_host, "CliDispatcher", dispatcher)
@@ -1578,6 +1614,7 @@ def _subscription_client(monkeypatch: pytest.MonkeyPatch, status: int, body: dic
         },
         payload_token_source=None,
         managed_key="",
+        budget=budget,
     )
     return client, made
 
@@ -1601,6 +1638,247 @@ def test_a_subscription_call_runs_on_the_users_cli_and_costs_nothing(monkeypatch
     assert request["model"] == "openai/gpt-5.5"
     assert request["skynet_cli_effort"] == "high"
     client.close()
+
+
+def test_an_antigravity_subscription_model_runs_on_agy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine loop sends an Antigravity subscription model to the agy CLI.
+
+    Args:
+        monkeypatch: The test's patcher.
+    """
+    routes: list[tuple[str, str, str]] = []
+
+    def dispatcher(_runtime: Any, cli: str, model: str, role: str, _settings: Any) -> object:
+        """Keep the route the client asks for.
+
+        Args:
+            _runtime: Unused spending authority.
+            cli: The CLI.
+            model: The model slug.
+            role: The usage role.
+            _settings: Unused settings.
+
+        Returns:
+            A stand-in dispatcher.
+        """
+        routes.append((cli, model, role))
+        return object()
+
+    monkeypatch.setattr(loop_host, "CliDispatcher", dispatcher)
+
+    client = LeaseModelClient(
+        {"name": "subscription/antigravity/google/gemini-4-neon", "token_source": "subscription"},
+        payload_token_source=None,
+        managed_key="",
+    )
+
+    assert routes == [("antigravity", "google/gemini-4-neon", "optimization")]
+    assert client.max_cents == 0
+
+
+class _StopService:
+    """Stand in for the budget service and keep each admission stop."""
+
+    def __init__(self, settled_cents: int = 100) -> None:
+        """Start with no stops.
+
+        Args:
+            settled_cents: The settled spend on the budget's 100-cent limit.
+        """
+        self.stops: list[tuple[str, str, str]] = []
+        self.settled_cents = settled_cents
+
+    def get(self, budget_id: str, username: str) -> SimpleNamespace:
+        """Return the budget's limit and settled spend.
+
+        Args:
+            budget_id: The budget.
+            username: The budget's owner.
+
+        Returns:
+            The fields that tell whether the settled spend reached the limit.
+        """
+        del budget_id, username
+        return SimpleNamespace(uncapped=False, total_cents=100, limit_spent_cents=Decimal(self.settled_cents))
+
+    def stop_admission(self, budget_id: str, username: str, *, reason: str) -> None:
+        """Keep one admission stop.
+
+        Args:
+            budget_id: The budget.
+            username: The budget's owner.
+            reason: The stop reason.
+        """
+        self.stops.append((budget_id, username, reason))
+
+
+def _stop_runtime(service: _StopService) -> BudgetRuntime:
+    """Build a run-phase spending authority on a stand-in budget service.
+
+    Args:
+        service: The stand-in that keeps each admission stop.
+
+    Returns:
+        The runtime.
+    """
+    return BudgetRuntime(
+        cast(BudgetService, service), username="alice", budget_id="b1", generation=1, phase="run", wait_timeout=0
+    )
+
+
+def test_a_subscription_call_that_does_not_fit_its_limit_stops_the_run_on_its_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The settled spend reached the limit, so a call that does not fit stops the run (SKY-1144).
+
+    Args:
+        monkeypatch: The test's patcher.
+    """
+    service = _StopService()
+    refusal = AdmissionPendingError("Covered work is still settling.")
+    refusal.__cause__ = BudgetInFlightError("The run's own lease holds the rest of the limit.")
+    client, made = _subscription_client(monkeypatch, 200, {}, budget=_stop_runtime(service), refusal=refusal)
+
+    with pytest.raises(BudgetReached):
+        client("hello", None)
+    assert service.stops == [("b1", "alice", "budget_reached")]
+    assert made[0].requests == []
+
+
+def test_a_subscription_call_waits_out_another_lanes_call_below_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another lane's call holds the rest of the limit but the settled spend is below it, so the call waits again.
+
+    Args:
+        monkeypatch: The test's patcher.
+    """
+    service = _StopService(settled_cents=40)
+    refusal = AdmissionPendingError("Covered work is still settling.")
+    refusal.__cause__ = BudgetInFlightError("Another lane's call holds the rest of the limit.")
+    answer = {"choices": [{"message": {"role": "assistant", "content": "cli hi"}}]}
+    client, made = _subscription_client(monkeypatch, 200, answer, budget=_stop_runtime(service), refusal=refusal)
+
+    reply = client("hello", None)
+
+    assert reply.text == "cli hi"
+    assert service.stops == []
+    assert len(made[0].requests) == 1
+
+
+def test_an_unreconciled_budget_keeps_the_call_pending(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Old-generation work that is still unsettled may free room, so the call stays pending and the run goes on.
+
+    Args:
+        monkeypatch: The test's patcher.
+    """
+    service = _StopService()
+    refusal = AdmissionPendingError("Covered work is still settling.")
+    refusal.__cause__ = BudgetUnreconciledError("An old lease is not settled yet.")
+    client, _made = _subscription_client(monkeypatch, 200, {}, budget=_stop_runtime(service), refusal=refusal)
+
+    with pytest.raises(AdmissionPendingError):
+        client("hello", None)
+    assert service.stops == []
+
+
+@pytest.mark.parametrize(("cap_cents", "calls"), [(100, 4), (200, 7)])
+def test_a_capped_subscription_loop_spends_its_limit_at_list_price_and_moves_no_wallet_money(
+    monkeypatch: pytest.MonkeyPatch,
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    cap_cents: int,
+    calls: int,
+) -> None:
+    """Each CLI call settles its list price once, and the run goes at most one call past its cap (SKY-1144).
+
+    Before the fix, the loop held a model lease of ``MODEL_MAX_CENTS`` on the same budget, so the dispatcher's own
+    reservation found no room: a $1 run stopped before its first call.
+
+    Args:
+        monkeypatch: The test's patcher.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        cap_cents: The run's API-value limit.
+        calls: The CLI calls the limit allows: 30 cents each, the last one past the cap.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", True)
+    monkeypatch.setattr(loop_host.settings, "local_state_dir", str(tmp_path))
+    # A capped budget refuses a model with no list price, so the run has one; the stubs below set the cost.
+    monkeypatch.setattr(cli_dispatch, "model_list_prices", lambda *_args: TokenPrices(prompt=0, completion=0))
+    monkeypatch.setattr(cli_dispatch, "estimate_list_usd", lambda *_args: Decimal("0.30"))
+    answered: list[str] = []
+
+    def answer(_self: Any, _path: str, request: Any, _stream: Any = None) -> tuple[Any, dict[str, Any]]:
+        """Answer as the CLI does, at 30 cents of list price.
+
+        Args:
+            _self: The dispatcher.
+            _path: The protocol path.
+            request: The chat request.
+            _stream: The live stream; not used.
+
+        Returns:
+            The answer and its evidence.
+        """
+        answered.append(str(request["messages"][-1]["content"]))
+        body = {"choices": [{"message": {"role": "assistant", "content": "cli hi"}}]}
+        return ModelHTTPResult(200, "application/json", json.dumps(body).encode()), {"usage": {"cost": "0.30"}}
+
+    monkeypatch.setattr(cli_dispatch.CliDispatcher, "_answer", answer)
+    budgets = BudgetService(engine=engine)
+    budget = budgets.create("alice", cap_cents, idempotency_key="local-budget")
+    budget = budgets.attach_to_job(budget.id, "alice", RUN_ID, expected_revision=budget.revision)
+    alice = User("alice", engine=engine, budgets=budgets)
+    WorkspaceStore(engine).set_budget(alice.workspace().id, budget.id)
+    client = LeaseModelClient(
+        {"name": "subscription/codex/openai/gpt-6-sol", "token_source": "subscription"},
+        payload_token_source=None,
+        managed_key="",
+        budget=BudgetRuntime(
+            budgets, username="alice", budget_id=budget.id, generation=budget.generation, phase="run", wait_timeout=0
+        ),
+    )
+    run = alice.workspace().start_run(
+        RUN_ID,
+        step_log=step_log,
+        execution_generation=1,
+        budget_generation=budget.generation,
+        grant_list_id="grants-1",
+        chunk_cents=loop_host.CHUNK_CENTS,
+        lease_slices=1,
+    )
+    loop = EngineLoop(
+        run,
+        engine=engine,
+        trees=trees,
+        candidates=RuntimeBoxSource(LocalSubprocessRuntime(), _SPEC),
+        metrics=RuntimeBoxSource(LocalSubprocessRuntime(), _SPEC),
+        model=client,
+        model_max_cents=client.max_cents,
+        run_dir=tmp_path / "loop",
+    )
+
+    with pytest.raises(BudgetReached):
+        for index in range(calls + 1):
+            assert loop.call_model(f"call {index}").cost_cents == 0
+    run.close()
+
+    assert len(answered) == calls
+    snapshot = budgets.get(budget.id, "alice")
+    # The last call reserved only the room left, and the ledger counts no more than the cap.
+    assert snapshot.run_spent_cents == cap_cents
+    assert (snapshot.wallet_run_spent_cents, snapshot.billed_cents) == (0, 0)
+    with Session(engine) as session:
+        customer = session.get(BillingCustomerModel, "alice")
+        assert customer is not None
+        assert customer.balance_cents == 10_000
+        kinds = session.scalars(
+            select(ExecutionOperationModel.cost_kind).where(ExecutionOperationModel.budget_id == budget.id)
+        ).all()
+    assert LEASE_COST_KIND not in kinds
 
 
 def test_a_failed_subscription_call_is_a_service_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1902,6 +2180,8 @@ def test_the_loop_job_closes_its_model_client(monkeypatch: pytest.MonkeyPatch, f
     class _Model:
         """A model client that records its close."""
 
+        max_cents = loop_host.MODEL_MAX_CENTS
+
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             """Take the real client's arguments.
 
@@ -1933,7 +2213,7 @@ def test_the_loop_job_closes_its_model_client(monkeypatch: pytest.MonkeyPatch, f
     monkeypatch.setattr(loop_host, "pack_store", object)
     monkeypatch.setattr(loop_host, "host_loop_job", host)
     payload = {
-        LOOP_HOST_KEY: {"reflection_model": {}},
+        LOOP_HOST_KEY: {"reflection_model": {}, "budget_id": "b1", "budget_generation": 0, "username": "alice"},
         "_budget_gateway_descriptor": {"url": "http://127.0.0.1:9", "control_token": "control"},
     }
 
@@ -1974,7 +2254,7 @@ def test_the_loop_job_refuses_to_start_with_no_pack_store(monkeypatch: pytest.Mo
     monkeypatch.setattr(loop_host, "pack_store", lambda: None)
     monkeypatch.setattr(loop_host, "host_loop_job", lambda *args, **kwargs: ran.append(True))
     payload = {
-        LOOP_HOST_KEY: {"reflection_model": {}},
+        LOOP_HOST_KEY: {"reflection_model": {}, "budget_id": "b1", "budget_generation": 0, "username": "alice"},
         "_budget_gateway_descriptor": {"url": "http://127.0.0.1:9", "control_token": "control"},
     }
     events: queue.Queue = queue.Queue()
@@ -2255,10 +2535,10 @@ class _RepoLane:
 
 
 class _LaneKillModel(_Model):
-    """A fake model that kills the worker in the Meta-Harness lane's call."""
+    """A fake model that kills the worker in the ShinkaEvolve lane's call."""
 
     def __call__(self, prompt: str | list[dict[str, Any]], tools: Any) -> ModelReply:
-        """Answer one prompt, or kill the worker for the Meta-Harness lane.
+        """Answer one prompt, or kill the worker for the ShinkaEvolve lane.
 
         Args:
             prompt: The prompt text.
@@ -2268,9 +2548,9 @@ class _LaneKillModel(_Model):
             The reply and its cost in cents.
 
         Raises:
-            _WorkerDiedError: In the Meta-Harness lane's call.
+            _WorkerDiedError: In the ShinkaEvolve lane's call.
         """
-        if "meta_harness" in str(prompt):
+        if "shinka_evolve" in str(prompt):
             raise _WorkerDiedError
         return super().__call__(prompt, tools)
 
@@ -2312,7 +2592,7 @@ def test_a_killed_auto_repo_run_resumes_on_the_host_and_repeats_no_lane_call(
     first_model = _LaneKillModel()
     events = _host(payload, owner, engine, tmp_path, generation=1, model=first_model)
     assert [event["type"] for event in events][-1] == "error"
-    lanes = [name for name in AUTO_ENGINES if name != "meta_harness"]
+    lanes = [name for name in AUTO_ENGINES if name != "shinka_evolve"]
     assert sorted(first_model.prompts) == sorted(f"write explore-{name}-0" for name in lanes)
     first_calls = list(_FakeRepoScorer.calls)
     assert len(first_calls) == len(lanes)
@@ -2332,7 +2612,7 @@ def test_a_killed_auto_repo_run_resumes_on_the_host_and_repeats_no_lane_call(
         **{("explore", name): per_lane for name in AUTO_ENGINES},
         ("continue", "gepa"): BlackboxBudget().max_scorer_runs - len(AUTO_ENGINES) * per_lane,
     }
-    assert model.prompts == ["write explore-meta_harness-0", "write continue-gepa"]
+    assert model.prompts == ["write explore-shinka_evolve-0", "write continue-gepa"]
     assert not set(_FakeRepoScorer.calls[len(first_calls) :]) & set(first_calls)
     assert _steps(engine)[:2] == [("command", 1), ("command", 2)]
 
@@ -2542,14 +2822,12 @@ def test_the_host_checks_that_the_run_replayed_every_step(
     assert len(finishes) == 1
 
 
-@pytest.mark.parametrize("engine_name", ["autoresearch", "meta_harness"])
 def test_a_loop_routed_run_with_an_entry_runs_the_contract_files_command(
-    engine_name: str, owner: tuple[User, str, int], engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    owner: tuple[User, str, int], engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The real engine on the loop runs the ``[proposer] entry`` command, not its built-in tool loop (SKY-816).
 
     Args:
-        engine_name: The engine that runs on the loop.
         owner: Alice, her budget id and the budget generation.
         engine: The database.
         tmp_path: Pytest's temporary folder.
@@ -2559,7 +2837,7 @@ def test_a_loop_routed_run_with_an_entry_runs_the_contract_files_command(
     real_strategy = service.run_strategy
     payload = _host_payload(owner, tmp_path, monkeypatch)
     monkeypatch.setattr(service, "run_strategy", real_strategy)
-    payload["strategy"] = {"mode": "single", "engine": engine_name}
+    payload["strategy"] = {"mode": "single", "engine": "autoresearch"}
     # Repository staging sets these from the contract file's ``[proposer] entry``.
     payload["proposer"] = {"harness": "custom", "run_command": "printf x >> src/app.py"}
     payload["_repo_snapshot"] = {**payload["_repo_snapshot"], "file_proposer": True}

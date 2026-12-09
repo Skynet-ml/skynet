@@ -4,8 +4,9 @@ Skynet Mac ऐप Skynet को आपके अपने कंप्यूट�
 
 ## आवश्यकताएँ
 
-- Apple silicon वाला Mac। Intel बिल्ड मौजूद हैं, लेकिन किसी ने उन्हें Intel हार्डवेयर पर नहीं जाँचा।
-- Docker Desktop, चालू, और **Use Rosetta for x86_64/amd64 emulation** चालू किया हुआ।
+- Apple silicon वाला Mac और macOS 26 या नया। Intel के लिए कोई build नहीं है।
+- Docker की ज़रूरत नहीं है। ऐप में Apple का `container` runtime शामिल है। यह Postgres और हर job के sandbox को अपनी अलग हल्की Linux VM में चलाता है। आपको admin पासवर्ड की ज़रूरत नहीं है।
+- पहली बार खोलने पर नेटवर्क कनेक्शन। ऐप एक Linux kernel और Postgres image डाउनलोड करता है।
 - एक कोडिंग CLI, साइन इन किया हुआ:
   - Claude Code (`claude`) 2.1.226 या नया, या
   - Codex (`codex`) 0.160.0 या नया।
@@ -44,33 +45,52 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 4. **Applications** से Skynet खोलें।
 
 > [!NOTE]
-> पहली बार लॉन्च में कई मिनट लगते हैं। ऐप एक लोकल सैंडबॉक्स इमेज बनाता है और अपना डेटाबेस तैयार करता है।
+> पहली बार खोलने में कई मिनट लगते हैं। ऐप Linux kernel और Postgres image डाउनलोड करता है, sandbox image लोड करता है और Python packages इंस्टॉल करता है।
 
 ## लॉन्च पर क्या होता है
 
 ऐप ये चरण क्रम से करता है:
 
-1. यह आपके लॉगिन शेल से `PATH` पढ़ता है, ताकि Docker और आपका CLI ढूँढ सके।
-2. यह Docker और आपके कोडिंग CLI की जाँच करता है।
-3. यह Docker में एक लोकल Postgres डेटाबेस शुरू करता है।
-4. यह `linux/amd64` के लिए सैंडबॉक्स इमेज `skynet-local-sandbox` बनाता है। Docker इसे Rosetta के तहत चलाता है।
+1. यह आपके login shell से `PATH` पढ़ता है, ताकि आपका CLI ढूँढ सके।
+2. यह macOS जाँचता है और ऐप में शामिल Apple `container` runtime शुरू करता है। फिर यह आपका coding CLI जाँचता है।
+3. यह एक लोकल Postgres डेटाबेस उसकी अपनी Linux VM में शुरू करता है।
+4. यह ऐप में शामिल sandbox image `skynet-local-sandbox` लोड करता है। हर job अपनी अलग Linux VM में चलता है।
 5. यह डेटाबेस स्कीमा अपडेट करता है।
 6. यह लोकल API और वेब ऐप शुरू करता है, और विंडो में वेब ऐप दिखाता है।
 
 ### ऑनबोर्डिंग जाँचें
 
-ऐप जाँचों की एक सूची दिखाता है: **Docker**, **Coding CLI**, **Signed in**, **Usage limit**, **Local services** और **Account**। अगर कोई जाँच विफल होती है, तो ऐप एक स्क्रीन दिखाता है जो बताती है कि क्या करना है:
+ऐप जाँचों की एक सूची दिखाता है: **Container runtime**, **Coding CLI**, **Signed in**, **Usage limit**, **Local services** और **Account**। अगर कोई जाँच विफल होती है, तो ऐप एक स्क्रीन दिखाता है जो बताती है कि क्या करना है:
 
-| स्क्रीन                             | क्या करें                                                              |
-| ---------------------------------- | --------------------------------------------------------------------- |
-| **Install Docker Desktop**      | Docker Desktop इंस्टॉल करें।                                            |
-| **Start Docker**                 | Docker Desktop शुरू करें।                                               |
-| **Install a coding CLI**          | Claude Code या Codex इंस्टॉल करें।                                       |
-| **Update your coding CLI**        | CLI को ऊपर दिए न्यूनतम संस्करण तक अपडेट करें।                               |
-| **Sign in to your CLI**         | Terminal में CLI में साइन इन करें।                                        |
-| **Usage limit reached**            | रीसेट समय का इंतज़ार करें। रीसेट के बाद नए जॉब फिर से शुरू हो सकते हैं।           |
+| स्क्रीन                            | क्या करें                                                       |
+| -------------------------------- | ------------------------------------------------------------ |
+| **Update macOS**                 | macOS 26 या नए वर्शन पर अपडेट करें।                              |
+| **Start the container runtime**  | अपना नेटवर्क कनेक्शन जाँचें। पहली शुरुआत Linux kernel डाउनलोड करती है। |
+| **The sandbox image is missing** | ऐप का पूरा build इंस्टॉल करें।                                    |
+| **Install a coding CLI**         | Claude Code या Codex इंस्टॉल करें।                               |
+| **Update your coding CLI**       | CLI को ऊपर दिए न्यूनतम संस्करण तक अपडेट करें।                       |
+| **Sign in to your CLI**          | Terminal में CLI में साइन इन करें।                                 |
+| **Usage limit reached**          | रीसेट समय का इंतज़ार करें। रीसेट के बाद नए जॉब फिर से शुरू हो सकते हैं।   |
 
 समस्या ठीक करने के बाद **Check again** पर क्लिक करें। लॉग फ़ाइलें देखने के लिए **Open logs** पर क्लिक करें। **Usage limit reached** स्क्रीन पर, आप **Open Skynet anyway** पर क्लिक कर सकते हैं।
+
+## अपना डेटा Docker से लाएँ
+
+ऐप के पुराने builds डेटाबेस को Docker में रखते थे। नए build को पहली बार खोलने पर, ऐप उस डेटा को एक बार कॉपी करता है। यह Docker में डेटा नहीं बदलता।
+
+- अगर Docker चल रहा है और उसमें आपका पुराना डेटाबेस है, तो ऐप डेटा को अपने नए डेटाबेस में कॉपी करता है।
+- अगर Docker बंद है या इंस्टॉल नहीं है, तो ऐप एक सूचना दिखाता है। डेटा कॉपी करने के लिए Docker Desktop शुरू करें, फिर **Try again** पर क्लिक करें। खाली डेटाबेस से शुरू करने के लिए, **Try again** पर क्लिक करें और Docker को बंद रहने दें।
+- अगर कॉपी विफल होती है, तो समस्या ठीक करें और **Try again** पर क्लिक करें। या **Start without old data** पर क्लिक करें। पुराना डेटा Docker में रहता है।
+
+अगर आपने खाली डेटाबेस से शुरू किया था, तो बाद में Docker चलते समय ऐप खोलने पर **Choose your database** स्क्रीन दिखती है:
+
+- **Keep the current database** उस डेटाबेस को रखता है जो आप अभी इस्तेमाल करते हैं।
+- **Replace with the earlier data** उसे Docker के डेटा से बदल देता है।
+
+बदलने से पहले, ऐप मौजूदा डेटाबेस का backup `~/Library/Application Support/Skynet` के अंदर `backups/` फ़ोल्डर में सेव करता है। अगर बदलना विफल होता है, तो ऐप backup वापस रखता है। अगर बदलने के दौरान ऐप रुक जाता है, तो अगली बार खोलने पर backup वापस रखा जाता है।
+
+> [!NOTE]
+> कॉपी के बाद, आप पुराना डेटा `docker volume rm skynet-local-pgdata` से हटा सकते हैं। फिर आप Docker Desktop अनइंस्टॉल कर सकते हैं।
 
 ## लोकल रन
 
@@ -140,11 +160,10 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 | -------- | -------------- |
 | API      | 48100 से 48119 |
 | वेब ऐप    | 48120 से 48139 |
-| Postgres | 48140 से 48159 |
 
 ऐप अपना डेटा `~/Library/Application Support/Skynet` में रखता है। `logs/` फ़ोल्डर में `desktop.log`, `api.log`, `frontend.log`, `migrate.log` और `sandbox-build.log` होते हैं।
 
-जब आप ऐप बंद करते हैं, तो यह वेब ऐप, API, Postgres और सभी जॉब कंटेनर रोक देता है।
+जब आप ऐप बंद करते हैं, तो यह वेब ऐप, API, Postgres और सभी job sandbox VMs को रोक देता है।
 
 ### ऐप रीसेट करें
 
@@ -154,8 +173,9 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 पहले ऐप बंद करें। फिर चलाएँ:
 
 ```bash
-docker volume rm skynet-local-pgdata
+/Applications/Skynet.app/Contents/Resources/container/bin/container volume delete skynet-local-pgdata
 rm -rf ~/Library/Application\ Support/Skynet
+find ~ -maxdepth 1 -name '.skynet-pg-*' -exec rm -rf {} +
 ```
 
 ## अगले कदम

@@ -17,6 +17,7 @@ import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
 
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { getActiveDir } from "@/shared/lib/runtime-locale";
 import {
   ArrowSquareOut,
   CaretDown,
@@ -41,11 +42,43 @@ const M = schema.marks;
 const EXTERNAL = "rich-markdown-external";
 const REPAINT = "rich-markdown-repaint";
 const MENTION = /(?<=^|\s)@[^\s@]+/g;
+// The backend's skill mention pattern (skills.py `_MENTION_RE`).
+const SKILL = /(?<![\w$])\$([A-Za-z0-9_][A-Za-z0-9_:.-]*)/g;
+// A picked command or skill, as a tinted token like Claude Code's composer.
+const TOKEN = "rounded-[4px] bg-primary/15 text-primary";
+// A skill token is two pieces: the icon widget (left half) and the name (right half).
+const SKILL_NAME =
+  "rounded-e-[4px] bg-primary/15 text-primary pe-0.5 data-[skill-hover]:bg-primary/25";
+// Phosphor BookOpenText, bold weight: the icon of the Skills section in the `@` menu.
+const BOOK_PATH =
+  "M232,44H160a43.86,43.86,0,0,0-32,13.85A43.86,43.86,0,0,0,96,44H24A12,12,0,0,0,12,56V200a12,12,0,0,0,12,12H96a20,20,0,0,1,20,20,12,12,0,0,0,24,0,20,20,0,0,1,20-20h72a12,12,0,0,0,12-12V56A12,12,0,0,0,232,44ZM96,188H36V68H96a20,20,0,0,1,20,20V192.81A43.79,43.79,0,0,0,96,188Zm124,0H160a43.71,43.71,0,0,0-20,4.83V88a20,20,0,0,1,20-20h60ZM164,96h32a12,12,0,0,1,0,24H164a12,12,0,0,1,0-24Zm44,52a12,12,0,0,1-12,12H164a12,12,0,0,1,0-24h32A12,12,0,0,1,208,148Z";
 
-/** What the host paints as tokens: the slash command at the start, and `@path` mentions. */
+/** Build the book icon that replaces the `$` of a picked skill; `at` ties it to the name piece. */
+function skillIcon(name: string, at: number): HTMLElement {
+  const box = document.createElement("span");
+  box.className =
+    "cursor-text rounded-s-[4px] bg-primary/15 text-primary ps-0.5 data-[skill-hover]:bg-primary/25";
+  box.setAttribute("aria-hidden", "true");
+  box.dataset.skillIcon = "";
+  box.dataset.skillName = name;
+  box.dataset.skillAt = String(at);
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 256 256");
+  svg.setAttribute("fill", "currentColor");
+  svg.setAttribute("class", "inline size-[1em] me-0.5 align-[-0.125em]");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", BOOK_PATH);
+  svg.append(path);
+  box.append(svg);
+  return box;
+}
+
+/** What the host paints as tokens: the slash command at the start, `@path` mentions and `$skill` picks. */
 export interface EditorPaint {
   slashLength: number;
   mentions: boolean;
+  /** Installed skill names; only these `$name` tokens get the token style. */
+  skills: readonly string[];
 }
 
 export interface RichEditorHandle {
@@ -80,7 +113,7 @@ interface RichMarkdownEditorProps {
   handleRef?: React.Ref<RichEditorHandle>;
 }
 
-/** Paint the slash command and `@path` mentions without changing the text. */
+/** Paint the slash command, `@path` mentions and `$skill` picks without changing the text. */
 function paintPlugin(paintRef: React.RefObject<EditorPaint | undefined>) {
   return new Plugin({
     props: {
@@ -92,18 +125,39 @@ function paintPlugin(paintRef: React.RefObject<EditorPaint | undefined>) {
         if (paint.slashLength > 0 && first?.isTextblock)
           decos.push(
             Decoration.inline(1, 1 + Math.min(paint.slashLength, first.content.size), {
-              class: "text-primary",
+              class: TOKEN,
             }),
           );
-        if (paint.mentions)
+        const skills = new Set(paint.skills);
+        if (paint.mentions || skills.size)
           state.doc.descendants((node, pos) => {
             if (!node.isText || node.marks.some((m) => m.type === M.code)) return;
-            for (const m of node.text!.matchAll(MENTION))
-              decos.push(
-                Decoration.inline(pos + m.index, pos + m.index + m[0].length, {
-                  class: "text-primary",
-                }),
-              );
+            if (paint.mentions)
+              for (const m of node.text!.matchAll(MENTION))
+                decos.push(
+                  Decoration.inline(pos + m.index, pos + m.index + m[0].length, {
+                    class: "text-primary",
+                  }),
+                );
+            for (const m of node.text!.matchAll(SKILL))
+              if (skills.has(m[1]!)) {
+                const at = pos + m.index;
+                // The book icon stands in for the "$"; the text keeps `$name` for the backend.
+                // `data-skill-*` lets the composer find the token for its hover card.
+                decos.push(
+                  Decoration.widget(at, () => skillIcon(m[1]!, at), {
+                    key: `skill-icon:${m[1]}:${at}`,
+                    side: -1,
+                    ignoreSelection: true,
+                  }),
+                  Decoration.inline(at, at + 1, { class: "text-[length:0px]" }),
+                  Decoration.inline(at + 1, at + m[0].length, {
+                    class: SKILL_NAME,
+                    "data-skill-name": m[1]!,
+                    "data-skill-at": String(at),
+                  }),
+                );
+              }
           });
         return DecorationSet.create(state.doc, decos);
       },
@@ -249,7 +303,7 @@ const STYLE_LABEL: Record<BlockStyle, () => string> = {
 const STYLES: BlockStyle[] = ["text", "h1", "h2", "h3", "ordered", "bullet"];
 
 const POPUP = cn(
-  "absolute z-30 flex items-center gap-0.5 rounded-xl border border-border/70 bg-popover p-1 text-popover-foreground shadow-[var(--shadow-float)]",
+  "rich-md-popup absolute z-30 flex items-center gap-0.5 rounded-xl border border-border/70 bg-popover p-1 text-popover-foreground shadow-[var(--shadow-float)]",
   "motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-95 motion-safe:duration-150",
 );
 const TOOL = cn(
@@ -350,6 +404,7 @@ export function RichMarkdownEditor({
 }: RichMarkdownEditorProps) {
   const hostRef = React.useRef<HTMLDivElement>(null);
   const viewRef = React.useRef<EditorView | null>(null);
+  const wrapperRef = React.useRef<HTMLDivElement>(null);
   // The view and its state live in React state too, so the toolbar renders from them.
   const [view, setView] = React.useState<EditorView | null>(null);
   const [state, setState] = React.useState<EditorState | null>(null);
@@ -466,7 +521,7 @@ export function RichMarkdownEditor({
     view.dispatch(tr);
   }, [value]);
 
-  const paintKey = paint ? `${paint.slashLength}:${paint.mentions}` : "";
+  const paintKey = paint ? `${paint.slashLength}:${paint.mentions}:${paint.skills.join(" ")}` : "";
   React.useLayoutEffect(() => {
     paintRef.current = paint;
     const view = viewRef.current;
@@ -474,7 +529,12 @@ export function RichMarkdownEditor({
     // The key holds every field of `paint`.
   }, [paintKey]);
 
-  const attrKey = JSON.stringify([attributes, className, disabled, placeholder]);
+  // An empty draft has no letter for "auto" to read, so it falls back to
+  // LTR and the caret starts on the left in Hebrew. Use the page direction
+  // until the first letter, then follow the text. The direction is in the
+  // key, so a language switch on an empty draft moves the caret too.
+  const dir = empty ? getActiveDir() : "auto";
+  const attrKey = JSON.stringify([attributes, className, disabled, placeholder, dir]);
   React.useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -482,7 +542,7 @@ export function RichMarkdownEditor({
       class: cn("rich-md outline-none", className),
       role: "textbox",
       "aria-multiline": "true",
-      dir: "auto",
+      dir,
     };
     if (placeholder) attrs["aria-placeholder"] = placeholder;
     if (disabled) attrs["aria-disabled"] = "true";
@@ -501,12 +561,20 @@ export function RichMarkdownEditor({
     linkEdit !== "popover";
   const link = state && active && !disabled && !showToolbar ? linkAt(state) : null;
 
-  /** Place a popup above a document position, inside the editor box. */
-  const placeAbove = (pos: number): React.CSSProperties => {
+  /**
+   * Center a popup above a range, inside the editor box. In RTL text a range
+   * starts on its right side, so the start's x alone put the popup off the
+   * text. The layout effect below keeps the popup inside the box. `translate`,
+   * not `transform`, so the zoom-in animation does not drop the offset.
+   */
+  const placeAbove = (from: number, to: number = from): React.CSSProperties => {
     if (!view || !box) return {};
-    const at = view.coordsAtPos(pos);
-    const left = Math.max(0, Math.min(at.left - box.left, box.width - 160));
-    return { left, top: at.top - box.top - 6, transform: "translateY(-100%)" };
+    const start = view.coordsAtPos(from);
+    const end = view.coordsAtPos(to);
+    // A range on more than one line: center on the start of its first line.
+    const sameLine = Math.abs(start.top - end.top) < 2;
+    const center = sameLine ? (Math.min(start.left, end.left) + Math.max(start.right, end.right)) / 2 : start.left;
+    return { left: center - box.left, top: start.top - box.top - 6, translate: "-50% -100%" };
   };
 
   const run = (command: Command) => {
@@ -546,8 +614,21 @@ export function RichMarkdownEditor({
         })()
       : "";
 
+  // Clamp each popup into the editor box now that its width is known.
+  React.useLayoutEffect(() => {
+    const wrapper = wrapperRef.current;
+    if (!wrapper) return;
+    const width = wrapper.clientWidth;
+    for (const el of wrapper.querySelectorAll<HTMLElement>(":scope > .rich-md-popup")) {
+      const half = el.offsetWidth / 2;
+      const left = parseFloat(el.style.left);
+      if (Number.isNaN(left)) continue;
+      el.style.left = `${half * 2 >= width ? width / 2 : Math.max(half, Math.min(left, width - half))}px`;
+    }
+  });
+
   return (
-    <div className={cn("relative", wrapperClassName)}>
+    <div ref={wrapperRef} className={cn("relative", wrapperClassName)}>
       <div ref={hostRef} />
       {empty && placeholder && !children && (
         <div
@@ -566,7 +647,7 @@ export function RichMarkdownEditor({
           role="toolbar"
           aria-label={msg("agent.format.toolbar")}
           className={POPUP}
-          style={placeAbove(selection.from)}
+          style={placeAbove(selection.from, selection.to)}
           onMouseDown={linkEdit ? undefined : keepSelection}
           {...popupFocusProps}
         >
@@ -646,7 +727,7 @@ export function RichMarkdownEditor({
         <LinkPopover
           key={link ? `${link.from}:${link.to}` : "edit"}
           link={link}
-          style={placeAbove(link?.from ?? state.selection.from)}
+          style={link ? placeAbove(link.from, link.to) : placeAbove(state.selection.from, state.selection.to)}
           editing={linkEdit === "popover"}
           onEdit={() => setLinkEdit("popover")}
           onApply={(href) => link && applyLink(href, link)}

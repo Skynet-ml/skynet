@@ -3,7 +3,6 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { clearPids, PIDS_FILE, psStartOf, readPids, recordPid, sweepOrphans, type SweepDeps } from "../src/main/stack-pids";
-import { sandboxTag } from "../src/main/sandbox-image";
 
 let dir: string;
 
@@ -102,18 +101,5 @@ describe("psStartOf", () => {
 
   it("returns null for a pid that does not exist", () => {
     expect(psStartOf(2 ** 22 + 7)).toBeNull();
-  });
-});
-
-describe("sandboxTag", () => {
-  it("keeps a bundle id that is already a valid tag", () => {
-    expect(sandboxTag("0.1.0-41ab7353-1792571545000")).toBe("0.1.0-41ab7353-1792571545000");
-  });
-
-  it("replaces characters Docker does not allow and caps the length", () => {
-    expect(sandboxTag("0.1.0+dirty/x")).toBe("0.1.0-dirty-x");
-    expect(sandboxTag("-.abc")).toBe("abc");
-    expect(sandboxTag("a".repeat(200))).toHaveLength(128);
-    expect(sandboxTag("")).toBe("local");
   });
 });

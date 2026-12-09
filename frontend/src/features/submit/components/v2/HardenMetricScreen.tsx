@@ -18,7 +18,7 @@ import type {
   HardeningView,
 } from "@/shared/types/hardening";
 import { hardeningSurvived } from "@/shared/types/hardening";
-import { ArrowLeft, CheckCircle, CircleNotch, ShieldCheck, XCircle } from "@/shared/ui/icons";
+import { ArrowLeft, Check, CircleNotch, ShieldCheck, XCircle } from "@/shared/ui/icons";
 import { NumberInput } from "@/shared/ui/number-input";
 import { Button } from "@/shared/ui/primitives/button";
 import {
@@ -61,7 +61,7 @@ const STOPPABLE: ReadonlySet<HardeningStatus> = new Set(["waiting_review", "wait
 const NOTE_MAX = 4000;
 
 function CheckLine({ name, result, t }: { name: string; result: HardeningCheckResult; t: T }) {
-  const Icon = result === "pass" ? CheckCircle : result === "fail" ? XCircle : CircleNotch;
+  const Icon = result === "pass" ? Check : result === "fail" ? XCircle : CircleNotch;
   return (
     <li className="flex items-center gap-2 text-sm">
       <Icon

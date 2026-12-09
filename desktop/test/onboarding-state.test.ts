@@ -1,9 +1,15 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
-import type { CliStatus, DockerStatus } from "../src/main/cli-detect";
+import type { CliStatus } from "../src/main/cli-detect";
+import type { RuntimeStatus } from "../src/main/container-runtime";
+import { STARTUP_STEPS } from "../src/main/step-timing";
 import { computeOnboardingState, type Inputs } from "../src/main/supervisor";
+import en from "../src/renderer/locales/en.json";
+import he from "../src/renderer/locales/he.json";
 
 const NOW = new Date("2026-10-21T12:00:00Z");
-const DOCKER_OK: DockerStatus = { path: "/usr/local/bin/docker", running: true, error: null };
+const RUNTIME_OK: RuntimeStatus = { macos: "26.1.0", macosOk: true, path: "/Applications/Skynet.app/Contents/Resources/container/bin/container", running: true, error: null };
 
 function cli(id: CliStatus["id"], over: Partial<CliStatus> = {}): CliStatus {
   return {
@@ -23,7 +29,7 @@ const MISSING = { path: null, version: null, versionOk: false, loggedIn: null };
 
 function state(over: Partial<Inputs>) {
   return computeOnboardingState({
-    docker: DOCKER_OK,
+    runtime: RUNTIME_OK,
     clis: [cli("claude"), cli("codex", MISSING)],
     limits: {},
     now: NOW,
@@ -33,9 +39,10 @@ function state(over: Partial<Inputs>) {
 }
 
 describe("computeOnboardingState", () => {
-  it("asks for Docker first", () => {
-    expect(state({ docker: { path: null, running: false, error: null }, clis: [] }).kind).toBe("docker_missing");
-    expect(state({ docker: { path: "/x/docker", running: false, error: "no daemon" } }).kind).toBe("docker_stopped");
+  it("checks the container runtime first", () => {
+    expect(state({ runtime: { ...RUNTIME_OK, macos: "14.6.1", macosOk: false, path: null, running: false }, clis: [] }).kind).toBe("macos_too_old");
+    expect(state({ runtime: { ...RUNTIME_OK, path: null, running: false }, clis: [] }).kind).toBe("runtime_stopped");
+    expect(state({ runtime: { ...RUNTIME_OK, running: false, error: "kernel download failed" } }).kind).toBe("runtime_stopped");
   });
 
   it("asks for a CLI when none is installed", () => {
@@ -86,5 +93,30 @@ describe("computeOnboardingState", () => {
     const limits = { claude: { reset_at: "2026-10-22T00:00:00Z", message: "" } };
     expect(state({ limits }).kind).toBe("rate_capped");
     expect(state({ limits, acceptedRateCap: true }).kind).toBe("starting");
+  });
+});
+
+describe("onboarding locale keys", () => {
+  const renderer = path.join(__dirname, "..", "src", "renderer");
+  const source = fs.readFileSync(path.join(renderer, "onboarding.ts"), "utf8");
+  const html = fs.readFileSync(path.join(renderer, "index.html"), "utf8");
+
+  it("has every key the renderer reads, in English and Hebrew", () => {
+    const kinds = [...(/type Kind =([^;]+);/.exec(source)?.[1] ?? "").matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
+    expect(kinds).toContain("runtime_stopped");
+    const used = new Set([
+      ...[...source.matchAll(/\bt\("([a-z_]+\.[a-z_]+)"/g)].map((m) => m[1]),
+      ...[...source.matchAll(/"(check\.[a-z_]+)"/g)].map((m) => m[1]),
+      ...[...html.matchAll(/data-i18n="([^"]+)"/g)].map((m) => m[1]),
+      ...kinds.map((kind) => `${kind}.title`),
+      ...STARTUP_STEPS.map((step) => `step.${step}`),
+    ]);
+    for (const messages of [en, he] as Record<string, string>[]) {
+      expect([...used].filter((key) => !(key in messages))).toEqual([]);
+    }
+  });
+
+  it("has the same keys in both files", () => {
+    expect(Object.keys(he).sort()).toEqual(Object.keys(en).sort());
   });
 });

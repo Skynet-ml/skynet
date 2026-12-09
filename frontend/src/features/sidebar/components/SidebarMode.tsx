@@ -10,6 +10,8 @@ import {
   ConversationList,
   forkConversation,
   getConversation,
+  listSharedChats,
+  type SharedChatItem,
   useConversationStore,
   useGeneralistPanelStateOptional,
   workspaceKey,
@@ -35,6 +37,12 @@ import {
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/shared/ui/primitives/sheet";
+import {
+  SIDEBAR_ROW_ACTIVE_CLASS,
+  SIDEBAR_ROW_CLASS,
+  SIDEBAR_ROW_HIT_CLASS,
+  SIDEBAR_ROW_IDLE_CLASS,
+} from "@/shared/ui/sidebar-row";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { chatToMarkdown } from "@/shared/lib/chat-export";
@@ -49,6 +57,7 @@ import { WorkspaceGroupHeader } from "./WorkspaceGroupHeader";
 import type { SidebarMode } from "../lib/use-sidebar-mode";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { mergeChatActivity } from "@/shared/ui/sidebar-row-status";
 
 const NO_IDS: ReadonlySet<string> = new Set();
 // The fork keeps the turns before this user turn; no chat has that many, so it keeps them all.
@@ -223,11 +232,17 @@ export function SidebarChats({
   active: boolean;
   onNavigate?: () => void;
 }) {
-  const store = useConversationStore({ enabled: active });
+  const store = useConversationStore({ enabled: active, poll: true });
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const panel = useGeneralistPanelStateOptional();
+  const liveBusy = panel?.busyChatIds ?? NO_IDS;
+  const liveWaiting = panel?.waitingChatIds ?? NO_IDS;
+  const chatActivity = React.useMemo(
+    () => mergeChatActivity({ busy: liveBusy, waiting: liveWaiting }, store.serverActivity),
+    [liveBusy, liveWaiting, store.serverActivity],
+  );
   // The chat on view is the one the URL opens; off /chat no row is on view.
   const activeId =
     pathname === "/chat" ? (searchParams.get("chat") ?? panel?.activeChatId ?? null) : null;
@@ -506,7 +521,8 @@ export function SidebarChats({
                     loading={false}
                     activeId={activeId}
                     unreadIds={unreadIds}
-                    busyIds={panel?.busyChatIds ?? NO_IDS}
+                    busyIds={chatActivity.busy}
+                    waitingIds={chatActivity.waiting}
                     sortBy={view.sort === "manual" ? "updatedAt" : view.sort}
                     onReorder={view.sort === "manual" ? reorder : undefined}
                     flat
@@ -529,10 +545,13 @@ export function SidebarChats({
             swapping={store.swapping}
             activeId={activeId}
             unreadIds={unreadIds}
-            busyIds={panel?.busyChatIds ?? NO_IDS}
+            busyIds={chatActivity.busy}
+            waitingIds={chatActivity.waiting}
             sortBy={view.sort === "manual" ? "updatedAt" : view.sort}
             onReorder={view.sort === "manual" ? reorder : undefined}
             emptyTitle={unreadOnly ? msg("sidebar.chats.no_unreads") : undefined}
+            // The sidebar row shows only the title and the menu; the workspace view groups by workspace.
+            hideWorkspace
             onPick={pick}
             onRename={store.rename}
             onCopy={copy}
@@ -541,6 +560,82 @@ export function SidebarChats({
             onDelete={remove}
           />
         )}
+      </div>
+      <SharedChats active={active} onNavigate={onNavigate} />
+    </>
+  );
+}
+
+/**
+ * The chats that other users shared with the reader by invite. A viewer's row
+ * opens the read-only shared view; an editor's row opens the real chat. The
+ * section shows only when the list has a chat.
+ */
+function SharedChats({ active, onNavigate }: { active: boolean; onNavigate?: () => void }) {
+  const [items, setItems] = React.useState<SharedChatItem[]>([]);
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  React.useEffect(() => {
+    if (!active) return;
+    let live = true;
+    void listSharedChats().then((next) => {
+      if (live) setItems(next);
+    });
+    return () => {
+      live = false;
+    };
+  }, [active]);
+  if (items.length === 0) return null;
+  const untitled = msg("auto.features.agent.panel.components.conversationdrawer.untitled");
+  return (
+    <>
+      <p className="mt-4 truncate ps-2 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
+        {msg("sidebar.chats.shared_with_me")}
+      </p>
+      <div className="pt-1">
+        {items.map((item) => {
+          const editor = item.role === "editor";
+          const href = editor
+            ? `/chat?chat=${encodeURIComponent(item.conversationId)}`
+            : `/chat/share/${encodeURIComponent(item.token)}`;
+          const onView = editor
+            ? pathname === "/chat" && searchParams.get("chat") === item.conversationId
+            : pathname === href;
+          const title = item.title.trim() || untitled;
+          return (
+            <div
+              key={item.token}
+              className={cn(
+                SIDEBAR_ROW_CLASS,
+                onView
+                  ? SIDEBAR_ROW_ACTIVE_CLASS
+                  : cn(SIDEBAR_ROW_IDLE_CLASS, "text-muted-foreground"),
+              )}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  router.push(href);
+                  onNavigate?.();
+                }}
+                aria-current={onView ? "page" : undefined}
+                className={cn(SIDEBAR_ROW_HIT_CLASS, "cursor-pointer focus-visible:outline-none")}
+              >
+                <span
+                  className="block min-w-0 flex-1 truncate font-medium leading-tight"
+                  title={title}
+                  dir="auto"
+                >
+                  {title}
+                </span>
+                <span className="min-w-0 max-w-[40%] shrink truncate text-[0.625rem] text-muted-foreground/70">
+                  {item.owner}
+                </span>
+              </button>
+            </div>
+          );
+        })}
       </div>
     </>
   );

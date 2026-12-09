@@ -2,11 +2,14 @@
 
 import type { ReactNode } from "react";
 import {
+  ArrowsSplit,
   Coins,
   Cpu,
-  Cube,
   Database,
   DiceFive,
+  DownloadSimple,
+  Engine,
+  FlagCheckered,
   Gauge,
   Gear,
   GitMerge,
@@ -18,18 +21,16 @@ import {
   Robot,
   RocketLaunch,
   Shuffle,
-  Sparkle,
-  Stack,
   Tag,
   Target,
   Terminal,
   Timer,
-  Wallet,
   Wrench,
+  Stack,
+  Wallet,
 } from "@/shared/ui/icons";
-import { harnessLabel } from "@/shared/lib/blackbox-harness";
+import { DEFAULT_HARNESS, harnessLabel } from "@/shared/lib/blackbox-harness";
 import { SandboxProviderIcon, sandboxProviderLabel } from "@/shared/lib/sandbox-provider";
-import { FadeIn } from "@/shared/ui/motion";
 import { HelpTip } from "@/shared/ui/help-tip";
 import { ProgressBar } from "@/shared/ui/progress-bar";
 import { ACTIVE_STATUSES } from "@/shared/constants/job-status";
@@ -37,7 +38,6 @@ import type {
   BlackboxBudget,
   BlackboxProposer,
   BlackboxScorer,
-  BlackboxShinkaSettings,
   BlackboxStrategy,
   BlackboxTarget,
   OptimizationStatusResponse,
@@ -61,7 +61,6 @@ import {
 } from "./ConfigCarousel";
 import { runtimeLabelKey } from "../lib/runtime-label";
 import { budgetPaceLine, runBudgetMode } from "../lib/budget-pace";
-import { PlanShareBars, isLocalRun } from "./PlanShareBars";
 import { limitPaceCents } from "../lib/run-lifecycle";
 
 const BLACKBOX_SLIDES = perLocale(() => [
@@ -147,7 +146,7 @@ function MiniGrid({ rows }: { rows: ConfigRow[] }) {
 
 /**
  * The harness a run's proposer uses. A stored run omits a harness it did not
- * choose (SKY-753), so this is Codex, or "custom" when the stored environment
+ * choose (SKY-753), so this is the server default (Pi), or "custom" when the stored environment
  * record names the contract file's `[proposer] entry` command. Before staging,
  * a repository run may still get that command, so it shows no harness yet.
  */
@@ -158,7 +157,9 @@ export function runProposerHarness(
   if (!proposer) return null;
   if (proposer.harness) return proposer.harness;
   if (target.repo?.environment?.proposer_entry) return "custom";
-  return target.repo && !target.repo.environment ? null : "codex";
+  // SKY-1089 deletes every run from before the Pi default (SKY-1090), so an
+  // unset harness always means Pi, never the old Codex default.
+  return target.repo && !target.repo.environment ? null : DEFAULT_HARNESS;
 }
 
 // Marks where the command goes in the translated row text.
@@ -232,7 +233,6 @@ export function BlackboxConfigCard({
   const target = (payload.target ?? {}) as Partial<BlackboxTarget>;
   const scorer = (payload.scorer ?? {}) as Partial<BlackboxScorer>;
   const proposer = (payload.proposer ?? null) as Partial<BlackboxProposer> | null;
-  const shinka = (payload.shinka ?? null) as Partial<BlackboxShinkaSettings> | null;
   // A single ShinkaEvolve run has no coding-agent proposer, so it shows no
   // proposer rows.
   const shinkaRun = strategy.mode === "single" && strategy.engine === "shinka_evolve";
@@ -307,7 +307,7 @@ export function BlackboxConfigCard({
     generalRows.push({
       label: msg("submit.budget.billing_source"),
       value: tokenSource === "byok" ? msg("billing.mode.byok") : msg("billing.mode.managed"),
-      icon: tokenSource === "byok" ? <Key /> : <Wallet />,
+      icon: tokenSource === "byok" ? <Key /> : <Coins />,
     });
   }
   if (runtime) {
@@ -325,11 +325,8 @@ export function BlackboxConfigCard({
       icon: <SandboxProviderIcon id={sandboxProvider} />,
     });
   }
-  // A This Mac run draws on the CLI plan, so it shows no money limit.
-  const budgetMode = runBudgetMode(
-    job.execution_budget ?? job.terminal_evidence?.execution_budget,
-    isLocalRun(job, source),
-  );
+  // A This Mac run with no limit shows no money limit.
+  const budgetMode = runBudgetMode(job, isLocalMode(), source);
   const moneyBudget = budgetMode.kind === "money";
   const spend = moneyBudget ? job.execution_budget : null;
   const spendCapped = spend != null && !spend.uncapped;
@@ -371,7 +368,7 @@ export function BlackboxConfigCard({
         low: `⁦${formatCentsUsd(estimateLow, locale)}`,
         high: `${formatCentsUsd(estimateHigh, locale)}⁩`,
       }),
-      icon: <Gauge />,
+      icon: <Coins />,
     });
   }
 
@@ -408,7 +405,7 @@ export function BlackboxConfigCard({
     budgetRows.push({
       label: msg("optimization.blackbox.config.budget_stop_label"),
       value: String(stopScore),
-      icon: <Target />,
+      icon: <FlagCheckered />,
     });
   }
   const optimizationRows: ConfigRow[] = [
@@ -432,17 +429,6 @@ export function BlackboxConfigCard({
         ),
         value: proposerLabel,
         icon: <Robot />,
-      });
-    }
-    if (proposer.max_candidates_per_iter != null) {
-      optimizationRows.push({
-        label: (
-          <HelpTip text={tip("submit.blackbox.proposer_candidates")}>
-            {msg("submit.blackbox.proposer.max_candidates")}
-          </HelpTip>
-        ),
-        value: String(proposer.max_candidates_per_iter),
-        icon: <Sparkle />,
       });
     }
     if (typeof proposer.ralph === "boolean") {
@@ -474,18 +460,6 @@ export function BlackboxConfigCard({
     }
   }
 
-  if (shinka?.editor === "single_call" || shinka?.editor === "agent") {
-    optimizationRows.push({
-      label: (
-        <HelpTip text={tip("submit.blackbox.shinka.editor")}>
-          {msg("optimization.config.shinka_editor")}
-        </HelpTip>
-      ),
-      value: msg(`submit.blackbox.shinka.editor.${shinka.editor}`),
-      icon: <Gear />,
-    });
-  }
-
   const targetRows: ConfigRow[] = [];
   if (typeof target.timeout_seconds === "number") {
     targetRows.push({
@@ -506,7 +480,7 @@ export function BlackboxConfigCard({
         </HelpTip>
       ),
       value: String(target.concurrency),
-      icon: <Stack />,
+      icon: <ArrowsSplit />,
     });
   }
   for (const [key, labelKey] of [
@@ -527,14 +501,14 @@ export function BlackboxConfigCard({
     targetRows.push({
       label: msg("optimization.blackbox.config.scorer_timeout_label"),
       value: timeout,
-      icon: <Wrench />,
+      icon: <Timer />,
     });
   }
   if (install) {
     targetRows.push({
       label: msg("optimization.blackbox.config.scorer_install_label"),
       value: install,
-      icon: <Wrench />,
+      icon: <DownloadSimple />,
     });
   }
   const pinned = Array.isArray(scorer.dependency_lock?.requirements)
@@ -578,11 +552,6 @@ export function BlackboxConfigCard({
 
   return (
     <>
-      <FadeIn>
-        <p className="mb-4 max-w-3xl text-sm text-muted-foreground">
-          {msg("optimization.blackbox.config.intro")}
-        </p>
-      </FadeIn>
       <ConfigCarousel
         slides={BLACKBOX_SLIDES}
         renderSlide={(activeSlide) => (
@@ -610,7 +579,7 @@ export function BlackboxConfigCard({
                       </>
                     }
                     value={msg("submit.recipe.anything.title")}
-                    icon={<Stack />}
+                    icon={<RocketLaunch />}
                   />
                 </div>
                 <MiniGrid rows={generalRows} />
@@ -641,7 +610,7 @@ export function BlackboxConfigCard({
                       </HelpTip>
                     }
                     value={engine ?? "—"}
-                    icon={<Cube />}
+                    icon={<Engine />}
                   />
                 </div>
                 <MiniGrid rows={optimizationRows} />
@@ -670,7 +639,6 @@ export function BlackboxConfigCard({
 
             {activeSlide === 2 && (
               <div className="flex flex-col">
-                {budgetMode.kind === "plan" && <PlanShareBars shares={budgetMode.shares} />}
                 {budgetMode.kind === "no_limit" && (
                   <SlideHeroCard
                     index={0}
@@ -768,7 +736,7 @@ export function BlackboxConfigCard({
                       </HelpTip>
                     }
                     value={scorerValue}
-                    icon={<Wrench />}
+                    icon={<Gauge />}
                   />
                 </div>
                 <MiniGrid rows={targetRows} />

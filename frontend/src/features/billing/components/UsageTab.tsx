@@ -4,18 +4,18 @@ import { ProgressBar } from "@/shared/ui/progress-bar";
 import * as React from "react";
 import {
   ArrowsClockwise,
-  CalendarBlank,
   CaretDown,
   ChartBar,
+  CircleNotch,
   Coins,
-  Sparkle,
   type Icon,
+  RocketLaunch,
 } from "@/shared/ui/icons";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ChartTooltip, ChartEmptyState } from "@/shared/charts/chart-utils";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { modelDisplayName } from "@/shared/lib/formatters";
-import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { useLocale } from "@/shared/providers";
 import {
@@ -28,20 +28,12 @@ import {
 import { onLinkChange } from "@/shared/hooks/use-linked-account";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
-import { AppDatePicker, toISODate } from "@/shared/ui/app-date-picker";
 import { ExportTableMenu } from "@/shared/ui/export-table-menu";
-import { Segmented } from "@/shared/ui/segmented";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { useSourceSwap } from "@/shared/hooks/use-source-swap";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { PanelHeading } from "@/shared/ui/panel-heading";
-import { Button } from "@/shared/ui/primitives/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
-import {
-  Tooltip as UiTooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/shared/ui/primitives/tooltip";
+import { RANGE_DAYS, RangePicker, type RangeKey } from "@/shared/ui/range-picker";
 import { useBalance } from "../providers/balance-provider";
 import { formatCents, formatCentsUsd, formatResetDate, type UsageEntry } from "../lib/wallet";
 import {
@@ -52,21 +44,6 @@ import {
   usageDayRows,
   type UsageDayRow,
 } from "../lib/usage-days";
-
-/** A fixed look-back preset. `all` drops the lower bound. */
-type PresetRange = "7d" | "30d" | "90d" | "all";
-/** The selected window: a preset, or a user-picked `custom` from/to range. */
-type RangeKey = PresetRange | "custom";
-
-const RANGE_DAYS: Record<PresetRange, number | null> = { "7d": 7, "30d": 30, "90d": 90, all: null };
-
-const RANGE_LABEL: Record<RangeKey, MessageKey> = {
-  "7d": "usage.range.7d",
-  "30d": "usage.range.30d",
-  "90d": "usage.range.90d",
-  all: "usage.range.all",
-  custom: "usage.range.custom",
-};
 
 // Warm monochrome ramp (matches --chart-1..5): billed spend anchors to the
 // darkest step so the series stays legible without reaching for color outside
@@ -445,95 +422,6 @@ function LedgerRow({
   );
 }
 
-/** Format a YYYY-MM-DD day for the range tooltip, or the raw string when it does not parse. */
-function formatRangeDay(iso: string, locale: string): string {
-  const day = new Date(`${iso}T00:00:00`);
-  if (Number.isNaN(day.getTime())) return iso;
-  return new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(day);
-}
-
-/**
- * One calendar button for the usage window. Its popover holds the presets and
- * a from/to pair; a picked day turns the window into a custom range.
- */
-function RangePicker({
-  range,
-  customFrom,
-  customTo,
-  locale,
-  onPreset,
-  onCustom,
-}: {
-  range: RangeKey;
-  customFrom: string | null;
-  customTo: string | null;
-  locale: string;
-  onPreset: (range: PresetRange) => void;
-  onCustom: (from: string | null, to: string | null) => void;
-}) {
-  const [now] = React.useState(() => Date.now());
-  const todayIso = toISODate(new Date(now));
-  // A preset shows its own bounds, so a picked day keeps the other one.
-  const days = range === "custom" ? null : RANGE_DAYS[range];
-  const from =
-    range === "custom"
-      ? customFrom
-      : days == null
-        ? null
-        : toISODate(new Date(now - days * 86_400_000));
-  const to = range === "custom" ? customTo : todayIso;
-  const current =
-    range === "custom"
-      ? `${from ? formatRangeDay(from, locale) : "…"} – ${to ? formatRangeDay(to, locale) : "…"}`
-      : msg(RANGE_LABEL[range]);
-  const tip = msg("usage.range.current", { range: current });
-  const presets = (Object.keys(RANGE_DAYS) as PresetRange[]).map((value) => ({
-    value,
-    label: msg(RANGE_LABEL[value]),
-  }));
-  return (
-    <Popover>
-      <UiTooltip>
-        <TooltipTrigger asChild>
-          <PopoverTrigger asChild>
-            <Button variant="ghost" size="icon-sm" aria-label={tip}>
-              <CalendarBlank className="size-[1.05rem] text-primary" aria-hidden="true" />
-            </Button>
-          </PopoverTrigger>
-        </TooltipTrigger>
-        <TooltipContent>{tip}</TooltipContent>
-      </UiTooltip>
-      <PopoverContent align="start" className="flex w-80 flex-col gap-3 p-3">
-        <Segmented
-          options={presets}
-          value={range === "custom" ? null : range}
-          onChange={onPreset}
-          size="sm"
-          className="w-full"
-          label={msg("usage.range.label")}
-        />
-        <div className="grid grid-cols-2 gap-2">
-          <AppDatePicker
-            value={from}
-            onChange={(next) => onCustom(next, to)}
-            max={to ?? todayIso}
-            ariaLabel={msg("usage.range.from")}
-            placeholder={msg("usage.range.from")}
-          />
-          <AppDatePicker
-            value={to}
-            onChange={(next) => onCustom(from, next)}
-            min={from}
-            max={todayIso}
-            ariaLabel={msg("usage.range.to")}
-            placeholder={msg("usage.range.to")}
-          />
-        </div>
-      </PopoverContent>
-    </Popover>
-  );
-}
-
 /** Load the billed calls of one UTC day. */
 export type LoadDayCalls = (date: string) => Promise<BillingUsageEntry[]>;
 
@@ -649,7 +537,7 @@ export function DayRow({
             />
           ) : calls == null ? (
             <div className="flex h-14 items-center justify-center" aria-hidden="true">
-              <ArrowsClockwise
+              <CircleNotch
                 className="size-4 animate-spin text-muted-foreground"
                 aria-hidden="true"
               />
@@ -808,15 +696,9 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
     </div>
   );
 
-  // Local mode has no date range: the CLI windows are live. The panel's own
-  // first row (the CLI toggle) takes the range button's place.
+  // Local mode has no date range and no export: the CLI windows are live.
   if (source === "local") {
-    return (
-      <div className="swap-in relative">
-        {localPanel}
-        <div className="absolute end-0 top-0">{controls}</div>
-      </div>
-    );
+    return <div className="swap-in">{localPanel}</div>;
   }
 
   const toolbar = (
@@ -889,7 +771,7 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
           value={formatCentsUsd(data.billed_cents, locale)}
         />
         <StatCard
-          icon={Sparkle}
+          icon={RocketLaunch}
           label={msg("usage.stat.runs")}
           value={formatCents(data.runs, locale)}
         />

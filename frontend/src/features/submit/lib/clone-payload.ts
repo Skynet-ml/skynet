@@ -8,7 +8,6 @@ import type {
   TaskSlice,
   WorkspaceSlice,
 } from "./wizard-v2";
-import { normalizePlanShares } from "./plan-share";
 import { scanMetricDeclarations, scanMetricModel, storedMetricModel } from "./run-floor";
 
 /**
@@ -26,6 +25,8 @@ export interface CloneSlices {
   optimizer: Partial<OptimizerSlice>;
   workspace: Partial<WorkspaceSlice>;
   meta: Partial<MetaSlice>;
+  /** The source run's spending limit: null for its "No limit", absent when it stored none. */
+  limit?: number | null;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -99,8 +100,6 @@ const OPTIMIZER_CHOICES: readonly OptimizerChoice[] = [
   "gepa",
   "best_of_n",
   "autoresearch",
-  "meta_harness",
-  "autosaddler",
   "shinka_evolve",
 ];
 
@@ -116,12 +115,14 @@ function engineKnobs(source: Record<string, unknown>): Partial<OptimizerSlice> {
   // the server filled in is not a pick either: the clone drops it with its
   // mark, so a CLI the user picks later is not sent as filled in. A run has
   // no tool-call cap and no no-score time now, so a clone of an older run
-  // drops both (SKY-1034).
+  // drops both (SKY-1034). No engine reads a candidate count and the wizard
+  // has no field to clear it, so a clone drops that too (SKY-1105).
   if (isRecord(source.proposer)) {
     const {
       host_cli_auto: hostCliAuto,
       max_tool_calls: _maxToolCalls,
       max_no_eval_seconds: _maxNoEvalSeconds,
+      max_candidates_per_iter: _maxCandidatesPerIter,
       ...proposer
     } = source.proposer;
     if (hostCliAuto === true) delete proposer.host_cli;
@@ -224,11 +225,11 @@ export function cloneToSlices(payload: ClonePayload, jobName?: string | null): C
   const body = cloneLegacyBlackbox(payload);
   if (typeof payload.max_cost_cents === "number")
     body.optimizer = { ...body.optimizer, maxCostCents: payload.max_cost_cents };
-  const planShares = normalizePlanShares(payload.plan_shares);
-  if (planShares)
-    body.optimizer = { ...body.optimizer, planShares, planShareUncapped: false };
   if (payload.economy_mode === true) runEconomyToModels(body);
-  return { ...body, meta: cloneMeta(payload, jobName) };
+  const slices: CloneSlices = { ...body, meta: cloneMeta(payload, jobName) };
+  if (typeof payload.max_cost_cents === "number" || payload.max_cost_cents === null)
+    slices.limit = payload.max_cost_cents;
+  return slices;
 }
 
 /**

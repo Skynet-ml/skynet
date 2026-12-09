@@ -24,10 +24,6 @@ const budget = (patch: Record<string, unknown> = {}) => ({
   ...patch,
 });
 
-const shares = (stopped: boolean) => [
-  { cli: "codex", limit: "weekly", percent: 20, used_percent: stopped ? 20 : 5, stopped },
-];
-
 function renderNotice(
   job: Record<string, unknown>,
   { local, source }: { local: boolean; source?: "local" | "hosted" },
@@ -58,41 +54,12 @@ function renderNotice(
   }
 }
 
-const planBudget = (stopped: boolean) =>
-  budget({ uncapped: true, total_cents: 100_000_000, plan_shares: shares(stopped) });
-
 void describe("RunLifecycleNotice on a This Mac run", () => {
-  void it("titles a plan stop by the plan share and shows its bars", () => {
-    const html = renderNotice(
-      { status: "failed", stop_reason: null, execution_budget: planBudget(true) },
-      { local: true, source: "local" },
-    );
-    assert.match(html, /usage_tab\.plan_share\.stopped_title/);
-    assert.doesNotMatch(html, /optimization\.budget_reached\.title/);
-    // The stopped bar says the run kept its best result, so the body is not repeated.
-    assert.doesNotMatch(html, /optimization\.budget_reached\.saved/);
-    assert.match(html, /role="progressbar"/);
-    assert.match(html, /usage_tab\.plan_share\.stopped</);
-  });
-
-  void it("offers no account top-up, raise or continue for a plan stop", () => {
-    const html = renderNotice(
-      { execution_budget: planBudget(true) },
-      { local: true, source: "local" },
-    );
+  void it("keeps the raise form when a capped run reaches its usage limit", () => {
+    const html = renderNotice({ execution_budget: budget() }, { local: true, source: "local" });
+    assert.match(html, /optimization\.budget_reached\.title/);
+    assert.match(html, /<form\b/);
     assert.doesNotMatch(html, /optimization\.account_empty/);
-    assert.doesNotMatch(html, /optimization\.budget_raise/);
-    assert.doesNotMatch(html, /optimization\.budget_reached\.raise_hint/);
-    assert.doesNotMatch(html, /<form\b/);
-    assert.doesNotMatch(html, /\$/);
-  });
-
-  void it("shows nothing while no plan share stopped the run", () => {
-    const html = renderNotice(
-      { status: "failed", stop_reason: null, execution_budget: planBudget(false) },
-      { local: true, source: "local" },
-    );
-    assert.equal(html, "");
   });
 
   void it("offers no account top-up or raise for a budget stop with no limit", () => {
@@ -131,7 +98,6 @@ void describe("RunLifecycleNotice on a hosted run", () => {
       assert.match(html, /optimization\.budget_reached\.raise_hint/);
       assert.match(html, /<form\b/);
       assert.match(html, /optimization\.budget_raise\.action/);
-      assert.doesNotMatch(html, /usage_tab\.plan_share/);
     }
   });
 

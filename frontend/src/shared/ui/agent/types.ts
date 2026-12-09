@@ -21,6 +21,8 @@ export interface AgentToolCall {
   working?: boolean;
   /** The auto-review stopped this call before it ran (SKY-706); the turn's header counts it. */
   autoReviewDenied?: boolean;
+  /** The user declined this call at the approval prompt, so it never ran. */
+  userDeclined?: boolean;
 }
 
 export interface AgentMessage {

@@ -10,7 +10,7 @@ Skynet پلتفرمی است که مخزن‌ها را با داده‌ها و �
 
 Skynet همان Optimize Anything است: هر اجرا یک مخزن را بهینه می‌کند. از یک مخزن GitHub، GitLab یا Bitbucket که از قبل دارید استفاده کنید، یا بگذارید Skynet از روی کار و داده‌های شما یک مخزن جدید بسازد. کد می‌تواند از هر کتابخانه‌ای استفاده کند.
 
-همهٔ موتورها روی مخزن‌ها کار می‌کنند: GEPA، Best-of-N، Meta-Harness، AutoResearch، AutoSaddler و ShinkaEvolve.
+همهٔ موتورها روی مخزن‌ها کار می‌کنند: GEPA، Best-of-N، AutoResearch و ShinkaEvolve.
 
 **Auto** پیش‌فرض است. این گزینه با چند موتور جست‌وجو می‌کند و سپس GEPA را از بهترین نسخه ادامه می‌دهد. [بهینه‌سازی چگونه کار می‌کند](/docs/concepts/optimization) و [موتورها](/docs/concepts/engines) را بخوانید.
 

@@ -8,11 +8,14 @@ import { carryLineCommentId, type LineComment } from "@/shared/ui/agent/line-com
 import type { ScreenNav, ScreenNavigator } from "../lib/screen-agent";
 import { nextReturnScreen, reachedReturnScreen, runScreenNav } from "../lib/screen-agent";
 import type { FileEdit } from "../lib/turn-edits";
-import { mergedPatch, parsePlanShares, rolesFields } from "../lib/wizard-write";
+import { appendPulse, type AgentPulse } from "../lib/agent-pulse";
+import { mergedPatch, rolesFields } from "../lib/wizard-write";
 import type { ScreenNote, WizardState } from "../lib/types";
 
 type WizardKey = keyof WizardState;
 type WriteSource = "user" | "agent";
+
+const NO_KEYS: readonly string[] = [];
 
 interface WizardStateContextValue {
   state: WizardState;
@@ -25,6 +28,12 @@ interface WizardStateContextValue {
    * tick) to detect new pulses.
    */
   agentPulseKeys: readonly string[];
+  /**
+   * The recent agent writes, oldest first, each with the tick it bumped.
+   * Several writes can land in one render (one turn's tool results), so a
+   * consumer joins every entry after the last tick it applied.
+   */
+  agentPulseLog: readonly AgentPulse[];
   setField: (key: WizardKey, value: WizardState[WizardKey], source?: WriteSource) => void;
   applyAgentPatch: (patch: Partial<WizardState>) => void;
   clearField: (key: WizardKey) => void;
@@ -40,10 +49,20 @@ interface WizardStateContextValue {
    * unscoped.
    */
   wizardScreen: string | null;
-  setWizardScreen: (screen: string | null) => void;
+  /** The screen on view comes from a chat's Setup tab, not from the /submit page. */
+  wizardInPane: boolean;
+  /**
+   * A wizard frame shows `wizardScreen`. False while a chat's Setup tab is
+   * closed: its screen still scopes the agent, but the user cannot see it.
+   */
+  wizardFramed: boolean;
+  setWizardScreen: (screen: string | null, pane?: boolean, framed?: boolean) => void;
   /** What the Continue button refuses on the screen on view; null when it is open. */
   screenIssue: string | null;
   setScreenIssue: (issue: string | null) => void;
+  /** The wizard holds the agent's own Continue until pricing loads. */
+  moveHeld: boolean;
+  setMoveHeld: (held: boolean) => void;
   /** The screen the wizard's Continue shows next; null on the last screen or off the wizard. */
   nextScreen: string | null;
   setNextScreen: (screen: string | null) => void;
@@ -110,6 +129,12 @@ interface WizardStateContextValue {
   /** The draft's files as the Changes pane holds them; null while no pane is mounted. */
   draftFiles: DraftFiles | null;
   setDraftFiles: (files: DraftFiles | null) => void;
+  /** The chat setup's title, step progress and budget, for the chat's setup card; null with no chat setup. */
+  setupSummary: SetupSummary | null;
+  setSetupSummary: (summary: SetupSummary | null) => void;
+  /** Bumped when the agent's start writes the chat's draft; the wizard reads the draft again. */
+  setupStartTick: number;
+  noteSetupStart: () => void;
   /** Comments on diff lines that wait for the next message. */
   lineComments: readonly LineComment[];
   addLineComment: (comment: LineComment) => void;
@@ -119,6 +144,20 @@ interface WizardStateContextValue {
   /** Move a file's comments to new line numbers after a write moves its lines. */
   moveLineComments: (path: string, to: (line: number) => number) => void;
   clearLineComments: () => void;
+}
+
+/** A chat setup as its card in the chat shows it (SKY-1164). */
+export interface SetupSummary {
+  /** The setup's name; empty until the user or the agent names it. */
+  title: string;
+  /** The steps the Setup tab stepper shows as done: each step before the one on view that has no issue. */
+  done: number;
+  /** The steps the Setup tab stepper shows. */
+  total: number;
+  /** The run's spending limit; null when the setup has no limit or the limit is unknown. */
+  budgetCents: number | null;
+  /** The user chose no limit. */
+  budgetUncapped: boolean;
 }
 
 /** Read the draft's files, or write a turn's edits back to one side, as Undo and Reapply do. */
@@ -165,11 +204,41 @@ const Ctx = React.createContext<WizardStateContextValue | null>(null);
 export function WizardStateProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = React.useState<WizardState>({});
   const [overridden, setOverridden] = React.useState<Set<string>>(() => new Set());
-  const [pulseTick, setPulseTick] = React.useState(0);
-  const [pulseKeys, setPulseKeys] = React.useState<readonly string[]>([]);
+  const [pulseLog, setPulseLog] = React.useState<readonly AgentPulse[]>([]);
+  const pulseTick = pulseLog.at(-1)?.tick ?? 0;
+  const pulseKeys = pulseLog.at(-1)?.keys ?? NO_KEYS;
+  const pushPulse = React.useCallback((keys: readonly string[]) => {
+    setPulseLog((prev) => {
+      return appendPulse(prev, keys);
+    });
+  }, []);
   const agentWrittenRef = React.useRef<Set<string>>(new Set());
-  const [wizardScreen, setWizardScreen] = React.useState<string | null>(null);
+  // One state for the screen and its frame: a reader never sees a new screen
+  // with the old frame's flag (SKY-1160).
+  const [shownWizard, setShownWizard] = React.useState<{
+    screen: string | null;
+    pane: boolean;
+    framed: boolean;
+  }>({
+    screen: null,
+    pane: false,
+    framed: true,
+  });
+  const wizardScreen = shownWizard.screen;
+  const wizardInPane = shownWizard.pane;
+  const wizardFramed = shownWizard.framed;
+  const setWizardScreen = React.useCallback(
+    (screen: string | null, pane = false, framed = true) => {
+      setShownWizard((prev) =>
+        prev.screen === screen && prev.pane === pane && prev.framed === framed
+          ? prev
+          : { screen, pane, framed },
+      );
+    },
+    [],
+  );
   const [screenIssue, setScreenIssue] = React.useState<string | null>(null);
+  const [moveHeld, setMoveHeld] = React.useState(false);
   const [nextScreen, setNextScreen] = React.useState<string | null>(null);
   const [reopenedScreen, setReopenedScreen] = React.useState<string | null>(null);
   const [restoredSetup, setRestoredSetup] = React.useState(false);
@@ -209,6 +278,17 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
   const [repoPaths, setRepoPaths] = React.useState<readonly string[] | null>(null);
   const [chatFloat, setChatFloat] = React.useState<ChatFloat | null>(null);
   const [draftFiles, setDraftFiles] = React.useState<DraftFiles | null>(null);
+  const [setupSummary, setSetupSummaryState] = React.useState<SetupSummary | null>(null);
+  // The wizard publishes on each render, so an equal summary keeps the old object and renders nothing.
+  const setSetupSummary = React.useCallback((next: SetupSummary | null) => {
+    setSetupSummaryState((prev) =>
+      prev && next && (Object.keys(next) as Array<keyof SetupSummary>).every((k) => prev[k] === next[k])
+        ? prev
+        : next,
+    );
+  }, []);
+  const [setupStartTick, setSetupStartTick] = React.useState(0);
+  const noteSetupStart = React.useCallback(() => setSetupStartTick((t) => t + 1), []);
   const [lineComments, setLineComments] = React.useState<readonly LineComment[]>([]);
   const addLineComment = React.useCallback((comment: LineComment) => {
     setLineComments((prev) => [...prev, comment]);
@@ -285,11 +365,10 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
           next.delete(key);
           return next;
         });
-        setPulseKeys([key]);
-        setPulseTick((t) => t + 1);
+        pushPulse([key]);
       }
     },
-    [],
+    [pushPulse],
   );
 
   const applyAgentPatch = React.useCallback((patch: Partial<WizardState>) => {
@@ -320,9 +399,8 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       }
       return changed ? next : prev;
     });
-    setPulseKeys(keys);
-    setPulseTick((t) => t + 1);
-  }, []);
+    pushPulse(keys);
+  }, [pushPulse]);
 
   const clearField = React.useCallback<WizardStateContextValue["clearField"]>((key) => {
     setState((prev) => {
@@ -346,7 +424,10 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
     // Clear the pulse keys (but don't bump the tick) so a wizard mounting
     // afterwards early-returns from its incoming-sync effect instead of
     // replaying the last agent write onto an otherwise-empty form.
-    setPulseKeys([]);
+    setPulseLog((prev) => {
+      const tick = prev.at(-1)?.tick ?? 0;
+      return tick === 0 ? prev : [{ tick, keys: NO_KEYS }];
+    });
     setAutoFeedback(null);
     setWriteBefore({});
     setLineComments([]);
@@ -361,14 +442,19 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       overriddenFields,
       agentPulseTick: pulseTick,
       agentPulseKeys: pulseKeys,
+      agentPulseLog: pulseLog,
       setField,
       applyAgentPatch,
       clearField,
       reset,
       wizardScreen,
+      wizardInPane,
+      wizardFramed,
       setWizardScreen,
       screenIssue,
       setScreenIssue,
+      moveHeld,
+      setMoveHeld,
       nextScreen,
       setNextScreen,
       setScreenNavigator,
@@ -401,6 +487,10 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       setChatFloat,
       draftFiles,
       setDraftFiles,
+      setupSummary,
+      setSetupSummary,
+      setupStartTick,
+      noteSetupStart,
       lineComments,
       addLineComment,
       removeLineComment,
@@ -413,12 +503,17 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       overriddenFields,
       pulseTick,
       pulseKeys,
+      pulseLog,
       setField,
       applyAgentPatch,
       clearField,
       reset,
       wizardScreen,
+      wizardInPane,
+      wizardFramed,
+      setWizardScreen,
       screenIssue,
+      moveHeld,
       nextScreen,
       setScreenNavigator,
       navigateScreen,
@@ -442,6 +537,10 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       repoPaths,
       chatFloat,
       draftFiles,
+      setupSummary,
+      setSetupSummary,
+      setupStartTick,
+      noteSetupStart,
       lineComments,
       addLineComment,
       removeLineComment,
@@ -571,9 +670,6 @@ export function extractWizardPatch(result: unknown): Partial<WizardState> {
   ) {
     patch.max_cost_cents = wrap.max_cost_cents;
   }
-  // Sent whole, so an empty list sets no limit.
-  const shares = parsePlanShares(wrap.plan_shares);
-  if (shares) patch.plan_shares = shares;
 
   return patch;
 }

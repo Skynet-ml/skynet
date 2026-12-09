@@ -72,7 +72,7 @@ def label(message):
 - **Auto** هو الخيار الافتراضي. يجرّب عدة محرّكات، ثم يتابع GEPA من أفضل نسخة.
 - يطوّر **GEPA** النسخ بالتأمل ويحتفظ بجبهة باريتو.
 - يطلب **Best-of-N** من نموذج التأمل مقترحات مستقلة ويحتفظ بأفضلها.
-- تستخدم **AutoResearch** و**Meta-Harness** و**AutoSaddler** و**ShinkaEvolve** وكيل برمجة لاقتراح النسخ.
+- تستخدم **AutoResearch** و**ShinkaEvolve** وكيل برمجة لاقتراح النسخ.
 
 تغيّر المحرّكات الملفات في المسارات التي تسمح بها فقط. اقرأ [المحرّكات](/docs/concepts/engines) للاطلاع على كل محرّك وإعداداته.
 
@@ -80,7 +80,7 @@ def label(message):
 
 **Auto** هو الاختيار الافتراضي في المعالج، لكل تشغيل.
 
-1. يستكشف Auto بخمسة محرّكات: GEPA وAutoResearch وMeta-Harness وAutoSaddler وShinkaEvolve.
+1. يستكشف Auto بثلاثة محرّكات: GEPA وAutoResearch وShinkaEvolve.
 2. يختار أفضل نسخة وجدتها.
 3. يتابع GEPA من تلك النسخة حتى تنفد الميزانية.
 

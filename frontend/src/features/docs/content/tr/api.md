@@ -115,7 +115,7 @@ entry = "serve.py:serve"
 - `scorer.metric_code`, `score(repo_path, case, output=None)` fonksiyonunu tanımlar. `output`, `[run]` giriş noktasının vaka için döndürdüğü değerdir. `ascent.toml` sekmesi örnek deponun `[run]` giriş noktasını gösterir. `scorer.model`, kodunuzun ve puanlayıcınızın model ağ geçidi üzerinden çağırabileceği modeldir.
 - `strategy.mode` değeri `auto` (varsayılan) veya `single`'dır. `single` ile `strategy.engine` alanını `GET /blackbox/engines` tarafından döndürülen bir motor adına ayarlayın.
 - `max_cost_cents`, bu çalıştırmanın ABD senti cinsinden harcama limitidir.
-- `is_private` varsayılan olarak `false`'tur. Çalıştırmayı özel tutmak için `true` olarak ayarlayın.
+- `is_private` varsayılan olarak `true`'dur. Çalıştırmayı herkese açık yapmak için `false` olarak ayarlayın.
 
 `metric_code` kuralları için [Metrikler ve puanlayıcılar](/docs/concepts/scorers) sayfasını okuyun.
 

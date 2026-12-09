@@ -27,12 +27,15 @@ type AnalyticsFilters = {
 };
 
 export type UseAnalyticsFiltersReturn = AnalyticsFilters & {
+  /** Pick a preset; it clears the date window. */
   setRange: (v: AnalyticsRange) => void;
   setOptimizer: (v: string) => void;
   setModel: (v: string) => void;
   setStatus: (v: string) => void;
   setDate: (v: string | null) => void;
   setDateRange: (from: string | null, to: string | null) => void;
+  /** Pick a custom from/to window; it replaces the preset. */
+  setCustomRange: (from: string | null, to: string | null) => void;
   setOwner: (v: string | null) => void;
   setAccess: (v: string | null) => void;
   setImprovement: (v: AnalyticsBucket | null) => void;
@@ -45,7 +48,7 @@ export type UseAnalyticsFiltersReturn = AnalyticsFilters & {
 };
 
 export function useAnalyticsFilters(): UseAnalyticsFiltersReturn {
-  const [range, setRange] = useState<AnalyticsRange>("all");
+  const [range, setRangeOnly] = useState<AnalyticsRange>("all");
   const [optimizer, setOptimizer] = useState<string>("all");
   const [model, setModel] = useState<string>("all");
   const [status, setStatus] = useState<string>("all");
@@ -66,8 +69,21 @@ export function useAnalyticsFilters(): UseAnalyticsFiltersReturn {
     setDateTo(from ? to : null);
   }, []);
 
+  const setRange = useCallback((v: AnalyticsRange) => {
+    setRangeOnly(v);
+    setDateOnly(null);
+    setDateTo(null);
+  }, []);
+
+  // An open start ("until `to`") is allowed here, as in the wallet picker.
+  const setCustomRange = useCallback((from: string | null, to: string | null) => {
+    setRangeOnly("all");
+    setDateOnly(from);
+    setDateTo(to);
+  }, []);
+
   const clearAll = useCallback(() => {
-    setRange("all");
+    setRangeOnly("all");
     setOptimizer("all");
     setModel("all");
     setStatus("all");
@@ -85,6 +101,7 @@ export function useAnalyticsFilters(): UseAnalyticsFiltersReturn {
     model !== "all" ||
     status !== "all" ||
     date != null ||
+    dateTo != null ||
     owner != null ||
     access != null ||
     improvement != null ||
@@ -124,6 +141,7 @@ export function useAnalyticsFilters(): UseAnalyticsFiltersReturn {
     setStatus,
     setDate,
     setDateRange,
+    setCustomRange,
     setOwner,
     setAccess,
     setImprovement,

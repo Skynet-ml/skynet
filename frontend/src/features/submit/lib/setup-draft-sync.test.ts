@@ -2,1330 +2,858 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 
-// The module imports its neighbours the way the app's bundler resolves them;
-// the plain node runner needs the file paths.
-// The agent panel's public API pulls in its components, so the test reads the
-// constant from the file that defines it.
-const srcUrl = new URL("../../../", import.meta.url);
+import type {
+  ServerSetupDraft,
+  ServerSetupDraftSlot,
+  SetupDraftLock,
+  SetupDraftSaveMark,
+} from "@/shared/lib/api";
+
+import type { OptimizerCatalogResponse, OptimizerChoice } from "@/shared/types/unified-run";
+
+import type { WizardV2State } from "./wizard-v2.ts";
+
+const srcUrl = new URL("../../../", import.meta.url).href;
+
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier === "@/features/agent-panel") {
-      return {
-        shortCircuit: true,
-        url: new URL("features/agent-panel/lib/screen-agent.ts", srcUrl).href,
-      };
+    if (specifier.startsWith("@/")) {
+      return { shortCircuit: true, url: new URL(`${specifier.slice(2)}.ts`, srcUrl).href };
     }
-    const fromSrc = context.parentURL?.startsWith(srcUrl.href);
-    if (
-      fromSrc &&
-      !specifier.endsWith(".ts") &&
-      (specifier.startsWith("@/") || specifier.startsWith("."))
-    ) {
-      const url = specifier.startsWith("@/")
-        ? new URL(`${specifier.slice(2)}.ts`, srcUrl)
-        : new URL(`${specifier}.ts`, context.parentURL);
-      return { shortCircuit: true, url: url.href };
+    if (specifier.startsWith("./") && !specifier.endsWith(".ts") && context.parentURL) {
+      return { shortCircuit: true, url: new URL(`${specifier}.ts`, context.parentURL).href };
     }
     return nextResolve(specifier, context);
   },
 });
 
-class MemoryStorage {
-  items = new Map<string, string>();
-  full = false;
-  limit = 200;
-  getItem(key: string) {
-    return this.items.get(key) ?? null;
-  }
-  setItem(key: string, value: string) {
-    if (this.full && value.length > this.limit) throw new Error("QuotaExceededError");
-    this.items.set(key, value);
-  }
-  removeItem(key: string) {
-    this.items.delete(key);
-  }
-}
-const local = new MemoryStorage();
-const session = new MemoryStorage();
-(globalThis as { window?: unknown }).window = { localStorage: local, sessionStorage: session };
-
-const { SETUP_CHAT_KEY } = await import("../../agent-panel/lib/screen-agent.ts");
-const { SETUP_DRAFT_KEY, decodeSetupDraft, encodeSetupDraft, fitsKeepalive } = await import(
-  "../../../shared/lib/setup-draft.ts"
-);
+const { initialWizardV2State } = await import("./wizard-v2.ts");
 const { WIZARD_SESSION_KEY } = await import("./session-state.ts");
-const sync = await import("./setup-draft-sync.ts");
+const {
+  ChatDraftSync,
+  SETUP_DRAFT_LOCKED_CODE,
+  chatDraftOf,
+  chatDraftState,
+  draftReadOnly,
+  fitsKeepalive,
+  keepUnsent,
+  newPageWriter,
+  openChatDraft,
+  openedDraft,
+  retryDelay,
+  withAgentDraftPrefs,
+} = await import("./setup-draft-sync.ts");
 
-type Server = Parameters<typeof sync.saveSetupDraft>[1];
-type Slot = Awaited<ReturnType<Server["get"]>>;
-type Body = Slot["draft"];
-type Mark = Parameters<Server["put"]>[4];
+const ACCOUNT = "ada";
+const AGENT = "agent:turn";
 
-// The server's rules: a save or delete changes the slot only from its current
-// revision, and a browser copy sent again is refused when its save landed or a
-// delete came after its base.
-const KEPT_WRITERS = 50;
-function fakeServer(stored: Body = null, fail = false) {
-  const calls: string[] = [];
-  const server = {
-    stored,
-    revision: stored ? 1 : 0,
-    fail,
-    calls,
-    saves: new Map<string, { seq: number; revision: number }>(),
-    evicted: 0,
-    slot: (changed: boolean): Slot => {
-      const made = server.stored
-        ? [...server.saves].find(([, entry]) => entry.revision === server.revision)
-        : undefined;
-      return {
-        revision: server.revision,
-        changed,
-        draft: server.stored,
-        writer: made?.[0] ?? null,
-        seq: made?.[1].seq ?? null,
-      };
-    },
-    get: async (_signal?: AbortSignal) => {
-      calls.push("get");
-      if (server.fail) throw new Error("offline");
-      return server.slot(false);
-    },
-    put: async (
-      body: NonNullable<Body>,
-      base: number,
-      _keepalive?: boolean,
-      _signal?: AbortSignal,
-      mark: Mark = {},
-    ) => {
-      calls.push("put");
-      if (server.fail) throw new Error("offline");
-      if (base !== server.revision) return server.slot(false);
-      if (mark.copyBase !== undefined) {
-        const entry = mark.writer === undefined ? undefined : server.saves.get(mark.writer);
-        const landed = entry ? entry.seq >= (mark.seq ?? 1) : mark.copyBase < server.evicted;
-        const deletedSince = server.stored === null && server.revision > mark.copyBase;
-        if (landed || deletedSince) return server.slot(false);
-      }
-      server.stored = body;
-      server.revision += 1;
-      if (mark.writer !== undefined && mark.seq !== undefined) {
-        const seq = Math.max(mark.seq, server.saves.get(mark.writer)?.seq ?? 0);
-        server.saves.delete(mark.writer);
-        server.saves.set(mark.writer, { seq, revision: server.revision });
-        for (const [oldest, entry] of server.saves) {
-          if (server.saves.size <= KEPT_WRITERS) break;
-          server.saves.delete(oldest);
-          server.evicted = Math.max(server.evicted, entry.revision);
-        }
-      }
-      return server.slot(true);
-    },
-    delete: async (revision: number, _signal?: AbortSignal) => {
-      calls.push("delete");
-      if (server.fail) throw new Error("offline");
-      if (revision !== server.revision) return server.slot(false);
-      server.stored = null;
-      server.revision += 1;
-      return server.slot(true);
-    },
-    /** Another device or tab writes the slot. */
-    elsewhere(body: Body) {
-      server.stored = body;
-      server.revision += 1;
-    },
+/** One server row per chat, with a revision and a 30 s edit lease, as SKY-1148 keeps it. */
+class FakeServer {
+  rows = new Map<
+    string,
+    { revision: number; draft: ServerSetupDraft | null; mark?: SetupDraftSaveMark }
+  >();
+  holder = new Map<string, string>();
+  puts: { chat: string; mark: SetupDraftSaveMark }[] = [];
+  /** The highest count that each chat's writer sent; the server keeps max(seq, last) (SKY-1148). */
+  seqs = new Map<string, number>();
+  /** The next put lands, but its answer never reaches the page. */
+  loseNextAnswer = false;
+
+  row(chat: string) {
+    return this.rows.get(chat) ?? { revision: 0, draft: null };
+  }
+  /** The slot with the page and count of the save that made it, as SKY-1148 answers. */
+  slot(chat: string, changed: boolean): ServerSetupDraftSlot {
+    const { revision, draft, mark } = this.row(chat);
+    return { revision, changed, draft, writer: mark?.writer ?? null, seq: mark?.seq ?? null };
+  }
+  check(chat: string, writer: string) {
+    const holder = this.holder.get(chat);
+    if (holder && holder !== writer)
+      throw Object.assign(new Error("locked"), { code: SETUP_DRAFT_LOCKED_CODE });
+  }
+  get = async (chat: string) => this.slot(chat, false);
+  put = async (chat: string, draft: ServerSetupDraft, base: number, mark: SetupDraftSaveMark) => {
+    this.check(chat, mark.writer);
+    this.puts.push({ chat, mark });
+    const row = this.row(chat);
+    if (row.revision !== base) return this.slot(chat, false);
+    const key = `${chat} ${mark.writer}`;
+    const seq = Math.max(mark.seq, this.seqs.get(key) ?? 0);
+    this.seqs.set(key, seq);
+    this.rows.set(chat, { revision: row.revision + 1, draft, mark: { writer: mark.writer, seq } });
+    if (this.loseNextAnswer) {
+      this.loseNextAnswer = false;
+      throw new Error("network");
+    }
+    return this.slot(chat, true);
   };
-  return server;
+  delete = async (chat: string, revision: number, writer: string) => {
+    this.check(chat, writer);
+    const row = this.row(chat);
+    if (row.revision !== revision) return this.slot(chat, false);
+    this.rows.set(chat, { revision: row.revision + 1, draft: null });
+    return this.slot(chat, true);
+  };
+  lock = async (chat: string, writer: string, takeOver = false): Promise<SetupDraftLock> => {
+    const holder = this.holder.get(chat);
+    const free = !holder || holder === writer || (takeOver && holder !== AGENT);
+    if (free) this.holder.set(chat, writer);
+    const now = this.holder.get(chat)!;
+    return { held: now === writer, holder: now, agent: now === AGENT, expires_at: null };
+  };
 }
 
-const chat = { id: "setup-1", kicked: ["task"], messages: [{ role: "user", content: "hi" }] };
-const answers = JSON.stringify({
-  account: "a",
-  state: { inputs: { cases: [], stagedDatasetId: "ds-1" } },
+function named(state: WizardV2State, objective: string): WizardV2State {
+  return { ...state, task: { ...state.task, objective } };
+}
+
+test("a draft body holds the wizard state and comes back from it", () => {
+  const state = named(initialWizardV2State("guided"), "Shorter replies");
+  const body = chatDraftOf(ACCOUNT, state, 1234.7);
+  assert.equal(body.left_at, 1234);
+  assert.equal(body.chat, null);
+  assert.ok(body.values[WIZARD_SESSION_KEY]);
+  assert.equal(chatDraftState(ACCOUNT, body)?.task.objective, "Shorter replies");
+  assert.equal(chatDraftState(ACCOUNT, null), null);
 });
-function draft(leftAt = 1000, account = "a") {
-  return {
-    account,
-    leftAt,
-    values: { [WIZARD_SESSION_KEY]: answers, [SETUP_CHAT_KEY]: JSON.stringify(chat) },
-  };
-}
-function editedDraft(leftAt: number, step: string) {
-  const edit = draft(leftAt);
-  edit.values[WIZARD_SESSION_KEY] = JSON.stringify({ account: "a", state: { step } });
-  return edit;
-}
-function localDraft() {
-  return decodeSetupDraft(local.getItem(SETUP_DRAFT_KEY));
-}
-function reset() {
-  local.items.clear();
-  session.items.clear();
-  local.full = false;
-  local.limit = 200;
-  sync.resetSetupDraftSyncForTests();
-}
-function sameSetup(copy: ReturnType<typeof localDraft>, expected: ReturnType<typeof draft>) {
+
+test("a page writer id fits the server's writer pattern", () => {
+  const writer = newPageWriter();
+  assert.match(writer, /^[A-Za-z0-9_-]{1,64}$/);
+  assert.notEqual(writer, newPageWriter());
+});
+
+test("two chats keep two different drafts", async () => {
+  const server = new FakeServer();
+  const one = new ChatDraftSync(server, "chat-1", ACCOUNT);
+  const two = new ChatDraftSync(server, "chat-2", ACCOUNT);
+  await one.renew();
+  await two.renew();
+  assert.equal(await one.save(named(initialWizardV2State(), "first")), "saved");
+  assert.equal(await two.save(named(initialWizardV2State(), "second")), "saved");
+
+  const again = new ChatDraftSync(server, "chat-1", ACCOUNT);
+  assert.equal((await again.load())?.task.objective, "first");
+  const other = new ChatDraftSync(server, "chat-2", ACCOUNT);
+  assert.equal((await other.load())?.task.objective, "second");
+  assert.equal(await new ChatDraftSync(server, "chat-3", ACCOUNT).load(), null);
+});
+
+test("each save names the page and counts up", async () => {
+  const server = new FakeServer();
+  const sync = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-a");
+  await sync.save(named(initialWizardV2State(), "a"));
+  await sync.save(named(initialWizardV2State(), "b"));
   assert.deepEqual(
-    copy && { account: copy.account, leftAt: copy.leftAt, values: copy.values },
-    expected,
+    server.puts.map((p) => p.mark),
+    [
+      { writer: "page-a", seq: 1 },
+      { writer: "page-a", seq: 2 },
+    ],
   );
+  assert.equal(sync.revision, 2);
+});
+
+test("a second tab is read-only until it takes over; then the first tab is read-only", async () => {
+  const server = new FakeServer();
+  const first = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-a");
+  const second = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-b");
+  assert.equal(await first.renew(), "edit");
+  assert.equal(await second.renew(), "other");
+  assert.equal(await second.save(named(initialWizardV2State(), "b")), "locked");
+  assert.equal(server.puts.length, 0);
+
+  assert.equal(await second.renew(true), "edit");
+  assert.equal(await second.save(named(initialWizardV2State(), "b")), "saved");
+  // The first tab's next save meets the lease and turns the tab read-only.
+  assert.equal(await first.save(named(initialWizardV2State(), "a")), "locked");
+  assert.equal(first.lock, "other");
+  assert.equal(await first.renew(), "other");
+});
+
+test("an agent turn's lease shows as the agent, and no page takes it over", async () => {
+  const server = new FakeServer();
+  server.holder.set("chat-1", AGENT);
+  const page = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-a");
+  assert.equal(await page.renew(), "agent");
+  assert.equal(await page.renew(true), "agent");
+  server.holder.delete("chat-1");
+  assert.equal(await page.renew(), "edit");
+});
+
+test("a stale save stops the saves; reload takes the newer draft and keeps the unsent field", async () => {
+  const server = new FakeServer();
+  const base = initialWizardV2State();
+  const mine = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-a");
+  await mine.save(base);
+  // Another place changes the background while this page edits the objective.
+  const elsewhere = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-b");
+  const theirs = await elsewhere.load();
+  await elsewhere.save({ ...theirs!, task: { ...theirs!.task, background: "from elsewhere" } });
+
+  const local = named(base, "my unsent objective");
+  assert.equal(await mine.save(local), "conflict");
+  assert.equal(mine.stale, true);
+  assert.equal(await mine.save(local), "conflict", "no save writes over the other change");
+  assert.equal(server.puts.length, 3, "the second stale save sends nothing");
+
+  const joined = await mine.reload(local);
+  assert.equal(joined?.task.objective, "my unsent objective");
+  assert.equal(joined?.task.background, "from elsewhere");
+  assert.equal(mine.stale, false);
+  assert.equal(await mine.save(joined!), "saved");
+  const final = await new ChatDraftSync(server, "chat-1", ACCOUNT).load();
+  assert.equal(final?.task.objective, "my unsent objective");
+  assert.equal(final?.task.background, "from elsewhere");
+});
+
+test("keepUnsent keeps only the fields changed since the last save", () => {
+  const sent = initialWizardV2State();
+  const server = { ...sent, step: "inputs" as const, meta: { ...sent.meta, name: "server name" } };
+  const local = named(sent, "local objective");
+  const joined = keepUnsent(server, sent, local);
+  assert.equal(joined.task.objective, "local objective");
+  assert.equal(joined.meta.name, "server name");
+  assert.equal(joined.step, "inputs");
+  assert.deepEqual(keepUnsent(server, null, local), { ...local });
+});
+
+test("remove deletes the chat's newest draft", async () => {
+  const server = new FakeServer();
+  const sync = new ChatDraftSync(server, "chat-1", ACCOUNT);
+  await sync.save(initialWizardV2State());
+  assert.equal(await sync.remove(), true);
+  assert.equal(await new ChatDraftSync(server, "chat-1", ACCOUNT).load(), null);
+});
+
+test("a remove waits for the save in flight and deletes at the revision that save wrote", async () => {
+  const server = new FakeServer();
+  const sync = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-a");
+  const saving = sync.save(initialWizardV2State());
+  const removing = sync.remove();
+  assert.equal(await saving, "saved");
+  assert.equal(await removing, true);
+  assert.equal(server.row("chat-1").draft, null);
+});
+
+test("a save that fires after the run started does not bring the draft back", async () => {
+  const server = new FakeServer();
+  const sync = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-a");
+  await sync.save(initialWizardV2State());
+  const removing = sync.remove();
+  assert.equal(await sync.save(named(initialWizardV2State(), "late")), "closed");
+  assert.equal(await removing, true);
+  assert.equal(await new ChatDraftSync(server, "chat-1", ACCOUNT).load(), null);
+  assert.equal(server.puts.length, 1);
+});
+
+test("a remove that meets the agent's lease tries again and deletes the agent's newer draft", async () => {
+  const server = new FakeServer();
+  const sync = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-a", 1);
+  await sync.save(initialWizardV2State());
+  server.holder.set("chat-1", AGENT);
+  await server.put("chat-1", chatDraftOf(ACCOUNT, named(initialWizardV2State(), "agent")), 1, {
+    writer: AGENT,
+    seq: 1,
+  });
+  const removing = sync.remove();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // The agent's turn ends and frees the lease.
+  server.holder.delete("chat-1");
+  assert.equal(await removing, true);
+  assert.equal(await new ChatDraftSync(server, "chat-1", ACCOUNT).load(), null);
+});
+
+/** A server whose given save never answers the page, and lands only when `land` runs. */
+function losingServer(server: FakeServer, lostPut: number) {
+  let puts = 0;
+  let late: (() => Promise<unknown>) | null = null;
+  const wrapped = {
+    ...server,
+    get: server.get,
+    lock: server.lock,
+    delete: server.delete,
+    put: async (...args: Parameters<FakeServer["put"]>) => {
+      puts += 1;
+      if (puts !== lostPut) return server.put(...args);
+      late = () => server.put(...args);
+      throw new Error("timeout");
+    },
+    land: () => late!(),
+  };
+  return wrapped;
 }
 
-test("the server draft carries the chat apart and names the staged upload", () => {
-  const body = sync.toServerDraft(draft());
-  assert.deepEqual(body, {
-    left_at: 1000,
-    values: { [WIZARD_SESSION_KEY]: answers },
-    chat,
-    staged_dataset_id: "ds-1",
-  });
-  assert.deepEqual(sync.fromServerDraft("a", body), draft());
-});
-
-test("a setup with nothing in it is no draft", () => {
-  reset();
-  const empty = {
-    step: "task",
-    furthestStep: "task",
-    task: { objective: " ", background: "", repo: { repository: " " } },
-    inputs: { cases: [], stagedDatasetId: null },
-    meta: { name: "" },
+test("the delete after this page's launch removes its own lost save that lands before the delete", async () => {
+  const server = new FakeServer();
+  const losing = losingServer(server, 2);
+  let landBeforeDelete = true;
+  const calls = {
+    ...losing,
+    delete: async (...args: Parameters<FakeServer["delete"]>) => {
+      if (landBeforeDelete) {
+        landBeforeDelete = false;
+        await losing.land();
+      }
+      return server.delete(...args);
+    },
   };
-  assert.equal(sync.setupDraftOf("a", empty as never), null);
-  session.setItem(SETUP_CHAT_KEY, "chat");
-  const kept = sync.setupDraftOf("a", { ...empty, meta: { name: "Run" } } as never);
-  assert.equal(kept?.values[SETUP_CHAT_KEY], "chat");
+  const sync = new ChatDraftSync(calls, "chat-1", ACCOUNT, "page-a");
+  assert.equal(await sync.save(named(initialWizardV2State(), "first")), "saved");
+  assert.equal(await sync.save(named(initialWizardV2State(), "late")), "failed");
+  const launched = sync.revision;
+  // The read finds the launched revision; the late save lands before the delete.
+  assert.equal(await sync.remove(undefined, launched), true);
+  assert.equal(server.row("chat-1").draft, null);
 });
 
-test("a saved draft reaches the server and leaves this browser", async () => {
-  reset();
-  const server = fakeServer();
-  local.setItem(SETUP_DRAFT_KEY, encodeSetupDraft(draft(500)));
-  assert.equal(await sync.saveSetupDraft(draft(), server), true);
-  assert.deepEqual(server.stored, sync.toServerDraft(draft()));
-  assert.equal(localDraft(), null);
-});
-
-test("a save the server misses stays in this browser", async () => {
-  reset();
-  assert.equal(await sync.saveSetupDraft(draft(), fakeServer(null, true)), false);
-  sameSetup(localDraft(), draft());
-});
-
-test("a browser copy too large for storage keeps the answers without the chat", async () => {
-  reset();
-  local.full = true;
-  const big = draft();
-  big.values[SETUP_CHAT_KEY] = JSON.stringify({
-    ...chat,
-    messages: [{ role: "user", content: "x".repeat(500) }],
-  });
-  sync.keepLocalSetupDraft(big);
-  assert.deepEqual(localDraft()?.values, { [WIZARD_SESSION_KEY]: answers });
-});
-
-test("a delete clears both copies and runs after a save started before it", async () => {
-  reset();
-  const server = fakeServer();
-  local.setItem(SETUP_DRAFT_KEY, encodeSetupDraft(draft()));
-  const saved = sync.saveSetupDraft(draft(), server);
-  const deleted = sync.deleteSetupDraft("a", server);
-  await Promise.all([saved, deleted]);
-  assert.deepEqual(server.calls, ["put", "delete"]);
-  assert.equal(server.stored, null);
-  assert.equal(localDraft(), null);
-});
-
-test("a delete keeps another account's browser copy", async () => {
-  reset();
-  local.setItem(SETUP_DRAFT_KEY, encodeSetupDraft(draft(1000, "b")));
-  await sync.deleteSetupDraft("a", fakeServer());
-  assert.equal(localDraft()?.account, "b");
-});
-
-test("load reads the server's draft", async () => {
-  reset();
-  const server = fakeServer(sync.toServerDraft(draft(2000)));
-  assert.deepEqual(await sync.loadSetupDraft("a", server), draft(2000));
-  assert.deepEqual(server.calls, ["get"]);
-});
-
-test("an older browser copy goes to the server once, then leaves this browser", async () => {
-  reset();
-  const server = fakeServer();
-  local.setItem(SETUP_DRAFT_KEY, encodeSetupDraft(draft(1500)));
-  assert.deepEqual(await sync.loadSetupDraft("a", server), draft(1500));
-  assert.deepEqual(server.stored, sync.toServerDraft(draft(1500)));
-  assert.equal(localDraft(), null);
-  await sync.loadSetupDraft("a", server);
-  assert.deepEqual(server.calls, ["get", "put", "get"]);
-});
-
-test("a browser copy does not replace another setup saved elsewhere, whatever the clocks", async () => {
-  reset();
-  const server = fakeServer(sync.toServerDraft(editedDraft(9_000_000_000_000, "B")));
-  local.setItem(SETUP_DRAFT_KEY, encodeSetupDraft(draft(1000)));
-  assert.deepEqual(await sync.loadSetupDraft("a", server), editedDraft(9_000_000_000_000, "B"));
-  assert.deepEqual(server.calls, ["get"]);
-  assert.deepEqual(server.stored, sync.toServerDraft(editedDraft(9_000_000_000_000, "B")));
-  assert.equal(server.revision, 1);
-  assert.equal(localDraft(), null);
-});
-
-test("when the server cannot answer, the browser copy is the draft and stays", async () => {
-  reset();
-  local.setItem(SETUP_DRAFT_KEY, encodeSetupDraft(draft()));
-  assert.deepEqual(await sync.loadSetupDraft("a", fakeServer(null, true)), draft());
-  assert.deepEqual(localDraft(), draft());
-});
-
-test("a failed migration keeps the browser copy for the next load", async () => {
-  reset();
-  const server = fakeServer();
-  server.put = async () => {
-    throw new Error("offline");
+test("the delete after this page's launch keeps another client's write that lands before the delete", async () => {
+  const server = new FakeServer();
+  let landBeforeDelete = true;
+  const calls = {
+    ...server,
+    get: server.get,
+    lock: server.lock,
+    put: server.put,
+    delete: async (...args: Parameters<FakeServer["delete"]>) => {
+      if (landBeforeDelete) {
+        landBeforeDelete = false;
+        // The page's lease ended, and the agent's turn wrote a new setup.
+        server.holder.delete("chat-1");
+        const base = server.row("chat-1").revision;
+        await server.put(
+          "chat-1",
+          chatDraftOf(ACCOUNT, named(initialWizardV2State(), "new")),
+          base,
+          {
+            writer: AGENT,
+            seq: 1,
+          },
+        );
+      }
+      return server.delete(...args);
+    },
   };
-  local.setItem(SETUP_DRAFT_KEY, encodeSetupDraft(draft()));
-  assert.deepEqual(await sync.loadSetupDraft("a", server), draft());
-  assert.deepEqual(localDraft(), draft());
+  const sync = new ChatDraftSync(calls, "chat-1", ACCOUNT, "page-a");
+  assert.equal(await sync.save(named(initialWizardV2State(), "first")), "saved");
+  assert.equal(await sync.remove(undefined, sync.revision), false);
+  assert.equal(chatDraftState(ACCOUNT, server.row("chat-1").draft)?.task.objective, "new");
 });
 
-test("load ignores another account's browser copy", async () => {
-  reset();
-  local.setItem(SETUP_DRAFT_KEY, encodeSetupDraft(draft(1000, "b")));
-  assert.equal(await sync.loadSetupDraft("a", fakeServer()), null);
-  assert.equal(localDraft()?.account, "b");
+test("the first lock and load try again after a failure", async () => {
+  const server = new FakeServer();
+  await new ChatDraftSync(server, "chat-1", ACCOUNT).save(named(initialWizardV2State(), "kept"));
+  let failures = 2;
+  const flaky = {
+    ...server,
+    get: server.get,
+    put: server.put,
+    delete: server.delete,
+    lock: async (chat: string, writer: string, takeOver?: boolean) => {
+      if (failures-- > 0) throw new Error("offline");
+      return server.lock(chat, writer, takeOver);
+    },
+  };
+  const sync = new ChatDraftSync(flaky, "chat-1", ACCOUNT, "page-a");
+  const opened = await openChatDraft(sync, new AbortController().signal, 1);
+  assert.equal(opened?.lock, "edit");
+  assert.equal(opened?.server?.task.objective, "kept");
+
+  const stop = new AbortController();
+  failures = Infinity;
+  const pending = openChatDraft(new ChatDraftSync(flaky, "chat-2", ACCOUNT), stop.signal, 1);
+  stop.abort();
+  assert.equal(await pending, null);
 });
 
-test("rows typed into the setup replace the upload, so the draft keeps no upload", () => {
-  const typed = JSON.stringify({
-    account: "a",
-    state: { inputs: { cases: [{ q: "1" }], stagedDatasetId: "ds-1" } },
-  });
-  const body = sync.toServerDraft({
-    account: "a",
-    leftAt: 1,
-    values: { [WIZARD_SESSION_KEY]: typed },
-  });
-  assert.equal(body.staged_dataset_id, null);
+test("without an edit the chat's draft wins over automatic changes made before the load", async () => {
+  const server = new FakeServer();
+  await new ChatDraftSync(server, "chat-1", ACCOUNT).save(
+    named(initialWizardV2State(), "chat A setup"),
+  );
+  // The page opens chat A again; default models change the state before the load ends.
+  const opened = initialWizardV2State();
+  const sync = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-a");
+  const loading = openChatDraft(sync, new AbortController().signal, 1);
+  const withDefaults = { ...opened, optimizer: { ...opened.optimizer } };
+  const result = await loading;
+  const decided = openedDraft(result!.server, false, withDefaults, withDefaults);
+  assert.equal(decided.load?.task.objective, "chat A setup");
+  assert.equal(decided.saved, decided.load);
+  assert.equal(server.puts.length, 1, "the page wrote nothing over the chat's draft");
 });
 
-test("a keepalive body is measured in bytes, not characters", () => {
+test("a chat with no draft saves nothing until an edit", () => {
+  const local = initialWizardV2State();
+  const viewed = openedDraft(null, false, local, local);
+  assert.equal(viewed.load, null);
+  assert.equal(viewed.saved, local, "the opened state counts as saved");
+  // A setup the user made before the chat existed saves over.
+  assert.equal(openedDraft(null, true, local, null).saved, null);
+  const server = named(local, "server");
+  assert.deepEqual(openedDraft(server, true, local, null), { load: null, saved: server });
+});
+
+test("an edit during an existing chat's first load joins its draft field by field", () => {
+  const clean = initialWizardV2State();
+  const server = named(clean, "the chat's setup");
+  server.optimizer = { ...server.optimizer, maxCostCents: 900 };
+  // The agent changed one field while the load ran; the rest of the page is still blank.
+  const local = { ...clean, meta: { ...clean.meta, name: "agent's name" } };
+  const { load, saved } = openedDraft(server, true, local, clean);
+  assert.equal(saved, server);
+  assert.equal(load?.task.objective, "the chat's setup");
+  assert.equal(load?.optimizer.maxCostCents, 900);
+  assert.equal(load?.meta.name, "agent's name");
+  // The chat had no draft: the edit saves as it is.
+  assert.deepEqual(openedDraft(null, true, local, clean), { load: null, saved: null });
+});
+
+test("the setup is read-only while it loads, while another client holds the lease, and on a conflict", () => {
+  assert.equal(draftReadOnly({ lock: null, conflict: false, syncing: false }), false);
+  assert.equal(draftReadOnly({ lock: "edit", conflict: false, syncing: false }), false);
+  assert.equal(draftReadOnly({ lock: null, conflict: false, syncing: true }), true);
+  assert.equal(draftReadOnly({ lock: "other", conflict: false, syncing: false }), true);
+  assert.equal(draftReadOnly({ lock: "agent", conflict: false, syncing: false }), true);
+  assert.equal(draftReadOnly({ lock: "edit", conflict: true, syncing: false }), true);
+});
+
+test("a reload waits for the save in flight, so its fields count as sent", async () => {
+  const server = new FakeServer();
+  const keepalives: boolean[] = [];
+  const put = server.put;
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  server.put = async (chat, draft, base, mark, keepalive = false) => {
+    keepalives.push(keepalive);
+    await gate;
+    return put(chat, draft, base, mark);
+  };
+  const mine = new ChatDraftSync(server, "chat-1", ACCOUNT);
+  await mine.renew();
+  const edited = named(initialWizardV2State(), "in flight");
+  const saving = mine.save(edited, true);
+  const reloading = mine.reload(edited);
+  release();
+  assert.equal(await saving, "saved");
+  assert.equal((await reloading)?.task.objective, "in flight");
+  assert.equal(mine.sent?.task.objective, "in flight");
+  assert.deepEqual(keepalives, [true]);
+});
+
+test("a failed save waits longer each try, up to the cap", () => {
+  assert.equal(retryDelay(1, 1000), 1000);
+  assert.equal(retryDelay(3, 1000), 4000);
+  assert.equal(retryDelay(20, 1000), 30_000);
+});
+
+test("only a body that fits the keepalive limit goes with keepalive", async () => {
   assert.equal(fitsKeepalive("a".repeat(48 * 1024)), true);
   assert.equal(fitsKeepalive("a".repeat(48 * 1024 + 1)), false);
-  // 30,000 Hebrew letters are 60,000 bytes in UTF-8.
+  // The limit counts UTF-8 bytes: 30 000 Hebrew letters are 60 000 bytes.
   assert.equal(fitsKeepalive("א".repeat(30_000)), false);
-});
 
-const never = () => new Promise<never>(() => {});
-const settle = () => new Promise((resolve) => setImmediate(resolve));
-
-test("a server that does not answer the load in time gives the browser copy", async (t) => {
-  reset();
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const server = fakeServer(sync.toServerDraft(draft(9000)));
-  server.get = never;
-  local.setItem(SETUP_DRAFT_KEY, encodeSetupDraft(draft()));
-  const loaded = sync.loadSetupDraft("a", server);
-  await settle();
-  t.mock.timers.tick(sync.SETUP_DRAFT_LOAD_TIMEOUT_MS);
-  assert.deepEqual(await loaded, draft());
-  assert.deepEqual(localDraft(), draft());
-});
-
-test("a save that does not end in time stays in this browser and frees the queue", async (t) => {
-  reset();
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const server = fakeServer();
-  server.put = never;
-  const saved = sync.saveSetupDraft(draft(), server);
-  const deleted = sync.deleteSetupDraft("a", server);
-  await settle();
-  t.mock.timers.tick(sync.SETUP_DRAFT_WRITE_TIMEOUT_MS);
-  assert.equal(await saved, false);
-  await deleted;
-  assert.deepEqual(server.calls, ["delete"]);
-});
-
-test("a page-hide save starts at once, before a call that waits on the server", async (t) => {
-  reset();
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const slow = fakeServer();
-  slow.delete = never;
-  const fast = fakeServer();
-  const deleted = sync.deleteSetupDraft("b", slow);
-  const saved = sync.saveSetupDraft(draft(), fast, true);
-  assert.equal(await saved, true);
-  assert.deepEqual(fast.calls, ["put"]);
-  await settle();
-  t.mock.timers.tick(sync.SETUP_DRAFT_WRITE_TIMEOUT_MS);
-  await deleted;
-});
-
-const pendingKey = `${sync.SETUP_DRAFT_DELETE_PENDING_KEY}:a`;
-
-test("a delete the server misses is sent again before the next load reads the draft", async () => {
-  reset();
-  const server = fakeServer(sync.toServerDraft(draft()));
-  await sync.loadSetupDraft("a", server);
-  server.fail = true;
-  await sync.deleteSetupDraft("a", server);
-  assert.equal(local.getItem(pendingKey), "1");
-
-  server.fail = false;
-  server.calls.length = 0;
-  assert.equal(await sync.loadSetupDraft("a", server), null);
-  assert.deepEqual(server.calls, ["delete", "get"]);
-  assert.equal(server.stored, null);
-  assert.equal(local.getItem(pendingKey), null);
-});
-
-test("while the delete still fails, the server's draft is not offered", async () => {
-  reset();
-  local.setItem(pendingKey, "1");
-  const server = fakeServer(sync.toServerDraft(draft()));
-  server.delete = async () => {
-    throw new Error("offline");
+  const server = new FakeServer();
+  const keepalives: boolean[] = [];
+  const put = server.put;
+  server.put = async (chat, draft, base, mark, keepalive = false) => {
+    keepalives.push(keepalive);
+    return put(chat, draft, base, mark);
   };
-  assert.equal(await sync.loadSetupDraft("a", server), null);
-  assert.deepEqual(server.calls, []);
-  assert.equal(local.getItem(pendingKey), "1");
-  // A setup started after the delete lives only here, so it is still offered.
-  local.setItem(SETUP_DRAFT_KEY, encodeSetupDraft(draft(5000)));
-  assert.deepEqual(await sync.loadSetupDraft("a", server), draft(5000));
+  const sync = new ChatDraftSync(server, "chat-1", ACCOUNT);
+  await sync.renew();
+  assert.equal(await sync.save(named(initialWizardV2State(), "small"), true), "saved");
+  assert.equal(await sync.save(named(initialWizardV2State(), "x".repeat(60_000)), true), "saved");
+  assert.equal(await sync.save(named(initialWizardV2State(), "normal"), false), "saved");
+  assert.deepEqual(keepalives, [true, false, false]);
 });
 
-test("a page-hide save asks for keepalive only when the body fits", async () => {
-  reset();
-  const flags: (boolean | undefined)[] = [];
-  const server = fakeServer();
-  server.put = async (_body: NonNullable<Body>, _base: number, keepalive?: boolean) => {
-    flags.push(keepalive);
-    return server.slot(true);
+test("a hung draft call times out, so it blocks no later call", async () => {
+  const server = new FakeServer();
+  const hang = <T>(signal?: AbortSignal) =>
+    new Promise<T>((_, reject) =>
+      signal?.addEventListener("abort", () => reject(new Error("aborted"))),
+    );
+  let hangPut = true;
+  let hangGet = 0;
+  let hangLock = 1;
+  let hangDelete = true;
+  const slow = {
+    get: (chat: string, signal?: AbortSignal) =>
+      hangGet-- > 0 ? hang<ServerSetupDraftSlot>(signal) : server.get(chat),
+    put: (
+      chat: string,
+      draft: ServerSetupDraft,
+      base: number,
+      mark: SetupDraftSaveMark,
+      keepalive?: boolean,
+      signal?: AbortSignal,
+    ) => (hangPut ? hang<ServerSetupDraftSlot>(signal) : server.put(chat, draft, base, mark)),
+    delete: (chat: string, revision: number, writer: string, signal?: AbortSignal) =>
+      hangDelete ? hang<ServerSetupDraftSlot>(signal) : server.delete(chat, revision, writer),
+    lock: (chat: string, writer: string, takeOver?: boolean, signal?: AbortSignal) =>
+      hangLock-- > 0 ? hang<SetupDraftLock>(signal) : server.lock(chat, writer, takeOver),
   };
-  await sync.saveSetupDraft(draft(), server, true);
-  const big = draft();
-  big.values[SETUP_CHAT_KEY] = JSON.stringify({
-    ...chat,
-    messages: [{ role: "user", content: "א".repeat(30_000) }],
-  });
-  await sync.saveSetupDraft(big, server, true);
-  await sync.saveSetupDraft(draft(), server);
-  assert.deepEqual(flags, [true, false, false]);
+  const sync = new ChatDraftSync(slow, "chat-1", ACCOUNT, "page-a", 1, 20);
+  // A hung lease call and a hung read: the open tries again and then loads.
+  hangGet = 1;
+  const opened = await openChatDraft(sync, new AbortController().signal, 1);
+  assert.equal(opened?.lock, "edit");
+
+  assert.equal(await sync.save(named(initialWizardV2State(), "hung")), "failed");
+  hangPut = false;
+  assert.equal(await sync.save(named(initialWizardV2State(), "next")), "saved");
+  hangGet = 1;
+  await assert.rejects(sync.reload(named(initialWizardV2State(), "next")));
+  assert.equal(await sync.remove(), false, "a hung delete fails");
+  hangDelete = false;
+  assert.equal(await sync.remove(), true);
 });
-test("after a 413 the same answers are not sent again, and the browser keeps them", async () => {
-  reset();
-  const server = fakeServer();
-  server.put = async () => {
-    server.calls.push("put");
-    throw Object.assign(new Error("too large"), { status: 413 });
+
+test("a save whose answer was lost but that the server took is no conflict", async () => {
+  const server = new FakeServer();
+  const put = server.put;
+  let dropAnswer = true;
+  server.put = async (chat, draft, base, mark) => {
+    const slot = await put(chat, draft, base, mark);
+    // The server committed, but the answer never reached the page (a timeout).
+    if (dropAnswer) throw new Error("timed out");
+    return slot;
   };
-  assert.equal(await sync.saveSetupDraft(draft(1000), server), false);
-  assert.equal(await sync.saveSetupDraft(draft(2000), server), false);
-  assert.deepEqual(server.calls, ["put"]);
-  sameSetup(localDraft(), draft(2000));
-  const changed = draft(3000);
-  changed.values[WIZARD_SESSION_KEY] = JSON.stringify({ account: "a", state: {} });
-  assert.equal(await sync.saveSetupDraft(changed, fakeServer()), true);
+  const sync = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-a");
+  await sync.renew();
+  assert.equal(await sync.save(named(initialWizardV2State(), "lost answer")), "failed");
+  dropAnswer = false;
+  assert.equal(await sync.save(named(initialWizardV2State(), "next")), "saved");
+  assert.equal(sync.stale, false);
+  assert.equal((await new ChatDraftSync(server, "chat-1", ACCOUNT).load())?.task.objective, "next");
+
+  // Another page's newer save is still a conflict.
+  const other = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-b");
+  server.holder.clear();
+  await other.load();
+  await other.save(named(initialWizardV2State(), "other page"));
+  server.holder.set("chat-1", "page-a");
+  assert.equal(await sync.save(named(initialWizardV2State(), "mine")), "conflict");
 });
 
-test("a save keeps the delete mark, and the retry sends the revision the delete read", async () => {
-  reset();
-  local.setItem(pendingKey, "7");
-  assert.equal(await sync.saveSetupDraft(draft(), fakeServer()), true);
-  assert.equal(local.getItem(pendingKey), "7");
-  const server = fakeServer();
-  const sent: number[] = [];
-  server.delete = async (revision: number) => {
-    sent.push(revision);
-    return server.slot(false);
-  };
-  await sync.loadSetupDraft("a", server);
-  assert.deepEqual(sent, [7]);
-  assert.equal(local.getItem(pendingKey), null);
-});
-
-test("a delete sends the revision it read and keeps it in the mark while it fails", async () => {
-  reset();
-  const sent: number[] = [];
-  const server = fakeServer(sync.toServerDraft(draft()));
-  await sync.loadSetupDraft("a", server);
-  server.delete = async (revision: number) => {
-    sent.push(revision);
-    throw new Error("offline");
-  };
-  await sync.deleteSetupDraft("a", server);
-  assert.deepEqual(sent, [1]);
-  assert.equal(local.getItem(pendingKey), "1");
-});
-
-test("a save that ends after a later delete fails keeps the delete mark", async () => {
-  reset();
-  const server = fakeServer();
-  server.delete = async () => {
-    throw new Error("offline");
-  };
-  const saved = sync.saveSetupDraft(draft(), server);
-  const deleted = sync.deleteSetupDraft("a", server);
-  assert.equal(await saved, true);
-  await deleted;
-  assert.notEqual(local.getItem(pendingKey), null);
-});
-
-test("a save that fails after a later delete keeps no browser copy", async () => {
-  reset();
-  const server = fakeServer();
-  server.put = async () => {
-    throw new Error("offline");
-  };
-  const saved = sync.saveSetupDraft(draft(), server);
-  const deleted = sync.deleteSetupDraft("a", server);
-  assert.equal(await saved, false);
-  await deleted;
-  assert.equal(localDraft(), null);
-});
-
-test("a save that takes too long is cancelled", async (t) => {
-  reset();
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const server = fakeServer();
-  let signal: AbortSignal | undefined;
-  server.put = (_body: NonNullable<Body>, _base: number, _keepalive?: boolean, s?: AbortSignal) => {
-    signal = s;
-    return never();
-  };
-  const saved = sync.saveSetupDraft(draft(), server);
-  await settle();
-  t.mock.timers.tick(sync.SETUP_DRAFT_WRITE_TIMEOUT_MS);
-  assert.equal(await saved, false);
-  assert.equal(signal?.aborted, true);
-});
-
-test("an unchanged setup is not sent again until a delete", async () => {
-  reset();
-  const server = fakeServer();
-  assert.equal(await sync.saveSetupDraft(draft(1000), server), true);
-  local.setItem(SETUP_DRAFT_KEY, encodeSetupDraft(draft(2000)));
-  assert.equal(await sync.saveSetupDraft(draft(2000), server), true);
-  assert.deepEqual(server.calls, ["put"]);
-  assert.equal(localDraft(), null);
-  await sync.deleteSetupDraft("a", server);
-  await sync.saveSetupDraft(draft(3000), server);
-  assert.deepEqual(server.calls, ["put", "delete", "put"]);
-});
-
-const fast = 9_000_000_000_000;
-
-test("N6: after a fast-clock device saves, Continue on another device saves its edits", async () => {
-  reset();
-  const server = fakeServer(sync.toServerDraft(draft(fast)));
-  assert.equal((await sync.loadSetupDraft("a", server))?.leftAt, fast);
-  const edit = draft(1000);
-  edit.values[WIZARD_SESSION_KEY] = JSON.stringify({ account: "a", state: { step: "B" } });
-  assert.equal(await sync.saveSetupDraft(edit, server), true);
-  assert.deepEqual(server.stored, sync.toServerDraft(edit));
-});
-
-test("N6: an edit after another device saved the same setup goes on top of it, whatever the clocks", async () => {
-  reset();
-  const server = fakeServer(sync.toServerDraft(draft(1000)));
-  await sync.loadSetupDraft("a", server);
-  server.elsewhere(sync.toServerDraft(draft(fast)));
-  const edit = editedDraft(2000, "B");
-  assert.equal(await sync.saveSetupDraft(edit, server), true);
-  assert.deepEqual(server.calls, ["get", "put", "put"]);
-  assert.deepEqual(server.stored, sync.toServerDraft(edit));
-});
-
-test("N6: an edit in a stale tab does not replace another setup saved elsewhere", async () => {
-  reset();
-  const server = fakeServer(sync.toServerDraft(draft(1000)));
-  await sync.loadSetupDraft("a", server);
-  const other = sync.toServerDraft(editedDraft(fast, "X"));
-  server.elsewhere(other);
-  const edit = editedDraft(2000, "B");
-  assert.equal(await sync.saveSetupDraft(edit, server), false);
-  assert.deepEqual(server.stored, other);
-  sameSetup(localDraft(), edit);
-  // A later edit from the same page does not land on the other setup either.
-  assert.equal(await sync.saveSetupDraft(editedDraft(3000, "B2"), server), false);
-  assert.deepEqual(server.stored, other);
-  // The kept copy does not replace it on the next load.
-  sync.resetSetupDraftSyncForTests();
-  await sync.loadSetupDraft("a", server);
-  assert.deepEqual(server.stored, other);
-  assert.equal(localDraft(), null);
-});
-
-test("an edit left while the page's own debounced save is in flight lands on the next load", async () => {
-  for (const how of ["reload", "new tab"]) {
-    reset();
-    const start = editedDraft(1000, "A");
-    const server = fakeServer(sync.toServerDraft(start));
-    session.setItem(WIZARD_SESSION_KEY, start.values[WIZARD_SESSION_KEY]);
-    await sync.loadSetupDraft("a", server);
-    // Each put reaches the server only when released, and the closed page never reads its answer.
-    const put = server.put;
-    const waiting: Array<() => Promise<void>> = [];
-    server.put = (...args: Parameters<typeof put>) =>
-      new Promise((_, reject) => {
-        waiting.push(async () => {
-          await put(...args);
-          reject(new Error("page closed"));
-        });
-      });
-    const debounced = editedDraft(2000, "B");
-    session.setItem(WIZARD_SESSION_KEY, debounced.values[WIZARD_SESSION_KEY]);
-    void sync.saveSetupDraft(debounced, server);
-    await settle();
-    const left = editedDraft(3000, "C");
-    session.setItem(WIZARD_SESSION_KEY, left.values[WIZARD_SESSION_KEY]);
-    void sync.saveSetupDraft(left, server, true);
-    await settle();
-    assert.equal(waiting.length, 2, how);
-    await waiting[0]();
-    await settle();
-    await waiting[1]();
-    await settle();
-    server.put = put;
-    assert.deepEqual(server.stored, sync.toServerDraft(debounced), "the leave save was stale");
-    sameSetup(localDraft(), left);
-
-    sync.resetSetupDraftSyncForTests();
-    if (how === "new tab") session.items.clear();
-    await sync.loadSetupDraft("a", server);
-    assert.deepEqual(server.stored, sync.toServerDraft(left), how);
-    assert.equal(localDraft(), null, how);
-    const later = editedDraft(4000, "D");
-    session.setItem(WIZARD_SESSION_KEY, later.values[WIZARD_SESSION_KEY]);
-    assert.equal(await sync.saveSetupDraft(later, server), true, how);
-    assert.deepEqual(server.stored, sync.toServerDraft(later), how);
-  }
-});
-
-test("a page's leave save and its earlier debounced save keep the newer edit in either order", async () => {
-  for (const order of ["debounced first", "leave first"]) {
-    reset();
-    const start = editedDraft(1000, "A");
-    const server = fakeServer(sync.toServerDraft(start));
-    await sync.loadSetupDraft("a", server);
-    // Each put reaches the server and answers the page only when the test says so.
-    const put = server.put;
-    const calls: Array<{ apply: () => Promise<void>; answer: () => void }> = [];
-    server.put = (...args: Parameters<typeof put>) =>
-      new Promise((resolve) => {
-        let slot: Awaited<ReturnType<typeof put>>;
-        calls.push({
-          apply: async () => {
-            slot = await put(...args);
-          },
-          answer: () => resolve(slot),
-        });
-      });
-    const debounced = editedDraft(2000, "B");
-    const savedDebounced = sync.saveSetupDraft(debounced, server);
-    await settle();
-    const left = editedDraft(3000, "C");
-    const savedLeft = sync.saveSetupDraft(left, server, true);
-    await settle();
-    const [first, second] = order === "debounced first" ? calls : [calls[1], calls[0]];
-    await first.apply();
-    await second.apply();
-    server.put = put;
-    second.answer();
-    await settle();
-    first.answer();
-    assert.equal(await savedLeft, true, order);
-    assert.equal(await savedDebounced, true, order);
-    assert.deepEqual(server.stored, sync.toServerDraft(left), order);
-  }
-});
-
-test("a reload of the tab that saved last does not send another tab's superseded copy over it", async () => {
-  reset();
-  const start = editedDraft(1000, "S");
-  const server = fakeServer(sync.toServerDraft(start));
-  session.setItem(WIZARD_SESSION_KEY, start.values[WIZARD_SESSION_KEY]);
-  await sync.loadSetupDraft("a", server);
-  const theirs = editedDraft(2000, "Z");
-  session.setItem(WIZARD_SESSION_KEY, theirs.values[WIZARD_SESSION_KEY]);
-  assert.equal(await sync.saveSetupDraft(theirs, server), true);
-  const firstTab = new Map(session.items);
-
-  // The second tab read the same setup before the first tab's save.
-  sync.resetSetupDraftSyncForTests();
-  session.items.clear();
-  session.setItem(WIZARD_SESSION_KEY, start.values[WIZARD_SESSION_KEY]);
+test("a save made while a reload reads waits for the read, so no old read moves the revision back", async () => {
+  const server = new FakeServer();
+  const sync = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-a");
+  await sync.renew();
+  assert.equal(await sync.save(named(initialWizardV2State(), "first")), "saved");
   const get = server.get;
-  server.get = async () => ({ revision: 1, changed: false, draft: sync.toServerDraft(start) });
-  await sync.loadSetupDraft("a", server);
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  server.get = async (chat: string) => {
+    const slot = await get(chat);
+    await gate;
+    return slot;
+  };
+  const local = named(initialWizardV2State(), "first");
+  const reloading = sync.reload(local);
+  // A debounced save fires while the read is on the wire.
+  const saving = sync.save(named(initialWizardV2State(), "second"));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  release();
+  await reloading;
+  assert.equal(await saving, "saved");
   server.get = get;
-  const stale = editedDraft(3000, "X");
-  session.setItem(WIZARD_SESSION_KEY, stale.values[WIZARD_SESSION_KEY]);
-  assert.equal(await sync.saveSetupDraft(stale, server), false);
-  sameSetup(localDraft(), stale);
-
-  // The first tab reloads.
-  sync.resetSetupDraftSyncForTests();
-  session.items = firstTab;
-  await sync.loadSetupDraft("a", server);
-  assert.deepEqual(server.stored, sync.toServerDraft(theirs));
-  assert.equal(localDraft(), null);
-  const later = editedDraft(4000, "Z2");
-  session.setItem(WIZARD_SESSION_KEY, later.values[WIZARD_SESSION_KEY]);
-  assert.equal(await sync.saveSetupDraft(later, server), true);
-  assert.deepEqual(server.stored, sync.toServerDraft(later));
+  assert.equal(await sync.save(named(initialWizardV2State(), "third")), "saved");
+  assert.equal(sync.stale, false);
 });
 
-test("a reload of a tab that saved over revision 0 keeps its setup from another tab's superseded copy", async () => {
-  reset();
-  const server = fakeServer(null);
-  assert.equal(await sync.loadSetupDraft("a", server), null);
-  const theirs = editedDraft(2000, "Z");
-  session.setItem(WIZARD_SESSION_KEY, theirs.values[WIZARD_SESSION_KEY]);
-  assert.equal(await sync.saveSetupDraft(theirs, server), true);
-  const firstTab = new Map(session.items);
-
-  // The second tab read the empty slot before the first tab's save.
-  sync.resetSetupDraftSyncForTests();
-  session.items.clear();
-  const get = server.get;
-  server.get = async () => ({ revision: 0, changed: false, draft: null });
-  assert.equal(await sync.loadSetupDraft("a", server), null);
-  server.get = get;
-  const stale = editedDraft(3000, "X");
-  session.setItem(WIZARD_SESSION_KEY, stale.values[WIZARD_SESSION_KEY]);
-  assert.equal(await sync.saveSetupDraft(stale, server), false);
-  sameSetup(localDraft(), stale);
-
-  // The first tab reloads with no pagehide.
-  sync.resetSetupDraftSyncForTests();
-  session.items = firstTab;
-  await sync.loadSetupDraft("a", server);
-  assert.deepEqual(server.stored, sync.toServerDraft(theirs));
-  assert.equal(localDraft(), null);
-  const later = editedDraft(4000, "Z2");
-  session.setItem(WIZARD_SESSION_KEY, later.values[WIZARD_SESSION_KEY]);
-  assert.equal(await sync.saveSetupDraft(later, server), true);
-  assert.deepEqual(server.stored, sync.toServerDraft(later));
+test("a reload with no draft read or saved yet keeps the server's fields the page did not change", async () => {
+  const server = new FakeServer();
+  const sync = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-a");
+  const blank = initialWizardV2State();
+  assert.equal(await sync.load(), null);
+  // Another writer saves the chat's first draft.
+  await new ChatDraftSync(server, "chat-1", ACCOUNT, "agent").save(named(blank, "agent's setup"));
+  assert.equal((await sync.reload(blank, blank))?.task.objective, "agent's setup");
 });
 
-test("a reload of the winning tab with no pagehide does not send a stale tab's refused copy", async () => {
-  reset();
-  const server = fakeServer(null);
-  assert.equal(await sync.loadSetupDraft("a", server), null);
-  const x = editedDraft(1000, "X");
-  session.setItem(WIZARD_SESSION_KEY, x.values[WIZARD_SESSION_KEY]);
-  assert.equal(await sync.saveSetupDraft(x, server), true);
-  const tabA = new Map(session.items);
-
-  // Tab C opens the setup, continues it and saves over it.
-  sync.resetSetupDraftSyncForTests();
-  session.items = new Map();
-  assert.ok(await sync.loadSetupDraft("a", server));
-  const y = editedDraft(2000, "Y");
-  session.setItem(WIZARD_SESSION_KEY, y.values[WIZARD_SESSION_KEY]);
-  assert.equal(await sync.saveSetupDraft(y, server), true);
-  const tabC = new Map(session.items);
-
-  // Tab A reloads, edits, and its save is refused.
-  sync.resetSetupDraftSyncForTests();
-  session.items = tabA;
-  await sync.loadSetupDraft("a", server);
-  assert.deepEqual(server.stored, sync.toServerDraft(y));
-  const x2 = editedDraft(3000, "X2");
-  session.setItem(WIZARD_SESSION_KEY, x2.values[WIZARD_SESSION_KEY]);
-  assert.equal(await sync.saveSetupDraft(x2, server), false);
-  sameSetup(localDraft(), x2);
-
-  // Tab C reloads with no pagehide (discard, crash or a reopened tab).
-  sync.resetSetupDraftSyncForTests();
-  session.items = tabC;
-  await sync.loadSetupDraft("a", server);
-  assert.deepEqual(server.stored, sync.toServerDraft(y));
-  assert.equal(localDraft(), null);
-});
-
-test("a stale tab that closes before its leave save is refused does not replace the winning tab's setup", async () => {
-  reset();
-  const server = fakeServer(null);
-  await sync.loadSetupDraft("a", server);
-  const x = editedDraft(1000, "X");
-  session.setItem(WIZARD_SESSION_KEY, x.values[WIZARD_SESSION_KEY]);
-  await sync.saveSetupDraft(x, server);
-  const tabA = new Map(session.items);
-  sync.resetSetupDraftSyncForTests();
-  session.items = new Map();
-  await sync.loadSetupDraft("a", server);
-  const y = editedDraft(2000, "Y");
-  session.setItem(WIZARD_SESSION_KEY, y.values[WIZARD_SESSION_KEY]);
-  await sync.saveSetupDraft(y, server);
-  const tabC = new Map(session.items);
-  sync.resetSetupDraftSyncForTests();
-  session.items = tabA;
-  await sync.loadSetupDraft("a", server);
-  const x2 = editedDraft(3000, "X2");
-  session.setItem(WIZARD_SESSION_KEY, x2.values[WIZARD_SESSION_KEY]);
-  const put = server.put;
-  server.put = async (...args: Parameters<typeof put>) => {
-    await put(...args);
-    throw new Error("page closed");
-  };
-  await sync.saveSetupDraft(x2, server, true);
-  server.put = put;
-  sync.resetSetupDraftSyncForTests();
-  session.items = tabC;
-  await sync.loadSetupDraft("a", server);
-  assert.deepEqual(server.stored, sync.toServerDraft(y));
-});
-
-test("after a failed load on a deleted slot, saves land and the setup survives leaving", async () => {
-  reset();
-  const server = fakeServer();
-  // The user saved once and then submitted, so a delete left the slot at revision 2.
-  server.stored = null;
-  server.revision = 2;
-  server.fail = true;
-  assert.equal(await sync.loadSetupDraft("a", server), null);
-  server.fail = false;
-  const saves: boolean[] = [];
-  for (let i = 1; i <= 3; i += 1) {
-    saves.push(await sync.saveSetupDraft(editedDraft(1000 + i, `s${i}`), server));
-  }
-  assert.deepEqual(saves, [true, true, true]);
-  const left = editedDraft(2000, "left");
-  await sync.saveSetupDraft(left, server, true);
-  // In-app navigation drops the tab's session and opens a new page.
-  session.items.clear();
-  sync.resetSetupDraftSyncForTests();
-  const back = await sync.loadSetupDraft("a", server);
-  assert.equal(back?.values[WIZARD_SESSION_KEY], left.values[WIZARD_SESSION_KEY]);
-});
-
-test("after a failed load, a newer setup from another device is not overwritten", async () => {
-  reset();
-  const server = fakeServer();
-  server.stored = null;
-  server.revision = 2;
-  server.fail = true;
-  assert.equal(await sync.loadSetupDraft("a", server), null);
-  server.fail = false;
-  const other = sync.toServerDraft(editedDraft(900, "other-device"));
-  server.elsewhere(other);
-  assert.equal(await sync.saveSetupDraft(editedDraft(1001, "mine"), server), false);
-  assert.deepEqual(server.stored, other);
-});
-
-test("a page whose load failed can save over a delete from another device", async () => {
-  reset();
-  const server = fakeServer(sync.toServerDraft(editedDraft(800, "first")));
-  server.fail = true;
-  assert.equal(await sync.loadSetupDraft("a", server), null);
-  server.fail = false;
-  // Accepted behavior: the page never read the deleted setup, so its own setup is kept.
-  await server.delete(server.revision);
-  const mine = editedDraft(1001, "mine");
-  assert.equal(await sync.saveSetupDraft(mine, server), true);
-  assert.deepEqual(server.stored, sync.toServerDraft(mine));
-});
-
-test("N6: a reloaded stale tab keeps another setup saved elsewhere on load, leave and submit", async () => {
-  reset();
-  const mine = editedDraft(1000, "A");
-  const server = fakeServer(sync.toServerDraft(mine));
-  session.setItem(WIZARD_SESSION_KEY, mine.values[WIZARD_SESSION_KEY]);
-  await sync.loadSetupDraft("a", server);
-  const other = sync.toServerDraft(editedDraft(fast, "X"));
-  server.elsewhere(other);
-  const edit = editedDraft(2000, "A2");
-  session.setItem(WIZARD_SESSION_KEY, edit.values[WIZARD_SESSION_KEY]);
-  assert.equal(await sync.saveSetupDraft(edit, server, true), false);
-  sync.resetSetupDraftSyncForTests();
-  await sync.loadSetupDraft("a", server);
-  assert.deepEqual(server.stored, other);
-  assert.equal(await sync.saveSetupDraft(editedDraft(3000, "A3"), server, true), false);
-  assert.deepEqual(server.stored, other);
-  await sync.deleteSetupDraft("a", server);
-  assert.deepEqual(server.stored, other);
-});
-
-test("N6: a stale tab's edit does not bring back another setup that was submitted", async () => {
-  reset();
-  const server = fakeServer(sync.toServerDraft(draft(1000)));
-  await sync.loadSetupDraft("a", server);
-  server.elsewhere(sync.toServerDraft(editedDraft(fast, "X")));
-  server.elsewhere(null);
-  assert.equal(await sync.saveSetupDraft(editedDraft(2000, "B"), server), false);
-  assert.equal(server.stored, null);
-});
-
-test("N6: a delete from a fast-clock device does not lose a later edit here", async () => {
-  reset();
-  const server = fakeServer(sync.toServerDraft(draft(1000)));
-  await sync.loadSetupDraft("a", server);
-  server.elsewhere(null);
-  const edit = editedDraft(2000, "B");
-  assert.equal(await sync.saveSetupDraft(edit, server, true), true);
-  assert.deepEqual(server.stored, sync.toServerDraft(edit));
-});
-
-test("N6: a delete does not remove a draft another device saved after this page read", async () => {
-  reset();
-  const server = fakeServer(sync.toServerDraft(draft(fast)));
-  await sync.loadSetupDraft("a", server);
-  const other = sync.toServerDraft(editedDraft(1000, "B"));
-  server.elsewhere(other);
-  await sync.deleteSetupDraft("a", server);
-  assert.deepEqual(server.stored, other);
-  assert.equal(local.getItem(pendingKey), null);
-});
-
-test("a delete made stale by a write of the same setup goes once more", async () => {
-  reset();
-  const server = fakeServer(sync.toServerDraft(draft(1000)));
-  await sync.loadSetupDraft("a", server);
-  server.elsewhere(sync.toServerDraft(draft(5000)));
-  await sync.deleteSetupDraft("a", server);
-  assert.deepEqual(server.calls, ["get", "delete", "delete"]);
-  assert.equal(server.stored, null);
-  assert.equal(local.getItem(pendingKey), null);
-});
-
-test("N6: a save the server refuses twice stays in this browser", async () => {
-  reset();
-  const server = fakeServer();
-  server.put = async () => {
-    server.calls.push("put");
-    server.elsewhere(null);
-    return server.slot(false);
-  };
-  assert.equal(await sync.saveSetupDraft(draft(), server), false);
-  assert.deepEqual(server.calls, ["put", "put"]);
-  assert.equal(localDraft()?.leftAt, 1000);
-});
-
-test("an unchanged setup is not sent again, not even on leave", async () => {
-  reset();
-  const server = fakeServer();
-  assert.equal(await sync.saveSetupDraft(draft(1000), server), true);
-  assert.equal(await sync.saveSetupDraft(draft(2000), server, true), true);
-  assert.deepEqual(server.calls, ["put"]);
-  assert.equal(localDraft(), null);
-});
-
-// Postgres JSONB returns object keys sorted by length, then bytes.
-function jsonbOrder(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(jsonbOrder);
-  if (!value || typeof value !== "object") return value;
-  const keys = Object.keys(value).sort(
-    (a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0),
-  );
-  return Object.fromEntries(
-    keys.map((key) => [key, jsonbOrder((value as Record<string, unknown>)[key])]),
-  );
-}
-
-test("a setup read back with JSONB key order is still the same setup", async () => {
-  reset();
-  const ordered = (leftAt: number) => {
-    const setup = draft(leftAt);
-    const message = { role: "user", content: "hi", id: "m1" };
-    setup.values[SETUP_CHAT_KEY] = JSON.stringify({ ...chat, messages: [message] });
-    return setup;
-  };
-  const server = fakeServer(jsonbOrder(sync.toServerDraft(ordered(1000))) as Body);
-  await sync.loadSetupDraft("a", server);
-  assert.equal(await sync.saveSetupDraft(ordered(2000), server, true), true);
-  assert.deepEqual(server.calls, ["get"], "an idle leave sends nothing");
-  await sync.deleteSetupDraft("a", server);
-  assert.equal(server.stored, null, "the submitted setup leaves the server");
-});
-
-test("an idle tab's leave sends nothing, so another device's edit stays", async () => {
-  reset();
-  const server = fakeServer(sync.toServerDraft(draft(1000)));
-  await sync.loadSetupDraft("a", server);
-  const other = sync.toServerDraft(editedDraft(5000, "B"));
-  server.elsewhere(other);
-  assert.equal(await sync.saveSetupDraft(draft(6000), server, true), true);
-  assert.deepEqual(server.calls, ["get"]);
-  assert.deepEqual(server.stored, other);
-  assert.equal(localDraft(), null);
-});
-
-test("an idle tab's leave sends nothing, so another tab's delete stays", async () => {
-  reset();
-  const server = fakeServer(sync.toServerDraft(draft(1000)));
-  await sync.loadSetupDraft("a", server);
-  server.elsewhere(null);
-  await sync.saveSetupDraft(draft(6000), server, true);
-  assert.equal(server.stored, null);
-  assert.equal(localDraft(), null);
-});
-
-const otherTab = await import(new URL("./setup-draft-sync.ts?tab2", import.meta.url).href);
-
-test("R1: an idle tab closes, then another tab submits; the setup stays gone", async () => {
-  reset();
-  otherTab.resetSetupDraftSyncForTests();
-  const server = fakeServer(sync.toServerDraft(editedDraft(1000, "model")));
-  assert.ok(await sync.loadSetupDraft("a", server));
-  assert.ok(await otherTab.loadSetupDraft("a", server));
-  await sync.saveSetupDraft(editedDraft(2000, "model"), server, true);
-  await otherTab.deleteSetupDraft("a", server);
-  sync.resetSetupDraftSyncForTests();
-  assert.equal(await sync.loadSetupDraft("a", server), null);
-  assert.equal(server.stored, null);
-});
-
-test("a reload of an idle tab does not put its setup over a later edit elsewhere", async () => {
-  reset();
-  const server = fakeServer(sync.toServerDraft(editedDraft(1000, "X")));
-  await sync.loadSetupDraft("a", server);
-  const other = sync.toServerDraft(editedDraft(2000, "Y"));
-  server.elsewhere(other);
-  session.setItem(WIZARD_SESSION_KEY, editedDraft(1000, "X").values[WIZARD_SESSION_KEY]);
-  sync.resetSetupDraftSyncForTests();
-  await sync.loadSetupDraft("a", server);
-  assert.equal(await sync.saveSetupDraft(editedDraft(3000, "X"), server, true), true);
-  assert.deepEqual(server.calls, ["get", "get"]);
-  assert.deepEqual(server.stored, other);
-
-  // An edit in the stale tab stays in this browser; the later setup stays on the server.
-  assert.equal(await sync.saveSetupDraft(editedDraft(4000, "Z"), server), false);
-  assert.deepEqual(server.stored, other);
-});
-
-test("a new page without the tab's setup takes the server's draft", async () => {
-  reset();
-  const server = fakeServer(sync.toServerDraft(editedDraft(1000, "X")));
-  await sync.loadSetupDraft("a", server);
-  server.elsewhere(sync.toServerDraft(editedDraft(2000, "Y")));
-  sync.resetSetupDraftSyncForTests();
-  await sync.loadSetupDraft("a", server);
-  await sync.saveSetupDraft(editedDraft(3000, "X"), server, true);
-  assert.deepEqual(server.stored, sync.toServerDraft(editedDraft(3000, "X")));
-});
-
-test("an edit undone after a save is still an edit the server never took", async () => {
-  reset();
-  const server = fakeServer(sync.toServerDraft(draft(1000)));
-  await sync.loadSetupDraft("a", server);
-  assert.equal(await sync.saveSetupDraft(editedDraft(2000, "B"), server), true);
-  server.elsewhere(sync.toServerDraft(editedDraft(2500, "B")));
-  assert.equal(await sync.saveSetupDraft(draft(4000), server, true), true);
-  assert.deepEqual(server.stored, sync.toServerDraft(draft(4000)));
-});
-
-// The tab closes on a page hide: the keepalive save lands, but the page is gone
-// before the answer, so the browser copy stays. A new page then opens.
-async function closeTab(server: ReturnType<typeof fakeServer>, setup: ReturnType<typeof draft>) {
-  const put = server.put;
-  server.put = async (...args: Parameters<typeof put>) => {
-    await put(...args);
-    throw new Error("page closed");
-  };
-  await sync.saveSetupDraft(setup, server, true);
-  server.put = put;
-  sync.resetSetupDraftSyncForTests();
-}
-
-test("F1a: a setup submitted on another device does not come back from a closed tab's copy", async () => {
-  reset();
-  const server = fakeServer();
-  await sync.loadSetupDraft("a", server);
-  await closeTab(server, editedDraft(1000, "task"));
-  assert.ok(localDraft(), "the copy stays after the tab closes");
-  server.elsewhere(sync.toServerDraft(editedDraft(2000, "check")));
-  await server.delete(server.revision);
-  assert.equal(await sync.loadSetupDraft("a", server), null);
-  assert.equal(server.stored, null);
-  assert.equal(localDraft(), null);
-});
-
-test("F1b: a closed tab's copy whose save landed does not undo a later edit elsewhere", async () => {
-  reset();
-  const server = fakeServer();
-  await sync.loadSetupDraft("a", server);
-  await closeTab(server, editedDraft(1000, "task"));
-  const other = sync.toServerDraft(editedDraft(2000, "check"));
-  server.elsewhere(other);
-  assert.deepEqual(await sync.loadSetupDraft("a", server), sync.fromServerDraft("a", other));
-  assert.deepEqual(server.stored, other);
-  assert.equal(localDraft(), null);
-});
-
-test("F1c: a copy kept after a failed save does not come back after a submit elsewhere", async () => {
-  reset();
-  const server = fakeServer();
-  server.fail = true;
-  await sync.saveSetupDraft(editedDraft(1000, "task"), server);
-  assert.ok(localDraft());
-  server.fail = false;
-  server.elsewhere(sync.toServerDraft(editedDraft(2000, "check")));
-  await server.delete(server.revision);
-  sync.resetSetupDraftSyncForTests();
-  assert.equal(await sync.loadSetupDraft("a", server), null);
-  assert.equal(server.stored, null);
-});
-
-test("F1d: Start new in one tab, then an idle tab closes: the setup stays gone", async () => {
-  reset();
-  const server = fakeServer(sync.toServerDraft(editedDraft(1000, "task")));
-  await sync.loadSetupDraft("a", server);
-  await server.delete(server.revision);
-  await closeTab(server, editedDraft(1000, "task"));
-  assert.equal(localDraft(), null, "an unchanged setup keeps no copy");
-  assert.equal(await sync.loadSetupDraft("a", server), null);
-  assert.equal(server.stored, null);
-});
-
-test("a closed tab's copy whose save never landed does not replace a later setup elsewhere", async () => {
-  reset();
-  const server = fakeServer();
-  await sync.loadSetupDraft("a", server);
-  const put = server.put;
-  server.put = async () => {
-    throw new Error("page closed");
-  };
-  const mine = editedDraft(1000, "task");
-  await sync.saveSetupDraft(mine, server, true);
-  server.put = put;
-  sync.resetSetupDraftSyncForTests();
-  server.elsewhere(sync.toServerDraft(editedDraft(2000, "check")));
-  assert.deepEqual(await sync.loadSetupDraft("a", server), editedDraft(2000, "check"));
-  assert.deepEqual(server.stored, sync.toServerDraft(editedDraft(2000, "check")));
-  assert.equal(localDraft(), null);
-});
-
-test("a copy of an edit made after a delete this page read survives that delete", async () => {
-  reset();
-  const server = fakeServer(sync.toServerDraft(draft(1000)));
-  await sync.loadSetupDraft("a", server);
-  server.elsewhere(null);
-  await sync.saveSetupDraft(editedDraft(2000, "B"), server); // refused, learns the delete
-  server.fail = true;
-  await sync.saveSetupDraft(editedDraft(3000, "C"), server);
-  server.fail = false;
-  sync.resetSetupDraftSyncForTests();
-  assert.deepEqual(await sync.loadSetupDraft("a", server), editedDraft(3000, "C"));
-});
-
-test("R2b: a closed tab's landed copy does not undo edits from many later pages", async () => {
-  reset();
-  const server = fakeServer();
-  await sync.loadSetupDraft("a", server);
-  await closeTab(server, editedDraft(1000, "old-on-A"));
-  assert.ok(localDraft(), "device A keeps its copy");
-  const deviceA = (globalThis as { window: { localStorage: unknown } }).window;
-  deviceA.localStorage = new MemoryStorage();
-  for (let i = 0; i <= KEPT_WRITERS; i++) {
-    sync.resetSetupDraftSyncForTests();
-    await sync.loadSetupDraft("a", server);
-    await sync.saveSetupDraft(editedDraft(2000 + i, `new-on-B-${i}`), server, true);
-  }
-  deviceA.localStorage = local;
-  const latest = server.stored;
-  sync.resetSetupDraftSyncForTests();
-  await sync.loadSetupDraft("a", server);
-  assert.deepEqual(server.stored, latest);
-  assert.equal(localDraft(), null);
-});
-
-test("a reloaded tab that empties its setup keeps a later draft from elsewhere", async () => {
-  reset();
-  const server = fakeServer(sync.toServerDraft(editedDraft(1000, "X")));
-  await sync.loadSetupDraft("a", server);
-  const other = sync.toServerDraft(editedDraft(2000, "Y"));
-  server.elsewhere(other);
-  session.setItem(WIZARD_SESSION_KEY, editedDraft(1000, "X").values[WIZARD_SESSION_KEY]);
-  sync.resetSetupDraftSyncForTests();
-  await sync.loadSetupDraft("a", server);
-  await sync.deleteSetupDraft("a", server);
-  assert.deepEqual(server.stored, other);
-});
-
-test("a reload after a landed leave save does not put the idle tab over a later edit", async () => {
-  reset();
-  const server = fakeServer(sync.toServerDraft(editedDraft(1000, "X")));
-  await sync.loadSetupDraft("a", server);
-  const mine = editedDraft(2000, "A-edit");
-  session.setItem(WIZARD_SESSION_KEY, mine.values[WIZARD_SESSION_KEY]);
-  await closeTab(server, mine);
-  const other = sync.toServerDraft(editedDraft(3000, "B"));
-  server.elsewhere(other);
-  await sync.loadSetupDraft("a", server);
-  await sync.saveSetupDraft(editedDraft(4000, "A-edit"), server, true);
-  assert.deepEqual(server.stored, other);
-  // A new edit in the stale tab does not replace the later setup either.
-  assert.equal(await sync.saveSetupDraft(editedDraft(5000, "A-edit-2"), server), false);
-  assert.deepEqual(server.stored, other);
-});
-
-test("a reloaded tab whose leave copy lost its chat still removes its setup on submit", async () => {
-  reset();
-  const server = fakeServer(sync.toServerDraft(editedDraft(1000, "X")));
-  await sync.loadSetupDraft("a", server);
-  const mine = editedDraft(2000, "A-edit");
-  mine.values[SETUP_CHAT_KEY] = JSON.stringify({
-    ...chat,
-    messages: [{ role: "user", content: "x".repeat(2000) }],
+/** A browser window with its own sessionStorage, as a tab has. */
+function fakeTab(storage = new Map<string, string>()) {
+  return Object.assign(new EventTarget(), {
+    storage,
+    sessionStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => void storage.set(key, value),
+      removeItem: (key: string) => void storage.delete(key),
+    },
   });
-  session.setItem(WIZARD_SESSION_KEY, mine.values[WIZARD_SESSION_KEY]);
-  local.full = true;
-  local.limit = 450;
-  await closeTab(server, mine);
-  local.full = false;
-  assert.deepEqual(server.stored, sync.toServerDraft(mine));
-  assert.equal(localDraft()?.values[SETUP_CHAT_KEY], undefined);
-  await sync.loadSetupDraft("a", server);
-  await sync.deleteSetupDraft("a", server);
-  assert.equal(server.stored, null);
-});
-
-test("a reloaded idle tab does not put its old chat over a chat-only edit elsewhere", async () => {
-  reset();
-  const mine = editedDraft(1000, "X");
-  const server = fakeServer(sync.toServerDraft(mine));
-  await sync.loadSetupDraft("a", server);
-  const theirs = editedDraft(2000, "X");
-  theirs.values[SETUP_CHAT_KEY] = JSON.stringify({
-    ...chat,
-    messages: [...chat.messages, { role: "user", content: "more" }],
-  });
-  server.elsewhere(sync.toServerDraft(theirs));
-  session.setItem(WIZARD_SESSION_KEY, mine.values[WIZARD_SESSION_KEY]);
-  sync.resetSetupDraftSyncForTests();
-  await sync.loadSetupDraft("a", server);
-  await sync.saveSetupDraft(editedDraft(3000, "X"), server, true);
-  assert.deepEqual(server.stored, sync.toServerDraft(theirs));
-  await sync.deleteSetupDraft("a", server);
-  assert.equal(server.stored, null);
-});
-
-// Another tab's leave save fails, so its copy stays in this browser.
-async function closeUnlanded(
-  server: ReturnType<typeof fakeServer>,
-  setup: ReturnType<typeof draft>,
-) {
-  const put = server.put;
-  server.put = async () => {
-    throw new Error("page closed");
-  };
-  await sync.saveSetupDraft(setup, server, true);
-  server.put = put;
 }
 
-test("a reloaded tab that sends another tab's copy keeps that setup on leave and submit", async () => {
-  for (const finish of ["leave", "submit"]) {
-    reset();
-    const mine = editedDraft(1000, "B");
-    const server = fakeServer(sync.toServerDraft(mine));
-    session.setItem(WIZARD_SESSION_KEY, mine.values[WIZARD_SESSION_KEY]);
-    await sync.loadSetupDraft("a", server);
-    sync.resetSetupDraftSyncForTests();
-    const theirs = editedDraft(2000, "A");
-    await closeUnlanded(server, theirs);
-    sync.resetSetupDraftSyncForTests();
-    await sync.loadSetupDraft("a", server);
-    assert.deepEqual(server.stored, sync.toServerDraft(theirs));
-    if (finish === "leave") await sync.saveSetupDraft(editedDraft(3000, "B"), server, true);
-    else await sync.deleteSetupDraft("a", server);
-    assert.deepEqual(server.stored, sync.toServerDraft(theirs), finish);
-  }
-});
+/** A fresh copy of the module, as a new page in the tab loads it. */
+let pages = 0;
+async function loadPage(tab: ReturnType<typeof fakeTab>) {
+  Object.assign(globalThis, { window: tab });
+  pages += 1;
+  return (await import(
+    `${new URL("./setup-draft-sync.ts", import.meta.url).href}?page=${pages}`
+  )) as typeof import("./setup-draft-sync.ts");
+}
 
-test("a copy refused because another setup came between the load's read and save does not replace it", async () => {
-  for (const finish of ["submit", "leave", "fresh submit"]) {
-    reset();
-    const mine = editedDraft(1000, "B");
-    const server = fakeServer(sync.toServerDraft(mine));
-    if (finish !== "fresh submit") {
-      session.setItem(WIZARD_SESSION_KEY, mine.values[WIZARD_SESSION_KEY]);
+async function newPage(tab: ReturnType<typeof fakeTab>) {
+  return (await loadPage(tab)).tabWriterId();
+}
+
+test("a reloaded page counts its saves on from the last page's, so its lost save is no conflict", async () => {
+  const before = (globalThis as { window?: unknown }).window;
+  try {
+    const server = new FakeServer();
+    const blank = initialWizardV2State("guided");
+    const tab = fakeTab();
+    const first = await loadPage(tab);
+    const id = first.tabWriterId();
+    const old = new first.ChatDraftSync(server, "chat-1", ACCOUNT, id);
+    for (const objective of ["a", "b", "c"]) {
+      assert.equal(await old.save(named(blank, objective)), "saved");
     }
-    await sync.loadSetupDraft("a", server);
-    const copy = editedDraft(1500, "B2");
-    await closeUnlanded(server, copy);
-    sync.resetSetupDraftSyncForTests();
-    const get = server.get;
-    server.get = async (signal) => {
-      const slot = await get(signal);
-      server.elsewhere(sync.toServerDraft(editedDraft(2000, "Y")));
-      return slot;
-    };
-    await sync.loadSetupDraft("a", server);
-    server.get = get;
-    const other = sync.toServerDraft(editedDraft(2000, "Y"));
-    assert.deepEqual(server.stored, other, finish);
-    if (finish === "leave") await sync.saveSetupDraft(editedDraft(3000, "B"), server, true);
-    else await sync.deleteSetupDraft("a", server);
-    // A fresh page shows the other setup, so its submit removes it.
-    assert.deepEqual(server.stored, finish === "fresh submit" ? null : other, finish);
+    tab.dispatchEvent(new Event("pagehide"));
+    const second = await loadPage(fakeTab(tab.storage));
+    assert.equal(second.tabWriterId(), id);
+    const sync = new second.ChatDraftSync(server, "chat-1", ACCOUNT, id);
+    await sync.load();
+    // The save lands, but the page never hears back.
+    server.loseNextAnswer = true;
+    assert.equal(await sync.save(named(blank, "lost")), "failed");
+    assert.equal(await sync.save(named(blank, "next")), "saved");
+    assert.equal(sync.stale, false);
+  } finally {
+    Object.assign(globalThis, { window: before });
   }
 });
 
-test("a reloaded stale tab's edit, left before its answer, does not replace the later setup", async () => {
-  reset();
-  const mine = editedDraft(1000, "task");
-  const server = fakeServer(sync.toServerDraft(mine));
-  await sync.loadSetupDraft("a", server);
-  server.elsewhere(sync.toServerDraft(editedDraft(2000, "other")));
-  sync.resetSetupDraftSyncForTests();
-  session.setItem(WIZARD_SESSION_KEY, mine.values[WIZARD_SESSION_KEY]);
-  await sync.loadSetupDraft("a", server);
-  const edited = editedDraft(3000, "inputs");
-  session.setItem(WIZARD_SESSION_KEY, edited.values[WIZARD_SESSION_KEY]);
-  const put = server.put;
-  server.put = async () => {
-    throw new Error("page closed");
+test("a tab keeps its writer id across a reload, and a duplicated tab makes its own", async () => {
+  const before = (globalThis as { window?: unknown }).window;
+  try {
+    const tab = fakeTab();
+    const id = await newPage(tab);
+    assert.match(id, /^page-[A-Za-z0-9_-]+$/);
+    // A tab duplicated while the page lives copies a storage with no id.
+    const duplicate = fakeTab(new Map(tab.storage));
+    assert.notEqual(await newPage(duplicate), id);
+    // The page closes for a reload; the next page in the tab reads the id back.
+    tab.dispatchEvent(new Event("pagehide"));
+    assert.equal(await newPage(fakeTab(tab.storage)), id);
+    // A duplicate of the reloaded tab finds no id again.
+    assert.notEqual(await newPage(fakeTab(new Map(tab.storage))), id);
+  } finally {
+    Object.assign(globalThis, { window: before });
+  }
+});
+
+test("a page back from the back-forward cache takes its id out of storage again", async () => {
+  const before = (globalThis as { window?: unknown }).window;
+  try {
+    const tab = fakeTab();
+    const id = await newPage(tab);
+    tab.dispatchEvent(new Event("pagehide"));
+    tab.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+    assert.notEqual(await newPage(fakeTab(new Map(tab.storage))), id);
+  } finally {
+    Object.assign(globalThis, { window: before });
+  }
+});
+
+test("the agent's setup takes the user's level, scorer-run cap and engine", () => {
+  const agent = initialWizardV2State("expert");
+  const next = withAgentDraftPrefs(agent, {
+    level: "standard",
+    maxRuns: 40,
+    engine: "gepa",
+    catalog: null,
+    screenLimit: { maxCostCents: 500, seen: true },
+  });
+  assert.equal(next.level, "standard");
+  assert.equal(next.optimizer.budget.max_scorer_runs, 40);
+  assert.equal(next.optimizer.choice, "gepa");
+  // A cap or an engine the agent set stays; a level that did not load yet changes nothing.
+  const set = {
+    ...agent,
+    optimizer: {
+      ...agent.optimizer,
+      choice: "best_of_n" as const,
+      budget: { ...agent.optimizer.budget, max_scorer_runs: 7 },
+    },
   };
-  await sync.saveSetupDraft(edited, server, true);
+  const kept = withAgentDraftPrefs(set, {
+    level: null,
+    maxRuns: 40,
+    engine: "gepa",
+    catalog: null,
+    screenLimit: { maxCostCents: 500, seen: true },
+  });
+  assert.equal(kept.level, "expert");
+  assert.equal(kept.optimizer.budget.max_scorer_runs, 7);
+  assert.equal(kept.optimizer.choice, "best_of_n");
+});
+
+/** A catalog for single-case runs in which only the given engines are available. */
+function catalogOf(available: readonly string[]): OptimizerCatalogResponse {
+  const option = (id: OptimizerChoice) => ({
+    id,
+    family: id === "auto" ? ("auto" as const) : ("blackbox" as const),
+    available: available.includes(id),
+    needs_reflection_model: true,
+    uses_feedback: false,
+    supports_iteration_limit: true,
+    native_proposer: false,
+  });
+  return {
+    data_mode: "single",
+    run_entry: "run.py",
+    metric_signature: "",
+    default: "auto",
+    options: (["auto", "gepa", "best_of_n"] as const).map(option),
+    auto_resolves_to: [],
+    sandbox_available: true,
+  };
+}
+
+test("the agent's own setup decides whether Guided keeps the Optimizer step", () => {
+  const agent = {
+    ...initialWizardV2State("expert"),
+    step: "optimizer" as const,
+    inputs: { ...initialWizardV2State("expert").inputs, mode: "single" as const },
+  };
+  const prefs = {
+    level: "guided" as const,
+    maxRuns: null,
+    engine: "auto" as const,
+    catalog: catalogOf(["auto", "gepa"]),
+    screenLimit: { maxCostCents: 500, seen: true },
+  };
+  // The agent's setup has no reflection model: its Optimizer step is blocked.
+  assert.equal(withAgentDraftPrefs(agent, prefs).step, "optimizer");
+  const ready = {
+    ...agent,
+    optimizer: { ...agent.optimizer, reflectionModel: { name: "model-x" } },
+  };
+  assert.notEqual(withAgentDraftPrefs(ready, prefs).step, "optimizer");
+  // A spending limit that the agent's setup cleared keeps the step too (SKY-450).
+  const cleared = {
+    ...ready,
+    optimizer: { ...ready.optimizer, maxCostCents: null, budgetUncapped: false, limitSet: true },
+  };
+  const emptyScreen = { ...prefs, screenLimit: { maxCostCents: null, seen: true } };
+  assert.equal(withAgentDraftPrefs(cleared, emptyScreen).step, "optimizer");
+});
+
+test("a capped agent setup with no limit keeps the screen's limit, as the screen judges it", () => {
+  const base = initialWizardV2State("expert");
+  const agent = {
+    ...base,
+    step: "optimizer" as const,
+    furthestStep: "metric" as const,
+    inputs: { ...base.inputs, mode: "single" as const },
+    optimizer: {
+      ...base.optimizer,
+      reflectionModel: { name: "model-x" },
+      maxCostCents: null,
+      budgetUncapped: false,
+    },
+  };
+  const prefs = {
+    level: "guided" as const,
+    maxRuns: null,
+    engine: "auto" as const,
+    catalog: catalogOf(["auto"]),
+    screenLimit: { maxCostCents: 500, seen: true },
+  };
+  // restoreSavedLimit keeps the screen's 500, so the screen sees no cleared limit.
+  assert.notEqual(withAgentDraftPrefs(agent, prefs).step, "optimizer");
+  // With no limit on the screen either, the limit is cleared, and the step stays.
+  const empty = { ...prefs, screenLimit: { maxCostCents: null, seen: true } };
+  assert.equal(withAgentDraftPrefs(agent, empty).step, "optimizer");
+  // "No limit" in the draft is never a cleared limit.
+  const uncapped = { ...agent, optimizer: { ...agent.optimizer, budgetUncapped: true } };
+  assert.notEqual(withAgentDraftPrefs(uncapped, empty).step, "optimizer");
+});
+
+test("the limit check lays out the user's Guided steps, not the agent's level", () => {
+  const base = initialWizardV2State("expert");
+  const agent = {
+    ...base,
+    step: "optimizer" as const,
+    furthestStep: "metric" as const,
+    inputs: { ...base.inputs, mode: "single" as const },
+    optimizer: {
+      ...base.optimizer,
+      reflectionModel: { name: "model-x" },
+      maxCostCents: null,
+      budgetUncapped: false,
+    },
+  };
+  const prefs = {
+    level: "guided" as const,
+    maxRuns: null,
+    engine: "auto" as const,
+    catalog: catalogOf(["auto"]),
+    screenLimit: { maxCostCents: null, seen: false },
+  };
+  // Guided hides a ready Optimizer step, so the step is not "past" it, and no limit was cleared.
+  assert.notEqual(withAgentDraftPrefs(agent, prefs).step, "optimizer");
+});
+
+test("an engine the catalog marks unavailable, or no catalog yet, keeps the Optimizer step", () => {
+  const base = initialWizardV2State("expert");
+  const agent = {
+    ...base,
+    step: "optimizer" as const,
+    inputs: { ...base.inputs, mode: "single" as const },
+    optimizer: { ...base.optimizer, choice: "gepa" as const, reflectionModel: { name: "model-x" } },
+  };
+  const prefs = {
+    level: "guided" as const,
+    maxRuns: null,
+    engine: "auto" as const,
+    catalog: catalogOf(["auto", "gepa"]),
+    screenLimit: { maxCostCents: 500, seen: true },
+  };
+  assert.notEqual(withAgentDraftPrefs(agent, prefs).step, "optimizer");
+  const unavailable = { ...prefs, catalog: catalogOf(["auto"]) };
+  assert.equal(withAgentDraftPrefs(agent, unavailable).step, "optimizer");
+  // The catalog did not load yet, so the page cannot tell that the engine is available.
+  assert.equal(withAgentDraftPrefs(agent, { ...prefs, catalog: null }).step, "optimizer");
+  const otherMode = {
+    ...prefs,
+    catalog: { ...catalogOf(["auto", "gepa"]), data_mode: "dataset" as const },
+  };
+  assert.equal(withAgentDraftPrefs(agent, otherMode).step, "optimizer");
+});
+
+test("a closing page's save goes out at once on the revision of the save in flight", async () => {
+  const server = new FakeServer();
+  const sync = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-close");
+  await sync.renew();
+  const put = server.put;
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  server.put = async (...args: Parameters<FakeServer["put"]>) => {
+    const slot = await put(...args);
+    if (args[3].seq === 1) await gate;
+    return slot;
+  };
+  const first = sync.save(named(initialWizardV2State(), "first"));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  sync.sendNow(named(initialWizardV2State(), "on close"));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(
+    (await new ChatDraftSync(server, "chat-1", ACCOUNT).load())?.task.objective,
+    "on close",
+  );
+  release();
+  assert.equal(await first, "saved");
   server.put = put;
-  sync.resetSetupDraftSyncForTests();
-  session.items.clear();
-  const offered = await sync.loadSetupDraft("a", server);
-  const other = editedDraft(2000, "other");
-  assert.equal(offered?.values[WIZARD_SESSION_KEY], other.values[WIZARD_SESSION_KEY]);
-  assert.deepEqual(server.stored, sync.toServerDraft(other));
-});
-
-test("a reloaded tab whose load fails deletes only its own setup on submit", async () => {
-  for (const elsewhere of [true, false]) {
-    reset();
-    const mine = editedDraft(1000, "X");
-    const server = fakeServer(sync.toServerDraft(mine));
-    await sync.loadSetupDraft("a", server);
-    session.setItem(WIZARD_SESSION_KEY, mine.values[WIZARD_SESSION_KEY]);
-    const other = sync.toServerDraft(editedDraft(2000, "Y"));
-    if (elsewhere) server.elsewhere(other);
-    sync.resetSetupDraftSyncForTests();
-    server.fail = true;
-    await sync.loadSetupDraft("a", server);
-    server.fail = false;
-    await sync.deleteSetupDraft("a", server);
-    assert.deepEqual(server.stored, elsewhere ? other : null);
-  }
-});
-
-test("a reloaded tab whose leave save landed unseen and whose load fails still removes its setup on submit", async () => {
-  reset();
-  const synced = editedDraft(1000, "X");
-  const server = fakeServer(sync.toServerDraft(synced));
-  session.setItem(WIZARD_SESSION_KEY, synced.values[WIZARD_SESSION_KEY]);
-  await sync.loadSetupDraft("a", server);
-  const takenBefore = session.getItem("skynet.setup-draft.taken.v1");
-  assert.ok(takenBefore);
-  // The leave save lands, but the page is gone before its answer.
-  const edited = editedDraft(2000, "X2");
-  session.setItem(WIZARD_SESSION_KEY, edited.values[WIZARD_SESSION_KEY]);
-  await sync.saveSetupDraft(edited, server, true);
-  session.setItem("skynet.setup-draft.taken.v1", takenBefore);
-  sync.resetSetupDraftSyncForTests();
-  server.fail = true;
-  await sync.loadSetupDraft("a", server);
-  server.fail = false;
-  local.items.clear();
-  await sync.deleteSetupDraft("a", server);
-  assert.equal(server.stored, null);
+  // The page lives on: its next save adopts its own closing save, with no conflict.
+  assert.equal(await sync.save(named(initialWizardV2State(), "after")), "saved");
+  assert.equal(
+    (await new ChatDraftSync(server, "chat-1", ACCOUNT).load())?.task.objective,
+    "after",
+  );
 });

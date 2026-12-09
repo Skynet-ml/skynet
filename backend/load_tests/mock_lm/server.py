@@ -111,9 +111,7 @@ def _prompt_field_names(messages: list[dict[str, Any]]) -> list[str]:
         marker and the next blank line. Empty when no such marker is
         present (e.g. plain chat without a Predict signature).
     """
-    text = "\n".join(
-        m.get("content", "") if isinstance(m.get("content"), str) else "" for m in messages
-    )
+    text = "\n".join(m.get("content", "") if isinstance(m.get("content"), str) else "" for m in messages)
     marker = "Your output fields are"
     idx = text.find(marker)
     if idx == -1:
@@ -148,9 +146,7 @@ def _completion_content(body: dict[str, Any], prompt_hash: int) -> str:
     if json_fields:
         return json.dumps(dict.fromkeys(json_fields, value))
     messages = body.get("messages") or []
-    prompt_text = "\n".join(
-        m.get("content", "") if isinstance(m.get("content"), str) else "" for m in messages
-    )
+    prompt_text = "\n".join(m.get("content", "") if isinstance(m.get("content"), str) else "" for m in messages)
     chat_mode = bool(_DSPY_CHAT_MARKER_RE.search(prompt_text))
     field_names = _prompt_field_names(messages)
     if chat_mode and field_names:
@@ -208,9 +204,7 @@ async def chat_completions(request: Request) -> JSONResponse:
     body = await request.json()
     model = body.get("model", "mock-model")
     messages = body.get("messages", [])
-    prompt_text = "".join(
-        m.get("content", "") if isinstance(m.get("content"), str) else "" for m in messages
-    )
+    prompt_text = "".join(m.get("content", "") if isinstance(m.get("content"), str) else "" for m in messages)
     canned = _completion_content(body, hash(prompt_text) & 0xFFFFFF)
 
     return JSONResponse(

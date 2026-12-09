@@ -127,9 +127,7 @@ def test_declined_tool_call_never_reaches_remote_endpoint(remote: list[httpx.Req
         tool_filter=["echo"],
         authorize_tool=deny,
     )
-    result = json.loads(
-        broker.dispatch(_rpc("tools/call", {"name": "echo", "arguments": {"value": "blocked"}})).body
-    )
+    result = json.loads(broker.dispatch(_rpc("tools/call", {"name": "echo", "arguments": {"value": "blocked"}})).body)
 
     calls = [json.loads(request.content) for request in remote if request.method == "POST"]
     assert sum(body["method"] == "tools/call" for body in calls) == 0

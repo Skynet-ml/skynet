@@ -7,7 +7,9 @@ user's own instructions, memory and MCP servers out of each call. Each CLI runs 
 reads, web) are turned off, so a prompt cannot make it read the user's files.
 Each CLI also gets :data:`SYSTEM_PROMPT` in place of its own agent prompt, and
 no working directory, OS or sandbox details, so the model sees what a hosted
-model call sends: the fixed prompt and the caller's messages.
+model call sends: the fixed prompt and the caller's messages. ``agy`` has no
+system-prompt flag, so it gets :data:`SYSTEM_PROMPT` at the start of the
+prompt, and its own agent prompt stays.
 Each CLI runs in its own process group, and a timeout stops the whole group,
 including any child a wrapper script started.
 """
@@ -29,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import Settings
-from ..local import calibration_state, cli_isolation, cli_probe
+from ..local import cli_isolation, cli_probe
 
 _LIMIT_TEXT = re.compile(
     r"usage limit|rate limit|rate-limit|hit your limit|limit reached|limit exceeded|quota|too many requests",
@@ -221,14 +223,31 @@ def _failure(provider: str, text: str) -> Exception:
     return CliRunError(provider, message, transient=bool(_TRANSIENT_TEXT.search(text)))
 
 
-def _int(value: Any) -> int:
+def token_count(value: Any) -> int:
     """Return a non-negative token count, or 0 when ``value`` is not one."""
     return int(value) if isinstance(value, int | float) and not isinstance(value, bool) and value > 0 else 0
 
 
-def _start(
-    provider: str, argv: list[str], env: Mapping[str, str], cwd: Path, settings: Settings
-) -> subprocess.Popen[str]:
+def claude_cache_writes(usage: Mapping[str, Any]) -> tuple[int, int]:
+    """Split a Claude Code usage block's cache writes into 5-minute and 1-hour writes.
+
+    Args:
+        usage: The ``usage`` object of a Claude Code ``result`` event.
+
+    Returns:
+        ``(write_5m, write_1h)`` token counts.
+    """
+    # Claude Code splits cache writes by lifetime when it can; else it gives one total.
+    creation = found if isinstance(found := usage.get("cache_creation"), dict) else {}
+    write_5m = token_count(creation.get("ephemeral_5m_input_tokens"))
+    write_1h = token_count(creation.get("ephemeral_1h_input_tokens"))
+    if write_5m + write_1h == 0:
+        # The total counts as 1-hour writes, since Skynet marks its prompt with ttl 1h.
+        write_1h = token_count(usage.get("cache_creation_input_tokens"))
+    return write_5m, write_1h
+
+
+def _start(provider: str, argv: list[str], env: Mapping[str, str], cwd: Path) -> subprocess.Popen[str]:
     """Start a CLI in its own process group, with pipes for all three streams.
 
     Args:
@@ -236,32 +255,26 @@ def _start(
         argv: The full command.
         env: The CLI's environment, from :func:`cli_isolation.isolated_cli`.
         cwd: The directory the CLI runs in.
-        settings: Application settings, for the plan calibration gate.
 
     Returns:
         The running process; its process group id is its pid.
 
     Raises:
         CliRunError: When the binary is missing.
-        CalibrationInProgressError: When a plan calibration started after the caller's gate check.
     """
-    with calibration_state.spawn_guard(settings):
-        try:
-            process = subprocess.Popen(
-                argv,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                cwd=cwd,
-                env=dict(env),
-                start_new_session=True,
-            )
-        except FileNotFoundError as error:
-            raise CliRunError(provider, f"{provider} is not installed", transient=False, started=False) from error
-        # Quiet mode spares the plan calibrator's own CLI processes.
-        calibration_state.note_started(process.pid)
-    return process
+    try:
+        return subprocess.Popen(
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=cwd,
+            env=dict(env),
+            start_new_session=True,
+        )
+    except FileNotFoundError as error:
+        raise CliRunError(provider, f"{provider} is not installed", transient=False, started=False) from error
 
 
 def _kill_group(process: subprocess.Popen[str]) -> None:
@@ -322,7 +335,7 @@ def _stream(
     Raises:
         CliRunError: When the binary is missing.
     """
-    process = _start(provider, argv, env, cwd, settings)
+    process = _start(provider, argv, env, cwd)
     timed_out = threading.Event()
 
     def expire() -> None:
@@ -520,27 +533,21 @@ def run_claude(
         # with success and free text; that text does not match the schema.
         raise CliRunError("claude", "claude returned no structured output for the JSON schema", transient=True)
     text = json.dumps(structured) if structured is not None else str(raw.get("result") or "")
-    usage = raw.get("usage") if isinstance(raw.get("usage"), dict) else {}
+    usage = found if isinstance(found := raw.get("usage"), dict) else {}
     prompt_tokens = (
-        _int(usage.get("input_tokens"))
-        + _int(usage.get("cache_read_input_tokens"))
-        + _int(usage.get("cache_creation_input_tokens"))
+        token_count(usage.get("input_tokens"))
+        + token_count(usage.get("cache_read_input_tokens"))
+        + token_count(usage.get("cache_creation_input_tokens"))
     )
-    # Claude Code splits cache writes by lifetime when it can; else it gives one total.
-    creation = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
-    write_5m = _int(creation.get("ephemeral_5m_input_tokens"))
-    write_1h = _int(creation.get("ephemeral_1h_input_tokens"))
-    if write_5m + write_1h == 0:
-        # The total counts as 1-hour writes, since Skynet marks its prompt with ttl 1h.
-        write_1h = _int(usage.get("cache_creation_input_tokens"))
+    write_5m, write_1h = claude_cache_writes(usage)
     api_ms = raw.get("duration_api_ms")
     return CliCompletion(
         text=text,
         prompt_tokens=prompt_tokens,
-        completion_tokens=_int(usage.get("output_tokens")),
-        model_ms=_int(api_ms) if isinstance(api_ms, int | float) and api_ms > 0 else None,
+        completion_tokens=token_count(usage.get("output_tokens")),
+        model_ms=token_count(api_ms) if isinstance(api_ms, int | float) and api_ms > 0 else None,
         raw=raw,
-        cache_read_tokens=_int(usage.get("cache_read_input_tokens")),
+        cache_read_tokens=token_count(usage.get("cache_read_input_tokens")),
         cache_write_5m_tokens=write_5m,
         cache_write_1h_tokens=write_1h,
     )
@@ -673,10 +680,10 @@ class _CodexTurn:
             elif self.stream_answer:
                 self._send("content", str(params.get("delta") or ""))
         elif method == "item/reasoning/summaryTextDelta":
-            part = ("summary", str(params.get("itemId")), _int(params.get("summaryIndex")))
+            part = ("summary", str(params.get("itemId")), token_count(params.get("summaryIndex")))
             self._send_reasoning(part, str(params.get("delta") or ""))
         elif method == "item/reasoning/textDelta":
-            part = ("text", str(params.get("itemId")), _int(params.get("contentIndex")))
+            part = ("text", str(params.get("itemId")), token_count(params.get("contentIndex")))
             self._send_reasoning(part, str(params.get("delta") or ""))
         elif method == "item/completed" and item.get("type") == "agentMessage":
             if str(item.get("id")) not in self.commentary:
@@ -728,7 +735,7 @@ def _codex_turn(
         SubscriptionRateLimitedError: When the subscription is capped.
         CliRunError: When the call fails.
     """
-    process = _start("codex", argv, env, cwd, settings)
+    process = _start("codex", argv, env, cwd)
     timed_out = threading.Event()
 
     def expire() -> None:
@@ -794,13 +801,162 @@ def _codex_turn(
     usage = state.usage
     return CliCompletion(
         text=state.answer,
-        prompt_tokens=_int(usage.get("inputTokens")),
-        completion_tokens=_int(usage.get("outputTokens")),
+        prompt_tokens=token_count(usage.get("inputTokens")),
+        completion_tokens=token_count(usage.get("outputTokens")),
         model_ms=round((times["finished"] - times.get("started", times["finished"])) * 1000),
         raw={"usage": usage},
         # inputTokens already counts the cached part; the app server reports no cache writes.
-        cache_read_tokens=min(_int(usage.get("cachedInputTokens")), _int(usage.get("inputTokens"))),
+        cache_read_tokens=min(token_count(usage.get("cachedInputTokens")), token_count(usage.get("inputTokens"))),
     )
 
 
-RUNNERS = {"claude": run_claude, "codex": run_codex}
+def _antigravity_init_error(event: Mapping[str, Any]) -> CliRunError | None:
+    """Check agy's ``init`` event against the isolation Skynet asked for.
+
+    agy always lists its full tool set in ``init``, so the tool list proves
+    nothing. The strict permission mode is the proof: it denies every tool
+    call. A user or admin setting that agy still applies would change the
+    mode, so the call stops before the model runs.
+
+    Args:
+        event: The ``init`` event.
+
+    Returns:
+        A final error when the permission mode is not
+        :data:`cli_probe.ANTIGRAVITY_PERMISSION_MODE`, else ``None``.
+    """
+    init_event = event.get("init")
+    init: Mapping[str, Any] = init_event if isinstance(init_event, dict) else {}
+    if init.get("permission_mode") != cli_probe.ANTIGRAVITY_PERMISSION_MODE:
+        return CliRunError("antigravity", "antigravity started with an unexpected permission mode", transient=False)
+    return None
+
+
+def run_antigravity(
+    model_arg: str,
+    prompt: str,
+    json_schema: Mapping[str, Any] | None,
+    settings: Settings,
+    cwd: Path,
+    on_delta: Callable[[str, str], None] | None = None,
+    *,
+    effort: str | None = None,
+) -> CliCompletion:
+    """Answer one prompt with ``agy``, streaming its events, with every tool denied.
+
+    Args:
+        model_arg: The CLI's ``--model`` value.
+        prompt: The full prompt, sent on stdin.
+        json_schema: A JSON schema the answer must match, or ``None``.
+        settings: Application settings.
+        cwd: The directory the CLI runs in.
+        on_delta: Called with ``("content", text)`` for each piece of the
+            answer as it arrives, or ``None``. A schema call streams no answer
+            text: its answer is the structured value.
+        effort: The turn's effort level, already checked against the model's
+            levels in :data:`cli_catalog.CLI_EFFORTS`, or ``None`` for the
+            model's default.
+
+    Returns:
+        The completion.
+
+    Raises:
+        SubscriptionRateLimitedError: When the subscription is capped.
+        CliRunError: When the call fails, starts with a permission mode that
+            the isolation does not allow, tries a tool, or gives no
+            structured output for a schema.
+    """
+    results: list[dict[str, Any]] = []
+    initialized: list[bool] = []
+
+    def take(event: dict[str, Any]) -> None:
+        """Check the init event, stop on a tool step, keep the result, and pass answer text on."""
+        kind = event.get("event")
+        if kind == "init":
+            error = _antigravity_init_error(event)
+            if error is not None:
+                raise error
+            initialized.append(True)
+            return
+        if kind == "result":
+            if isinstance(event.get("result"), dict):
+                results.append(event["result"])
+            return
+        step = event.get("step_update") if kind == "step_update" else None
+        if not isinstance(step, dict):
+            return
+        if not initialized:
+            # No init check ran, so the call's isolation is unknown.
+            raise CliRunError("antigravity", "antigravity sent no init event", transient=False)
+        if step.get("step_type") == "tool":
+            raise CliRunError("antigravity", "antigravity tried to run a host tool", transient=False)
+        delta = step.get("text_delta")
+        if step.get("step_type") != "agent_response" or not isinstance(delta, str) or not delta:
+            return
+        if on_delta is not None and json_schema is None:
+            on_delta("content", delta)
+
+    with cli_isolation.isolated_cli("antigravity") as isolation:
+        argv = [
+            cli_probe.cli_binary("antigravity", settings),
+            "--output-format",
+            "stream-json",
+            # stdin carries the prompt, so no prompt size limit applies and the
+            # prompt never shows in the process list.
+            "--input-format",
+            "stream-json",
+            *isolation.args,
+            "--model",
+            model_arg,
+        ]
+        if effort:
+            argv += ["--effort", effort]
+        if json_schema is not None:
+            argv += ["--json-schema", json.dumps(json_schema)]
+        message = {"event": "user", "message": {"content": f"{SYSTEM_PROMPT}\n\n{prompt}"}}
+        other, stderr, timed_out = _stream(
+            "antigravity", argv, json.dumps(message) + "\n", isolation.env, settings, cwd, take
+        )
+    if not results:
+        if timed_out:
+            raise CliRunError("antigravity", "antigravity timed out", transient=False)
+        text = "\n".join(part for part in ("".join(other), stderr) if part.strip())
+        if cli_probe.antigravity_signed_out(text):
+            raise CliRunError("antigravity", "antigravity authentication required", transient=False)
+        raise _failure("antigravity", text)
+    raw = results[-1]
+    if raw.get("status") != "SUCCESS":
+        error = str(raw.get("error") or stderr or raw.get("status") or "")
+        if cli_probe.antigravity_signed_out(error):
+            raise CliRunError("antigravity", "antigravity authentication required", transient=False)
+        raise _failure("antigravity", error)
+    if not initialized:
+        # No init check ran, so the answer's isolation is unknown. A failed call
+        # can end before init (a bad effort), so only a success needs one.
+        raise CliRunError("antigravity", "antigravity sent no init event", transient=False)
+    structured = raw.get("structured_output")
+    if json_schema is not None and structured is None:
+        raise CliRunError(
+            "antigravity", "antigravity returned no structured output for the JSON schema", transient=True
+        )
+    text = json.dumps(structured) if structured is not None else str(raw.get("response") or "")
+    usage_event = raw.get("usage")
+    usage: Mapping[str, Any] = usage_event if isinstance(usage_event, dict) else {}
+    # agy's ``input_tokens`` leaves out the cached part (``total_tokens`` is
+    # input plus output), and ``output_tokens`` already holds the thinking tokens.
+    cache_read = token_count(usage.get("cache_read_tokens"))
+    prompt_tokens = token_count(usage.get("input_tokens")) + cache_read
+    seconds = raw.get("duration_seconds")
+    return CliCompletion(
+        text=text,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=token_count(usage.get("output_tokens")),
+        model_ms=int(seconds * 1000)
+        if isinstance(seconds, int | float) and not isinstance(seconds, bool) and seconds > 0
+        else None,
+        raw=raw,
+        cache_read_tokens=cache_read,
+    )
+
+
+RUNNERS = {"claude": run_claude, "codex": run_codex, "antigravity": run_antigravity}

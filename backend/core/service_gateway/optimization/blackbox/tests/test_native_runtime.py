@@ -55,7 +55,7 @@ def _pinned_gepa(monkeypatch: pytest.MonkeyPatch, commit: str = native_runtime.G
 
 
 def test_the_readiness_check_reports_the_pins_and_each_own_venv_engine(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The check names every pinned source and probes the AutoSaddler and ShinkaEvolve interpreters (SKY-728).
+    """The check names every pinned source and probes the ShinkaEvolve interpreter (SKY-728).
 
     Args:
         monkeypatch: Pytest monkeypatch fixture.
@@ -64,7 +64,7 @@ def test_the_readiness_check_reports_the_pins_and_each_own_venv_engine(monkeypat
     probed: list[tuple[str, str]] = []
 
     def ready(python: str, package: str) -> bool:
-        """Record the probe; only AutoSaddler's interpreter is ready.
+        """Record the probe; the ShinkaEvolve interpreter is not ready.
 
         Args:
             python: The interpreter.
@@ -74,23 +74,17 @@ def test_the_readiness_check_reports_the_pins_and_each_own_venv_engine(monkeypat
             Whether the probe passes.
         """
         probed.append((python, package))
-        return package == "autosaddler"
+        return False
 
     monkeypatch.setattr(native_runtime, "_own_venv_ready", ready)
 
     assert check_native_runtime() == {
         "gepa_source": native_runtime.GEPA_SOURCE,
-        "meta_harness_source": native_runtime.META_HARNESS_REVISION,
         "autoresearch_version": native_runtime.AUTORESEARCH_VERSION,
-        "autosaddler_source": native_runtime.AUTOSADDLER_REVISION,
-        "autosaddler_ready": True,
         "shinka_version": native_runtime.SHINKA_VERSION,
         "shinka_ready": False,
     }
-    assert probed == [
-        (native_runtime.AUTOSADDLER_IMAGE_PYTHON, "autosaddler"),
-        (native_runtime.SHINKA_IMAGE_PYTHON, "shinka"),
-    ]
+    assert probed == [(native_runtime.SHINKA_IMAGE_PYTHON, "shinka")]
 
 
 @pytest.mark.parametrize("text", [None, '{"vcs_info": {"commit_id": "0000000"}}'])
@@ -119,12 +113,12 @@ def test_an_own_venv_is_ready_only_when_its_interpreter_imports_the_package(
         tmp_path: Scratch folder.
         monkeypatch: Moves the version floor around the host interpreter.
     """
-    monkeypatch.setattr(native_runtime, "AUTOSADDLER_PYTHON_FLOOR", sys.version_info[:2])
+    monkeypatch.setattr(native_runtime, "ENGINE_PYTHON_FLOOR", sys.version_info[:2])
     assert native_runtime._own_venv_ready(sys.executable, "json")
     assert not native_runtime._own_venv_ready(sys.executable, "zq_no_such_package")
     assert not native_runtime._own_venv_ready(str(tmp_path / "missing" / "python"), "json")
 
-    monkeypatch.setattr(native_runtime, "AUTOSADDLER_PYTHON_FLOOR", (sys.version_info[0] + 1, 0))
+    monkeypatch.setattr(native_runtime, "ENGINE_PYTHON_FLOOR", (sys.version_info[0] + 1, 0))
     assert not native_runtime._own_venv_ready(sys.executable, "json")
 
 
@@ -158,15 +152,6 @@ def test_the_deployed_backend_image_builds_with_shinka_evolve() -> None:
     lane = script[script.index("build_backend_lane() {") :]
     lane = lane[: lane.index("\n}\n")]
     assert "--build-arg INCLUDE_SHINKA_EVOLVE=1" in lane
-
-
-def test_dockerfile_bakes_autosaddler_into_the_venv_the_runtime_uses() -> None:
-    """Bake the AutoSaddler venv at the runtime's path from the same pinned requirements (SKY-645)."""
-    dockerfile = (Path(__file__).resolve().parents[5] / "Dockerfile").read_text()
-    venv = native_runtime.AUTOSADDLER_IMAGE_PYTHON.removesuffix("/bin/python")
-    assert f"python -m venv {venv}" in dockerfile
-    assert "core/service_gateway/optimization/blackbox/autosaddler_requirements.txt" in dockerfile
-    assert f'{native_runtime.AUTOSADDLER_IMAGE_PYTHON} -c "import autosaddler.v2.core.engine"' in dockerfile
 
 
 def test_dockerfile_bakes_shinka_into_the_venv_the_runtime_uses() -> None:
@@ -218,7 +203,8 @@ def test_dockerfile_closes_root_path_programs_to_the_box_user() -> None:
     """Close the installed programs in ``/usr/local/bin`` and fail a sudo build if root's ``PATH`` stays open."""
     dockerfile = (Path(__file__).resolve().parents[5] / "Dockerfile").read_text()
     assert (
-        "pip install --no-cache-dir uv \\\n        && chmod 0755 /usr/local/bin/uv /usr/local/bin/uvx \\" in dockerfile
+        "pip install --no-cache-dir uv==0.13.11 \\\n        && chmod 0755 /usr/local/bin/uv /usr/local/bin/uvx \\"
+        in dockerfile
     )
     assert "chmod 0755 /usr/local/bin/deno" in dockerfile
     assert "chmod +x /usr/local/bin/deno" not in dockerfile
@@ -248,7 +234,7 @@ def test_a_bare_case_reaches_the_guest_whole_without_expected() -> None:
     """A case with no ``input`` key is its own input in the parent, so the guest gets the same input."""
     task = Task("seed", cases=[{"question": "2+2?", "answer": "4"}, {"question": "3+3?", "expected": "6"}])
 
-    sent = native_task_payload("autosaddler", task)["train_set"]
+    sent = native_task_payload("shinka_evolve", task)["train_set"]
 
     assert sent == [
         {"id": 0, "input": {"question": "2+2?", "answer": "4"}},
@@ -272,7 +258,7 @@ def test_the_guest_gets_the_input_and_no_expected_key(case: dict[str, Any], gues
         case: A train case.
         guest_input: The input the guest must get.
     """
-    [sent] = native_task_payload("autosaddler", Task("seed", cases=[case]))["train_set"]
+    [sent] = native_task_payload("shinka_evolve", Task("seed", cases=[case]))["train_set"]
 
     assert sent == {"id": 0, "input": guest_input}
     assert "expected" not in sent

@@ -1916,6 +1916,12 @@ class AgentConversationModel(Base):
     ``repo_provider`` binds the chat to a repository (``repository``) or,
     when it is ``local``, to a local folder (``repo_path``); ``None`` is an
     unbound chat. The binding only names the source; it gives no file access.
+    ``repo_branch`` is the repository's branch; ``None`` is its default branch.
+    ``activity`` is what the chat's latest turn does (``working``,
+    ``approval`` or ``question``; ``None`` when idle), and ``activity_at`` is
+    that turn's last heartbeat, or the time until which the chat counts as
+    busy after an overlapped turn ended. ``last_seen_at`` is when the owner
+    last read the chat; it is unread when ``updated_at`` is later.
     """
 
     __tablename__ = "agent_conversations"
@@ -1928,6 +1934,13 @@ class AgentConversationModel(Base):
     repo_provider: Mapped[str | None] = mapped_column(String(16), nullable=True)
     repository: Mapped[str | None] = mapped_column(String(255), nullable=True)
     repo_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    repo_branch: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    activity: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    activity_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The chat pane's open tabs as {"tabs": [{id, kind, ref, pinned, preview}], "active": id}
+    # (SKY-1148). A kind this server does not know stays, so a newer client keeps its tabs.
+    pane_tabs: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
@@ -1975,6 +1988,24 @@ class AgentFeedbackReportModel(Base):
     )
 
     __table_args__ = (UniqueConstraint("conversation_id", "user_message_id", name="uq_agent_feedback_reports_message"),)
+
+
+# A chat with no environment works in its scratch files, as a Claude Code
+# session without a folder works in its scratch folder. They live in the
+# database, so a web chat keeps them on any server.
+class AgentScratchFileModel(Base):
+    __tablename__ = "agent_scratch_files"
+
+    conversation_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("agent_conversations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    path: Mapped[str] = mapped_column(String(512), primary_key=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
 
 
 class AgentMessageModel(Base):
@@ -2090,15 +2121,19 @@ class ChatMediaModel(Base):
     __table_args__ = (Index("ix_chat_media_user_created", "username", "created_at"),)
 
 
-# One left run-wizard setup per account, offered back on any device until the
-# user submits or starts new. ``staged_dataset_id`` names the upload the setup
-# uses, so the staged-dataset sweep keeps that upload while the draft exists.
+# One left run-wizard setup per chat (SKY-1148), offered back on any device
+# until the user submits or starts new. ``staged_dataset_id`` names the upload
+# the setup uses, so the staged-dataset sweep keeps that upload while the
+# draft exists. Deleting the chat deletes its draft.
 class SetupDraftModel(Base):
     """Server copy of the run-wizard setup an account left."""
 
     __tablename__ = "setup_drafts"
 
     username: Mapped[str] = mapped_column(String(255), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_conversations.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
     left_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
     draft_values: Mapped[dict[str, str]] = mapped_column(JSON_STORE, nullable=False)
     chat: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
@@ -2117,6 +2152,10 @@ class SetupDraftModel(Base):
     # The revision of the last delete. A later save clears ``deleted`` but keeps
     # this, so a copy older than a submit cannot bring the submitted setup back.
     deleted_revision: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    # The edit lease: one browser page or the agent's turn edits the setup until
+    # ``lock_expires_at``; a save from any other client fails until then.
+    lock_client_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    lock_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
@@ -2268,6 +2307,59 @@ class DatasetShareGrantModel(Base):
     __table_args__ = (Index("ix_dataset_share_grants_grantee", "grantee_username"),)
 
 
+class ChatShareLinkModel(Base):
+    """Per-chat sharing config keyed by a public link token.
+
+    The agent-chat twin of :class:`DatasetShareLinkModel`. The active
+    (``revoked_at IS NULL``) row per conversation holds the config; the
+    ``conversation_id`` foreign key cascades, so deleting a chat removes it.
+    """
+
+    __tablename__ = "chat_share_links"
+
+    token: Mapped[str] = mapped_column(String(48), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("agent_conversations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    created_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    general_access: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="restricted", server_default="restricted"
+    )
+    general_role: Mapped[str] = mapped_column(String(16), nullable=False, default="viewer", server_default="viewer")
+
+
+class ChatShareGrantModel(Base):
+    """A single per-user access grant on a shared agent chat.
+
+    The agent-chat twin of :class:`DatasetShareGrantModel`; the pair
+    ``(conversation_id, grantee_username)`` is the primary key.
+    """
+
+    __tablename__ = "chat_share_grants"
+
+    conversation_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("agent_conversations.id", ondelete="CASCADE"),
+        primary_key=True,
+        index=True,
+    )
+    grantee_username: Mapped[str] = mapped_column(String(255), primary_key=True)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+    __table_args__ = (Index("ix_chat_share_grants_grantee", "grantee_username"),)
+
+
 class ContinuousPlanModel(Base):
     """A schedule that keeps one successful run improving with fresh, linked runs.
 
@@ -2378,8 +2470,10 @@ class McpServerConnectionModel(Base):
     __table_args__ = (UniqueConstraint("username", "name", name="uq_mcp_server_connections_owner_name"),)
 
 
-# An artifact is a page the agent builds next to one chat (SKY-1046). It has
-# one owner and one chat; deleting the chat deletes it. ``latest_version`` is
+# An artifact is a page the agent builds (SKY-1046). It is a workspace object
+# of its one owner: every chat of the owner can list, open and change it.
+# ``conversation_id`` only names the chat that made it; deleting that chat
+# sets it to NULL and keeps the artifact. ``latest_version`` is
 # the number of its newest row in ``artifact_versions``. ``dataset_id`` is the
 # dataset it binds to (SKY-1049), ``budget_id`` its execution budget and
 # ``budget_cap_cents`` the cap the user set (SKY-1050, null until set).
@@ -2390,8 +2484,8 @@ class ArtifactModel(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
-    conversation_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("agent_conversations.id", ondelete="CASCADE"), nullable=False, index=True
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("agent_conversations.id", ondelete="SET NULL"), nullable=True, index=True
     )
     kind: Mapped[str] = mapped_column(String(32), nullable=False)
     title: Mapped[str] = mapped_column(String(200), nullable=False)
@@ -2417,8 +2511,9 @@ class ArtifactModel(Base):
     )
 
 
-# One immutable full copy of an artifact's content. ``message_id`` names the
-# chat message that made it. It has no foreign key on purpose: an edit or a
+# One full copy of an artifact's content. ``message_id`` names the chat
+# message that made it; a later write from the same message replaces the copy,
+# so one agent turn makes one version. It has no foreign key on purpose: an edit or a
 # regenerate deletes that message, and the version must stay.
 class ArtifactVersionModel(Base):
     __tablename__ = "artifact_versions"
@@ -2487,6 +2582,55 @@ class ArtifactLibraryVersionModel(Base):
     )
 
 
+# The sharing config of one library entry, keyed by its public link token. It
+# mirrors ``DatasetShareLinkModel``: the active (``revoked_at IS NULL``) row
+# holds ``general_access`` (``restricted`` or ``anyone``) and the
+# ``general_role`` an ``anyone`` link grants. The entry foreign key cascades.
+class ArtifactLibraryShareLinkModel(Base):
+    __tablename__ = "artifact_library_share_links"
+
+    token: Mapped[str] = mapped_column(String(48), primary_key=True)
+    entry_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("artifact_library_entries.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    created_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    general_access: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="restricted", server_default="restricted"
+    )
+    general_role: Mapped[str] = mapped_column(String(16), nullable=False, default="viewer", server_default="viewer")
+
+
+# One member grant on a library entry. It mirrors ``DatasetShareGrantModel``:
+# ``(entry_id, grantee_username)`` is the key, so a new invite replaces the
+# grant. ``hidden_at`` is set when the grantee removes the entry from their own
+# library; access stays the same.
+class ArtifactLibraryShareGrantModel(Base):
+    __tablename__ = "artifact_library_share_grants"
+
+    entry_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("artifact_library_entries.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    grantee_username: Mapped[str] = mapped_column(String(255), primary_key=True)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # The key leads with entry_id, so the "shared with me" listing needs its own index.
+    __table_args__ = (Index("ix_artifact_library_share_grants_grantee", "grantee_username"),)
+
+
 # A UI one account sends to another Skynet account by email (SKY-1057). It
 # copies the code and the manifest at one version, nothing else. A share to
 # an unknown email has no ``recipient_username`` and reaches nobody.
@@ -2525,6 +2669,11 @@ class ArtifactJobModel(Base):
         String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), nullable=False, index=True
     )
     username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    # The chat that started the job; its notice goes there. NULL for a start from the artifact's frame,
+    # or after the chat that started it is deleted.
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("agent_conversations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued", server_default="queued")
     request: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False, default=dict)
     result: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)

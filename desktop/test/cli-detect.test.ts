@@ -7,6 +7,7 @@ import {
   CLI_IDS,
   codexSubscriptionLogin,
   compareVersions,
+  containerBin,
   FAKE_CLI_DIR_ENV,
   findExecutable,
   meetsFloor,
@@ -70,6 +71,12 @@ describe("search paths", () => {
     const env = { [FAKE_CLI_DIR_ENV]: dir, HOME: "/Users/x" };
     expect(searchDirs("/opt/homebrew/bin:/usr/bin", env)).toEqual([dir]);
     expect(childPath("/usr/bin", env)).toBe(`${dir}:/usr/bin`);
+  });
+
+  it("uses the bundled container CLI unless the fake directory is set", () => {
+    const bundled = "/Applications/Skynet.app/Contents/Resources/container/bin/container";
+    expect(containerBin(bundled, { HOME: "/Users/x" })).toBe(bundled);
+    expect(containerBin(bundled, { [FAKE_CLI_DIR_ENV]: dir })).toBe(path.join(dir, "container"));
   });
 
   it("adds Homebrew and Docker Desktop locations to the login PATH", () => {

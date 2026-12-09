@@ -1,0 +1,35 @@
+"use client";
+
+import { formatMsg, msg } from "@/shared/lib/messages";
+
+/** Return the first word of a display name, or "" when there is no usable name. */
+function firstName(name: string | null | undefined): string {
+  const first = (name ?? "").trim().split(/\s+/)[0] ?? "";
+  // Some accounts carry their email as the name; an address is not a greeting.
+  return first.includes("@") ? "" : first;
+}
+
+/**
+ * The empty chat's greeting: a welcome line, centered in the empty thread.
+ *
+ * Args:
+ *   name: The session's display name.
+ */
+export function ChatGreeting({ name }: { name: string | null | undefined }) {
+  const who = firstName(name);
+  const text = who
+    ? formatMsg("agent.greeting.welcome_name", { name: who })
+    : msg("agent.greeting.welcome");
+  return (
+    // The thread's space-y gap would push this full-height block 20px past the scroller
+    // (a hidden live region follows it), so an empty chat could scroll; mb-0 cancels it.
+    <div className="mb-0 flex h-full flex-col items-center justify-center px-6 pb-[6vh] motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1 motion-safe:duration-500">
+      <p
+        className="text-balance text-center [font-family:var(--font-display)] [font-optical-sizing:auto] text-[clamp(1.5rem,3.2vw,2.25rem)] font-medium leading-tight tracking-tight text-foreground"
+        dir="auto"
+      >
+        {text}
+      </p>
+    </div>
+  );
+}

@@ -25,6 +25,7 @@ from ..harness_bridge import parse_pi_output
 from . import HarnessSpec, register
 from .base import (
     ENV_API_KEY,
+    ENV_HARNESS_DIR,
     ENV_PROMPT_FILE,
     PROVIDER,
     GatewayConfig,
@@ -38,20 +39,20 @@ CODE_PUPPY_PACKAGE = "code-puppy"
 # PyPI ``info.version`` for ``code-puppy`` on 2026-11-08 (MIT).
 CODE_PUPPY_VERSION = "0.0.967"
 # The pinned uv release installs the pinned package; Code Puppy needs Python < 3.15.
-CODE_PUPPY_UV_VERSION = "0.13.7"
+CODE_PUPPY_UV_VERSION = "0.13.11"
 CODE_PUPPY_PYTHON = "3.13"
-# A protected run's relay rewrite expects the gateway URL in every launch file,
-# so the model file ships in the workspace (the bridge keeps launch files out of
-# the version patch). It holds no key.
-CODE_PUPPY_MODELS_FILE = ".app/code_puppy/extra_models.json"
+# The step's file writer replaces the gateway URL with ``$ASCENT_MODEL_URL``
+# only in launch files, so the model file ships as a launch file in the harness
+# folder, which the step keeps out of every version (SKY-1099). It holds no key.
+CODE_PUPPY_MODELS_FILE = "code_puppy/extra_models.json"
 # Code Puppy 0.0.967 loads MCP servers from ``$XDG_CONFIG_HOME/code_puppy/
 # mcp_servers.json`` and starts only the servers that
 # ``mcp_agent_bindings.json`` binds with ``auto_start`` to the default agent,
 # also in a headless ``--prompt`` run. A project ``.code_puppy/mcp_servers.json``
 # loads only after ``/mcp trust``, so the workspace cannot add a server (SKY-621).
 CODE_PUPPY_MCP_FILES = {
-    ".app/code_puppy/mcp_servers.json": "mcp_servers.json",
-    ".app/code_puppy/mcp_agent_bindings.json": "mcp_agent_bindings.json",
+    "code_puppy/mcp_servers.json": "mcp_servers.json",
+    "code_puppy/mcp_agent_bindings.json": "mcp_agent_bindings.json",
 }
 _CODE_PUPPY_AGENT = "code-puppy"
 # Code Puppy reads ``$XDG_CONFIG_HOME/code_puppy/puppy.cfg`` and
@@ -74,9 +75,9 @@ _USAGE_FILE = '"$_cp_dir/usage.json"'
 # one Pi ``tool_execution_start`` line per tool call, so the bridge's cost and
 # tool-call stops read them. The answer line comes first, because a stop
 # signals the whole group while the script prints. A script in ``files`` would
-# land in the working directory that the harness can edit and would go through
-# a protected run's relay rewrite, so it runs inline (``python3 -I -c '...'``)
-# and must hold no single quote.
+# sit in the harness folder, which is inside the repository, and Code Puppy can
+# edit it before the script runs to fake the usage, cost and tool-call lines.
+# So it runs inline (``python3 -I -c '...'``) and must hold no single quote.
 CODE_PUPPY_TO_PI = """import glob
 import json
 import os
@@ -126,10 +127,10 @@ sys.stdout.write("\\n".join(lines) + "\\n")
 # Code Puppy resolves a ``$NAME`` api_key of a custom endpoint from the
 # environment. At startup 0.0.967 copies every model's ``$NAME`` api_key from
 # ``./.env`` into the environment over the inherited value, so a candidate
-# repo's ``.env`` could replace a fixed name. The workspace model file holds
-# this placeholder; each run exports the token under a random name and rewrites
-# the placeholder to it in the XDG copy. The token never goes into a file, and
-# a repo ``.env`` cannot know the name.
+# repo's ``.env`` could replace a fixed name. The model launch file in the
+# harness folder holds this placeholder; each run exports the token under a
+# random name and rewrites the placeholder to it in the XDG copy. The token
+# never goes into a file, and a repo ``.env`` cannot know the name.
 _CUSTOM_API_KEY_ENV = "CODE_PUPPY_API_KEY"
 # The pipeline's status is ``tr``'s, so a missing ``od`` or ``/dev/urandom``
 # would leave the fixed name ``CP_KEY_`` that a repo ``.env`` can know. The
@@ -273,7 +274,7 @@ def _mcp_files(gateway: GatewayConfig, mcp_servers: tuple[str, ...]) -> dict[str
         mcp_servers: Names of the proposer MCP servers.
 
     Returns:
-        The launch files by workspace path, or no files when there are no servers.
+        The launch files by harness-folder path, or no files when there are no servers.
     """
     if not mcp_servers:
         return {}
@@ -315,7 +316,8 @@ def _code_puppy_launch(
     """
     mcp_files = _mcp_files(gateway, mcp_servers)
     copy_mcp_files = "".join(
-        f'cp {path} "$XDG_CONFIG_HOME/code_puppy/{CODE_PUPPY_MCP_FILES[path]}" && ' for path in mcp_files
+        f'cp "${ENV_HARNESS_DIR}/{path}" "$XDG_CONFIG_HOME/code_puppy/{CODE_PUPPY_MCP_FILES[path]}" && '
+        for path in mcp_files
     )
     xdg_exports = " ".join(f'{name}="$_cp_dir/{folder}"' for name, folder in _XDG_DIRS.items())
     run_command = (
@@ -324,7 +326,7 @@ def _code_puppy_launch(
         f"export {xdg_exports}; "
         'mkdir -p "$XDG_CONFIG_HOME/code_puppy" "$XDG_DATA_HOME/code_puppy" && '
         f"{_RANDOM_KEY_ENV} && "
-        f'sed "s/[$]{_CUSTOM_API_KEY_ENV}/\\$$_cp_key/" {CODE_PUPPY_MODELS_FILE} '
+        f'sed "s/[$]{_CUSTOM_API_KEY_ENV}/\\$$_cp_key/" "${ENV_HARNESS_DIR}/{CODE_PUPPY_MODELS_FILE}" '
         '> "$XDG_DATA_HOME/code_puppy/extra_models.json" && '
         f"{copy_mcp_files}"
         f"printf '%s' {shlex.quote(_puppy_cfg(reasoning_effort))} > \"$XDG_CONFIG_HOME/code_puppy/puppy.cfg\" || exit 1; "

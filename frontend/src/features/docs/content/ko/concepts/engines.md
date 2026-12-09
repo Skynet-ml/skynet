@@ -1,4 +1,4 @@
-엔진은 리포지토리의 새 버전을 제안하는 탐색 방법입니다. Skynet에는 네이티브 엔진 6개와 **Auto**가 있습니다. 모든 엔진은 리포지토리에서 작동합니다. 이 페이지는 각각의 동작, 선택 시점, 설정을 설명합니다.
+엔진은 리포지토리의 새 버전을 제안하는 탐색 방법입니다. Skynet에는 네이티브 엔진 4개와 **Auto**가 있습니다. 모든 엔진은 리포지토리에서 작동합니다. 이 페이지는 각각의 동작, 선택 시점, 설정을 설명합니다.
 
 어떤 엔진이 작업에 맞는지 모른다면 먼저 [최적화의 작동 방식](/docs/concepts/optimization)을 읽어 보세요.
 
@@ -10,8 +10,6 @@
 | GEPA         | 아니요                               | 아니요              |
 | Best-of-N    | 아니요                               | 아니요              |
 | AutoResearch | 예                                   | 아니요              |
-| Meta-Harness | 예                                   | 예                  |
-| AutoSaddler  | 예                                   | 예                  |
 | ShinkaEvolve | 아니요. 자체 편집기 설정이 있습니다. | 예                  |
 
 마법사는 GEPA와 Auto를 채점기의 피드백 텍스트를 사용하는 옵티마이저로 표시합니다.
@@ -20,7 +18,7 @@
 
 Auto는 모든 실행의 기본값입니다. Auto는 두 단계로 작동합니다.
 
-1. GEPA, AutoResearch, Meta-Harness, AutoSaddler, ShinkaEvolve로 탐색합니다.
+1. GEPA, AutoResearch, ShinkaEvolve로 탐색합니다.
 2. 탐색에서 찾은 가장 좋은 버전에서 GEPA를 이어 갑니다.
 
 **이럴 때 선택하세요:** 어떤 엔진이 맞는지 모를 때. 시작하기에 가장 좋은 선택입니다.
@@ -43,18 +41,6 @@ Auto는 모든 실행의 기본값입니다. Auto는 두 단계로 작동합니�
 
 **이럴 때 선택하세요:** 좋은 변경에 여러 단계의 조사가 필요할 때. 예를 들어 코드 아티팩트에.
 
-## Meta-Harness
-
-코딩 에이전트가 반복마다 후보 묶음을 제안합니다. 에이전트는 후보와 점수의 전체 기록을 사용합니다.
-
-**이럴 때 선택하세요:** 이전의 모든 시도 기록에서 배우는 에이전트를 원할 때. 묶음 크기는 **반복당 후보 수**로 설정합니다.
-
-## AutoSaddler
-
-코딩 에이전트가 채점기의 피드백을 읽고 버전을 패치합니다. Skynet은 새 채점기 실행으로 확인된 패치만 유지합니다.
-
-**이럴 때 선택하세요:** 채점기 피드백이 명확하고 국소적인 결함을 가리킬 때.
-
 ## ShinkaEvolve
 
 "병렬 섬에서 여러 버전을 진화시키고, 어떤 모델이 버전을 가장 잘 개선하는지 학습합니다." 후보 집단에 대한 진화적 탐색이며, 모델이 작성한 변이와 교차를 사용합니다.
@@ -68,18 +54,17 @@ Auto는 모든 실행의 기본값입니다. Auto는 두 단계로 작동합니�
 | 설정                       | 기본값 | 범위                                                          |
 | -------------------------- | ------ | ------------------------------------------------------------- |
 | 최대 스코어러 실행 횟수    | 200    | 1~100000                                        |
-| 최대 반복 횟수             | 꺼짐   | 1~1000. Meta-Harness, AutoSaddler, ShinkaEvolve만 해당.       |
+| 최대 반복 횟수             | 꺼짐   | 1~1000. ShinkaEvolve만 해당.       |
 
 채점기 실행 1회는 케이스 하나에 대한 채점기 호출 1회입니다. 시작 버전과 우승 버전의 최종 재채점은 **최대 스코어러 실행 횟수**에 포함되지 않습니다.
 
 ### 코딩 에이전트 설정
 
-이 설정은 AutoResearch, Meta-Harness, AutoSaddler에 적용됩니다.
+이 설정은 AutoResearch에 적용됩니다.
 
 | 설정                         | 기본값 | 범위                                                  |
 | ---------------------------- | ------ | ----------------------------------------------------- |
-| 코딩 에이전트                | Codex  | Pi, Codex, OpenCode, OpenCode V2, Prime Agent, Aider, OpenHands, OpenHands SDK, Antigravity SDK, Goose, Hermes Agent, eve, DeerFlow, Cline, Code Puppy, 사용자 지정 명령    |
-| 반복당 후보 수               | 3      | 1~8. |
+| 코딩 에이전트                | Pi     | Pi, Codex, OpenCode, OpenCode V2, Prime Agent, Aider, mini-SWE-agent, SWE-agent, OpenHands, OpenHands SDK, Qwen Code, Antigravity SDK, Fabric, Terminus, Goose, Hermes Agent, eve, Grok Build, DeerFlow, Cline, Kimi Code, Code Puppy, 사용자 지정 명령    |
 
 ### ShinkaEvolve 설정
 

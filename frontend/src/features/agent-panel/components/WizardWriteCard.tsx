@@ -14,14 +14,12 @@ import { ArrowRight, FileCode, MagicWand } from "@/shared/ui/icons";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 
 import { useWizardStateOptional } from "../hooks/use-wizard-state";
-import type { PlanShare } from "../lib/types";
 import {
   CODE_FIELD_FILES,
   codeChangeStats,
   fieldValueText,
   isLongText,
   listChange,
-  parsePlanShares,
   wizardWriteChanges,
   writeSummary,
   type WizardFieldChange,
@@ -51,7 +49,6 @@ const FIELD_LABELS: Readonly<Record<string, MessageKey>> = {
   reflection_model_config: "submit.v2.optimizer.models.reflection.label",
   reflection_model: "submit.v2.optimizer.models.reflection.label",
   spending_limit_usd: "submit.budget.label",
-  plan_shares: "agent.wizard_write.plan_share.label",
   input_fields: "auto.features.agent.panel.lib.entry.row.literal.41",
   expected_field: "auto.features.submit.components.steps.summarystep.literal.7",
 };
@@ -60,19 +57,6 @@ const MODEL_FIELDS = new Set(["model_config", "primary_model", "reflection_model
 const ID_FIELDS = new Set(["staged_dataset_id", "source_dataset_id"]);
 const CODE_LIKE_FIELDS = new Set(["repository", "expected_field", "data_mode"]);
 const SPLIT_PARTS = ["train", "val", "test"] as const;
-const PLAN_CLI_NAMES: Readonly<Record<PlanShare["cli"], string>> = { codex: "Codex", claude: "Claude" };
-
-/** One plan share as a line, e.g. "Codex weekly plan: 5%". */
-function planShareText(share: PlanShare, locale: string): string {
-  const percent = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 1 }).format(
-    share.percent / 100,
-  );
-  const cli = PLAN_CLI_NAMES[share.cli];
-  return share.limit === "weekly"
-    ? formatMsg("agent.wizard_write.plan_share.weekly", { cli, percent })
-    : formatMsg("agent.wizard_write.plan_share.model", { cli, model: share.limit.slice(6), percent });
-}
-
 function fieldLabel(field: string): string {
   const key = FIELD_LABELS[field];
   return key ? msg(key) : field;
@@ -104,6 +88,10 @@ function shownValue(field: string, value: unknown): Shown | null {
           : "auto.features.agent.panel.lib.entry.row.literal.51";
     return { kind: "inline", text: msg(key) };
   }
+  // The agent writes 0 to remove the limit: its MCP client drops a null.
+  if (field === "spending_limit_usd" && value === 0) {
+    return { kind: "inline", text: msg("submit.budget.mode.uncapped") };
+  }
   if (typeof value === "number") {
     const format =
       field === "spending_limit_usd"
@@ -134,11 +122,6 @@ function shownValue(field: string, value: unknown): Shown | null {
     if (ID_FIELDS.has(field)) return { kind: "inline", text: value.slice(0, 8), code: true };
     if (isLongText(value)) return { kind: "text", text: value };
     return { kind: "inline", text: value, code: CODE_LIKE_FIELDS.has(field) };
-  }
-  if (field === "plan_shares") {
-    const shares = parsePlanShares(value);
-    if (shares && shares.length === 0) return { kind: "inline", text: msg("agent.wizard_write.plan_share.none") };
-    if (shares) return { kind: "list", items: shares.map((share) => planShareText(share, locale)) };
   }
   if (Array.isArray(value) && value.every((item) => typeof item === "string")) {
     return { kind: "list", items: value };

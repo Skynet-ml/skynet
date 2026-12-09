@@ -19,8 +19,17 @@ registerHooks({
 });
 
 const { WIZARD_V2_STEPS, emptyRepoDraft, initialWizardV2State, wizardSteps } = await import("./wizard-v2.ts");
-const { decodeWizardSession, encodeWizardSession, offersLeftSetup, setupWorthKeeping } =
-  await import("./session-state.ts");
+const {
+  WIZARD_HARDENING_KEY,
+  WIZARD_SCREEN_KEY,
+  claimWizardView,
+  decodeWizardSession,
+  encodeWizardSession,
+  keepSessionValue,
+  offersLeftSetup,
+  readSessionValue,
+  setupWorthKeeping,
+} = await import("./session-state.ts");
 
 const STEPS = WIZARD_V2_STEPS as readonly string[];
 
@@ -37,20 +46,22 @@ test("a setup comes back on the step it was left on, for the same account only",
   assert.equal(decodeWizardSession(raw, "b@x.io", STEPS), null);
 });
 
-test("a setup keeps its plan shares and its no-limit choice", () => {
+test("an older setup with plan shares still loads", () => {
   const good = initialWizardV2State("guided");
-  const planShares = [
-    { cli: "claude" as const, limit: "weekly" as const, percent: 5 },
-    { cli: "claude" as const, limit: "model:Opus" as const, percent: 12.5 },
-  ];
-  for (const planShareUncapped of [false, true]) {
-    const state = { ...good, optimizer: { ...good.optimizer, planShares, planShareUncapped } };
-    const restored = decodeWizardSession(encodeWizardSession("a", state), "a", STEPS);
+  // A setup saved before SKY-1144 removed the plan share still carries it.
+  const old = {
+    ...good,
+    optimizer: {
+      ...good.optimizer,
+      planShares: [{ cli: "claude", limit: "weekly", percent: 5 }],
+      planShareUncapped: true,
+    },
+  };
+  const restored = decodeWizardSession(JSON.stringify({ account: "a", state: old }), "a", STEPS);
 
-    assert.ok(restored);
-    assert.deepEqual(restored.optimizer.planShares, planShares);
-    assert.equal(restored.optimizer.planShareUncapped, planShareUncapped);
-  }
+  assert.ok(restored);
+  assert.equal(restored.optimizer.budgetUncapped, good.optimizer.budgetUncapped);
+  assert.equal(restored.optimizer.maxCostCents, good.optimizer.maxCostCents);
 });
 
 test("missing, broken or older setups are ignored", () => {
@@ -198,14 +209,15 @@ test("a saved spending limit survives any number of reloads", async () => {
 });
 
 test("a Remote limit survives a This Mac switch, a reload and a switch back", async () => {
-  const { planBudgetUncapped, restoreSavedLimit } = await import("./budget-limit.ts");
+  const { localRunUncapped, restoreSavedLimit } = await import("./budget-limit.ts");
   const base = initialWizardV2State("guided");
   let draft: WizardV2State = { ...base, optimizer: { ...base.optimizer, maxCostCents: 2000 } };
   const server = { limit: 2000 as number | null, uncapped: false };
-  // usePlanBudgetUncapped's effect: apply the override to the server budget and the slice.
-  const settle = (planBudget: boolean) => {
-    const next = planBudgetUncapped(
-      planBudget,
+  // The wizard's This Mac effect: apply the default to the server budget and the slice.
+  const settle = (localRun: boolean, entered = false) => {
+    const next = localRunUncapped(
+      localRun,
+      entered,
       server.uncapped,
       draft.optimizer.budgetUncappedForced ?? false,
       server.limit,
@@ -224,8 +236,8 @@ test("a Remote limit survives a This Mac switch, a reload and a switch back", as
     };
   };
 
-  settle(true);
-  assert.equal(server.uncapped, true, "a This Mac run sets no money limit");
+  settle(true, true);
+  assert.equal(server.uncapped, true, "a This Mac run starts at No limit");
   const restored = decodeWizardSession(encodeWizardSession("a@x.io", draft), "a@x.io", STEPS);
   assert.ok(restored);
   draft = restored;
@@ -246,7 +258,7 @@ test("a Remote limit survives a This Mac switch, a reload and a switch back", as
     },
   });
   settle(true);
-  assert.equal(server.uncapped, true, "after the reload, This Mac still sets no money limit");
+  assert.equal(server.uncapped, true, "after the reload, This Mac still has No limit");
   settle(false);
   assert.equal(server.uncapped, false, "back on Remote, the limit applies again");
   assert.equal(server.limit, 2000, "back on Remote, the user's limit comes back");
@@ -255,9 +267,9 @@ test("a Remote limit survives a This Mac switch, a reload and a switch back", as
 });
 
 test("a limit set once is still known after a reload, and an older draft still loads", async () => {
-  const { planBudgetUncapped } = await import("./budget-limit.ts");
+  const { localRunUncapped } = await import("./budget-limit.ts");
   const base = initialWizardV2State("guided");
-  // The user cleared the limit on Web, then This Mac forced "No limit".
+  // The user cleared the limit on Web, then This Mac set its default "No limit".
   const cleared: WizardV2State = {
     ...base,
     optimizer: { ...base.optimizer, maxCostCents: null, budgetUncapped: true, budgetUncappedForced: true, limitSet: true },
@@ -266,7 +278,7 @@ test("a limit set once is still known after a reload, and an older draft still l
   assert.ok(restored);
   assert.equal(restored.optimizer.limitSet, true);
   // After the reload the in-memory flag is false again; the saved one keeps the cleared limit.
-  assert.deepEqual(planBudgetUncapped(false, true, true, null, 500, false || (restored.optimizer.limitSet ?? false)), {
+  assert.deepEqual(localRunUncapped(false, false, true, true, null, 500, false || (restored.optimizer.limitSet ?? false)), {
     uncapped: false,
     forced: false,
   });
@@ -282,21 +294,28 @@ test("a limit set once is still known after a reload, and an older draft still l
 });
 
 test("a user's own No limit stays on a switch to This Mac and back", async () => {
-  const { planBudgetUncapped } = await import("./budget-limit.ts");
-  assert.equal(planBudgetUncapped(true, true, false, 1500, 500, true), null);
-  assert.equal(planBudgetUncapped(false, true, false, 1500, 500, true), null);
-  assert.deepEqual(planBudgetUncapped(true, false, false, 1500, 500, true), { uncapped: true, forced: true });
-  assert.deepEqual(planBudgetUncapped(false, true, true, 1500, 500, true), { uncapped: false, forced: false });
-  assert.deepEqual(planBudgetUncapped(false, true, true, null, 500, false), {
+  const { localRunUncapped } = await import("./budget-limit.ts");
+  assert.equal(localRunUncapped(true, true, true, false, 1500, 500, true), null);
+  assert.equal(localRunUncapped(false, false, true, false, 1500, 500, true), null);
+  assert.deepEqual(localRunUncapped(true, true, false, false, 1500, 500, true), { uncapped: true, forced: true });
+  assert.deepEqual(localRunUncapped(false, false, true, true, 1500, 500, true), { uncapped: false, forced: false });
+  assert.deepEqual(localRunUncapped(false, false, true, true, null, 500, false), {
     uncapped: false,
     forced: false,
     limit: 500,
   });
 });
 
+test("a This Mac run keeps a limit the user sets after the default", async () => {
+  const { localRunUncapped } = await import("./budget-limit.ts");
+  // The default applies only when the run opens on or moves to This Mac.
+  assert.equal(localRunUncapped(true, false, false, false, 1500, 500, true), null);
+  assert.equal(localRunUncapped(true, false, false, false, null, 500, false), null);
+});
+
 test("a limit the user cleared stays cleared on a switch to This Mac and back", async () => {
-  const { planBudgetUncapped } = await import("./budget-limit.ts");
-  assert.deepEqual(planBudgetUncapped(false, true, true, null, 500, true), {
+  const { localRunUncapped } = await import("./budget-limit.ts");
+  assert.deepEqual(localRunUncapped(false, false, true, true, null, 500, true), {
     uncapped: false,
     forced: false,
   });
@@ -370,4 +389,36 @@ test("the left setup is offered only when no clone or readable tab setup takes i
   assert.equal(offersLeftSetup({ ...base, tab: otherAccount }), true);
   assert.equal(offersLeftSetup({ ...base, leftReadable: false }), false);
   assert.equal(offersLeftSetup({ ...base, tab, leftReadable: false }), false);
+});
+
+test("a chat switch drops the last chat's hardening draft id and screen", () => {
+  const store = new Map<string, string>();
+  const sessionStorage = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => void store.set(key, value),
+    removeItem: (key: string) => void store.delete(key),
+  };
+  const had = "window" in globalThis;
+  Object.assign(globalThis, { window: { sessionStorage } });
+  try {
+    claimWizardView("chat-a");
+    keepSessionValue(WIZARD_HARDENING_KEY, "draft-a");
+    keepSessionValue(WIZARD_SCREEN_KEY, "metric");
+    // A reload of chat A keeps its view.
+    claimWizardView("chat-a");
+    assert.equal(readSessionValue(WIZARD_HARDENING_KEY), "draft-a");
+    claimWizardView("chat-b");
+    assert.equal(readSessionValue(WIZARD_HARDENING_KEY), null);
+    assert.equal(readSessionValue(WIZARD_SCREEN_KEY), null);
+    // A new chat starts clean, and keeps its own view when it gets its id.
+    keepSessionValue(WIZARD_HARDENING_KEY, "draft-b");
+    claimWizardView(null);
+    assert.equal(readSessionValue(WIZARD_HARDENING_KEY), null);
+    keepSessionValue(WIZARD_HARDENING_KEY, "draft-new");
+    claimWizardView("chat-c", true);
+    claimWizardView("chat-c");
+    assert.equal(readSessionValue(WIZARD_HARDENING_KEY), "draft-new");
+  } finally {
+    if (!had) delete (globalThis as { window?: unknown }).window;
+  }
 });

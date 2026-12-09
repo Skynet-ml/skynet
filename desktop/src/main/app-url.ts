@@ -75,14 +75,12 @@ export function hostedAppOrigin(stamp: string | null): string {
 }
 
 /**
- * The hosted web docs URL (on `docsOrigin`) for a navigation to the local
- * app's docs pages, or null for any other target. The Mac app opens docs in
- * the default browser, not in the app window.
+ * The app window URL of the local app's docs pages, or null for any other
+ * target. The Mac app shows its own docs in the app window, also for a link
+ * that asks for a new tab.
  */
-export function webDocsUrl(target: string, frontendUrl: string, docsOrigin: string): string | null {
+export function appDocsUrl(target: string, frontendUrl: string): string | null {
   const appUrl = appWindowUrl(target, frontendUrl);
   if (appUrl === null) return null;
-  const url = new URL(appUrl);
-  if (!/^\/docs(?:[/.]|$)/.test(url.pathname)) return null;
-  return `${docsOrigin}${url.pathname}${url.search}${url.hash}`;
+  return /^\/docs(?:[/.]|$)/.test(new URL(appUrl).pathname) ? appUrl : null;
 }

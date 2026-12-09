@@ -8,6 +8,7 @@ import { TooltipProvider } from "@/shared/ui/primitives/tooltip";
 import {
   LocaleProvider,
   MessagesShim,
+  OfflineNotice,
   SessionProvider,
   TelemetryProvider,
   ThemeProvider,
@@ -26,7 +27,7 @@ import { APP_NAME } from "@/shared/lib/brand";
 import { getServerRuntimeEnv, serializeRuntimeEnv } from "@/shared/lib/runtime-env";
 import { dirForLocale, type Locale } from "@/shared/lib/locale";
 import { serializeLocale, setServerLocale } from "@/shared/lib/runtime-locale";
-import { setServerMessages } from "@/shared/lib/runtime-messages";
+import { getPublishedCatalog, setServerMessages } from "@/shared/lib/runtime-messages";
 import { getSiteUrl } from "@/shared/lib/site-config";
 import { resolveActiveCatalog, resolveRequestLocale } from "./request-locale";
 import { COLOR_THEME_INIT_SCRIPT } from "@/shared/lib/color-theme";
@@ -34,7 +35,7 @@ import { LEGACY_NAMES_SCRIPT } from "@/shared/lib/legacy-names";
 import { auth } from "@/shared/lib/auth";
 import "@fontsource-variable/heebo/index.css";
 import "@fontsource-variable/onest/index.css";
-import "@fontsource-variable/bricolage-grotesque/opsz.css";
+import "@fontsource-variable/geist/index.css";
 import "@fontsource-variable/geist-mono/index.css";
 // Script-matched faces for locales Onest/Heebo don't cover. Each ships
 // unicode-range subsets, so a font's glyphs download only when that script is
@@ -139,7 +140,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const fontPreload = { as: "font", type: "font/woff2", crossOrigin: "anonymous" } as const;
   if (locale === "he") preload("/fonts/heebo-hebrew-wght-normal.woff2", fontPreload);
   preload("/fonts/onest-latin-wght-normal.woff2", fontPreload);
-  preload("/fonts/bricolage-grotesque-latin-opsz-normal.woff2", fontPreload);
+  preload("/fonts/geist-latin-wght-normal.woff2", fontPreload);
   const runtimeEnv = getServerRuntimeEnv();
   // First-paint guess for the phone shell; the client re-derives it from the
   // viewport after mount (see DeviceClassProvider).
@@ -194,7 +195,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <script id="app-locale" dangerouslySetInnerHTML={{ __html: serializeLocale(locale) }} />
         {/* The catalog shim is a client component so the ~300KB payload is not
             serialized a second time into the RSC Flight data (see MessagesShim). */}
-        <MessagesShim locale={locale} />
+        <MessagesShim
+          locale={locale}
+          devCatalog={process.env.NODE_ENV === "development" ? getPublishedCatalog(locale) : undefined}
+        />
         <script
           id="app-runtime-env"
           dangerouslySetInnerHTML={{ __html: serializeRuntimeEnv(runtimeEnv) }}
@@ -234,6 +238,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             <TelemetryProvider />
             <StorageQuotaModalHost />
             <ToastContainer />
+            <OfflineNotice />
             <PreflightNotifications />
           </LocaleProvider>
         </DeviceClassProvider>

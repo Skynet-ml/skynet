@@ -19,12 +19,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  sandbox-image:
+    # The app runs job VMs from this image with Apple `container` (SKY-876).
+    # A native arm64 runner builds it without emulation.
+    name: desktop · arm64 sandbox image
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    outputs:
+      reference: ${{ steps.image.outputs.reference }}
+      digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # The docker-container driver can export an OCI tar.
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the OCI image tar
+        id: image
+        run: |
+          node desktop/scripts/build-sandbox-image.mjs "$RUNNER_TEMP/sandbox-image"
+          info="$RUNNER_TEMP/sandbox-image/image.json"
+          echo "reference=$(jq -r .reference "$info")" >> "$GITHUB_OUTPUT"
+          echo "digest=$(jq -r .digest "$info")" >> "$GITHUB_OUTPUT"
+          { echo "### Sandbox image"; echo; echo '```json'; cat "$info"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sandbox-image
+          path: |
+            ${{ runner.temp }}/sandbox-image/image.tar
+            ${{ runner.temp }}/sandbox-image/image.json
+          if-no-files-found: error
+          retention-days: 3
+
   build:
     name: desktop · test + ad-hoc mac build
+    needs: sandbox-image
     runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sandbox-image
+          path: ${{ runner.temp }}/sandbox-image
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -49,39 +87,45 @@ jobs:
           # electron-builder skips all signing on pull requests by default. Ad-hoc
           # signing uses no secret, so it is safe here.
           CSC_FOR_PULL_REQUEST: "true"
+          SKYNET_SANDBOX_IMAGE_DIR: ${{ runner.temp }}/sandbox-image
         run: npm run build:mac
       - name: Verify signatures
         run: |
           # The Electron binary already has a linker ad-hoc signature, so also check
           # that electron-builder signed the bundle (identifier and hardened runtime).
-          for app in desktop/dist/mac-arm64/Skynet.app desktop/dist/mac/Skynet.app; do
-            info=$(codesign -dv "$app" 2>&1); echo "$info"
-            grep -q "Signature=adhoc" <<<"$info"
-            grep -q "Identifier=com.skynetml.desktop" <<<"$info"
-            grep -q "flags=.*runtime" <<<"$info"
-            codesign --verify --deep --strict "$app"
-          done
-          lipo -archs desktop/dist/mac/Skynet.app/Contents/MacOS/Skynet | grep -qx x86_64
-          lipo -archs desktop/dist/mac/Skynet.app/Contents/Resources/uv/uv | grep -qx x86_64
+          app=desktop/dist/mac-arm64/Skynet.app
+          info=$(codesign -dv "$app" 2>&1); echo "$info"
+          grep -q "Signature=adhoc" <<<"$info"
+          grep -q "Identifier=com.skynetml.desktop" <<<"$info"
+          grep -q "flags=.*runtime" <<<"$info"
+          codesign --verify --deep --strict "$app"
+          # The bundled `container` keeps Apple's signature and the virtualization entitlement.
+          res="$app/Contents/Resources"
+          codesign --verify --strict "$res/container/bin/container"
+          codesign -d --entitlements - "$res/container/libexec/container/plugins/container-runtime-linux/bin/container-runtime-linux" 2>&1 | grep -q com.apple.security.virtualization
+          jq -e --arg d "${{ needs.sandbox-image.outputs.digest }}" '.digest == $d' "$res/sandbox-image/image.json"
+          test -f "$res/sandbox-image/image.tar"
       - uses: actions/upload-artifact@v4
         with:
           name: skynet-desktop-mac
-          path: |
-            desktop/dist/Skynet-arm64.dmg
-            desktop/dist/Skynet-x64.dmg
+          path: desktop/dist/Skynet-arm64.dmg
           if-no-files-found: error
           retention-days: 14
 
   release:
     name: desktop · publish release
     if: startsWith(github.ref, 'refs/tags/desktop-v')
-    needs: build
+    needs: [sandbox-image, build]
     runs-on: macos-15
     timeout-minutes: 60
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sandbox-image
+          path: ${{ runner.temp }}/sandbox-image
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -102,6 +146,7 @@ jobs:
           # Developer ID certificate (.p12, base64) for electron-builder; notarization rejects ad-hoc signatures.
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          SKYNET_SANDBOX_IMAGE_DIR: ${{ runner.temp }}/sandbox-image
         run: |
           # Notarization turns on only when the Apple secrets and a Developer ID
           # certificate exist. Without them the release stays ad-hoc signed.

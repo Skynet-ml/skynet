@@ -1,6 +1,6 @@
-"""The caller's left run-wizard setup, kept until submit or Start new. [INTERNAL]
+"""The left run-wizard setup of one of the caller's chats, kept until submit or Start new. [INTERNAL]
 
-Each account has one draft slot with a revision that the server raises on
+Each chat has one draft slot (SKY-1148) with a revision that the server raises on
 each write. A save or a delete names the revision it read and changes the
 slot only when that revision is still current, so the order never depends
 on device clocks. A stale call gets the current slot back and changes
@@ -17,25 +17,39 @@ second send is refused when the save already landed or when a delete came
 after the revision the copy builds on. A page that leaves the list leaves
 its last revision behind, and a copy from an unknown page that builds on an
 older revision is refused, as its save may have landed.
+
+One client edits a chat's setup at a time. A browser page takes a short edit
+lease and renews it while it is open; a save or delete from any other client
+fails while the lease is live, so a second page stays read-only until the
+user takes over. A page's lease id is its ``writer`` id. An agent turn that
+calls a tool in ``SETUP_DRAFT_WRITE_TOOLS`` holds the lease under
+``AGENT_CLIENT_ID`` until the turn ends, and a page cannot take it over. The
+revision check stays as the backstop.
 """
 
 from __future__ import annotations
 
 import json
 import math
-from datetime import UTC, datetime
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field, model_validator
+from sqlalchemy import update
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from ...storage.models import SetupDraftModel
+from ...storage.models import AgentConversationModel, SetupDraftModel
 from ...storage.usage import json_byte_size
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ._helpers import enforce_storage_quota
+from .agent_history import ACTIVITY_BEAT_SECONDS
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
@@ -44,6 +58,34 @@ SETUP_DRAFT_MAX_BYTES = 10_000_000
 # Each page counts as one entry however often it saves, and a page that only
 # opens a setup saves nothing, so this covers many tabs and devices.
 SETUP_DRAFT_KEPT_WRITERS = 50
+# A page renews its edit lease more often than this; a closed page frees it this long after.
+SETUP_DRAFT_LOCK_SECONDS = 30
+# The client id of an agent turn's lease. A page id cannot hold a ':', so no page can pose as the agent.
+AGENT_CLIENT_ID = "agent:turn"
+CLIENT_ID_PATTERN = r"^[A-Za-z0-9_-]+$"
+CLIENT_ID_MAX_LENGTH = 64
+# The agent tools that write the chat's setup draft on the server. A turn that
+# calls one holds the edit lease, so no page writes over the agent's setup. A
+# tool that only returns a wizard_state patch does not: the page saves that patch.
+SETUP_DRAFT_WRITE_TOOLS = frozenset({"start_optimization"})
+# The turn's heartbeat renews the agent's lease; the margin covers one late beat.
+AGENT_SETUP_LEASE_SECONDS = ACTIVITY_BEAT_SECONDS + 30
+
+ConversationQuery = Annotated[
+    str, Query(min_length=1, max_length=36, description="The chat whose setup draft the call reads or changes.")
+]
+WriterQuery = Annotated[
+    str | None,
+    Query(
+        min_length=1,
+        max_length=CLIENT_ID_MAX_LENGTH,
+        pattern=CLIENT_ID_PATTERN,
+        description=(
+            "A random id of the browser page that writes. It is also the page's edit lease id, so it must"
+            " hold the live edit lease when there is one."
+        ),
+    ),
+]
 
 
 # left_at is stored as BIGINT, so a larger value must fail validation, not the write.
@@ -92,6 +134,30 @@ class SetupDraftSlot(BaseModel):
         default=None, description="The page whose save made this revision, or null when unknown or deleted."
     )
     seq: int | None = Field(default=None, description="That page's count for the save, or null when unknown.")
+
+
+class SetupDraftLockRequest(BaseModel):
+    """Take or renew the edit lease on a chat's setup draft."""
+
+    conversation_id: str = Field(min_length=1, max_length=36, description="The chat whose setup the page edits.")
+    writer: str = Field(
+        min_length=1,
+        max_length=CLIENT_ID_MAX_LENGTH,
+        pattern=CLIENT_ID_PATTERN,
+        description="A random id of the browser page that edits; the page sends the same id as `writer` on its saves.",
+    )
+    take_over: bool = Field(
+        default=False, description="Move a live lease of another page to this page; an agent turn's lease stays."
+    )
+
+
+class SetupDraftLock(BaseModel):
+    """The edit lease on a chat's setup draft after a lock call."""
+
+    held: bool = Field(description="True when the calling page holds the lease now.")
+    holder: str | None = Field(description="The client that holds the live lease, or null when nobody does.")
+    agent: bool = Field(description="True when an agent turn holds the lease.")
+    expires_at: datetime | None = Field(description="When the live lease ends unless renewed, or null.")
 
 
 def _storable(value: Any) -> bool:
@@ -208,6 +274,180 @@ def _slot(row: SetupDraftModel | None, *, changed: bool) -> SetupDraftSlot:
     )
 
 
+def _aware(moment: datetime) -> datetime:
+    """Read a naive timestamp as UTC, so SQLite and Postgres rows compare alike.
+
+    Args:
+        moment: A stored time.
+
+    Returns:
+        The time with a time zone.
+    """
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+
+
+def _holder(row: SetupDraftModel | None, now: datetime) -> str | None:
+    """Return the client that holds the row's live edit lease.
+
+    Args:
+        row: The stored row, or ``None``.
+        now: The current time.
+
+    Returns:
+        The holder's client id, or ``None`` when no lease is live.
+    """
+    if row is None or row.lock_client_id is None or row.lock_expires_at is None:
+        return None
+    return row.lock_client_id if _aware(row.lock_expires_at) > now else None
+
+
+def _check_lock(row: SetupDraftModel | None, client_id: str | None) -> None:
+    """Refuse a write from a client that does not hold the live edit lease.
+
+    Args:
+        row: The locked row, or ``None``.
+        client_id: The writing client, or ``None`` when it named none.
+
+    Raises:
+        DomainError: ``wizard.setup_draft.locked`` (409) when another client holds the lease.
+    """
+    holder = _holder(row, datetime.now(UTC))
+    if holder is not None and holder != client_id:
+        raise DomainError("wizard.setup_draft.locked", status=409)
+
+
+def _locked_chat(session: Session, conversation_id: str) -> AgentConversationModel | None:
+    """Read the chat under ``FOR KEY SHARE`` so it cannot be deleted until the session ends.
+
+    The draft row's foreign key needs the chat to exist when the row is
+    inserted; this lock blocks a delete of the chat but no other update of it.
+    SQLite ignores the lock.
+
+    Args:
+        session: Open ORM session.
+        conversation_id: The chat.
+
+    Returns:
+        The chat, or ``None`` when it does not exist.
+    """
+    # ``read`` is needed: ``key_share`` alone compiles to FOR NO KEY UPDATE,
+    # which blocks every plain update of the chat.
+    return session.get(AgentConversationModel, conversation_id, with_for_update={"read": True, "key_share": True})
+
+
+def _own_chat(session: Session, username: str, conversation_id: str) -> None:
+    """Refuse a chat the caller does not own, and keep it from a delete until the session ends.
+
+    Args:
+        session: Open ORM session.
+        username: The caller.
+        conversation_id: The chat the call names.
+
+    Raises:
+        DomainError: ``agent.conversation.not_found`` (404) when the chat is
+            unknown or belongs to another account.
+    """
+    chat = _locked_chat(session, conversation_id)
+    if chat is None or chat.username != username:
+        raise DomainError("agent.conversation.not_found", status=404)
+
+
+def _empty_row(username: str, conversation_id: str) -> SetupDraftModel:
+    """Build a slot row with no draft at revision 0, as a missing row reads.
+
+    Args:
+        username: The chat's owner.
+        conversation_id: The chat.
+
+    Returns:
+        The new row, not yet added to a session.
+    """
+    return SetupDraftModel(
+        username=username,
+        conversation_id=conversation_id,
+        left_at=0,
+        draft_values={},
+        chat=None,
+        revision=0,
+        deleted=True,
+        saves=[],
+        evicted_revision=0,
+        deleted_revision=0,
+    )
+
+
+def _insert_empty_row(session: Session, username: str, conversation_id: str) -> None:
+    """Insert the chat's empty slot row unless a row exists, also one that another write inserts now.
+
+    The insert waits for a concurrent insert of the same row and then does
+    nothing, so the locked read after it always finds the row.
+
+    Args:
+        session: Open ORM session.
+        username: The chat's owner.
+        conversation_id: The chat, which the caller locked with ``_locked_chat``.
+    """
+    insert = postgres_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
+    empty = _empty_row(username, conversation_id)
+    # A None leaves the column to its default, so ``updated_at`` gets the time.
+    values = {
+        column.key: value
+        for column in SetupDraftModel.__table__.columns
+        if (value := getattr(empty, column.key)) is not None
+    }
+    session.execute(insert(SetupDraftModel).values(values).on_conflict_do_nothing())
+
+
+def _take_lease(
+    session: Session, username: str, conversation_id: str, client_id: str, seconds: float, *, take_over: bool
+) -> tuple[SetupDraftModel | None, bool]:
+    """Give ``client_id`` the chat's edit lease when it is free, its own, or may be taken over.
+
+    The row lock holds to the commit, so two pages cannot both take a free lease.
+    No client takes over an agent turn's lease; only the agent renews it.
+
+    Args:
+        session: Open ORM session.
+        username: The chat's owner.
+        conversation_id: The chat.
+        client_id: The client that asks.
+        seconds: How long the lease lasts unless renewed.
+        take_over: Whether to move another page's live lease.
+
+    Returns:
+        The row, not yet committed, and whether the client holds the lease now.
+    """
+    _insert_empty_row(session, username, conversation_id)
+    # populate_existing: the session may hold an older copy of the row, and the
+    # holder check must read the row as the lock found it.
+    row = session.get(SetupDraftModel, (username, conversation_id), with_for_update=True, populate_existing=True)
+    assert row is not None
+    now = datetime.now(UTC)
+    holder = _holder(row, now)
+    if holder is not None and holder != client_id and (not take_over or holder == AGENT_CLIENT_ID):
+        return row, False
+    row.lock_client_id = client_id
+    row.lock_expires_at = now + timedelta(seconds=seconds)
+    return row, True
+
+
+def _lock_state(row: SetupDraftModel | None, client_id: str) -> SetupDraftLock:
+    """Render the edit lease as a page reads it.
+
+    Args:
+        row: The stored row, or ``None``.
+        client_id: The page that asked.
+
+    Returns:
+        The lease state.
+    """
+    holder = _holder(row, datetime.now(UTC))
+    expires_at = _aware(row.lock_expires_at) if row is not None and holder and row.lock_expires_at else None
+    return SetupDraftLock(
+        held=holder == client_id, holder=holder, agent=holder == AGENT_CLIENT_ID, expires_at=expires_at
+    )
+
+
 def _revision(row: SetupDraftModel | None) -> int:
     """Return the slot's current revision; a missing row is revision 0.
 
@@ -273,7 +513,8 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
             that resolves the caller's storage budget.
 
     Returns:
-        A router with get, put and delete operations for the caller's draft.
+        A router with get, put and delete operations for a chat's draft, and
+        the lock operation for its edit lease.
     """
     router = APIRouter()
 
@@ -283,17 +524,22 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
         operation_id="get_setup_draft",
         summary="Read the caller's left run-wizard setup",
     )
-    def get_setup_draft(user: AuthenticatedUserDep) -> SetupDraftSlot:
-        """Return the caller's slot; its draft is null when there is none.
+    def get_setup_draft(user: AuthenticatedUserDep, conversation_id: ConversationQuery) -> SetupDraftSlot:
+        """Return the chat's slot; its draft is null when there is none.
 
         Args:
             user: Authenticated caller.
+            conversation_id: The caller's chat.
 
         Returns:
             The slot.
+
+        Raises:
+            DomainError: 404 when the caller does not own the chat.
         """
         with Session(job_store.engine) as session:
-            return _slot(session.get(SetupDraftModel, user.username), changed=False)
+            _own_chat(session, user.username, conversation_id)
+            return _slot(session.get(SetupDraftModel, (user.username, conversation_id)), changed=False)
 
     @router.put(
         "/wizard/setup-draft",
@@ -304,10 +550,9 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
     def put_setup_draft(
         body: SetupDraft,
         user: AuthenticatedUserDep,
+        conversation_id: ConversationQuery,
         base_revision: Annotated[int, Query(ge=0, description="The slot revision the caller last read.")],
-        writer: Annotated[
-            str | None, Query(min_length=1, max_length=64, description="A random id of the browser page that saves.")
-        ] = None,
+        writer: WriterQuery = None,
         seq: Annotated[
             int | None, Query(ge=1, description="The page's count of saves; a later save counts higher.")
         ] = None,
@@ -316,13 +561,14 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
             Query(ge=0, description="Set when the save is a browser copy sent again: the revision the copy builds on."),
         ] = None,
     ) -> SetupDraftSlot:
-        """Store the draft when ``base_revision`` is still current.
+        """Store the chat's draft when ``base_revision`` is still current.
 
         Args:
             body: The setup to keep.
             user: Authenticated caller.
+            conversation_id: The caller's chat.
             base_revision: The revision the caller last read.
-            writer: The page that saves, or ``None``.
+            writer: The page that saves and its edit lease id, or ``None``.
             seq: The page's count for this save, or ``None``.
             copy_base: The revision a browser copy builds on, or ``None`` for a normal save.
 
@@ -333,7 +579,9 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
 
         Raises:
             DomainError: ``user.storage.quota_exceeded`` (409) when a larger
-                draft would push the caller past their storage budget.
+                draft would push the caller past their storage budget,
+                ``wizard.setup_draft.locked`` (409) when another client holds
+                the edit lease, and 404 when the caller does not own the chat.
         """
         chat = _fit_chat(body.values, body.chat)
         new_size = _stored_size(body.values, chat)
@@ -351,7 +599,9 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
             Returns:
                 The row, not yet committed, and whether it changed.
             """
-            row = session.get(SetupDraftModel, user.username, with_for_update=True)
+            _own_chat(session, user.username, conversation_id)
+            row = session.get(SetupDraftModel, (user.username, conversation_id), with_for_update=True)
+            _check_lock(row, writer)
             if _revision(row) != base_revision:
                 return row, False
             if copy_base is not None and _copy_is_stale(row, writer, seq, copy_base):
@@ -360,7 +610,7 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
             if new_size > old_size:
                 enforce_storage_quota(job_store, user.username, incoming_bytes=new_size - old_size)
             if row is None:
-                row = SetupDraftModel(username=user.username, revision=0)
+                row = SetupDraftModel(username=user.username, conversation_id=conversation_id, revision=0)
                 session.add(row)
             row.revision = base_revision + 1
             row.left_at = body.left_at
@@ -384,9 +634,11 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
     )
     def delete_setup_draft(
         user: AuthenticatedUserDep,
+        conversation_id: ConversationQuery,
         revision: Annotated[int, Query(ge=0, description="The slot revision the caller last read.")],
+        writer: WriterQuery = None,
     ) -> SetupDraftSlot:
-        """Delete the caller's draft when ``revision`` is still current.
+        """Delete the chat's draft when ``revision`` is still current.
 
         A draft another device saved after the caller's read stays. The row
         stays as a deleted mark with a new revision, so a save sent before
@@ -394,10 +646,17 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
 
         Args:
             user: Authenticated caller.
+            conversation_id: The caller's chat.
             revision: The revision the caller last read.
+            writer: The page that deletes and its edit lease id, or ``None``.
 
         Returns:
             The slot after the call; ``changed`` is false when it was stale.
+
+        Raises:
+            DomainError: ``wizard.setup_draft.locked`` (409) when another
+                client holds the edit lease, and 404 when the caller does not
+                own the chat.
         """
 
         def write(session: Session) -> tuple[SetupDraftModel | None, bool]:
@@ -409,11 +668,13 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
             Returns:
                 The row, not yet committed, and whether it changed.
             """
-            row = session.get(SetupDraftModel, user.username, with_for_update=True)
+            _own_chat(session, user.username, conversation_id)
+            row = session.get(SetupDraftModel, (user.username, conversation_id), with_for_update=True)
+            _check_lock(row, writer)
             if _revision(row) != revision:
                 return row, False
             if row is None:
-                row = SetupDraftModel(username=user.username, left_at=0)
+                row = SetupDraftModel(username=user.username, conversation_id=conversation_id, left_at=0)
                 session.add(row)
             row.revision = revision + 1
             row.draft_values = {}
@@ -426,18 +687,68 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
 
         return _commit(job_store.engine, write)
 
+    @router.post(
+        "/wizard/setup-draft/lock",
+        response_model=SetupDraftLock,
+        operation_id="lock_setup_draft",
+        summary="Take, renew or take over the edit lease on a chat's setup",
+    )
+    def lock_setup_draft(body: SetupDraftLockRequest, user: AuthenticatedUserDep) -> SetupDraftLock:
+        """Give the page the chat's edit lease for ``SETUP_DRAFT_LOCK_SECONDS`` when it may have it.
+
+        A page gets the lease when nobody holds it, when it holds it already
+        (a renewal), or with ``take_over`` when another page holds it. An agent
+        turn's lease stays until the turn ends.
+
+        Args:
+            body: The chat, the page and whether to take over.
+            user: Authenticated caller.
+
+        Returns:
+            The lease after the call; ``held`` is false when another client keeps it.
+
+        Raises:
+            DomainError: 404 when the caller does not own the chat.
+        """
+
+        def write(session: Session) -> tuple[SetupDraftModel | None, bool]:
+            """Take the lease on the caller's row.
+
+            Args:
+                session: Open ORM session.
+
+            Returns:
+                The row, not yet committed, and whether the page holds the lease.
+            """
+            _own_chat(session, user.username, body.conversation_id)
+            return _take_lease(
+                session,
+                user.username,
+                body.conversation_id,
+                body.writer,
+                SETUP_DRAFT_LOCK_SECONDS,
+                take_over=body.take_over,
+            )
+
+        return _commit(job_store.engine, write, lambda row, _changed: _lock_state(row, body.writer))
+
     return router
 
 
-def _commit(engine, write) -> SetupDraftSlot:
+def _commit(
+    engine,
+    write: Callable[[Session], tuple[SetupDraftModel | None, bool]],
+    render: Callable[[SetupDraftModel | None, bool], Any] = lambda row, changed: _slot(row, changed=changed),
+) -> Any:
     """Run ``write`` in a session and commit, once more when a first write raced.
 
     Args:
         engine: The ORM engine that keeps the drafts.
         write: Applies the call to the row and returns it and whether it changed.
+        render: Turns the committed row and the change flag into the response.
 
     Returns:
-        The slot after the commit.
+        The response after the commit.
     """
     with Session(engine) as session:
         row, changed = write(session)
@@ -451,4 +762,123 @@ def _commit(engine, write) -> SetupDraftSlot:
             session.commit()
         if row is not None:
             session.refresh(row)
-        return _slot(row, changed=changed)
+        return render(row, changed)
+
+
+def save_chat_setup_draft(session: Session, username: str, conversation_id: str, draft: dict, *, job_store: Any) -> int:
+    """Store an agent's setup as the chat's draft and raise its revision.
+
+    This checks no lease and no base revision: an open page's next save from
+    the older revision is stale and reloads. This write leaves the edit lease
+    alone. The turn that calls a tool in ``SETUP_DRAFT_WRITE_TOOLS`` takes the
+    lease for the agent, renews it and frees it when it ends. A tool thread
+    that outlives a cancelled turn so cannot take a lease that no turn frees.
+    The caller commits the session.
+
+    Args:
+        session: Open ORM session; the caller commits it.
+        username: The chat's owner.
+        conversation_id: The chat.
+        draft: The setup in the ``SetupDraft`` shape (``left_at``, ``values``,
+            ``chat``, ``staged_dataset_id``).
+        job_store: The store that resolves the owner's storage budget.
+
+    Returns:
+        The draft's new revision.
+
+    Raises:
+        DomainError: 404 when ``username`` does not own the chat; 413 when the
+            setup is too large even with no chat messages;
+            ``user.storage.quota_exceeded`` (409) when a larger draft would
+            push the owner past their storage budget.
+        pydantic.ValidationError: When ``draft`` is not a valid setup.
+    """
+    body = SetupDraft.model_validate(draft)
+    chat = _fit_chat(body.values, body.chat)
+    new_size = _stored_size(body.values, chat)
+    _own_chat(session, username, conversation_id)
+    # The turn's lease hold can insert the row at the same moment; this insert
+    # waits for it instead of failing the save on a duplicate key.
+    _insert_empty_row(session, username, conversation_id)
+    row = session.get(SetupDraftModel, (username, conversation_id), with_for_update=True, populate_existing=True)
+    assert row is not None
+    old_size = 0 if row.deleted else _stored_size(row.draft_values, row.chat)
+    if new_size > old_size:
+        enforce_storage_quota(job_store, username, incoming_bytes=new_size - old_size)
+    row.revision = row.revision + 1
+    row.left_at = body.left_at
+    row.draft_values = body.values
+    row.chat = chat
+    row.staged_dataset_id = body.staged_dataset_id
+    row.deleted = False
+    row.updated_at = datetime.now(UTC)
+    session.flush()
+    return row.revision
+
+
+def load_chat_setup_draft(session: Session, username: str, conversation_id: str) -> dict | None:
+    """Read the chat's draft in the ``SetupDraft`` shape, with its revision.
+
+    Args:
+        session: Open ORM session.
+        username: The chat's owner.
+        conversation_id: The chat.
+
+    Returns:
+        ``left_at``, ``values``, ``chat``, ``staged_dataset_id`` and
+        ``revision``, or ``None`` when the chat has no draft.
+    """
+    row = session.get(SetupDraftModel, (username, conversation_id))
+    if row is None or row.deleted:
+        return None
+    return {
+        "left_at": row.left_at,
+        "values": row.draft_values,
+        "chat": row.chat,
+        "staged_dataset_id": row.staged_dataset_id,
+        "revision": row.revision,
+    }
+
+
+def hold_agent_setup_lock(engine: Engine, conversation_id: str, seconds: float) -> None:
+    """Take or renew the chat's edit lease for an agent turn; a page's lease gives way.
+
+    Args:
+        engine: The ORM engine that keeps the drafts.
+        conversation_id: The turn's chat.
+        seconds: How long the lease lasts unless renewed.
+    """
+
+    def write(session: Session) -> tuple[SetupDraftModel | None, bool]:
+        """Take the lease on the chat owner's row.
+
+        Args:
+            session: Open ORM session.
+
+        Returns:
+            The row, not yet committed, and whether the turn holds the lease.
+        """
+        chat = _locked_chat(session, conversation_id)
+        if chat is None:
+            return None, False
+        return _take_lease(session, chat.username, conversation_id, AGENT_CLIENT_ID, seconds, take_over=True)
+
+    _commit(engine, write, lambda _row, changed: changed)
+
+
+def release_agent_setup_lock(engine: Engine, conversation_id: str) -> None:
+    """End an agent turn's edit lease on the chat; a page's lease stays.
+
+    Args:
+        engine: The ORM engine that keeps the drafts.
+        conversation_id: The turn's chat.
+    """
+    with Session(engine) as session:
+        session.execute(
+            update(SetupDraftModel)
+            .where(
+                SetupDraftModel.conversation_id == conversation_id, SetupDraftModel.lock_client_id == AGENT_CLIENT_ID
+            )
+            .values(lock_client_id=None, lock_expires_at=None)
+        )
+        session.commit()

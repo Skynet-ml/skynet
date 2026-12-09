@@ -17,11 +17,10 @@ export interface UserPrefs {
   composerEffort: string | null;
   // Seeds for the Optimizer step of a new optimization. The engine applies
   // only when it fits the task (else Auto); an empty model name means the
-  // catalog's default model; null runs means the wizard's own default.
+  // catalog's default model.
   optimizerEngine: OptimizerChoice;
   optimizerTaskModel: ModelConfig;
   optimizerReflectionModel: ModelConfig;
-  optimizerMaxRuns: number | null;
 }
 
 export type AgentPreferencePatch = Partial<
@@ -76,7 +75,6 @@ export const PREF_KEYS: Record<keyof UserPrefs, string> = {
   optimizerEngine: "app.prefs.optimizer.engine",
   optimizerTaskModel: "app.prefs.optimizer.task-model",
   optimizerReflectionModel: "app.prefs.optimizer.reflection-model",
-  optimizerMaxRuns: "app.prefs.optimizer.max-runs",
 };
 
 export const DEFAULT_PREFS: UserPrefs = {
@@ -90,7 +88,6 @@ export const DEFAULT_PREFS: UserPrefs = {
   optimizerEngine: "auto",
   optimizerTaskModel: { name: "" },
   optimizerReflectionModel: { name: "" },
-  optimizerMaxRuns: null,
 };
 
 // `skynet.prefs.advanced-mode` and `skynet.prefs.expand-advanced` belonged to

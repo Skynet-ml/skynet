@@ -13,7 +13,7 @@ from ..harnesses import REGISTRY
 from ..harnesses.pi import PI_EFFORTS, SPEC
 
 _GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="k")
-_MODELS_FILE = ".app/pi/models.json"
+_MODELS_FILE = "pi/models.json"
 
 
 def test_spec_declares_every_pinned_pi_thinking_level() -> None:

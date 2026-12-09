@@ -79,7 +79,7 @@ Después ejecuta la comprobación. La comprobación ejecuta tu configuración, l
 
 ## 6. Iniciar y seguir
 
-La pantalla de resumen muestra «Listo para ejecutar». Sus pestañas son General, Datos, Modelos, Presupuesto y Recompensa. Revisa la configuración y luego inicia la optimización.
+La pantalla de resumen muestra «Listo para ejecutar». Sus pestañas son General, Modelos y Presupuesto. Revisa la configuración y luego inicia la optimización.
 
 Abre la ejecución desde tu lista de optimizaciones para seguirla. Skynet sube cada candidato a su propia rama en tu repositorio nuevo. La rama `skynet/best` siempre apunta a la mejor versión. Lee [Resultados](/docs/guides/results) para entender las puntuaciones y la versión ganadora.
 

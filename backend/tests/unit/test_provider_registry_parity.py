@@ -23,13 +23,7 @@ from core.provider_registry import (
 )
 
 _FRONTEND_BYOK_TS = (
-    Path(__file__).resolve().parents[3]
-    / "frontend"
-    / "src"
-    / "features"
-    / "billing"
-    / "lib"
-    / "byok.ts"
+    Path(__file__).resolve().parents[3] / "frontend" / "src" / "features" / "billing" / "lib" / "byok.ts"
 )
 
 

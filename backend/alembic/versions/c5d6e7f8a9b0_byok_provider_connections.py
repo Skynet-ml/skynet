@@ -35,22 +35,14 @@ def upgrade() -> None:
     op.execute("ALTER TABLE billing_provider_keys ADD COLUMN IF NOT EXISTS id VARCHAR(32)")
     op.execute("ALTER TABLE billing_provider_keys ADD COLUMN IF NOT EXISTS label VARCHAR(120)")
     op.execute("ALTER TABLE billing_provider_keys ADD COLUMN IF NOT EXISTS api_base VARCHAR(255)")
-    op.execute(
-        "ALTER TABLE billing_provider_keys "
-        "ADD COLUMN IF NOT EXISTS params JSONB NOT NULL DEFAULT '{}'::jsonb"
-    )
+    op.execute("ALTER TABLE billing_provider_keys ADD COLUMN IF NOT EXISTS params JSONB NOT NULL DEFAULT '{}'::jsonb")
     # Deterministic id from the old composite key — unique because (username,
     # provider) was the prior primary key, so every legacy row is preserved.
-    op.execute(
-        "UPDATE billing_provider_keys SET id = md5(username || ':' || provider) WHERE id IS NULL"
-    )
+    op.execute("UPDATE billing_provider_keys SET id = md5(username || ':' || provider) WHERE id IS NULL")
     op.execute("ALTER TABLE billing_provider_keys ALTER COLUMN id SET NOT NULL")
     op.execute("ALTER TABLE billing_provider_keys DROP CONSTRAINT IF EXISTS billing_provider_keys_pkey")
     op.execute("ALTER TABLE billing_provider_keys ADD PRIMARY KEY (id)")
-    op.execute(
-        "CREATE INDEX IF NOT EXISTS ix_billing_provider_keys_username "
-        "ON billing_provider_keys (username)"
-    )
+    op.execute("CREATE INDEX IF NOT EXISTS ix_billing_provider_keys_username ON billing_provider_keys (username)")
     op.execute(
         "CREATE INDEX IF NOT EXISTS ix_billing_provider_keys_username_provider "
         "ON billing_provider_keys (username, provider)"

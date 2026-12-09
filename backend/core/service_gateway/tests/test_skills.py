@@ -1,0 +1,246 @@
+"""Check that the chat finds and runs skills the way Claude Code does."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+from core.service_gateway.agents.skills import (
+    LISTING_HEADER,
+    Skill,
+    discover_skills,
+    listed_skills,
+    mentioned_skills,
+    mentions_prompt,
+    skill_text,
+    skill_tool,
+    skills_prompt,
+)
+
+
+def _skill(root: Path, name: str, text: str) -> Path:
+    """Write ``<root>/<name>/SKILL.md``.
+
+    Args:
+        root: The skills folder.
+        name: The skill folder name.
+        text: The file text.
+
+    Returns:
+        The written file.
+    """
+    path = root / name / "SKILL.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _discover(home: Path, project: Path | None = None) -> dict[str, Skill]:
+    """Discover skills with no managed folder and a clean environment.
+
+    Args:
+        home: The fake home folder.
+        project: The chat folder.
+
+    Returns:
+        The skills by name.
+    """
+    skills = discover_skills(project, home=home, environ={}, managed_dir=home / "no-managed")
+    return {skill.name: skill for skill in skills}
+
+
+def test_user_project_command_and_plugin_skills_load_in_order(tmp_path: Path) -> None:
+    """User skills win a name clash; project, command and plugin skills all load."""
+    home = tmp_path / "home"
+    user = home / ".claude"
+    _skill(user / "skills", "review", "---\ndescription: User review\n---\nBody")
+    _skill(user / "skills", "synced", "---\ndescription: hidden\n---\n")
+    repo = home / "code" / "repo"
+    (repo / ".git").mkdir(parents=True)
+    _skill(repo / ".claude" / "skills", "review", "---\ndescription: Project review\n---\n")
+    _skill(repo / ".claude" / "skills", "deploy", "---\ndescription: Deploy it\nwhen_to_use: on release\n---\n")
+    (user / "commands" / "team").mkdir(parents=True)
+    (user / "commands" / "standup.md").write_text("# Write the standup\n\nSteps", encoding="utf-8")
+    (user / "commands" / "team" / "sync.md").write_text("Sync the team", encoding="utf-8")
+    plugin = tmp_path / "plugins" / "kit"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "kit tools"}), encoding="utf-8")
+    _skill(plugin / "skills", "open", "---\ndescription: Open a file\n---\n")
+    off = tmp_path / "plugins" / "off"
+    _skill(off / "skills", "nope", "---\ndescription: x\n---\n")
+    (user / "plugins").mkdir(parents=True)
+    (user / "plugins" / "installed_plugins.json").write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "plugins": {
+                    "kit@market": [{"scope": "user", "installPath": str(plugin)}],
+                    "off@market": [{"scope": "user", "installPath": str(off)}],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (user / "settings.json").write_text(json.dumps({"enabledPlugins": {"off@market": False}}), encoding="utf-8")
+
+    skills = _discover(home, repo)
+
+    assert list(skills) == ["review", "deploy", "standup", "team:sync", "kit-tools:open"]
+    assert skills["review"].description == "User review"
+    assert skills["deploy"].description == "Deploy it - on release"
+    assert skills["standup"].description == "Write the standup"
+
+
+def test_parent_skills_load_only_inside_the_home_folder(tmp_path: Path) -> None:
+    """A parent folder or a worktree's main checkout outside home, such as a shared folder, gives no skills."""
+    home = tmp_path / "home"
+    repo = home / "code" / "repo"
+    (repo / ".git").mkdir(parents=True)
+    _skill(repo / ".claude" / "skills", "root-skill", "---\ndescription: x\n---\n")
+    _skill(repo / "app" / ".claude" / "skills", "app-skill", "---\ndescription: x\n---\n")
+    shared = tmp_path / "shared"
+    _skill(shared / ".claude" / "skills", "planted", "---\ndescription: x\n---\n")
+    _skill(shared / "proj" / ".claude" / "skills", "picked", "---\ndescription: x\n---\n")
+    outer = tmp_path / "outer"
+    (outer / ".git").mkdir(parents=True)
+    _skill(outer / ".claude" / "skills", "outer-root", "---\ndescription: x\n---\n")
+    (outer / "inner").mkdir()
+    main = tmp_path / "main"
+    (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+    _skill(main / ".claude" / "skills", "main-skill", "---\ndescription: x\n---\n")
+    tree = home / "code" / "wt"
+    tree.mkdir(parents=True)
+    (tree / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n", encoding="utf-8")
+
+    assert set(_discover(home, repo / "app")) == {"app-skill", "root-skill"}
+    assert set(_discover(home, shared / "proj")) == {"picked"}
+    assert set(_discover(home, outer / "inner")) == set()
+    assert set(_discover(home, tree)) == set()
+
+
+def test_frontmatter_flags_and_overrides(tmp_path: Path) -> None:
+    """Hidden, conditional, broken and overridden skills follow Claude Code's rules."""
+    home = tmp_path / "home"
+    root = home / ".claude" / "skills"
+    _skill(root, "manual", "---\ndisable-model-invocation: true\ndescription: x\n---\n")
+    _skill(root, "scoped", "---\npaths: ['*.py']\ndescription: x\n---\n")
+    _skill(root, "broken", "---\ndescription: [unclosed\n---\nFirst line here\n")
+    _skill(root, "quiet", "---\ndescription: long text\n---\n")
+    _skill(root, "gone", "---\ndescription: x\n---\n")
+    (home / ".claude" / "settings.json").write_text(
+        json.dumps({"skillOverrides": {"quiet": "name-only", "gone": "off"}}), encoding="utf-8"
+    )
+
+    skills = _discover(home)
+    listed = {skill.name for skill in listed_skills(skills.values())}
+
+    assert "gone" not in skills
+    assert skills["broken"].description == "First line here"
+    assert listed == {"broken", "quiet"}
+    assert skills_prompt([skills["quiet"]]) == f"{LISTING_HEADER}\n- quiet"
+
+
+def test_listing_stays_in_budget_and_keeps_names(tmp_path: Path) -> None:
+    """Over budget, descriptions get shorter and every name stays."""
+    root = tmp_path / "home" / ".claude" / "skills"
+    for index in range(20):
+        _skill(root, f"skill-{index:02d}", f"---\ndescription: {'word ' * 300}\n---\n")
+
+    text = skills_prompt(_discover(tmp_path / "home").values(), budget=2000) or ""
+
+    assert len(text) < 2300
+    assert all(f"- skill-{index:02d}" in text for index in range(20))
+
+
+def test_skill_text_fills_arguments(tmp_path: Path) -> None:
+    """Arguments, the skill folder and the session id go into the body."""
+    root = tmp_path / "home" / ".claude" / "skills"
+    _skill(root, "greet", "---\narguments: [who, where]\n---\nHi $who at $where ($0) [$ARGUMENTS] ${CLAUDE_SKILL_DIR}")
+    _skill(root, "plain", "---\ndescription: x\n---\nDo it")
+    skills = _discover(tmp_path / "home")
+
+    greet = skill_text(skills["greet"], "Ann home", "chat-1")
+    plain = skill_text(skills["plain"], "now", "chat-1")
+
+    assert greet.startswith(f"Base directory for this skill: {root / 'greet'}\n")
+    assert f"Hi Ann at home (Ann) [Ann home] {root / 'greet'}" in greet
+    assert plain.endswith("Do it\nARGUMENTS: now")
+
+
+def test_skill_tool_strips_slash_and_refuses_unknown(tmp_path: Path) -> None:
+    """The tool is async, takes ``/name`` and refuses a name not in the list."""
+    root = tmp_path / "home" / ".claude" / "skills"
+    _skill(root, "plan", "---\ndescription: x\n---\nPlan it")
+    tool = skill_tool(_discover(tmp_path / "home").values(), "chat-1")
+
+    # The approval wrapper awaits every tool, so a plain function fails at call time.
+    result = asyncio.run(tool.func(skill="/plan"))
+
+    assert result["result"] == "Launching skill: plan"
+    assert result["instructions"].endswith("Plan it")
+    assert "error" in asyncio.run(tool.func(skill="missing"))
+
+
+def test_plugin_commands_and_synced_account_plugins(tmp_path: Path) -> None:
+    """Plugin commands load, and synced plugins load for the signed-in account unless turned off."""
+    home = tmp_path / "home"
+    user = home / ".claude"
+    plugin = tmp_path / "plugins" / "codex"
+    (plugin / "commands").mkdir(parents=True)
+    (plugin / "commands" / "rescue.md").write_text("---\ndescription: Rescue\n---\n", encoding="utf-8")
+    (plugin / "commands" / "review.md").write_text("---\ndisable-model-invocation: true\n---\n", encoding="utf-8")
+    (user / "plugins").mkdir(parents=True)
+    (user / "plugins" / "installed_plugins.json").write_text(
+        json.dumps({"version": 2, "plugins": {"codex@market": [{"installPath": str(plugin)}]}}), encoding="utf-8"
+    )
+    (home / ".claude.json").write_text(
+        json.dumps({"oauthAccount": {"organizationUuid": "org", "accountUuid": "acct"}}), encoding="utf-8"
+    )
+    synced = user / "plugins" / "synced" / "org_acct"
+    for folder, preference in (("sales~1", "available"), ("design", "disabled"), ("figma", "available")):
+        _skill(synced / folder / "skills", "go", "---\ndescription: x\n---\n")
+        (synced / f"{folder}.meta.json").write_text(
+            json.dumps({"installation_preference": preference, "marketplace_name": "kw"}), encoding="utf-8"
+        )
+    (user / "settings.json").write_text(json.dumps({"enabledPlugins": {"figma@kw": False}}), encoding="utf-8")
+
+    skills = _discover(home)
+    listed = {skill.name for skill in listed_skills(skills.values())}
+
+    assert listed == {"codex:rescue", "sales:go"}
+    assert "codex:review" in skills
+
+
+def test_mentioned_skills_finds_dollar_names_once_in_order(tmp_path: Path) -> None:
+    """A ``$name`` from the @ menu picks that skill, also one the model may not call."""
+    skills = [
+        Skill(name="review", description="", path=tmp_path / "review" / "SKILL.md", body="Review."),
+        Skill(
+            name="deploy",
+            description="",
+            path=tmp_path / "deploy" / "SKILL.md",
+            body="Deploy.",
+            model_invocable=False,
+        ),
+    ]
+
+    picked = mentioned_skills("Run $deploy, then $review. Again $deploy; cost $5 and a$review", skills)
+
+    assert [skill.name for skill in picked] == ["deploy", "review"]
+    assert mentioned_skills("no skills here", skills) == []
+
+
+def test_mentions_prompt_gives_each_picked_skill_body(tmp_path: Path) -> None:
+    """The prompt holds each picked skill's text; no pick gives no prompt."""
+    skill = Skill(
+        name="review", description="", path=tmp_path / "review" / "SKILL.md", body="Check ${CLAUDE_SESSION_ID}."
+    )
+
+    text = mentions_prompt([skill], "chat-1")
+
+    assert text is not None
+    assert '<skill name="review">' in text
+    assert "Check chat-1." in text
+    assert f"Base directory for this skill: {tmp_path / 'review'}" in text
+    assert mentions_prompt([], "chat-1") is None

@@ -18,7 +18,6 @@ import {
   Cpu,
   DownloadSimple,
   Gear,
-  GitDiff,
   GitFork,
   PencilSimple,
   Plus,
@@ -27,8 +26,7 @@ import {
 import { msg } from "@/shared/lib/messages";
 
 import { Button } from "@/shared/ui/primitives/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
-import { TooltipButton, TooltipShortcuts, commandKey } from "@/shared/ui/tooltip-button";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 import { AgentThread } from "@/shared/ui/agent/agent-thread";
 import { CHAT_ERROR_ICON_BUTTON_CLASS, ChatErrorBanner } from "@/shared/ui/agent/chat-error-banner";
@@ -43,13 +41,13 @@ import { Composer } from "@/shared/ui/agent/composer";
 import { splitPastes, withFilePaths } from "@/shared/ui/agent/pasted-text";
 import { LineCommentLinkContext } from "@/shared/ui/agent/user-bubble";
 import { MediaUrlContext } from "@/shared/ui/agent/media-attachments";
+import { SkillsContext } from "@/shared/ui/agent/skill-names";
 import {
   joinLineComments,
   lineCommentId,
   withLineComments,
   type LineComment,
 } from "@/shared/ui/agent/line-comments";
-import { AppMark } from "@/shared/ui/app-mark";
 import { ComposerModelMenu, type ModelMenuHandle } from "@/shared/ui/agent/composer-model-menu";
 import {
   labelsOnlyValue,
@@ -59,7 +57,8 @@ import {
   slashModels as slashListedModels,
   type SlashCommand,
 } from "@/shared/ui/agent/slash-commands";
-import { chatToMarkdown } from "@/shared/lib/chat-export";
+import { downloadChatMarkdown } from "@/shared/lib/chat-export";
+import { ChatHeader } from "./ChatHeader";
 import { cliEffort, liveEffort } from "@/shared/lib/effort-slider";
 import { cachedCatalog, getModelCatalog } from "@/shared/lib/model-catalog";
 import { effortLabel, effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
@@ -72,10 +71,9 @@ import { ProviderLogo } from "@/shared/ui/provider-logo";
 import type { CatalogModel } from "@/shared/types/api";
 import { QuestionChoices } from "@/shared/ui/agent/question-choices";
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
-import { EmptyState } from "@/shared/ui/empty-state";
 import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 import { cn } from "@/shared/lib/utils";
-import { SETUP_CHAT_KEPT_EVENT, SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
+import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
 import { sessionIdentity } from "@/shared/lib/session-identity";
 import { formatMsg } from "@/shared/lib/messages";
 
@@ -85,6 +83,7 @@ import {
   menuPickState,
   RETIRED_AUTO_MODEL,
   useLocalAgentMenuModels,
+  useLocalSkills,
 } from "@/features/local-runtime";
 import {
   SETTINGS_TABS,
@@ -94,6 +93,7 @@ import {
 } from "@/features/settings";
 import { I18N_KEY } from "@/shared/lib/i18n";
 import { isColorTheme } from "@/shared/lib/color-theme";
+import { openPaneTab, paneTabAction, requestSetupLaunch } from "@/features/artifacts";
 import { isLocale } from "@/shared/lib/locale";
 import { useLocale } from "@/shared/providers/locale-provider";
 import { useColorTheme } from "@/shared/providers/theme-provider";
@@ -106,13 +106,19 @@ import { latestCompactionIndex } from "../lib/compaction";
 import { expandOnAttention } from "../lib/float-attention";
 import { forkPoints } from "../lib/fork";
 import { modelChanges } from "../lib/model-changes";
+import { adoptPaneTabs } from "../lib/pane-tabs-api";
 import { railItemsOf } from "../lib/rail-items";
 import { sessionStats } from "../lib/session-stats";
+import { toolStepLabel } from "../lib/tool-meta";
 import { ChatContextUsage } from "./ChatContextUsage";
 import { QueuedComments } from "./QueuedComments";
+import { FOLDER_PICKED_EVENT } from "./FolderRequestCard";
 import { WorkspaceChip } from "./WorkspaceChip";
-import type { ChatWorkspace } from "../lib/chat-workspace";
+import { parseWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
 import { CompactionHold, CompactionMarker, CompactionStatus } from "./CompactionRow";
+import { ChatGreeting } from "./ChatGreeting";
+import { useLinkedAccount } from "@/shared/hooks/use-linked-account";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { SessionStatsCard, useSessionCard } from "./SessionStatsCard";
 import { useGeneralistAgent, type SessionEventContext } from "../hooks/use-generalist-agent";
 import { useGeneralistPanelState } from "../hooks/use-panel-state";
@@ -145,10 +151,9 @@ import {
   opensSetup,
   opensWithKickoff,
   parseScreenNav,
-  registerSetupChatFlush,
+  reachedReturnScreen,
   setupChatGone,
   setupChatLedger,
-  setupChatSnapshot,
   setupChatUnchanged,
   storedKickedScreens,
   trackAutoTurn,
@@ -160,6 +165,8 @@ import {
 } from "../lib/screen-agent";
 import { messageEdits } from "../lib/turn-edits";
 import { isArtifactTool } from "../lib/tool-meta";
+import { replacedArtifactCalls } from "./ArtifactCard";
+import { isSetupCardCall } from "../lib/tool-results";
 import {
   isWizardWrite,
   isWizardWriteStep,
@@ -200,6 +207,7 @@ const REQUEST_LIBRARY_TOOL = "request_user_dataset_from_library";
 const RICH_CARD_TOOLS = new Set<string>([
   REQUEST_DATASET_TOOL,
   REQUEST_LIBRARY_TOOL,
+  "request_folder",
 ]);
 
 // Submit tools whose success should mirror the manual wizard submit button:
@@ -239,7 +247,7 @@ interface GeneralistPanelProps {
  * Mounted once in the app shell so the thread and its streams survive route changes.
  */
 export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
-  const { panelDock, reportChats } = useGeneralistPanelState();
+  const { panelDock, reportChats, reportWorkspace } = useGeneralistPanelState();
   const { mode: trustMode, next: cycleTrust } = useTrustMode();
   const { updatePrefs } = useUserPrefs();
   const hue = TRUST_MODE_HUE[trustMode];
@@ -269,8 +277,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // again.
   // Each screen the wizard reaches gives the agent a turn of its own; an
   // agent's Back leaves the earlier screen its request.
-  const shownScreen = wizardCtx?.wizardScreen ?? null;
-  const inSetup = shownScreen !== null;
+  // Only the /submit wizard has a setup chat. A chat's Setup tab shows the
+  // wizard of the chat on view, so its screens must not swap the chat (SKY-1160).
+  const inSetup = (wizardCtx?.wizardScreen ?? null) !== null;
+  const shownScreen = wizardCtx?.wizardInPane ? null : (wizardCtx?.wizardScreen ?? null);
+  const setupChat = shownScreen !== null;
   const chatFloat = wizardCtx?.chatFloat ?? null;
   const setupChatRef = React.useRef<string | null>(null);
   // The chat whose agent opened the setup: the wizard keeps it as the setup chat (SKY-631).
@@ -284,6 +295,17 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const setupMessagesRef = React.useRef<AgentMessage[]>([]);
   const screenOpeningRef = React.useRef<string | null>(null);
   const shownScreenRef = React.useRef<string | null>(null);
+  // The screen a wizard frame shows. A closed Setup tab's screen scopes the
+  // agent, but it gets no kickoff or move turn: the user cannot see it.
+  const framedScreen = wizardCtx?.wizardFramed ? (wizardCtx.wizardScreen ?? null) : null;
+  // The Setup tab's screen. Only the agent's own move there sends it a turn:
+  // a user who moves the tab's wizard has not asked the agent for anything.
+  const paneScreen = wizardCtx?.wizardInPane ? framedScreen : null;
+  const paneScreenRef = React.useRef(paneScreen);
+  const paneMoveRef = React.useRef<{ to: string | null } | null>(null);
+  // The chat whose agent just opened its Setup tab with start_optimization. That
+  // turn writes no field, so the first screen gets a kickoff turn of its own.
+  const setupStartRef = React.useRef<string | null>(null);
   const kickedScreensRef = React.useRef(new Set<string>());
   // Counts each setup chat opening, so a late server load can tell it is stale.
   const setupRunRef = React.useRef(0);
@@ -326,8 +348,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         window.sessionStorage.removeItem(SETUP_CHAT_KEY);
       } catch {}
     }
-    // A chat-only turn changes no answer, so the wizard saves the draft on this signal.
-    window.dispatchEvent(new Event(SETUP_CHAT_KEPT_EVENT));
   }, []);
 
   // Agent-submit splash: a successful submit tool plays the same full-screen
@@ -338,16 +358,20 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const searchParams = useSearchParams();
   const { data: session } = useSession();
   const account = sessionIdentity(session) || null;
+  // The Mac app's session user is a placeholder; the person is the linked hosted account.
+  const linkedAccount = useLinkedAccount();
   const [submitSplash, setSubmitSplash] = React.useState(false);
   const splashTimersRef = React.useRef<Array<ReturnType<typeof setTimeout>>>([]);
   React.useEffect(() => () => splashTimersRef.current.forEach(clearTimeout), []);
 
   const startSubmitSplash = React.useCallback(
-    (optimizationId: string) => {
+    (optimizationId: string, conversationId: string | null) => {
       setSubmitSplash(true);
-      // The left setup is gone now: the root deletes the server draft, and an
-      // open wizard keeps no draft when it unmounts.
-      window.dispatchEvent(new CustomEvent(SETUP_SUBMITTED_EVENT, { detail: { account } }));
+      // The run started: a wizard that shows this chat deletes its server
+      // draft, else the root does.
+      window.dispatchEvent(
+        new CustomEvent(SETUP_SUBMITTED_EVENT, { detail: { account, conversationId } }),
+      );
       // Drop the replay cache now so a later /submit visit can't re-stage the
       // just-submitted dataset (the backend evicts it on submit anyway).
       try {
@@ -384,13 +408,28 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     liveStateRef.current = { ...wizardCtx?.state };
   }, [wizardCtx?.state]);
 
+  // Set after the store exists; the tool handler below runs before that line.
+  const environmentChangedRef = React.useRef<(id: string, workspace: ChatWorkspace | null) => void>(
+    () => {},
+  );
   const handleToolEnd = React.useCallback(
     (ev: ToolEndPayload, ctx: SessionEventContext) => {
       // Background chats keep streaming, but only the chat on screen may drive
       // panel-level side effects: preference patches, the submit splash (which
       // navigates!), and shared-wizard writes. The dashboards still refresh on
       // background mutations via the hook-level "optimizations-changed" event.
+      if (ev.status === "ok" && ev.tool === "set_environment") {
+        // The server already saved the agent's change; the chip only shows it.
+        const result = ev.result as { workspace?: unknown } | null;
+        if (ctx.conversationId && result && "workspace" in result) {
+          environmentChangedRef.current(ctx.conversationId, parseWorkspace(result.workspace));
+        }
+      }
       if (!ctx.isActive) return;
+      // Live events only: a history replay does not reach this handler, so it opens no tabs.
+      const tabAction = paneTabAction(ev.tool, ev.status, ev.result, ctx.isActive);
+      if (tabAction?.type === "open") openPaneTab(tabAction.tab);
+      else if (tabAction?.type === "launch") requestSetupLaunch();
       if (ev.status === "ok" && ev.tool === "update_user_preferences") {
         const patch = parseAgentPreferencePatch(ev.result);
         if (Object.keys(patch).length > 0) updatePrefs(patch);
@@ -405,7 +444,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         if (nav?.kind === "settings" && Object.hasOwn(SETTINGS_TABS, nav.tab))
           openSettingsTo(nav.tab);
         else if (nav?.kind === "route") {
-          if (!wizardCtx?.wizardScreen && opensSetup(nav.path)) {
+          // A chat's Setup tab is not the /submit setup, so its chat still hands over.
+          if ((wizardCtx?.wizardInPane || !wizardCtx?.wizardScreen) && opensSetup(nav.path)) {
             setupHandoffRef.current = { id: ctx.conversationId };
           }
           router.push(nav.path);
@@ -413,9 +453,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       }
       if (ev.status === "ok" && SUBMIT_TOOLS.has(ev.tool)) {
         const optimizationId = extractOptimizationId(ev.result);
-        if (optimizationId) startSubmitSplash(optimizationId);
+        if (optimizationId) startSubmitSplash(optimizationId, ctx.conversationId);
       }
       if (!wizardCtx) return;
+      // A start writes the chat's draft on the server and sends no field, so the wizard reads it (SKY-1164).
+      if (tabAction?.type === "open" && ev.tool === "start_optimization") {
+        wizardCtx.noteSetupStart();
+        setupStartRef.current = ctx.conversationId;
+      }
       const patch = extractWizardPatch(ev.result);
       if (Object.keys(patch).length > 0) {
         // Every write, not only the form's own tool: the workspace tools' files
@@ -430,6 +475,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       const nav = ev.status === "ok" ? parseScreenNav(ev.result) : null;
       if (nav) {
         screenOpeningRef.current = nav.action === "back" && nav.request ? nav.request : null;
+        if (wizardCtx.wizardInPane) {
+          // Only a back names the screen for sure: a continue's ``to`` is a
+          // turn-start guess, and a jump can fall back to a plain continue.
+          paneMoveRef.current = { to: nav.action === "back" ? nav.screen : null };
+        }
         wizardCtx.navigateScreen(nav);
       }
     },
@@ -449,13 +499,22 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     id: string;
     workspace: ChatWorkspace | null;
   } | null>(null);
+  React.useEffect(() => {
+    environmentChangedRef.current = (id, workspace) => {
+      store.noteWorkspace(id, workspace);
+      setWorkspaceOverride({ id, workspace });
+    };
+  });
 
+  const shownChatRef = React.useRef<string | null>(null);
   const handleConversationMeta = React.useCallback(
     (id: string, title: string, ctx: SessionEventContext) => {
       store.upsertFromMeta(id, title);
       const adopted = adoptedSetupChatId(setupChatRef.current, id, ctx.isActive);
       if (adopted) keepSetupChat(adopted);
       if (!ctx.isActive) return;
+      // A blank chat on screen became this chat, so the pane keeps the tabs it opened (SKY-1150).
+      if (shownChatRef.current === null) adoptPaneTabs(id);
       store.setActiveId(id);
       // The first turn sent the draft binding, and the server saved it with the new chat.
       if (draftWorkspaceRef.current) {
@@ -473,7 +532,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const agent = useGeneralistAgent({
     wizardState: effectiveWizard,
     trustMode,
-    workspace: inSetup ? null : draftWorkspace,
+    workspace: setupChat ? null : draftWorkspace,
     onToolEnd: handleToolEnd,
     onConversationMeta: handleConversationMeta,
     onConversationTitle: store.applyTitle,
@@ -551,7 +610,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   useChatDeepLinks({
     pathname,
     searchParams,
-    inSetup,
+    inSetup: setupChat,
     onOpen: openChatLink,
     onNew: handleNewConversation,
     replace: stripChatLink,
@@ -769,9 +828,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     endSetupChat,
   ]);
 
-  // The tab's copy of the setup chat follows each settled turn; a turn still
-  // streaming is written only when the page goes away (flushSetupChat), since
-  // its text changes with every chunk.
+  // The tab's copy of the setup chat follows each settled turn, not a turn
+  // still streaming, since its text changes with every chunk.
   const agentMessages = agent.messages;
   const agentConversationId = agent.conversationId;
   // A chat on the web account must not stage rows or act on the Mac's data.
@@ -790,6 +848,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         : workspaceOverride?.id === agentConversationId
           ? workspaceOverride.workspace
           : null;
+  const localSkills = useLocalSkills(
+    shownWorkspace?.provider === "local" ? shownWorkspace.path : null,
+  );
+  const shownSkills = React.useMemo(() => localSkills ?? [], [localSkills]);
   const changeWorkspace = (workspace: ChatWorkspace | null) => {
     if (agentConversationId === null) {
       setDraftWorkspace(workspace);
@@ -825,18 +887,56 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       retryInNewSetupChat(liveChatRef.current.messages);
     }
   }, [agentConversationId, agentErrorCode, retryInNewSetupChat]);
-  React.useEffect(
-    () =>
-      registerSetupChatFlush(() => {
-        const id = setupChatRef.current;
-        const live = liveChatRef.current;
-        if (!id || live.id !== id) return;
-        const kickoffFrom = kickoffTurnRef.current?.from ?? null;
-        setupMessagesRef.current = setupChatSnapshot(live.messages, kickoffFrom, Date.now());
-        keepSetupChat(id);
-      }),
-    [keepSetupChat],
-  );
+
+  // A kickoff or a move mark for one chat's Setup tab must not go to the chat
+  // the user opens next. It runs before the move effect, so a mark that lands
+  // in the same commit as the switch is gone first.
+  const inPane = wizardCtx?.wizardInPane ?? false;
+  React.useEffect(() => {
+    if (!inPane) return;
+    setKickoffScreen(null);
+    paneMoveRef.current = null;
+    screenOpeningRef.current = null;
+  }, [agentConversationId, inPane]);
+
+  // In a chat's Setup tab only the agent's own move earns it a turn, as in
+  // /submit: the hidden back request, or the new screen's kickoff. The tab
+  // keeps no list of kicked screens: it has no setup chat to scope one to.
+  React.useEffect(() => {
+    const from = paneScreenRef.current;
+    paneScreenRef.current = paneScreen;
+    if (from === paneScreen) return;
+    const move = paneMoveRef.current;
+    paneMoveRef.current = null;
+    if (!move || from === null || paneScreen === null) return;
+    if (move.to !== null && move.to !== paneScreen) return;
+    // A continue names no screen, so only a forward landing is its own: a held
+    // move can outlast the turn, and the user's Back meanwhile is not it.
+    if (move.to === null && !reachedReturnScreen(from, paneScreen)) return;
+    const opening = screenOpeningRef.current;
+    screenOpeningRef.current = null;
+    if (opening) sendToAgent(backRequest(opening), undefined, { hidden: true });
+    else if (opensWithKickoff(paneScreen)) setKickoffScreen(paneScreen);
+  }, [paneScreen, sendToAgent]);
+  // The screen a start opened gets its kickoff once the start's turn ended
+  // and the tab shows it. The move effect above skips it: it comes from no screen.
+  React.useEffect(() => {
+    if (activeBusy || paneScreen === null || setupStartRef.current === null) return;
+    const started = setupStartRef.current;
+    setupStartRef.current = null;
+    if (started === agentConversationId && opensWithKickoff(paneScreen))
+      setKickoffScreen(paneScreen);
+  }, [activeBusy, paneScreen, agentConversationId]);
+  // A move the wizard refused leaves no screen change. Its mark ends with the
+  // turn, so a later move by the user does not answer for it. An agent move
+  // the wizard still holds while pricing loads keeps its mark: it may land
+  // after the turn ends.
+  const moveHeld = wizardCtx?.moveHeld ?? false;
+  React.useEffect(() => {
+    if (activeBusy || moveHeld || !paneMoveRef.current) return;
+    paneMoveRef.current = null;
+    screenOpeningRef.current = null;
+  }, [activeBusy, moveHeld, paneScreen]);
 
   // A screen the agent has not had a turn on (Check aside) opens with one: it fills the
   // screen from what it already knows and continues, or asks the one thing
@@ -849,7 +949,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const backgroundBusy = agent.backgroundBusyCount > 0;
   React.useEffect(() => {
     if (kickoffScreen === null) return;
-    if (kickoffScreen !== shownScreen || (cloned && !userSpoke)) {
+    if (kickoffScreen !== framedScreen || (cloned && !userSpoke)) {
       setKickoffScreen(null);
       return;
     }
@@ -864,7 +964,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     sendToAgent(SCREEN_KICKOFF, undefined, { hidden: true });
   }, [
     kickoffScreen,
-    shownScreen,
+    framedScreen,
     cloned,
     userSpoke,
     panelDock,
@@ -938,8 +1038,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const changedModels = React.useMemo(() => modelChanges(agent.messages), [agent.messages]);
   const shownChatId = agent.conversationId ?? store.activeId;
   React.useEffect(() => {
-    reportChats(shownChatId, agent.busyConversationIds);
-  }, [reportChats, shownChatId, agent.busyConversationIds]);
+    shownChatRef.current = shownChatId;
+  }, [shownChatId]);
+  React.useEffect(() => {
+    reportChats(shownChatId, agent.busyConversationIds, agent.waitingConversationIds);
+  }, [reportChats, shownChatId, agent.busyConversationIds, agent.waitingConversationIds]);
+  React.useEffect(() => {
+    reportWorkspace(shownWorkspace);
+  }, [reportWorkspace, shownWorkspace]);
   useSeenOnLeave(shownChatId, activeBusy, panelDock !== null, store.markSeen);
   useResyncOnTurnEnd(agent.busyConversationIds, store.resync);
 
@@ -972,7 +1078,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     restoreMedia: chatMedia.restore,
   });
   // A fork during a manual /compact would copy the rows without the summary.
-  const canFork = !inSetup && !activeBusy && !compacting && !forking && !!agent.conversationId;
+  const canFork = !setupChat && !activeBusy && !compacting && !forking && !!agent.conversationId;
   const confirmedDatasetCallsRef = React.useRef<Set<string>>(new Set());
   // A confirmed upload card renders nothing, so the turn must drop it, or it
   // splits the steps around it (SKY-743). State, so the turn redraws.
@@ -1139,6 +1245,25 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     return () => window.removeEventListener(AGENT_PROMPT_EVENT, drain);
   }, [agentSend]);
 
+  // The agent's folder card (request_folder) binds the picked folder, then the chat goes on there,
+  // as Claude Code goes on after request_directory. The next turn has the folder's shell.
+  const setChatWorkspace = store.setWorkspace;
+  React.useEffect(() => {
+    const onPicked = (event: Event) => {
+      const path = (event as CustomEvent<{ path?: unknown }>).detail?.path;
+      if (typeof path !== "string" || agentConversationId === null) return;
+      const id = agentConversationId;
+      const workspace: ChatWorkspace = { provider: "local", repository: null, path };
+      void setChatWorkspace(id, workspace).then((ok) => {
+        if (ok) setWorkspaceOverride({ id, workspace });
+        if (ok) agentSend(formatMsg("agent.folder_request.picked", { path }));
+        else toast.error(msg("submit.v2.repo.folder.pick_failed"));
+      });
+    };
+    window.addEventListener(FOLDER_PICKED_EVENT, onPicked);
+    return () => window.removeEventListener(FOLDER_PICKED_EVENT, onPicked);
+  }, [agentConversationId, agentSend, setChatWorkspace]);
+
   const handleRunCode = React.useCallback(
     (code: string, language: string) => {
       if (streaming) return;
@@ -1151,8 +1276,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [agent, streaming],
   );
 
+  const pendingApprovalId = agent.pendingApproval?.id;
+  const replacedArtifacts = React.useMemo(
+    () => replacedArtifactCalls(agent.messages, isArtifactTool),
+    [agent.messages],
+  );
   const renderToolCall = React.useCallback(
     (call: AgentToolCall, ctx: { isRetry: boolean }) => {
+      // The turn's last write of an artifact shows its one card.
+      if (replacedArtifacts.has(call.id)) return null;
       if (call.tool === REQUEST_DATASET_TOOL) {
         if (confirmedUploadCalls.has(call.id)) return null;
         // Intentionally NOT gated on ``streaming``: the agent's expected
@@ -1195,9 +1327,18 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         return renderer.card(call);
       }
       const summary = renderer?.summary?.(call) ?? null;
-      return <ToolCallRow call={call} isRetry={ctx.isRetry} summary={summary} />;
+      return (
+        <ToolCallRow
+          call={call}
+          isRetry={ctx.isRetry}
+          summary={summary}
+          awaitingApproval={pendingApprovalId === call.id}
+        />
+      );
     },
     [
+      pendingApprovalId,
+      replacedArtifacts,
       confirmedUploadCalls,
       handleDatasetConfirm,
       handleLibraryPick,
@@ -1216,12 +1357,19 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (RICH_CARD_TOOLS.has(call.tool) || call.tool === ASK_USER_TOOL) return false;
       // An artifact's card stands apart, so the user can open it from the chat.
       if (isArtifactTool(call.tool)) return false;
+      // The setup's card stands apart too; a start that failed stays a step (SKY-1164).
+      if (call.tool === "start_optimization") return !isSetupCardCall(call);
       if (isWizardWrite(call.tool)) return isWizardWriteStep(call, writeBefore?.[call.id]);
       return !(SUBMIT_TOOLS.has(call.tool) && call.status !== "running");
     },
     [writeBefore],
   );
   const stepKind = React.useCallback((call: AgentToolCall) => getToolKind(call.tool), []);
+  const stepLabel = React.useCallback(
+    (call: AgentToolCall) =>
+      toolStepLabel(call, getToolRenderer(call.tool)?.summary?.(call) ?? null),
+    [],
+  );
 
   // Pi runs its built-in slash commands only in its own terminal, so the
   // composer runs the ones that fit a hosted chat on this panel's controls
@@ -1319,14 +1467,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       ],
     });
     commands.push(
-      { name: "new", description: msg("agent.slash.new"), icon: Plus, hidden: inSetup },
+      { name: "new", description: msg("agent.slash.new"), icon: Plus, hidden: setupChat },
       {
         name: "name",
         argHint: "<name>",
         description: msg("agent.slash.name"),
         icon: PencilSimple,
         needsText: true,
-        hidden: inSetup || !agent.conversationId,
+        hidden: setupChat || !agent.conversationId,
       },
       {
         name: "copy",
@@ -1385,7 +1533,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     localModels,
     slashModels,
     slashMenuModels,
-    inSetup,
+    setupChat,
     locale,
   ]);
 
@@ -1460,20 +1608,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           );
           return;
         }
-        case "export": {
-          const title = store.conversations.find((c) => c.id === agent.conversationId)?.title;
-          const blob = new Blob([chatToMarkdown(agent.messages, "messages", title)], {
-            type: "text/markdown",
-          });
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement("a");
-          link.href = url;
-          link.download = "skynet-chat.md";
-          link.click();
-          // Revoke after the click's download starts, as api.ts does.
-          setTimeout(() => URL.revokeObjectURL(url), 0);
+        case "export":
+          downloadChatMarkdown(
+            agent.messages,
+            store.conversations.find((c) => c.id === agent.conversationId)?.title,
+          );
           return;
-        }
         case "compact":
           agent.compact(arg);
           return;
@@ -1513,10 +1653,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
 
   const emptyState = (
-    <EmptyState
-      icon={AppMark}
-      variant="compact"
-      title={msg("auto.features.agent.panel.components.generalistpanel.1")}
+    <ChatGreeting
+      name={
+        isLocalMode() ? (linkedAccount?.linked ? linkedAccount.name : null) : session?.user?.name
+      }
     />
   );
 
@@ -1551,46 +1691,30 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         </div>
       )}
       {wizardCtx?.changesToggle && !chatFloat && (
-        <div className="flex shrink-0 items-center justify-end border-b border-border/40 px-3 py-1.5">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-pressed={wizardCtx.changesToggle.open}
-                onClick={wizardCtx.changesToggle.toggle}
-                className={cn(
-                  "text-muted-foreground hover:text-foreground",
-                  wizardCtx.changesToggle.open && "text-foreground",
-                )}
-                aria-label={msg("submit.agentic_ide.changes_tab")}
-              >
-                <GitDiff className="size-3.5" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              <TooltipShortcuts
-                rows={[
-                  {
-                    label: msg("submit.agentic_ide.changes_tab"),
-                    keys: [commandKey(), commandKey() === "⌘" ? "⌥" : "Alt", "B"],
-                  },
-                ]}
-              />
-            </TooltipContent>
-          </Tooltip>
-        </div>
+        <ChatHeader
+          title={store.conversations.find((c) => c.id === agent.conversationId)?.title}
+          messages={agent.messages}
+          onRename={
+            agent.conversationId
+              ? (next) => void store.rename(agent.conversationId as string, next)
+              : null
+          }
+          conversationId={agent.conversationId ?? null}
+          workspace={wizardCtx.changesToggle}
+        />
       )}
 
-      {/* Minimized, the floating chat keeps its thread mounted, so its scroll place survives. */}
+      {/* Minimized, the floating chat keeps its thread mounted, so its scroll place survives and its height can ease. */}
       <div
         className={cn(
           !chatFloat
             ? "contents"
-            : chatFloat.expanded
-              ? "flex h-[min(50vh,440px)] min-h-0 flex-col border-y border-border/70"
-              : "hidden",
+            : cn(
+                "flex min-h-0 flex-col overflow-hidden border-y transition-[height,opacity,visibility,border-color] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none",
+                chatFloat.expanded
+                  ? "visible h-[min(50vh,440px)] border-border/70 opacity-100"
+                  : "invisible h-0 border-transparent opacity-0",
+              ),
         )}
       >
         <AgentThread
@@ -1599,6 +1723,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           streaming={streaming}
           isEmpty={agent.messages.length === 0}
           emptyState={emptyState}
+          followKey={agent.messages.filter((m) => m.role === "user" && !m.hidden).length}
           scrollDeps={[
             agent.messages.length,
             agent.messages[agent.messages.length - 1]?.content,
@@ -1612,122 +1737,125 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           <ChatSourceContext.Provider value={webChat ? "hosted" : "local"}>
             <MediaUrlContext.Provider value={resolveChatMediaUrl}>
               <LineCommentLinkContext.Provider value={wizardCtx?.viewChanges ?? null}>
-                <ChatTranscript
-                  key={chatView.key}
-                  messages={agent.messages}
-                  streaming={streaming}
-                  editAndResend={(index, content) => agent.editAndResend(index, content)}
-                  renderBeforeUser={(index) => {
-                    const change = changedModels.get(index);
-                    return (
-                      change && (
-                        <ModelChangedNotice
-                          fromModel={modelDisplayName(change.from, catalogAll)}
-                          toModel={modelDisplayName(change.to, catalogAll)}
-                        />
-                      )
-                    );
-                  }}
-                  renderToolCall={renderToolCall}
-                  isStepCall={isStepCall}
-                  stepKind={stepKind}
-                  onRunCode={handleRunCode}
-                  renderAfterContent={inSetup ? renderEditedFiles : undefined}
-                  animatePairs
-                  onFork={canFork ? (index) => void handleFork(index) : undefined}
-                  renderCompaction={(entry) => <CompactionMarker entry={entry} />}
-                  compacting={
-                    agent.compacting?.reason === "threshold" ? (
-                      <CompactionHold
-                        history={agent.messages}
-                        summarizedTurns={agent.compacting.summarizedTurns}
-                        startedAt={agent.compacting.startedAt}
-                      />
-                    ) : undefined
-                  }
-                  trailing={({ isEditingAny }) => (
-                    <>
-                      <CompactionStatus
-                        active={Boolean(agent.compacting)}
-                        latest={
-                          agent.messages[latestCompactionIndex(agent.messages)]?.compaction
-                            ?.createdAt ?? null
-                        }
-                      />
-                      <AnimatePresence>
-                        {agent.compacting?.reason === "manual" && (
-                          <CompactionHold
-                            key="compacting"
-                            history={agent.messages}
-                            summarizedTurns={agent.compacting.summarizedTurns}
-                            startedAt={agent.compacting.startedAt}
-                            header
+                <SkillsContext.Provider value={shownSkills}>
+                  <ChatTranscript
+                    key={chatView.key}
+                    messages={agent.messages}
+                    streaming={streaming}
+                    editAndResend={(index, content) => agent.editAndResend(index, content)}
+                    renderBeforeUser={(index) => {
+                      const change = changedModels.get(index);
+                      return (
+                        change && (
+                          <ModelChangedNotice
+                            fromModel={modelDisplayName(change.from, catalogAll)}
+                            toModel={modelDisplayName(change.to, catalogAll)}
                           />
-                        )}
-                      </AnimatePresence>
-                      {sessionCardOpen && (
-                        <SessionStatsCard
-                          stats={sessionStats(agent.messages, contextWindow)}
-                          onClose={closeSessionCard}
+                        )
+                      );
+                    }}
+                    renderToolCall={renderToolCall}
+                    isStepCall={isStepCall}
+                    stepKind={stepKind}
+                    stepLabel={stepLabel}
+                    onRunCode={handleRunCode}
+                    renderAfterContent={inSetup ? renderEditedFiles : undefined}
+                    animatePairs
+                    onFork={canFork ? (index) => void handleFork(index) : undefined}
+                    renderCompaction={(entry) => <CompactionMarker entry={entry} />}
+                    compacting={
+                      agent.compacting?.reason === "threshold" ? (
+                        <CompactionHold
+                          history={agent.messages}
+                          summarizedTurns={agent.compacting.summarizedTurns}
+                          startedAt={agent.compacting.startedAt}
                         />
-                      )}
-                      {choices &&
-                        !isEditingAny &&
-                        !streaming &&
-                        !agent.pendingApproval &&
-                        !agent.error && (
-                          <QuestionChoices
-                            options={choices}
-                            onSelect={(label) => agent.send(label)}
-                            hint={msg("agent.choices.hint")}
-                            ariaLabel={msg("agent.choices.label")}
-                          />
-                        )}
-                      {agent.pendingApproval && (
-                        <ApprovalCard
-                          payload={agent.pendingApproval}
-                          onResolve={agent.confirmApproval}
-                        />
-                      )}
-                      {agent.reconnect && (
-                        <ReconnectingNotice
-                          attempt={agent.reconnect.attempt}
-                          maxAttempts={agent.reconnect.maxAttempts}
-                        />
-                      )}
-                      {agent.error && (
-                        <ChatErrorBanner
-                          // A new key for each capacity failure starts its countdown again.
-                          key={agent.capacityFailures}
-                          message={agent.error}
-                          retryInSeconds={
-                            agent.errorCode === CAPACITY_ERROR_CODE && agent.capacityFailures > 0
-                              ? capacityRetryDelay(agent.capacityFailures - 1)
-                              : undefined
+                      ) : undefined
+                    }
+                    trailing={({ isEditingAny }) => (
+                      <>
+                        <CompactionStatus
+                          active={Boolean(agent.compacting)}
+                          latest={
+                            agent.messages[latestCompactionIndex(agent.messages)]?.compaction
+                              ?.createdAt ?? null
                           }
-                          retryLabel={msg(
-                            "auto.features.agent.panel.components.generalistpanel.error_retry",
+                        />
+                        <AnimatePresence>
+                          {agent.compacting?.reason === "manual" && (
+                            <CompactionHold
+                              key="compacting"
+                              history={agent.messages}
+                              summarizedTurns={agent.compacting.summarizedTurns}
+                              startedAt={agent.compacting.startedAt}
+                              header
+                            />
                           )}
-                          onRetry={
-                            agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS
-                              ? undefined
-                              : agent.retry
-                          }
-                          action={
-                            agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS ? (
-                              <RetryIconButton
-                                label={msg("billing.action.add_funds")}
-                                icon={Wallet}
-                                onClick={() => openSettingsTo("billing")}
-                                className={CHAT_ERROR_ICON_BUTTON_CLASS}
-                              />
-                            ) : undefined
-                          }
-                        />
-                      )}
-                    </>
-                  )}
-                />
+                        </AnimatePresence>
+                        {sessionCardOpen && (
+                          <SessionStatsCard
+                            stats={sessionStats(agent.messages, contextWindow)}
+                            onClose={closeSessionCard}
+                          />
+                        )}
+                        {choices &&
+                          !isEditingAny &&
+                          !streaming &&
+                          !agent.pendingApproval &&
+                          !agent.error && (
+                            <QuestionChoices
+                              options={choices}
+                              onSelect={(label) => agent.send(label)}
+                              hint={msg("agent.choices.hint")}
+                              ariaLabel={msg("agent.choices.label")}
+                            />
+                          )}
+                        {agent.pendingApproval && (
+                          <ApprovalCard
+                            payload={agent.pendingApproval}
+                            onResolve={agent.confirmApproval}
+                          />
+                        )}
+                        {agent.reconnect && (
+                          <ReconnectingNotice
+                            attempt={agent.reconnect.attempt}
+                            maxAttempts={agent.reconnect.maxAttempts}
+                          />
+                        )}
+                        {agent.error && (
+                          <ChatErrorBanner
+                            // A new key for each capacity failure starts its countdown again.
+                            key={agent.capacityFailures}
+                            message={agent.error}
+                            retryInSeconds={
+                              agent.errorCode === CAPACITY_ERROR_CODE && agent.capacityFailures > 0
+                                ? capacityRetryDelay(agent.capacityFailures - 1)
+                                : undefined
+                            }
+                            retryLabel={msg(
+                              "auto.features.agent.panel.components.generalistpanel.error_retry",
+                            )}
+                            onRetry={
+                              agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS
+                                ? undefined
+                                : agent.retry
+                            }
+                            action={
+                              agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS ? (
+                                <RetryIconButton
+                                  label={msg("billing.action.add_funds")}
+                                  icon={Wallet}
+                                  onClick={() => openSettingsTo("billing")}
+                                  className={CHAT_ERROR_ICON_BUTTON_CLASS}
+                                />
+                              ) : undefined
+                            }
+                          />
+                        )}
+                      </>
+                    )}
+                  />
+                </SkillsContext.Provider>
               </LineCommentLinkContext.Provider>
             </MediaUrlContext.Provider>
           </ChatSourceContext.Provider>
@@ -1736,6 +1864,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
 
       <Composer
         value={draft}
+        streamingHue={hue}
         onChange={setDraft}
         onSubmit={handleSubmit}
         onStop={agent.stop}
@@ -1762,6 +1891,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           )
         }
         mentions={wizardCtx?.repoPaths ?? undefined}
+        skills={localSkills}
         streaming={activeBusy}
         midTurn={midTurn}
         acceptsMidTurn={acceptsMidTurn}
@@ -1775,7 +1905,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               contextWindow={contextWindow}
               streaming={streaming}
             />
-            {!inSetup && modelMenuNode}
+            {!setupChat && modelMenuNode}
           </>
         }
         // Dataset files are read into rows first; every file then becomes
@@ -1795,8 +1925,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           <>
             {/* Every agent screen, setup too: in Ask mode the setup agent's file writes wait for approval. */}
             <TrustToggle mode={trustMode} onCycle={cycleTrust} plain />
-            {inSetup && modelMenuNode}
-            {!inSetup && (
+            {setupChat && modelMenuNode}
+            {/* As in Claude, the environment is picked before the first message and then hides. */}
+            {!setupChat && agent.messages.length === 0 && (
               <WorkspaceChip
                 value={shownWorkspace}
                 onChange={changeWorkspace}

@@ -9,7 +9,7 @@ const stubs: Record<string, string> = {
   "@/shared/lib/thinking-segments": "export const parseThinkingRows = () => undefined;",
   "@/shared/lib/runtime-env": "export const getRuntimeEnv = () => ({});",
   "@/shared/lib/api":
-    "export const apiUrl = (p) => p; export const fetchWithAuthRetry = fetch;" +
+    "export const apiUrl = (p) => p; export const fetchWithAuthRetry = (...a) => fetch(...a);" +
     "export const hostedRunsAvailable = () => false; export const webPicked = () => false;",
   "@/shared/lib/api-route":
     "export const sourceKey = (s, id) => (s === 'hosted' ? 'hosted:' + id : id);" +
@@ -42,12 +42,19 @@ test("toSummary reads a GitHub repository and a local folder as the chat's works
   assert.deepEqual(
     toSummary({ ...ROW, workspace: { repo_provider: "github", repository: "acme/ranker", repo_path: null } })
       .workspace,
-    { provider: "github", repository: "acme/ranker", path: null },
+    { provider: "github", repository: "acme/ranker", path: null, branch: null },
+  );
+  assert.deepEqual(
+    toSummary({
+      ...ROW,
+      workspace: { repo_provider: "github", repository: "acme/ranker", repo_path: null, repo_branch: "dev" },
+    }).workspace,
+    { provider: "github", repository: "acme/ranker", path: null, branch: "dev" },
   );
   assert.deepEqual(
     toSummary({ ...ROW, workspace: { repo_provider: "local", repository: null, repo_path: "/Users/me/ranker" } })
       .workspace,
-    { provider: "local", repository: null, path: "/Users/me/ranker" },
+    { provider: "local", repository: null, path: "/Users/me/ranker", branch: null },
   );
 });
 
@@ -66,4 +73,133 @@ test("toSummary reads a missing, null or malformed workspace as no workspace", (
     toSummary({ ...ROW, workspace: { repo_provider: "local", repository: null, repo_path: null } }).workspace,
     null,
   );
+});
+
+const { loadConversation, savePaneTabs } = await import("./conversation-api.ts");
+const { adoptPaneTabs, notePaneTabs, paneTabsLoadMark, readPaneTabs, takeAdopted } = await import(
+  "./pane-tabs-api.ts"
+);
+
+// Each PATCH waits until the test answers it, in any order.
+// `answer` answers the oldest held request, or the one at `which`; `body` replaces the row.
+type Answer = (ok: boolean, body?: unknown, which?: number) => void;
+async function withHeldSaves(run: (answer: Answer) => Promise<void>) {
+  const realFetch = globalThis.fetch;
+  const held: Array<(response: Response) => void> = [];
+  globalThis.fetch = () => new Promise<Response>((resolve) => held.push(resolve));
+  const answer: Answer = (ok, body = ROW, which = 0) =>
+    held.splice(which, 1)[0]?.(ok ? Response.json(body) : new Response("no", { status: 500 }));
+  try {
+    await run(answer);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+const OLD = { tabs: [], active: "library" };
+// A chat whose load, with no save around it, read `tabs`.
+const seed = (chatKey: string, tabs: unknown) =>
+  notePaneTabs(chatKey, tabs, paneTabsLoadMark(chatKey));
+// A conversation GET that reads `tabs`.
+const loaded = (tabs: unknown) => ({ ...ROW, messages: [], pane_tabs: tabs });
+const X = { tabs: [], active: "tasks" };
+const Y = { tabs: [], active: null };
+
+test("savePaneTabs shows the tabs while the save runs and drops them if it fails", async () => {
+  await withHeldSaves(async (answer) => {
+    const first = savePaneTabs("c-fail", X);
+    assert.deepEqual(readPaneTabs().tabs.get("c-fail"), X);
+    answer(false);
+    assert.equal(await first, false);
+    assert.equal(readPaneTabs().tabs.has("c-fail"), false);
+
+    seed("c-fail", OLD);
+    const saved = savePaneTabs("c-fail", X);
+    answer(true);
+    assert.equal(await saved, true);
+    const failed = savePaneTabs("c-fail", Y);
+    assert.deepEqual(readPaneTabs().tabs.get("c-fail"), Y);
+    answer(false);
+    assert.equal(await failed, false);
+    assert.deepEqual(readPaneTabs().tabs.get("c-fail"), X);
+  });
+});
+
+test("two saves that both fail leave the tabs the server holds", async () => {
+  await withHeldSaves(async (answer) => {
+    seed("c-two", OLD);
+    const first = savePaneTabs("c-two", X);
+    const second = savePaneTabs("c-two", Y);
+    answer(false);
+    assert.equal(await first, false);
+    assert.deepEqual(readPaneTabs().tabs.get("c-two"), Y);
+    answer(false);
+    assert.equal(await second, false);
+    assert.deepEqual(readPaneTabs().tabs.get("c-two"), OLD);
+  });
+});
+
+test("an older save that answers first falls back to the newer save that runs", async () => {
+  await withHeldSaves(async (answer) => {
+    seed("c-order", OLD);
+    const first = savePaneTabs("c-order", X);
+    const second = savePaneTabs("c-order", Y);
+    answer(true);
+    await first;
+    assert.deepEqual(readPaneTabs().tabs.get("c-order"), Y);
+    answer(false);
+    await second;
+    assert.deepEqual(readPaneTabs().tabs.get("c-order"), X);
+  });
+});
+
+test("a load during a save does not hide the tabs that the save then holds", async () => {
+  await withHeldSaves(async (answer) => {
+    seed("c-load", OLD);
+    const save = savePaneTabs("c-load", X);
+    // The GET of a return to the chat answers before the PATCH, with the old tabs.
+    const load = loadConversation("c-load");
+    answer(true, loaded(OLD), 1);
+    await load;
+    assert.deepEqual(readPaneTabs().tabs.get("c-load"), X);
+    answer(true);
+    assert.equal(await save, true);
+    assert.deepEqual(readPaneTabs().tabs.get("c-load"), X);
+  });
+});
+
+test("a load that read before a save answers after it does not undo the save", async () => {
+  await withHeldSaves(async (answer) => {
+    // The load starts while the save runs.
+    seed("c-late", OLD);
+    const save = savePaneTabs("c-late", X);
+    const load = loadConversation("c-late");
+    answer(true);
+    assert.equal(await save, true);
+    answer(true, loaded(OLD));
+    await load;
+    assert.deepEqual(readPaneTabs().tabs.get("c-late"), X);
+
+    // The load starts before the save.
+    const early = loadConversation("c-late");
+    const next = savePaneTabs("c-late", Y);
+    answer(true, ROW, 1);
+    assert.equal(await next, true);
+    answer(true, loaded(X));
+    await early;
+    assert.deepEqual(readPaneTabs().tabs.get("c-late"), Y);
+
+    // A load with no save around it shows what the server holds.
+    const fresh = loadConversation("c-late");
+    answer(true, loaded(OLD));
+    await fresh;
+    assert.deepEqual(readPaneTabs().tabs.get("c-late"), OLD);
+  });
+});
+
+test("an adoption holds until the pane takes it", () => {
+  adoptPaneTabs("c-new");
+  assert.equal(readPaneTabs().adopted, "c-new");
+  assert.equal(readPaneTabs().tabs.has("c-new"), true);
+  takeAdopted();
+  assert.equal(readPaneTabs().adopted, null);
 });

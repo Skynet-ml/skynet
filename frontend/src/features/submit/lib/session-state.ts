@@ -18,6 +18,8 @@ export const WIZARD_SCREEN_KEY = "skynet.wizard.screen.v1";
 // submit or Start new drops it and the next setup never shows the old job.
 export const WIZARD_HARDENING_KEY = "skynet.wizard.hardening-draft.v1";
 export const WIZARD_VIEW_KEYS = [WIZARD_SCREEN_KEY, WIZARD_HARDENING_KEY] as const;
+// The chat the view keys belong to; the tab keeps one setup's view at a time.
+export const WIZARD_VIEW_CHAT_KEY = "skynet.wizard.view-chat.v1";
 
 const SLICES = ["task", "inputs", "optimizer", "workspace", "meta"] as const;
 
@@ -154,6 +156,25 @@ export function keepSessionValue(key: string, value: string): void {
   try {
     window.sessionStorage.setItem(key, value);
   } catch {}
+}
+
+/**
+ * Give the tab's view keys (the screen, the hardening draft id) to a chat. A
+ * reload of the same chat keeps them. Another chat, or a new chat with no id
+ * yet, starts with none, so it never shows or launches with the last chat's
+ * hardening job. A new chat that gets its id (`adopt`) keeps its own.
+ *
+ * Args:
+ *   chat: The chat the setup belongs to, or null before it exists.
+ *   adopt: The setup on screen is the same one; its chat only got an id.
+ */
+export function claimWizardView(chat: string | null, adopt = false): void {
+  if (!adopt && (chat === null || readSessionValue(WIZARD_VIEW_CHAT_KEY) !== chat)) {
+    try {
+      for (const key of WIZARD_VIEW_KEYS) window.sessionStorage.removeItem(key);
+    } catch {}
+  }
+  keepSessionValue(WIZARD_VIEW_CHAT_KEY, chat ?? "");
 }
 
 /**

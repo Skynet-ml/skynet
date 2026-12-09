@@ -25,8 +25,6 @@ export interface PlannedStage {
 
 const HILL_CLIMBING_ENGINES = new Set([
   "autoresearch",
-  "meta_harness",
-  "autosaddler",
   "shinka_evolve",
 ]);
 

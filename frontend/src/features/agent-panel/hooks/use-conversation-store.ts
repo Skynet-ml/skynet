@@ -12,20 +12,24 @@
 // optimistic edit and surfaces no error toast — the drawer just shows the
 // original row again on the next list refetch.
 //
-// Unread tracking: a localStorage-backed map of conversation_id → last-seen
-// ISO timestamp. A row is "unread" when its server ``updated_at`` is newer
-// than the local last-seen value (or no last-seen exists). Caller marks a
-// conversation seen on pick, on every conversation_meta for the active row,
-// and when the shown chat's turn ends or the user leaves it (use-seen-on-leave).
+// Unread tracking: the server stores when the user last read each chat
+// (``last_seen_at``), so every tab and device agrees. A row is "unread" when
+// its ``updated_at`` is newer than that time (or the chat was never read).
+// Caller marks a conversation seen on pick, on every conversation_meta for the
+// active row, and when the shown chat's turn ends or the user leaves it
+// (use-seen-on-leave). A seen mark shows at once from an in-tab map, before the
+// next list read brings the server's time.
 
 import * as React from "react";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { useIsCurrentSide, useSourceSwap } from "@/shared/hooks/use-source-swap";
 
+import type { ChatActivityIds } from "@/shared/ui/sidebar-row-status";
 import {
   deleteConversation,
   getConversation,
   listConversations,
+  markConversationSeen,
   patchConversation,
   type ConversationPatch,
   type ConversationSummary,
@@ -33,7 +37,12 @@ import {
 } from "../lib/conversation-api";
 import type { ChatWorkspace } from "../lib/chat-workspace";
 
-const LAST_SEEN_STORAGE_KEY = "app.agent.conversations.lastSeen";
+// The old browser-only read map; the server's ``last_seen_at`` replaces it.
+const LEGACY_LAST_SEEN_KEY = "app.agent.conversations.lastSeen";
+
+// The sidebar reads the list again this often while the tab shows, so a turn
+// on another tab or device shows its live mark within this time.
+const POLL_MS = 15_000;
 
 // The panel and the sidebar's Chats view each hold a store. A change in one
 // tells the others to read the list again, so both show the same chats.
@@ -41,39 +50,10 @@ const CONVERSATIONS_CHANGED_EVENT = "skynet:conversations-changed";
 
 type LastSeenMap = Record<string, string>;
 
-function readLastSeen(): LastSeenMap {
-  if (typeof window === "undefined") return {};
-  try {
-    const raw = window.localStorage.getItem(LAST_SEEN_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      const out: LastSeenMap = {};
-      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-        if (typeof v === "string") out[k] = v;
-      }
-      return out;
-    }
-  } catch {
-    /* corrupted JSON — fall back to empty */
-  }
-  return {};
-}
-
-function writeLastSeen(map: LastSeenMap): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(LAST_SEEN_STORAGE_KEY, JSON.stringify(map));
-  } catch {
-    /* storage quota / disabled — silent no-op */
-  }
-}
-
-// One last-seen map for every store in the tab. The panel and the sidebar
-// each hold a store; separate copies would each write their own stale map
-// and delete the other's entries.
+// The seen marks this tab made, shared by every store in the tab, until a
+// list read brings the server's time.
 const NO_LAST_SEEN: LastSeenMap = {};
-let lastSeenSnapshot: LastSeenMap | null = null;
+let lastSeenSnapshot: LastSeenMap = NO_LAST_SEEN;
 const lastSeenListeners = new Set<() => void>();
 
 function subscribeLastSeen(listener: () => void): () => void {
@@ -82,7 +62,6 @@ function subscribeLastSeen(listener: () => void): () => void {
 }
 
 function lastSeenNow(): LastSeenMap {
-  lastSeenSnapshot ??= readLastSeen();
   return lastSeenSnapshot;
 }
 
@@ -90,13 +69,15 @@ function serverLastSeen(): LastSeenMap {
   return NO_LAST_SEEN;
 }
 
-// Read storage again before the write, so an entry another tab saved stays.
-// The in-memory map fills in only when storage is disabled.
 function markSeenShared(id: string): void {
-  const next = { ...lastSeenSnapshot, ...readLastSeen(), [id]: new Date().toISOString() };
-  writeLastSeen(next);
-  lastSeenSnapshot = next;
+  lastSeenSnapshot = { ...lastSeenSnapshot, [id]: new Date().toISOString() };
   for (const listener of lastSeenListeners) listener();
+  void markConversationSeen(id);
+}
+
+function latest(a: string | null | undefined, b: string | undefined): number | null {
+  const times = [a, b].filter((t): t is string => !!t).map((t) => new Date(t).getTime());
+  return times.length ? Math.max(...times) : null;
 }
 
 export interface ConversationStoreState {
@@ -106,12 +87,16 @@ export interface ConversationStoreState {
   swapping: boolean;
   activeId: string | null;
   unreadIds: ReadonlySet<string>;
+  /** Chats the server reports working or waiting, from any tab or device. */
+  serverActivity: ChatActivityIds;
   setActiveId: (id: string | null) => void;
   refresh: (params?: ListConversationsParams) => Promise<void>;
   rename: (id: string, title: string) => Promise<void>;
   togglePin: (id: string, pinned: boolean) => Promise<void>;
   /** Bind a chat to a repository or folder, or clear it with null. Resolves false when the save fails. */
   setWorkspace: (id: string, workspace: ChatWorkspace | null) => Promise<boolean>;
+  /** Show a binding the server already saved (the agent's own change), with no save. */
+  noteWorkspace: (id: string, workspace: ChatWorkspace | null) => void;
   remove: (id: string) => Promise<boolean>;
   upsertFromMeta: (id: string, title: string) => void;
   /** Set a model title, only on a listed row that still shows ``cutTitle``. */
@@ -126,10 +111,12 @@ export interface ConversationStoreState {
 
 export interface UseConversationStoreArgs {
   enabled: boolean;
+  /** Read the list again every POLL_MS while the tab shows, and when it comes back into view. */
+  poll?: boolean;
 }
 
 export function useConversationStore(args: UseConversationStoreArgs): ConversationStoreState {
-  const { enabled } = args;
+  const { enabled, poll = false } = args;
   const [conversations, setConversations] = React.useState<ConversationSummary[]>([]);
   const [loading, setLoading] = React.useState(false);
   const [activeId, setActiveId] = React.useState<string | null>(null);
@@ -190,6 +177,28 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
     if (!enabled) return;
     void refresh(lastParams.current);
   }, [enabled, refresh]);
+
+  React.useEffect(() => {
+    try {
+      window.localStorage.removeItem(LEGACY_LAST_SEEN_KEY);
+    } catch {
+      /* storage disabled */
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (!enabled || !poll) return;
+    const visible = () => document.visibilityState !== "hidden";
+    const onVisible = () => {
+      if (visible()) void refresh(lastParams.current);
+    };
+    const timer = window.setInterval(onVisible, POLL_MS);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [enabled, poll, refresh]);
 
   React.useEffect(() => {
     if (!enabled) return;
@@ -270,6 +279,10 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
     [conversations, applyPatch, announce],
   );
 
+  const noteWorkspace = React.useCallback((id: string, workspace: ChatWorkspace | null) => {
+    setConversations((rows) => rows.map((row) => (row.id === id ? { ...row, workspace } : row)));
+  }, []);
+
   const remove = React.useCallback(
     async (id: string) => {
       const prevRows = conversations;
@@ -342,13 +355,21 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
   const unreadIds = React.useMemo(() => {
     const out = new Set<string>();
     for (const row of conversations) {
-      const seen = lastSeen[row.id];
-      if (!seen || new Date(row.updatedAt).getTime() > new Date(seen).getTime()) {
-        out.add(row.id);
-      }
+      const seen = latest(row.lastSeenAt, lastSeen[row.id]);
+      if (seen === null || new Date(row.updatedAt).getTime() > seen) out.add(row.id);
     }
     return out;
   }, [conversations, lastSeen]);
+
+  const serverActivity = React.useMemo<ChatActivityIds>(() => {
+    const busy = new Set<string>();
+    const waiting = new Set<string>();
+    for (const row of conversations) {
+      if (row.activity === "working") busy.add(row.id);
+      else if (row.activity === "waiting") waiting.add(row.id);
+    }
+    return { busy, waiting };
+  }, [conversations]);
 
   return {
     conversations,
@@ -356,11 +377,13 @@ export function useConversationStore(args: UseConversationStoreArgs): Conversati
     swapping,
     activeId,
     unreadIds,
+    serverActivity,
     setActiveId,
     refresh,
     rename,
     togglePin,
     setWorkspace,
+    noteWorkspace,
     remove,
     upsertFromMeta,
     applyTitle,

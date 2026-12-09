@@ -25,7 +25,7 @@ from typing import Any
 from ..billing.operation_pricing import ChargePolicy, image_copy_usd, operation_quote
 from ..billing.runtime import PaidResult
 from ..config import Settings
-from ..service_gateway.optimization.blackbox.sandbox import docker_sandbox_unavailable_reason
+from ..service_gateway.optimization.blackbox.sandbox import local_sandbox_unavailable_reason
 from ..service_gateway.optimization.blackbox.sandbox_contract import SandboxRuntime
 from ..service_gateway.optimization.blackbox.sandbox_runtime import AsyncBridgeRuntime, current_sandbox_runtime
 from .errors import SandboxFatalError
@@ -35,13 +35,14 @@ from .metering import usage_adapter
 from .vcr_copy import VcrCopier
 
 # A fallback English label; the UI shows its own translated name when it has one.
-_LABELS = {"vercel": "Vercel Sandbox", "docker": "Local Docker"}
+_LABELS = {"vercel": "Vercel Sandbox", "docker": "Local Docker", "apple_container": "Local container"}
 
 
 # These providers run an egress proxy whose request log each box writes into
 # the run record. Vercel enforces the allowlist at its edge; its box runs the
-# proxy in record-only mode, so its record is cooperative (SKY-634).
-_EGRESS_RECORDING_PROVIDERS = frozenset({"docker", "podman", "vercel"})
+# proxy in record-only mode, so its record is cooperative (SKY-634). An Apple
+# container allowlist box runs it on the Mac (SKY-878).
+_EGRESS_RECORDING_PROVIDERS = frozenset({"docker", "podman", "vercel", "apple_container"})
 # The longest copy the reservation covers. The Vercel provider ends a longer
 # copy with the same limit.
 COPY_RESERVE_SECONDS = COPY_TIMEOUT_SECONDS
@@ -194,6 +195,7 @@ class ProtectedBridgeRuntime(AsyncBridgeRuntime):
         budget: Any,
         image: str | None = None,
         docker_bin: str | None = None,
+        container_bin: str | None = None,
         recorder: Any = None,
         copy_image: ImageCopier | None = None,
     ) -> None:
@@ -203,8 +205,9 @@ class ProtectedBridgeRuntime(AsyncBridgeRuntime):
             provider: A provider name from ``core.sandbox.factory.PROVIDERS``.
             budget: The run's budget runtime. A billable provider reserves and
                 settles each box against it.
-            image: The default image of a provider that takes one (Docker).
+            image: The default image of a provider that takes one (Docker, Apple container).
             docker_bin: The Docker CLI path of the Docker provider.
+            container_bin: The ``container`` CLI path of the Apple container provider.
             recorder: The run's call recorder. A provider with an egress proxy
                 writes each proxy request into it; other providers ignore it.
             copy_image: Copies a user image into the registry of a provider
@@ -216,7 +219,9 @@ class ProtectedBridgeRuntime(AsyncBridgeRuntime):
             SandboxFatalError: The provider is unknown, missing from this
                 build, or not allowed in production.
         """
-        super().__init__(provider, image=image, docker_bin=docker_bin, copy_image=copy_image)
+        super().__init__(
+            provider, image=image, docker_bin=docker_bin, container_bin=container_bin, copy_image=copy_image
+        )
         self.protected = True
         # Credentials stay in the control plane, so no box gets injected headers.
         self.injects_headers = False
@@ -237,15 +242,16 @@ def default_provider(settings: Settings) -> str:
         settings: Trusted deployment configuration.
 
     Returns:
-        ``"docker"`` in local mode, otherwise ``"vercel"``.
+        The configured local provider (``"docker"`` or ``"apple_container"``)
+        in local mode, otherwise ``"vercel"``.
     """
-    return "docker" if settings.local_mode else "vercel"
+    return settings.local_sandbox_provider if settings.local_mode else "vercel"
 
 
 def offered_providers(settings: Settings) -> list[dict[str, str]]:
     """List the providers a user may pick for a run on this deployment.
 
-    Local mode offers only its Docker box. A hosted deployment offers every
+    Local mode offers only its configured local provider. A hosted deployment offers every
     provider that production allows, that protected execution meters through
     a usage adapter, and whose own preflight passes here. A new provider
     joins the list once it meets all three, with no other change.
@@ -257,7 +263,7 @@ def offered_providers(settings: Settings) -> list[dict[str, str]]:
         One ``{"id", "label"}`` entry per offered provider, in registry order.
     """
     if settings.local_mode:
-        names = ["docker"]
+        names = [settings.local_sandbox_provider]
     else:
         names = []
         for name, entry in PROVIDERS.items():
@@ -304,13 +310,23 @@ def protected_unavailable_reason(settings: Settings) -> str | None:
     """
     if current_sandbox_runtime() is not None:
         return None
+    name = default_provider(settings)
+    # The local probe is cached. The provider preflight below is an uncached
+    # CLI call with a 10-second timeout, so it must not run when the probe
+    # already refuses.
+    if settings.local_mode and name == "apple_container":
+        reason = local_sandbox_unavailable_reason(settings)
+        if reason is not None:
+            return reason
+    options = {"container_bin": settings.container_bin} if name == "apple_container" else {}
     try:
-        preflight(default_provider(settings))
+        preflight(name, **options)
     except SandboxFatalError as error:
         return str(error)
-    # The async Docker provider has no preflight; the same probe checks the
-    # Docker CLI, the daemon and the image.
-    return docker_sandbox_unavailable_reason(settings) if settings.local_mode else None
+    # The async Docker provider has no preflight, and the Apple container
+    # preflight does not check the image; the local probe checks the CLI, the
+    # runtime and the image.
+    return local_sandbox_unavailable_reason(settings) if settings.local_mode else None
 
 
 def protected_runtime(
@@ -322,8 +338,8 @@ def protected_runtime(
         settings: Trusted deployment configuration.
         image: The immutable image of every box.
         budget: The run's budget runtime.
-        recorder: The run's call recorder. Docker, Podman and Vercel boxes
-            write each egress proxy request into it (SKY-634).
+        recorder: The run's call recorder. Docker, Podman, Vercel and Apple
+            container boxes write each egress proxy request into it (SKY-634).
         provider: The run's chosen provider; the deployment default when None.
 
     Returns:
@@ -338,6 +354,12 @@ def protected_runtime(
     if name == "docker":
         return ProtectedBridgeRuntime(
             "docker", budget=budget, image=image, docker_bin=settings.docker_bin, recorder=recorder
+        )
+    if name == "apple_container":
+        # ``open`` refuses open egress on this provider: it has only the
+        # deny-all and allowlist modes (SKY-878).
+        return ProtectedBridgeRuntime(
+            name, budget=budget, image=image, container_bin=settings.container_bin, recorder=recorder
         )
     if name == "vercel" and settings.vercel_token and settings.vercel_team_id and settings.vercel_project_id:
         copier = VcrCopier(

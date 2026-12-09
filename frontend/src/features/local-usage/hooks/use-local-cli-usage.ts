@@ -4,7 +4,12 @@ import * as React from "react";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import type { CliProvider } from "@/features/billing";
-import type { CliLoginResult, CliUsageReport, CodexResetOutcome } from "../lib/cli-usage";
+import type {
+  CliLoginResult,
+  CliLogoutStatus,
+  CliUsageReport,
+  CodexResetOutcome,
+} from "../lib/cli-usage";
 
 // The backend caches each CLI read for 30 s, so a faster poll only reads the cache.
 const CLI_USAGE_POLL_MS = 30_000;
@@ -40,18 +45,30 @@ export async function postCliLogin(cli: CliProvider): Promise<CliLoginResult> {
   return (await res.json()) as CliLoginResult;
 }
 
+/** Sign the CLI out on this computer, so its own terminal session ends too. */
+export async function postCliLogout(cli: CliProvider): Promise<CliLogoutStatus> {
+  const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage/${cli}/logout`, {
+    method: "POST",
+  });
+  if (!res.ok) return "error";
+  const body = (await res.json()) as { status?: CliLogoutStatus };
+  return body.status ?? "error";
+}
+
 /**
  * The local CLI usage report, read again every 30 s while the page is
  * visible, and at once when it becomes visible or the window gets focus. A
  * Mac app window behind another window stays "visible", so focus matters there. Hosted builds never call the
  * route: it exists only in local mode and answers 404 elsewhere. `reload`
- * reads it again at once, for example after a limit reset.
+ * reads it again at once, for example after a limit reset. `patch` changes
+ * the shown report at once, before the next read.
  */
 export function useLocalCliUsage(): {
   report: CliUsageReport | null;
   loading: boolean;
   failed: boolean;
   reload: () => void;
+  patch: (change: (current: CliUsageReport | null) => CliUsageReport | null) => void;
 } {
   const enabled = isLocalMode();
   const [report, setReport] = React.useState<CliUsageReport | null>(lastReport);
@@ -97,5 +114,15 @@ export function useLocalCliUsage(): {
     };
   }, [enabled, load]);
 
-  return { report, loading, failed, reload: load };
+  // A local change wins over a read that started before it: that read can hold the old state.
+  const patch = React.useCallback(
+    (change: (current: CliUsageReport | null) => CliUsageReport | null) => {
+      request.current += 1;
+      lastReport = change(lastReport);
+      setReport(lastReport);
+    },
+    [],
+  );
+
+  return { report, loading, failed, reload: load, patch };
 }

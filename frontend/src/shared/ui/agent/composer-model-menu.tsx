@@ -22,6 +22,8 @@ import { cn } from "@/shared/lib/utils";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { Segmented } from "@/shared/ui/segmented";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
+import { CliLogo } from "@/shared/ui/cli-logo";
+import type { CliProvider } from "@/shared/lib/cli-providers";
 import {
   catalogFallbackModel,
   modelDisplayName,
@@ -452,7 +454,11 @@ export function ComposerModelMenu({
             return (
               <div key={key} role="group" aria-label={header.label} className="model-section">
                 <DropdownMenuLabel className="sticky top-0 z-10 flex items-center gap-2 bg-card px-2 pb-1.5 pt-3 text-sm font-semibold text-foreground">
-                  <ProviderLogo slug={header.slug} size={16} />
+                  {header.cli ? (
+                    <CliLogo cli={header.cli} size={16} />
+                  ) : (
+                    <ProviderLogo slug={header.slug} size={16} />
+                  )}
                   <span dir="ltr">{header.label}</span>
                 </DropdownMenuLabel>
                 {items}
@@ -511,7 +517,7 @@ export function ComposerModelMenu({
           disabled={disabled || available.length === 0}
           aria-label={msg("agent.model_menu.label")}
           className={cn(
-            "flex h-[44px] max-w-[110px] min-w-0 items-center gap-1.5 rounded-full px-3 text-xs text-foreground sm:h-9 sm:max-w-none [@media(hover:none)_and_(pointer:coarse)]:h-[44px]",
+            "flex h-[44px] max-w-[110px] min-w-0 items-center gap-1.5 rounded-lg px-3 text-xs text-foreground sm:h-9 sm:max-w-none [@media(hover:none)_and_(pointer:coarse)]:h-[44px]",
             "cursor-pointer transition-colors hover:bg-accent/60",
             "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
             "disabled:pointer-events-none disabled:opacity-50",
@@ -591,10 +597,14 @@ export function modelSections(rows: readonly CatalogModel[]): Array<{ key: strin
   return [...sections].map(([key, rows]) => ({ key, rows }));
 }
 
-function sectionHeader(key: string, first: CatalogModel): { label: string; slug: string } {
+function sectionHeader(
+  key: string,
+  first: CatalogModel,
+): { label: string; slug: string; cli?: CliProvider } {
   const slug = modelProviderSlug(first.value);
   const group = menuModelGroup(first);
-  if (key.startsWith("cli:") && isCliProvider(group)) return { label: cliLabel(group), slug };
+  // A CLI section shows the CLI's own mark, not the lab of its first model.
+  if (key.startsWith("cli:") && isCliProvider(group)) return { label: cliLabel(group), slug, cli: group };
   return { label: modelLabName(slug), slug };
 }
 

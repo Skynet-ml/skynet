@@ -4,8 +4,9 @@ The Skynet Mac app runs Skynet on your own computer. It sends model calls throug
 
 ## Requirements
 
-- A Mac with Apple silicon. Intel builds exist, but nobody tested them on Intel hardware.
-- Docker Desktop, running, with **Use Rosetta for x86_64/amd64 emulation** turned on.
+- A Mac with Apple silicon and macOS 26 or newer. There is no Intel build.
+- No Docker. The app includes the Apple `container` runtime. It runs Postgres and each job sandbox in its own lightweight Linux VM. You do not need an admin password.
+- A network connection on the first launch. The app downloads a Linux kernel and the Postgres image.
 - One coding CLI, signed in:
   - Claude Code (`claude`) 2.1.226 or newer, or
   - Codex (`codex`) 0.160.0 or newer.
@@ -44,33 +45,52 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 4. Open Skynet from **Applications**.
 
 > [!NOTE]
-> The first launch takes several minutes. The app builds a local sandbox image and prepares its database.
+> The first launch takes several minutes. The app downloads the Linux kernel and the Postgres image, loads the sandbox image and installs Python packages.
 
 ## What happens at launch
 
 The app does these steps in order:
 
-1. It reads the `PATH` from your login shell, so it can find Docker and your CLI.
-2. It checks Docker and your coding CLI.
-3. It starts a local Postgres database in Docker.
-4. It builds the sandbox image `skynet-local-sandbox` for `linux/amd64`. Docker runs it under Rosetta.
+1. It reads the `PATH` from your login shell, so it can find your CLI.
+2. It checks macOS and starts the included Apple `container` runtime. Then it checks your coding CLI.
+3. It starts a local Postgres database in its own Linux VM.
+4. It loads the included sandbox image `skynet-local-sandbox`. Each job runs in its own Linux VM.
 5. It updates the database schema.
 6. It starts the local API and the web app, and shows the web app in the window.
 
 ### Onboarding checks
 
-The app shows a list of checks: **Docker**, **Coding CLI**, **Signed in**, **Usage limit**, **Local services** and **Account**. If a check fails, the app shows a screen that tells you what to do:
+The app shows a list of checks: **Container runtime**, **Coding CLI**, **Signed in**, **Usage limit**, **Local services** and **Account**. If a check fails, the app shows a screen that tells you what to do:
 
-| Screen                     | What to do                                                         |
-| -------------------------- | ------------------------------------------------------------------ |
-| **Install Docker Desktop** | Install Docker Desktop.                                            |
-| **Start Docker**           | Start Docker Desktop.                                              |
-| **Install a coding CLI**   | Install Claude Code or Codex.                                      |
-| **Update your coding CLI** | Update the CLI to the minimum version above.                       |
-| **Sign in to your CLI**    | Sign in to the CLI in Terminal.                                    |
-| **Usage limit reached**    | Wait for the reset time. New jobs can start again after the reset. |
+| Screen                           | What to do                                                                 |
+| -------------------------------- | -------------------------------------------------------------------------- |
+| **Update macOS**                 | Update to macOS 26 or newer.                                               |
+| **Start the container runtime**  | Check your network connection. The first start downloads the Linux kernel. |
+| **The sandbox image is missing** | Install a complete build of the app.                                       |
+| **Install a coding CLI**         | Install Claude Code or Codex.                                              |
+| **Update your coding CLI**       | Update the CLI to the minimum version above.                               |
+| **Sign in to your CLI**          | Sign in to the CLI in Terminal.                                            |
+| **Usage limit reached**          | Wait for the reset time. New jobs can start again after the reset.         |
 
 Click **Check again** after you fix the problem. Click **Open logs** to see the log files. On the **Usage limit reached** screen, you can click **Open Skynet anyway**.
+
+## Move your data from Docker
+
+Earlier builds of the app kept the database in Docker. On the first launch of a new build, the app copies that data one time. It does not change the data in Docker.
+
+- If Docker runs and has your earlier database, the app copies the data into its new database.
+- If Docker is stopped or not installed, the app shows a notice. To copy the data, start Docker Desktop, then click **Try again**. To start with an empty database, click **Try again** and leave Docker stopped.
+- If the copy fails, fix the problem and click **Try again**. Or click **Start without old data**. The old data stays in Docker.
+
+If you started with an empty database, a later launch with Docker running shows the screen **Choose your database**:
+
+- **Keep the current database** keeps the database that you use now.
+- **Replace with the earlier data** replaces it with the data from Docker.
+
+Before a replace, the app saves a backup of the current database in the `backups/` folder in `~/Library/Application Support/Skynet`. If the replace fails, the app puts the backup back. If the app stops during a replace, the next launch puts the backup back.
+
+> [!NOTE]
+> After the copy, you can remove the old data with `docker volume rm skynet-local-pgdata`. Then you can uninstall Docker Desktop.
 
 ## Local runs
 
@@ -140,11 +160,10 @@ All local services listen on `127.0.0.1` only:
 | -------- | -------------- |
 | API      | 48100 to 48119 |
 | Web app  | 48120 to 48139 |
-| Postgres | 48140 to 48159 |
 
 The app keeps its data in `~/Library/Application Support/Skynet`. The `logs/` folder holds `desktop.log`, `api.log`, `frontend.log`, `migrate.log` and `sandbox-build.log`.
 
-When you quit the app, it stops the web app, the API, Postgres and all job containers.
+When you quit the app, it stops the web app, the API, Postgres and all job sandbox VMs.
 
 ### Reset the app
 
@@ -154,8 +173,9 @@ When you quit the app, it stops the web app, the API, Postgres and all job conta
 Quit the app first. Then run:
 
 ```bash
-docker volume rm skynet-local-pgdata
+/Applications/Skynet.app/Contents/Resources/container/bin/container volume delete skynet-local-pgdata
 rm -rf ~/Library/Application\ Support/Skynet
+find ~ -maxdepth 1 -name '.skynet-pg-*' -exec rm -rf {} +
 ```
 
 ## Next steps

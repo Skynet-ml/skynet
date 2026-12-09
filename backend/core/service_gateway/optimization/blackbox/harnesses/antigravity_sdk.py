@@ -12,7 +12,16 @@ from .....exceptions import ServiceError
 from .....models.blackbox import BLACKBOX_HARNESS_ANTIGRAVITY_SDK
 from ..harness_bridge import parse_pi_output
 from . import HarnessSpec, register
-from .base import ENV_API_KEY, ENV_MODEL, ENV_PROMPT_FILE, GatewayConfig, HarnessLaunch, _base_env, _version_check
+from .base import (
+    ENV_API_KEY,
+    ENV_HARNESS_DIR,
+    ENV_MODEL,
+    ENV_PROMPT_FILE,
+    GatewayConfig,
+    HarnessLaunch,
+    _base_env,
+    _version_check,
+)
 
 HARNESS_ID = BLACKBOX_HARNESS_ANTIGRAVITY_SDK
 ANTIGRAVITY_SDK_VERSION = "0.1.20"
@@ -24,14 +33,16 @@ _SCRIPT_PINS = (
     "fastapi==0.136.3",
 )
 # The same uv release the native engines install, so one pin covers the box.
-_UV_PIN = "uv==0.9.13"
+_UV_PIN = "uv==0.13.11"
 _REQUIRES_PYTHON = ">=3.12,<3.15"
-RUNNER_FILE = ".app/antigravity/run_agent.py"
+# Relative to the harness folder that the proposer step names (SKY-1090), so the
+# runner and the SDK's session state stay out of the repository tree.
+RUNNER_FILE = "antigravity/run_agent.py"
 _UV_PATH = 'PATH="$HOME/.local/bin:$PATH"'
-_RUNNER = f"uv run --quiet --script {RUNNER_FILE}"
-# The native proposer bootstrap checks and installs the harness before any
-# launch file is in the workspace, so the probe resolves the script's pins
-# without the runner file. ``--version`` lands in ``sys.argv`` and is ignored.
+_RUNNER = f'uv run --quiet --script "${ENV_HARNESS_DIR}/{RUNNER_FILE}"'
+# ``harness_entry`` runs the install before it writes the launch files under
+# ``$APP_HARNESS_DIR``, so the probe resolves the script's pins without the
+# runner file. ``--version`` lands in ``sys.argv`` and is ignored.
 _SDK_ENV = (
     f"--no-project --python {shlex.quote(_REQUIRES_PYTHON)} "
     + " ".join(f"--with {pin}" for pin in _SCRIPT_PINS)
@@ -41,7 +52,9 @@ _SDK_ENV = (
 # The check never downloads: in open mode the install has warmed the uv cache,
 # and a protected image must already carry it.
 _PROBE = f"uv run --quiet --offline {_SDK_ENV}"
-_WARM = f"uv run --quiet {_SDK_ENV}"
+# A harness step exports the protected env (``UV_OFFLINE=1``) before the
+# install, so the warm-up unsets it; only a cold cache reaches this download.
+_WARM = f"env -u UV_OFFLINE uv run --quiet {_SDK_ENV}"
 ENV_THINKING_LEVEL = "ANTIGRAVITY_THINKING_LEVEL"
 # One Skynet level for each ``ThinkingLevel`` member of google-antigravity 0.1.20
 # (MINIMAL, LOW, MEDIUM, HIGH, EXTRA_HIGH). Gemini has no thinking-off switch and
@@ -85,7 +98,7 @@ from google.antigravity.hooks import policy
 from google.antigravity.models import GeminiAPIEndpoint, GeminiModelOptions, ModelTarget, ThinkingLevel{mcp_import}
 
 GATEWAY_URL = {gateway_url!r}
-STATE_DIR = Path({state_dir!r})
+STATE_DIR = Path(os.environ[{env_harness_dir!r}]) / "antigravity"
 DIRECT_ROUTES = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI")
 
 
@@ -184,8 +197,8 @@ def _gateway_url(gateway: GatewayConfig) -> str:
 def _runner_script(gateway_url: str, mcp_servers: tuple[str, ...] = ()) -> str:
     """Return the pinned uv script that runs the SDK against ``gateway_url``.
 
-    The URLs sit in the script text, not the env, so the protected relay
-    rewrite of generated files points them at the sandbox-local mailbox.
+    The gateway URL sits in the script text. The harness step fills that URL
+    slot from ``$ASCENT_MODEL_URL``, so the runner calls the box's model proxy.
 
     Args:
         gateway_url: Validated gateway base URL.
@@ -198,7 +211,7 @@ def _runner_script(gateway_url: str, mcp_servers: tuple[str, ...] = ()) -> str:
         dependencies="\n".join(f'#   "{pin}",' for pin in _SCRIPT_PINS),
         requires_python=_REQUIRES_PYTHON,
         gateway_url=gateway_url,
-        state_dir=".app/antigravity",
+        env_harness_dir=ENV_HARNESS_DIR,
         env_api_key=ENV_API_KEY,
         env_model=ENV_MODEL,
         env_prompt_file=ENV_PROMPT_FILE,

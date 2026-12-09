@@ -16,6 +16,7 @@ import { parseSourceKey, sourceKey } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
 import { parseWorkspace, rawWorkspace, type ChatWorkspace } from "./chat-workspace";
 import { parseCompaction } from "./compaction";
+import { beginPaneTabsSave, notePaneTabs, paneTabsLoadMark } from "./pane-tabs-api";
 import { parseStoredMedia } from "./stored-media";
 
 // Resolve lazily — a module-load const races the injected window.__APP_ENV__
@@ -37,7 +38,13 @@ export interface ConversationSummary {
   source?: ApiSource;
   /** The repository or folder the chat works in; null when it has none, absent when not read yet. */
   workspace?: ChatWorkspace | null;
+  /** What the chat's latest turn does now, on any tab or device; absent on a row the client made. */
+  activity?: ConversationActivity;
+  /** When the user last read the chat, on any device; null when never, absent when not read yet. */
+  lastSeenAt?: string | null;
 }
+
+export type ConversationActivity = "idle" | "working" | "waiting";
 
 export interface ConversationDetail extends ConversationSummary {
   messages: AgentMessage[];
@@ -52,6 +59,8 @@ interface RawSummary {
   updated_at: string;
   preview?: string | null;
   workspace?: unknown;
+  activity?: unknown;
+  last_seen_at?: string | null;
 }
 
 interface RawMessage {
@@ -86,6 +95,10 @@ export function toSummary(raw: RawSummary, source: ApiSource = "local"): Convers
     updatedAt: raw.updated_at,
     preview: raw.preview ?? null,
     workspace: parseWorkspace(raw.workspace),
+    ...(raw.activity === "working" || raw.activity === "waiting" || raw.activity === "idle"
+      ? { activity: raw.activity }
+      : {}),
+    ...(raw.last_seen_at !== undefined ? { lastSeenAt: raw.last_seen_at } : {}),
   };
 }
 
@@ -217,6 +230,7 @@ export async function loadConversation(
   // An unlinked Mac would send a web id to the local backend.
   if (source === "hosted" && !hostedRunsAvailable()) return { detail: null, missing: false };
   const path = `/agent/conversations/${encodeURIComponent(id)}`;
+  const mark = paneTabsLoadMark(conversationId);
   try {
     const res = await fetchWithAuthRetry(
       source === "hosted" ? apiUrl(path, "hosted") : `${apiBase()}${path}`,
@@ -224,6 +238,8 @@ export async function loadConversation(
     );
     if (!res.ok) return { detail: null, missing: res.status === 404 };
     const raw = (await res.json()) as RawDetail;
+    // The pane restores its tabs from this load, so a chat switch reads the history once (SKY-1150).
+    notePaneTabs(conversationId, (raw as { pane_tabs?: unknown }).pane_tabs, mark);
     return {
       detail: { ...toSummary(raw, source), messages: raw.messages.map(toMessage) },
       missing: false,
@@ -238,6 +254,8 @@ export interface ConversationPatch {
   pinned?: boolean;
   /** A workspace binds the chat to it; null clears the binding. */
   workspace?: ChatWorkspace | null;
+  /** The chat pane's tabs (SKY-1150). */
+  pane_tabs?: unknown;
 }
 
 export async function patchConversation(
@@ -258,6 +276,35 @@ export async function patchConversation(
     return toSummary(raw, parseSourceKey(conversationId).source);
   } catch {
     return null;
+  }
+}
+
+/**
+ * Save a chat's pane tabs (SKY-1150). The save is best effort: a failure keeps the tabs on screen.
+ *
+ * Args:
+ *   conversationId: The chat's source key.
+ *   paneTabs: The tabs in their saved shape.
+ *
+ * Returns:
+ *   True when the server saved them.
+ */
+export async function savePaneTabs(conversationId: string, paneTabs: unknown): Promise<boolean> {
+  // A return to the chat before the server answers restores these tabs, not an older copy.
+  const settle = beginPaneTabsSave(conversationId, paneTabs);
+  const saved = (await patchConversation(conversationId, { pane_tabs: paneTabs })) !== null;
+  settle(saved);
+  return saved;
+}
+
+/** Tell the server the user read a chat now, so every tab and device clears its unread mark. */
+export async function markConversationSeen(conversationId: string): Promise<boolean> {
+  if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
+  try {
+    const res = await fetchWithAuthRetry(conversationUrl(conversationId, "/seen"), { method: "POST" });
+    return res.ok;
+  } catch {
+    return false;
   }
 }
 
@@ -297,5 +344,104 @@ export async function forkConversation(
     return toSummary(raw, parseSourceKey(conversationId).source);
   } catch {
     return null;
+  }
+}
+
+/** A chat that another user shared by link or invite, read-only for the reader. */
+export interface SharedChat {
+  role: "viewer" | "editor" | "owner";
+  owner: string;
+  conversation: ConversationDetail;
+}
+
+/**
+ * Load the chat a share link opens.
+ *
+ * Returns:
+ *   The shared chat, or null when the link is wrong, revoked or not open to the caller.
+ */
+export async function getSharedChat(token: string): Promise<SharedChat | null> {
+  try {
+    const res = await fetchWithAuthRetry(`${apiBase()}/agent/share/${encodeURIComponent(token)}`, {
+      method: "GET",
+    });
+    if (!res.ok) return null;
+    const raw = (await res.json()) as {
+      role: SharedChat["role"];
+      owner: string;
+      conversation: RawDetail;
+    };
+    return {
+      role: raw.role,
+      owner: raw.owner,
+      conversation: {
+        ...toSummary(raw.conversation),
+        messages: raw.conversation.messages.map(toMessage),
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Copy a shared chat into the caller's own chats.
+ *
+ * Returns:
+ *   The new chat, or null on any failure.
+ */
+export async function forkSharedChat(token: string): Promise<ConversationSummary | null> {
+  try {
+    const res = await fetchWithAuthRetry(
+      `${apiBase()}/agent/share/${encodeURIComponent(token)}/fork`,
+      {
+        method: "POST",
+      },
+    );
+    if (!res.ok) return null;
+    return toSummary((await res.json()) as RawSummary);
+  } catch {
+    return null;
+  }
+}
+
+/** A chat that another user shared with the caller by invite. */
+export interface SharedChatItem {
+  token: string;
+  conversationId: string;
+  title: string;
+  owner: string;
+  role: "viewer" | "editor";
+  updatedAt: string;
+}
+
+/**
+ * List the chats that other users shared with the caller, newest first.
+ *
+ * Returns:
+ *   The shared chats, or an empty list on any failure.
+ */
+export async function listSharedChats(): Promise<SharedChatItem[]> {
+  try {
+    const res = await fetchWithAuthRetry(`${apiBase()}/agent/shared-with-me`, { method: "GET" });
+    if (!res.ok) return [];
+    const raw = (await res.json()) as Array<{
+      token: string;
+      conversation_id: string;
+      title: string;
+      owner: string;
+      role: SharedChatItem["role"];
+      updated_at: string;
+    }>;
+    return raw.map((r) => ({
+      token: r.token,
+      conversationId: r.conversation_id,
+      title: r.title,
+      owner: r.owner,
+      role: r.role,
+      updatedAt: r.updated_at,
+    }));
+  } catch {
+    return [];
   }
 }

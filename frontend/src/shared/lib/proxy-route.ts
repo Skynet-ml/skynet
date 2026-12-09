@@ -49,7 +49,7 @@ export function isRefusedLocalHost(
 // detail gate probes the anonymous public composite itself and bounces to
 // /login only when the run turns out not to be public. ``api/version`` is
 // read by the external uptime monitor, which never signs in. Every
-// ``public/`` entry (``fonts``, ``brand``, ``licenses``, the notices file) is excluded
+// ``public/`` entry (``fonts``, ``brand``, ``licenses``, the notices and licenses files) is excluded
 // too: signed-out pages load the bundled fonts, and a gated font request
 // gets the /login HTML back instead of the woff2. ``sw.js`` (the web push
 // service worker) is fetched by the browser itself on registration and
@@ -57,7 +57,7 @@ export function isRefusedLocalHost(
 // ``/`` (the leading ``$``) is public too: a signed-out visitor gets the
 // landing page there and a signed-in one the dashboard (SKY-922).
 export const AUTH_GATED_PATTERN =
-  "/((?!$|download/?$|login|terms|privacy|docs|blog|llms(?:-full)?\\.txt|optimizations|api/auth|api/register|api/webauthn|api/2fa|api/password-reset|api/email-verify|api/version|_next/static|_next/image|fonts/|brand/|licenses/|THIRD_PARTY_NOTICES\\.txt|favicon\\.png|favicon-dark\\.png|apple-icon\\.png|notification-icon\\.png|sw\\.js|robots\\.txt|sitemap\\.xml).*)";
+  "/((?!$|download/?$|login|terms|privacy|docs|blog|llms(?:-full)?\\.txt|optimizations|api/auth|api/register|api/webauthn|api/2fa|api/password-reset|api/email-verify|api/version|_next/static|_next/image|fonts/|brand/|licenses/|THIRD_PARTY_NOTICES\\.txt|THIRD_PARTY_LICENSES\\.txt|favicon\\.png|favicon-dark\\.png|apple-icon\\.png|notification-icon\\.png|sw\\.js|robots\\.txt|sitemap\\.xml).*)";
 const authGated = new RegExp(`^${AUTH_GATED_PATTERN}$`);
 
 // Added by ads, social sites and newsletters; the app never reads them.

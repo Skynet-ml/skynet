@@ -16,7 +16,7 @@ from dagger_clients.core import (
     core,
 )
 
-PYTHON_IMAGE = "ghcr.io/astral-sh/uv:0.9.13-python3.12-bookworm-slim"
+PYTHON_IMAGE = "ghcr.io/astral-sh/uv:0.13.11-python3.12-trixie-slim"
 NODE_IMAGE = "node:22-bookworm-slim"
 POSTGRES_IMAGE = "postgres:16-alpine"
 CORE_SHARD_COUNT = 6
@@ -257,7 +257,7 @@ class SkynetCi:
     @function
     @check
     async def backend_gates(self) -> None:
-        """Run ruff, the terraform script tests, requirements sync, Postgres, .agents and SLO gates."""
+        """Run ruff, ty, the terraform script tests, requirements sync, Postgres, .agents and SLO gates."""
         postgres = (
             core()
             .container()
@@ -285,6 +285,7 @@ class SkynetCi:
         await (
             self._backend()
             .with_exec(["uv", "run", "ruff", "check", "."])
+            .with_exec(["uv", "run", "ty", "check"])
             .with_exec(["bash", "../infra/terraform/scripts/tests/test-image-key.sh"])
             .with_exec(
                 ["bash", "../infra/terraform/scripts/tests/test-lane-failures.sh"]
@@ -296,6 +297,19 @@ class SkynetCi:
                 ]
             )
             .with_exec(["bash", "-c", requirements_sync])
+            # Block known-vulnerable locked versions (SKY-1087). PYSEC-2026-2447
+            # is the diskcache pickle advisory with no fixed release; the worker
+            # disables the DSPy disk cache, so diskcache never loads untrusted
+            # data. --ignore-until-fixed ends the ignore once a fix ships.
+            .with_exec(
+                [
+                    "uv",
+                    "audit",
+                    "--frozen",
+                    "--ignore-until-fixed",
+                    "PYSEC-2026-2447",
+                ]
+            )
             .with_service_binding("postgres", postgres)
             .with_env_variable(
                 "SKYNET_BUDGET_TEST_DB_URL",

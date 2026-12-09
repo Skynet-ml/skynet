@@ -8,6 +8,7 @@ import pytest
 
 from core.api.app import create_app
 from core.registry.core import ServiceRegistry
+from core.service_gateway.agents.artifact_manage import DELETE_ARTIFACTS_TOOL
 from core.service_gateway.agents.generalist import (
     _ALWAYS_TOOLS,
     _ARTIFACT_TOOLS,
@@ -44,10 +45,11 @@ _HIDDEN_FROM_GENERALIST = {
     # The tree diff is the same owner-only debug data, read by the candidate replay (SKY-1022).
     "diff_trees_optimizations",
     # The chat agent writes and reads the newest artifact (SKY-1047); the version history and
-    # delete stay with the user's artifact pane.
+    # delete and rename stay with the user's artifact pane.
     "list_artifact_versions",
     "get_artifact_version",
     "delete_artifact",
+    "rename_artifact",
 }
 
 # Tools that ``tools_for`` adds only on one wizard screen, so no phase list holds them.
@@ -81,7 +83,9 @@ def test_every_generalist_tool_name_matches_an_agent_route(agent_tool_names: set
 
 def test_every_gated_tool_name_matches_an_agent_route(agent_tool_names: set[str]) -> None:
     """A stale approval entry means a renamed tool lost its approval card."""
-    assert sorted((_DESTRUCTIVE_TOOLS | _SAFE_MUTATIONS) - agent_tool_names) == []
+    # The bulk delete is a local tool that runs in the agent, not a route.
+    local = {DELETE_ARTIFACTS_TOOL}
+    assert sorted((_DESTRUCTIVE_TOOLS | _SAFE_MUTATIONS) - agent_tool_names - local) == []
 
 
 def test_every_agent_route_is_exposed_or_deliberately_hidden(agent_tool_names: set[str]) -> None:
@@ -89,3 +93,8 @@ def test_every_agent_route_is_exposed_or_deliberately_hidden(agent_tool_names: s
     listed = _ALWAYS_TOOLS | _DATASET_READY_TOOLS | _POST_SUBMIT_TOOLS | _SCREEN_ONLY_TOOLS | _ARTIFACT_TOOLS
     assert sorted(agent_tool_names - listed - _HIDDEN_FROM_GENERALIST) == []
     assert sorted(_HIDDEN_FROM_GENERALIST - agent_tool_names) == []
+
+
+def test_chat_tab_tools_are_agent_routes(agent_tool_names: set[str]) -> None:
+    """The chat's tab tools of SKY-1149 reach the agent as MCP tools."""
+    assert {"open_tab", "start_optimization", "launch_optimization"} <= agent_tool_names

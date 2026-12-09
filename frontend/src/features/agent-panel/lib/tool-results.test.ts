@@ -3,6 +3,8 @@ import { test } from "node:test";
 
 const {
   artifactJob,
+  chatTabAction,
+  isSetupCardCall,
   excerpt,
   flatPairs,
   githubFile,
@@ -101,6 +103,34 @@ void test("a fetched page and a crawl read as pages", () => {
     ],
   );
   assert.equal(webPages("Could not fetch"), null);
+});
+
+void test("a cut note that names the next part still marks the file as cut", () => {
+  for (const note of [
+    "... (file cut here; call read_repo_file with start_line=3 for the next part)",
+    "... (file cut here; the rest is past the read size limit)",
+  ]) {
+    assert.deepEqual(numberedFile(`   1 a\n   2 b\n${note}`), {
+      kind: "file",
+      lines: [
+        { n: 1, text: "a" },
+        { n: 2, text: "b" },
+      ],
+      cut: true,
+    });
+  }
+});
+
+void test("a numbered line keeps a line separator or a carriage return inside its text", () => {
+  assert.deepEqual(numberedFile(" 401 c\u2028d\n 402 a\rb\n 403 e\fg"), {
+    kind: "file",
+    lines: [
+      { n: 401, text: "c\u2028d" },
+      { n: 402, text: "a\rb" },
+      { n: 403, text: "e\fg" },
+    ],
+    cut: false,
+  });
 });
 
 void test("a numbered file reads its lines and the cut mark; a note stays a note", () => {
@@ -515,6 +545,43 @@ void test("an opened page reads a settings tab or a route", () => {
     target: "/explore",
   });
   assert.equal(openedTarget({}), null);
+});
+
+void test("only a done start with a queued tab shows the setup card; others stay steps (SKY-1164)", () => {
+  const queued = { result: { status: "queued", tab: { kind: "setup", ref: null, preview: true } } };
+  const refused = { result: { status: "error", code: "setup_in_progress" } };
+  assert.equal(isSetupCardCall({ tool: "start_optimization", status: "done", payload: queued }), true);
+  assert.equal(isSetupCardCall({ tool: "start_optimization", status: "running" }), false);
+  assert.equal(isSetupCardCall({ tool: "start_optimization", status: "done", payload: refused }), false);
+  assert.equal(isSetupCardCall({ tool: "start_optimization", status: "error", payload: queued }), false);
+  assert.equal(isSetupCardCall({ tool: "open_tab", status: "done", payload: queued }), false);
+});
+
+void test("a chat tab action reads a queued tab, a launch or a refusal (SKY-1149)", () => {
+  assert.deepEqual(
+    chatTabAction({ status: "queued", tab: { kind: "data", ref: "ds-1", preview: true } }),
+    { ok: true, tab: { kind: "data", ref: "ds-1", preview: true }, launch: false },
+  );
+  assert.deepEqual(
+    chatTabAction({ status: "queued", tab: { kind: "setup", ref: null, preview: false } }),
+    { ok: true, tab: { kind: "setup", ref: null, preview: false }, launch: false },
+  );
+  assert.deepEqual(chatTabAction({ status: "queued", action: "launch" }), {
+    ok: true,
+    tab: null,
+    launch: true,
+  });
+  assert.deepEqual(
+    chatTabAction({ status: "error", code: "setup_incomplete", missing: ["job_name", 3] }),
+    { ok: false, code: "setup_incomplete", missing: ["job_name"] },
+  );
+  assert.deepEqual(chatTabAction({ status: "error", code: "no_setup" }), {
+    ok: false,
+    code: "no_setup",
+    missing: [],
+  });
+  assert.equal(chatTabAction({ status: "queued" }), null);
+  assert.equal(chatTabAction({ navigate: { kind: "route", path: "/x" } }), null);
 });
 
 void test("a setup check reads its errors with their level, line and place", () => {

@@ -1,72 +1,68 @@
 import fs from "node:fs";
 import path from "node:path";
-import { lastLine, type DockerCtx } from "./postgres";
-import { runCommand } from "./supervisor";
+import { deleteImages, imageDigest, listImages, loadImage, type RuntimeCtx } from "./container-runtime";
 
 export const SANDBOX_REPO = "skynet-local-sandbox";
 
-async function imageId(ctx: DockerCtx, ref: string): Promise<string | null> {
-  const res = await runCommand(ctx.docker, ["image", "inspect", "--format", "{{.Id}}", ref], {
-    env: ctx.env,
-    timeoutMs: 30_000,
-  });
-  const id = res.stdout.trim();
-  return res.code === 0 && id.startsWith("sha256:") ? id : null;
+/**
+ * What scripts/build-sandbox-image.mjs writes next to the image tar. CI builds
+ * the image from backend/Dockerfile for linux/arm64; the app never builds it.
+ */
+export interface SandboxImageInfo {
+  /** `skynet-local-sandbox:<tag>`; the backend gets this form, because `container` does not resolve the digest form. */
+  reference: string;
+  /** The image manifest digest, `sha256:...`: the linux/arm64 variant digest after `image load`, not the index digest (SKY-1133). */
+  digest: string;
 }
 
-/** A Docker tag from a bundle id: allowed characters only, at most 128. */
-export function sandboxTag(bundleId: string): string {
-  const tag = bundleId.replace(/[^A-Za-z0-9_.-]/g, "-").replace(/^[.-]+/, "").slice(0, 128);
-  return tag || "local";
+/** Raised when the bundle has no sandbox image; onboarding shows `image_missing`. */
+export class ImageMissingError extends Error {}
+
+export function sandboxImageDir(resourcesDir: string): string {
+  return path.join(resourcesDir, "sandbox-image");
+}
+
+export function readImageInfo(dir: string): SandboxImageInfo | null {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(dir, "image.json"), "utf8")) as Record<string, unknown>;
+    const { reference, digest } = raw;
+    if (typeof reference !== "string" || !reference.startsWith(`${SANDBOX_REPO}:`)) return null;
+    if (typeof digest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(digest)) return null;
+    return { reference, digest };
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Make sure `skynet-local-sandbox:<bundle id>` exists and return its image ID.
- * The bundle id changes with every packaged build (version, commit, build
- * time), the same key stageRuntime uses for the backend copy, so a new build
- * never runs jobs in an image made from an older backend Dockerfile.
- * The backend runs sandboxes by ID (`APP_LOCAL_SANDBOX_IMAGE=sha256:...`) so a
- * retag can never swap the image under a running job.
+ * Make sure the bundled sandbox image is loaded with the pinned digest, and
+ * return its reference for APP_LOCAL_SANDBOX_IMAGE. The tag changes with each
+ * build, so a new app never runs jobs in an image from an older backend. The
+ * digest check catches a tag that some other load replaced.
  */
-export async function ensureSandboxImage(
-  ctx: DockerCtx,
-  backendDir: string,
-  bundleId: string,
-  logFile: string,
-): Promise<string> {
-  const ref = `${SANDBOX_REPO}:${sandboxTag(bundleId)}`;
-  const existing = await imageId(ctx, ref);
-  if (existing) return existing;
-  const log = fs.createWriteStream(logFile, { flags: "a" });
-  try {
-    // backend/Dockerfile installs x64-only harness binaries (it is the Railway image),
-    // so Apple silicon builds it for linux/amd64 and Docker Desktop runs it under Rosetta.
-    const build = await runCommand(ctx.docker, ["build", "--platform", "linux/amd64", "-t", ref, backendDir], {
-      env: ctx.env,
-      cwd: path.dirname(backendDir),
-      timeoutMs: 60 * 60_000,
-      log,
-    });
-    if (build.code !== 0) {
-      // BuildKit ends with a "View build details" link; the ERROR line says what broke.
-      const errorLine = build.stderr.split("\n").filter((l) => l.includes("ERROR")).pop();
-      throw new Error(`docker build ${ref} failed: ${errorLine?.trim() || lastLine(build.stderr)}`);
+export async function ensureSandboxImage(ctx: RuntimeCtx, dir: string, logFile: string): Promise<string> {
+  const info = readImageInfo(dir);
+  const tar = path.join(dir, "image.tar");
+  if (!info) throw new ImageMissingError("This build has no sandbox image (sandbox-image/image.json is missing or invalid).");
+  if ((await imageDigest(ctx, info.reference)) !== info.digest) {
+    if (!fs.existsSync(tar)) throw new ImageMissingError("This build has no sandbox image (sandbox-image/image.tar is missing).");
+    const log = fs.createWriteStream(logFile, { flags: "a" });
+    try {
+      await loadImage(ctx, tar, log);
+    } finally {
+      log.end();
     }
-  } finally {
-    log.end();
+    const loaded = await imageDigest(ctx, info.reference);
+    if (loaded !== info.digest) {
+      throw new Error(`The sandbox image ${info.reference} has digest ${loaded ?? "none"}, expected ${info.digest}.`);
+    }
   }
-  const built = await imageId(ctx, ref);
-  if (!built) throw new Error(`docker build ${ref} produced no image`);
-  await removeOlderTags(ctx, ref);
-  return built;
+  await removeOlderTags(ctx, info.reference);
+  return info.reference;
 }
 
-/** Drop the tags of earlier builds. Docker refuses to remove an image a container still uses. */
-async function removeOlderTags(ctx: DockerCtx, keep: string): Promise<void> {
-  const list = await runCommand(ctx.docker, ["image", "ls", SANDBOX_REPO, "--format", "{{.Repository}}:{{.Tag}}"], {
-    env: ctx.env,
-    timeoutMs: 30_000,
-  });
-  const old = list.stdout.split("\n").map((l) => l.trim()).filter((l) => l.startsWith(`${SANDBOX_REPO}:`) && !l.endsWith(":<none>") && l !== keep);
-  if (old.length) await runCommand(ctx.docker, ["image", "rm", ...old], { env: ctx.env, timeoutMs: 120_000 });
+/** Drop the images of earlier builds. A delete that fails (an image in use) is harmless. */
+async function removeOlderTags(ctx: RuntimeCtx, keep: string): Promise<void> {
+  const old = (await listImages(ctx)).filter((ref) => ref.startsWith(`${SANDBOX_REPO}:`) && ref !== keep);
+  await deleteImages(ctx, old);
 }

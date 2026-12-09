@@ -22,7 +22,7 @@ import os
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
 import stripe
@@ -289,6 +289,23 @@ USAGE_ENTRY_LIMIT = 200
 # a concise payment-method list and a recent, date-filtered purchase history.
 PAYMENT_METHOD_LIMIT = 20
 TRANSACTION_LIMIT = 100
+# A top-up row can land well after its session: Stripe keeps an open Checkout Session for 24 hours
+# and retries a failed webhook for up to 3 days.
+_TOPUP_CREDIT_DELAY = timedelta(days=4)
+
+
+def _is_email(username: str) -> bool:
+    """Tell whether checkout prefills ``username`` as the Mac app buyer's email.
+
+    The history's email search uses the same rule, so the two stay in step.
+
+    Args:
+        username: Account username.
+
+    Returns:
+        True when the username looks like an email address.
+    """
+    return "@" in username
 
 
 @dataclass(frozen=True)
@@ -944,25 +961,48 @@ class StripeBillingService:
         Raises:
             DomainError: 502 when Stripe cannot serve the history read.
         """
-        customer_id = self._existing_customer_id(username)
-        if customer_id is None:
-            return BillingTransactionsSnapshot(available=settings.is_stripe_configured)
         if not settings.is_stripe_configured:
             return BillingTransactionsSnapshot(available=False)
+        customer_id = self._existing_customer_id(username)
         stripe_mod = self._stripe()
+        query = {
+            "status": "complete",
+            "created": {"gte": int(start.timestamp()), "lte": int(end.timestamp())},
+            "limit": TRANSACTION_LIMIT,
+            "expand": ["data.payment_intent.latest_charge", "data.invoice"],
+        }
+        checkouts: dict[str, Any] = {}
         try:
-            sessions = stripe_mod.checkout.Session.list(
-                customer=customer_id,
-                status="complete",
-                created={"gte": int(start.timestamp()), "lte": int(end.timestamp())},
-                limit=TRANSACTION_LIMIT,
-                expand=["data.payment_intent.latest_charge", "data.invoice"],
+            if customer_id is not None:
+                for checkout in (
+                    _stripe_value(stripe_mod.checkout.Session.list(customer=customer_id, **query), "data", []) or []
+                ):
+                    checkouts[str(_stripe_value(checkout, "id", ""))] = checkout
+            # Mac app sessions are not attached to the account's Customer (Stripe can make a new one for
+            # each purchase), so they are found by the email that checkout prefilled. Another payer can
+            # type the same email, so only sessions this account started (its metadata) count. The
+            # search runs only when the webhook credited a top-up near the window (see
+            # _has_unlisted_topup) that the customer search did not return, so an account that never
+            # paid in the Mac app makes no extra Stripe call. A username that is not an address got no
+            # prefilled email, so nothing finds its Mac app sessions: a known gap for legacy usernames
+            # only, because registration requires an email.
+            guests = (
+                stripe_mod.checkout.Session.list(customer_details={"email": username}, **query)
+                if _is_email(username) and self._has_unlisted_topup(username, start, end, checkouts.values())
+                else {}
             )
         except stripe.StripeError as exc:
             raise DomainError("billing.provider_unavailable", status=502) from exc
+        for checkout in _stripe_value(guests, "data", []) or []:
+            owner = str(_stripe_value(_stripe_value(checkout, "metadata", {}), "username", "") or "").lower()
+            if owner == username.lower():
+                checkouts.setdefault(str(_stripe_value(checkout, "id", "")), checkout)
+        newest_first = sorted(
+            checkouts.values(), key=lambda checkout: int(_stripe_value(checkout, "created", 0) or 0), reverse=True
+        )
 
         entries: list[BillingTransactionSnapshot] = []
-        for checkout in _stripe_value(sessions, "data", []) or []:
+        for checkout in newest_first[:TRANSACTION_LIMIT]:
             payment_intent = _stripe_value(checkout, "payment_intent", {})
             charge = _stripe_value(payment_intent, "latest_charge", {})
             invoice = _stripe_value(checkout, "invoice", {})
@@ -1000,6 +1040,34 @@ class StripeBillingService:
             )
         return BillingTransactionsSnapshot(available=True, entries=entries)
 
+    def _has_unlisted_topup(self, username: str, start: datetime, end: datetime, listed: Iterable[Any]) -> bool:
+        """Tell if the ledger holds a top-up for the window that no listed checkout paid.
+
+        Args:
+            username: Account whose top-up ledger rows are read.
+            start: Lower bound on the ledger row time. A top-up row lands after its
+                session starts, so a row at or after ``start`` covers every session
+                in the window.
+            end: Upper bound on the session time. A session made near ``end`` can be
+                credited days later (session lifetime plus webhook retries), so rows
+                up to ``_TOPUP_CREDIT_DELAY`` after ``end`` count.
+            listed: Checkout sessions already found, with an expanded ``payment_intent``.
+
+        Returns:
+            True when a top-up row has a PaymentIntent (or none) that no listed checkout has.
+        """
+        paid = {_stripe_value(_stripe_value(checkout, "payment_intent", {}), "id") for checkout in listed}
+        with Session(self._engine) as session:
+            credited = session.scalars(
+                select(WalletLedgerModel.stripe_payment_intent_id).where(
+                    WalletLedgerModel.username == username,
+                    WalletLedgerModel.kind == "topup",
+                    WalletLedgerModel.created_at >= start,
+                    WalletLedgerModel.created_at <= end + _TOPUP_CREDIT_DELAY,
+                )
+            )
+            return any(payment_intent is None or payment_intent not in paid for payment_intent in credited)
+
     def create_portal_session(self, username: str, *, payment_method_update: bool) -> str:
         """Create a Stripe-hosted billing-management session for the account.
 
@@ -1033,16 +1101,18 @@ class StripeBillingService:
             raise DomainError("billing.provider_unavailable", status=502) from exc
         return str(portal.url)
 
-    def create_pack_checkout(self, username: str, pack_id: str) -> str:
-        """Create a one-time Checkout Session for a top-up pack and return its URL.
+    def create_pack_checkout(self, username: str, pack_id: str, *, embedded: bool = False) -> str:
+        """Create a one-time Checkout Session for a top-up pack.
 
         Args:
             username: Buyer identity; stamped into session metadata so the
                 webhook can credit the right account.
             pack_id: One of :data:`PACK_CENTS` (``starter``/``plus``/``pro``).
+            embedded: Build the in-page form the Mac app shows, not a hosted page.
 
         Returns:
-            The hosted Stripe Checkout URL to redirect the buyer to.
+            The hosted Stripe Checkout URL to redirect the buyer to, or the
+            embedded form's client secret when ``embedded`` is true.
 
         Raises:
             DomainError: 400 when ``pack_id`` is unknown or its price id is
@@ -1052,9 +1122,9 @@ class StripeBillingService:
         cents = PACK_CENTS.get(pack_id, 0)
         if not price_id or cents <= 0:
             raise DomainError("billing.unknown_pack", status=400, pack_id=pack_id)
-        return self._create_checkout(username, {"price": price_id, "quantity": 1}, pack_id, cents)
+        return self._create_checkout(username, {"price": price_id, "quantity": 1}, pack_id, cents, embedded)
 
-    def create_custom_checkout(self, username: str, cents: int) -> str:
+    def create_custom_checkout(self, username: str, cents: int, *, embedded: bool = False) -> str:
         """Create a one-time Checkout Session for a user-chosen amount.
 
         The balance is kept in cents, so ``cents`` is passed to Stripe verbatim as
@@ -1066,9 +1136,11 @@ class StripeBillingService:
                 webhook can credit the right account.
             cents: Amount to buy, in cents, within
                 :data:`CUSTOM_CENTS_MIN`..:data:`CUSTOM_CENTS_MAX`.
+            embedded: Build the in-page form the Mac app shows, not a hosted page.
 
         Returns:
-            The hosted Stripe Checkout URL to redirect the buyer to.
+            The hosted Stripe Checkout URL to redirect the buyer to, or the
+            embedded form's client secret when ``embedded`` is true.
 
         Raises:
             DomainError: 400 when ``cents`` is out of bounds; 503 when
@@ -1084,9 +1156,11 @@ class StripeBillingService:
             },
             "quantity": 1,
         }
-        return self._create_checkout(username, line_item, "custom", cents)
+        return self._create_checkout(username, line_item, "custom", cents, embedded)
 
-    def _create_checkout(self, username: str, line_item: dict[str, Any], pack_id: str, cents: int) -> str:
+    def _create_checkout(
+        self, username: str, line_item: dict[str, Any], pack_id: str, cents: int, embedded: bool
+    ) -> str:
         """Create the Stripe Checkout Session shared by pack and custom top-ups.
 
         The top-up line stays at par; a second line carries the OpenRouter-style
@@ -1101,12 +1175,13 @@ class StripeBillingService:
             pack_id: Pack id (or ``"custom"``) recorded in metadata for the
                 ledger description.
             cents: Cents the webhook grants once the session completes.
+            embedded: Build an embedded session. It has no return URLs, because
+                the Mac app shows the form in its own page and stays there.
 
         Returns:
-            The hosted Stripe Checkout URL.
+            The hosted Stripe Checkout URL, or the embedded session's client secret.
         """
         stripe_mod = self._stripe()
-        customer_id = self.get_or_create_customer(username)
         metadata = {"username": username, "pack_id": pack_id, "cents": str(cents)}
         fee_item = {
             "price_data": {
@@ -1116,24 +1191,42 @@ class StripeBillingService:
             },
             "quantity": 1,
         }
+        # The webhook credits an embedded session the same way, from the same metadata.
+        # The desktop app has no return page, so "never" redirects; Stripe then hides
+        # payment methods that need a redirect, and cards still work.
+        page: dict[str, Any] = (
+            {"ui_mode": "embedded", "redirect_on_completion": "never"}
+            if embedded
+            else {"success_url": self._return_url("success"), "cancel_url": self._return_url("cancel")}
+        )
+        # The Mac app holds only a link token, so its form is not attached to the account's
+        # Stripe customer and shows no saved card: a stolen token cannot charge one. Saved
+        # cards stay on the web page, behind the full sign-in.
+        buyer: dict[str, Any] = (
+            # Stripe refuses a customer_email that is not an address; some legacy usernames are not.
+            ({"customer_email": username} if _is_email(username) else {})
+            if embedded
+            else {
+                "customer": self.get_or_create_customer(username),
+                "customer_update": {"address": "auto", "name": "auto"},
+                "saved_payment_method_options": {
+                    "payment_method_save": "enabled",
+                    "payment_method_remove": "enabled",
+                },
+            }
+        )
         checkout = stripe_mod.checkout.Session.create(
-            customer=customer_id,
+            **page,
+            **buyer,
             mode="payment",
             line_items=[line_item, fee_item],
             billing_address_collection="required",
-            customer_update={"address": "auto", "name": "auto"},
             invoice_creation={"enabled": True},
-            saved_payment_method_options={
-                "payment_method_save": "enabled",
-                "payment_method_remove": "enabled",
-            },
-            success_url=self._return_url("success"),
-            cancel_url=self._return_url("cancel"),
             client_reference_id=username,
             metadata=metadata,
             payment_intent_data={"metadata": metadata},
         )
-        return str(checkout.url)
+        return str(checkout.client_secret if embedded else checkout.url)
 
     def get_wallet(self, username: str) -> WalletSnapshot:
         """Return the account's wallet snapshot from the billing tables.

@@ -41,9 +41,9 @@ test("a single-engine black-box run plans three stages", () => {
   );
   const fromLane = job({
     optimization_type: "blackbox",
-    progress_events: [ev("lane_started", { phase: "single", engine: "meta_harness" })],
+    progress_events: [ev("lane_started", { phase: "single", engine: "shinka_evolve" })],
   });
-  assert.equal(singleEngineOf(fromLane, null), "meta_harness");
+  assert.equal(singleEngineOf(fromLane, null), "shinka_evolve");
   assert.equal(plannedStageKeys(fromLane, null).length, 3);
 });
 

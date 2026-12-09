@@ -1,7 +1,9 @@
 """Persistence for artifacts and their immutable versions (SKY-1046).
 
-An artifact is a page the agent builds next to one chat. Each change writes a
-new full copy of the content as the next version; no version is ever changed.
+An artifact is a page the agent builds in a chat. It is a workspace object:
+any chat of its owner can list, open and change it (SKY-1111). Each change
+writes a new full copy of the content as the next version; no version is ever
+changed.
 Every read and write names the owner, so a caller never sees or changes an
 artifact of another account: the store answers as if it did not exist.
 """
@@ -15,11 +17,11 @@ import secrets
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import uuid4
 
-from sqlalchemy import Select, case, delete, false, func, or_, select, text, update
-from sqlalchemy.engine import Engine, Row
+from sqlalchemy import ColumnElement, Select, case, delete, false, func, or_, select, text, update
+from sqlalchemy.engine import CursorResult, Engine, Row
 from sqlalchemy.orm import Session, defer
 
 from ..billing.budget_amounts import ceil_cents
@@ -30,6 +32,8 @@ from .models import (
     ArtifactConnectorGrantModel,
     ArtifactJobModel,
     ArtifactLibraryEntryModel,
+    ArtifactLibraryShareGrantModel,
+    ArtifactLibraryShareLinkModel,
     ArtifactLibraryVersionModel,
     ArtifactModel,
     ArtifactShareModel,
@@ -106,7 +110,8 @@ class ArtifactRecord:
 
     id: str
     username: str
-    conversation_id: str
+    # The chat that made it; None after that chat is deleted.
+    conversation_id: str | None
     kind: str
     title: str
     dataset_id: str | None
@@ -119,6 +124,24 @@ class ArtifactRecord:
     # A shared UI's setup stage (SKY-1057); None for an artifact that did not come from a share.
     setup_state: str | None = None
     network_enabled: bool = False
+
+
+# The most artifacts one workspace list returns.
+WORKSPACE_LIST_LIMIT = 200
+
+
+@dataclass(frozen=True)
+class ArtifactSummaryRecord:
+    """One artifact in the workspace list: no content, and the chat that made it."""
+
+    id: str
+    conversation_id: str | None
+    conversation_title: str | None
+    kind: str
+    title: str
+    latest_version: int
+    created_at: datetime
+    updated_at: datetime
 
 
 @dataclass(frozen=True)
@@ -305,6 +328,14 @@ def delete_artifact_rows(session: Session, artifact_ids: list[str]) -> int:
     """
     if not artifact_ids:
         return 0
+    # A bulk DELETE locks rows in physical order; lock the jobs in id order first,
+    # as every query that locks many job rows does, so a chat delete cannot deadlock it.
+    session.execute(
+        select(ArtifactJobModel.id)
+        .where(ArtifactJobModel.artifact_id.in_(artifact_ids))
+        .order_by(ArtifactJobModel.id)
+        .with_for_update()
+    )
     deleted = 0
     for model in _ARTIFACT_CHILDREN:
         result = session.execute(
@@ -319,22 +350,76 @@ def delete_artifact_rows(session: Session, artifact_ids: list[str]) -> int:
     return deleted + (result.rowcount or 0)
 
 
-def delete_conversation_artifacts(session: Session, conversation_ids: list[str]) -> int:
-    """Delete the artifacts of the given chats, in the caller's transaction.
+def owns_chat(engine: Engine, username: str, conversation_id: str) -> bool:
+    """Tell whether a chat exists and belongs to a user.
+
+    Args:
+        engine: The database.
+        username: The user.
+        conversation_id: The chat.
+
+    Returns:
+        True when the chat is the user's.
+    """
+    if not is_storable(conversation_id):
+        return False
+    with Session(engine) as session:
+        chat = session.get(AgentConversationModel, conversation_id)
+        return chat is not None and chat.username == username
+
+
+def release_conversation_artifacts(session: Session, conversation_ids: list[str]) -> int:
+    """Unlink the artifacts and jobs of chats about to be deleted, in the caller's transaction.
+
+    An artifact is a workspace object, so a chat delete keeps it and only
+    clears the chat that made it. A job that the chat started goes back to
+    its artifact's chat. A job whose notice the chat already got counts as
+    delivered, so the artifact's chat does not take a notice for a job it
+    never started. The FKs clear the chat ids on Postgres too; these updates
+    also cover a database that does not enforce them.
 
     Args:
         session: An open session; the caller commits.
-        conversation_ids: The chats whose artifacts go.
+        conversation_ids: The chats about to be deleted.
 
     Returns:
-        The number of deleted rows.
+        The number of unlinked artifacts.
     """
     if not conversation_ids:
         return 0
-    artifact_ids = list(
-        session.scalars(select(ArtifactModel.id).where(ArtifactModel.conversation_id.in_(conversation_ids)))
+    # Lock the jobs that report to these chats before the chats go: also the
+    # jobs with no chat of their own, which report to their artifact's chat.
+    # A worker that ends one of them then either commits its notice before the
+    # delete, or waits and reads the cleared chat; it never inserts a notice
+    # into a chat that the delete removes under it.
+    # Every query that locks many job rows locks them in id order, so two of
+    # them never wait on each other in a cycle.
+    jobs = session.scalars(
+        select(ArtifactJobModel)
+        .join(ArtifactModel, ArtifactModel.id == ArtifactJobModel.artifact_id)
+        .where(
+            or_(
+                ArtifactJobModel.conversation_id.in_(conversation_ids),
+                ArtifactJobModel.conversation_id.is_(None) & ArtifactModel.conversation_id.in_(conversation_ids),
+            )
+        )
+        .options(defer(ArtifactJobModel.request))
+        .order_by(ArtifactJobModel.id)
+        .with_for_update(of=ArtifactJobModel)
     )
-    return delete_artifact_rows(session, artifact_ids)
+    for job in jobs:
+        if job.conversation_id is None:
+            continue
+        job.conversation_id = None
+        result = job.result or {}
+        if result.get("noticed"):
+            job.result = {**result, "delivered": True}
+    session.flush()
+    result = session.execute(
+        update(ArtifactModel).where(ArtifactModel.conversation_id.in_(conversation_ids)).values(conversation_id=None),
+        execution_options={"synchronize_session": False},
+    )
+    return cast(CursorResult[Any], result).rowcount or 0
 
 
 class ArtifactStore:
@@ -391,6 +476,9 @@ class ArtifactStore:
     def _append(self, session: Session, row: ArtifactModel, content: str, message_id: str | None) -> ArtifactRecord:
         """Write the next version of a locked artifact and commit.
 
+        A write from the same message as the newest version replaces that
+        version, so one agent turn makes one version, not one per edit.
+
         Args:
             session: The session that holds the lock.
             row: The artifact row.
@@ -401,8 +489,14 @@ class ArtifactStore:
             The artifact after the write.
         """
         now = datetime.now(UTC)
-        row.latest_version += 1
         row.updated_at = now
+        latest = session.get(ArtifactVersionModel, (row.id, row.latest_version)) if message_id is not None else None
+        if latest is not None and latest.message_id == message_id:
+            latest.content = content
+            session.commit()
+            session.refresh(row)
+            return _to_record(row, content)
+        row.latest_version += 1
         session.add(
             ArtifactVersionModel(
                 artifact_id=row.id, number=row.latest_version, content=content, message_id=message_id, created_at=now
@@ -429,7 +523,7 @@ class ArtifactStore:
 
         Args:
             username: The owner.
-            conversation_id: The owner's chat that the artifact belongs to.
+            conversation_id: The owner's chat that makes the artifact.
             kind: One of :data:`ArtifactKind`.
             title: The title.
             content: The full content of version 1.
@@ -567,30 +661,34 @@ class ArtifactStore:
             if self._owned(session, username, artifact_id).setup_state == SETUP_PENDING:
                 raise ArtifactSetupPendingError
 
-    def list_for_conversation(self, username: str, conversation_id: str) -> list[ArtifactRecord]:
-        """List the owner's artifacts in one chat, oldest first.
+    def list_summaries(self, username: str, *, limit: int = WORKSPACE_LIST_LIMIT) -> list[ArtifactSummaryRecord]:
+        """List the owner's artifacts from every chat, newest change first, with no content.
 
         Args:
             username: The owner.
-            conversation_id: The chat.
+            limit: The most artifacts to return.
 
         Returns:
-            The artifacts with their newest content; empty for another account's chat.
+            The artifacts.
         """
-        if not is_storable(conversation_id):
-            return []
         with Session(self._engine) as session:
             rows = session.execute(
-                select(ArtifactModel, ArtifactVersionModel.content)
-                .outerjoin(
-                    ArtifactVersionModel,
-                    (ArtifactVersionModel.artifact_id == ArtifactModel.id)
-                    & (ArtifactVersionModel.number == ArtifactModel.latest_version),
+                select(
+                    ArtifactModel.id,
+                    ArtifactModel.conversation_id,
+                    AgentConversationModel.title,
+                    ArtifactModel.kind,
+                    ArtifactModel.title,
+                    ArtifactModel.latest_version,
+                    ArtifactModel.created_at,
+                    ArtifactModel.updated_at,
                 )
-                .where(ArtifactModel.username == username, ArtifactModel.conversation_id == conversation_id)
-                .order_by(ArtifactModel.created_at, ArtifactModel.id)
+                .outerjoin(AgentConversationModel, AgentConversationModel.id == ArtifactModel.conversation_id)
+                .where(ArtifactModel.username == username)
+                .order_by(ArtifactModel.updated_at.desc(), ArtifactModel.id)
+                .limit(limit)
             ).all()
-            return [_to_record(row, content or "") for row, content in rows]
+            return [ArtifactSummaryRecord(*row) for row in rows]
 
     def list_versions(self, username: str, artifact_id: str) -> list[ArtifactVersionRecord]:
         """List every version of an artifact, oldest first.
@@ -654,6 +752,30 @@ class ArtifactStore:
         with Session(self._engine) as session:
             row = self._owned(session, username, artifact_id, lock=True)
             row.dataset_id = dataset_id
+            row.updated_at = datetime.now(UTC)
+            session.commit()
+            session.refresh(row)
+            return _to_record(row, self._content(session, row.id, row.latest_version))
+
+    def rename(self, username: str, artifact_id: str, title: str) -> ArtifactRecord:
+        """Rename an artifact. The content and the versions do not change.
+
+        Args:
+            username: The owner.
+            artifact_id: The artifact.
+            title: The new title.
+
+        Returns:
+            The artifact after the change.
+
+        Raises:
+            ArtifactNotFoundError: When it does not exist for this owner.
+            ArtifactTextUnstorableError: When the title holds a NUL or a lone surrogate.
+        """
+        _check_storable(title)
+        with Session(self._engine) as session:
+            row = self._owned(session, username, artifact_id, lock=True)
+            row.title = title
             row.updated_at = datetime.now(UTC)
             session.commit()
             session.refresh(row)
@@ -887,6 +1009,14 @@ class ArtifactSetupPendingError(ArtifactNotFoundError):
     """
 
 
+class ArtifactChatNotFoundError(ArtifactNotFoundError):
+    """The chat that a job start names does not exist for this owner.
+
+    It is a not-found error, so a caller that only knows artifacts still
+    answers 404; the job route names the chat in its error code.
+    """
+
+
 @dataclass(frozen=True)
 class LibraryEntryRecord:
     """One entry of an account's UI library, with the manifest of its newest version."""
@@ -901,6 +1031,8 @@ class LibraryEntryRecord:
     columns: list[str]
     created_at: datetime
     updated_at: datetime
+    role: str = "owner"
+    author: str | None = None
 
 
 @dataclass(frozen=True)
@@ -947,6 +1079,23 @@ def _manifest(columns: list[str]) -> dict[str, Any]:
         The manifest.
     """
     return {"columns": list(dict.fromkeys(columns))}
+
+
+# The tiers of a library entry, in the order of ``core.api.sharing_access.role_rank``.
+ENTRY_ROLE_RANK = {"viewer": 1, "editor": 2, "owner": 3}
+
+
+def _manifest_author(manifest: Mapping[str, Any] | None) -> str | None:
+    """Read who saved a version from its manifest.
+
+    Args:
+        manifest: A stored manifest, or None.
+
+    Returns:
+        The username, or None for versions saved before entries had members.
+    """
+    author = (manifest or {}).get("author")
+    return author if isinstance(author, str) else None
 
 
 def _manifest_columns(manifest: Mapping[str, Any] | None) -> list[str]:
@@ -1016,6 +1165,51 @@ class ArtifactLibraryStore:
         return row
 
     @staticmethod
+    def entry_role(session: Session, username: str, row: ArtifactLibraryEntryModel) -> str | None:
+        """Resolve an account's tier on one entry: its owner, or a member grant.
+
+        Args:
+            session: An open session.
+            username: The account.
+            row: The entry row.
+
+        Returns:
+            ``owner``, ``editor`` or ``viewer``, or None without access.
+        """
+        name = normalize_username(username)
+        if normalize_username(row.username) == name:
+            return "owner"
+        grant = session.get(ArtifactLibraryShareGrantModel, (row.id, name))
+        if grant is not None and grant.role in ("viewer", "editor"):
+            return grant.role
+        return None
+
+    def _entry(
+        self, session: Session, username: str, entry_id: str, minimum: str
+    ) -> tuple[ArtifactLibraryEntryModel, str]:
+        """Load one entry that the account reaches with at least ``minimum``.
+
+        Args:
+            session: An open session.
+            username: The account.
+            entry_id: The entry.
+            minimum: The lowest tier the action needs.
+
+        Returns:
+            The entry row and the account's tier.
+
+        Raises:
+            ArtifactNotFoundError: When it does not exist or the tier is too low.
+        """
+        if not is_storable(entry_id):
+            raise ArtifactNotFoundError
+        row = session.get(ArtifactLibraryEntryModel, entry_id)
+        role = self.entry_role(session, username, row) if row is not None else None
+        if row is None or role is None or ENTRY_ROLE_RANK[role] < ENTRY_ROLE_RANK[minimum]:
+            raise ArtifactNotFoundError
+        return row, role
+
+    @staticmethod
     def _latest(session: Session, row: ArtifactLibraryEntryModel) -> ArtifactLibraryVersionModel | None:
         """Read the newest version of an entry.
 
@@ -1028,43 +1222,69 @@ class ArtifactLibraryStore:
         """
         return session.get(ArtifactLibraryVersionModel, (row.id, row.latest_version))
 
-    def _record(self, session: Session, row: ArtifactLibraryEntryModel) -> LibraryEntryRecord:
+    def _record(self, session: Session, row: ArtifactLibraryEntryModel, role: str = "owner") -> LibraryEntryRecord:
         """Project an entry row and its newest manifest into a record.
 
         Args:
             session: An open session.
             row: The entry row.
+            role: The reader's tier; a member sees the owner as the sharer.
 
         Returns:
             The record.
         """
         latest = self._latest(session, row)
+        manifest = latest.manifest if latest else None
         return LibraryEntryRecord(
             id=row.id,
             username=row.username,
             source_artifact_id=row.source_artifact_id,
-            shared_by=row.shared_by,
+            shared_by=row.shared_by if role == "owner" else row.username,
             kind=row.kind,
             title=row.title,
             latest_version=row.latest_version,
-            columns=_manifest_columns(latest.manifest if latest else None),
+            columns=_manifest_columns(manifest),
             created_at=row.created_at,
             updated_at=row.updated_at,
+            role=role,
+            author=_manifest_author(manifest),
         )
 
     @staticmethod
     def _add_version(session: Session, row: ArtifactLibraryEntryModel, content: str, manifest: dict[str, Any]) -> None:
         """Write the next version of an entry; the caller commits.
 
+        A save of the same artifact from the same chat message as the newest
+        version replaces that version, so one agent turn makes one library
+        version, as :meth:`ArtifactStore._append` makes one artifact version.
+
         Args:
             session: An open session.
             row: The entry row.
             content: The UI code.
-            manifest: The version's manifest.
+            manifest: The version's manifest. Its ``artifact_id`` and
+                ``message_id`` name the artifact write it saves, if any.
         """
         now = datetime.now(UTC)
-        row.latest_version += 1
         row.updated_at = now
+        # Two saves to one shared entry (two members' autosaves) would both
+        # read one number and both insert it, so read the number under a lock.
+        row.latest_version = session.scalars(
+            select(ArtifactLibraryEntryModel.latest_version)
+            .where(ArtifactLibraryEntryModel.id == row.id)
+            .with_for_update()
+        ).one()
+        if manifest.get("message_id") is not None:
+            latest = session.get(ArtifactLibraryVersionModel, (row.id, row.latest_version))
+            if (
+                latest is not None
+                and (latest.manifest or {}).get("artifact_id") == manifest.get("artifact_id")
+                and (latest.manifest or {}).get("message_id") == manifest["message_id"]
+            ):
+                latest.content = content
+                latest.manifest = manifest
+                return
+        row.latest_version += 1
         session.add(
             ArtifactLibraryVersionModel(
                 entry_id=row.id, number=row.latest_version, content=content, manifest=manifest, created_at=now
@@ -1122,21 +1342,38 @@ class ArtifactLibraryStore:
         return row
 
     def list_entries(self, username: str) -> list[LibraryEntryRecord]:
-        """List the owner's library, the newest change first.
+        """List the account's library and the entries shared with it, the newest change first.
 
         Args:
-            username: The owner.
+            username: The account.
 
         Returns:
             The entries.
         """
         with Session(self._engine) as session:
+            granted = {
+                grant.entry_id: grant.role
+                for grant in session.scalars(
+                    select(ArtifactLibraryShareGrantModel).where(
+                        ArtifactLibraryShareGrantModel.grantee_username == normalize_username(username),
+                        ArtifactLibraryShareGrantModel.hidden_at.is_(None),
+                        ArtifactLibraryShareGrantModel.role.in_(("viewer", "editor")),
+                    )
+                )
+            }
             rows = session.scalars(
                 select(ArtifactLibraryEntryModel)
-                .where(ArtifactLibraryEntryModel.username == username)
+                .where(
+                    or_(
+                        ArtifactLibraryEntryModel.username == username,
+                        ArtifactLibraryEntryModel.id.in_(list(granted)),
+                    )
+                )
                 .order_by(ArtifactLibraryEntryModel.updated_at.desc(), ArtifactLibraryEntryModel.id)
             )
-            return [self._record(session, row) for row in rows]
+            return [
+                self._record(session, row, "owner" if row.username == username else granted[row.id]) for row in rows
+            ]
 
     def get(self, username: str, entry_id: str) -> tuple[LibraryEntryRecord, str]:
         """Read one entry with the code of its newest version.
@@ -1149,12 +1386,12 @@ class ArtifactLibraryStore:
             The entry and its newest code.
 
         Raises:
-            ArtifactNotFoundError: When it does not exist for this owner.
+            ArtifactNotFoundError: When it does not exist for this account, owned or shared.
         """
         with Session(self._engine) as session:
-            row = self._owned_entry(session, username, entry_id)
+            row, role = self._entry(session, username, entry_id, "viewer")
             latest = self._latest(session, row)
-            return self._record(session, row), latest.content if latest else ""
+            return self._record(session, row, role), latest.content if latest else ""
 
     def save(
         self,
@@ -1198,27 +1435,29 @@ class ArtifactLibraryStore:
                 raise ArtifactSetupPendingError
             content = ArtifactStore._content(session, artifact.id, artifact.latest_version)
             source = None
+            source_role = None
             if artifact.library_entry_id is not None:
-                source = session.scalar(
-                    select(ArtifactLibraryEntryModel).where(
-                        ArtifactLibraryEntryModel.id == artifact.library_entry_id,
-                        ArtifactLibraryEntryModel.username == username,
-                    )
-                )
-            shared_by = source.shared_by if source is not None else None
+                source = session.get(ArtifactLibraryEntryModel, artifact.library_entry_id)
+                source_role = self.entry_role(session, username, source) if source is not None else None
+                if source_role is None:
+                    source = None
+            shared_by = None
+            if source is not None:
+                shared_by = source.shared_by if source_role == "owner" else source.username
             # Shared code keeps its sharer in every entry it reaches, so each open
             # runs the setup stage again. With its entry gone, nothing names the sharer.
-            if artifact.setup_state is not None and shared_by is None:
+            if artifact.setup_state is not None and source is None:
                 raise ArtifactNotFoundError
             row: ArtifactLibraryEntryModel | None
             if entry_id is not None:
-                row = self._owned_entry(session, username, entry_id)
+                row, _ = self._entry(session, username, entry_id, "editor")
                 # An entry opens with the renderer of its kind, so a version of
                 # another kind would render wrong on the next open.
                 if row.kind != artifact.kind:
                     raise ArtifactNotFoundError
             else:
-                row = source
+                # A viewer cannot write to the shared entry, so the save makes a copy.
+                row = source if source_role in ("owner", "editor") else None
                 if row is None:
                     row = self._new_entry(
                         session,
@@ -1228,14 +1467,23 @@ class ArtifactLibraryStore:
                         source_artifact_id=artifact.id,
                         shared_by=None,
                     )
+            role = self.entry_role(session, username, row) or "owner"
             if title is not None:
                 row.title = title
-            if row.shared_by is None:
+            if row.shared_by is None and role == "owner":
                 row.shared_by = shared_by
-            self._add_version(session, row, content, _manifest(columns))
+            written = session.get(ArtifactVersionModel, (artifact.id, artifact.latest_version))
+            manifest = {
+                **_manifest(columns),
+                # The author makes the owner's next open run the setup stage when a member wrote the code.
+                "author": normalize_username(username),
+                "artifact_id": artifact.id,
+                "message_id": written.message_id if written is not None else None,
+            }
+            self._add_version(session, row, content, manifest)
             artifact.library_entry_id = row.id
             session.commit()
-            return self._record(session, row)
+            return self._record(session, row, role)
 
     def rename(self, username: str, entry_id: str, title: str) -> LibraryEntryRecord:
         """Rename one entry.
@@ -1263,16 +1511,26 @@ class ArtifactLibraryStore:
     def delete(self, username: str, entry_id: str) -> None:
         """Delete one entry and its versions. Artifacts opened from it stay.
 
+        A member only removes the entry from their own library; access stays.
+
         Args:
-            username: The owner.
+            username: The owner, or a member.
             entry_id: The entry.
 
         Raises:
-            ArtifactNotFoundError: When it does not exist for this owner.
+            ArtifactNotFoundError: When it does not exist for this account.
         """
         with Session(self._engine) as session:
-            row = self._owned_entry(session, username, entry_id)
-            session.execute(delete(ArtifactLibraryVersionModel).where(ArtifactLibraryVersionModel.entry_id == row.id))
+            row, role = self._entry(session, username, entry_id, "viewer")
+            if role != "owner":
+                grant = session.get(ArtifactLibraryShareGrantModel, (row.id, normalize_username(username)))
+                if grant is not None:
+                    grant.hidden_at = datetime.now(UTC)
+                session.commit()
+                return
+            # These rows cascade from their entry in Postgres; SQLite runs with foreign keys off.
+            for model in (ArtifactLibraryVersionModel, ArtifactLibraryShareGrantModel, ArtifactLibraryShareLinkModel):
+                session.execute(delete(model).where(model.entry_id == row.id))
             session.delete(row)
             session.commit()
 
@@ -1282,7 +1540,8 @@ class ArtifactLibraryStore:
         """Open an entry as a new artifact in one of the owner's chats.
 
         The artifact starts with empty storage and no budget. An entry from
-        an accepted share opens with its setup stage pending.
+        an accepted share, an entry of another owner, and code that another
+        account saved open with the setup stage pending.
 
         Args:
             username: The owner.
@@ -1305,7 +1564,9 @@ class ArtifactLibraryStore:
             content=content,
             dataset_id=dataset_id,
             library_entry_id=record.id,
-            setup_state=SETUP_PENDING if record.shared_by is not None else None,
+            setup_state=SETUP_PENDING
+            if record.shared_by is not None or record.author not in (None, normalize_username(username))
+            else None,
         )
         return artifact, record
 
@@ -1649,6 +1910,18 @@ JOB_COST_SETTLE_SECONDS = 60 * 60
 _BACKGROUND_JOB = ArtifactJobModel.request["runtime"].as_string().is_(None)
 
 
+def _in_job_chat(conversation_id: str) -> ColumnElement[bool]:
+    """Match the jobs of a chat: the chat that started a job, else its artifact's chat.
+
+    Args:
+        conversation_id: The chat.
+
+    Returns:
+        The condition; the query must join ``ArtifactModel``.
+    """
+    return func.coalesce(ArtifactJobModel.conversation_id, ArtifactModel.conversation_id) == conversation_id
+
+
 class ArtifactJobNotFoundError(LookupError):
     """The job does not exist for this owner, or not for this artifact."""
 
@@ -1930,9 +2203,18 @@ def _notice(session: Session, row: ArtifactJobModel) -> None:
         return
     if result.get("noticed"):
         return
-    conversation_id = session.scalar(select(ArtifactModel.conversation_id).where(ArtifactModel.id == row.artifact_id))
+    conversation_id = row.conversation_id or session.scalar(
+        select(ArtifactModel.conversation_id).where(ArtifactModel.id == row.artifact_id)
+    )
     result["noticed"] = True
     if conversation_id is not None:
+        # A turn's end write reads the chat's newest message under this row
+        # lock, so it waits for the notice and then sees it.
+        session.execute(
+            select(AgentConversationModel.id)
+            .where(AgentConversationModel.id == conversation_id)
+            .with_for_update(key_share=True)
+        )
         millis = int(datetime.now(UTC).timestamp() * 1000)
         message = AgentMessageModel(
             conversation_id=conversation_id,
@@ -1954,6 +2236,13 @@ def _notice(session: Session, row: ArtifactJobModel) -> None:
         session.add(message)
         session.flush()
         result["notice_id"] = message.id
+        # The app shows a question only while the asking reply is the chat's
+        # last message, and the notice is now the last one.
+        session.execute(
+            update(AgentConversationModel)
+            .where(AgentConversationModel.id == conversation_id, AgentConversationModel.activity == "question")
+            .values(activity=None)
+        )
     row.result = result
 
 
@@ -2040,20 +2329,25 @@ class ArtifactJobStore:
             raise ArtifactJobNotFoundError
         return row
 
-    def create(self, username: str, artifact_id: str, request: dict[str, Any]) -> ArtifactJobRecord:
+    def create(
+        self, username: str, artifact_id: str, request: dict[str, Any], conversation_id: str | None = None
+    ) -> ArtifactJobRecord:
         """Queue a job of the owner's artifact after both running-job limits pass.
 
         Args:
             username: The owner.
             artifact_id: The artifact.
             request: The checked start request: kind, title, network, max_seconds and the kind's fields.
+            conversation_id: The owner's chat that starts the job; its notice goes there.
+                None sends the notice to the artifact's chat.
 
         Returns:
             The queued job.
 
         Raises:
-            ArtifactNotFoundError: When the artifact does not exist for this owner,
-                or (as :class:`ArtifactSetupPendingError`) when its setup stage is not confirmed.
+            ArtifactNotFoundError: When the artifact does not exist for this owner, (as
+                :class:`ArtifactChatNotFoundError`) when the chat does not, or (as
+                :class:`ArtifactSetupPendingError`) when its setup stage is not confirmed.
             ArtifactJobLimitError: When the artifact or the user already has the most active jobs.
             ArtifactTextUnstorableError: When a text in the request holds a NUL or a lone surrogate.
         """
@@ -2064,6 +2358,18 @@ class ArtifactJobStore:
             artifact = self._artifacts._owned(session, username, artifact_id, lock=True)
             if artifact.setup_state == SETUP_PENDING:
                 raise ArtifactSetupPendingError
+            if conversation_id is not None:
+                # A key-share lock holds off a concurrent chat delete until this job is in;
+                # the FK then clears the job's chat, as for a job that the chat started before.
+                chat = (
+                    session.get(
+                        AgentConversationModel, conversation_id, with_for_update={"read": True, "key_share": True}
+                    )
+                    if is_storable(conversation_id)
+                    else None
+                )
+                if chat is None or chat.username != username:
+                    raise ArtifactChatNotFoundError
             # A shared UI gets the network only after the receiver turns it on (SKY-1057).
             if artifact.setup_state is not None and not artifact.network_enabled:
                 request = {**request, "network": False}
@@ -2080,6 +2386,7 @@ class ArtifactJobStore:
                 id=str(uuid4()),
                 artifact_id=artifact_id,
                 username=username,
+                conversation_id=conversation_id,
                 status="queued",
                 request=request,
                 result={},
@@ -2103,8 +2410,9 @@ class ArtifactJobStore:
         Args:
             username: The owner.
             artifact_id: Only this artifact's jobs, or None for every artifact of the owner.
-            conversation_id: Only the jobs of this chat's artifacts, or None for every chat.
-                Another user's chat gives an empty list, because the owner filter holds too.
+            conversation_id: Only the jobs that this chat started, and the jobs with no starting chat
+                whose artifact this chat made; None for every chat. Another user's chat gives an empty list,
+                because the owner filter holds too.
             limit: The most jobs to return.
 
         Returns:
@@ -2120,7 +2428,7 @@ class ArtifactJobStore:
                 query = query.where(ArtifactJobModel.artifact_id == artifact_id)
             if conversation_id is not None:
                 query = query.join(ArtifactModel, ArtifactModel.id == ArtifactJobModel.artifact_id).where(
-                    ArtifactModel.conversation_id == conversation_id, ArtifactModel.username == username
+                    _in_job_chat(conversation_id), ArtifactModel.username == username
                 )
             rows = session.execute(_job_rows(query.order_by(ArtifactJobModel.created_at.desc()).limit(limit)))
             return [_row_record(found) for found in rows]
@@ -2516,6 +2824,7 @@ class ArtifactJobStore:
                 select(ArtifactJobModel)
                 .where(ArtifactJobModel.id.in_(stale), ArtifactJobModel.status.in_(("running", "stopped")))
                 .options(defer(ArtifactJobModel.request))
+                .order_by(ArtifactJobModel.id)
                 .with_for_update()
             ).all()
             for row in rows:
@@ -2556,6 +2865,7 @@ class ArtifactJobStore:
                     ArtifactJobModel.result["ended_at"].as_string().is_not(None),
                 )
                 .options(defer(ArtifactJobModel.request))
+                .order_by(ArtifactJobModel.id)
                 .with_for_update()
             ).all()
             for row in rows:
@@ -2617,7 +2927,7 @@ class ArtifactJobStore:
                 _view_request(select(ArtifactJobModel))
                 .join(ArtifactModel, ArtifactModel.id == ArtifactJobModel.artifact_id)
                 .where(
-                    ArtifactModel.conversation_id == conversation_id,
+                    _in_job_chat(conversation_id),
                     ArtifactJobModel.username == username,
                     ArtifactJobModel.status.in_(TERMINAL_JOB_STATES),
                     ArtifactJobModel.result["noticed"].as_boolean(),
@@ -2627,7 +2937,7 @@ class ArtifactJobStore:
                         ArtifactJobModel.result["delivered"].as_boolean() == false(),
                     ),
                 )
-                .order_by(ArtifactJobModel.updated_at)
+                .order_by(ArtifactJobModel.id)
                 # Lock only the job rows; the chat's artifacts stay free for other writers.
                 .with_for_update(of=ArtifactJobModel)
             ).all()
@@ -2639,7 +2949,7 @@ class ArtifactJobStore:
                 taken.append(_job_record(row, request=dict(zip(_VIEW_REQUEST_KEYS, keys, strict=True))))
             if taken:
                 session.commit()
-            return taken
+            return sorted(taken, key=lambda job: job.updated_at)
 
 
 # The app runtime (SKY-1055) keeps its builds as ``artifact_jobs`` rows. Each

@@ -4,8 +4,9 @@ Skynet Mac 應用程式喺你自己部電腦上面運行 Skynet。佢會經一�
 
 ## 要求
 
-- 一部用 Apple silicon 嘅 Mac。有 Intel 版本，但係未有人喺 Intel 硬件上面測試過。
-- Docker Desktop，要運行緊，而且開咗 **Use Rosetta for x86_64/amd64 emulation**。
+- 一部用 Apple silicon、裝咗 macOS 26 或者更新版本嘅 Mac。冇 Intel 版本。
+- 唔使 Docker。App 已經包埋 Apple 嘅 `container` 執行環境。佢會將 Postgres 同每個工作嘅沙盒，各自放喺自己嘅輕量 Linux VM 入面運行。唔使管理員密碼。
+- 第一次開嗰陣要有網絡連線。App 會下載一個 Linux 核心同 Postgres 映像。
 - 一個已登入嘅編程 CLI：
   - Claude Code (`claude`) 2.1.226 或者更新版本，或者
   - Codex (`codex`) 0.160.0 或者更新版本。
@@ -44,33 +45,52 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 4. 喺 **Applications** 打開 Skynet。
 
 > [!NOTE]
-> 第一次啟動要幾分鐘。應用程式會建立一個本機沙盒映像，同埋準備佢嘅數據庫。
+> 第一次開要幾分鐘。App 會下載 Linux 核心同 Postgres 映像，載入沙盒映像，再安裝 Python 套件。
 
 ## 啟動時會發生乜事
 
 應用程式會按次序做以下步驟：
 
-1. 佢會由你嘅登入 shell 讀取 `PATH`，等佢搵到 Docker 同你嘅 CLI。
-2. 佢會檢查 Docker 同你嘅編程 CLI。
-3. 佢會喺 Docker 入面啟動一個本機 Postgres 數據庫。
-4. 佢會為 `linux/amd64` 建立沙盒映像 `skynet-local-sandbox`。Docker 會喺 Rosetta 下面運行佢。
+1. 佢會由你嘅登入 shell 讀取 `PATH`，等佢搵到你嘅 CLI。
+2. 佢會檢查 macOS，再啟動 App 入面嘅 Apple `container` 執行環境。之後佢會檢查你嘅編程 CLI。
+3. 佢會喺自己嘅 Linux VM 入面啟動一個本地 Postgres 資料庫。
+4. 佢會載入 App 入面嘅沙盒映像 `skynet-local-sandbox`。每個工作都喺自己嘅 Linux VM 入面運行。
 5. 佢會更新數據庫結構 (schema)。
 6. 佢會啟動本機 API 同網頁應用程式，再喺視窗入面顯示網頁應用程式。
 
 ### 初次設定檢查
 
-應用程式會顯示一個檢查清單：**Docker**、**Coding CLI**、**Signed in**、**Usage limit**、**Local services** 同 **Account**。如果有一項檢查失敗，應用程式會顯示一個畫面，話你知要做乜：
+應用程式會顯示一個檢查清單：**Container runtime**、**Coding CLI**、**Signed in**、**Usage limit**、**Local services** 同 **Account**。如果有一項檢查失敗，應用程式會顯示一個畫面，話你知要做乜：
 
-| 畫面                       | 要做乜                                                       |
-| -------------------------- | ------------------------------------------------------------ |
-| **Install Docker Desktop** | 安裝 Docker Desktop。                                        |
-| **Start Docker**           | 啟動 Docker Desktop。                                        |
-| **Install a coding CLI**   | 安裝 Claude Code 或者 Codex。                                |
-| **Update your coding CLI** | 將 CLI 更新到上面嘅最低版本。                                |
-| **Sign in to your CLI**    | 喺 Terminal 登入 CLI。                                       |
-| **Usage limit reached**    | 等到重設時間。重設之後，新工作可以再開始。                   |
+| 畫面                             | 要做乜                                          |
+| -------------------------------- | ----------------------------------------------- |
+| **Update macOS**                 | 更新到 macOS 26 或者更新版本。                  |
+| **Start the container runtime**  | 檢查你嘅網絡連線。第一次啟動會下載 Linux 核心。 |
+| **The sandbox image is missing** | 安裝一個完整版本嘅 App。                        |
+| **Install a coding CLI**         | 安裝 Claude Code 或者 Codex。                   |
+| **Update your coding CLI**       | 將 CLI 更新到上面嘅最低版本。                   |
+| **Sign in to your CLI**          | 喺 Terminal 登入 CLI。                          |
+| **Usage limit reached**          | 等到重設時間。重設之後，新工作可以再開始。      |
 
 修好問題之後，撳 **Check again**。撳 **Open logs** 睇記錄檔。喺 **Usage limit reached** 畫面，你可以撳 **Open Skynet anyway**。
+
+## 由 Docker 搬你嘅資料
+
+App 以前嘅版本將資料庫放喺 Docker 入面。新版本第一次開嗰陣，App 會將嗰啲資料複製一次。佢唔會改 Docker 入面嘅資料。
+
+- 如果 Docker 運行緊，而且入面有你以前嘅資料庫，App 會將資料複製去佢新嘅資料庫。
+- 如果 Docker 停咗或者冇安裝，App 會顯示一個通知。想複製資料，就啟動 Docker Desktop，然後撳 **Try again**。想用一個空資料庫開始，就保持 Docker 停咗，然後撳 **Try again**。
+- 如果複製失敗，就修正問題再撳 **Try again**。或者撳 **Start without old data**。舊資料會留喺 Docker 入面。
+
+如果你用咗一個空資料庫開始，之後喺 Docker 運行緊嘅時候再開 App，就會見到 **Choose your database** 畫面：
+
+- **Keep the current database** 會保留你而家用緊嘅資料庫。
+- **Replace with the earlier data** 會用 Docker 入面嘅資料取代佢。
+
+取代之前，App 會將而家個資料庫嘅備份儲存喺 `~/Library/Application Support/Skynet` 入面嘅 `backups/` 資料夾。如果取代失敗，App 會將備份還原返。如果 App 喺取代途中停咗，下一次開嗰陣會將備份還原返。
+
+> [!NOTE]
+> 複製完之後，你可以用 `docker volume rm skynet-local-pgdata` 刪除舊資料。然後你可以解除安裝 Docker Desktop。
 
 ## 本機運行
 
@@ -140,11 +160,10 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 | -------------- | -------------- |
 | API            | 48100 至 48119 |
 | 網頁應用程式   | 48120 至 48139 |
-| Postgres       | 48140 至 48159 |
 
 應用程式將佢嘅數據保存喺 `~/Library/Application Support/Skynet`。`logs/` 資料夾裝住 `desktop.log`、`api.log`、`frontend.log`、`migrate.log` 同 `sandbox-build.log`。
 
-當你結束應用程式，佢會停止網頁應用程式、API、Postgres 同所有工作容器。
+你關閉 App 嗰陣，佢會停止網頁 App、API、Postgres 同所有工作沙盒 VM。
 
 ### 重設應用程式
 
@@ -154,8 +173,9 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 先結束應用程式。然後運行：
 
 ```bash
-docker volume rm skynet-local-pgdata
+/Applications/Skynet.app/Contents/Resources/container/bin/container volume delete skynet-local-pgdata
 rm -rf ~/Library/Application\ Support/Skynet
+find ~ -maxdepth 1 -name '.skynet-pg-*' -exec rm -rf {} +
 ```
 
 ## 下一步

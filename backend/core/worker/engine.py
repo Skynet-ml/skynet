@@ -84,8 +84,9 @@ from ..notifications import notify_job_completed
 from ..notifications.run_watcher import RunNotificationWatcher
 from ..sandbox.image_build import ImageBuildCancelledError
 from ..sandbox.image_registry import image_registry
-from ..sandbox.sweep import remove_idle_sandbox_networks, stop_job_sandboxes
+from ..sandbox.sweep import remove_idle_sandbox_networks, remove_orphan_container_sandboxes, stop_job_sandboxes
 from ..service_gateway.embedding_pipeline import embed_finished_job
+from ..service_gateway.optimization.blackbox.loop_tools import runs_harness_step
 from ..service_gateway.optimization.blackbox.repo_tree import REPO_SNAPSHOT_KEY
 from ..service_gateway.optimization.blackbox.service import has_loop_route, validate_blackbox_payload
 from ..service_gateway.optimization.trajectory import GEPA_STATE_FILENAME
@@ -127,13 +128,13 @@ from .repo_staging import (
     StagedRepository,
     add_run_record,
     bind_repo_scorer,
+    harness_step_engine_names,
     image_builder,
     infer_repo_setup,
     is_repo_payload,
     prepare_apt_image,
     prepare_box_images,
     publish_improvement,
-    runs_proposer_entry,
     stage_repository,
     with_apt_image,
 )
@@ -1147,14 +1148,17 @@ class BackgroundWorker:
                     # Every engine has a loop route since the cutover (SKY-728); a stored job of an engine
                     # without one has no other place to run.
                     raise ValueError("The stored job names an engine that the worker engine loop does not run.")
-                # Staging at each claim refuses this too. A job stored before the cutover must never reach the
-                # loop with the file's command, because the loop would run the built-in proposer in silence (SKY-728).
-                staged_snapshot = payload_dict.get(REPO_SNAPSHOT_KEY) or {}
-                if staged_snapshot.get("file_proposer") and not runs_proposer_entry(payload_dict.get("strategy") or {}):
+                # Staging at each claim refuses this too. Only a harness step runs the file's command, and another
+                # engine would ignore it in silence or fail at start after paid setup (SKY-1090).
+                strategy = payload_dict.get("strategy") or {}
+                step_engine = strategy.get("engine") if strategy.get("mode", "auto") == "single" else None
+                if (payload_dict.get(REPO_SNAPSHOT_KEY) or {}).get("file_proposer") and not runs_harness_step(
+                    step_engine
+                ):
                     raise ValueError(
-                        "The stored job runs the [proposer] entry command of ascent.toml, but only a single"
-                        " AutoResearch or Meta-Harness run can use it now. Remove [proposer] entry, or choose"
-                        " one of those engines, and start the run again."
+                        "The stored job runs the [proposer] entry command of ascent.toml, but its engine runs no"
+                        f" harness step. Remove [proposer] entry, or choose {harness_step_engine_names()}, and start"
+                        " the run again."
                     )
                 # After the exposure check: the worker's own child runs this run, not a guest box, so it may
                 # hold the proposer model's resolved key. The run and budget fields come from the claimed row.
@@ -2316,7 +2320,7 @@ class BackgroundWorker:
         return swept
 
     def _stop_blackbox_sandboxes(self, optimization_id: str) -> None:
-        """Stop the sandboxes a killed black-box job left running on Vercel or local Docker.
+        """Stop the sandboxes a killed black-box job left running on Vercel or the local provider.
 
         The child closes its boxes on a normal exit, but a cancel, a stall or
         a shutdown kills it before its ``finally`` blocks run, and a scorer
@@ -2727,7 +2731,12 @@ def get_worker(
         if _worker is None or not _worker.threads_alive():
             num_workers = settings.worker_threads
             poll_interval = settings.worker_poll_interval
-            if settings.local_mode:
+            if settings.local_mode and settings.local_sandbox_provider == "apple_container":
+                # Only the first worker of the process runs before any box opens; a
+                # killed backend leaves its job VMs holding memory and CPU (SKY-1128).
+                if _worker is None:
+                    remove_orphan_container_sandboxes(settings.container_bin)
+            elif settings.local_mode:
                 # A killed backend leaves setup networks behind; each holds a /16
                 # of Docker's small pool, so clear idle ones before any box opens.
                 remove_idle_sandbox_networks(settings.docker_bin)

@@ -27,11 +27,17 @@ class PreflightSandbox(InMemorySandbox):
     """Record each call of the provider preflight check."""
 
     preflight_calls: ClassVar[int] = 0
+    preflight_options: ClassVar[dict[str, object]] = {}
 
     @classmethod
-    def preflight(cls) -> None:
-        """Count one preflight call."""
+    def preflight(cls, **options: object) -> None:
+        """Count one preflight call and keep its options.
+
+        Args:
+            **options: The host options the caller passed.
+        """
         cls.preflight_calls += 1
+        cls.preflight_options = options
 
 
 class NotASandbox:
@@ -215,6 +221,14 @@ def test_preflight_calls_the_provider_classmethod(monkeypatch: pytest.MonkeyPatc
     _register(monkeypatch, "checked", ProviderEntry(__name__, "PreflightSandbox", None, False))
     factory.preflight("checked")
     assert PreflightSandbox.preflight_calls == 1
+
+
+def test_preflight_passes_host_options_to_the_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hand host options, such as the Mac app's CLI path, to the provider check (SKY-877)."""
+    monkeypatch.setattr(PreflightSandbox, "preflight_options", {})
+    _register(monkeypatch, "checked", ProviderEntry(__name__, "PreflightSandbox", None, False))
+    factory.preflight("checked", container_bin="/app/container")
+    assert PreflightSandbox.preflight_options == {"container_bin": "/app/container"}
 
 
 def test_preflight_passes_the_provider_error_through(monkeypatch: pytest.MonkeyPatch) -> None:

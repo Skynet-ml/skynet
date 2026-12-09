@@ -28,10 +28,7 @@ def upgrade() -> None:
     """Add ``users.email_verified`` and create ``email_verification_codes``."""
     if op.get_bind().dialect.name != "postgresql":
         return
-    op.execute(
-        "ALTER TABLE users "
-        "ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT TRUE"
-    )
+    op.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT TRUE")
     op.execute(
         """
         CREATE TABLE IF NOT EXISTS email_verification_codes (

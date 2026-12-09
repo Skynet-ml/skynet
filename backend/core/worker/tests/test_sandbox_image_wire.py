@@ -34,13 +34,20 @@ def test_guest_event_framing_and_protocol_keep_their_image_names() -> None:
     """The guest frames events with the prefix older images print and the worker parses."""
     assert isolated_runner.EVENT_PREFIX == "SKYNET_JOB_EVENT "
     assert vercel_dspy.EVENT_PREFIX == isolated_runner.EVENT_PREFIX
-    assert SANDBOX_PROTOCOL == 29
+    assert SANDBOX_PROTOCOL == 35
     # A bump must decide again which older images can read the new request. An
     # image before 26 holds the engine code from before the cap removal (SKY-1034).
     # An image at 26 only ignores ``plan_shares``, which no image reads (SKY-1035).
     # An image at 26 or 27 only ignores ``source_dataset_id``, which submit clears (SKY-1060).
     # An image at 26 to 28 only ignores ``provider_routing``, which the worker gateway reads (SKY-961).
-    assert {26, 27, 28, 29} == READABLE_PROTOCOLS
+    # An image before 30 does not set APP_HARNESS_DIR for Pi's launch files (SKY-1090).
+    # An image at 30 still carries the ShinkaEvolve patch mix (SKY-1113).
+    # An image at 31 still carries the ShinkaEvolve editor setting (SKY-1121).
+    # An image at 32 only keeps ``plan_shares``, which a request no longer sends (SKY-1144).
+    # An image at 33 refuses the ``antigravity`` cli_provider (SKY-1145).
+    # An image at 34 runs the request the same way: the guest gets no secrets, and no
+    # image reads ``is_private``. Only the current protocol is readable, so 34 is refused.
+    assert {35} == READABLE_PROTOCOLS
 
 
 def test_payload_route_keys_keep_their_image_names() -> None:
@@ -154,6 +161,7 @@ def _box_env(box: str) -> dict[str, str]:
             model="openai/run-model",
             proposer=BlackboxProposer(run_command="my-agent"),
             gateway=SimpleNamespace(url="", api_key=key),
+            reasoning_effort=None,
             budget_route={"token": key},
             repo={"file_proposer": True},
         )

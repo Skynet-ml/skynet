@@ -10,7 +10,7 @@ Skynet is a platform that optimizes repositories against your own data and score
 
 Skynet is Optimize Anything: every run optimizes a repository. Use a GitHub, GitLab or Bitbucket repository that you already have, or let Skynet create a new one from your task and data. The code can use any library.
 
-Every engine works on repositories: GEPA, Best-of-N, Meta-Harness, AutoResearch, AutoSaddler and ShinkaEvolve.
+Every engine works on repositories: GEPA, Best-of-N, AutoResearch and ShinkaEvolve.
 
 **Auto** is the default. It explores with several engines, then continues GEPA from the best version. Read [How optimization works](/docs/concepts/optimization) and [Engines](/docs/concepts/engines).
 

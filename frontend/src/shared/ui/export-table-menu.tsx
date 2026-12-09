@@ -98,7 +98,7 @@ export function ExportTableMenu({
                 aria-label={msg("export.table.aria")}
                 className={className}
               >
-                <DownloadSimple className="size-[1.05rem] text-primary" aria-hidden="true" />
+                <DownloadSimple className="size-[1.05rem] text-primary dark:text-white" aria-hidden="true" />
               </Button>
             </PopoverPrimitive.Trigger>
           </TooltipTrigger>
@@ -113,7 +113,7 @@ export function ExportTableMenu({
             aria-label={msg("export.table.aria")}
             className={cn("gap-1.5", className)}
           >
-            <DownloadSimple className="size-[1.05rem] text-primary" aria-hidden="true" />
+            <DownloadSimple className="size-[1.05rem] text-primary dark:text-white" aria-hidden="true" />
             {msg("export.table.button")}
           </Button>
         </PopoverPrimitive.Trigger>

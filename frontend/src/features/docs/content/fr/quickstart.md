@@ -79,7 +79,7 @@ Lancez ensuite la vérification. La vérification exécute votre installation, l
 
 ## 6. Lancer et suivre
 
-L'écran de résumé affiche « Prêt à lancer ». Ses onglets sont Général, Données, Modèles, Budget et Récompense. Vérifiez la configuration, puis lancez l'optimisation.
+L'écran de résumé affiche « Prêt à lancer ». Ses onglets sont Général, Modèles et Budget. Vérifiez la configuration, puis lancez l'optimisation.
 
 Ouvrez l'exécution depuis votre liste d'optimisations pour la suivre. Skynet pousse chaque candidat sur sa propre branche dans votre nouveau dépôt. La branche `skynet/best` pointe toujours vers la meilleure version. Lisez [Résultats](/docs/guides/results) pour comprendre les scores et la version gagnante.
 

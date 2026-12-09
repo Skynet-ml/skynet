@@ -13,6 +13,7 @@ above each class, not in class bodies.
 
 from __future__ import annotations
 
+import functools
 import math
 import os
 import re
@@ -42,8 +43,6 @@ from .scorer_dependencies import ScorerDependencyLock
 BLACKBOX_ENGINE_GEPA = "gepa"
 BLACKBOX_ENGINE_BEST_OF_N = "best_of_n"
 BLACKBOX_ENGINE_AUTORESEARCH = "autoresearch"
-BLACKBOX_ENGINE_META_HARNESS = "meta_harness"
-BLACKBOX_ENGINE_AUTOSADDLER = "autosaddler"
 BLACKBOX_ENGINE_SHINKA_EVOLVE = "shinka_evolve"
 BLACKBOX_STRATEGY_AUTO = "auto"
 BLACKBOX_TARGET_TEXT = "text"
@@ -111,14 +110,16 @@ BLACKBOX_REPO_ENGINES = frozenset(
         BLACKBOX_ENGINE_AUTORESEARCH,
         BLACKBOX_ENGINE_GEPA,
         BLACKBOX_ENGINE_BEST_OF_N,
-        BLACKBOX_ENGINE_META_HARNESS,
-        BLACKBOX_ENGINE_AUTOSADDLER,
         BLACKBOX_ENGINE_SHINKA_EVOLVE,
     }
 )
 # Single-mode engines that honor an explicit iteration cap.
-BLACKBOX_ITERATION_LIMIT_ENGINES = frozenset(
-    {BLACKBOX_ENGINE_META_HARNESS, BLACKBOX_ENGINE_AUTOSADDLER, BLACKBOX_ENGINE_SHINKA_EVOLVE}
+BLACKBOX_ITERATION_LIMIT_ENGINES = frozenset({BLACKBOX_ENGINE_SHINKA_EVOLVE})
+# Skynet keeps only general optimizers (SKY-1105). A request that names one of
+# these removed engines gets this error, not the generic unknown-engine one.
+RETIRED_ENGINES = frozenset({"meta_harness", "autosaddler"})
+ENGINE_RETIRED = (
+    "The Meta-Harness and AutoSaddler engines are removed. Choose GEPA, Best-of-N, AutoResearch, ShinkaEvolve or Auto."
 )
 CLAUDE_CODE_RETIRED = "Claude Code is no longer available as an agent harness. Choose another one, such as codex."
 # Every run optimizes a repository (SKY-834). A stored text or agent run still
@@ -207,7 +208,7 @@ UNCAPPED_PLAN_RUNS = 200
 # scorer-run cap, so the run's total spending budget is its stop; the wizard
 # sends an explicit ``None`` for a new run (SKY-1032).
 # ``max_iterations`` caps proposer rounds for the engines that iterate
-# (Meta-Harness, AutoSaddler, ShinkaEvolve generations). The stop score is
+# (ShinkaEvolve generations). The stop score is
 # ``[outcome] target`` in the repository's ascent.toml (SKY-691).
 class BlackboxBudget(BaseModel):
     max_scorer_runs: int | None = Field(default=200, ge=1, le=MAX_SCORER_RUNS)
@@ -261,6 +262,16 @@ LOCAL_FOLDER_ONLY_HERE = "A local folder runs only on this computer."
 # An exact host, or ``*.`` and a suffix of two or more labels: ``*.com``
 # would let a secret go to any host of a top-level domain.
 REPO_SECRET_HOST_PATTERN = re.compile(r"^(\*\.)?[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+$")
+# An allowed host that starts with this marker is a regex; the marker keeps a
+# plain host, whose dots are literal, from ever being read as a pattern.
+SECRET_HOST_REGEX_PREFIX = "re:"
+SECRET_HOST_REGEX_MAX_CHARS = 200
+SECRET_HOST_REGEX_MAX_REPEATS = 3
+_REGEX_DOMAIN = re.compile(r"(?:\\\.[a-z0-9-]{1,63}){2,}$")
+_REGEX_ESCAPE = re.compile(r"\\.")
+_REGEX_CLASS = re.compile(r"\[[^\]]*\]")
+_REGEX_GROUP_REPEAT = re.compile(r"\)[*+?{]")
+_REGEX_REPEAT = re.compile(r"[*+?{]")
 # Caps on the setup draft's files that a repository run writes over its checkout.
 DRAFT_FILES_MAX = 100
 DRAFT_FILE_BYTES = 200_000
@@ -324,6 +335,122 @@ def path_inside(path: str, folders: Iterable[str]) -> bool:
     return False
 
 
+@functools.lru_cache(maxsize=1024)
+def secret_host_regex(entry: str) -> tuple[re.Pattern[str], str]:
+    r"""Compile a ``re:`` allowed host, and refuse a pattern that is too wide or too slow.
+
+    The relay matches the pattern against hosts that untrusted code picks, so
+    the rules keep it narrow and cheap, and simple to check:
+
+    - It ends with a literal domain of two or more labels, each after an
+      escaped dot, such as ``\.example\.com``. A host must also end with
+      that domain, so ``.*``, ``.+`` or a top-level ``|`` cannot reach
+      another domain.
+    - No quantifier on a group, and at most
+      ``SECRET_HOST_REGEX_MAX_REPEATS`` quantifiers in all, so a match
+      cannot backtrack for long. No lookaround or other ``(?`` group.
+
+    Args:
+        entry: The allowed host, ``re:`` and a pattern, already stripped.
+
+    Returns:
+        The compiled pattern, and the literal domain it ends with.
+
+    Raises:
+        ValueError: When the pattern breaks one of the rules or does not compile.
+    """
+    pattern = entry.removeprefix(SECRET_HOST_REGEX_PREFIX)
+    if len(pattern) > SECRET_HOST_REGEX_MAX_CHARS:
+        raise ValueError(
+            f"Allowed host '{entry[:40]}...' needs a regex of at most {SECRET_HOST_REGEX_MAX_CHARS} characters."
+        )
+    domain = _REGEX_DOMAIN.search(pattern) if pattern.isascii() else None
+    if domain is None:
+        raise ValueError(
+            f"Allowed host '{entry}' must end with a literal domain of two or more labels,"
+            r" with escaped dots, such as re:(eu|us)-api\.example\.com."
+        )
+    try:
+        compiled = re.compile(pattern, re.ASCII)
+    except re.error as exc:
+        raise ValueError(f"Allowed host '{entry}' is not a valid regex: {exc}.") from exc
+    # Escapes and character classes cannot repeat a group, so the shape checks skip them.
+    shape = _REGEX_CLASS.sub("x", _REGEX_ESCAPE.sub("x", pattern)).replace("(?:", "(")
+    if "(?" in shape:
+        raise ValueError(f"Allowed host '{entry}' may not use a lookaround or another '(?' group.")
+    if _REGEX_GROUP_REPEAT.search(shape):
+        raise ValueError(f"Allowed host '{entry}' may not repeat a group; put the quantifier inside it.")
+    if len(_REGEX_REPEAT.findall(shape)) > SECRET_HOST_REGEX_MAX_REPEATS:
+        raise ValueError(
+            f"Allowed host '{entry}' may use at most {SECRET_HOST_REGEX_MAX_REPEATS} quantifiers (*, +, ? or {{}})."
+        )
+    return compiled, domain.group().replace("\\.", ".")[1:]
+
+
+def clean_secret_host(entry: str) -> str:
+    r"""Normalize one allowed host of a secret, and refuse a bad one.
+
+    Args:
+        entry: An exact host, ``*.`` and a suffix of two or more labels, or
+            ``re:`` and a regex (see :func:`secret_host_regex`).
+
+    Returns:
+        A host or ``*.suffix`` in lower case without a trailing dot, or the
+        ``re:`` entry as written without surrounding space: lower case
+        would change ``\D`` to ``\d``.
+
+    Raises:
+        ValueError: When the entry is none of the three forms.
+    """
+    entry = entry.strip()
+    if entry.startswith(SECRET_HOST_REGEX_PREFIX):
+        secret_host_regex(entry)
+        return entry
+    host = entry.rstrip(".").lower()
+    if len(host) > 253 or not REPO_SECRET_HOST_PATTERN.match(host):
+        raise ValueError(
+            f"Allowed host '{host}' must be a host such as api.example.com, *.example.com,"
+            r" or a regex such as re:(eu|us)-api\.example\.com."
+        )
+    return host
+
+
+def secret_host_matches(host: str, entry: str) -> bool:
+    """Tell whether one allowed-host entry covers a host.
+
+    Args:
+        host: A lower-case host without a trailing dot.
+        entry: An entry that :func:`clean_secret_host` accepted.
+
+    Returns:
+        For an exact host, equality. For ``*.suffix``, a host below the
+        suffix but not the suffix itself. For ``re:``, a full match of the
+        whole host that also ends with the pattern's literal domain.
+    """
+    if entry.startswith(SECRET_HOST_REGEX_PREFIX):
+        try:
+            compiled, domain = secret_host_regex(entry)
+        except ValueError:
+            return False
+        return host.endswith(f".{domain}") and compiled.fullmatch(host) is not None
+    return host == entry or (entry.startswith("*.") and host.endswith(entry[1:]))
+
+
+def secret_host_domain(entry: str) -> str:
+    """Return the DNS domain that bounds every host an allowed-host entry covers.
+
+    Args:
+        entry: An entry that :func:`clean_secret_host` accepted.
+
+    Returns:
+        The host itself, the suffix of ``*.suffix``, or the literal domain a
+        ``re:`` pattern ends with.
+    """
+    if entry.startswith(SECRET_HOST_REGEX_PREFIX):
+        return secret_host_regex(entry)[1]
+    return entry.removeprefix("*.")
+
+
 # One environment variable a repository needs to build or score. ``value`` is
 # entered for this run only; ``saved_secret_id`` points at a secret saved on
 # the account. Exactly one is set. Values never reach the job payload: the
@@ -336,8 +463,8 @@ class BlackboxRepoSecret(BaseModel):
     saved_secret_id: str | None = Field(default=None, min_length=1, max_length=64)
     credential_ref: str | None = Field(default=None, min_length=1, max_length=64)
     credential_revision: int | None = Field(default=None, ge=1)
-    # The hosts this secret may go to (SKY-381 E52): an exact host or
-    # ``*.suffix``. The run, not the repository, sets them, so a shared file
+    # The hosts this secret may go to (SKY-381 E52): an exact host,
+    # ``*.suffix`` or ``re:`` and a regex. The run, not the repository, sets them, so a shared file
     # cannot send the secret to another host. Empty means no host, and the
     # setup check fails for a user-bound secret that a url uses.
     allowed_hosts: list[str] = Field(default_factory=list, max_length=20)
@@ -345,23 +472,15 @@ class BlackboxRepoSecret(BaseModel):
     @field_validator("allowed_hosts")
     @classmethod
     def _clean_allowed_hosts(cls, hosts: list[str]) -> list[str]:
-        """Normalize each allowed host and refuse one that is not a host or ``*.suffix``.
+        """Normalize each allowed host and refuse a bad one, as :func:`clean_secret_host` does.
 
         Args:
             hosts: The hosts as given.
 
         Returns:
-            The lower-case hosts without a trailing dot, in order, without repeats.
-
-        Raises:
-            ValueError: When an entry is not an exact host or ``*.`` and a
-                suffix of two or more labels.
+            The cleaned entries, in order, without repeats.
         """
-        cleaned = [host.strip().rstrip(".").lower() for host in hosts]
-        for host in cleaned:
-            if len(host) > 253 or not REPO_SECRET_HOST_PATTERN.match(host):
-                raise ValueError(f"Allowed host '{host}' must be a host such as api.example.com, or *.example.com.")
-        return list(dict.fromkeys(cleaned))
+        return list(dict.fromkeys(clean_secret_host(host) for host in hosts))
 
     @model_validator(mode="after")
     def _ensure_one_source(self) -> BlackboxRepoSecret:
@@ -611,19 +730,20 @@ class BlackboxTarget(BaseModel):
         return self
 
 
-# The coding agent that drives a harness-based engine (Meta-Harness,
-# AutoResearch, AutoSaddler and the Auto lanes built from them). Any harness
+# The coding agent that drives a harness-based engine (AutoResearch and the
+# Auto lanes built from it). Any harness
 # Skynet offers for agent targets can be the proposer; the engine knobs mirror
 # the upstream engine configs and are ignored by engines that lack them.
-# ``host_cli`` offers only Codex and Claude Code: Droid has no flag that skips
-# the user's own config, hooks and MCP servers, so it cannot run isolated.
+# ``host_cli`` offers Codex, Claude Code and Antigravity (SKY-1145): Droid has no
+# flag that skips the user's own config, hooks and MCP servers, so it cannot run isolated.
 class BlackboxProposer(BaseModel):
-    harness: str = BLACKBOX_HARNESS_CODEX
+    # Pi is the default coding agent of the harness step (SKY-1090).
+    harness: str = BLACKBOX_HARNESS_PI
     install_command: str | None = None
     run_command: str | None = None
     max_candidates_per_iter: int | None = Field(default=None, ge=1, le=8)
     ralph: bool = True
-    host_cli: Literal["codex", "claude"] | None = None
+    host_cli: Literal["codex", "claude", "antigravity"] | None = None
     host_permission: Literal["workspace_only", "full_access"] = "workspace_only"
     # Input only: the serializer below writes the mark from ``model_fields_set``.
     host_cli_auto: bool = Field(
@@ -684,7 +804,8 @@ class BlackboxProposer(BaseModel):
 
         A repository run then uses the ``[proposer] entry`` of its contract
         file, and the stored request still tells that apart from a chosen
-        Codex (SKY-753). Validating the dump gives the same default again.
+        harness, also a chosen Pi, the default (SKY-753). Validating the dump
+        gives the same default again.
         A ``host_cli`` that local mode filled in gets :data:`HOST_CLI_AUTO_KEY`
         for the same reason.
 
@@ -702,19 +823,16 @@ class BlackboxProposer(BaseModel):
         return data
 
 
-# ShinkaEvolve's evolution knobs (island model, parent selection, mutation
-# mix, archive and inspirations, meta notes, parallelism). Every field defaults
-# to the upstream Sakana default, except ``use_text_feedback`` which is on so
-# scorer feedback reaches the mutation prompts. ``patch_diff``/``patch_full``/
-# ``patch_cross`` are the probabilities of each mutation kind and sum to 1.
-# ``novelty`` turns on duplicate rejection: proposals too close (by embedding)
-# to an existing version are judged by the first optimization model and
-# resampled when they add nothing new. ``editor`` picks how a version is
-# written: ``single_call`` is upstream's one model call answering with a
-# diff, full rewrite or crossover; ``agent`` runs a Pi coding agent (read,
-# search and edit tools only) on the parent's files in a scratch directory,
-# routed to the model the bandit picked, and the version is whatever it left
-# there. The patch mix is ignored in ``agent`` mode.
+# ShinkaEvolve's evolution knobs (island model, parent selection, archive and
+# inspirations, meta notes, parallelism). Every field defaults to the upstream
+# Sakana default, except ``use_text_feedback`` which is on so scorer feedback
+# reaches the mutation prompts. Every new version is a harness step that writes
+# whole files, so the settings carry no patch-type mix and no patch attempt
+# count (SKY-1113). Stored runs that still carry them load, because Pydantic
+# ignores unknown keys. ``novelty`` turns on duplicate rejection: proposals too
+# close (by embedding) to an existing version are judged by the first
+# optimization model and resampled when they add nothing new. Stored runs that
+# still carry the removed ``editor`` setting load too (SKY-1121).
 class BlackboxShinkaSettings(BaseModel):
     num_islands: int = Field(default=2, ge=1, le=8)
     migration_interval: int = Field(default=10, ge=1, le=100)
@@ -724,10 +842,6 @@ class BlackboxShinkaSettings(BaseModel):
     exploitation_alpha: float = Field(default=1.0, ge=0, le=10)
     exploitation_ratio: float = Field(default=0.2, ge=0, le=1)
     num_beams: int = Field(default=5, ge=1, le=20)
-    patch_diff: float = Field(default=0.6, ge=0, le=1)
-    patch_full: float = Field(default=0.3, ge=0, le=1)
-    patch_cross: float = Field(default=0.1, ge=0, le=1)
-    max_patch_attempts: int = Field(default=1, ge=1, le=10)
     max_patch_resamples: int = Field(default=3, ge=1, le=10)
     archive_size: int = Field(default=40, ge=1, le=500)
     num_archive_inspirations: int = Field(default=1, ge=0, le=10)
@@ -742,21 +856,6 @@ class BlackboxShinkaSettings(BaseModel):
     meta_max_recommendations: int = Field(default=5, ge=1, le=20)
     max_parallel_evaluations: int = Field(default=2, ge=1, le=8)
     max_parallel_proposals: int = Field(default=2, ge=1, le=8)
-    editor: Literal["single_call", "agent"] = "single_call"
-
-    @model_validator(mode="after")
-    def _ensure_consistent(self) -> BlackboxShinkaSettings:
-        """Require a mutation mix that sums to 1.
-
-        Returns:
-            The validated settings instance.
-
-        Raises:
-            ValueError: When the three mutation probabilities do not sum to 1.
-        """
-        if abs(self.patch_diff + self.patch_full + self.patch_cross - 1.0) > 1e-6:
-            raise ValueError("patch_diff, patch_full and patch_cross must sum to 1.")
-        return self
 
 
 # ``auto`` explores every available engine on a budget slice, then continues
@@ -773,21 +872,14 @@ class BlackboxStrategy(BaseModel):
             The validated strategy instance.
 
         Raises:
-            ValueError: When ``mode`` is ``single`` and no engine is named.
+            ValueError: When ``mode`` is ``single`` and no engine is named, or
+                the engine is a removed one.
         """
         if self.mode == "single" and not (self.engine or "").strip():
             raise ValueError("strategy.engine is required when mode is 'single'.")
+        if self.engine in RETIRED_ENGINES:
+            raise ValueError(ENGINE_RETIRED)
         return self
-
-
-# One local-mode share of a CLI plan's weekly limit. ``limit`` is ``weekly``
-# (the plan's 7-day window) or ``model:<display name>`` (one of the CLI's
-# model limits). ``percent`` is an absolute share of that limit: the run stops
-# when its own draw reaches it.
-class BlackboxPlanShare(BaseModel):
-    cli: Literal["codex", "claude"]
-    limit: str = Field(pattern=r"^(weekly|model:.*\S.*)$", max_length=200)
-    percent: float = Field(gt=0, le=100)
 
 
 # Submission payload for ``POST /blackbox/run``.
@@ -841,7 +933,7 @@ class BlackboxRunRequest(BaseModel):
     )
     shinka: BlackboxShinkaSettings | None = None
     token_source: Literal["managed", "byok", "subscription"] = "managed"
-    is_private: bool = False
+    is_private: bool = True
     economy_mode: bool = Field(
         default=False,
         description=(
@@ -872,9 +964,6 @@ class BlackboxRunRequest(BaseModel):
     max_cost_cents: int | None = Field(
         validation_alias=AliasChoices("max_cost_cents", "max_cost_credits"), default=None, ge=1
     )
-    # Local mode only: shares of the CLI plans' weekly limits. None or an
-    # empty list means no plan limit.
-    plan_shares: list[BlackboxPlanShare] | None = Field(default=None, max_length=8)
     estimated_cents_low: int | None = Field(
         validation_alias=AliasChoices("estimated_cents_low", "estimated_credits_low"), default=None, ge=0
     )
@@ -934,9 +1023,9 @@ class BlackboxRunRequest(BaseModel):
 
         Raises:
             ValueError: When a repository run sends a task model, or a local
-                folder names a provider other than ``docker``; or when an iteration cap is
-                supplied outside a single Meta-Harness, AutoSaddler or
-                ShinkaEvolve run; or when extra optimization models are sent
+                folder names a provider other than the local box provider
+                (``settings.local_sandbox_provider``); or when an iteration cap is
+                supplied outside a single ShinkaEvolve run; or when extra optimization models are sent
                 to a single run of another engine; or when a library dataset
                 comes with inline cases or a staged dataset.
         """
@@ -945,16 +1034,14 @@ class BlackboxRunRequest(BaseModel):
         if self.target.kind == BLACKBOX_TARGET_REPO:
             self._ensure_repo_run()
             local = self.target.repo is not None and self.target.repo.provider == LOCAL_REPO_PROVIDER
-            if local and self.sandbox_provider not in (None, "docker"):
+            if local and self.sandbox_provider not in (None, settings.local_sandbox_provider):
                 raise ValueError(LOCAL_FOLDER_ONLY_HERE)
             if self.task_model_settings is not None:
                 raise ValueError("task_model_config does not apply to a repository run.")
         if self.budget.max_iterations is not None and (
             self.strategy.mode != "single" or self.strategy.engine not in BLACKBOX_ITERATION_LIMIT_ENGINES
         ):
-            raise ValueError(
-                "An iteration limit is only supported by single Meta-Harness, AutoSaddler or ShinkaEvolve runs."
-            )
+            raise ValueError("An iteration limit is only supported by single ShinkaEvolve runs.")
         if (
             self.extra_reflection_model_settings
             and self.strategy.mode == "single"

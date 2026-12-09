@@ -55,6 +55,9 @@ export type CliLoginResult =
   | { status: "started"; url: string | null; seconds_left: number }
   | { status: "error"; url: null; seconds_left: null };
 
+/** What `POST /local/cli-usage/{cli}/logout` answers. */
+export type CliLogoutStatus = "signed_out" | "error";
+
 // While a sign-in runs, the panel reads the status this often, so it turns green soon after the browser step.
 export const SIGN_IN_POLL_MS = 3_000;
 
@@ -73,6 +76,25 @@ export function signInFrom(cli: CliProvider, result: { seconds_left: number }, n
 export function signInPollActive(report: CliUsageReport | null, signIn: CliSignIn, now: number): boolean {
   if (now >= signIn.endsAt) return false;
   return report?.clis.find((item) => item.cli === signIn.cli)?.quota.status === "reconnect";
+}
+
+/** The sign-in that is left after a sign-out of `cli`: the backend stops only that CLI's sign-in. */
+export function afterSignOut(current: CliSignIn | null, cli: CliProvider): CliSignIn | null {
+  return current?.cli === cli ? null : current;
+}
+
+/** The report with `cli` shown as signed out, so the panel shows a sign-out before the next read. */
+export function markSignedOut(
+  report: CliUsageReport | null,
+  cli: CliProvider,
+): CliUsageReport | null {
+  if (report === null) return null;
+  return {
+    ...report,
+    clis: report.clis.map((item) =>
+      item.cli === cli ? { ...item, quota: { status: "reconnect", windows: [] } } : item,
+    ),
+  };
 }
 
 /** Whether Settings' Usage tab can grow to full screen: only the web ledger needs the room. */

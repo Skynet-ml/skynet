@@ -30,6 +30,7 @@ from ...billing.operation_pricing import ChargePolicy
 from ...config import settings
 from ...storage.artifacts import (
     MAX_JOB_SECONDS,
+    ArtifactChatNotFoundError,
     ArtifactJobLimitError,
     ArtifactJobNotFoundError,
     ArtifactJobRecord,
@@ -41,6 +42,7 @@ from ...storage.artifacts import (
     ChatRunRecord,
     is_storable,
     job_view,
+    owns_chat,
 )
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -84,6 +86,12 @@ MAX_ARTIFACT_ID_CHARS = 36
 class ArtifactJobStartRequest(ArtifactJobSpec):
     artifact_id: str = Field(
         min_length=1, max_length=MAX_ARTIFACT_ID_CHARS, description="The artifact whose budget the job uses."
+    )
+    conversation_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_ARTIFACT_ID_CHARS,
+        description="The chat that starts the job and gets its notice; the artifact's chat when left out.",
     )
 
 
@@ -249,7 +257,7 @@ def start_job(engine: Engine, user: AuthenticatedUser, body: ArtifactJobStartReq
         The queued job.
 
     Raises:
-        DomainError: 404 for a foreign artifact; 422 ``artifacts.jobs.max_runtime``
+        DomainError: 404 for a foreign artifact or chat; 422 ``artifacts.jobs.max_runtime``
             above 6 hours, ``artifacts.jobs.bad_request`` for a missing
             command, prompt or model, or ``artifacts.jobs.bad_files``; 422 or
             503 for the model as :func:`model_route` says; 402
@@ -265,6 +273,9 @@ def start_job(engine: Engine, user: AuthenticatedUser, body: ArtifactJobStartReq
         record = ArtifactStore(engine).get(user.username, body.artifact_id)
     except ArtifactNotFoundError:
         raise _artifact_not_found() from None
+    # A bad chat is the first error, before the model and budget checks; the store checks it again under a lock.
+    if body.conversation_id is not None and not owns_chat(engine, user.username, body.conversation_id):
+        raise DomainError("agent.conversation.not_found", status=404)
     request: dict[str, Any] = {
         "kind": body.kind,
         "title": body.title,
@@ -288,7 +299,9 @@ def start_job(engine: Engine, user: AuthenticatedUser, body: ArtifactJobStartReq
             raise DomainError("billing.insufficient_funds", status=402)
         raise DomainError("artifacts.bridge.budget_needed", status=409, default_cap_cents=DEFAULT_CAP_CENTS)
     try:
-        return ArtifactJobStore(engine).create(user.username, body.artifact_id, request)
+        return ArtifactJobStore(engine).create(user.username, body.artifact_id, request, body.conversation_id)
+    except ArtifactChatNotFoundError:
+        raise DomainError("agent.conversation.not_found", status=404) from None
     except ArtifactNotFoundError:
         raise _artifact_not_found() from None
     except ArtifactTextUnstorableError:
@@ -396,7 +409,8 @@ def create_artifact_jobs_router(*, job_store: Any) -> APIRouter:
         Args:
             user: The caller.
             artifact_id: Only this artifact's jobs.
-            conversation_id: Only the jobs of this chat's artifacts.
+            conversation_id: Only the jobs that this chat started, and the jobs with no
+                starting chat whose artifact this chat made.
 
         Returns:
             The jobs.

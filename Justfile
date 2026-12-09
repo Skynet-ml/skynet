@@ -92,6 +92,7 @@ test: test-unit test-frontend
 
 lint-backend:
     cd backend && {{_run}}ruff check .
+    cd backend && {{_dev}}ty check
 
 lint-frontend:
     cd frontend && npm run lint

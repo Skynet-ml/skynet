@@ -2,260 +2,194 @@
 
 import * as React from "react";
 
-import { formatRelativeTime } from "@/shared/lib/formatters";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
-import { BookmarkSimple, PencilSimple, Trash } from "@/shared/ui/icons";
+import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/primitives/button";
-import { Input } from "@/shared/ui/primitives/input";
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/shared/ui/primitives/context-menu";
+import { PANE_ROW_CLASS } from "@/shared/ui/list-row";
 
-import { announceLibraryChange, openArtifact } from "../hooks/use-artifacts";
+import { openArtifact } from "../hooks/use-artifacts";
 import {
-  ArtifactApiError,
+  deleteArtifact,
   deleteLibraryEntry,
   openLibraryEntry,
+  renameArtifact,
   renameLibraryEntry,
-  saveToLibrary,
 } from "../lib/api";
-import type { ArtifactKind, LibraryEntry } from "../lib/types";
+import type { ArtifactKind, ArtifactSummary, LibraryEntry } from "../lib/types";
+import { artifactInfo, libraryErrorText, saveForShare, useArtifactActions } from "./ArtifactActions";
 import { kindLabel, titleDir } from "./ArtifactHeader";
 
-/** The message for a failed library or share request. */
-export function libraryErrorText(error: unknown): string {
-  if (error instanceof ArtifactApiError && error.code === "rate_limit.exceeded")
-    return formatMsg("artifacts.share.rate_limited", { seconds: Number(error.params?.retry_after ?? 60) });
-  if (error instanceof ArtifactApiError && error.status === 404) return msg("artifacts.library.gone");
-  return msg("artifacts.library.failed");
-}
+// Its importers keep this path; the actions module owns it to avoid an import cycle.
+export { libraryErrorText };
 
-/**
- * The header's "Save to library" control (SKY-1057). It asks for a name and
- * saves the artifact's newest version. A later save of the same artifact adds
- * a version to the same entry.
- */
-export function SaveToLibraryButton({ artifactId, title }: { artifactId: string; title: string }) {
-  const [open, setOpen] = React.useState(false);
-  const [name, setName] = React.useState(title);
-  // Only a name the user typed renames an entry that already exists.
-  const [touched, setTouched] = React.useState(false);
-  const [pending, setPending] = React.useState(false);
-  const [status, setStatus] = React.useState<string | null>(null);
-  const save = async () => {
-    setPending(true);
-    setStatus(null);
-    try {
-      const saved = await saveToLibrary(artifactId, touched ? name.trim() : undefined);
-      if (saved.result === "library_full" || !saved.entry) {
-        setStatus(formatMsg("artifacts.library.full", { limit: saved.limit }));
-        return;
-      }
-      announceLibraryChange();
-      setStatus(formatMsg("artifacts.library.saved", { n: saved.entry.latest_version }));
-    } catch (error) {
-      setStatus(libraryErrorText(error));
-    } finally {
-      setPending(false);
-    }
-  };
+// The whole box opens the artifact: no Open button, a hover tint shows it is a target.
+// The end padding keeps the title clear of the action buttons.
+const ROW_BUTTON_CLASS = cn(
+  "flex w-full flex-col gap-1.5 pe-36 text-start transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default disabled:hover:bg-transparent",
+  PANE_ROW_CLASS,
+);
+
+// The actions show on hover or keyboard focus, so the list stays quiet.
+const ROW_ACTIONS_CLASS =
+  "absolute end-2 top-1/2 flex -translate-y-1/2 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100";
+
+/** One row: the box opens the item, the actions sit at its end, and a right-click opens the same actions. */
+function Row({
+  actions,
+  children,
+  ...box
+}: {
+  actions: ReturnType<typeof useArtifactActions>;
+  children: React.ReactNode;
+} & React.ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
-    <>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        aria-label={msg("artifacts.library.save")}
-        onClick={() => {
-          setName(title);
-          setTouched(false);
-          setStatus(null);
-          setOpen(true);
-        }}
-      >
-        <BookmarkSimple aria-hidden />
-      </Button>
-      <ConfirmDialog
-        open={open}
-        onOpenChange={setOpen}
-        title={msg("artifacts.library.save")}
-        description={msg("artifacts.library.save_description")}
-        confirmLabel={msg("artifacts.library.save_confirm")}
-        cancelLabel={msg("artifacts.library.close")}
-        onConfirm={() => void save()}
-        pending={pending}
-        confirmDisabled={!name.trim()}
-      >
-        <Input
-          dir="auto"
-          aria-label={msg("artifacts.library.name")}
-          value={name}
-          maxLength={200}
-          onChange={(e) => {
-            setName(e.target.value);
-            setTouched(true);
-          }}
-        />
-        {status && (
-          <p role="status" className="text-sm text-muted-foreground">
-            {status}
-          </p>
-        )}
-      </ConfirmDialog>
-    </>
+    <div className="group relative">
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <button type="button" className={ROW_BUTTON_CLASS} {...box}>
+            {children}
+          </button>
+        </ContextMenuTrigger>
+        <ContextMenuContent className="min-w-44">{actions.menu}</ContextMenuContent>
+      </ContextMenu>
+      <div className={ROW_ACTIONS_CLASS}>{actions.buttons}</div>
+      {actions.dialogs}
+    </div>
   );
 }
 
-function EntryRow({ entry, conversationId }: { entry: LibraryEntry; conversationId: string | null }) {
-  const [renaming, setRenaming] = React.useState(false);
-  const [name, setName] = React.useState(entry.title);
-  const [deleting, setDeleting] = React.useState(false);
+function RowTitle({ title, kind }: { title: string; kind: ArtifactKind }) {
+  return (
+    <div dir={titleDir(title)} className="flex w-full min-w-0 items-baseline gap-2">
+      <span className="truncate text-sm font-medium text-foreground">{title}</span>
+      {kindLabel(kind) && (
+        <span dir="auto" className="shrink-0 text-xs text-muted-foreground">
+          {kindLabel(kind)}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function EntryRow({
+  entry,
+  conversationId,
+}: {
+  entry: LibraryEntry;
+  conversationId: string | null;
+}) {
   const [pending, setPending] = React.useState(false);
   const [status, setStatus] = React.useState<string | null>(null);
-  const run = async (work: () => Promise<void>) => {
+  // Only the owner manages the entry; a member's delete removes it from their own library.
+  const owner = entry.role === "owner";
+  const actions = useArtifactActions({
+    title: entry.title,
+    info: artifactInfo({ updatedAt: entry.updated_at, sharedBy: entry.shared_by }),
+    rename: owner ? (title) => renameLibraryEntry(entry.id, title) : undefined,
+    share: owner ? async () => entry.id : undefined,
+    remove: () => deleteLibraryEntry(entry.id),
+    removeMode: owner ? "delete" : "leave",
+    deleteDescription: msg(
+      owner ? "artifacts.library.delete_description" : "artifacts.library.leave_description",
+    ),
+  });
+  const open = async () => {
+    if (!conversationId) return;
     setPending(true);
     setStatus(null);
     try {
-      await work();
+      const opened = await openLibraryEntry(entry.id, conversationId);
+      if (opened.result === "columns_do_not_fit" || !opened.artifact) {
+        setStatus(
+          formatMsg("artifacts.library.columns_missing", {
+            columns: opened.missing_columns.join(", "),
+          }),
+        );
+        return;
+      }
+      openArtifact({ id: opened.artifact.id, title: opened.artifact.title, kind: opened.artifact.kind });
     } catch (error) {
       setStatus(libraryErrorText(error));
     } finally {
       setPending(false);
     }
   };
-  const open = () =>
-    run(async () => {
-      if (!conversationId) return;
-      const opened = await openLibraryEntry(entry.id, conversationId);
-      if (opened.result === "columns_do_not_fit" || !opened.artifact) {
-        setStatus(formatMsg("artifacts.library.columns_missing", { columns: opened.missing_columns.join(", ") }));
-        return;
-      }
-      openArtifact({ id: opened.artifact.id, title: opened.artifact.title, kind: opened.artifact.kind });
-    });
-  const rename = () =>
-    run(async () => {
-      await renameLibraryEntry(entry.id, name.trim());
-      setRenaming(false);
-      announceLibraryChange();
-    });
-  const remove = () =>
-    run(async () => {
-      await deleteLibraryEntry(entry.id);
-      setDeleting(false);
-      announceLibraryChange();
-    });
-  const kind: ArtifactKind = entry.kind;
   return (
-    <li data-entry={entry.id} className="flex flex-col gap-1.5 border-b border-border/60 px-3 py-2.5">
-      <div className="flex items-center gap-2">
-        {renaming ? (
-          <form
-            className="flex min-w-0 flex-1 items-center gap-1.5"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (name.trim()) void rename();
-            }}
-          >
-            <Input
-              dir="auto"
-              aria-label={msg("artifacts.library.name")}
-              value={name}
-              maxLength={200}
-              onChange={(e) => setName(e.target.value)}
-              className="h-7 text-sm"
-            />
-            <Button type="submit" size="xs" disabled={pending || !name.trim()}>
-              {msg("artifacts.library.rename_confirm")}
-            </Button>
-            <Button type="button" variant="ghost" size="xs" onClick={() => setRenaming(false)}>
-              {msg("artifacts.library.cancel")}
-            </Button>
-          </form>
-        ) : (
-          <div dir={titleDir(entry.title)} className="flex min-w-0 flex-1 items-baseline gap-2">
-            <span className="truncate text-sm font-medium text-foreground">{entry.title}</span>
-            <span dir="auto" className="shrink-0 text-xs text-muted-foreground">
-              {kindLabel(kind)}
-            </span>
-          </div>
-        )}
-        {!renaming && (
-          <div className="flex shrink-0 items-center gap-0.5">
-            <Button variant="outline" size="xs" disabled={pending || !conversationId} onClick={() => void open()}>
-              {msg("artifacts.library.open")}
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={formatMsg("artifacts.library.rename", { title: entry.title })}
-              onClick={() => {
-                setName(entry.title);
-                setRenaming(true);
-              }}
-            >
-              <PencilSimple aria-hidden />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={formatMsg("artifacts.library.delete", { title: entry.title })}
-              onClick={() => setDeleting(true)}
-            >
-              <Trash aria-hidden />
-            </Button>
-          </div>
-        )}
-      </div>
-      <p className="text-xs text-muted-foreground">
-        {formatMsg("artifacts.library.changed", { when: formatRelativeTime(entry.updated_at) })}
-        {entry.shared_by && (
-          <>
-            {" · "}
-            <bdi>{formatMsg("artifacts.library.shared_by", { email: entry.shared_by })}</bdi>
-          </>
-        )}
-      </p>
+    <li data-entry={entry.id} className="flex flex-col gap-1.5">
+      <Row actions={actions} disabled={pending || !conversationId} onClick={() => void open()}>
+        <RowTitle title={entry.title} kind={entry.kind} />
+      </Row>
       {status && (
         <p role="status" className="text-xs text-destructive">
           {status}
         </p>
       )}
-      <ConfirmDialog
-        open={deleting}
-        onOpenChange={setDeleting}
-        title={formatMsg("artifacts.library.delete_title", { title: entry.title })}
-        description={msg("artifacts.library.delete_description")}
-        confirmLabel={msg("artifacts.library.delete_confirm")}
-        cancelLabel={msg("artifacts.library.cancel")}
-        variant="danger"
-        pending={pending}
-        onConfirm={() => void remove()}
-      />
+    </li>
+  );
+}
+
+/** One artifact of the workspace. A click on its box shows this same artifact in the pane, not a copy. */
+function ArtifactRow({ artifact }: { artifact: ArtifactSummary }) {
+  const title = artifact.title || msg("artifacts.untitled");
+  const actions = useArtifactActions({
+    title,
+    info: artifactInfo({
+      updatedAt: artifact.updated_at,
+      chat: artifact.conversation_id
+        ? artifact.conversation_title ||
+          msg("auto.features.agent.panel.components.conversationdrawer.untitled")
+        : null,
+    }),
+    rename: (next) => renameArtifact(artifact.id, next),
+    share: () => saveForShare(artifact.id),
+    remove: () => deleteArtifact(artifact.id),
+    deleteDescription: msg("artifacts.delete_description"),
+  });
+  return (
+    <li data-artifact={artifact.id}>
+      <Row
+        actions={actions}
+        onClick={() => openArtifact({ id: artifact.id, title: artifact.title, kind: artifact.kind })}
+      >
+        <RowTitle title={title} kind={artifact.kind} />
+      </Row>
     </li>
   );
 }
 
 /**
- * The pane's Artifacts tab (SKY-1057): the user's saved UIs with their name,
- * kind and last change. Open makes a new artifact of this chat from the
+ * The pane's Artifacts tab: the artifacts of every chat in the workspace, then
+ * the user's saved UIs (SKY-1057), with no headings or empty-state text. An artifact opens as itself, so any chat can
+ * change it. A click on a saved UI's box makes a new artifact of this chat from the
  * entry's newest version; rename and delete change only the library.
  */
 export function LibraryList({
   entries,
+  artifacts = [],
   conversationId,
   notices,
 }: {
   entries: readonly LibraryEntry[];
-  /** The chat an open adds the artifact to; null disables Open. */
+  /** The artifacts of every chat, the newest change first. */
+  artifacts?: readonly ArtifactSummary[];
+  /** The chat an open adds the artifact to; null disables the boxes. */
   conversationId: string | null;
   /** The received shares, above the list. */
   notices?: React.ReactNode;
 }) {
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-y-auto">
+    <div className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3">
       {notices}
-      {entries.length === 0 ? (
-        <p className="p-4 text-sm text-muted-foreground">{msg("artifacts.library.empty")}</p>
-      ) : (
-        <ul aria-label={msg("artifacts.library.label")}>
+      {artifacts.length > 0 && (
+        <ul aria-label={msg("artifacts.library.workspace_label")} className="space-y-2">
+          {artifacts.map((artifact) => (
+            <ArtifactRow key={artifact.id} artifact={artifact} />
+          ))}
+        </ul>
+      )}
+      {entries.length > 0 && (
+        <ul aria-label={msg("artifacts.library.label")} className="space-y-2">
           {entries.map((entry) => (
             <EntryRow key={entry.id} entry={entry} conversationId={conversationId} />
           ))}

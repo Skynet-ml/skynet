@@ -18,7 +18,7 @@ Her çalıştırma aynı sözleşmeyi kullanır. Puanlayıcınız `score(repo_pa
 
 ## Tek ürün, birçok motor
 
-**Auto**, her çalıştırma için varsayılandır. GEPA, AutoResearch, Meta-Harness, AutoSaddler ve ShinkaEvolve'u dener, ardından en iyi sürümden GEPA ile devam eder. Tek bir motor da seçebilirsiniz: GEPA, Best-of-N, AutoResearch, Meta-Harness, AutoSaddler veya ShinkaEvolve. [Optimizasyon nasıl çalışır](/docs/concepts/optimization) ve [Motorlar](/docs/concepts/engines) sayfalarını okuyun.
+**Auto**, her çalıştırma için varsayılandır. GEPA, AutoResearch ve ShinkaEvolve'u dener, ardından en iyi sürümden GEPA ile devam eder. Tek bir motor da seçebilirsiniz: GEPA, Best-of-N, AutoResearch veya ShinkaEvolve. [Optimizasyon nasıl çalışır](/docs/concepts/optimization) ve [Motorlar](/docs/concepts/engines) sayfalarını okuyun.
 
 ## Bir çalıştırma nasıl işler
 

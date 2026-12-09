@@ -3,14 +3,11 @@
 import type { KeyboardEvent, ReactNode } from "react";
 import { AnimatedNumber } from "@/shared/ui/motion";
 import { ProgressBar } from "@/shared/ui/progress-bar";
-import { Segmented } from "@/shared/ui/segmented";
-import { CalendarBlank } from "@/shared/ui/icons";
-import { Button } from "@/shared/ui/primitives/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
+import { RangePicker } from "@/shared/ui/range-picker";
 import { modelDisplayName } from "@/shared/lib";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { ACCENT_DOT, ACCENT_TEXT, type StatAccent } from "../constants";
 import type { ModelRow, ShareBar } from "../lib/transform-chart-data";
 import type { AnalyticsRange } from "../hooks/use-analytics-filters";
@@ -20,8 +17,6 @@ import type { AnalyticsRange } from "../hooks/use-analytics-filters";
  * skeleton, which draws these same components (ghosted) so each bone takes
  * the loaded block's exact size.
  */
-
-const RANGE_OPTIONS: readonly AnalyticsRange[] = ["7d", "30d", "90d", "all"];
 
 /** The KPI cards' labels, in grid order (total, success, avg improvement, avg runtime, best). */
 export function kpiLabels(): readonly string[] {
@@ -118,41 +113,34 @@ export function pointsAccent(value: number | null): StatAccent {
   return value > 0 ? "success" : "danger";
 }
 
-/** Calendar icon button that opens the date range presets, matching the wallet usage tab. */
+/**
+ * The wallet usage range picker over the analytics filters. A set date window
+ * (custom pick or timeline bucket) shows as a custom range; a lone `from` is
+ * one day, so the `to` field shows that day.
+ */
 export function RangeControl({
   value,
-  onChange,
+  from = null,
+  to = null,
+  onPreset,
+  onCustom,
 }: {
   value: AnalyticsRange;
-  onChange: (next: AnalyticsRange) => void;
+  from?: string | null;
+  to?: string | null;
+  onPreset: (next: AnalyticsRange) => void;
+  onCustom: (from: string | null, to: string | null) => void;
 }) {
-  const tip = msg("usage.range.current", { range: msg(`usage.range.${value}`) });
+  const custom = from != null || to != null;
   return (
-    <Popover>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <PopoverTrigger asChild>
-            <Button variant="ghost" size="icon-sm" aria-label={tip}>
-              <CalendarBlank className="size-[1.05rem] text-primary" aria-hidden="true" />
-            </Button>
-          </PopoverTrigger>
-        </TooltipTrigger>
-        <TooltipContent>{tip}</TooltipContent>
-      </Tooltip>
-      <PopoverContent align="start" className="w-80 p-3">
-        <Segmented
-          size="sm"
-          className="w-full"
-          label={msg("usage.range.label")}
-          value={value}
-          onChange={onChange}
-          options={RANGE_OPTIONS.map((option) => ({
-            value: option,
-            label: msg(`usage.range.${option}`),
-          }))}
-        />
-      </PopoverContent>
-    </Popover>
+    <RangePicker
+      range={custom ? "custom" : value}
+      customFrom={from}
+      customTo={to ?? from}
+      locale={getActiveIntlLocale()}
+      onPreset={onPreset}
+      onCustom={onCustom}
+    />
   );
 }
 

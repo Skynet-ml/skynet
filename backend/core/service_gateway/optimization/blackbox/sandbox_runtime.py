@@ -33,7 +33,7 @@ from ....billing.budgets import BudgetError
 from ....billing.runtime import UsagePendingError
 from ....config import app_env, with_legacy_env
 from ....exceptions import ServiceError
-from ....sandbox import ExecResult, ResourceRequest, SandboxSpecError, network_mode
+from ....sandbox import ExecResult, NetworkMode, ResourceRequest, SandboxSpecError, network_mode
 from ....sandbox import SandboxSpec as AsyncSandboxSpec
 from ....sandbox.errors import (
     SandboxError,
@@ -49,6 +49,7 @@ from ....sandbox.snapshots import BuiltSnapshot, SnapshotCache
 from ....sandbox.sync_bridge import SyncSession, open_session
 from ....sandbox.sync_bridge import run as bridge_run
 from ....sandbox.transfer import UnsafeArchiveError
+from .container_sandbox import container_jobs_refused_reason
 from .sandbox_contract import (
     JOB_TAG,
     SANDBOX_TAG,
@@ -616,14 +617,21 @@ class AsyncBridgeRuntime:
     """Open sandboxes of one async ``core.sandbox`` provider through the sync bridge (SKY-419)."""
 
     def __init__(
-        self, provider: str, *, image: str | None = None, docker_bin: str | None = None, copy_image: Any = None
+        self,
+        provider: str,
+        *,
+        image: str | None = None,
+        docker_bin: str | None = None,
+        container_bin: str | None = None,
+        copy_image: Any = None,
     ) -> None:
         """Bind the runtime to a provider and check that this build can load it.
 
         Args:
             provider: A provider name from ``core.sandbox.factory.PROVIDERS``.
-            image: The default image of a provider that takes one (Docker).
+            image: The default image of a provider that takes one (Docker, Apple container).
             docker_bin: The Docker CLI path of the Docker provider.
+            container_bin: The ``container`` CLI path of the Apple container provider.
             copy_image: Copies a user image into the registry of a provider
                 that starts only from its own (Vercel); ``None`` when there is
                 no copier, so that provider refuses user images.
@@ -648,7 +656,11 @@ class AsyncBridgeRuntime:
         self.injects_headers = self._capabilities.injects_headers
         # The warm box lease reads this to refuse a GPU step before it claims a box (SKY-804).
         self.gpu_types = self._capabilities.gpu_types
-        self._sweep_options: dict[str, Any] = {} if docker_bin is None else {"docker_bin": docker_bin}
+        self._sweep_options: dict[str, Any] = {
+            key: value
+            for key, value in (("docker_bin", docker_bin), ("container_bin", container_bin))
+            if value is not None
+        }
         self._options: dict[str, Any] = {**self._sweep_options, **({} if image is None else {"image": image})}
 
     @property
@@ -727,13 +739,24 @@ class AsyncBridgeRuntime:
         Raises:
             ServiceError: The provider cannot open this spec, or refused it for good.
         """
+        # Callers such as the artifact app runtime open boxes with no
+        # availability check, so the Apple container refusal must live here.
+        # The mode check below then refuses a mode that the provider cannot enforce.
+        if self.provider == "apple_container":
+            refused = container_jobs_refused_reason()
+            if refused is not None:
+                raise ServiceError(refused)
         mode = network_mode(disabled=spec.network_disabled, allowed_hosts=tuple(spec.allowed_hosts))
         if mode not in self._capabilities.network_modes:
             # The async Docker provider allows only deny-all or an allowlist
             # (SKY-419 review); open egress has no runtime to fall back to.
+            if mode is NetworkMode.OPEN:
+                hint = "Give the sandbox an allowlist of hosts, or disable its network."
+            else:
+                supported = ", ".join(sorted(m.value for m in self._capabilities.network_modes))
+                hint = f"It supports only: {supported}."
             raise ServiceError(
-                f"The {self._capabilities.name} sandbox does not support {mode.value} network egress. "
-                "Give the sandbox an allowlist of hosts, or disable its network."
+                f"The {self._capabilities.name} sandbox does not support {mode.value} network egress. {hint}"
             )
         extra: dict[str, Any] = {}
         if spec.services:

@@ -17,7 +17,7 @@ from .....exceptions import ServiceError
 from .....models.blackbox import BLACKBOX_HARNESS_EVE
 from ..harness_bridge import parse_pi_output
 from . import HarnessSpec, register
-from .base import PROVIDER, GatewayConfig, HarnessLaunch, _base_env, _npm_install, _temp_root
+from .base import ENV_HARNESS_DIR, PROVIDER, GatewayConfig, HarnessLaunch, _base_env, _npm_install, _temp_root
 
 EVE_VERSION = "1.0.0-rc.6"
 # eve takes ``ai`` as a peer dependency, and the gateway provider needs zod as
@@ -25,8 +25,12 @@ EVE_VERSION = "1.0.0-rc.6"
 AI_SDK_VERSION = "7.0.165"
 OPENAI_COMPATIBLE_VERSION = "3.0.87"
 ZOD_VERSION = "4.6.7"
-EVE_PROJECT_DIR = ".app/eve"
-EVE_INSTRUCTIONS_FILE = f"{EVE_PROJECT_DIR}/agent/instructions.md"
+# Relative to the harness folder, so the agent and connection files never enter the tree (SKY-1101).
+EVE_PROJECT_DIR = "eve"
+# eve reads no repository file itself, so the run copies this one into the
+# project as ``instructions.md``. A repository without it gets EVE_DEFAULT_INSTRUCTIONS.
+EVE_INSTRUCTIONS_FILE = "AGENTS.md"
+EVE_DEFAULT_INSTRUCTIONS = "Do the task in the prompt. Edit the files in the workspace."
 _AGENT_FILE = f"{EVE_PROJECT_DIR}/agent/agent.ts"
 _CONNECTIONS_DIR = f"{EVE_PROJECT_DIR}/agent/connections"
 # eve 1.0.0-rc.6 names a connection after its file and rejects the build when
@@ -456,8 +460,8 @@ def _reasoning_level(reasoning_effort: str | None) -> str | None:
 def _agent_source(model: str, gateway: GatewayConfig, reasoning: str | None = None) -> str:
     """Return the eve ``agent/agent.ts`` that sends every model call to the Skynet gateway.
 
-    The gateway URL is a literal so a protected run's relay rewrite finds it;
-    the key stays in the environment and never lands in a file.
+    The gateway URL is a literal so the proposer step's run-time substitution
+    of the box URL finds it; the key stays in the environment and never lands in a file.
 
     Args:
         model: Target model id as the gateway knows it.
@@ -488,7 +492,8 @@ def _agent_source(model: str, gateway: GatewayConfig, reasoning: str | None = No
 def _connection_source(name: str, gateway: GatewayConfig) -> str:
     """Return the eve ``agent/connections/<name>.ts`` for one proposer MCP server.
 
-    The gateway URL is a literal so a protected run's relay rewrite finds it.
+    The gateway URL is a literal so the proposer step's run-time substitution
+    of the box URL finds it.
     The relay needs no token, so the connection has no ``auth``.
 
     Args:
@@ -537,8 +542,9 @@ def _eve_launch(
 ) -> HarnessLaunch:
     """Build the launch for eve (npm ``eve``, pinned to :data:`EVE_VERSION`).
 
-    The version under optimization becomes the agent's ``instructions.md``.
-    The run copies agent.ts and the instructions into a fresh temp
+    The repository's ``AGENTS.md`` becomes the agent's ``instructions.md``,
+    or a short default when the repository has none. The run copies agent.ts
+    from the harness folder and the instructions into a fresh temp
     project outside the workspace, adds the workspace sandbox and the runner
     channel, then builds it there, since ``eve build`` compiles those
     instructions. So package.json, the runner, node_modules and the build
@@ -571,17 +577,19 @@ def _eve_launch(
     files = {_AGENT_FILE: _agent_source(model, gateway, _reasoning_level(reasoning_effort)), **connections}
     env = _base_env(model, gateway)
     env.update(_ENV)
-    # agent.ts is a launch file because a protected run's relay rewrite edits
-    # it in the workspace; the copy runs after that rewrite, so the build
-    # directory gets the relay URL.
+    connection_paths = " ".join(f'"${ENV_HARNESS_DIR}/{path}"' for path in connections)
+    # agent.ts is a launch file because the step writes it with the box's
+    # model URL; the copy runs after that write, so the build gets that URL.
     setup = (
         f'export EVE_WORKSPACE="$PWD" && {_temp_root("EVE_DIR", "eve")} && '
         'mkdir -p "$EVE_DIR/agent/channels" "$EVE_DIR/agent/tools" && '
-        f'cp {_AGENT_FILE} {EVE_INSTRUCTIONS_FILE} "$EVE_DIR/agent/" && '
+        f'cp "${ENV_HARNESS_DIR}/{_AGENT_FILE}" "$EVE_DIR/agent/" && '
+        f'{{ if [ -f {EVE_INSTRUCTIONS_FILE} ]; then cp {EVE_INSTRUCTIONS_FILE} "$EVE_DIR/agent/instructions.md"; '
+        f"else printf '%s\\n' {shlex.quote(EVE_DEFAULT_INSTRUCTIONS)} > \"$EVE_DIR/agent/instructions.md\"; fi; }} && "
         # Only the launch's own connection files, so no other file in the
-        # workspace folder can add a connection.
+        # harness folder can add a connection.
         + (
-            f'mkdir "$EVE_DIR/agent/connections" && cp {" ".join(connections)} "$EVE_DIR/agent/connections/" && '
+            f'mkdir "$EVE_DIR/agent/connections" && cp {connection_paths} "$EVE_DIR/agent/connections/" && '
             if connections
             else ""
         )

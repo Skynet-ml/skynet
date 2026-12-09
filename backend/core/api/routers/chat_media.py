@@ -36,9 +36,10 @@ from sqlalchemy import delete, insert, literal, select
 from sqlalchemy.orm import Session, defer
 
 from ...config import settings
-from ...storage.models import ChatMediaModel
+from ...storage.models import AgentConversationModel, ChatMediaModel
 from ...storage.usage import sweep_unsent_chat_media
 from ..auth import AuthenticatedUser, get_authenticated_user
+from ..chat_access import may_continue
 from ..errors import DomainError
 from ..rate_limit import RateLimiter, shared_redis_client
 from ._helpers import enforce_storage_quota
@@ -307,6 +308,29 @@ def _engine(job_store: Any) -> Any:
     return engine
 
 
+def _editable_chat_media(engine: Any, username: str, media_id: str) -> ChatMediaModel | None:
+    """Return a file of another user's chat that ``username`` holds the ``editor`` grant on.
+
+    Args:
+        engine: The SQLAlchemy engine of ``chat_media``.
+        username: The caller.
+        media_id: The media id.
+
+    Returns:
+        The media row, or ``None`` when the caller owns the file, the file is in
+        no chat, or the caller may not open its chat.
+    """
+    with Session(engine) as session:
+        row = session.get(ChatMediaModel, media_id, options=[defer(ChatMediaModel.data)])
+        if row is None or row.username == username or row.conversation_id is None:
+            return None
+        chat = session.get(AgentConversationModel, row.conversation_id)
+        if chat is None or not may_continue(session, chat, username):
+            return None
+        session.expunge(row)
+        return row
+
+
 def load_owned_media(engine: Any, username: str, media_ids: list[str], *, sweep: bool = True) -> list[ChatMediaModel]:
     """Load the caller's media rows in the order of ``media_ids``, without their bytes.
 
@@ -490,6 +514,86 @@ def attach_media_to_chat(
     return held
 
 
+def copy_chat_media(
+    session: Session,
+    source_conversation_id: str,
+    media_ids: list[str],
+    username: str,
+    conversation_id: str,
+) -> dict[str, str]:
+    """Copy the files of one chat into a chat that another user owns.
+
+    A shared chat's files belong to its owner, so a fork by another user gets
+    copies that the forker owns. Only files that the source chat holds copy,
+    so a turn cannot name another chat's file to read it.
+
+    Args:
+        session: The open session; the caller commits it.
+        source_conversation_id: The shared chat that holds the files.
+        media_ids: The ids that the source turns name.
+        username: The forker; owns the copies.
+        conversation_id: The fork that gets the copies.
+
+    Returns:
+        A map from each copied id to its new id. Ids that the source chat does
+        not hold are not in it.
+    """
+    if not media_ids:
+        return {}
+    source_ids = session.scalars(
+        select(ChatMediaModel.id).where(
+            ChatMediaModel.id.in_(media_ids), ChatMediaModel.conversation_id == source_conversation_id
+        )
+    ).all()
+    held: dict[str, str] = {}
+    for source_id in source_ids:
+        copy_id = str(uuid4())
+        # The database copies the bytes, so a large file never loads into
+        # worker memory.
+        session.execute(
+            insert(ChatMediaModel).from_select(
+                _COPY_COLUMNS,
+                select(
+                    literal(copy_id),
+                    literal(username),
+                    ChatMediaModel.filename,
+                    ChatMediaModel.kind,
+                    ChatMediaModel.mime_type,
+                    ChatMediaModel.byte_size,
+                    ChatMediaModel.data,
+                    literal(datetime.now(UTC)),
+                    literal(conversation_id),
+                ).where(ChatMediaModel.id == source_id),
+            )
+        )
+        held[source_id] = copy_id
+    return held
+
+
+def media_response(row: ChatMediaModel, data: bytes) -> Response:
+    """Build the response that serves one stored media file.
+
+    Args:
+        row: The file's row.
+        data: The file's bytes.
+
+    Returns:
+        The file bytes with its sniffed content type and safe headers.
+    """
+    # The viewer never draws an opaque original, so the browser saves it.
+    disposition = "attachment" if row.mime_type == _OPAQUE_DOCUMENT else "inline"
+    return Response(
+        content=data,
+        media_type=row.mime_type,
+        headers={
+            "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(row.filename)}",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "Cache-Control": "private, max-age=3600",
+        },
+    )
+
+
 def create_chat_media_router(*, job_store: Any = None) -> APIRouter:
     """Build the chat media router.
 
@@ -595,7 +699,7 @@ def create_chat_media_router(*, job_store: Any = None) -> APIRouter:
         media_id: str,
         user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
     ) -> Response:
-        """Return the bytes of one of the caller's media files.
+        """Return the bytes of one of the caller's media files, or of a chat they edit.
 
         Args:
             media_id: The media id.
@@ -605,25 +709,17 @@ def create_chat_media_router(*, job_store: Any = None) -> APIRouter:
             The file bytes with the sniffed content type.
 
         Raises:
-            HTTPException: 404 when the id is unknown or another user owns it.
+            HTTPException: 404 when the id is unknown, or when another user owns
+                it and the caller holds no ``editor`` grant on its chat.
         """
         engine = _engine(job_store)
-        (row,) = load_owned_media(engine, user.username, [media_id], sweep=False)
+        row = _editable_chat_media(engine, user.username, media_id)
+        if row is None:
+            (row,) = load_owned_media(engine, user.username, [media_id], sweep=False)
         data = load_media_data(engine, [row.id]).get(row.id)
         if data is None:
             raise HTTPException(status_code=404, detail="Attachment not found.")
-        # The viewer never draws an opaque original, so the browser saves it.
-        disposition = "attachment" if row.mime_type == _OPAQUE_DOCUMENT else "inline"
-        return Response(
-            content=data,
-            media_type=row.mime_type,
-            headers={
-                "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(row.filename)}",
-                "X-Content-Type-Options": "nosniff",
-                "Content-Security-Policy": "default-src 'none'; sandbox",
-                "Cache-Control": "private, max-age=3600",
-            },
-        )
+        return media_response(row, data)
 
     @router.delete("/agent/media/{media_id}", status_code=204, summary="Delete an agent chat media file")
     def delete_media(

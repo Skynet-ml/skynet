@@ -8,16 +8,53 @@ import { Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 
 import type { PaneTab } from "../hooks/use-artifacts";
-import { ArtifactApiError, getArtifact, getArtifactSetup, listArtifactVersions } from "../lib/api";
+import {
+  ArtifactApiError,
+  deleteArtifact,
+  getArtifact,
+  getArtifactSetup,
+  listArtifactVersions,
+  renameArtifact,
+} from "../lib/api";
 import type { BridgeApi } from "../lib/bridge-host";
 import type { Artifact, ArtifactSetup, ArtifactVersion } from "../lib/types";
 import { ArtifactHeader, type ArtifactView } from "./ArtifactHeader";
 import { ArtifactFrame, FrameLoading } from "./ArtifactFrame";
-import { SaveToLibraryButton } from "./LibraryList";
+import { artifactInfo, saveForShare, useArtifactActions } from "./ArtifactActions";
 import { ArtifactCode, ArtifactPreview } from "./renderers";
 import { SetupStage } from "./SetupStage";
-import { ShareUiButton } from "./ShareUiDialog";
-import { showInChat, VersionSwitcher } from "./VersionSwitcher";
+import { VersionSwitcher } from "./VersionSwitcher";
+
+/**
+ * The header's info icon and its Rename, Share and Delete actions: the same set
+ * as the artifact's row in the library list. Share saves the artifact to the
+ * library first, because the shared object is the library entry.
+ */
+function HeaderActions({ artifact, onChange }: { artifact: Artifact; onChange: () => void }) {
+  const actions = useArtifactActions({
+    title: artifact.title || msg("artifacts.untitled"),
+    info: artifactInfo({
+      updatedAt: artifact.updated_at,
+      chat: artifact.conversation_id ? undefined : null,
+    }),
+    rename: async (title) => {
+      await renameArtifact(artifact.id, title);
+      onChange();
+    },
+    share: () => saveForShare(artifact.id),
+    remove: async () => {
+      await deleteArtifact(artifact.id);
+      onChange();
+    },
+    deleteDescription: msg("artifacts.delete_description"),
+  });
+  return (
+    <>
+      {actions.buttons}
+      {actions.dialogs}
+    </>
+  );
+}
 
 type Load =
   | { status: "loading" }
@@ -190,12 +227,9 @@ export function ArtifactPane({
         }}
         onBack={onBack}
         actions={
-          // A shared UI waiting for its setup stage is not the receiver's yet, so it has no Save or Share.
+          // A shared UI waiting for its setup stage is not the receiver's yet, so it has no Share.
           artifact && !tab.writing && setup?.state !== "pending" ? (
-            <>
-              <SaveToLibraryButton artifactId={artifact.id} title={artifact.title} />
-              <ShareUiButton artifactId={artifact.id} kind={artifact.kind} />
-            </>
+            <HeaderActions artifact={artifact} onChange={retry} />
           ) : null
         }
         versions={
@@ -206,11 +240,6 @@ export function ArtifactPane({
               shown={old ?? latest}
               latest={latest}
               onPick={onVersion}
-              onShowInChat={() => {
-                const show = () => void showInChat(artifact.id, old ?? latest);
-                if (onShowChat) onShowChat(show);
-                else show();
-              }}
             />
           ) : null
         }

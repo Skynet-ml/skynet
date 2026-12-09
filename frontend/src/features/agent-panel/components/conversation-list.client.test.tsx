@@ -49,6 +49,7 @@ registerHooks({
 const { createRoot } = await import("react-dom/client");
 const { ConversationList } = await import("./ConversationDrawer");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
+const { SIDEBAR_ROW_CLASS } = await import("@/shared/ui/sidebar-row");
 
 after(() => dom.window.close());
 
@@ -59,7 +60,7 @@ const ROWS = [
 ];
 
 /** Mount the list with two chats; `show` renders it again with other rows. */
-async function mount() {
+async function mount(busyIds: ReadonlySet<string> = new Set()) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -78,7 +79,7 @@ async function mount() {
             hideWorkspace={hideWorkspace}
             activeId={null}
             unreadIds={new Set()}
-            busyIds={new Set()}
+            busyIds={busyIds}
             onPick={noop}
             onRename={(id: string, title: string) => renames.push([id, title])}
             onCopy={(row: { id: string }) => copies.push(row.id)}
@@ -137,11 +138,25 @@ void test("a chat row has the box of an optimization row, and Pin is only in its
   const { container, root } = await mount();
   assert.equal(container.querySelector('button[aria-label="Pin"]'), null);
   const box = container.querySelector("li > div")!.className.split(/\s+/);
-  for (const cls of ["min-h-[44px]", "lg:min-h-0", "px-2", "py-2", "text-[0.6875rem]"]) {
+  for (const cls of SIDEBAR_ROW_CLASS.split(" ")) {
     assert.ok(box.includes(cls), `missing ${cls}`);
   }
   await click(container.querySelectorAll('button[aria-label="More actions"]')[0]!);
   assert.ok([...document.querySelectorAll("button")].some((b) => b.textContent === "Pin"));
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("a live mark leads the title, and the row menu always shows", async () => {
+  const { container, root } = await mount(new Set([ROWS[0]!.id]));
+  const row = container.querySelectorAll("li")[0]!;
+  const marks = [...row.querySelectorAll('[role="img"]')];
+  assert.equal(marks.length, 1);
+  const lead = marks[0]!.parentElement!.className.split(/\s+/);
+  assert.ok(lead.includes("inline-flex") && !lead.includes("hidden"));
+  const menu = row.querySelector('button[aria-label="More actions"]')!.className.split(/\s+/);
+  assert.ok(menu.includes("opacity-100") && !menu.includes("opacity-0"));
+  assert.equal(container.querySelectorAll("li")[1]!.querySelectorAll('[role="img"]').length, 0);
   await React.act(async () => root.unmount());
   container.remove();
 });
@@ -309,7 +324,7 @@ void test("a row shows its repository's short name, with the full name as its ti
   assert.equal(unbound!.querySelector('[title="acme/ranker"]'), null);
   assert.ok(!unbound!.textContent!.includes("ranker"));
   const box = bound!.querySelector("div")!.className.split(/\s+/);
-  for (const cls of ["min-h-[44px]", "lg:min-h-0", "px-2", "py-2", "text-[0.6875rem]"]) {
+  for (const cls of SIDEBAR_ROW_CLASS.split(" ")) {
     assert.ok(box.includes(cls), `missing ${cls}`);
   }
   await React.act(async () => root.unmount());

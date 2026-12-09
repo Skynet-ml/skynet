@@ -116,11 +116,14 @@ def turn(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
 
 
 def _post(engine: Engine, wizard_state: dict[str, Any]) -> list[str]:
-    """Send one turn of a new chat.
+    """Send one turn of a new setup chat.
+
+    A plain chat drops the browser's repository and uses its stored binding,
+    so the turn names a setup screen to keep the repository it sends.
 
     Args:
         engine: The SQLite engine behind the store.
-        wizard_state: The turn's wizard state.
+        wizard_state: The turn's wizard state, without its screen.
 
     Returns:
         The response's event blocks.
@@ -130,7 +133,12 @@ def _post(engine: Engine, wizard_state: dict[str, Any]) -> list[str]:
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username=_USER, role="user", groups=())
     res = TestClient(app).post(
         "/optimizations/generalist-agent",
-        json={"user_message": "look", "chat_history": [], "wizard_state": wizard_state, "trust_mode": "ask"},
+        json={
+            "user_message": "look",
+            "chat_history": [],
+            "wizard_state": {"wizard_screen": "brief", **wizard_state},
+            "trust_mode": "ask",
+        },
     )
     assert res.status_code == 200, res.text
     return [block for block in res.text.split("\n\n") if block.startswith("event: ")]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -22,16 +23,18 @@ from core.billing.vercel_usage import SANDBOX_NETWORK_BYTES_CAP
 from core.config import Settings
 from core.config import settings as global_settings
 from core.exceptions import ServiceError
-from core.sandbox import bridge
+from core.sandbox import NetworkMode, bridge
 from core.sandbox.errors import SandboxFatalError
 from core.sandbox.factory import PROVIDERS, ProviderEntry
 from core.sandbox.image_registry import RegistryCredentials
 from core.sandbox.metering import usage_adapter
 from core.sandbox.providers import vercel as vercel_provider
+from core.sandbox.providers.apple_container import APPLE_CONTAINER_CAPABILITIES, AppleContainerEnvironment
 from core.sandbox.providers.vercel import VercelEnvironment
 from core.sandbox.tests.test_provider_vercel import FakeClient, FakeClock, FakeCopier, FakeUsage, make_env, readback
 from core.sandbox.vcr_copy import VcrCopier
 from core.service_gateway.optimization.blackbox import sandbox_runtime
+from core.service_gateway.optimization.blackbox.container_sandbox import CONTAINER_NETWORK_UNSUPPORTED
 from core.service_gateway.optimization.blackbox.sandbox_contract import SandboxSpec, UserImage
 from core.worker import repo_staging
 
@@ -221,6 +224,48 @@ def test_async_docker_runtime_is_free_and_unfunded() -> None:
     assert not runtime.billable
     assert not runtime.injects_headers
     assert runtime._options == {"docker_bin": "dk", "image": _LOCAL_IMAGE}
+
+
+def test_async_apple_container_runtime_is_free_and_gets_the_app_image_and_cli() -> None:
+    """Build a free protected Apple container runtime with the app's image and CLI (SKY-877)."""
+    image = "skynet-local-sandbox:0.4.1"
+    local = _settings(
+        local_mode=True, local_sandbox_provider="apple_container", local_sandbox_image=image, container_bin="/app/c"
+    )
+    recorder = object()
+    runtime = bridge.protected_runtime(local, image=image, budget=_BUDGET, recorder=recorder)
+    assert isinstance(runtime, bridge.ProtectedBridgeRuntime)
+    assert runtime.provider == "apple_container"
+    assert runtime.protected
+    assert not runtime.billable
+    # Each box writes its egress requests into the run record (SKY-878).
+    assert runtime._options == {"container_bin": "/app/c", "image": image, "recorder": recorder}
+    assert runtime._sweep_options == {"container_bin": "/app/c"}
+
+
+def test_a_protected_apple_container_box_refuses_open_egress_before_any_cli_call(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refuse open egress on a direct ``protected_runtime(...).open``, as the artifact app runtime makes (SKY-878).
+
+    An artifact app with network asks for open egress with no allowlist,
+    which the provider cannot restrict. The refusal must come before any CLI call.
+    """
+    calls = tmp_path / "calls"
+    cli = tmp_path / "container"
+    cli.write_text(f'#!/bin/sh\necho "$@" >> {calls}\n')
+    cli.chmod(0o755)
+    started: list[str] = []
+    monkeypatch.setattr(sandbox_runtime, "create_environment", lambda name, *_a, **_k: started.append(name))
+    image = "skynet-local-sandbox:0.4.1"
+    local = _settings(
+        local_mode=True, local_sandbox_provider="apple_container", local_sandbox_image=image, container_bin=str(cli)
+    )
+    runtime = bridge.protected_runtime(local, image=image, budget=_BUDGET, recorder=object())
+    with pytest.raises(ServiceError, match="does not support open network egress"):
+        runtime.open(SandboxSpec(lifetime_seconds=60))
+    assert started == []
+    assert not calls.exists()
 
 
 def test_async_docker_runtime_passes_the_run_recorder_to_its_boxes() -> None:
@@ -488,9 +533,55 @@ def test_async_unavailable_reason_asks_the_vercel_provider(monkeypatch: pytest.M
 
 def test_async_unavailable_reason_checks_local_docker(monkeypatch: pytest.MonkeyPatch) -> None:
     """Check that the async local backend still probes the Docker CLI and image."""
-    monkeypatch.setattr(bridge, "docker_sandbox_unavailable_reason", lambda settings: "no docker")
+    monkeypatch.setattr(bridge, "local_sandbox_unavailable_reason", lambda settings: "no docker")
     local = _settings(local_mode=True)
     assert bridge.protected_unavailable_reason(local) == "no docker"
+
+
+def test_async_unavailable_reason_checks_the_local_container_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the Apple container preflight with the app's CLI when the local probe passes (SKY-877)."""
+    checked: list[tuple[str, dict[str, Any]]] = []
+
+    def preflight(name: str, **options: Any) -> None:
+        """Record the provider check and pass it."""
+        checked.append((name, options))
+
+    monkeypatch.setattr(bridge, "preflight", preflight)
+    monkeypatch.setattr(bridge, "local_sandbox_unavailable_reason", lambda settings: None)
+    local = _settings(local_mode=True, local_sandbox_provider="apple_container", container_bin="/app/container")
+    assert bridge.protected_unavailable_reason(local) is None
+    assert checked == [("apple_container", {"container_bin": "/app/container"})]
+
+
+def test_async_unavailable_reason_refuses_the_container_runtime_before_any_cli_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Return the local refusal of a provider without the local job modes, and skip the provider preflight (SKY-877)."""
+    checked: list[str] = []
+
+    def preflight(name: str, **options: Any) -> None:
+        """Record the provider check, which must not run."""
+        checked.append(name)
+
+    monkeypatch.setattr(bridge, "preflight", preflight)
+    open_only = dataclasses.replace(APPLE_CONTAINER_CAPABILITIES, network_modes=frozenset({NetworkMode.OPEN}))
+    monkeypatch.setattr(AppleContainerEnvironment, "capabilities", open_only)
+    local = _settings(local_mode=True, local_sandbox_provider="apple_container", container_bin="/app/container")
+    assert bridge.protected_unavailable_reason(local) == CONTAINER_NETWORK_UNSUPPORTED
+    assert checked == []
+
+
+def test_async_unavailable_reason_reports_a_failed_container_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Report the provider's own refusal, for example a missing CLI."""
+
+    def preflight(name: str, **options: Any) -> None:
+        """Refuse the provider."""
+        raise SandboxFatalError("The Apple container sandbox needs the container CLI.")
+
+    monkeypatch.setattr(bridge, "preflight", preflight)
+    monkeypatch.setattr(bridge, "local_sandbox_unavailable_reason", lambda settings: None)
+    local = _settings(local_mode=True, local_sandbox_provider="apple_container")
+    assert bridge.protected_unavailable_reason(local) == "The Apple container sandbox needs the container CLI."
 
 
 def test_async_unavailable_reason_trusts_a_bound_parent_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -536,6 +627,21 @@ def test_hosted_deployment_offers_only_the_configured_metered_provider(monkeypat
 def test_local_mode_offers_only_docker() -> None:
     """Local mode offers its Docker box and no hosted provider."""
     assert _offered_ids(_settings(local_mode=True)) == ["docker"]
+    assert bridge.default_provider(_settings(local_mode=True)) == "docker"
+
+
+def test_local_mode_with_apple_container_offers_and_defaults_to_it() -> None:
+    """Offer and default to the Apple container provider when the Mac app names it (SKY-877)."""
+    local = _settings(local_mode=True, local_sandbox_provider="apple_container")
+    assert bridge.offered_providers(local) == [{"id": "apple_container", "label": "Local container"}]
+    assert bridge.default_provider(local) == "apple_container"
+    assert bridge.provider_offered(local, "apple_container")
+    assert not bridge.provider_offered(local, "docker")
+
+
+def test_a_hosted_deployment_ignores_the_local_provider() -> None:
+    """Keep Vercel as the hosted default whatever the local provider setting says."""
+    assert bridge.default_provider(_settings(local_sandbox_provider="apple_container")) == "vercel"
 
 
 @pytest.mark.parametrize(

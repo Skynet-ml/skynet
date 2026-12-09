@@ -12,10 +12,10 @@ const { linkedSettingsTab, SETTINGS_TABS, visibleSettingsTabs } = await jiti.imp
   typeof import("./tabs")
 >("./tabs");
 
-void test("the Secrets tab comes right after Connectors, in the access group", () => {
+void test("the Secrets tab comes right after Connectors, in the integrations group", () => {
   const tabs = visibleSettingsTabs(false);
   assert.equal(tabs[tabs.indexOf("connectors") + 1], "secrets");
-  assert.equal(SETTINGS_TABS.secrets.group, "access");
+  assert.equal(SETTINGS_TABS.secrets.group, "integrations");
   assert.equal(SETTINGS_TABS.secrets.labelKey, "settings.tab.secrets");
 });
 

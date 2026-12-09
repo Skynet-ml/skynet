@@ -2,320 +2,975 @@
 
 import * as React from "react";
 
+import { DetachedFiles, FileTabsContext, type FileTabs } from "@/shared/lib/file-tabs";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import { Books, GitDiff, Pulse, X } from "@/shared/ui/icons";
-import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
+import {
+  Books,
+  CaretRight,
+  FolderOpen,
+  GitBranch,
+  ListBullets,
+  Plus,
+  Pulse,
+  SlidersHorizontal,
+  Table,
+  X,
+} from "@/shared/ui/icons";
 
 import { useArtifactJobs } from "../hooks/use-artifact-jobs";
-import { CHANGES_TAB, JOBS_TAB, LIBRARY_TAB, useArtifactPane, useUiLibrary, type PaneTab } from "../hooks/use-artifacts";
-import { ArtifactPane } from "./ArtifactPane";
-import { JobsTab } from "./JobsTab";
-import { LibraryList } from "./LibraryList";
-import { ShareNotice } from "./ShareNotice";
+import {
+  ARTIFACT_OPEN_EVENT,
+  CHANGES_TAB,
+  JOBS_TAB,
+  LIBRARY_TAB,
+  useArtifactPane,
+  useUiLibrary,
+  type ArtifactOpen,
+  type PaneTab,
+} from "../hooks/use-artifacts";
+import { artifactTab } from "../tabs/artifact-tab";
+import { changesTab } from "../tabs/changes-tab";
+import { dataTab, useDatasetLink, useDatasetNames } from "../tabs/data-tab";
+import { fileTab } from "../tabs/file-tab";
+import { libraryTab, useLibraryLink } from "../tabs/library-tab";
+import {
+  addInstance,
+  closeTab,
+  EMPTY_TABS,
+  isInstance,
+  keepTab,
+  markPaneTabShown,
+  MULTI_KINDS,
+  openTab,
+  PANE_TAB_OPEN_EVENT,
+  paneTabsSnapshot,
+  SETUP_LAUNCH_EVENT,
+  tabId,
+  type OpenTab,
+  type PaneTabs,
+  type PaneTabsSnapshot,
+  type TabContext,
+  type TabKind,
+  type TabRequest,
+  type TabView,
+} from "../tabs/registry";
+import { setupTab } from "../tabs/setup-tab";
+import { tasksTab } from "../tabs/tasks-tab";
 
-/**
- * One artifact full screen, as a modal dialog: focus moves into it and stays
- * there, and Escape or the back control closes it. The phone pane and a chat
- * card with no pane on screen use it.
- */
-export function ArtifactDialog({
-  tab,
-  onClose,
-  onVersion,
-  onTitle,
-  onSendError,
-  onShowChat,
-}: {
-  tab: PaneTab;
-  onClose: () => void;
-  onVersion: (version: number | null) => void;
-  onTitle?: (title: string) => void;
-  onSendError?: (prompt: string) => void;
-  /** Bring the chat on screen for "Show in chat" and "Send to agent". */
-  onShowChat?: () => void;
-}) {
-  // "Show in chat" and "Send to agent" close the dialog first; the scroll waits for its focus to go back.
-  const showAfterClose = React.useRef<{ show?: () => void } | null>(null);
-  // The dialog has no trigger, so Radix would put the focus on the body when it closes.
-  const [opener] = React.useState(() =>
-    typeof document === "undefined" ? null : (document.activeElement as HTMLElement | null),
-  );
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent
-        showCloseButton={false}
-        aria-describedby={undefined}
-        className="inset-0 flex h-dvh max-h-none w-full max-w-none flex-col gap-0 overflow-hidden rounded-none border-0 p-0 shadow-none sm:max-w-none"
-        style={{ zIndex: 50 }}
-        onCloseAutoFocus={(event) => {
-          const after = showAfterClose.current;
-          showAfterClose.current = null;
-          if (after) onShowChat?.();
-          if (after?.show) {
-            event.preventDefault();
-            requestAnimationFrame(after.show);
-            return;
-          }
-          // A send has no card to focus, so the focus goes back as on a plain close.
-          if (!opener?.isConnected) return;
-          event.preventDefault();
-          opener.focus();
-        }}
-      >
-        <DialogTitle className="sr-only">{tab.title || msg("artifacts.untitled")}</DialogTitle>
-        <ArtifactPane
-          key={tab.slot}
-          tab={tab}
-          onVersion={onVersion}
-          onTitle={onTitle}
-          onSendError={onSendError}
-          onBack={onClose}
-          onShowChat={(show) => {
-            showAfterClose.current = { show };
-            onClose();
-          }}
-        />
-      </DialogContent>
-    </Dialog>
-  );
+// The record type makes every tab kind register a view.
+const TAB_VIEWS: Record<TabKind, TabView> = {
+  changes: changesTab,
+  tasks: tasksTab,
+  library: libraryTab,
+  artifact: artifactTab,
+  setup: setupTab,
+  data: dataTab,
+  file: fileTab,
+};
+
+// The artifact pane state names the fixed tabs with its own keys.
+const PANE_KEYS: Partial<Record<TabKind, string>> = {
+  changes: CHANGES_TAB,
+  tasks: JOBS_TAB,
+  library: LIBRARY_TAB,
+};
+
+// Setup, Data and File tabs keep their selection in the opened tabs; the artifact pane holds the rest.
+const ownKind = (kind: TabKind) => kind === "setup" || kind === "data" || kind === "file";
+// An extra Files, Tasks, Library or Data tab also keeps its selection in the opened tabs.
+const ownTab = (tab: OpenTab) => ownKind(tab.kind) || isInstance(tab.id);
+// The Changes pane draws the Changes tab and every File tab, so one mounted pane serves them all.
+// An extra Files tab mounts a Changes pane of its own.
+const reviewTab = (tab: OpenTab) =>
+  (tab.kind === "changes" && !isInstance(tab.id)) || tab.kind === "file";
+
+/** What the host's file picker gets from the pane. */
+export interface FilePickerProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** Open the picked file's tab. */
+  onPick: (path: string) => void;
+}
+
+// The Overview page's choices, in the row's order. Files, Tasks, Library and Data open one
+// more tab each time; Setup focuses its tab.
+const LAUNCH_TILES: ReadonlyArray<{ kind: TabKind; Icon: typeof X; label: () => string }> = [
+  { kind: "tasks", Icon: Pulse, label: () => msg("artifacts.jobs_tab.label") },
+  { kind: "changes", Icon: FolderOpen, label: () => msg("artifacts.files_tab") },
+  { kind: "library", Icon: Books, label: () => msg("artifacts.library.tab") },
+  { kind: "data", Icon: Table, label: () => msg("artifacts.data_tab") },
+  { kind: "setup", Icon: SlidersHorizontal, label: () => msg("artifacts.setup_tab") },
+];
+
+/** The chat's bound folder or repository, as the Overview page names it. */
+export interface PaneWorkspace {
+  name: string;
+  branch: string | null;
+}
+
+// An artifact tab's row id follows its slot, which a draft's takeover keeps.
+const slotId = (tab: PaneTab) => `artifact:${tab.slot}`;
+
+/** An artifact preview that an open asked for, and the row index of the preview it replaces. */
+interface Preview {
+  ref: string;
+  at: number | null;
 }
 
 /**
- * The right pane's host: the Changes tab, the Background tab when the chat
- * has a job or a run, the Artifacts tab when the user has a saved UI or a
- * received share (SKY-1057), then one tab for each open artifact. With none of
- * them it shows Changes alone, as before. At
- * phone width there is no tab row: an artifact opens full screen, with a
- * back control. The Changes pane keeps one place in the tree in every mode,
- * so it does not mount again when the width changes.
+ * Follow the artifact pane's tabs in the opened tabs: a new artifact tab joins at
+ * the end, a closed one leaves, a saved draft gets its artifact id, and an edit
+ * keeps a preview.
+ *
+ * Args:
+ *   state: The opened tabs.
+ *   artifacts: The artifact pane's tabs.
+ *   preview: The artifact that opens as a preview, with the row index of the
+ *     preview it replaces (null joins the end); or null.
+ *
+ * Returns:
+ *   The new state; the same state when nothing changed.
+ */
+function syncArtifacts(
+  state: PaneTabs,
+  artifacts: readonly PaneTab[],
+  preview: Preview | null,
+): PaneTabs {
+  const bySlot = new Map(artifacts.map((t) => [slotId(t), t]));
+  let changed = false;
+  const tabs: OpenTab[] = [];
+  for (const t of state.tabs) {
+    if (t.kind !== "artifact") {
+      tabs.push(t);
+      continue;
+    }
+    const artifact = bySlot.get(t.id);
+    if (!artifact) {
+      changed = true;
+      continue;
+    }
+    const keep = t.preview && artifact.writing;
+    if (t.ref !== artifact.id || keep) {
+      changed = true;
+      tabs.push({ ...t, ref: artifact.id, preview: keep ? false : t.preview });
+    } else tabs.push(t);
+  }
+  for (const [id, artifact] of bySlot) {
+    if (tabs.some((t) => t.id === id)) continue;
+    changed = true;
+    const isPreview = preview !== null && artifact.id === preview.ref;
+    const row: OpenTab = {
+      id,
+      kind: "artifact",
+      ref: artifact.id,
+      pinned: false,
+      preview: isPreview,
+    };
+    // A preview that replaces another takes its place in the row.
+    if (isPreview && preview.at !== null) tabs.splice(Math.min(preview.at, tabs.length), 0, row);
+    else tabs.push(row);
+  }
+  return changed ? { ...state, tabs } : state;
+}
+
+/**
+ * The chat pane (SKY-1150): a row of tabs over the selected tab's body, as in
+ * Codex's side panel. Every tab opens from the New tab page or on request, in
+ * the order it opened, each with a close button. With no tab selected, the New
+ * tab page shows. The same row scrolls sideways on a phone. Each open tab's body
+ * stays mounted inside a React Activity, as Codex does: a hidden tab keeps its
+ * state but stops its effects.
  */
 export function PaneHost({
   changes,
-  phone = false,
+  openChanges = 0,
   onOpen,
   onSendError,
   onShowChat,
+  onEmpty,
   conversationId = null,
+  chatKey = null,
+  adoptedChatKey = null,
+  onAdopted,
+  saved = null,
+  onTabsChange,
+  renderPicker,
+  hasFiles = true,
+  workspace,
 }: {
-  /** The Changes pane. It stays mounted while an artifact shows. */
+  /** The Changes pane. It stays mounted while its tab is open. */
   changes: React.ReactNode;
-  phone?: boolean;
-  /** An artifact opened or the agent started one, so the host shows the pane. */
+  /** Each new value opens or focuses the Changes tab. */
+  openChanges?: number;
+  /** A tab opened or the agent started an artifact, so the host shows the pane. */
   onOpen?: () => void;
   onSendError?: (prompt: string) => void;
   /** Bring the chat on screen for "Show in chat" and "Send to agent". */
   onShowChat?: () => void;
-  /** The chat whose jobs and runs the Background tab lists; null shows no Background tab. */
+  /** The user closed the last tab; the host closes the pane. */
+  onEmpty?: () => void;
+  /** The chat whose jobs and runs the Tasks tab lists; null lists none. */
   conversationId?: string | null;
+  /** The chat that owns the tabs; a change closes the opened tabs. */
+  chatKey?: string | null;
+  /** The chat that a blank chat on screen became; its change from null keeps the opened tabs. */
+  adoptedChatKey?: string | null;
+  /** Called on the chat change that follows an adoption, so the adoption applies once. */
+  onAdopted?: () => void;
+  /** The chat's saved tabs; they join the tabs opened since the chat changed. */
+  saved?: PaneTabs | null;
+  /** Called with the tabs to save after each change that follows `saved`. */
+  onTabsChange?: (tabs: PaneTabsSnapshot) => void;
+  /** The host's file picker; absent where the pane has no files to open. */
+  renderPicker?: (props: FilePickerProps) => React.ReactNode;
+  /** A repository or local folder is connected; without one the New tab page offers no Files tile. */
+  hasFiles?: boolean;
+  /** The chat's workspace for the Overview page: null is a chat with none, undefined no chat. */
+  workspace?: PaneWorkspace | null;
 }) {
   const root = React.useRef<HTMLDivElement>(null);
   const [state, dispatch] = useArtifactPane(onOpen, root);
-  // A window that narrows to a phone opens no dialog by itself; only a later open shows one.
-  const [wasPhone, setWasPhone] = React.useState(phone);
-  if (wasPhone !== phone) {
-    setWasPhone(phone);
-    if (phone && state.selected !== CHANGES_TAB) dispatch({ type: "select", key: CHANGES_TAB });
-  }
-  const { tabs } = state;
-  const selected: PaneTab | undefined = tabs.find((t) => t.key === state.selected);
-  const select = (key: string) => dispatch({ type: "select", key });
+  const [opened, setOpened] = React.useState<PaneTabs>(EMPTY_TABS);
+  // The New tab page: open shows its tab in the row, active selects it. It is not saved.
+  // A chat with no saved selection opens on the page alone, with no New tab in the row,
+  // as Codex's empty side panel does.
+  const [launcher, setLauncher] = React.useState({ open: false, active: true });
+  const leaveLauncher = () => setLauncher((l) => (l.active ? { ...l, active: false } : l));
+  // The artifact that an open asked to show as a preview.
+  const [previewId, setPreviewId] = React.useState<Preview | null>(null);
+  const synced = syncArtifacts(opened, state.tabs, previewId);
+  if (synced !== opened) setOpened(synced);
+  // The preview applies to one open only, so a later card click opens a normal tab.
+  if (previewId && synced.tabs.some((t) => t.kind === "artifact" && t.ref === previewId.ref))
+    setPreviewId(null);
+
+  // `opened.active` holds only a Setup or Data selection; the artifact pane holds the rest.
+  const own = opened.tabs.find((t) => t.id === opened.active && ownTab(t));
+  const selectedArtifact = state.tabs.find((t) => t.key === state.selected);
+  const paneKind =
+    state.selected === JOBS_TAB
+      ? "tasks"
+      : state.selected === LIBRARY_TAB
+        ? "library"
+        : state.selected === CHANGES_TAB
+          ? "changes"
+          : null;
+  // A closed Changes, Tasks or Library tab leaves the artifact pane's key behind; it selects nothing.
+  const current: string = launcher.active
+    ? "new"
+    : own
+      ? own.id
+      : selectedArtifact
+        ? slotId(selectedArtifact)
+        : paneKind && opened.tabs.some((t) => t.id === paneKind)
+          ? paneKind
+          : "new";
+  // An artifact the pane selects (a draft's start, a card click) takes the selection back.
+  // A close or a draft's end moves the selection off a tab that is gone; that move does
+  // not clear a Setup or Data selection.
+  const selectedBefore = React.useRef(state.selected);
+  React.useEffect(() => {
+    const before = selectedBefore.current;
+    if (before === state.selected) return;
+    selectedBefore.current = state.selected;
+    setLauncher((l) => (l.active ? { ...l, active: false } : l));
+    const fixed = before === CHANGES_TAB || before === JOBS_TAB || before === LIBRARY_TAB;
+    if (!fixed && !state.tabs.some((t) => t.key === before)) return;
+    setOpened((s) => (s.active === null ? s : { ...s, active: null }));
+  }, [state.selected, state.tabs]);
+  const selectPane = (key: string) => {
+    leaveLauncher();
+    setOpened((s) => (s.active === null ? s : { ...s, active: null }));
+    dispatch({ type: "select", key });
+  };
+
+  // The agent opened a tab since the chat changed, so the restore keeps the selection.
+  const touched = React.useRef(false);
+  // A new preview replaces the old one. An artifact preview's open closes any old
+  // preview here. A Setup or Data preview's open closes an old artifact preview
+  // here, and `openTab` puts it in the place of an old Setup or Data preview.
+  const dropArtifactPreview = React.useCallback(() => {
+    const old = opened.tabs.find((t) => t.preview && t.kind === "artifact");
+    const tab = old && state.tabs.find((t) => slotId(t) === old.id);
+    if (tab) dispatch({ type: "close", key: tab.key });
+  }, [opened.tabs, state.tabs, dispatch]);
+  const openRequest = React.useCallback(
+    (request: TabRequest) => {
+      touched.current = true;
+      setLauncher((l) => (l.active ? { ...l, active: false } : l));
+      const fixed = PANE_KEYS[request.kind];
+      if (fixed) {
+        setOpened((s) => ({ ...openTab(s, { ...request, preview: false }), active: null }));
+        dispatch({ type: "select", key: fixed });
+        return;
+      }
+      if (request.kind === "artifact" && request.ref) {
+        const existing = state.tabs.find((t) => t.id === request.ref);
+        const row = existing && opened.tabs.find((t) => t.id === slotId(existing));
+        if (request.preview && !row) {
+          const at = opened.tabs.findIndex((t) => t.preview);
+          dropArtifactPreview();
+          setOpened((s) => {
+            const old = s.tabs.find((t) => t.preview);
+            return old ? closeTab(s, old.id) : s;
+          });
+          setPreviewId({ ref: request.ref, at: at < 0 ? null : at });
+        } else setPreviewId(null);
+        if (row?.preview && !request.preview) setOpened((s) => keepTab(s, row.id));
+        setOpened((s) => (s.active === null ? s : { ...s, active: null }));
+        dispatch({ type: "open", id: request.ref });
+        return;
+      }
+      if (request.preview) dropArtifactPreview();
+      setOpened((s) => openTab(s, request));
+    },
+    [dispatch, dropArtifactPreview, opened.tabs, state.tabs],
+  );
+  // Two tool results in one stream chunk open two tabs in the same tick. The opens
+  // wait here and apply one for each commit, so each open sees the tabs, the
+  // artifacts and the preview that the open before it left.
+  const [requests, setRequests] = React.useState<readonly TabRequest[]>([]);
+  const enqueue = React.useCallback((request: TabRequest) => {
+    touched.current = true;
+    setRequests((q) => [...q, request]);
+  }, []);
+  React.useLayoutEffect(() => {
+    const [next] = requests;
+    if (!next) return;
+    openRequest(next);
+    setRequests((q) => q.slice(1));
+  }, [requests, openRequest]);
+
+  const changesAsked = React.useRef(openChanges);
+  React.useEffect(() => {
+    if (openChanges === changesAsked.current) return;
+    changesAsked.current = openChanges;
+    enqueue({ kind: "changes", ref: null, preview: false });
+  }, [openChanges, enqueue]);
+
   const [jobDetail, setJobDetail] = React.useState<string | null>(null);
   const background = useArtifactJobs(
     conversationId,
-    !phone,
-    state.selected === JOBS_TAB,
+    true,
+    opened.tabs.find((t) => t.id === current)?.kind === "tasks",
     (jobId) => {
       setJobDetail(jobId);
-      dispatch({ type: "select", key: JOBS_TAB });
+      enqueue({ kind: "tasks", ref: null, preview: false });
       onOpen?.();
     },
     root,
   );
-  const hasBackground = !phone && (background.jobs.length > 0 || background.runs.length > 0);
-  const jobsShown = hasBackground && state.selected === JOBS_TAB;
-  const library = useUiLibrary(!phone);
-  const hasLibrary = !phone && (library.entries.length > 0 || library.shares.length > 0);
-  const libraryShown = hasLibrary && state.selected === LIBRARY_TAB;
-  // A fixed tab that goes away while selected would leave no tab current. Only a tab
-  // that goes away counts: a Details click selects Background before its list loads.
-  const [hadTabs, setHadTabs] = React.useState({ background: hasBackground, library: hasLibrary });
-  if (hadTabs.background !== hasBackground || hadTabs.library !== hasLibrary) {
-    setHadTabs({ background: hasBackground, library: hasLibrary });
-    const gone =
-      (hadTabs.background && !hasBackground && state.selected === JOBS_TAB) ||
-      (hadTabs.library && !hasLibrary && state.selected === LIBRARY_TAB);
-    if (gone) dispatch({ type: "select", key: CHANGES_TAB });
-  }
-  // A close removes the focused button with its tab, so focus moves to the selected tab after it.
+  const library = useUiLibrary(true);
+  // The agent's queued launches wait here, as only the selected tab's body mounts (SKY-1152).
+  const [setupLaunch, setSetupLaunch] = React.useState(0);
+  const onOpenRef = React.useRef(onOpen);
+  React.useEffect(() => {
+    onOpenRef.current = onOpen;
+  }, [onOpen]);
+  const [picking, setPicking] = React.useState(false);
+  React.useEffect(() => {
+    // UnifiedWizard keeps a visited step mounted under `hidden`.
+    const onScreen = () => !root.current?.closest("[hidden]");
+    const open = (e: Event) => {
+      if (!onScreen()) return;
+      markPaneTabShown();
+      enqueue((e as CustomEvent<TabRequest>).detail);
+      onOpenRef.current?.();
+    };
+    const launch = () => {
+      if (!onScreen()) return;
+      setSetupLaunch((n) => n + 1);
+      enqueue({ kind: "setup", ref: null, preview: false });
+      onOpenRef.current?.();
+    };
+    // A card click on the artifact that already shows still leaves Setup or Data. A
+    // card click also keeps a preview; an agent's save sends a call id and does not.
+    const artifact = (e: Event) => {
+      if (!onScreen()) return;
+      const detail = (e as CustomEvent<ArtifactOpen | undefined>).detail;
+      setOpened((s) => {
+        const row =
+          detail && !detail.callId
+            ? s.tabs.find((t) => t.kind === "artifact" && t.ref === detail.id && t.preview)
+            : undefined;
+        const kept = row ? keepTab(s, row.id) : s;
+        return kept.active === null ? kept : { ...kept, active: null };
+      });
+    };
+    window.addEventListener(PANE_TAB_OPEN_EVENT, open);
+    window.addEventListener(SETUP_LAUNCH_EVENT, launch);
+    window.addEventListener(ARTIFACT_OPEN_EVENT, artifact);
+    return () => {
+      window.removeEventListener(PANE_TAB_OPEN_EVENT, open);
+      window.removeEventListener(SETUP_LAUNCH_EVENT, launch);
+      window.removeEventListener(ARTIFACT_OPEN_EVENT, artifact);
+    };
+  }, [enqueue]);
+
+  // The saved tabs that the pane restored, and the chat they belong to. Two chats can
+  // give the same object (two empty saves), so the chat makes the restore count.
+  const [restored, setRestored] = React.useState<{ chat: string | null; tabs: PaneTabs } | null>(
+    null,
+  );
+  // The last snapshot sent to `onTabsChange`; null takes the next snapshot as the base.
+  const reported = React.useRef<string | null>(null);
+  const paneNow = React.useRef(state);
+  React.useLayoutEffect(() => {
+    paneNow.current = state;
+  });
+
+  // A chat change closes the tabs of the chat before it, so they never save into the new chat.
+  // A blank chat that becomes a chat on its first turn keeps its tabs: the restore
+  // then merges the new chat's empty saved tabs and saves at once. An adoption
+  // applies only to the chat change that follows it, so a later pick of that chat
+  // from a blank chat resets.
+  const chatNow = React.useRef(chatKey);
+  const [paneChat, setPaneChat] = React.useState(0);
+  React.useLayoutEffect(() => {
+    if (chatNow.current === chatKey) return;
+    const adopt = chatNow.current === null && chatKey !== null && chatKey === adoptedChatKey;
+    chatNow.current = chatKey;
+    if (adoptedChatKey !== null) onAdopted?.();
+    if (adopt) {
+      touched.current = true;
+      return;
+    }
+    touched.current = false;
+    reported.current = null;
+    setOpened(EMPTY_TABS);
+    setLauncher({ open: false, active: true });
+    setPreviewId(null);
+    setRestored(null);
+    setSetupLaunch(0);
+    setPaneChat((n) => n + 1);
+    dispatch({ type: "reset" });
+    // The restore can run in this same commit, before the render that follows the reset.
+    paneNow.current = { ...paneNow.current, tabs: [], selected: CHANGES_TAB };
+    // The old chat's selection must not clear the Setup or Data selection that the restore sets.
+    selectedBefore.current = CHANGES_TAB;
+  }, [chatKey, adoptedChatKey, onAdopted, dispatch]);
+
+  // A chat's saved tabs join the tabs that the agent opened before the load ended.
+  React.useLayoutEffect(() => {
+    if (!saved) return;
+    const keepSelection = touched.current;
+    const ownActive = saved.tabs.some((t) => ownTab(t) && t.id === saved.active)
+      ? saved.active
+      : null;
+    setOpened((s) => {
+      const tabs = [...s.tabs];
+      for (const t of saved.tabs) {
+        if (t.kind !== "artifact") {
+          if (!tabs.some((o) => o.id === t.id)) tabs.push(t);
+        } else if (t.ref && !tabs.some((o) => o.kind === "artifact" && o.ref === t.ref)) {
+          tabs.push({ ...t, id: `artifact:${t.ref}` });
+        }
+      }
+      return { tabs, active: keepSelection ? s.active : ownActive };
+    });
+    for (const t of saved.tabs)
+      if (t.kind === "artifact" && t.ref) dispatch({ type: "open", id: t.ref });
+    // Each open selects its artifact, so the last select puts the pane's selection where it belongs.
+    const before = paneNow.current.selected;
+    const fixed = saved.active ? PANE_KEYS[saved.active as TabKind] : undefined;
+    const artifact = saved.tabs.find((t) => t.kind === "artifact" && t.id === saved.active)?.ref;
+    const target = keepSelection || ownActive ? before : (fixed ?? artifact ?? CHANGES_TAB);
+    dispatch({ type: "select", key: target });
+    // A saved selection replaces the New tab page that the chat opened on.
+    if (!keepSelection && saved.active && saved.active !== "new")
+      setLauncher({ open: false, active: false });
+    // A merge differs from the saved tabs, so it saves at once; a plain restore does not.
+    reported.current = keepSelection ? "" : null;
+    setRestored({ chat: chatKey, tabs: saved });
+  }, [saved, chatKey, dispatch]);
+
+  // A `/chat?dataset=<id>` or `/chat?library` link opens its tab at once; the saved tabs merge with it when they load.
+  const openLinked = React.useCallback(
+    (request: TabRequest) => {
+      enqueue(request);
+      onOpenRef.current?.();
+    },
+    [enqueue],
+  );
+  useDatasetLink(openLinked);
+  useLibraryLink(openLinked);
+  // The close buttons' labels read dataset names, which load after the tabs.
+  useDatasetNames();
+
+  // The saved shape names an artifact tab by its artifact; a draft not saved yet is left out.
+  const snapshot = React.useMemo(
+    () =>
+      paneTabsSnapshot({
+        tabs: opened.tabs.flatMap((t) =>
+          t.kind !== "artifact" ? [t] : t.ref ? [{ ...t, id: tabId("artifact", t.ref) }] : [],
+        ),
+        active:
+          current.startsWith("artifact:") && selectedArtifact
+            ? selectedArtifact.id && tabId("artifact", selectedArtifact.id)
+            : current,
+        unknown: restored?.tabs.unknown,
+      }),
+    [opened.tabs, current, selectedArtifact, restored],
+  );
+  const snapshotText = JSON.stringify(snapshot);
+  React.useEffect(() => {
+    if (!saved || restored?.tabs !== saved || restored.chat !== chatKey) return;
+    if (reported.current === null) {
+      reported.current = snapshotText;
+      return;
+    }
+    if (reported.current === snapshotText) return;
+    reported.current = snapshotText;
+    onTabsChange?.(snapshot);
+  }, [saved, chatKey, restored, snapshot, snapshotText, onTabsChange]);
+
+  // A close removes the focused button with its tab, so focus moves to the tab selected after it.
   const refocus = React.useRef(false);
-  const changesPane = React.useRef<HTMLDivElement>(null);
+  const currentButton = () =>
+    root.current?.querySelector<HTMLElement>('[role="group"] [aria-current="true"]');
+  React.useEffect(() => {
+    currentButton()?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [current]);
   React.useEffect(() => {
     if (!refocus.current) return;
     refocus.current = false;
-    const current = root.current?.querySelector<HTMLElement>('[role="group"] [aria-current="true"]');
-    (current ?? changesPane.current)?.focus();
+    // With no tab left, the New tab page's first choice keeps the focus in the pane.
+    (currentButton() ?? root.current?.querySelector<HTMLElement>("[data-new-tab] button"))?.focus();
   });
-  // The dialog is a portal, so a step that goes hidden would leave it over the next step.
-  // The agent can move the wizard while the dialog is open.
-  const dialogOpen = phone && Boolean(selected);
-  React.useEffect(() => {
-    if (!dialogOpen) return;
-    const watch = new MutationObserver(() => {
-      if (root.current?.closest("[hidden]")) dispatch({ type: "select", key: CHANGES_TAB });
+
+  const [asks, setAsks] = React.useState(0);
+  const ask = React.useCallback(() => setAsks((n) => n + 1), []);
+
+  const ctx: TabContext = {
+    changes,
+    conversationId,
+    chatKey,
+    paneChat,
+    background,
+    jobDetail,
+    setJobDetail,
+    library,
+    onVersion: (key, version) => dispatch({ type: "version", key, version }),
+    onTitle: (key, title) => dispatch({ type: "title", key, title }),
+    onSendError,
+    onShowChat,
+    setupLaunch,
+    takeSetupLaunch: () => setSetupLaunch(0),
+  };
+  const artifactOf = (tab: OpenTab) =>
+    tab.kind === "artifact" ? state.tabs.find((t) => slotId(t) === tab.id) : undefined;
+  const select = (tab: OpenTab) => {
+    if (tab.kind === "tasks") setJobDetail(null);
+    if (tab.kind === "file") ask();
+    const fixed = isInstance(tab.id) ? undefined : PANE_KEYS[tab.kind];
+    const artifact = artifactOf(tab);
+    if (fixed) selectPane(fixed);
+    else if (artifact) selectPane(artifact.key);
+    else {
+      leaveLauncher();
+      setOpened((s) => ({ ...s, active: tab.id }));
+    }
+  };
+  // A choice on the New tab page takes the New tab's place, as in Codex.
+  // A hosted chat's jobs and runs live on the host, so its Tasks row says so in place of a count.
+  const hosted = chatKey !== null && conversationId === null;
+  const overviewStatus = (kind: TabKind): { text: string; dot?: boolean } | null => {
+    if (kind === "tasks") {
+      if (hosted) return { text: msg("artifacts.overview.local_only") };
+      if (background.running > 0)
+        return { text: formatMsg("artifacts.overview.active", { count: background.running }) };
+      if (background.dot) return { text: msg("artifacts.jobs_tab.ended"), dot: true };
+    }
+    if (kind === "library" && library.shares.length > 0)
+      return { text: formatMsg("artifacts.overview.shared", { count: library.shares.length }) };
+    return null;
+  };
+  const launch = (kind: TabKind) => {
+    launched.current = kind;
+    setLauncher({ open: false, active: false });
+    // A kind that can open again gets one more tab, with its own state, as in Chrome.
+    if (MULTI_KINDS.includes(kind) && opened.tabs.some((t) => t.id === tabId(kind, null))) {
+      touched.current = true;
+      setOpened((s) => addInstance(s, kind));
+    } else enqueue({ kind, ref: null, preview: false });
+  };
+  const close = (tab: OpenTab) => {
+    refocus.current = true;
+    // A closed Setup tab drops the launch it did not take.
+    if (tab.kind === "setup") setSetupLaunch(0);
+    // The neighbor comes from the whole row, whichever state holds its selection.
+    const next = closeTab({ ...opened, active: tab.id }, tab.id);
+    const neighbor = next.tabs.find((t) => t.id === next.active);
+    const artifact = artifactOf(tab);
+    // The artifact pane's close removes an artifact's row.
+    if (artifact) dispatch({ type: "close", key: artifact.key });
+    else
+      setOpened((s) => closeTab({ ...s, active: s.active === tab.id ? null : s.active }, tab.id));
+    // The last tab's close closes the pane. It opens again on the New tab page.
+    if (!neighbor && !launcher.open) {
+      setLauncher({ open: false, active: true });
+      onEmpty?.();
+      return;
+    }
+    if (current !== tab.id) return;
+    if (neighbor) select(neighbor);
+    else setLauncher({ open: false, active: true });
+  };
+
+  // Closes the tabs of files that left the draft; a selected one gives the selection to its neighbor.
+  const closeFiles = (paths: readonly string[]) => {
+    const ids = new Set(paths.map((p) => tabId("file", p)));
+    let next: PaneTabs = { ...opened, active: current };
+    for (const id of ids) next = closeTab(next, id);
+    setOpened((s) => {
+      let rest = s;
+      for (const id of ids)
+        rest = closeTab({ ...rest, active: rest.active === id ? null : rest.active }, id);
+      return rest;
     });
-    watch.observe(document.body, { attributes: true, attributeFilter: ["hidden"], subtree: true });
-    return () => watch.disconnect();
-  }, [dialogOpen, dispatch]);
-  const onVersion = (version: number | null) =>
-    selected && dispatch({ type: "version", key: selected.key, version });
-  const onTitle = (title: string) => selected && dispatch({ type: "title", key: selected.key, title });
+    if (!ids.has(current)) return;
+    const neighbor = next.tabs.find((t) => t.id === next.active);
+    if (neighbor) select(neighbor);
+    else setLauncher({ open: false, active: true });
+  };
+  const fileOps = React.useRef({ closeFiles });
+  React.useLayoutEffect(() => {
+    fileOps.current = { closeFiles };
+  });
+  const view = current.startsWith("file:")
+    ? (opened.tabs.find((t) => t.id === current)?.ref ?? null)
+    : null;
+  const openFiles = opened.tabs.flatMap((t) => (t.kind === "file" && t.ref ? [t.ref] : []));
+  const openFilesKey = JSON.stringify(openFiles);
+  const withPicker = !!renderPicker;
+  // A new value only when the view or the open files change, so the heavy Changes pane
+  // does not render again on each pane render.
+  const fileTabs = React.useMemo<FileTabs>(
+    () => ({
+      view,
+      asks,
+      open: JSON.parse(openFilesKey) as string[],
+      show: (path, preview = true) => {
+        if (path === null) return enqueue({ kind: "changes", ref: null, preview: false });
+        ask();
+        enqueue({ kind: "file", ref: path, preview });
+      },
+      keep: (path) => setOpened((s) => keepTab(s, tabId("file", path))),
+      close: (paths) => fileOps.current.closeFiles(paths),
+      pick: withPicker ? () => setPicking(true) : undefined,
+    }),
+    [view, asks, openFilesKey, withPicker, enqueue, ask],
+  );
+  const pickFile = (path: string) => {
+    setPicking(false);
+    ask();
+    // A pick from the New tab page takes the New tab's place.
+    setLauncher((l) => (l.active ? { open: false, active: false } : l));
+    enqueue({ kind: "file", ref: path, preview: true });
+  };
+
+  // A pick from Overview plays the tab's entrance once its body shows. The Web Animations API
+  // replays it on a body that stays mounted, which a CSS class on a kept Activity cannot.
+  // The request opens the tab one render after Overview closes, so it waits for that tab's kind.
+  const launched = React.useRef<TabKind | null>(null);
+  React.useLayoutEffect(() => {
+    const kind = current === "changes" ? "changes" : opened.tabs.find((t) => t.id === current)?.kind;
+    if (!launched.current || kind !== launched.current) return;
+    launched.current = null;
+    const body = Array.from(root.current?.children ?? [])
+      .slice(1)
+      .find((el): el is HTMLElement => el instanceof HTMLElement && el.getClientRects().length > 0);
+    if (!body?.animate) return;
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    body.animate(
+      reduced
+        ? [{ opacity: 0 }, { opacity: 1 }]
+        : [
+            { opacity: 0, transform: "translateY(10px) scale(0.985)" },
+            { opacity: 1, transform: "none" },
+          ],
+      { duration: reduced ? 160 : 340, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
+    );
+  }, [current, opened.tabs]);
+
+  // A new chip grows from zero width, so the chips after it and the + button slide aside
+  // instead of jumping. The first render shows the row as it is.
+  const chipIds = React.useRef<Set<string> | null>(null);
+  React.useLayoutEffect(() => {
+    const chips = Array.from(root.current?.querySelectorAll<HTMLElement>("[data-chip]") ?? []);
+    const seen = chipIds.current;
+    chipIds.current = new Set(chips.map((c) => c.dataset.chip ?? ""));
+    if (!seen || reducedMotion()) return;
+    for (const chip of chips) {
+      if (seen.has(chip.dataset.chip ?? "") || !chip.animate) continue;
+      const width = chip.offsetWidth;
+      chip.animate(
+        [
+          { width: "0px", paddingInline: "0px", marginInlineEnd: "-4px", overflow: "hidden" },
+          { width: `${width}px`, marginInlineEnd: "0px", overflow: "hidden" },
+        ],
+        { duration: 220, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
+      );
+    }
+  });
 
   const tabClass = (active: boolean) =>
     cn(
       "flex h-7 max-w-48 shrink-0 cursor-pointer items-center gap-1.5 rounded-md text-xs font-medium transition-colors",
+      // A chip mounts once, when its tab opens, so this plays only on open.
+      "duration-150 ease-(--ease-snappy) animate-in fade-in-0 motion-safe:zoom-in-95",
       active ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground",
     );
+  const reviewOpen = opened.tabs.some(reviewTab);
+  const reviewShown = current === "changes" || current.startsWith("file:");
   return (
-    <div ref={root} className="flex h-full min-h-0 flex-col">
-      {/* A group of buttons, not a tablist: a tablist may hold only tabs, and each tab has a close button. */}
-      {!phone && (tabs.length > 0 || hasBackground || hasLibrary) && (
-        <div
-          role="group"
-          aria-label={msg("artifacts.tabs")}
-          className="flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-border/60 px-2"
-        >
-          <button
-            type="button"
-            aria-current={state.selected === CHANGES_TAB || undefined}
-            className={cn(tabClass(state.selected === CHANGES_TAB), "px-2.5")}
-            onClick={() => select(CHANGES_TAB)}
+    <FileTabsContext.Provider value={fileTabs}>
+      <div ref={root} className={cn("flex h-full min-h-0 flex-col", BODY_ENTER)}>
+        {/* A group of buttons, not a tablist: a tablist may hold only tabs, and each opened tab has a close button. */}
+        <div className="flex h-10 shrink-0 items-center border-b border-border/60">
+          <div
+            role="group"
+            aria-label={msg("artifacts.tabs")}
+            className="flex h-full min-w-0 flex-initial items-center gap-1 overflow-x-auto ps-2"
           >
-            <GitDiff className="size-3.5" aria-hidden />
-            {msg("submit.agentic_ide.changes_tab")}
-          </button>
-          {hasBackground && (
-            <button
-              type="button"
-              aria-current={jobsShown || undefined}
-              className={cn(tabClass(jobsShown), "px-2.5")}
-              onClick={() => {
-                setJobDetail(null);
-                select(JOBS_TAB);
-              }}
-            >
-              <Pulse className="size-3.5" aria-hidden />
-              {background.running > 0
-                ? formatMsg("artifacts.jobs_tab.label_running", { count: background.running })
-                : msg("artifacts.jobs_tab.label")}
-              {background.dot && !jobsShown && (
-                <span data-ended-dot className="size-1.5 rounded-full bg-primary">
-                  <span className="sr-only">{msg("artifacts.jobs_tab.ended")}</span>
-                </span>
-              )}
-            </button>
-          )}
-          {hasLibrary && (
-            <button
-              type="button"
-              aria-current={libraryShown || undefined}
-              className={cn(tabClass(libraryShown), "px-2.5")}
-              onClick={() => select(LIBRARY_TAB)}
-            >
-              <Books className="size-3.5" aria-hidden />
-              {msg("artifacts.library.tab")}
-              {library.shares.length > 0 && !libraryShown && (
-                <span data-share-dot className="size-1.5 rounded-full bg-primary">
-                  <span className="sr-only">{msg("artifacts.library.new_share")}</span>
-                </span>
-              )}
-            </button>
-          )}
-          {tabs.map((tab) => {
-            const name = tab.title || msg("artifacts.untitled");
-            const active = state.selected === tab.key;
-            return (
-              <div key={tab.slot} className={cn(tabClass(active), "ps-2.5 pe-1")}>
+            {opened.tabs.map((tab) => {
+              const artifact = artifactOf(tab);
+              if (tab.kind === "artifact" && !artifact) return null;
+              const active = current === tab.id;
+              const view = TAB_VIEWS[tab.kind];
+              const props = { ctx, tab, artifact, active };
+              const name = view.name(props);
+              return (
+                <div
+                  key={tab.id}
+                  data-chip={tab.id}
+                  className={cn(tabClass(active), "ps-2.5 pe-1", tab.preview && "italic")}
+                >
+                  <button
+                    type="button"
+                    aria-current={active || undefined}
+                    aria-label={
+                      tab.preview ? formatMsg("artifacts.preview_tab", { title: name }) : undefined
+                    }
+                    className="flex min-w-0 items-center gap-1.5"
+                    onClick={() => select(tab)}
+                    onDoubleClick={() => setOpened((s) => keepTab(s, tab.id))}
+                    // The keyboard's way to keep a preview, as a double-click does.
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && tab.preview) setOpened((s) => keepTab(s, tab.id));
+                    }}
+                  >
+                    <view.Label {...props} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={formatMsg("artifacts.close_tab", { title: name })}
+                    className="flex size-5 shrink-0 items-center justify-center rounded hover:bg-accent"
+                    onClick={(e) => leave(e.currentTarget.parentElement, () => close(tab))}
+                  >
+                    <X className="size-3" aria-hidden />
+                  </button>
+                </div>
+              );
+            })}
+            {/* As in Claude, the Overview page always has its tab, also when it is the pane's only page. */}
+            {(launcher.open || current === "new") && (
+              <div data-chip="new" className={cn(tabClass(current === "new"), "ps-2.5 pe-1")}>
                 <button
                   type="button"
-                  aria-current={active || undefined}
-                  className="min-w-0 truncate"
-                  onClick={() => select(tab.key)}
+                  aria-current={current === "new" || undefined}
+                  className="flex min-w-0 items-center gap-1.5"
+                  onClick={() => setLauncher({ open: true, active: true })}
                 >
-                  {name}
+                  <ListBullets className="size-3.5 shrink-0" aria-hidden />
+                  <span className="min-w-0 truncate">{msg("artifacts.overview.title")}</span>
                 </button>
                 <button
                   type="button"
-                  aria-label={formatMsg("artifacts.close_tab", { title: name })}
+                  aria-label={formatMsg("artifacts.close_tab", { title: msg("artifacts.overview.title") })}
                   className="flex size-5 shrink-0 items-center justify-center rounded hover:bg-accent"
-                  onClick={() => {
-                    refocus.current = true;
-                    dispatch({ type: "close", key: tab.key });
-                  }}
+                  onClick={(e) =>
+                    leave(e.currentTarget.parentElement, () => {
+                      refocus.current = true;
+                      // The Overview tab alone in the row is the last tab, so its close closes the pane.
+                      if (opened.tabs.length === 0) {
+                        setLauncher({ open: false, active: true });
+                        onEmpty?.();
+                      } else setLauncher({ open: false, active: false });
+                    })
+                  }
                 >
                   <X className="size-3" aria-hidden />
                 </button>
               </div>
+            )}
+          </div>
+          {/* Right after the last tab, as in Chrome. The row shrinks before it, so it stays in
+              view when the tabs overflow. Overview already offers every choice, so it hides there. */}
+          {current !== "new" && (
+            <TooltipButton tooltip={msg("artifacts.new_tab")}>
+              <button
+                type="button"
+                aria-label={msg("artifacts.new_tab")}
+                className="ms-1 me-1.5 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                onClick={() => setLauncher({ open: true, active: true })}
+              >
+                <Plus className="size-3.5" aria-hidden />
+              </button>
+            </TooltipButton>
+          )}
+        </div>
+        {/* Codex keeps every open tab mounted: a hidden Activity keeps the state and stops the effects. */}
+        {reviewOpen && (
+          <React.Activity key="review" mode={reviewShown ? "visible" : "hidden"}>
+            <div className="min-h-0 flex-1">{changes}</div>
+          </React.Activity>
+        )}
+        {opened.tabs.map((tab) => {
+          const artifact = artifactOf(tab);
+          if (reviewTab(tab) || (tab.kind === "artifact" && !artifact)) return null;
+          const active = current === tab.id;
+          const { Body } = TAB_VIEWS[tab.kind];
+          if (tab.kind === "changes")
+            return (
+              <React.Activity key={tab.id} mode={active ? "visible" : "hidden"}>
+                <div className="min-h-0 flex-1">
+                  <DetachedFiles.Provider value>{changes}</DetachedFiles.Provider>
+                </div>
+              </React.Activity>
             );
-          })}
-        </div>
-      )}
-      {/* With the last artifact closed there is no tab row, so the Changes pane takes the focus. */}
-      <div
-        ref={changesPane}
-        tabIndex={-1}
-        className={cn("min-h-0 flex-1 outline-none", ((selected && !phone) || jobsShown || libraryShown) && "hidden")}
-      >
-        {changes}
+          return (
+            <React.Activity key={tab.id} mode={active ? "visible" : "hidden"}>
+              <Body ctx={ctx} tab={tab} artifact={artifact} active={active} />
+            </React.Activity>
+          );
+        })}
+        {current === "new" && (
+          // Laid out as Claude's activity panel: the workspace, then one row per pane with its status.
+          <div data-new-tab className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">
+            {workspace !== undefined && (
+              <>
+                <button
+                  type="button"
+                  data-workspace
+                  disabled={!hasFiles || !workspace}
+                  className={cn(ROW, "h-auto py-2 disabled:cursor-default disabled:hover:bg-transparent")}
+                  onClick={() => launch("changes")}
+                >
+                  <FolderOpen className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                  <span className="flex min-w-0 flex-col">
+                    <span className="text-xs text-muted-foreground">
+                      {msg("artifacts.overview.workspace")}
+                    </span>
+                    <span className={cn("truncate", !workspace && "text-muted-foreground")} dir="auto">
+                      {workspace ? workspace.name : msg("agent.workspace.no_environment")}
+                    </span>
+                  </span>
+                  {workspace?.branch && (
+                    <span className="ms-auto flex min-w-0 shrink items-center gap-1 text-xs text-muted-foreground">
+                      <GitBranch className="size-3.5 shrink-0" aria-hidden />
+                      <span className="truncate" dir="ltr">
+                        {workspace.branch}
+                      </span>
+                    </span>
+                  )}
+                </button>
+                <div role="separator" className="mx-2.5 my-1 border-t border-border/40" />
+              </>
+            )}
+            {LAUNCH_TILES.filter((t) => hasFiles || t.kind !== "changes").map(
+              ({ kind, Icon, label }) => {
+                const status = overviewStatus(kind);
+                return (
+                  <button key={kind} type="button" className={ROW} onClick={() => launch(kind)}>
+                    <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                    <span className="min-w-0 truncate">{label()}</span>
+                    {status && (
+                      <span
+                        data-status={kind}
+                        className="ms-auto flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+                      >
+                        {status.dot && (
+                          <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden />
+                        )}
+                        <span className="truncate">{status.text}</span>
+                      </span>
+                    )}
+                    <CaretRight
+                      className={cn(
+                        "size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 rtl:-scale-x-100",
+                        !status && "ms-auto",
+                      )}
+                      aria-hidden
+                    />
+                  </button>
+                );
+              },
+            )}
+          </div>
+        )}
+        {renderPicker && (
+          <PickerSlot
+            render={renderPicker}
+            open={picking}
+            onOpenChange={setPicking}
+            onPick={pickFile}
+          />
+        )}
       </div>
-      {jobsShown && (
-        <div className="flex min-h-0 flex-1 flex-col">
-          <JobsTab
-            jobs={background.jobs}
-            runs={background.runs}
-            detailId={jobDetail}
-            onDetail={setJobDetail}
-            onChanged={background.refresh}
-          />
-        </div>
-      )}
-      {libraryShown && (
-        <div className="flex min-h-0 flex-1 flex-col">
-          <LibraryList
-            entries={library.entries}
-            conversationId={conversationId}
-            notices={library.shares.map((share) => (
-              <ShareNotice key={share.id} share={share} />
-            ))}
-          />
-        </div>
-      )}
-      {selected && !phone && (
-        <div className="min-h-0 flex-1">
-          <ArtifactPane
-            key={selected.slot}
-            tab={selected}
-            onVersion={onVersion}
-            onTitle={onTitle}
-            onSendError={onSendError}
-            onShowChat={(show) => {
-              onShowChat?.();
-              if (show) requestAnimationFrame(show);
-            }}
-          />
-        </div>
-      )}
-      {/* The dialog stays open from one tab to the next, so it keeps the element to give focus back to. */}
-      {selected && phone && (
-        <ArtifactDialog
-          tab={selected}
-          onClose={() => select(CHANGES_TAB)}
-          onVersion={onVersion}
-          onTitle={onTitle}
-          onSendError={onSendError}
-          onShowChat={onShowChat}
-        />
-      )}
-    </div>
+    </FileTabsContext.Provider>
   );
 }
+
+// A JSX slot, not a direct call: the React Compiler forbids a render-time call that gets
+// handlers which read refs.
+function PickerSlot({
+  render,
+  ...props
+}: FilePickerProps & { render: (props: FilePickerProps) => React.ReactNode }) {
+  return render(props);
+}
+
+function reducedMotion() {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+}
+
+// A closing chip fades and shrinks to zero width before its tab leaves, so its neighbors slide
+// into its place. Its close runs at the end; a second click while it leaves does nothing.
+// Reduced motion keeps only a short fade. Without the Web Animations API the close runs at once.
+function leave(chip: HTMLElement | null, done: () => void) {
+  if (chip?.dataset.leaving !== undefined) return;
+  if (!chip?.animate) return done();
+  chip.dataset.leaving = "";
+  chip.style.pointerEvents = "none";
+  const reduced = reducedMotion();
+  const anim = chip.animate(
+    reduced
+      ? [{ opacity: 1 }, { opacity: 0 }]
+      : [
+          { opacity: 1, transform: "none", width: `${chip.offsetWidth}px`, overflow: "hidden" },
+          {
+            opacity: 0,
+            transform: "scale(0.94)",
+            width: "0px",
+            paddingInline: "0px",
+            marginInlineEnd: "-4px",
+            overflow: "hidden",
+          },
+        ],
+    // Held at the end, so the chip does not flash back before React removes it.
+    { duration: reduced ? 100 : 160, easing: "cubic-bezier(0.16, 1, 0.3, 1)", fill: "forwards" },
+  );
+  anim.onfinish = done;
+}
+
+// Every tab body below the tab row fades and rises in when it shows. A hidden Activity sets
+// display: none, and the browser restarts a CSS animation when display comes back, so this
+// replays each time a tab opens or is selected, with no state. Reduced motion keeps the fade.
+const BODY_ENTER =
+  "[&>*:not(:first-child)]:animate-in [&>*:not(:first-child)]:fade-in-0 [&>*:not(:first-child)]:duration-200 [&>*:not(:first-child)]:ease-(--ease-snappy) motion-safe:[&>*:not(:first-child)]:slide-in-from-bottom-1";
+
+const ROW =
+  "group flex h-9 w-full shrink-0 cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-start text-[13px] text-foreground transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";

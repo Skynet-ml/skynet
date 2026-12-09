@@ -15,6 +15,8 @@ import { setServerMessages } from "@/shared/lib/runtime-messages";
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
 const { MessageMarkdown } = await import("./message-markdown");
+const { SkillsContext } = await import("./skill-names");
+const REVIEW_SKILL = [{ name: "review", description: "Review the diff." }];
 
 setServerMessages(buildActiveCatalog("en"), "en");
 setClientLocale("en");
@@ -136,5 +138,31 @@ void describe("MessageMarkdown", () => {
     assert.ok(html.includes("md-user"), html);
     assert.ok(html.includes("bg-current/10"), html);
     assert.ok(!html.includes("Copy code"), html);
+  });
+
+  void it("shows a sent installed skill as a token, like the composer", () => {
+    const html = renderToStaticMarkup(
+      <SkillsContext.Provider value={REVIEW_SKILL}>
+        <MessageMarkdown
+          content={"use $review and $other, not `$review` or US$review"}
+          tone="user-message"
+        />
+      </SkillsContext.Provider>,
+    );
+    assert.equal(count(html, "data-skill-token"), 1, html);
+    // The hover card finds the token by this name.
+    assert.equal(count(html, 'data-skill-name="review"'), 1, html);
+    assert.ok(html.includes('<span class="text-[length:0px]">$</span>review'), html);
+    assert.ok(html.includes("$other"), html);
+    assert.ok(html.includes("<code") && html.includes("$review</code>"), html);
+  });
+
+  void it("leaves skill mentions as text in an agent reply", () => {
+    const html = renderToStaticMarkup(
+      <SkillsContext.Provider value={REVIEW_SKILL}>
+        <MessageMarkdown content="use $review" />
+      </SkillsContext.Provider>,
+    );
+    assert.equal(count(html, "data-skill-token"), 0, html);
   });
 });

@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { Key, Plug, TextT, Thermometer, Wallet } from "@/shared/ui/icons";
+import { Coins, Key, Plug, TextT, Thermometer } from "@/shared/ui/icons";
 import { SummaryTabs, SummaryRow, SummaryTextRow, SummaryModel } from "@/shared/ui/run-summary";
 import { msg } from "@/shared/lib/messages";
 import { perLocale } from "@/shared/lib/per-locale";
@@ -193,7 +193,7 @@ export function ModelCard({
           </SummaryRow>
         )}
         {billingValue && (
-          <SummaryRow label={billingLabel} icon={tokenSource === "byok" ? <Key /> : <Wallet />}>
+          <SummaryRow label={billingLabel} icon={tokenSource === "byok" ? <Key /> : <Coins />}>
             {billingValue}
           </SummaryRow>
         )}

@@ -6,10 +6,12 @@ import json
 import logging
 import re
 import shlex
+import sys
 import threading
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
@@ -46,14 +48,13 @@ from core.models.blackbox import (
     BlackboxRunRequest,
     BlackboxRunResponse,
     BlackboxScorer,
+    BlackboxShinkaSettings,
     BlackboxTarget,
 )
 from core.models.results import ModelTokenUsage
 from core.models.tests.test_blackbox import _repo_request
 
 from .. import autoresearch as autoresearch_mod
-from .. import autosaddler as autosaddler_mod
-from .. import meta_harness as meta_harness_mod
 from .. import runner, sandbox_log
 from .. import scorer as scorer_mod
 from .. import service as service_mod
@@ -68,9 +69,11 @@ from ..protocol import (
     NO_FEEDBACK_WARNING,
     RUN_FAILED_STATUS,
     UNSCORED,
+    BudgetExhaustedError,
     Candidate,
     EngineContext,
     EvalServer,
+    RepoSeed,
     Result,
     Task,
     candidate_key,
@@ -434,8 +437,6 @@ def fake_native_proposers(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, En
     # These engines run only on the worker engine loop (SKY-728), so each fake replaces the engine's whole run.
     for engine_class in (
         autoresearch_mod.AutoResearchEngine,
-        meta_harness_mod.MetaHarnessEngine,
-        autosaddler_mod.AutoSaddlerEngine,
         shinka_evolve_mod.ShinkaEvolveEngine,
     ):
         monkeypatch.setattr(
@@ -514,8 +515,6 @@ def test_run_scores_baseline_and_best_in_a_separate_final_run(fake_lm: FakeRefle
         {"mode": "single", "engine": "gepa"},
         {"mode": "single", "engine": "best_of_n"},
         {"mode": "single", "engine": "autoresearch"},
-        {"mode": "single", "engine": "meta_harness"},
-        {"mode": "single", "engine": "autosaddler"},
         {"mode": "single", "engine": "shinka_evolve"},
     ],
 )
@@ -577,24 +576,20 @@ def test_auto_run_hands_off_between_engines(
 
     assert response.optimizer_name == "auto"
     assert response.strategy_mode == "auto"
-    assert {(lane.engine, lane.phase) for lane in response.lanes[:5]} == {
+    assert {(lane.engine, lane.phase) for lane in response.lanes[:3]} == {
         ("gepa", "explore"),
         ("autoresearch", "explore"),
-        ("meta_harness", "explore"),
-        ("autosaddler", "explore"),
         ("shinka_evolve", "explore"),
     }
     assert (response.lanes[-1].engine, response.lanes[-1].phase) == ("gepa", "continue")
     assert response.engine_used == "gepa"
     assert {engine for engine, _ in fake_native_proposers} == {
         "autoresearch",
-        "meta_harness",
-        "autosaddler",
         "shinka_evolve",
     }
     shinka = next(ctx.native_options for engine, ctx in fake_native_proposers if engine == "shinka_evolve")
     assert [route["model"] for route in shinka.shinka_models] == ["fake/model"]
-    assert shinka.shinka["patch_diff"] == pytest.approx(0.6)
+    assert shinka.shinka == BlackboxShinkaSettings().model_dump()
     assert all(ctx.native_options.model == "fake/model" for _, ctx in fake_native_proposers)
     assert all(ctx.native_options.runtime == "vercel" for _, ctx in fake_native_proposers)
     assert all(ctx.native_options.max_token_cost > 0 for _, ctx in fake_native_proposers)
@@ -1104,7 +1099,7 @@ _JUDGE_SCORER_CODE = "def score(candidate, case=None):\n    return {'score': flo
     [
         {"mode": "auto"},
         {"mode": "single", "engine": "autoresearch"},
-        {"mode": "single", "engine": "meta_harness"},
+        {"mode": "single", "engine": "shinka_evolve"},
     ],
 )
 def test_unavailable_native_recipe_fails_before_building_a_scorer(
@@ -1150,8 +1145,6 @@ def test_unavailable_native_recipe_fails_before_building_a_scorer(
         {"mode": "single", "engine": "gepa"},
         {"mode": "single", "engine": "best_of_n"},
         {"mode": "single", "engine": "autoresearch"},
-        {"mode": "single", "engine": "meta_harness"},
-        {"mode": "single", "engine": "autosaddler"},
     ],
 )
 @pytest.mark.parametrize("cases", [None, _CASES[:1], _CASES])
@@ -1197,7 +1190,6 @@ def test_combined_usage_preserves_distinct_native_model_keys() -> None:
     "strategy",
     [
         {"mode": "auto"},
-        {"mode": "single", "engine": "meta_harness"},
         {"mode": "single", "engine": "autoresearch"},
         {"mode": "single", "engine": "gepa"},
         {"mode": "single", "engine": "best_of_n"},
@@ -1236,7 +1228,7 @@ def test_native_model_controls_are_rejected_for_every_engine(
         validate_blackbox_payload(payload)
 
 
-@pytest.mark.parametrize("strategy", [{"mode": "auto"}, {"mode": "single", "engine": "meta_harness"}])
+@pytest.mark.parametrize("strategy", [{"mode": "auto"}, {"mode": "single", "engine": "autoresearch"}])
 @pytest.mark.parametrize(
     ("declared", "effort", "accepted"),
     [
@@ -1976,7 +1968,7 @@ def test_budget_stop_during_the_final_run_keeps_the_winner_unscored(fake_lm, tmp
 
 @pytest.mark.parametrize(
     "strategy",
-    [{"mode": "auto"}, {"mode": "single", "engine": "meta_harness"}],
+    [{"mode": "auto"}, {"mode": "single", "engine": "autoresearch"}],
 )
 def test_budget_backed_native_run_leaves_its_cost_ceiling_to_the_ledger(
     monkeypatch: pytest.MonkeyPatch, strategy: dict[str, str]
@@ -2007,7 +1999,7 @@ def test_proposer_accepts_any_offered_harness_and_rejects_unlaunchable_ones() ->
     assert request.proposer.harness == "pi"
     assert request.proposer.max_candidates_per_iter == 2
     assert request.proposer.ralph is False
-    assert _payload().proposer.harness == "codex"
+    assert _payload().proposer.harness == "pi"
     custom = _payload(proposer={"harness": "custom", "run_command": "my-agent {prompt_file}"})
     assert custom.proposer.run_command == "my-agent {prompt_file}"
     with pytest.raises(ValueError, match="harness"):
@@ -2561,6 +2553,64 @@ def test_a_repository_run_hands_the_files_proposer_and_its_setup_to_the_native_e
     assert built[0]["repo"]["file_proposer"] is True
     assert built[0]["repo"]["proposer_setup"] == setup
     assert built[0]["repo"]["proposer_mcp"] == servers
+
+
+def test_a_shinka_evolve_repository_run_without_a_proposer_entry_starts(
+    fake_lm: FakeReflectionLM, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The service keeps the snapshot's own flag, so ShinkaEvolve passes its [proposer] entry check (SKY-1090).
+
+    The engine stops at its empty evaluation budget, the first check after the proposer checks.
+
+    Args:
+        fake_lm: Fake reflection model for the run.
+        tmp_path: Log folder for the run.
+        monkeypatch: The options capture.
+    """
+    built: list[dict[str, Any]] = []
+
+    def capture(**options: Any) -> NativeOptions:
+        """Keep the native options and stop the run.
+
+        Args:
+            **options: The options the service builds.
+
+        Raises:
+            _NativeOptionsBuiltError: Always, after it keeps the options.
+        """
+        built.append(options)
+        raise _NativeOptionsBuiltError
+
+    monkeypatch.setattr(service_mod, "NativeOptions", capture)
+    monkeypatch.setattr(service_mod, "native_runtime_unavailable_reason", lambda _runtime, _settings: None)
+    monkeypatch.setattr(service_mod, "gateway_from_settings", lambda _settings: _TEST_GATEWAY)
+    payload = _payload(strategy={"mode": "single", "engine": "shinka_evolve"}, max_cost_cents=100)
+    job = replace(
+        service_mod.job_spec_from_payload(payload),
+        target=BlackboxTarget(kind="repo", repo=BlackboxRepoSource(repository="o/r", editable_paths=["src"])),
+    )
+    with pytest.raises(_NativeOptionsBuiltError):
+        service_mod.run_job(
+            job,
+            _build_scorer(payload.scorer, job_id="job-shinka-repo"),
+            service_mod.legacy_case_splits(list(payload.cases or []), payload.seed),
+            artifact_id="job-shinka-repo",
+            started=time.perf_counter(),
+            progress_callback=None,
+            gepa_log_dir_path=str(tmp_path),
+            repo_snapshot={"chunks": []},
+        )
+    options = NativeOptions(**built[0])
+    assert options.repo is not None
+    assert options.repo["file_proposer"] is False
+    ctx: Any = SimpleNamespace(
+        call_model=lambda *args, **kwargs: None, native_options=options, repo_seed=RepoSeed(tree_id="seed")
+    )
+    engine = shinka_evolve_mod.ShinkaEvolveEngine(python=sys.executable)
+    empty: Any = SimpleNamespace(remaining=0)
+
+    with pytest.raises(BudgetExhaustedError):
+        engine.run(Task(seed_candidate="seed"), empty, ctx)
 
 
 def test_a_run_where_every_case_scores_a_valid_zero_succeeds(

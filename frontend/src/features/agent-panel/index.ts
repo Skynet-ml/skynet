@@ -4,10 +4,7 @@ export { AgentChatPage } from "./components/AgentChatPage";
 export { MinimizedPill } from "./components/MinimizedPill";
 export { ToolCallRow } from "./components/ToolCallRow";
 export { Carousel, CarouselNav } from "./components/Carousel";
-export {
-  GeneralistPanelProvider,
-  useGeneralistPanelStateOptional,
-} from "./hooks/use-panel-state";
+export { GeneralistPanelProvider, useGeneralistPanelStateOptional } from "./hooks/use-panel-state";
 export {
   WizardStateProvider,
   useAgentFieldLock,
@@ -15,21 +12,25 @@ export {
 } from "./hooks/use-wizard-state";
 export { isGeneralistAgentEnabled } from "./lib/feature-flag";
 export { lockedCodeFiles } from "./lib/wizard-write";
+export { pulseKeysAfter } from "./lib/agent-pulse";
 export { turnState, type FileEdit } from "./lib/turn-edits";
 export type { DraftFiles } from "./hooks/use-wizard-state";
-export {
-  SETUP_CHAT_KEY,
-  flushSetupChat,
-  legacySetupChatId,
-  runSetupChatId,
-} from "./lib/screen-agent";
+export { SETUP_CHAT_KEY, legacySetupChatId } from "./lib/screen-agent";
 export {
   CONVERSATION_DELETED_EVENT,
   deleteConversation,
   forkConversation,
+  forkSharedChat,
   getConversation,
+  getSharedChat,
   listConversations,
+  listSharedChats,
+  savePaneTabs,
+  type SharedChat,
+  type SharedChatItem,
 } from "./lib/conversation-api";
+export { sharedChatMediaResolver } from "./lib/chat-media";
+export { readPaneTabs, subscribePaneTabs, takeAdopted } from "./lib/pane-tabs-api";
 export { ConversationList } from "./components/ConversationDrawer";
 export {
   parseWorkspace,

@@ -16,7 +16,7 @@ from ..billing.runtime import UsagePendingError
 from ..billing.signals import BudgetReached
 from ..brand import APP_NAME
 from ..exceptions import InfrastructureInterruptionError, ServiceError
-from ..models.blackbox import BLACKBOX_ENGINE_AUTOSADDLER, BLACKBOX_HARNESS_CODEX, BlackboxProposer
+from ..models.blackbox import BLACKBOX_HARNESS_CODEX
 from ..service_gateway.optimization.blackbox.remote_sandbox import RemoteSandboxRuntime
 from ..service_gateway.optimization.blackbox.repo_tree import REPO_SNAPSHOT_KEY, archive_chunks
 from ..service_gateway.optimization.blackbox.sandbox_contract import CommandResult, SandboxSpec
@@ -88,30 +88,20 @@ def _save_checkpoint(directory: Path, event: dict[str, Any]) -> None:
 def _starts_codex(payload: dict[str, Any]) -> bool:
     """Tell whether the optimizer in this box can start a contained Codex proposer.
 
+    Only an explicit Codex harness counts: the default harness is Pi (SKY-1090).
+
     Args:
         payload: The black-box run payload.
 
     Returns:
-        True for a sandbox proposer on the Codex harness, or for a run of the
-        file's ``[proposer] entry`` whose AutoSaddler sessions outside a
-        checkout fall back to a default Codex agent, outside a setup check.
+        True for a sandbox proposer that names the Codex harness, outside a setup check.
     """
     if "_preflight" in payload:
         return False
     proposer = payload.get("proposer")
     if not isinstance(proposer, dict) or proposer.get("host_cli") is not None:
         return False
-    staged = payload.get(REPO_SNAPSHOT_KEY)
-    strategy = payload.get("strategy") or {}
-    # A run stored before SKY-728 can hold this payload: its AutoSaddler sessions fell back to the default agent (SKY-753).
-    if (
-        isinstance(staged, dict)
-        and staged.get("file_proposer")
-        and (strategy.get("mode", "auto") == "auto" or strategy.get("engine") == BLACKBOX_ENGINE_AUTOSADDLER)
-        and BlackboxProposer().harness == BLACKBOX_HARNESS_CODEX
-    ):
-        return True
-    return proposer.get("harness", BLACKBOX_HARNESS_CODEX) == BLACKBOX_HARNESS_CODEX
+    return proposer.get("harness") == BLACKBOX_HARNESS_CODEX
 
 
 def _guest_failure(result: CommandResult) -> Exception:
@@ -209,8 +199,7 @@ def _require_file_proposer_support(image_protocol: int, snapshot: Any) -> None:
 
     An image before protocol 18 ignores the snapshot's ``file_proposer`` and
     runs the entry as a plain custom command. It skips the setup and
-    ``ASCENT_TASK``, gives AutoSaddler reflect sessions no default agent, and
-    reports no error (SKY-753).
+    ``ASCENT_TASK``, and reports no error (SKY-753).
 
     Args:
         image_protocol: The image's protocol, from :func:`_require_image_protocol`.

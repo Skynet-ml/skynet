@@ -115,7 +115,7 @@ entry = "serve.py:serve"
 - `scorer.metric_code` تابع `score(repo_path, case, output=None)` را تعریف می‌کند. `output` همان چیزی است که `entry` بخش `[run]` برای این مورد برگرداند. زبانهٔ `ascent.toml` مقدار `entry` بخش `[run]` در مخزن نمونه را نشان می‌دهد. `scorer.model` مدلی است که کد و امتیازدهندهٔ شما می‌توانند از طریق دروازهٔ مدل فراخوانی کنند.
 - `strategy.mode` یا `auto` است (پیش‌فرض) یا `single`. با `single`، مقدار `strategy.engine` را روی نام یکی از موتورهای `GET /blackbox/engines` بگذارید.
 - `max_cost_cents` سقف هزینهٔ این اجرا به سنت آمریکاست.
-- `is_private` به‌طور پیش‌فرض `false` است. برای خصوصی نگه داشتن اجرا، آن را `true` کنید.
+- `is_private` به‌طور پیش‌فرض `true` است. برای عمومی کردن اجرا، آن را `false` کنید.
 
 برای قاعده‌های `metric_code`، [معیارها و امتیازدهنده‌ها](/docs/concepts/scorers) را بخوانید.
 

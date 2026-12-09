@@ -1306,7 +1306,7 @@ def test_a_fenced_lane_scorer_stops_the_auto_run(
 class _FailingLaneEngine:
     """An Auto lane fixture that fails before its first step, as an engine that cannot score its seed does."""
 
-    name = "meta_harness"
+    name = "shinka_evolve"
 
     def run(self, task: Task, server: EvalServer, ctx: EngineContext) -> Result:
         """Fail at once.
@@ -1342,7 +1342,7 @@ class _BelowZeroLaneEngine(_LaneEngine):
 
 @pytest.mark.parametrize(
     ("failing", "lane"),
-    [(None, _LaneEngine), ("meta_harness", _LaneEngine), ("meta_harness", _BelowZeroLaneEngine)],
+    [(None, _LaneEngine), ("shinka_evolve", _LaneEngine), ("shinka_evolve", _BelowZeroLaneEngine)],
     ids=["all-lanes", "one-lane-fails", "one-lane-fails-and-the-others-score-below-zero"],
 )
 def test_an_auto_resume_replays_the_plan_the_lanes_and_the_handoff_with_no_new_call(

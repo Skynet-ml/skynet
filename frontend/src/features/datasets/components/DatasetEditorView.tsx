@@ -18,7 +18,7 @@ import {
   Copy,
   Plus,
   Trash,
-  WarningCircle,
+  Warning,
   X,
   XCircle,
 } from "@/shared/ui/icons";
@@ -157,14 +157,39 @@ type HistEntry = { snap: Snap; anchor?: CellRef };
  * Escape restores a cell's pre-edit value, Delete clears the range, and
  * Cmd/Ctrl+C/X/V move TSV through the clipboard (Sheets/Excel-compatible).
  * Datasets can be large, so only one page of rows renders at a time.
+ *
+ * Args:
+ *   datasetId: The dataset to edit. The /datasets/[id]/edit page leaves it
+ *     out and the route's id is used; the chat pane's Data tab passes it.
+ *   onBack: Replaces the back link to /datasets (the Data tab opens its list).
+ *     With it set, the undo keys act only inside the editor, so the chat's
+ *     own text fields keep theirs.
+ *   onEdit: Called once, on the first edit (the Data tab keeps a preview tab).
+ *   onName: Gets the dataset's current name when it loads (the Data tab's label).
  */
-export function DatasetEditorView() {
-  const { id } = useParams<{ id: string }>();
+export function DatasetEditorView({
+  datasetId,
+  onBack,
+  onEdit,
+  onName,
+}: {
+  datasetId?: string;
+  onBack?: () => void;
+  onEdit?: () => void;
+  onName?: (name: string) => void;
+} = {}) {
+  const params = useParams<{ id?: string }>();
+  const id = datasetId ?? params?.id ?? "";
+  const rootRef = React.useRef<HTMLDivElement | null>(null);
+  const onEditRef = React.useRef(onEdit);
+  onEditRef.current = onEdit;
+  const embedded = onBack !== undefined;
   const { data: session, status } = useSession();
   const [state, setState] = React.useState<EditorState>({ mode: "loading" });
   const [page, setPage] = React.useState(0);
   const [saveState, setSaveState] = React.useState<SaveState>("saved");
   const [touched, setTouched] = React.useState(false);
+  const touchedRef = React.useRef(false);
   const [pendingFocus, setPendingFocus] = React.useState<CellRef | null>(null);
   // Two-mode grammar, like Sheets: a cell (or range) is *selected* for
   // navigation and clipboard work, and only the anchor cell ever *edits*.
@@ -212,7 +237,10 @@ export function DatasetEditorView() {
     (typeof window !== "undefined"
       ? new URLSearchParams(window.location.search).get("name")
       : null);
-  const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+  const savedName = summary?.name;
+  React.useEffect(() => {
+    if (savedName) onName?.(savedName);
+  }, [savedName, onName]);
 
   const runSave = React.useCallback(async () => {
     const current = stateRef.current;
@@ -248,6 +276,10 @@ export function DatasetEditorView() {
   }, [id]);
 
   const markDirty = React.useCallback(() => {
+    if (!touchedRef.current) {
+      touchedRef.current = true;
+      onEditRef.current?.();
+    }
     dirtyRef.current = true;
     setTouched(true);
     setSaveState((prev) => (prev === "saving" ? prev : "pending"));
@@ -303,6 +335,14 @@ export function DatasetEditorView() {
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      // In the chat pane the chat's composer shares the window; its undo is its own.
+      if (
+        embedded &&
+        e.target instanceof Node &&
+        e.target !== document.body &&
+        !rootRef.current?.contains(e.target)
+      )
+        return;
       const key = e.key.toLowerCase();
       if (key === "z") {
         e.preventDefault();
@@ -314,7 +354,7 @@ export function DatasetEditorView() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [embedded]);
 
   // A drag-select (or fill-handle drag) can end anywhere on the page, not just
   // over a cell — so the release, and the fill commit, live on the window.
@@ -401,16 +441,22 @@ export function DatasetEditorView() {
   );
 
   if (state.mode === "loading") {
-    return <DatasetEditorSkeleton />;
+    return <DatasetEditorSkeleton datasetId={id} />;
   }
   if (state.mode === "notfound") {
     return (
       <div className="flex min-h-[60dvh] flex-col items-center justify-center gap-4">
         <XCircle className="size-12 text-destructive" />
         <p className="text-lg text-muted-foreground">{msg("datasets.editor.notfound")}</p>
-        <Button asChild variant="outline">
-          <Link href="/datasets">{msg("datasets.editor.back")}</Link>
-        </Button>
+        {onBack ? (
+          <Button variant="outline" onClick={onBack}>
+            {msg("datasets.editor.back")}
+          </Button>
+        ) : (
+          <Button asChild variant="outline">
+            <Link href="/datasets">{msg("datasets.editor.back")}</Link>
+          </Button>
+        )}
       </div>
     );
   }
@@ -874,9 +920,13 @@ export function DatasetEditorView() {
   const blocked = saveState !== "saved" && rows.length === 0;
 
   return (
-    <div className="flex flex-col gap-4 pb-12">
+    <div ref={rootRef} className="flex flex-col gap-4 pb-12">
       <div className="self-start">
-        <BackLink href="/datasets" label={msg("datasets.editor.back")} />
+        {onBack ? (
+          <BackLink onClick={onBack} label={msg("datasets.editor.back")} />
+        ) : (
+          <BackLink href="/datasets" label={msg("datasets.editor.back")} />
+        )}
       </div>
       <div className="flex flex-wrap items-center gap-2 lg:gap-3">
         <div className="min-w-0 flex-1">
@@ -901,12 +951,12 @@ export function DatasetEditorView() {
           >
             {blocked ? (
               <>
-                <WarningCircle className="size-3.5" />
+                <Warning className="size-3.5" />
                 {msg("datasets.editor.autosave_empty")}
               </>
             ) : saveState === "error" ? (
               <>
-                <WarningCircle className="size-3.5" />
+                <XCircle className="size-3.5" />
                 <span className="text-destructive">{msg("datasets.editor.autosave_error")}</span>
                 <RetryIconButton
                   label={msg("shared.agent.regenerate")}
@@ -937,7 +987,7 @@ export function DatasetEditorView() {
                 </Button>
               </TooltipTrigger>
               <TooltipContent>
-                {msg("datasets.editor.undo")} · {isMac ? "⌘Z" : "Ctrl+Z"}
+                {msg("datasets.editor.undo")}
               </TooltipContent>
             </Tooltip>
             <Tooltip>
@@ -953,7 +1003,7 @@ export function DatasetEditorView() {
                 </Button>
               </TooltipTrigger>
               <TooltipContent>
-                {msg("datasets.editor.redo")} · {isMac ? "⌘⇧Z" : "Ctrl+Y"}
+                {msg("datasets.editor.redo")}
               </TooltipContent>
             </Tooltip>
           </div>
@@ -1036,7 +1086,7 @@ export function DatasetEditorView() {
                           aria-label={msg("datasets.editor.delete_column")}
                           className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                         >
-                          <X className="size-3.5" />
+                          <Trash className="size-3.5" />
                         </Button>
                       </div>
                     </TableHead>

@@ -18,10 +18,7 @@ SPEC.loader.exec_module(i18n_sync)
 def test_plural_signature_allows_locale_specific_categories() -> None:
     """Allow translated ICU plurals to add locale-specific selectors."""
     english = "Wait {seconds, plural, one {1 second} other {# seconds}}."
-    russian = (
-        "Подождите {seconds, plural, one {# секунду} few {# секунды} "
-        "many {# секунд} other {# секунды}}."
-    )
+    russian = "Подождите {seconds, plural, one {# секунду} few {# секунды} many {# секунд} other {# секунды}}."
 
     assert i18n_sync._placeholder_signature(english) == i18n_sync._placeholder_signature(russian)
 

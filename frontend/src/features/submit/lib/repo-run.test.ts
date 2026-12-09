@@ -6,6 +6,10 @@ const srcUrl = new URL("../../../", import.meta.url).href;
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    // The real catalog loads React; blackbox-harness.ts only needs a label lookup.
+    if (specifier === "@/shared/lib/messages") {
+      return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent("export const msg = (key) => key;")}` };
+    }
     if (specifier.startsWith("@/")) {
       return { shortCircuit: true, url: new URL(`${specifier.slice(2)}.ts`, srcUrl).href };
     }
@@ -49,7 +53,10 @@ const {
 } = await import("./repo-run.ts");
 const { BYOK_PROVIDERS, litellmProviderForByok } = await import("../../billing/lib/byok.ts");
 const { prepareModelConfig } = await import("./model-config.ts");
-const { HARNESS_DEFAULT_PICK, harnessPickerValue, pickHarness, proposerHeader } = await import("./engine-contract.ts");
+const { HARNESS_DEFAULT_PICK, harnessPickerValue, pickHarness, proposerHeader, usesNativeProposer } = await import(
+  "./engine-contract.ts"
+);
+const { effortHarness, keepHarnessEffort } = await import("../../../shared/lib/blackbox-harness.ts");
 
 const model = { name: "openai/gpt-default", token_source: "managed" as const };
 
@@ -91,12 +98,6 @@ test("a repository run submits its repo, commit, paths and setup command", () =>
   assert.equal(request.scorer.kind, "python");
   assert.equal(request.max_cost_cents, 500);
   assert.equal(request.task_model_config, null);
-});
-
-test("a repository run sends the plan shares it is given, and null without them", () => {
-  const shares = [{ cli: "codex" as const, limit: "weekly", percent: 5 }];
-  assert.deepEqual(repoRunRequest(repoState(), { ...options, planShares: shares })?.plan_shares, shares);
-  assert.equal(repoRunRequest(repoState(), options)?.plan_shares, null);
 });
 
 test("a repository run never sends the retired stop score, also from a clone or a restored setup", () => {
@@ -156,6 +157,25 @@ test("the contract file's proposer sends no agent; a picked agent is sent (SKY-7
   state.optimizer.proposer = pickHarness(state.optimizer.proposer, "pi");
   assert.equal(fileProposerCommand(state.optimizer.proposer, ["bash", "propose.sh"], "autoresearch"), null);
   assert.equal(repoRunRequest(state, options)?.proposer?.harness, "pi");
+});
+
+test("a switch from AutoResearch to GEPA still fits the effort to the picked harness (SKY-1118)", () => {
+  const state = repoState();
+  state.optimizer.choice = "autoresearch";
+  state.optimizer.proposer = pickHarness(state.optimizer.proposer, "opencode_v2");
+  state.optimizer.choice = "gepa";
+  state.optimizer.reflectionModel = { ...model, extra: { reasoning_effort: "xhigh" } };
+  // The same trim ModelsSection applies whenever the engine, harness or model changes.
+  const limiting = effortHarness(
+    { ...state.optimizer.proposer, harness: state.optimizer.proposer.harness ?? "pi" },
+    usesNativeProposer(state.optimizer.choice),
+  );
+  if (limiting) state.optimizer.reflectionModel = keepHarnessEffort(state.optimizer.reflectionModel, limiting);
+
+  const request = repoRunRequest(state, options);
+  assert.ok(request);
+  assert.equal(request.proposer?.harness, "opencode_v2");
+  assert.equal(request.reflection_model_config?.extra?.reasoning_effort, undefined);
 });
 
 test("the harness picker starts empty, so picking Codex sends Codex (SKY-753)", () => {
@@ -552,6 +572,22 @@ test("a saved secret approved for a *.suffix goes to a host under it with that a
   ]);
 });
 
+test("a saved secret approved by a re: entry goes only to a host the regex matches in full", () => {
+  const state = repoState();
+  state.workspace.files = { ...state.workspace.files, "ascent.toml": SERVICES_TOML };
+  state.task.repo = { ...state.task.repo!, secrets: [] };
+  const savedSecrets = [
+    { id: "sec-maps", name: "MAPS_KEY", allowed_hosts: ["api.example.com", "re:[a-z]+\\.googleapis\\.com"] },
+    // A partial match is not enough: the regex must cover the whole host.
+    { id: "sec-search", name: "SEARCH_KEY", allowed_hosts: ["re:search\\.example\\.org"] },
+  ];
+  const request = repoRunRequest(state, { ...options, savedSecrets });
+  assert.ok(request);
+  assert.deepEqual((request.target as { repo: { secrets?: unknown } }).repo.secrets, [
+    { name: "MAPS_KEY", saved_secret_id: "sec-maps", allowed_hosts: ["re:[a-z]+\\.googleapis\\.com"] },
+  ]);
+});
+
 test("a repository run with no saved secret for its services sends only the typed ones", () => {
   const state = repoState();
   state.workspace.files = { ...state.workspace.files, "ascent.toml": SERVICES_TOML };
@@ -588,6 +624,10 @@ test("the task step names what a repository secret still lacks", () => {
     assert.equal(withSecrets([{ ...ok, allowedHosts: wide }]), "submit.v2.repo.issue.secret_hosts", wide);
   }
   assert.equal(withSecrets([{ ...ok, allowedHosts: "https://api.example.com" }]), "submit.v2.repo.issue.secret_hosts");
+  assert.equal(withSecrets([{ ...ok, allowedHosts: "api.example.com re:(eu|us)-api\\.example\\.com" }]), null);
+  for (const regex of ["re:.*", "re:.+", "re:(a+)+\\.example\\.com", "re:api[\\.example\\.com"]) {
+    assert.equal(withSecrets([{ ...ok, allowedHosts: regex }]), "submit.v2.repo.issue.secret_hosts", regex);
+  }
   const hosts = (n: number) => Array.from({ length: n }, (_, i) => `h${i}.example.com`).join(",");
   assert.equal(withSecrets([{ ...ok, allowedHosts: hosts(20) }]), null);
   assert.equal(withSecrets([{ ...ok, allowedHosts: hosts(21) }]), "submit.v2.repo.issue.secret_hosts");
@@ -628,6 +668,7 @@ test("a draft with a blank secret value still gives the metric step its reposito
 
 test("allowed hosts lose every trailing dot, as the server's rstrip does", () => {
   assert.deepEqual(parseAllowedHosts("api.example.com.., *.Example.COM."), ["api.example.com", "*.example.com"]);
+  assert.deepEqual(parseAllowedHosts("re:API\\d{1,3}\\.example\\.com,"), ["re:API\\d{1,3}\\.example\\.com"]);
 });
 
 test("a repository run sends the draft's repository files and omits them when there are none", () => {
@@ -730,7 +771,7 @@ test("the LiteLLM to BYOK map is the exact reverse of the billing bridge", () =>
   assert.deepEqual({ ...LITELLM_TO_BYOK_PROVIDER }, reverse);
 });
 
-test("a local folder run sends provider local with its path, and runs in the local Docker box (SKY-993)", () => {
+test("a local folder run sends provider local with its path, and runs in the box of the local server (SKY-993, SKY-878)", () => {
   const state = repoState();
   state.task.repo = { ...state.task.repo, localPath: " /Users/me/Documents/Skynet/app ", secrets: [] };
   state.optimizer.sandboxProvider = "vercel";
@@ -748,7 +789,8 @@ test("a local folder run sends provider local with its path, and runs in the loc
     },
     setup_command: "npm ci",
   });
-  assert.equal(request.sandbox_provider, "docker");
+  // The local server picks its own box (docker or apple_container, SKY-878).
+  assert.equal(request.sandbox_provider, undefined);
 });
 
 test("a local folder run sends the shell deletes that no draft writes again (SKY-997)", () => {

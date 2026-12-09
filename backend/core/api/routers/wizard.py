@@ -94,7 +94,7 @@ class WizardUpdateRequest(BaseModel):
         default=None,
         description=(
             "Optimizer step: 'auto' or one repository engine id (gepa, best_of_n, autoresearch, "
-            "meta_harness, autosaddler, shinka_evolve). Other ids are rejected (see GET /optimizers)."
+            "shinka_evolve). Other ids are rejected (see GET /optimizers)."
         ),
     )
     primary_model: dict[str, Any] | None = Field(
@@ -115,9 +115,9 @@ class WizardUpdateRequest(BaseModel):
     )
     spending_limit_usd: float | None = Field(
         default=None,
-        gt=0,
+        ge=0,
         le=100_000,
-        description="Total spending limit for the run in US dollars. Send null explicitly to remove the limit.",
+        description="Total spending limit for the run in US dollars. Send 0 to remove the limit.",
     )
 
     run_code: str | None = Field(
@@ -447,11 +447,12 @@ def create_wizard_router() -> APIRouter:
         if "seed" in supplied and supplied["seed"] is not None:
             patch["seed"] = int(supplied["seed"])
 
-        # Unlike the other fields an explicit null is meaningful here (remove
-        # the limit), and the patch carries cents to match ``max_cost_cents``.
+        # 0 removes the limit: the agent's MCP client drops null arguments, so
+        # a null never arrives. An explicit null still removes it for other
+        # callers. The patch carries cents to match ``max_cost_cents``.
         if "spending_limit_usd" in supplied:
             dollars = supplied["spending_limit_usd"]
-            patch["max_cost_cents"] = None if dollars is None else max(1, round(dollars * 100))
+            patch["max_cost_cents"] = None if not dollars else max(1, round(dollars * 100))
 
         return WizardUpdateResponse(wizard_state=patch)
 

@@ -83,9 +83,7 @@ def fresh_program_for_bundle(
         tool_arg_descriptions=bundle.tool_arg_descriptions,
     )
     _apply_tool_name_overrides(isolated_tools, bundle.tool_names)
-    program = RetryingReActV2(
-        seed_signature, tools=isolated_tools, max_iters=bundle.max_iters
-    )
+    program = RetryingReActV2(seed_signature, tools=isolated_tools, max_iters=bundle.max_iters)
     program.load_state(bundle.program_state)
     return program
 
@@ -249,9 +247,7 @@ def _assert_tool_set_matches(
             problems.append(f"unrecorded tools on the live surface {added!r}")
     if problems:
         raise ToolSchemaDriftError(
-            "Tool surface drifted from the optimized snapshot — "
-            + "; ".join(problems)
-            + " — re-record before reload"
+            "Tool surface drifted from the optimized snapshot — " + "; ".join(problems) + " — re-record before reload"
         )
 
 

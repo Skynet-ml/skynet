@@ -13,7 +13,6 @@ import type {
 } from "@/shared/types/api";
 import type { ExperienceLevel } from "@/features/experience";
 import type { ExecutionBudget } from "@/shared/types/execution-budget";
-import type { PlanLimit, PlanRemainder, PlanShare, PlanShareOver } from "./plan-share";
 import {
   optimizersFor,
   resolveOptimizer,
@@ -24,6 +23,7 @@ import {
 } from "@/shared/types/unified-run";
 import type { TokenSourceMode } from "@/features/billing";
 import type { RepoHost, SandboxProviderCatalog } from "@/shared/lib/api";
+import { isSecretHost, MAX_SECRET_HOSTS, parseSecretHosts } from "@/shared/lib/secret-hosts";
 import type { RunFloor } from "./run-floor";
 
 export type WizardStepId = "task" | "inputs" | "optimizer" | "metric";
@@ -100,8 +100,12 @@ export function withLocalFolder(repo: RepoDraft, path: string): RepoDraft {
   return { ...rest, ...env, repository: "", branch: "", commit: "", createdBySkynet: false, localPath: path };
 }
 
-/** The sandbox provider id of the local Docker box, the only box a local folder may run in. */
-export const LOCAL_SANDBOX_PROVIDER = "docker";
+/**
+ * The sandbox providers that run on this computer, the only boxes a local
+ * folder may run in. The local server offers the one it is set to use
+ * (`APP_LOCAL_SANDBOX_PROVIDER`, SKY-878).
+ */
+const LOCAL_SANDBOX_PROVIDERS: readonly string[] = ["docker", "apple_container"];
 
 /**
  * One secret of a repository run (SKY-381 E52). `allowedHosts` is the text the
@@ -170,7 +174,7 @@ export interface OptimizerSlice {
   budget: BlackboxBudget;
   maxCostCents: number | null;
   budgetUncapped: boolean;
-  /** "No limit" came from a This Mac run, not the user, so Remote clears it; unset in an older draft. */
+  /** "No limit" came from a This Mac run's default, not the user, so Remote clears it; unset in an older draft. */
   budgetUncappedForced?: boolean;
   /** The limit had a value once in this setup, so a reload still knows an empty limit was cleared; unset in an older draft. */
   limitSet?: boolean;
@@ -178,10 +182,6 @@ export interface OptimizerSlice {
   shinka: BlackboxShinkaSettings | null;
   /** The sandbox provider the user picked; null (or unset in an older draft) runs on the server default. */
   sandboxProvider?: string | null;
-  /** A This Mac run's share of each CLI plan limit it uses; unset in an older draft. */
-  planShares?: PlanShare[];
-  /** A This Mac run sets no plan share ("No limit"); unset in an older draft means "Limit". */
-  planShareUncapped?: boolean;
 }
 
 export interface WorkspaceSlice {
@@ -280,7 +280,7 @@ export function initialWizardV2State(
     meta: {
       name: "",
       description: "",
-      isPrivate: false,
+      isPrivate: true,
       tokenSource: "managed",
     },
   };
@@ -293,7 +293,17 @@ const hasModel = (config: ModelConfig | null): boolean => Boolean(config?.name.t
  * move on. There is no separate confirm: Continue is the confirmation.
  */
 export function taskIssue(task: TaskSlice): string | null {
-  return repoIssue(task.repo) ?? envClashIssue(task.repo) ?? secretsIssue(task.repo.secrets ?? []);
+  return objectiveIssue(task) ?? repoTaskIssue(task.repo);
+}
+
+/** The issue of an empty or blank Objective: no run starts without one. */
+export function objectiveIssue(task: Pick<TaskSlice, "objective">): string | null {
+  return task.objective.trim() ? null : "submit.v2.task.issue.objective";
+}
+
+/** The task step's issue that the repository card shows: its own fields only. */
+export function repoTaskIssue(repo: RepoDraft): string | null {
+  return repoIssue(repo) ?? envClashIssue(repo) ?? secretsIssue(repo.secrets ?? []);
 }
 
 /** The issue of a local draft whose `.env` clashes are not all picked; no silent default (SKY-994). */
@@ -310,24 +320,17 @@ export function isRepoPath(repository: string, host: RepoHost = "github"): boole
   return (host === "gitlab" ? GITLAB_PATH_PATTERN : REPO_NAME_PATTERN).test(repository);
 }
 const COMMIT_SHA = /^[0-9a-f]{40}$/i;
-// The server's REPO_SECRET_NAME_PATTERN and REPO_SECRET_HOST_PATTERN
-// (backend/core/models/blackbox.py); keep them in step.
+// The server's REPO_SECRET_NAME_PATTERN (backend/core/models/blackbox.py); keep them in step.
 const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
-const SECRET_HOST = /^(\*\.)?[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+$/;
-const MAX_ALLOWED_HOSTS = 20;
 const MAX_SECRET_VALUE = 16384;
 const MAX_SECRETS = 100;
 
 /**
  * The allowed hosts as the server stores them: split on commas or spaces,
- * lower case, without trailing dots, in order, without repeats.
+ * cleaned, in order, without repeats. A `re:` regex entry keeps its case.
  */
 export function parseAllowedHosts(text: string): string[] {
-  const hosts = text
-    .split(/[\s,]+/)
-    .map((host) => host.replace(/\.+$/, "").toLowerCase())
-    .filter(Boolean);
-  return [...new Set(hosts)];
+  return parseSecretHosts(text);
 }
 
 /** What a repository secret still lacks, or null when the server takes it. */
@@ -337,7 +340,7 @@ function secretIssue(secret: RepoSecretDraft): string | null {
   // The server counts code points, not UTF-16 units.
   if ([...secret.value].length > MAX_SECRET_VALUE) return "submit.v2.repo.issue.secret_value_long";
   const hosts = parseAllowedHosts(secret.allowedHosts);
-  if (hosts.length > MAX_ALLOWED_HOSTS || hosts.some((host) => host.length > 253 || !SECRET_HOST.test(host)))
+  if (hosts.length > MAX_SECRET_HOSTS || !hosts.every(isSecretHost))
     return "submit.v2.repo.issue.secret_hosts";
   return null;
 }
@@ -461,9 +464,89 @@ export function agentRepoFields(repo: RepoDraft): {
   };
 }
 
+/** The app's last finished check that Skynet can reach a hosted repository. */
+export interface RepoCheck {
+  /** The `host:owner/name` the check was for (`repoCheckTarget`). */
+  target: string;
+  /**
+   * False only when the host answered that the repository does not exist or
+   * that Skynet may not read it (`repoCheckRefused`).
+   */
+  ok: boolean;
+  /**
+   * True when the check failed with no answer from the host (a rate limit, a
+   * host error, a network drop). The run may go, but nothing verified the repository.
+   */
+  unchecked?: boolean;
+}
+
+/**
+ * Whether a failed repository check is the host's clear answer that the
+ * repository does not exist or that Skynet may not read it. Other failures
+ * leave the repository not checked, so they do not hold the run: an unlinked
+ * GitLab or Bitbucket account (a run reads a public repository with no token,
+ * SKY-568), a rate limit, a host error or a network drop.
+ */
+export function repoCheckRefused(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === "connectors.not_found" || code === "connectors.rejected";
+}
+
+/**
+ * The `host:owner/name` that a hosted draft's check is for, or null when no
+ * check runs: a local folder, or a name that `repoIssue` already holds.
+ */
+export function repoCheckTarget(repo: RepoDraft): string | null {
+  if (isLocalRepo(repo)) return null;
+  const repository = repo.repository.trim();
+  const host = repo.provider ?? "github";
+  return isRepoPath(repository, host) ? `${host}:${repository}` : null;
+}
+
+/**
+ * The issue of a hosted repository whose check is not done or that the host
+ * refused (`repoCheckRefused`), or null when it may run. A run on a repository
+ * that does not exist, or that Skynet's access cannot see, fails only at the
+ * start, so the task step holds. A check of another repository
+ * (`check.target`) is stale and clears nothing.
+ */
+export function repoCheckIssue(repo: RepoDraft, check: RepoCheck | null): string | null {
+  const target = repoCheckTarget(repo);
+  if (!target) return null;
+  if (!check || check.target !== target) return "submit.v2.repo.issue.checking";
+  return check.ok ? null : "submit.v2.repo.issue.unverified";
+}
+
+/**
+ * The repository check as the setup agent reads it. `repo_checked` names the
+ * repository the status is for, so the server sees a status that the agent
+ * made stale by picking another repository in the same turn.
+ */
+export function agentRepoCheckFields(
+  repo: RepoDraft,
+  check: RepoCheck | null,
+): {
+  repo_check: "checking" | "ok" | "unchecked" | "unverified" | undefined;
+  repo_checked: string | undefined;
+} {
+  if (!repoCheckTarget(repo)) return { repo_check: undefined, repo_checked: undefined };
+  const issue = repoCheckIssue(repo, check);
+  return {
+    repo_check:
+      issue === null
+        ? check?.unchecked
+          ? "unchecked"
+          : "ok"
+        : issue === "submit.v2.repo.issue.unverified"
+          ? "unverified"
+          : "checking",
+    repo_checked: repo.repository.trim(),
+  };
+}
+
 /**
  * The sandbox providers a run of this draft may use. A local folder never
- * leaves this computer, so it keeps only the local Docker box.
+ * leaves this computer, so it keeps only the local boxes.
  *
  * Args:
  *   catalog: The provider list of the run's server.
@@ -477,10 +560,9 @@ export function sandboxCatalogForRepo(
   repo: RepoDraft,
 ): SandboxProviderCatalog {
   if (!isLocalRepo(repo)) return catalog;
-  return {
-    providers: catalog.providers.filter((provider) => provider.id === LOCAL_SANDBOX_PROVIDER),
-    default_provider: LOCAL_SANDBOX_PROVIDER,
-  };
+  const providers = catalog.providers.filter((provider) => LOCAL_SANDBOX_PROVIDERS.includes(provider.id));
+  const local = providers.some((provider) => provider.id === catalog.default_provider);
+  return { providers, default_provider: local ? catalog.default_provider : (providers[0]?.id ?? "") };
 }
 
 /** Whether the models a repository run needs are set. */
@@ -681,24 +763,11 @@ export function deleteWorkspaceFile(
     : { files };
 }
 
-/** The patch that takes back the delete of one file, so the run keeps it (SKY-1011). */
-export function restoreWorkspaceFile(
-  ws: Pick<WorkspaceSlice, "files" | "deleted">,
-  path: string,
-): Partial<WorkspaceSlice> | null {
-  if (!ws.deleted?.includes(path)) return null;
-  const deleted = ws.deleted.filter((other) => other !== path);
-  // With no draft left, the next draft records the commit it is read at.
-  return Object.keys(ws.files).length === 0 && deleted.length === 0
-    ? { deleted: undefined, filesBase: undefined }
-    : { deleted: deleted.length ? deleted : undefined };
-}
-
 /**
  * The contract file's proposer command when it is the run's proposer (SKY-771).
  *
- * Only a single AutoResearch or Meta-Harness run gives the file's command to
- * its tool loop; the server refuses it for every other engine (SKY-816).
+ * A single AutoResearch, GEPA, Best-of-N or ShinkaEvolve run gives the file's
+ * command to its harness step. An Auto run takes none until SKY-1097 (Auto lanes).
  *
  * Args:
  *   proposer: The wizard's proposer settings.
@@ -719,7 +788,12 @@ export function fileProposerCommand(
   return proposerCommand;
 }
 
-const FILE_PROPOSER_OPTIMIZERS: ReadonlySet<string> = new Set(["autoresearch", "meta_harness"]);
+const FILE_PROPOSER_OPTIMIZERS: ReadonlySet<string> = new Set([
+  "autoresearch",
+  "gepa",
+  "best_of_n",
+  "shinka_evolve",
+]);
 
 export interface WizardV2Context {
   state: WizardV2State;
@@ -743,6 +817,8 @@ export interface WizardV2Context {
   optimizerCatalogLoading: boolean;
   /** An i18n key or the exact error text. */
   runBlockedReason: string | null;
+  /** The app's last finished check that Skynet can reach the hosted repository (`repoCheckIssue`). */
+  repoCheck: RepoCheck | null;
   /**
    * The command that the run's ascent.toml names in `[metric] entry`, from
    * the server's contract check; null for a Python entry, no entry, or no
@@ -767,24 +843,17 @@ export interface WizardV2Context {
   tokenSource: TokenSourceMode;
   maxCostCents: number | null;
   setMaxCostCents(v: number | null): void;
+  /** Set the limit without counting it as an edit: the card's default fill. */
+  fillMaxCostCents?(v: number | null): void;
   budgetUncapped: boolean;
   setBudgetUncapped(v: boolean): void;
   /** The account balance that funds the run, in cents; null while it has not loaded. */
   balanceCents: number | null;
-  /** The run runs on This Mac, so its budget is a share of the CLI plans, not money. */
-  planBudget: boolean;
-  /** The plan limits the run's models use, in display order. */
-  planLimits: readonly PlanLimit[];
-  /** The run's share of each limit in `planLimits`. */
-  planShares: readonly PlanShare[];
-  setPlanShares(shares: readonly PlanShare[]): void;
-  /** What each limit has left, from the CLI reading; a limit with no reading is left out. */
-  planRemainders: readonly PlanRemainder[];
-  /** The user picked "No limit" for the plan share. */
-  planShareUncapped: boolean;
-  setPlanShareUncapped(v: boolean): void;
-  /** The first share above its limit's remainder, while the run has a plan limit; else null. */
-  planShareOver: PlanShareOver | null;
+  /**
+   * The run runs on This Mac. Its limit is the API value of its model calls:
+   * the user's own plan pays, so Skynet charges nothing and checks no balance.
+   */
+  localRun: boolean;
   /** Guided users get the plainer `<key>.guided` copy where it exists. */
   guided: boolean;
 }

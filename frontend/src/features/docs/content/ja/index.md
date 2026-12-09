@@ -18,7 +18,7 @@ Skynet は、すでにお持ちのコード、または Skynet が書くコー�
 
 ## 1 つのプロダクト、多数のエンジン
 
-**Auto** はすべての実行の既定です。GEPA、AutoResearch、Meta-Harness、AutoSaddler、ShinkaEvolve を試し、その後、最も良いバージョンから GEPA を続けます。エンジンを 1 つ選ぶこともできます。GEPA、Best-of-N、AutoResearch、Meta-Harness、AutoSaddler、ShinkaEvolve のいずれかです。[最適化の仕組み](/docs/concepts/optimization) と [エンジン](/docs/concepts/engines) を参照してください。
+**Auto** はすべての実行の既定です。GEPA、AutoResearch、ShinkaEvolve を試し、その後、最も良いバージョンから GEPA を続けます。エンジンを 1 つ選ぶこともできます。GEPA、Best-of-N、AutoResearch、ShinkaEvolve のいずれかです。[最適化の仕組み](/docs/concepts/optimization) と [エンジン](/docs/concepts/engines) を参照してください。
 
 ## 実行の流れ
 

@@ -1753,6 +1753,22 @@ export function createCheckoutSession(purchase: { packId: string } | { cents: nu
   });
 }
 
+/**
+ * Start an in-app Stripe Embedded Checkout for a top-up. The desktop app shows the card form
+ * itself; the purchase belongs to the web account, so a local call goes to the hosted API.
+ */
+export function createEmbeddedCheckout(purchase: { packId: string } | { cents: number }) {
+  return accountRequest<{ client_secret: string; publishable_key: string }>(
+    "/billing/embedded-checkout",
+    {
+      method: "POST",
+      body: JSON.stringify(
+        "packId" in purchase ? { pack_id: purchase.packId } : { cents: purchase.cents },
+      ),
+    },
+  );
+}
+
 /** One stored BYOK provider connection as the backend reports it — masked, never the secret. */
 export interface ProviderKeyResponse {
   id: string;
@@ -2261,7 +2277,10 @@ export interface CreatedGithubRepository {
 }
 
 /** Create a repository in the linked host account and push its first commit. */
-export function createGithubRepository(body: CreateGithubRepositoryRequest, host: RepoHost = "github") {
+export function createGithubRepository(
+  body: CreateGithubRepositoryRequest,
+  host: RepoHost = "github",
+) {
   return request<CreatedGithubRepository>(`/connectors/${host}/repos`, {
     method: "POST",
     body: JSON.stringify(body),
@@ -3047,7 +3066,7 @@ export function listDatasets() {
 
 /** Fetch one saved dataset's rows and saved column schema (viewer+). */
 export function getDatasetRows(datasetId: string) {
-  return request<DatasetRowsResponse>(`/datasets/library/${datasetId}/rows`);
+  return request<DatasetRowsResponse>(`/datasets/library/${encodeURIComponent(datasetId)}/rows`);
 }
 
 /** Save rows as a new library entry the caller owns. */
@@ -3072,7 +3091,7 @@ export function editDatasetRows(
   columnSchema?: DatasetColumnSchema,
 ) {
   return changesStorage(
-    request<DatasetSummary>(`/datasets/library/${datasetId}/rows`, {
+    request<DatasetSummary>(`/datasets/library/${encodeURIComponent(datasetId)}/rows`, {
       method: "PUT",
       body: JSON.stringify({ rows, column_schema: columnSchema }),
     }),
@@ -3082,7 +3101,7 @@ export function editDatasetRows(
 /** Clone a dataset shared with the caller into their own library (viewer+). */
 export function cloneDataset(datasetId: string) {
   return changesStorage(
-    request<SaveDatasetResponse>(`/datasets/library/${datasetId}/clone`, {
+    request<SaveDatasetResponse>(`/datasets/library/${encodeURIComponent(datasetId)}/clone`, {
       method: "POST",
     }),
   );
@@ -3143,7 +3162,7 @@ export function deleteStagedUpload(stagedId: string) {
 
 /** Rename a saved dataset (owner only). */
 export function renameDataset(datasetId: string, name: string) {
-  return request<DatasetSummary>(`/datasets/library/${datasetId}`, {
+  return request<DatasetSummary>(`/datasets/library/${encodeURIComponent(datasetId)}`, {
     method: "PATCH",
     body: JSON.stringify({ name }),
   });
@@ -3152,7 +3171,7 @@ export function renameDataset(datasetId: string, name: string) {
 /** Delete a saved dataset and its bytes (owner only). */
 export function deleteDataset(datasetId: string) {
   return changesStorage(
-    request<{ deleted: boolean }>(`/datasets/library/${datasetId}`, {
+    request<{ deleted: boolean }>(`/datasets/library/${encodeURIComponent(datasetId)}`, {
       method: "DELETE",
     }),
   );
@@ -3160,12 +3179,12 @@ export function deleteDataset(datasetId: string) {
 
 /** List the runs the caller can see that were submitted from a dataset. */
 export function listDatasetOptimizations(datasetId: string) {
-  return request<DatasetOptimizationsResponse>(`/datasets/library/${datasetId}/optimizations`);
+  return request<DatasetOptimizationsResponse>(`/datasets/library/${encodeURIComponent(datasetId)}/optimizations`);
 }
 
 /** Fetch the current sharing config (general access + members) for a dataset. */
 export function getDatasetSharing(datasetId: string) {
-  return request<DatasetSharingState>(`/datasets/library/${datasetId}/sharing`);
+  return request<DatasetSharingState>(`/datasets/library/${encodeURIComponent(datasetId)}/sharing`);
 }
 
 /** Set the dataset link policy (general access + optional anyone-link role). */
@@ -3173,7 +3192,7 @@ export function putDatasetSharing(
   datasetId: string,
   body: { general_access: GeneralAccess; general_role?: LinkRole },
 ) {
-  return request<DatasetSharingState>(`/datasets/library/${datasetId}/sharing`, {
+  return request<DatasetSharingState>(`/datasets/library/${encodeURIComponent(datasetId)}/sharing`, {
     method: "PUT",
     body: JSON.stringify(body),
   });
@@ -3184,7 +3203,7 @@ export function addDatasetShareMember(
   datasetId: string,
   body: { username: string; role: MemberRole },
 ) {
-  return request<DatasetSharingState>(`/datasets/library/${datasetId}/sharing/members`, {
+  return request<DatasetSharingState>(`/datasets/library/${encodeURIComponent(datasetId)}/sharing/members`, {
     method: "POST",
     body: JSON.stringify(body),
   });
@@ -3197,7 +3216,7 @@ export function updateDatasetShareMember(
   body: { role: MemberRole },
 ) {
   return request<DatasetSharingState>(
-    `/datasets/library/${datasetId}/sharing/members/${encodeURIComponent(username)}`,
+    `/datasets/library/${encodeURIComponent(datasetId)}/sharing/members/${encodeURIComponent(username)}`,
     { method: "PATCH", body: JSON.stringify(body) },
   );
 }
@@ -3205,14 +3224,63 @@ export function updateDatasetShareMember(
 /** Remove a member's grant from a dataset. */
 export function removeDatasetShareMember(datasetId: string, username: string) {
   return request<DatasetSharingState>(
-    `/datasets/library/${datasetId}/sharing/members/${encodeURIComponent(username)}`,
+    `/datasets/library/${encodeURIComponent(datasetId)}/sharing/members/${encodeURIComponent(username)}`,
     { method: "DELETE" },
   );
 }
 
 /** Transfer dataset ownership to an existing member (owner-only). */
 export function transferDatasetOwnership(datasetId: string, username: string) {
-  return request<DatasetSharingState>(`/datasets/library/${datasetId}/sharing/transfer`, {
+  return request<DatasetSharingState>(`/datasets/library/${encodeURIComponent(datasetId)}/sharing/transfer`, {
+    method: "POST",
+    body: JSON.stringify({ username }),
+  });
+}
+
+/** The owner's view of an agent chat's sharing, from ``/agent/conversations/{id}/sharing``. */
+export type ChatSharingState = DatasetSharingState;
+
+function chatSharingPath(conversationId: string, suffix = ""): string {
+  return `/agent/conversations/${encodeURIComponent(conversationId)}/sharing${suffix}`;
+}
+
+export function getChatSharing(conversationId: string) {
+  return request<ChatSharingState>(chatSharingPath(conversationId));
+}
+
+export function putChatSharing(
+  conversationId: string,
+  body: { general_access: GeneralAccess; general_role?: LinkRole },
+) {
+  return request<ChatSharingState>(chatSharingPath(conversationId), {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
+}
+
+export function addChatShareMember(conversationId: string, body: { username: string; role: MemberRole }) {
+  return request<ChatSharingState>(chatSharingPath(conversationId, "/members"), {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function updateChatShareMember(conversationId: string, username: string, body: { role: MemberRole }) {
+  return request<ChatSharingState>(
+    chatSharingPath(conversationId, `/members/${encodeURIComponent(username)}`),
+    { method: "PATCH", body: JSON.stringify(body) },
+  );
+}
+
+export function removeChatShareMember(conversationId: string, username: string) {
+  return request<ChatSharingState>(
+    chatSharingPath(conversationId, `/members/${encodeURIComponent(username)}`),
+    { method: "DELETE" },
+  );
+}
+
+export function transferChatOwnership(conversationId: string, username: string) {
+  return request<ChatSharingState>(chatSharingPath(conversationId, "/transfer"), {
     method: "POST",
     body: JSON.stringify({ username }),
   });
@@ -3481,7 +3549,7 @@ export function getStagedDataset(stagedDatasetId: string) {
   return request<StagedDatasetResponse>(`/datasets/staged/${encodeURIComponent(stagedDatasetId)}`);
 }
 
-/** The account's one left setup as the server keeps it; the chat travels apart from the keys. */
+/** A chat's setup draft as the server keeps it. */
 export interface ServerSetupDraft {
   left_at: number;
   values: Record<string, string>;
@@ -3489,7 +3557,7 @@ export interface ServerSetupDraft {
   staged_dataset_id: string | null;
 }
 
-/** The account's draft slot: a save or delete changes it only from its current revision. */
+/** A chat's draft slot: a save or delete changes it only from its current revision. */
 export interface ServerSetupDraftSlot {
   revision: number;
   /** False when the call named a revision that was no longer current. */
@@ -3500,29 +3568,44 @@ export interface ServerSetupDraftSlot {
   seq?: number | null;
 }
 
-/** The page and count of a save; a browser copy sent again also names the revision it builds on. */
-export interface SetupDraftSaveMark {
-  writer?: string;
-  seq?: number;
-  copyBase?: number;
+/** The edit lease on a chat's setup draft after a lock call. */
+export interface SetupDraftLock {
+  /** The calling page holds the lease now. */
+  held: boolean;
+  holder: string | null;
+  /** An agent turn holds the lease. */
+  agent: boolean;
+  expires_at: string | null;
 }
 
-/** The caller's left setup calls, in the shape the setup draft sync takes. */
+/** The page and count of a save; the page id is also its edit lease id. */
+export interface SetupDraftSaveMark {
+  writer: string;
+  seq: number;
+}
+
+/** The setup draft calls of one chat (SKY-1148). */
 export const setupDraftApi = {
-  get: (signal?: AbortSignal) => request<ServerSetupDraftSlot>("/wizard/setup-draft", { signal }),
+  get: (conversationId: string, signal?: AbortSignal) =>
+    request<ServerSetupDraftSlot>(
+      `/wizard/setup-draft?${new URLSearchParams({ conversation_id: conversationId })}`,
+      { signal },
+    ),
   put: (
+    conversationId: string,
     draft: ServerSetupDraft,
     baseRevision: number,
+    mark: SetupDraftSaveMark,
     keepalive = false,
     signal?: AbortSignal,
-    mark: SetupDraftSaveMark = {},
   ) => {
-    const params = new URLSearchParams({ base_revision: String(baseRevision) });
-    if (mark.writer !== undefined && mark.seq !== undefined) {
-      params.set("writer", mark.writer);
-      params.set("seq", String(mark.seq));
-    }
-    if (mark.copyBase !== undefined) params.set("copy_base", String(mark.copyBase));
+    const params = new URLSearchParams({
+      conversation_id: conversationId,
+      base_revision: String(baseRevision),
+      writer: mark.writer,
+      seq: String(mark.seq),
+    });
+    // keepalive lets the save of a closing page land.
     return request<ServerSetupDraftSlot>(`/wizard/setup-draft?${params}`, {
       method: "PUT",
       body: JSON.stringify(draft),
@@ -3530,9 +3613,21 @@ export const setupDraftApi = {
       signal,
     });
   },
-  delete: (revision: number, signal?: AbortSignal) =>
-    request<ServerSetupDraftSlot>(`/wizard/setup-draft?revision=${revision}`, {
+  delete: (conversationId: string, revision: number, writer: string, signal?: AbortSignal) => {
+    const params = new URLSearchParams({
+      conversation_id: conversationId,
+      revision: String(revision),
+      writer,
+    });
+    return request<ServerSetupDraftSlot>(`/wizard/setup-draft?${params}`, {
       method: "DELETE",
+      signal,
+    });
+  },
+  lock: (conversationId: string, writer: string, takeOver = false, signal?: AbortSignal) =>
+    request<SetupDraftLock>("/wizard/setup-draft/lock", {
+      method: "POST",
+      body: JSON.stringify({ conversation_id: conversationId, writer, take_over: takeOver }),
       signal,
     }),
 };

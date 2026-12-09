@@ -14,6 +14,21 @@ IMAGE_CONTEXT_ATTRIBUTE_HASHES=()
 IMAGE_KEY_BUILD_FLAGS=()
 IMAGE_KEY_BUILD_DRIVER=""
 
+# GNU stat takes -c; macOS (BSD) stat takes -f. Local deploys run on macOS.
+# BSD %Lp drops the setuid, setgid and sticky bits, so read the full octal
+# mode and mask it: the output then equals GNU %a for every mode, and the
+# mode check rejects the same trees on both systems. The flavor is probed
+# once so a real stat error is never hidden or replaced by a misleading one.
+if stat -c %a -- / >/dev/null 2>&1; then
+  _file_mode() { stat -c %a -- "$1"; }
+else
+  _file_mode() {
+    local mode
+    mode="$(stat -f %p -- "$1")" || return 1
+    printf '%o\n' "$((0$mode & 07777))"
+  }
+fi
+
 _clear_image_inputs() {
   IMAGE_KEY_TREE=""
   IMAGE_BUILD_CONTEXT_ARGS=()
@@ -129,7 +144,7 @@ _check_context_modes() {
   if ((status == 0)); then
     while IFS= read -r -d '' path; do
       [[ ! -L "$path" ]] || continue
-      mode="$(stat -c %a -- "$path")" || {
+      mode="$(_file_mode "$path")" || {
         status=1
         break
       }

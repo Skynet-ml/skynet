@@ -41,6 +41,7 @@ const {
   backRequest,
   opensSetup,
   handedOverSetupChat,
+  reachedReturnScreen,
 } = await import("./screen-agent.ts");
 const { SteerQueue } = await import("../../../shared/ui/agent/steer-queue.ts");
 
@@ -107,15 +108,23 @@ test("the setup chat takes the server's id from its first saved turn", () => {
   assert.equal(adoptedSetupChatId(null, "c1", true), null);
   const kept: (string | null)[] = [];
   const seen: string[] = [];
+  const adopted: string[] = [];
+  const shownChatRef = { current: null as string | null };
   const meta = expression(panel, "handleConversationMeta", {
     store: { upsertFromMeta: () => {}, setActiveId: () => {}, markSeen: (id: string) => seen.push(id) },
     setupChatRef: { current: "setup-1" }, adoptedSetupChatId, keepSetupChat: (id: string | null) => kept.push(id),
     draftWorkspaceRef: { current: null }, setDraftWorkspace: () => {}, setWorkspaceOverride: () => {},
+    shownChatRef, adoptPaneTabs: (id: string) => adopted.push(id),
   });
   meta("c1", "Title", { isActive: true, conversationId: "c1" });
   meta("c2", "Other", { isActive: false, conversationId: "c2" });
   assert.deepEqual(kept, ["c1"]);
   assert.deepEqual(seen, ["c1"]);
+  // Only a blank chat on screen hands its pane tabs to the new chat (SKY-1150).
+  assert.deepEqual(adopted, ["c1"]);
+  shownChatRef.current = "c1";
+  meta("c1", "Title", { isActive: true, conversationId: "c1" });
+  assert.deepEqual(adopted, ["c1"]);
 });
 
 test("only a setup chat with a server id counts as saved", () => {
@@ -461,11 +470,14 @@ test("a setup chat turn the server refuses as not found moves the chat to a new 
 });
 
 test("only a 404 marks a conversation as gone", async () => {
+  const noted: unknown[][] = [];
   const load = (respond: () => Promise<any>) =>
     expression(conversationApi, "loadConversation", {
       parseSourceKey: (id: string) => ({ source: "local", id }), hostedRunsAvailable: () => true,
       apiUrl: () => "", apiBase: () => "", fetchWithAuthRetry: respond,
       toSummary: (raw: any) => ({ id: raw.id }), toMessage: (m: unknown) => m,
+      notePaneTabs: (...args: unknown[]) => noted.push(args),
+      paneTabsLoadMark: () => "mark",
     })("c1");
   assert.deepEqual(await load(async () => ({ ok: false, status: 404 })), { detail: null, missing: true });
   assert.deepEqual(await load(async () => ({ ok: false, status: 502 })), { detail: null, missing: false });
@@ -474,11 +486,12 @@ test("only a 404 marks a conversation as gone", async () => {
     await load(async () => ({ ok: true, status: 200, json: async () => ({ id: "c1", messages: server }) })),
     { detail: { id: "c1", messages: server }, missing: false },
   );
+  // Only a load that answers notes the chat's pane tabs (SKY-1150).
+  assert.deepEqual(noted, [["c1", undefined, "mark"]]);
 });
 
 function keepWith(
   setItem: (k: string, v: string) => void,
-  events: string[] = [],
   messages: unknown[] = [{ role: "user", content: "q" }],
   writeBefore: Record<string, Record<string, unknown>> = {},
 ) {
@@ -487,26 +500,18 @@ function keepWith(
     setupChatRef: { current: null }, kickedScreensRef: { current: new Set(["brief", "source"]) },
     kickoffTurnRef: { current: { screen: "source", from: 2, started: true } },
     setupMessagesRef: { current: messages }, SETUP_CHAT_KEY, encodeSetupChat,
-    storedKickedScreens, SETUP_CHAT_KEPT_EVENT: "chat-kept", setupChatLedger,
+    storedKickedScreens, setupChatLedger,
     writeBeforeRef: { current: writeBefore },
     window: {
       sessionStorage: {
         setItem: (k: string, v: string) => { setItem(k, v); stored.set(k, v); },
         removeItem: (k: string) => stored.delete(k),
       },
-      dispatchEvent: (e: Event) => events.push(e.type),
     },
   });
   keep("setup-1");
   return decodeSetupChat(stored.get(SETUP_CHAT_KEY) ?? null);
 }
-
-test("each kept chat copy signals the wizard to save, even when storage fails", () => {
-  const events: string[] = [];
-  keepWith(() => {}, events);
-  keepWith(() => { throw new Error("QuotaExceededError"); }, events);
-  assert.deepEqual(events, ["chat-kept", "chat-kept"]);
-});
 
 test("the tab's copy leaves out a screen whose kickoff still runs", () => {
   assert.deepEqual(keepWith(() => {}), {
@@ -525,14 +530,14 @@ test("a copy too large for storage keeps its id and started screens without mess
 test("the tab's copy keeps each turn's before-state, and a copy too large for storage drops it", () => {
   const messages = [{ role: "assistant", content: "", toolCalls: [{ id: "t1", name: "edit" }] }];
   const writeBefore = { t1: { run_code: "old" }, gone: { run_code: "x" } };
-  assert.deepEqual(keepWith(() => {}, [], messages, writeBefore)?.ledger, {
+  assert.deepEqual(keepWith(() => {}, messages, writeBefore)?.ledger, {
     t1: { run_code: "old" },
   });
   let calls = 0;
   const full = () => {
     if (calls++ === 0) throw new Error("QuotaExceededError");
   };
-  assert.equal(keepWith(full, [], messages, writeBefore)?.ledger, undefined);
+  assert.equal(keepWith(full, messages, writeBefore)?.ledger, undefined);
 });
 
 test("a copy that cannot be stored at all leaves no older copy", () => {
@@ -546,11 +551,10 @@ test("a restored setup with no chat copy sends no kickoff on its screen, now or 
   const keep = expression(panel, "keepSetupChat", {
     setupChatRef: { current: null }, kickedScreensRef: { current: new Set(start.kicked) },
     kickoffTurnRef: { current: null }, setupMessagesRef: { current: [] }, SETUP_CHAT_KEY, encodeSetupChat,
-    storedKickedScreens, SETUP_CHAT_KEPT_EVENT: "chat-kept", setupChatLedger,
+    storedKickedScreens, setupChatLedger,
     writeBeforeRef: { current: {} },
     window: {
       sessionStorage: { setItem: (k: string, v: string) => stored.set(k, v), removeItem: () => {} },
-      dispatchEvent: () => true,
     },
   });
   keep("setup-1");
@@ -570,84 +574,27 @@ test("the panel starts a new setup chat through newSetupChatStart", () => {
   assert.ok(text.indexOf("kickedScreensRef.current = new Set(start.kicked);") < text.indexOf("void openSetupChat(null, start.kickoff ? shownScreen : null);"));
 });
 
-function runKeep(submitted = false) {
-  const session = new Map<string, string>();
-  const order: string[] = [];
-  const saves: { values: Record<string, string>; keepalive: boolean }[] = [];
-  const keep = expression(wizard, "keep", {
-    leftStateRef: { current: { answers: 1 } }, submittedRef: { current: submitted }, accountId: "a",
-    clearSetupDraft: () => order.push("clear"),
-    setupDraftOf: () => {
-      order.push("read");
-      return { account: "a", leftAt: 1, values: { wizard: "answers", [SETUP_CHAT_KEY]: session.get(SETUP_CHAT_KEY) } };
-    },
-    flushSetupChat: () => { order.push("flush"); session.set(SETUP_CHAT_KEY, "chat"); },
-    saveSetupDraft: (draft: { values: Record<string, string> }, _api: unknown, keepalive: boolean) => {
-      order.push("save");
-      saves.push({ values: { ...draft.values }, keepalive });
-    },
-    setupDraftApi: {},
-  });
-  keep();
-  return { order, saves };
-}
-
-test("the wizard writes the chat copy before it reads it into the draft", () => {
-  const { order, saves } = runKeep();
-  assert.deepEqual(order, ["flush", "read", "save"]);
-  assert.deepEqual(saves, [{ values: { wizard: "answers", [SETUP_CHAT_KEY]: "chat" }, keepalive: true }]);
-});
-
-test("a submitted setup leaves no draft behind", () => {
-  const { order, saves } = runKeep(true);
-  assert.deepEqual(order, ["flush", "clear"]);
-  assert.deepEqual(saves, []);
+test("the wizard keeps its setup on the server only, under the chat's id", () => {
   const text = source(wizard);
-  assert.match(text, /submittedRef\.current = true;\n\s+void deleteSetupDraft\(accountId, setupDraftApi\);/);
-});
-
-test("Start new deletes the server draft", () => {
-  const offer = source("src/features/submit/lib/setup-offer.ts");
-  assert.match(offer, /function discardSetupOffer\(account: string, offer: SetupDraft\): void \{\n\s+void deleteSetupDraft\(account, setupDraftApi\);/);
-  const entry = source("src/features/submit/components/SubmitEntry.tsx");
-  assert.match(entry, /onStartNew=\{\(\) => \{\n\s+discardSetupOffer\(accountId, offer\);/);
-  const newOptimization = source("src/features/submit/hooks/use-new-optimization.tsx");
-  assert.match(newOptimization, /onStartNew=\{\(\) => \{\n\s+discardSetupOffer\(offer\.account, offer\.draft\);/);
-});
-
-test("a draft this build cannot read stays on the server and is not offered", () => {
-  const text = source("src/features/submit/lib/setup-offer.ts");
-  assert.match(text, /if \(draft && !usable\) clearSetupDraft\(\);/);
-  assert.equal(text.match(/discardSetupOffer\(/g)?.length, 1);
-  assert.equal(text.match(/deleteSetupDraft\(/g)?.length, 1);
-});
-
-function runSave(state: { empty: boolean }, submitted: boolean, saved: boolean) {
-  const calls: string[] = [];
-  const save = expression(wizard, "saveLeftSetup", {
-    setupDraftOf: (_a: string, st: { empty: boolean }) => (st.empty ? null : { account: "a", leftAt: 1, values: {} }),
-    saveSetupDraft: () => calls.push("save"),
-    deleteSetupDraft: (account: string) => calls.push(`delete ${account}`),
-    setupDraftApi: {},
-  });
-  const savedRef = { current: saved };
-  save("a", state, { current: submitted }, savedRef);
-  return { calls, saved: savedRef.current };
-}
-
-test("a paused setup saves, and an emptied setup this page saved leaves the server once", () => {
-  assert.deepEqual(runSave({ empty: false }, false, false), { calls: ["save"], saved: true });
-  assert.deepEqual(runSave({ empty: true }, false, true), { calls: ["delete a"], saved: false });
-  assert.deepEqual(runSave({ empty: true }, false, false), { calls: [], saved: false });
-  assert.deepEqual(runSave({ empty: false }, true, true), { calls: [], saved: true });
-});
-
-test("a chat-only turn and an agent submit reach the open wizard", () => {
-  const text = source(wizard);
-  assert.match(text, /window\.addEventListener\(SETUP_CHAT_KEPT_EVENT, chatKept\);/);
-  assert.match(text, /saveLeftSetup\(accountId, leftStateRef\.current, submittedRef, savedDraftRef\)/);
-  assert.match(text, /const agentSubmitted = \(\) => \{\n\s+submittedRef\.current = true;/);
+  assert.doesNotMatch(text, /sessionStorage\.setItem\(\s*WIZARD_SESSION_KEY/);
+  assert.doesNotMatch(text, /writeSetupDraft|saveSetupDraft|SETUP_CHAT_KEPT_EVENT/);
+  assert.match(text, /useChatDraft\(\{\n\s+server: setupDraftApi,\n\s+conversationId,\n\s+accountId,/);
+  assert.match(text, /const chatId = runOn === "local" \? conversationId : null;/);
+  assert.match(text, /const agentSubmitted = \(event: Event\) => \{\n/);
+  assert.match(
+    text,
+    /detail\?\.conversationId !== conversationId\) return;\n\s+submittedRef\.current = true;/,
+  );
   assert.match(text, /window\.addEventListener\(SETUP_SUBMITTED_EVENT, agentSubmitted\);/);
+});
+
+test("the chat's IDE edits wait while the setup draft cannot save", () => {
+  const page = source("src/app/chat/page.tsx");
+  assert.match(page, /readOnly=\{draftReadOnly\(draft\)\}/);
+  const ide = source("src/features/submit/agentic-ide/AgenticIde.tsx");
+  assert.match(ide, /const locked = busy \|\| readOnly;/);
+  assert.match(ide, /readOnly=\{locked\}\n\s+onEdit=\{editFile\}/);
+  assert.equal((ide.match(/if \(locked\) return/g) ?? []).length, 3, "every IDE write checks the lock");
 });
 
 test("an agent submit signals the account before it leaves the page", () => {
@@ -663,23 +610,203 @@ test("an agent submit signals the account before it leaves the page", () => {
     SUBMIT_SPLASH_HOLD_MS: 0, router: { push: () => order.push("route") }, splashTimersRef: { current: [] },
     wizardCtx: null,
   });
-  start("job-1");
+  start("job-1", "chat-a");
   assert.deepEqual(order, ["signal", "timer"]);
   assert.equal(events[0].type, "setup-submitted");
-  assert.deepEqual((events[0] as CustomEvent).detail, { account: "alice" });
+  assert.deepEqual((events[0] as CustomEvent).detail, {
+    account: "alice",
+    conversationId: "chat-a",
+  });
 });
 
-test("the root deletes the left setup the agent submits", () => {
-  const file = "src/features/submit/components/PreflightNotifications.tsx";
-  const deleted: string[] = [];
-  const forget = expression(file, "forgetSubmittedSetup", {
-    deleteSetupDraft: (account: string) => deleted.push(account), setupDraftApi: {},
+test("an event for another chat must leave this chat's draft and saves alone", () => {
+  const submittedRef = { current: false };
+  const removed: unknown[] = [];
+  const agentSubmitted = expression(wizard, "agentSubmitted", {
+    conversationId: "chat-b",
+    submittedRef,
+    forgetWizardSession: () => {},
+    removeDraft: (...args: unknown[]) => removed.push(args),
   });
-  forget(new CustomEvent("setup-submitted", { detail: { account: "alice" } }));
-  forget(new CustomEvent("setup-submitted", { detail: { account: null } }));
-  forget(new Event("setup-submitted"));
-  assert.deepEqual(deleted, ["alice"]);
-  assert.match(source(file), /window\.addEventListener\(SETUP_SUBMITTED_EVENT, forgetSubmittedSetup\);/);
+  const event = (conversationId: string) =>
+    ({ detail: { account: "alice", conversationId } }) as unknown as Event;
+  agentSubmitted(event("chat-a"));
+  assert.equal(submittedRef.current, false);
+  assert.equal(removed.length, 0);
+  agentSubmitted(event("chat-b"));
+  assert.equal(submittedRef.current, true);
+  assert.equal(removed.length, 1);
+});
+
+test("the root deletes the draft of the chat that the agent submits, by its chat id", () => {
+  const calls: unknown[][] = [];
+  const forget = expression(
+    "src/features/submit/components/PreflightNotifications.tsx",
+    "forgetSubmittedSetup",
+    {
+      setupDraftApi: "api",
+      removeAgentLaunchedDraft: (...args: unknown[]) => calls.push(args),
+    },
+  );
+  const event = (detail: unknown) => ({ detail }) as unknown as Event;
+  forget(event({ account: "alice", conversationId: null }));
+  forget(event({ conversationId: "chat-a" }));
+  assert.deepEqual(calls, []);
+  forget(event({ account: "alice", conversationId: "chat-a" }));
+  assert.deepEqual(calls, [["api", "chat-a", "alice"]]);
+  const root = source("src/features/submit/components/PreflightNotifications.tsx");
+  assert.match(root, /window\.addEventListener\(SETUP_SUBMITTED_EVENT, forgetSubmittedSetup\);/);
+});
+
+/** Run the wizard's submit with a given prepareLaunch answer. */
+async function submitWith(ready: string) {
+  const toasts: string[] = [];
+  let held: string | null = null;
+  const submit = expression(wizard, "submit", {
+    submittingRef: { current: false },
+    busy: false,
+    heldLaunch: null,
+    contract: "[metric]",
+    prepareLaunch: async () => ready,
+    toast: {
+      info: (text: string) => toasts.push(`info:${text}`),
+      error: (text: string) => toasts.push(`error:${text}`),
+    },
+    msg: (key: string) => key,
+    setHeldLaunch: (text: string | null) => {
+      held = text;
+    },
+  });
+  await submit();
+  return { toasts, held };
+}
+
+test("a launch whose loaded draft changed the files shows a notice and does not start", async () => {
+  assert.deepEqual(await submitWith("changed"), {
+    toasts: ["info:submit.setup_tab.changed"],
+    held: null,
+  });
+  assert.deepEqual(await submitWith("ready"), { toasts: [], held: "[metric]" });
+});
+
+/**
+ * Run the wizard's held launch effect through a list of renders, as React
+ * does: each render's effect sees that render's held text, contract and
+ * check state.
+ */
+function runHeldLaunch(renders: Array<{ contract: string; pending: boolean }>, ranText: string) {
+  const heldLaunchStep = expression(wizard, "heldLaunchStep", {});
+  const events: string[] = [];
+  let held: string | null = ranText;
+  for (const { contract, pending } of renders) {
+    const settle = expression(wizard, "settleHeldLaunch", {
+      heldLaunchStep,
+      heldLaunch: held,
+      contract,
+      contractPending: pending,
+      setHeldLaunch: (next: string | null) => {
+        held = next;
+      },
+      toast: { info: (text: string) => events.push(`${text} at ${contract}`) },
+      msg: (key: string) => key,
+      submitNow: () => events.push(`launch at ${contract}`),
+    });
+    settle();
+  }
+  return { events, held };
+}
+
+test("a held launch fires once, after the text the user ran is checked", () => {
+  assert.deepEqual(
+    runHeldLaunch(
+      [
+        { contract: "a", pending: true },
+        { contract: "a", pending: true },
+        { contract: "a", pending: false },
+        { contract: "a", pending: false },
+      ],
+      "a",
+    ),
+    { events: ["launch at a"], held: null },
+  );
+  // A setup with no contract has nothing to check.
+  assert.deepEqual(runHeldLaunch([{ contract: "", pending: false }], ""), {
+    events: ["launch at "],
+    held: null,
+  });
+});
+
+test("an edit after Run cancels the held launch, and its later check launches nothing", () => {
+  assert.deepEqual(
+    runHeldLaunch(
+      [
+        { contract: "a", pending: true },
+        { contract: "ab", pending: true },
+        { contract: "ab", pending: false },
+      ],
+      "a",
+    ),
+    { events: ["submit.setup_tab.changed at ab"], held: null },
+  );
+});
+
+test("the held launch effect runs on each change, and Run shows busy while it waits", () => {
+  const text = source(wizard);
+  assert.match(
+    text,
+    /useEffect\(\(\) => settleHeldLaunch\(\), \[heldLaunch, contract, contractPending\]\);/,
+  );
+  assert.match(text, /submitting: submitPhase !== "idle" \|\| heldLaunch !== null,/);
+});
+
+/** Run the wizard's contract check with a fake server call and a short time limit. */
+function checkWith(check: (text: string, signal: AbortSignal) => Promise<unknown>) {
+  return expression(wizard, "checkContract", {
+    checkAscentToml: check,
+    CONTRACT_CHECK_TIMEOUT_MS: 20,
+  });
+}
+
+test("a check that takes too long answers with no command, so a held launch goes on", async () => {
+  let seen: AbortSignal | undefined;
+  const checkContract = checkWith((_text, signal) => {
+    seen = signal;
+    return new Promise(() => {});
+  });
+  const controller = new AbortController();
+  assert.deepEqual(await checkContract("a", controller.signal), {
+    text: "a",
+    command: null,
+    proposer: null,
+  });
+  assert.equal(seen?.aborted, true, "the time limit stops the request");
+  const heldLaunchStep = expression(wizard, "heldLaunchStep", {});
+  assert.equal(heldLaunchStep("a", "a", false), "launch");
+});
+
+test("a check that the wizard stops gives no answer, and an answer keeps its commands", async () => {
+  const stopped = new AbortController();
+  const stalled = checkWith(() => new Promise(() => {}))("a", stopped.signal);
+  stopped.abort();
+  assert.equal(await stalled, null);
+  const failed = checkWith(async () => {
+    throw new Error("network");
+  });
+  assert.deepEqual(await failed("a", new AbortController().signal), {
+    text: "a",
+    command: null,
+    proposer: null,
+  });
+  const answered = checkWith(async () => ({
+    ok: true,
+    metric_command: ["python", "score.py"],
+    proposer_command: [],
+  }));
+  assert.deepEqual(await answered("a", new AbortController().signal), {
+    text: "a",
+    command: ["python", "score.py"],
+    proposer: null,
+  });
 });
 
 // SKY-631: a chat whose agent opens the setup goes on as the setup chat.
@@ -702,14 +829,15 @@ test("the chat that opened the setup becomes the setup chat, unless the user mov
   assert.equal(isSavedSetupChat(String(unsaved?.id)), false);
 });
 
-function toolEnd(wizardScreen: string | null) {
+function toolEnd(wizardScreen: string | null, wizardInPane = false) {
   const pushed: string[] = [];
   const setupHandoffRef = { current: null as unknown };
   const handle = expression(panel, "handleToolEnd", {
     parseAgentNavigation: (result: any) => result.navigate, opensSetup, setupHandoffRef,
     router: { push: (path: string) => pushed.push(path) },
-    SUBMIT_TOOLS: new Set(), wizardCtx: wizardScreen === null ? null : { wizardScreen },
+    SUBMIT_TOOLS: new Set(), wizardCtx: wizardScreen === null ? null : { wizardScreen, wizardInPane },
     extractWizardPatch: () => ({}), parseScreenNav: () => null,
+    paneTabAction: () => null, openPaneTab: () => {}, requestSetupLaunch: () => {},
   });
   return { handle, pushed, setupHandoffRef };
 }
@@ -734,6 +862,14 @@ test("an open_page to another page, from a background chat or inside the setup m
   const inSetup = toolEnd("brief");
   inSetup.handle(openSubmit, { isActive: true, conversationId: "c1" });
   assert.equal(inSetup.setupHandoffRef.current, null);
+});
+
+// SKY-1160: a chat's Setup tab shows the wizard too, but it is not the /submit setup.
+test("an open_page to the wizard from a chat's Setup tab still marks its chat", () => {
+  const run = toolEnd("brief", true);
+  run.handle(openSubmit, { isActive: true, conversationId: "c1" });
+  assert.deepEqual(run.pushed, ["/submit"]);
+  assert.deepEqual(run.setupHandoffRef.current, { id: "c1" });
 });
 
 // The panel's screen effect: it opens the setup's chat as the wizard mounts.
@@ -967,4 +1103,278 @@ test("a dataset card that left the draft unsent reopens its tool card (SKY-780)"
   assert.deepEqual(cards, { "call-1": 2 });
   // The new key remounts the card, so it shows its picker again.
   assert.equal(source(panel).match(/key=\{`\$\{call\.id\}:\$\{reopenedCards\[call\.id\] \?\? 0\}`\}/g)?.length, 2);
+});
+
+// SKY-1160: in a chat's Setup tab, the agent's own screen move sends the
+// chat its next turn (the back request or the new screen's kickoff), as in
+// /submit; a move the user makes there sends nothing.
+// Run the panel's effect whose body holds ``marker``, with ``context`` as its scope.
+function runEffect(marker: string, context: Record<string, unknown>) {
+  const tree = ts.createSourceFile(panel, source(panel), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let found: ts.Node | undefined;
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isCallExpression(node) && node.expression.getText(tree) === "React.useEffect" &&
+      node.arguments[0]?.getText(tree).includes(marker)
+    ) found = node.arguments[0];
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  assert.ok(found, marker);
+  const code = ts.transpileModule(`(${found!.getText(tree)})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  new Function(...Object.keys(context), `return ${code}`)(...Object.values(context))();
+}
+
+function paneMove(options: {
+  from: string;
+  to: string;
+  nav: unknown;
+  userMove?: boolean;
+  // The wizard refused the agent's move; its turn ends, then the user moves.
+  refused?: boolean;
+  // The wizard holds the agent's move while pricing loads; the turn ends
+  // before the move lands. With ``refused`` the hold ends with no move.
+  held?: boolean;
+  // The tool result comes from a chat in the background.
+  background?: boolean;
+  // Collects the moves the panel asks of the wizard.
+  navigated?: unknown[];
+  // Screens that already had a kickoff, for example in another chat's Setup tab.
+  kicked?: string[];
+}) {
+  const refs = {
+    paneMoveRef: { current: null as unknown },
+    screenOpeningRef: { current: null as string | null },
+    paneScreenRef: { current: options.from as string | null },
+    kickedScreensRef: { current: new Set<string>(options.kicked) },
+  };
+  const log: unknown[][] = [];
+  if (!options.userMove) {
+    const handle = expression(panel, "handleToolEnd", {
+      ...refs,
+      parseAgentNavigation: () => null, opensSetup, setupHandoffRef: { current: null },
+      router: { push: () => {} }, SUBMIT_TOOLS: new Set(),
+      wizardCtx: {
+        wizardScreen: options.from, wizardInPane: true,
+        navigateScreen: (nav: unknown) => options.navigated?.push(nav),
+      },
+      extractWizardPatch: () => ({}), parseScreenNav: () => options.nav,
+      paneTabAction: () => null, openPaneTab: () => {}, requestSetupLaunch: () => {},
+    });
+    handle({ id: "t1", tool: "go_back_to_screen", status: "ok", result: {} }, { isActive: !options.background, conversationId: "c1" });
+  }
+  const turnEnd = (moveHeld: boolean) =>
+    runEffect("activeBusy || moveHeld || !paneMoveRef.current", { ...refs, activeBusy: false, moveHeld });
+  if (options.held || options.refused) {
+    runEffect("paneScreenRef.current = paneScreen", { ...refs, paneScreen: options.from, backRequest, opensWithKickoff, reachedReturnScreen, sendToAgent: () => {}, setKickoffScreen: () => {} });
+  }
+  if (options.held) turnEnd(true);
+  if (options.refused) turnEnd(false);
+  runEffect("paneScreenRef.current = paneScreen", {
+    ...refs, paneScreen: options.to, backRequest, opensWithKickoff, reachedReturnScreen,
+    sendToAgent: (text: string, _files: unknown, opts: unknown) => log.push(["send", text, opts]),
+    setKickoffScreen: (screen: string) => log.push(["kickoff", screen]),
+  });
+  return log;
+}
+
+test("in a chat's Setup tab, the agent's go_back_to_screen sends the hidden back request to the chat", () => {
+  const nav = { action: "back", from: "metric", screen: "brief", request: "change the metric" };
+  assert.deepEqual(paneMove({ from: "metric", to: "brief", nav }), [
+    ["send", backRequest("change the metric"), { hidden: true }],
+  ]);
+});
+
+test("in a chat's Setup tab, the agent's continue gives the new screen its kickoff", () => {
+  const nav = { action: "continue", from: "brief", to: "metric" };
+  assert.deepEqual(paneMove({ from: "brief", to: "metric", nav }), [["kickoff", "metric"]]);
+  // The turn's writes changed the next screen: the screen the wizard shows still gets it.
+  assert.deepEqual(paneMove({ from: "brief", to: "plan", nav }), [["kickoff", "plan"]]);
+});
+
+test("in a chat's Setup tab, a screen gets its kickoff though another chat's tab already kicked it", () => {
+  const nav = { action: "continue", from: "brief", to: "metric" };
+  assert.deepEqual(paneMove({ from: "brief", to: "metric", nav, kicked: ["metric"] }), [["kickoff", "metric"]]);
+});
+
+test("in a chat's Setup tab, a move the wizard refused does not answer for the user's next move", () => {
+  const back = { action: "back", from: "metric", screen: "brief", request: "x" };
+  assert.deepEqual(paneMove({ from: "metric", to: "plan", nav: back, refused: true }), []);
+  const next = { action: "continue", from: "brief" };
+  assert.deepEqual(paneMove({ from: "brief", to: "metric", nav: next, refused: true }), []);
+});
+
+test("in a chat's Setup tab, a move the wizard holds past the end of the turn still gets its turn", () => {
+  const next = { action: "continue", from: "brief" };
+  assert.deepEqual(paneMove({ from: "brief", to: "metric", nav: next, held: true }), [["kickoff", "metric"]]);
+  const back = { action: "back", from: "metric", screen: "brief", request: "x" };
+  assert.deepEqual(paneMove({ from: "metric", to: "brief", nav: back, held: true }), [
+    ["send", backRequest("x"), { hidden: true }],
+  ]);
+  // The hold ended with no move: the user's next move sends nothing.
+  assert.deepEqual(paneMove({ from: "brief", to: "metric", nav: next, held: true, refused: true }), []);
+});
+
+test("in a chat's Setup tab, the user's Back while the agent's continue is held sends no kickoff", () => {
+  const next = { action: "continue", from: "metric" };
+  assert.deepEqual(paneMove({ from: "metric", to: "brief", nav: next, held: true }), []);
+});
+
+test("a chat switch clears a Setup tab's move mark before the move effect can send it", () => {
+  const text = source(panel);
+  const clear = text.indexOf("if (!inPane) return");
+  const move = text.indexOf("paneScreenRef.current = paneScreen");
+  assert.ok(clear >= 0 && move >= 0 && clear < move);
+});
+
+test("the wizard frame reports only an agent move that it holds for pricing", () => {
+  const frame = "src/features/submit/components/v2/UnifiedWizard.tsx";
+  const held = (waitingOn: unknown) => expression(frame, "moveHeld", { waitingOn });
+  assert.deepEqual(
+    [held(null), held({ screen: "budget", agent: true }), held({ screen: "budget", agent: false })],
+    [false, true, false],
+  );
+});
+
+test("in a chat's Setup tab, a jump that falls back to a plain continue gives the landing screen its kickoff", () => {
+  const nav = { action: "continue", from: "brief", to: "overview", jump: true };
+  assert.deepEqual(paneMove({ from: "brief", to: "metric", nav }), [["kickoff", "metric"]]);
+});
+
+test("in a chat's Setup tab, a screen move from a chat in the background neither moves the tab nor sends a turn", () => {
+  const nav = { action: "back", from: "metric", screen: "brief", request: "x" };
+  const navigated: unknown[] = [];
+  assert.deepEqual(paneMove({ from: "metric", to: "brief", nav, background: true, navigated }), []);
+  assert.deepEqual(navigated, []);
+  // The same move from the chat on view does move the tab.
+  paneMove({ from: "metric", to: "brief", nav, navigated });
+  assert.deepEqual(navigated, [nav]);
+});
+
+test("a chat switch drops the pending kickoff and move mark of a Setup tab", () => {
+  const set: unknown[] = [];
+  const paneMoveRef = { current: { to: null } as unknown };
+  const screenOpeningRef = { current: "x" as string | null };
+  runEffect("if (!inPane) return", {
+    inPane: true, paneMoveRef, screenOpeningRef, setKickoffScreen: (v: unknown) => set.push(v),
+  });
+  assert.deepEqual([set, paneMoveRef.current, screenOpeningRef.current], [[null], null, null]);
+});
+
+test("in a chat's Setup tab, a screen move by the user, or to another screen than the agent's, sends nothing", () => {
+  assert.deepEqual(paneMove({ from: "brief", to: "metric", nav: null, userMove: true }), []);
+  const nav = { action: "back", from: "metric", screen: "brief", request: "x" };
+  assert.deepEqual(paneMove({ from: "metric", to: "data", nav }), []);
+});
+
+test("the kickoff for a screen of a chat's Setup tab goes out, though no /submit screen shows", () => {
+  const sent: unknown[][] = [];
+  const context: Record<string, unknown> = {
+    kickoffScreen: "eval", framedScreen: "eval",
+    cloned: false, userSpoke: false, panelDock: "side", activeBusy: false, backgroundBusy: false,
+    compacting: false, setKickoffScreen: () => {}, kickedScreensRef: { current: new Set() },
+    kickoffTurnRef: { current: null }, liveChatRef: { current: { messages: [] } }, SCREEN_KICKOFF,
+    sendToAgent: (text: string, _files: unknown, opts: unknown) => sent.push([text, opts]),
+  };
+  runEffect("sendToAgent(SCREEN_KICKOFF", context);
+  assert.deepEqual(sent, [[SCREEN_KICKOFF, { hidden: true }]]);
+});
+
+test("a closed Setup tab's screen scopes the agent but gets no kickoff or move turn", () => {
+  const framed = (wizardCtx: unknown) => expression(panel, "framedScreen", { wizardCtx });
+  const pane = (wizardCtx: { wizardInPane: boolean }) =>
+    expression(panel, "paneScreen", { wizardCtx, framedScreen: framed(wizardCtx) });
+  const closed = { wizardScreen: "brief", wizardInPane: true, wizardFramed: false };
+  const open = { ...closed, wizardFramed: true };
+  assert.deepEqual([framed(closed), pane(closed)], [null, null]);
+  assert.deepEqual([framed(open), pane(open)], ["brief", "brief"]);
+  assert.equal(framed({ wizardScreen: "brief", wizardInPane: false, wizardFramed: true }), "brief");
+  // The closed tab's publisher marks its screen as not framed.
+  const frame = source("src/features/submit/components/v2/UnifiedWizard.tsx");
+  assert.match(frame, /if \(!framed\) setWizardScreen\?\.\(screen, true, false\);/);
+  // A start whose tab closed before its turn ended waits: the closed tab's screen sends no kickoff.
+  assert.deepEqual(setupStart({ screens: [pane(closed)] }), []);
+  // A pending kickoff whose tab closed is dropped, not sent.
+  const sent: unknown[] = [];
+  const cleared: unknown[] = [];
+  runEffect("sendToAgent(SCREEN_KICKOFF", {
+    kickoffScreen: "brief", framedScreen: framed(closed),
+    cloned: false, userSpoke: false, panelDock: "side", activeBusy: false, backgroundBusy: false,
+    compacting: false, setKickoffScreen: (v: unknown) => cleared.push(v),
+    kickedScreensRef: { current: new Set() }, kickoffTurnRef: { current: null },
+    liveChatRef: { current: { messages: [] } }, SCREEN_KICKOFF,
+    sendToAgent: (text: string) => sent.push(text),
+  });
+  assert.deepEqual([sent, cleared], [[], [null]]);
+});
+
+test("a done start with a queued Setup tab is a card; a running or refused start stays a step (SKY-1164)", async () => {
+  const { isSetupCardCall } = await import("./tool-results.ts");
+  const isStepCall = expression(panel, "isStepCall", {
+    RICH_CARD_TOOLS: new Set(),
+    ASK_USER_TOOL: "ask_user",
+    isArtifactTool: () => false,
+    isSetupCardCall,
+    isWizardWrite: () => false,
+    isWizardWriteStep: () => true,
+    writeBefore: undefined,
+    SUBMIT_TOOLS: new Set(),
+  });
+  const queued = { result: { status: "queued", tab: { kind: "setup", ref: null, preview: true } } };
+  const refused = { result: { status: "error", code: "setup_in_progress" } };
+  assert.equal(isStepCall({ id: "a", tool: "start_optimization", status: "running" }), true);
+  assert.equal(isStepCall({ id: "b", tool: "start_optimization", status: "done", payload: queued }), false);
+  assert.equal(isStepCall({ id: "c", tool: "start_optimization", status: "done", payload: refused }), true);
+});
+
+test("a live queued start tells the wizard to read the chat's draft (SKY-1164)", () => {
+  // The start sends no field and no pulse; only this call makes the wizard read the draft the start wrote.
+  assert.match(
+    source(panel),
+    /if \(!wizardCtx\) return;\n(?:\s*\/\/.*\n)*\s*if \(tabAction\?\.type === "open" && ev\.tool === "start_optimization"\)\s+\{?\s*wizardCtx\.noteSetupStart\(\);/,
+  );
+  assert.match(source(wizard), /serverWrites: wizardCtx\?\.setupStartTick \?\? 0,/);
+});
+
+// The first screen a start opens comes from no screen, so the move effect
+// sends it nothing. Without this kickoff the agent stopped after the start.
+function setupStart(options: {
+  // The chat the start's tool result came from.
+  from?: string;
+  // The screen the tab shows at each check, after the start's turn ended.
+  screens: (string | null)[];
+  busy?: boolean;
+  conversation?: string;
+}) {
+  const setupStartRef = { current: null as string | null };
+  const handle = expression(panel, "handleToolEnd", {
+    setupStartRef, paneMoveRef: { current: null }, screenOpeningRef: { current: null },
+    parseAgentNavigation: () => null, opensSetup, setupHandoffRef: { current: null },
+    router: { push: () => {} }, SUBMIT_TOOLS: new Set(),
+    wizardCtx: { wizardScreen: null, wizardInPane: false, noteSetupStart: () => {} },
+    extractWizardPatch: () => ({}), parseScreenNav: () => null,
+    paneTabAction: () => ({ type: "open", tab: "setup" }), openPaneTab: () => {}, requestSetupLaunch: () => {},
+  });
+  handle({ id: "t1", tool: "start_optimization", status: "ok", result: {} }, { isActive: true, conversationId: options.from ?? "c1" });
+  const kicked: string[] = [];
+  for (const paneScreen of options.screens) {
+    runEffect("setupStartRef.current === null", {
+      setupStartRef, paneScreen, opensWithKickoff, activeBusy: options.busy ?? false,
+      agentConversationId: options.conversation ?? "c1",
+      setKickoffScreen: (screen: string) => kicked.push(screen),
+    });
+  }
+  return kicked;
+}
+
+test("the screen a start_optimization opens in the chat's Setup tab gets its kickoff once", () => {
+  assert.deepEqual(setupStart({ screens: ["brief"] }), ["brief"]);
+  // The tab shows its screen only after the start's turn ended.
+  assert.deepEqual(setupStart({ screens: [null, "brief", "metric"] }), ["brief"]);
+});
+
+test("a start's kickoff waits for its turn to end and stays with its own chat", () => {
+  assert.deepEqual(setupStart({ screens: ["brief"], busy: true }), []);
+  assert.deepEqual(setupStart({ screens: ["brief"], conversation: "c2" }), []);
+  assert.deepEqual(setupStart({ screens: ["check"] }), []);
 });

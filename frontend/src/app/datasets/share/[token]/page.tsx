@@ -6,6 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { CircleNotch } from "@/shared/ui/icons";
 
+import { datasetHref } from "@/features/artifacts";
 import { claimSharedDataset, setApiAuthToken } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { Button } from "@/shared/ui/primitives/button";
@@ -14,8 +15,8 @@ import { Button } from "@/shared/ui/primitives/button";
  * Dataset share-link redeemer (Google-Drive semantics). The route is login-gated,
  * so the recipient is authenticated by the time this mounts: it attaches the
  * bearer, redeems the token (durably granting the link's viewer/editor tier on
- * the caller's account), then replaces into ``/datasets?open=<id>`` — the library
- * with the now-shared dataset's detail sheet open. Once redeemed the dataset
+ * the caller's account), then replaces into ``/chat?dataset=<id>`` — the chat
+ * with the now-shared dataset's Data tab open (SKY-1153). Once redeemed the dataset
  * simply lives in the recipient's library.
  */
 export default function DatasetSharePage() {
@@ -33,7 +34,7 @@ export default function DatasetSharePage() {
     if (session?.backendAccessToken) setApiAuthToken(session.backendAccessToken);
     claimSharedDataset(token)
       .then((res) => {
-        if (!cancelled) router.replace(`/datasets?open=${res.dataset_id}`);
+        if (!cancelled) router.replace(datasetHref(res.dataset_id));
       })
       .catch(() => {
         if (!cancelled) setFailed(true);

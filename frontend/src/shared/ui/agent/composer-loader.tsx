@@ -34,10 +34,12 @@ interface ComposerLoaderProps {
   active: boolean;
   /** Corner radius of the wrapped surface, px. */
   radius: number;
+  /** CSS color for the light. Without it, the light uses the orange gradient. */
+  hue?: string;
   className?: string;
 }
 
-export function ComposerLoader({ children, active, radius, className }: ComposerLoaderProps) {
+export function ComposerLoader({ children, active, radius, hue, className }: ComposerLoaderProps) {
   const id = `cl-${React.useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const clipRef = React.useRef<HTMLSpanElement>(null);
   const [box, setBox] = React.useState({ w: 640, h: 52 });
@@ -52,6 +54,22 @@ export function ComposerLoader({ children, active, radius, className }: Composer
     return () => observer.disconnect();
   }, []);
 
+  // One hue gets the same dark-to-light spread as the orange gradient.
+  const stops: Array<[string, string]> = hue
+    ? [
+        ["0%", `color-mix(in srgb, ${hue} 70%, black)`],
+        ["30%", `color-mix(in srgb, ${hue} 85%, black)`],
+        ["50%", hue],
+        ["70%", `color-mix(in srgb, ${hue} 75%, white)`],
+        ["100%", `color-mix(in srgb, ${hue} 90%, white)`],
+      ]
+    : [
+        ["0%", COLORS[0]],
+        ["30%", COLORS[1]],
+        ["50%", MID],
+        ["70%", COLORS[2]],
+        ["100%", COLORS[3]],
+      ];
   const band = (ARC_DEG / 360) * 100;
   const corner = Math.min(radius, box.w / 2, box.h / 2);
   const perimeter = Math.max(1, 2 * (box.w + box.h) - 8 * corner + 2 * Math.PI * corner);
@@ -100,11 +118,10 @@ export function ComposerLoader({ children, active, radius, className }: Composer
           >
             <defs>
               <linearGradient id={id} x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stopColor={COLORS[0]} />
-                <stop offset="30%" stopColor={COLORS[1]} />
-                <stop offset="50%" stopColor={MID} />
-                <stop offset="70%" stopColor={COLORS[2]} />
-                <stop offset="100%" stopColor={COLORS[3]} />
+                {stops.map(([offset, color]) => (
+                  // A style, not the attribute, so a CSS variable resolves.
+                  <stop key={offset} offset={offset} style={{ stopColor: color }} />
+                ))}
               </linearGradient>
               {[14, 6, CRISP_BLUR].map((blur) => (
                 <filter key={blur} id={blurId(blur)} x="-50%" y="-50%" width="200%" height="200%">

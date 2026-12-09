@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Literal, get_args
 
-CliProvider = Literal["codex", "claude"]
+CliProvider = Literal["codex", "claude", "antigravity"]
 
 SUBSCRIPTION_MODEL_PREFIX = "subscription/"
 
@@ -19,10 +19,17 @@ SUBSCRIPTION_MODEL_PREFIX = "subscription/"
 MIN_VERSIONS: dict[CliProvider, str] = {
     "claude": "2.1.226",
     "codex": "0.160.0",
+    # Checked against agy 1.5.25: inline ``--settings``, ``--input-format
+    # stream-json``, ``--json-schema``, ``agy usage`` and PreToolUse hooks.
+    "antigravity": "1.5.25",
 }
 
 # Model ids come from Codex's own model list (``codex debug models``) and the
-# Claude API model ids that ``claude --model`` accepts. Every key is a slug in the public OpenRouter catalog.
+# Claude API model ids that ``claude --model`` accepts. The Antigravity ids are
+# the families in ``agy models`` (agy 1.5.25) without the effort suffix: agy
+# takes ``--model <family> --effort <level>`` and rejects a level the family
+# lacks. agy's orchestrator models have no OpenRouter slug, so they are left
+# out. Every key is a slug in the public OpenRouter catalog.
 CLI_MODELS: dict[CliProvider, dict[str, str]] = {
     "codex": {
         "openai/gpt-6.1-sol": "gpt-6.1-sol",
@@ -47,6 +54,13 @@ CLI_MODELS: dict[CliProvider, dict[str, str]] = {
         "anthropic/claude-sonnet-4.6": "claude-sonnet-4-6",
         "anthropic/claude-haiku-5.5": "claude-haiku-5-5",
     },
+    "antigravity": {
+        "google/gemini-4-neon": "gemini-4-neon",
+        "google/gemini-4-carbon": "gemini-4-carbon",
+        "google/gemini-4-hydrogen": "gemini-4-hydrogen",
+        "anthropic/claude-opus-5.5": "claude-opus-5-5",
+        "anthropic/claude-sonnet-5.5": "claude-sonnet-5-5",
+    },
 }
 
 # Slugs removed from CLI_MODELS. Saved prefs, stored conversations and run
@@ -55,6 +69,7 @@ CLI_MODELS: dict[CliProvider, dict[str, str]] = {
 REMOVED_CLI_MODELS: dict[CliProvider, frozenset[str]] = {
     "codex": frozenset(),
     "claude": frozenset({"anthropic/claude-sonnet-4.5", "anthropic/claude-haiku-4.5"}),
+    "antigravity": frozenset(),
 }
 
 _FULL_EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -79,14 +94,24 @@ CLI_EFFORTS: dict[CliProvider, dict[str, tuple[str, ...]]] = {
         "anthropic/claude-sonnet-4.6": ("low", "medium", "high", "max"),
         "anthropic/claude-opus-4.5": ("low", "medium", "high"),
     },
+    # The suffixes ``agy models`` lists for each family (agy 1.5.25); agy
+    # refuses any other ``--effort`` before the model runs.
+    "antigravity": {
+        "google/gemini-4-neon": ("low", "medium", "high", "xhigh"),
+        "google/gemini-4-carbon": ("low", "medium", "high"),
+        "google/gemini-4-hydrogen": ("low", "medium", "high", "xhigh"),
+        "anthropic/claude-opus-5.5": ("low", "medium", "high"),
+        "anthropic/claude-sonnet-5.5": ("low", "medium", "high"),
+    },
 }
 # The slugs that take fast mode, from the same check. Every Codex model
 # lists the ``priority`` ("Fast") service tier. Claude Code offers
 # ``--fast-mode`` only on Opus 4.8 and Opus 5 models, and only to accounts
-# with usage credits; Claude Code checks the account itself.
+# with usage credits; Claude Code checks the account itself. agy has no fast mode.
 CLI_FAST: dict[CliProvider, frozenset[str]] = {
     "codex": frozenset(CLI_MODELS["codex"]),
     "claude": frozenset({"anthropic/claude-opus-5.5", "anthropic/claude-opus-5", "anthropic/claude-opus-4.8"}),
+    "antigravity": frozenset(),
 }
 
 _CLI_PROVIDERS: tuple[str, ...] = get_args(CliProvider)

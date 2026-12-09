@@ -115,7 +115,7 @@ Você pode executar a otimização de novo de forma agendada depois que ela for 
 
 ### Pronto para executar
 
-A última tela mostra um resumo em cinco abas: **Geral**, **Dados**, **Modelos**, **Orçamento** e **Recompensa**. Confira a configuração e inicie a otimização.
+A última tela mostra um resumo em três abas: **Geral**, **Modelos** e **Orçamento**. Confira a configuração e inicie a otimização.
 
 O resumo também mostra a visibilidade da execução. Por padrão, novas execuções são públicas. Altere isso depois na caixa de diálogo **Partilha e privacidade** da página da execução. Leia [Compartilhar e publicar](/docs/guides/sharing).
 

@@ -17,8 +17,15 @@ registerHooks({
   },
 });
 
-const { BLACKBOX_HARNESSES, effortHarness, harnessEfforts, harnessLabel, keepHarnessEffort } =
-  await import("../blackbox-harness.ts");
+const {
+  BLACKBOX_HARNESSES,
+  DEFAULT_HARNESS,
+  effortHarness,
+  harnessEfforts,
+  harnessLabel,
+  keepHarnessEffort,
+  showsDefaultHarness,
+} = await import("../blackbox-harness.ts");
 
 const REPO = new URL("../../../../../", import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, REPO), "utf8");
@@ -47,6 +54,42 @@ test("the picker offers every harness the backend accepts, in its order, minus c
     BLACKBOX_HARNESSES,
     order.filter((id) => id !== "custom"),
   );
+});
+
+test("Pi is the default harness: the picker offers it first, with Pi's effort levels", () => {
+  assert.equal(DEFAULT_HARNESS, "pi");
+  assert.equal(BLACKBOX_HARNESSES[0], DEFAULT_HARNESS);
+  assert.deepEqual(harnessEfforts(DEFAULT_HARNESS), [
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+  ]);
+});
+
+// The UI shows DEFAULT_HARNESS where the server default runs, so the two must
+// agree. This fails until SKY-1090 makes Pi the backend default: that keeps
+// this PR from merging before it.
+test("the UI default harness is the backend's BlackboxProposer default", () => {
+  const models = read("backend/core/models/blackbox.py");
+  const proposer = models.slice(models.indexOf("class BlackboxProposer("));
+  const constant = proposer.match(/^ {4}harness: str = (BLACKBOX_HARNESS_\w+)$/m)?.[1];
+  const id = models.match(new RegExp(`^${constant} = "(\\w+)"$`, "m"))?.[1];
+  assert.equal(id, DEFAULT_HARNESS);
+});
+
+test("the default harness shows only when no host CLI or repository command replaces it", () => {
+  const unset = { max_candidates_per_iter: 3, ralph: true };
+  const command = ["bash", "propose.sh"];
+  assert.equal(showsDefaultHarness(unset, null), true);
+  assert.equal(showsDefaultHarness(unset, []), true);
+  // A repository command hides the default label under every engine. The
+  // backend accepts the command only for AutoResearch today.
+  assert.equal(showsDefaultHarness(unset, command), false);
+  assert.equal(showsDefaultHarness({ ...unset, host_cli: "codex" }, null), false);
 });
 
 test("every harness has a label in the base and English catalogs", () => {

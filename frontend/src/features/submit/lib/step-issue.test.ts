@@ -65,6 +65,31 @@ for (const level of ["guided", "standard", "expert"] as const) {
   });
 }
 
+test("the task step and Run hold on an unverified repository only when a check is given", () => {
+  const state = readyState("standard");
+  assert.equal(computeStepIssue(state, "task", null), null);
+  assert.equal(
+    computeStepIssue(state, "task", null, { repoCheck: { target: "github:acme/agent", ok: false } }),
+    "submit.v2.repo.issue.unverified",
+  );
+  assert.equal(computeStepIssue(state, "task", null, { repoCheck: null }), "submit.v2.repo.issue.checking");
+  assert.equal(
+    computeStepIssue(state, "task", null, { repoCheck: { target: "github:acme/agent", ok: true } }),
+    null,
+  );
+  assert.equal(
+    runBlockedReason(state, null, { repoCheck: { target: "github:acme/agent", ok: false } }),
+    "submit.v2.repo.issue.unverified",
+  );
+  // An empty objective comes first: it is the earlier screen.
+  const blank = { ...state, task: { ...state.task, objective: " " } };
+  assert.equal(
+    computeStepIssue(blank, "task", null, { repoCheck: { target: "github:acme/agent", ok: false } }),
+    "submit.v2.task.issue.objective",
+  );
+  assert.equal(runBlockedReason(blank, null), "submit.v2.task.issue.objective");
+});
+
 test("missing code reads as being written while the agent writes it", () => {
   const ready = readyState("standard");
   const noMetric = { ...ready, workspace: { ...ready.workspace, metricCode: "" } };

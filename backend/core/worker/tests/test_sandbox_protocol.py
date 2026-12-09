@@ -61,6 +61,20 @@ REQUEST_SHAPES: dict[int, dict[str, str]] = {
     28: {"blackbox": "39b885afaf30ff37"},
     # model provider_routing: OpenRouter provider routing for one model (SKY-961).
     29: {"blackbox": "332c968854a47b14"},
+    # proposer harness default: Pi runs each candidate write as one harness step (SKY-1090).
+    30: {"blackbox": "683fad59a4162a83"},
+    # The ShinkaEvolve patch mix and patch attempt count left the settings (SKY-1113).
+    31: {"blackbox": "8a1aac30d87b949c"},
+    # The ShinkaEvolve editor setting left the settings (SKY-1121).
+    32: {"blackbox": "9dcbc207e40156b3"},
+    # plan_shares left the request: local runs cap at API list price instead (SKY-1144).
+    33: {"blackbox": "3891d5ff08b013de"},
+    # model cli_provider and proposer host_cli "antigravity": the Antigravity CLI runs a
+    # This Mac model and the host proposer (SKY-1145).
+    34: {"blackbox": "696c3e16d9723a70"},
+    # is_private defaults to True. The re: entries in allowed_hosts (SKY-1174) change
+    # only a validator, so they do not move this hash.
+    35: {"blackbox": "cfb27310f8d5e580"},
 }
 
 

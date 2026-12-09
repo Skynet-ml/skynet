@@ -12,6 +12,7 @@ import asyncio
 import json
 import time
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 import dspy
@@ -266,18 +267,21 @@ async def test_a_chat_rule_skips_the_prompt_for_its_tool_only() -> None:
 
 
 @pytest.mark.parametrize("tool", sorted(_ALWAYS_CONFIRM_TOOLS - {"request_secret"}) + list(_SPEND_TOOLS))
-async def test_a_forged_rule_never_skips_a_protected_or_spend_prompt(tool: str) -> None:
+async def test_a_forged_rule_never_skips_a_protected_or_spend_prompt(tool: str, tmp_path: Path) -> None:
     """A name put into the turn's rules without the filter still asks.
 
     Args:
         tool: A tool a rule may never cover.
+        tmp_path: Pytest's temporary directory.
     """
     events: list[dict[str, Any]] = []
     registry = ApprovalRegistry()
     flag = _TurnAuthoringFlag()
     flag.chat_allowed = {tool}
+    # use_folder refuses a missing folder before its card, so it gets a real one. Pytest resolves tmp_path.
+    kwargs = {"path": str(tmp_path), "reason": "r"} if tool == "use_folder" else {}
     for mode in ("ask", "auto_safe"):
-        call = asyncio.create_task(_wrap(tool, events, registry, flag, trust_mode=mode).func._async_body())
+        call = asyncio.create_task(_wrap(tool, events, registry, flag, trust_mode=mode).func._async_body(**kwargs))
         pending = await _pending(events, 1 if mode == "ask" else 2)
         assert pending["chat_rule"] is False
         registry.resolve(approval_key(pending["id"], "alice"), False)

@@ -2,7 +2,13 @@
 
 import type { Icon } from "@phosphor-icons/react";
 
-import { ArrowCounterClockwise, Compass, FadersHorizontal, Gauge, Wrench } from "@/shared/ui/icons";
+import {
+  ArrowCounterClockwise,
+  Compass,
+  FadersHorizontal,
+  GraduationCap,
+  SlidersHorizontal,
+} from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/primitives/button";
@@ -17,7 +23,7 @@ import { TOUCH_TAP } from "./touch";
 const LEVEL_ICONS: Record<ExperienceLevel, Icon> = {
   guided: Compass,
   standard: FadersHorizontal,
-  expert: Wrench,
+  expert: GraduationCap,
 };
 
 /**
@@ -67,16 +73,14 @@ export function ExperienceLevelControl({ onRerun }: { onRerun?: () => void }) {
   return (
     <>
       <div className="flex items-start gap-3 border-b border-border/40 py-3">
-        <Gauge className="size-4 mt-0.5 text-muted-foreground shrink-0" aria-hidden="true" />
+        <SlidersHorizontal
+          className="size-4 mt-0.5 text-muted-foreground shrink-0"
+          aria-hidden="true"
+        />
         <div className="flex min-w-0 flex-1 flex-col gap-2">
-          <div className="flex flex-col gap-0.5">
-            <span className="text-sm font-medium text-foreground">
-              {msg("experience.level.title")}
-            </span>
-            <span className="text-xs text-muted-foreground/80">
-              {msg("experience.level.subtitle")}
-            </span>
-          </div>
+          <span className="text-sm font-medium text-foreground">
+            {msg("experience.level.title")}
+          </span>
           <ExperienceLevelSwitch />
         </div>
       </div>

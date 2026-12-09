@@ -56,7 +56,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from sqlalchemy import case, delete, inspect, or_, select, text, update
+from sqlalchemy import case, delete, or_, select, update
 from sqlalchemy.orm import Session
 
 from ..billing.budgets import BudgetService
@@ -72,11 +72,14 @@ from ..storage.models import (
     AgentEnginePreferenceModel,
     AgentFeedbackReportModel,
     AgentMessageModel,
+    AgentScratchFileModel,
     AgentStagedDatasetModel,
     ApiTokenModel,
     ArtifactConnectorGrantModel,
     ArtifactJobModel,
     ArtifactLibraryEntryModel,
+    ArtifactLibraryShareGrantModel,
+    ArtifactLibraryShareLinkModel,
     ArtifactLibraryVersionModel,
     ArtifactModel,
     ArtifactShareModel,
@@ -85,6 +88,8 @@ from ..storage.models import (
     BillingOpenRouterKeyModel,
     BillingProviderKeyModel,
     ChatMediaModel,
+    ChatShareGrantModel,
+    ChatShareLinkModel,
     ConversationEmbeddingModel,
     DatasetBlobModel,
     DatasetModel,
@@ -191,94 +196,6 @@ def _deletion_tombstone(username: str) -> str:
     return f"{_anonymized_username(username)}-{secrets.token_hex(4)}"
 
 
-# SKY-1058 removed the tagger models, but its migration keeps the three tagging
-# tables while old pods still read them. Until SKY-1079 drops the tables (and
-# this code), export and delete reach them with raw SQL, and only if they exist.
-_TAGGING_SESSIONS = "tagging_sessions"
-_TAGGING_LINKS = "tagging_session_share_links"
-_TAGGING_GRANTS = "tagging_session_share_grants"
-_OWNED_TAGGING_SESSIONS = "SELECT id FROM tagging_sessions WHERE username = :username"
-
-
-def _tagging_tables(session: Session) -> set[str]:
-    """Return the legacy tagging tables that still exist.
-
-    Args:
-        session: An open session.
-
-    Returns:
-        The names of the tagging tables in the database.
-    """
-    inspector = inspect(session.connection())
-    return {table for table in (_TAGGING_SESSIONS, _TAGGING_LINKS, _TAGGING_GRANTS) if inspector.has_table(table)}
-
-
-def _export_tagging_sessions(session: Session, username: str) -> list[dict[str, Any]]:
-    """Read the account's legacy tagging sessions as plain dicts.
-
-    Args:
-        session: An open session.
-        username: The account's lowercased-email identity.
-
-    Returns:
-        One dict for each session, oldest first, or an empty list without the table.
-    """
-    if _TAGGING_SESSIONS not in _tagging_tables(session):
-        return []
-    rows = session.execute(
-        text(
-            "SELECT id, name, phase, row_count, tagged_count, config, annotations, created_at, updated_at "
-            "FROM tagging_sessions WHERE username = :username ORDER BY created_at"
-        ),
-        {"username": username},
-    ).mappings()
-    # Raw SQL skips the ORM types: SQLite returns JSON and timestamps as text.
-    return [
-        {
-            "id": row["id"],
-            "name": row["name"],
-            "phase": row["phase"],
-            "row_count": row["row_count"],
-            "tagged_count": row["tagged_count"],
-            "config": json.loads(row["config"]) if isinstance(row["config"], str) else row["config"],
-            "annotations": json.loads(row["annotations"])
-            if isinstance(row["annotations"], str)
-            else row["annotations"],
-            "created_at": _iso(row["created_at"]) if isinstance(row["created_at"], datetime) else row["created_at"],
-            "updated_at": _iso(row["updated_at"]) if isinstance(row["updated_at"], datetime) else row["updated_at"],
-        }
-        for row in rows
-    ]
-
-
-def _delete_tagging_rows(session: Session, username: str) -> int:
-    """Delete the account's rows in the legacy tagging tables that still exist.
-
-    Args:
-        session: An open session in the caller's transaction.
-        username: The account's lowercased-email identity.
-
-    Returns:
-        The number of deleted rows.
-    """
-    tables = _tagging_tables(session)
-    statements: list[str] = []
-    if _TAGGING_SESSIONS in tables:
-        statements += [
-            f"DELETE FROM {table} WHERE session_id IN ({_OWNED_TAGGING_SESSIONS})"
-            for table in (_TAGGING_LINKS, _TAGGING_GRANTS)
-            if table in tables
-        ]
-        statements.append("DELETE FROM tagging_sessions WHERE username = :username")
-    if _TAGGING_LINKS in tables:
-        statements.append("DELETE FROM tagging_session_share_links WHERE created_by = :username")
-    if _TAGGING_GRANTS in tables:
-        statements.append(
-            "DELETE FROM tagging_session_share_grants WHERE grantee_username = :username OR created_by = :username"
-        )
-    return sum(session.execute(text(sql), {"username": username}).rowcount or 0 for sql in statements)
-
-
 def export_account(session: Session, username: str) -> dict[str, Any]:
     """Collect every record owned by ``username`` into a JSON-safe bundle.
 
@@ -362,8 +279,6 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         }
         for dataset in datasets
     ]
-
-    tagging_out = _export_tagging_sessions(session, username)
 
     conversations = session.scalars(
         select(AgentConversationModel)
@@ -694,11 +609,15 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         for connector in connector_rows
     ]
 
-    draft_row = session.get(SetupDraftModel, username)
-    setup_draft = (
-        None
-        if draft_row is None or draft_row.deleted
-        else {
+    # One draft per chat (SKY-1148); a deleted row is only a mark and holds no setup.
+    draft_rows = session.scalars(
+        select(SetupDraftModel)
+        .where(SetupDraftModel.username == username, SetupDraftModel.deleted.is_(False))
+        .order_by(SetupDraftModel.updated_at, SetupDraftModel.conversation_id)
+    ).all()
+    setup_drafts = [
+        {
+            "conversation_id": draft_row.conversation_id,
             "left_at": draft_row.left_at,
             "values": draft_row.draft_values,
             "chat": draft_row.chat,
@@ -706,7 +625,8 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             "revision": draft_row.revision,
             "updated_at": _iso(draft_row.updated_at),
         }
-    )
+        for draft_row in draft_rows
+    ]
 
     # Metadata only: the export is JSON-shaped, and the user can fetch each
     # file's bytes through the media route while the account exists.
@@ -732,12 +652,11 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         "account": account,
         "optimizations": optimizations,
         "datasets": datasets_out,
-        "tagging_sessions": tagging_out,
         "agent_conversations": conversations_out,
         "artifacts": artifacts_out,
         "artifact_library": library_out,
         "artifact_shares": shares_out,
-        "setup_draft": setup_draft,
+        "setup_drafts": setup_drafts,
         "chat_media": chat_media,
         "billing": billing,
         "api_token": api_token,
@@ -897,16 +816,22 @@ def delete_account(
     _run_delete(delete(DatasetShareLinkModel).where(DatasetShareLinkModel.created_by == username))
     _run_delete(delete(DatasetShareGrantModel).where(DatasetShareGrantModel.grantee_username == username))
     _run_delete(delete(DatasetShareGrantModel).where(DatasetShareGrantModel.created_by == username))
-    deleted += _delete_tagging_rows(session, username)
 
-    # Artifacts go before the chats they belong to. The account's rows on
+    # Artifacts and their jobs go before the chats. The account's rows on
     # artifacts of other accounts (library entries, shares, jobs, grants) go too.
     artifact_ids = list(session.scalars(select(ArtifactModel.id).where(ArtifactModel.username == username)))
     deleted += delete_artifact_rows(session, artifact_ids)
     # Versions cascade from their entry in Postgres; SQLite runs with foreign keys off.
     entry_ids = select(ArtifactLibraryEntryModel.id).where(ArtifactLibraryEntryModel.username == username)
     _run_delete(delete(ArtifactLibraryVersionModel).where(ArtifactLibraryVersionModel.entry_id.in_(entry_ids)))
+    _run_delete(delete(ArtifactLibraryShareLinkModel).where(ArtifactLibraryShareLinkModel.entry_id.in_(entry_ids)))
+    _run_delete(delete(ArtifactLibraryShareGrantModel).where(ArtifactLibraryShareGrantModel.entry_id.in_(entry_ids)))
     _run_delete(delete(ArtifactLibraryEntryModel).where(ArtifactLibraryEntryModel.username == username))
+    _run_delete(delete(ArtifactLibraryShareLinkModel).where(ArtifactLibraryShareLinkModel.created_by == username))
+    _run_delete(
+        delete(ArtifactLibraryShareGrantModel).where(ArtifactLibraryShareGrantModel.grantee_username == username)
+    )
+    _run_delete(delete(ArtifactLibraryShareGrantModel).where(ArtifactLibraryShareGrantModel.created_by == username))
     _run_delete(delete(ArtifactShareModel).where(ArtifactShareModel.created_by == username))
     # A share to this address holds the address even when no account matched it.
     _run_delete(
@@ -931,6 +856,12 @@ def delete_account(
             delete(AgentFeedbackReportModel).where(AgentFeedbackReportModel.conversation_id.in_(conversation_ids))
         )
         _run_delete(delete(AgentMessageModel).where(AgentMessageModel.conversation_id.in_(conversation_ids)))
+        _run_delete(delete(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id.in_(conversation_ids)))
+        _run_delete(delete(ChatShareLinkModel).where(ChatShareLinkModel.conversation_id.in_(conversation_ids)))
+        _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.conversation_id.in_(conversation_ids)))
+    _run_delete(delete(ChatShareLinkModel).where(ChatShareLinkModel.created_by == username))
+    _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.grantee_username == username))
+    _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.created_by == username))
     _run_delete(delete(ConversationEmbeddingModel).where(ConversationEmbeddingModel.username == username))
     _run_delete(delete(AgentConversationModel).where(AgentConversationModel.username == username))
 

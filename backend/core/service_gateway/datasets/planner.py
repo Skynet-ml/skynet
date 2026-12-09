@@ -31,9 +31,7 @@ Black-box engines consume the split differently, so ``recommend_split``
 takes an optional ``engine`` hint. Best-of-N never trains — it ranks every
 proposal on the val set and ignores train — so its plan pushes the data
 into val (capped, so each proposal stays affordable) and keeps a test
-holdout. Meta-Harness evaluates every candidate on train and val pooled
-together, so a val slice buys nothing and only test is a true holdout.
-GEPA and the auto lanes keep the tiers above.
+holdout. GEPA and the auto lanes keep the tiers above.
 """
 
 from __future__ import annotations
@@ -41,7 +39,7 @@ from __future__ import annotations
 import random
 
 from ...i18n import t
-from ...models.blackbox import BLACKBOX_ENGINE_BEST_OF_N, BLACKBOX_ENGINE_META_HARNESS
+from ...models.blackbox import BLACKBOX_ENGINE_BEST_OF_N
 from ...models.common import SplitCounts, SplitFractions
 from ...models.dataset import DatasetProfile, SplitPlan
 from .split_counts import split_counts
@@ -90,9 +88,8 @@ def _recommend_fractions(total: int, engine: str | None = None) -> SplitFraction
     """Pick train/val/test fractions sized to GEPA's documented sweet spots.
 
     Below ``TIER_TINY`` every engine gets the whole dataset in train;
-    above it Best-of-N and Meta-Harness branch to their own policies (see
-    ``_best_of_n_fractions`` / ``_meta_harness_fractions``) and everything
-    else follows the GEPA tiers.
+    above it Best-of-N branches to its own policy (see
+    ``_best_of_n_fractions``) and everything else follows the GEPA tiers.
 
     Tier policy (research-grounded; see module docstring for citations):
 
@@ -120,8 +117,6 @@ def _recommend_fractions(total: int, engine: str | None = None) -> SplitFraction
         return SplitFractions(train=1.0, val=0.0, test=0.0)
     if engine == BLACKBOX_ENGINE_BEST_OF_N:
         return _best_of_n_fractions(total)
-    if engine == BLACKBOX_ENGINE_META_HARNESS:
-        return _meta_harness_fractions(total)
     if total < TIER_SMALL:
         return SplitFractions(train=0.80, val=0.20, test=0.0)
     if total < TIER_MEDIUM:
@@ -159,25 +154,6 @@ def _best_of_n_fractions(total: int) -> SplitFractions:
     return SplitFractions(train=train_fraction, val=val_fraction, test=test_fraction)
 
 
-def _meta_harness_fractions(total: int) -> SplitFractions:
-    """Size the split for Meta-Harness, which pools train and val.
-
-    Meta-Harness evaluates every candidate harness on train and val
-    together, so a separate val slice would only shrink the pool. Only
-    test is a genuine holdout; it is capped at ``TEST_CAP`` like the
-    default tiers.
-
-    Args:
-        total: Total number of rows in the dataset (at least ``TIER_TINY``).
-
-    Returns:
-        Recommended train/val/test fractions summing to 1.0.
-    """
-    test_fraction = round(min(0.20, TEST_CAP / total), 4)
-    train_fraction = round(1.0 - test_fraction, 4)
-    return SplitFractions(train=train_fraction, val=0.0, test=test_fraction)
-
-
 def _build_rationale(total: int, counts: SplitCounts, engine: str | None = None) -> list[str]:
     """Build short Hebrew rationale bullets explaining the chosen tier.
 
@@ -191,8 +167,6 @@ def _build_rationale(total: int, counts: SplitCounts, engine: str | None = None)
     """
     if engine == BLACKBOX_ENGINE_BEST_OF_N:
         return [_best_of_n_rationale(total, counts)]
-    if engine == BLACKBOX_ENGINE_META_HARNESS:
-        return [_meta_harness_rationale(total, counts)]
     if total < TIER_TINY:
         return [t("dataset.split.rationale.tiny", total=total)]
     if total < TIER_SMALL:
@@ -233,25 +207,5 @@ def _best_of_n_rationale(total: int, counts: SplitCounts) -> str:
         "dataset.split.rationale.best_of_n.holdout",
         total=total,
         val_count=counts.val,
-        test_count=counts.test,
-    )
-
-
-def _meta_harness_rationale(total: int, counts: SplitCounts) -> str:
-    """Explain a Meta-Harness plan: train and val are pooled, test is the holdout.
-
-    Args:
-        total: Total dataset size.
-        counts: Per-split row counts produced by ``split_counts``.
-
-    Returns:
-        A single rationale bullet.
-    """
-    if total < TIER_TINY:
-        return t("dataset.split.rationale.meta_harness.pooled", total=total)
-    return t(
-        "dataset.split.rationale.meta_harness.holdout",
-        total=total,
-        train_count=counts.train,
         test_count=counts.test,
     )

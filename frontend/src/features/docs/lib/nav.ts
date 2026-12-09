@@ -207,7 +207,7 @@ const PAGE_TEXT: Record<
     ],
     "concepts/engines": [
       "Engines",
-      "GEPA, Best-of-N, Meta-Harness, AutoResearch, AutoSaddler, ShinkaEvolve and Auto.",
+      "GEPA, Best-of-N, AutoResearch, ShinkaEvolve and Auto.",
     ],
     "concepts/datasets": [
       "Datasets and splits",
@@ -267,7 +267,7 @@ const PAGE_TEXT: Record<
     ],
     "concepts/engines": [
       "מנועים",
-      "GEPA, Best-of-N, Meta-Harness, AutoResearch, AutoSaddler, ShinkaEvolve ו-Auto.",
+      "GEPA, Best-of-N, AutoResearch, ShinkaEvolve ו-Auto.",
     ],
     "concepts/datasets": [
       "דאטאסטים וחלוקה",
@@ -309,7 +309,7 @@ const PAGE_TEXT: Record<
     ],
     "concepts/engines": [
       "المحركات",
-      "GEPA وBest-of-N وMeta-Harness وAutoResearch وAutoSaddler وShinkaEvolve وAuto.",
+      "GEPA وBest-of-N وAutoResearch وShinkaEvolve وAuto.",
     ],
     "concepts/datasets": [
       "مجموعات البيانات والتقسيم",
@@ -372,7 +372,7 @@ const PAGE_TEXT: Record<
     ],
     "concepts/engines": [
       "Engines",
-      "GEPA, Best-of-N, Meta-Harness, AutoResearch, AutoSaddler, ShinkaEvolve und Auto.",
+      "GEPA, Best-of-N, AutoResearch, ShinkaEvolve und Auto.",
     ],
     "concepts/datasets": [
       "Datensätze und Aufteilungen",
@@ -444,7 +444,7 @@ const PAGE_TEXT: Record<
     ],
     "concepts/engines": [
       "Motores",
-      "GEPA, Best-of-N, Meta-Harness, AutoResearch, AutoSaddler, ShinkaEvolve y Auto.",
+      "GEPA, Best-of-N, AutoResearch, ShinkaEvolve y Auto.",
     ],
     "concepts/datasets": [
       "Conjuntos de datos y divisiones",
@@ -510,7 +510,7 @@ const PAGE_TEXT: Record<
     ],
     "concepts/engines": [
       "موتورها",
-      "GEPA، Best-of-N، Meta-Harness، AutoResearch، AutoSaddler، ShinkaEvolve و Auto.",
+      "GEPA، Best-of-N، AutoResearch، ShinkaEvolve و Auto.",
     ],
     "concepts/datasets": [
       "مجموعه‌داده‌ها و تقسیم‌بندی",
@@ -579,7 +579,7 @@ const PAGE_TEXT: Record<
     ],
     "concepts/engines": [
       "Moteurs",
-      "GEPA, Best-of-N, Meta-Harness, AutoResearch, AutoSaddler, ShinkaEvolve et Auto.",
+      "GEPA, Best-of-N, AutoResearch, ShinkaEvolve et Auto.",
     ],
     "concepts/datasets": [
       "Jeux de données et répartitions",
@@ -645,7 +645,7 @@ const PAGE_TEXT: Record<
     ],
     "concepts/engines": [
       "इंजन",
-      "GEPA, Best-of-N, Meta-Harness, AutoResearch, AutoSaddler, ShinkaEvolve और Auto।",
+      "GEPA, Best-of-N, AutoResearch, ShinkaEvolve और Auto।",
     ],
     "concepts/datasets": [
       "डेटासेट और विभाजन",
@@ -708,7 +708,7 @@ const PAGE_TEXT: Record<
     ],
     "concepts/engines": [
       "Motori",
-      "GEPA, Best-of-N, Meta-Harness, AutoResearch, AutoSaddler, ShinkaEvolve e Auto.",
+      "GEPA, Best-of-N, AutoResearch, ShinkaEvolve e Auto.",
     ],
     "concepts/datasets": [
       "Dataset e suddivisioni",
@@ -771,7 +771,7 @@ const PAGE_TEXT: Record<
     ],
     "concepts/engines": [
       "エンジン",
-      "GEPA、Best-of-N、Meta-Harness、AutoResearch、AutoSaddler、ShinkaEvolve、Auto。",
+      "GEPA、Best-of-N、AutoResearch、ShinkaEvolve、Auto。",
     ],
     "concepts/datasets": [
       "データセットと分割",
@@ -822,7 +822,7 @@ const PAGE_TEXT: Record<
     ],
     "concepts/engines": [
       "엔진",
-      "GEPA, Best-of-N, Meta-Harness, AutoResearch, AutoSaddler, ShinkaEvolve, Auto.",
+      "GEPA, Best-of-N, AutoResearch, ShinkaEvolve, Auto.",
     ],
     "concepts/datasets": [
       "데이터셋과 분할",
@@ -867,7 +867,7 @@ const PAGE_TEXT: Record<
     ],
     "concepts/engines": [
       "Motores",
-      "GEPA, Best-of-N, Meta-Harness, AutoResearch, AutoSaddler, ShinkaEvolve e Auto.",
+      "GEPA, Best-of-N, AutoResearch, ShinkaEvolve e Auto.",
     ],
     "concepts/datasets": [
       "Conjuntos de dados e divisões",
@@ -933,7 +933,7 @@ const PAGE_TEXT: Record<
     ],
     "concepts/engines": [
       "Движки",
-      "GEPA, Best-of-N, Meta-Harness, AutoResearch, AutoSaddler, ShinkaEvolve и Auto.",
+      "GEPA, Best-of-N, AutoResearch, ShinkaEvolve и Auto.",
     ],
     "concepts/datasets": [
       "Наборы данных и разбиение",
@@ -1002,7 +1002,7 @@ const PAGE_TEXT: Record<
     ],
     "concepts/engines": [
       "Motorlar",
-      "GEPA, Best-of-N, Meta-Harness, AutoResearch, AutoSaddler, ShinkaEvolve ve Auto.",
+      "GEPA, Best-of-N, AutoResearch, ShinkaEvolve ve Auto.",
     ],
     "concepts/datasets": [
       "Veri kümeleri ve bölmeler",
@@ -1068,7 +1068,7 @@ const PAGE_TEXT: Record<
     ],
     "concepts/engines": [
       "Рушії",
-      "GEPA, Best-of-N, Meta-Harness, AutoResearch, AutoSaddler, ShinkaEvolve і Auto.",
+      "GEPA, Best-of-N, AutoResearch, ShinkaEvolve і Auto.",
     ],
     "concepts/datasets": [
       "Набори даних і розбиття",
@@ -1134,7 +1134,7 @@ const PAGE_TEXT: Record<
     ],
     "concepts/engines": [
       "引擎",
-      "GEPA、Best-of-N、Meta-Harness、AutoResearch、AutoSaddler、ShinkaEvolve 同 Auto。",
+      "GEPA、Best-of-N、AutoResearch、ShinkaEvolve 同 Auto。",
     ],
     "concepts/datasets": ["數據集同分割", "Skynet 點樣讀取你嘅案例，再分成訓練、驗證同測試。"],
     "concepts/scorers": ["指標同評分器", "寫一個評分函數，話畀引擎知乜嘢先算更好。"],
@@ -1161,7 +1161,7 @@ const PAGE_TEXT: Record<
     ],
     "concepts/engines": [
       "引擎",
-      "GEPA、Best-of-N、Meta-Harness、AutoResearch、AutoSaddler、ShinkaEvolve 和 Auto。",
+      "GEPA、Best-of-N、AutoResearch、ShinkaEvolve 和 Auto。",
     ],
     "concepts/datasets": [
       "数据集与划分",

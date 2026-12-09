@@ -31,10 +31,19 @@ allowlist. Code that ignores ``HTTPS_PROXY`` goes around it unrecorded. Its
 tunnels have no idle limit, as a direct connection would have none; the box
 lifetime ends them. It also takes a bracketed IPv6 literal (``[::1]:443``).
 
+With ``--host <address> --peer <cidr>`` first, the proxy runs on the Mac for
+an Apple container box (SKY-878, ``core/sandbox/local_egress_proxy.py``). It
+listens only on that address, the gateway of the box's host-only network, and
+port 0 picks a free port, which the ready line gives after the marker. It
+closes a client from outside ``<cidr>``, the box network's subnet, before it
+reads anything, so a box on another network cannot use it. It exits when its
+stdin closes, so it never outlives the backend that started it.
+
 The sidecar runs this file with the image's own Python, so it must use the
 standard library only. It is also importable for unit tests.
 
-Usage: ``python3 -I -c <this file> <port> <lifetime seconds> <host> [<host> ...]``, or ``*`` for the hosts.
+Usage: ``python3 -I -c <this file> [--host <address> --peer <cidr>] <port> <lifetime seconds> <host> [<host> ...]``,
+or ``*`` for the hosts.
 """
 
 from __future__ import annotations
@@ -48,12 +57,17 @@ import socket
 import sys
 import threading
 import time
+from typing import BinaryIO
 
 READY_MARKER = "skynet-egress-proxy-ready"
 CALL_EVENT = "skynet-egress-call"
 RECORD_ONLY = "*"
 _PRINT_LOCK = threading.Lock()
 _SEQ = itertools.count(1)
+# Counts clients whose handler has not ended, so the exit at stdin EOF can let them write their record lines.
+_ACTIVE = [0]
+_ACTIVE_DONE = threading.Condition()
+_EXIT_GRACE_SECONDS = 2.0
 _ALLOWED_PORT = 443
 _HEAD_LIMIT = 8192
 _HANDSHAKE_SECONDS = 30.0
@@ -352,9 +366,38 @@ def _handle_slot(client: socket.socket, allowed: frozenset[str] | None, slots: t
         handle(client, allowed)
     finally:
         slots.release()
+        _client_done()
 
 
-def serve(listener: socket.socket, allowed: frozenset[str] | None, max_clients: int = MAX_CLIENTS) -> None:
+def _client_done() -> None:
+    """Count one client as ended and wake a waiting exit."""
+    with _ACTIVE_DONE:
+        _ACTIVE[0] -= 1
+        _ACTIVE_DONE.notify_all()
+
+
+def _peer_allowed(address: str, peers: ipaddress.IPv4Network | ipaddress.IPv6Network) -> bool:
+    """Say whether a client address is in the served network.
+
+    Args:
+        address: The client's IP address.
+        peers: The network whose clients the proxy serves.
+
+    Returns:
+        True when the address parses and is in ``peers``.
+    """
+    try:
+        return ipaddress.ip_address(address) in peers
+    except ValueError:
+        return False
+
+
+def serve(
+    listener: socket.socket,
+    allowed: frozenset[str] | None,
+    max_clients: int = MAX_CLIENTS,
+    peers: ipaddress.IPv4Network | ipaddress.IPv6Network | None = None,
+) -> None:
     """Accept connections, one thread each, until the listener closes.
 
     A listener that fails stops the proxy, which leaves the box with no way
@@ -365,39 +408,80 @@ def serve(listener: socket.socket, allowed: frozenset[str] | None, max_clients: 
         listener: A bound, listening socket.
         allowed: Exact allowlisted host names, or ``None`` in record-only mode.
         max_clients: Most clients served at the same time.
+        peers: Serve only clients in this network, or ``None`` for every client.
     """
     slots = threading.BoundedSemaphore(max_clients)
     while True:
         try:
-            client, _ = listener.accept()
+            client, peer = listener.accept()
         except OSError:
             return
+        if peers is not None and not _peer_allowed(peer[0], peers):
+            client.close()
+            continue
         if not slots.acquire(blocking=False):
             client.close()
             continue
+        with _ACTIVE_DONE:
+            _ACTIVE[0] += 1
         try:
             threading.Thread(target=_handle_slot, args=(client, allowed, slots), daemon=True).start()
         except RuntimeError:
             slots.release()
+            _client_done()
             client.close()
 
 
-def main(argv: list[str]) -> None:
-    """Listen on every interface of the sidecar and exit when the box's lifetime ends.
+def _exit_at_eof(stream: BinaryIO) -> None:
+    """Read a stream to its end, then end the process.
+
+    A handler writes its record line after it answers its client, so the exit
+    waits up to ``_EXIT_GRACE_SECONDS`` for active clients to end. It holds
+    the print lock, so no record line is cut in the middle.
 
     Args:
-        argv: ``<port> <lifetime seconds> <host> [<host> ...]``, or ``*`` as
-            the only host for record-only mode.
+        stream: The proxy's stdin; the parent holds its write end.
     """
+    while stream.read(4096):
+        pass
+    with _ACTIVE_DONE:
+        _ACTIVE_DONE.wait_for(lambda: _ACTIVE[0] <= 0, _EXIT_GRACE_SECONDS)
+    with _PRINT_LOCK:
+        os._exit(0)
+
+
+def main(argv: list[str]) -> None:
+    """Listen and exit when the box's lifetime ends.
+
+    Args:
+        argv: ``[--host <address> --peer <cidr>] <port> <lifetime seconds> <host> [<host> ...]``,
+            or ``*`` as the only host for record-only mode. With no
+            ``--host``, the proxy listens on every interface of the sidecar.
+
+    Raises:
+        ValueError: ``--host`` came without ``--peer``.
+    """
+    bind_host = "0.0.0.0"
+    peers = None
+    host_mode = argv[:1] == ["--host"]
+    if host_mode:
+        if argv[2:3] != ["--peer"]:
+            raise ValueError("--host needs --peer <cidr>.")
+        bind_host, peers, argv = argv[1], ipaddress.ip_network(argv[3], strict=False), argv[4:]
     port, lifetime, *hosts = argv
     record_only = hosts == [RECORD_ONLY]
     allowed = None if record_only else frozenset(host.rstrip(".").lower() for host in hosts)
-    listener = socket.create_server(("0.0.0.0", int(port)), backlog=128)
+    listener = socket.create_server((bind_host, int(port)), backlog=128)
     timer = threading.Timer(float(lifetime), os._exit, args=(0,))
     timer.daemon = True
     timer.start()
-    print(READY_MARKER, flush=True)
-    serve(listener, allowed, RECORD_ONLY_MAX_CLIENTS if record_only else MAX_CLIENTS)
+    if host_mode:
+        threading.Thread(target=_exit_at_eof, args=(sys.stdin.buffer,), daemon=True).start()
+        print(f"{READY_MARKER} {listener.getsockname()[1]}", flush=True)
+        serve(listener, allowed, RECORD_ONLY_MAX_CLIENTS if record_only else MAX_CLIENTS, peers)
+    else:
+        print(READY_MARKER, flush=True)
+        serve(listener, allowed, RECORD_ONLY_MAX_CLIENTS if record_only else MAX_CLIENTS)
 
 
 if __name__ == "__main__":

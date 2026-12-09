@@ -111,7 +111,16 @@ void test("focus keeps the grid; late saves cannot replace a newly linked accoun
         <TooltipProvider><NotificationsTab /></TooltipProvider>
       </SessionProvider>,
     ));
+    const busy = container.querySelector('[aria-busy="true"]');
+    assert.ok(busy, "the grid shows a skeleton while it loads");
+    assert.equal(busy.firstElementChild?.getAttribute("aria-hidden"), "true", "a screen reader skips the bones");
+    assert.equal(busy.querySelector("button, input, [tabindex]"), null, "the skeleton has nothing to focus");
+    const shape = (root: Element) =>
+      [...root.querySelectorAll("tr, li")].map((row) => `${row.tagName}:${row.children.length}`);
+    const skeleton = shape(busy);
     await React.act(async () => gets[0]!.resolve(prefs(10)));
+    const grid = container.querySelector('[data-setup="notification-grid"]')!;
+    assert.deepEqual(skeleton, shape(grid), "the skeleton has the same rows and cells as the grid");
     const hold = () => container.querySelector<HTMLInputElement>("#notification-hold-minutes")!;
     assert.equal(hold().value, "10");
     await React.act(async () => window.dispatchEvent(new Event("focus")));

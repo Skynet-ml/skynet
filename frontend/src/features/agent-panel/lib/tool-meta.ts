@@ -1,18 +1,17 @@
 import {
+  ArrowCounterClockwise,
   ArrowSquareOut,
-  ArrowsClockwise,
   BookOpen,
   Books,
   ChartBar,
   ChatCenteredDots,
   Check,
-  CheckCircle,
   ClockCounterClockwise,
   Code,
   Copy,
   Cpu,
-  Cube,
   Database,
+  Engine,
   FadersHorizontal,
   Feather,
   FileCode,
@@ -21,7 +20,6 @@ import {
   FloppyDisk,
   FlowArrow,
   FolderOpen,
-  Gauge,
   Gear,
   GearSix,
   GitBranch,
@@ -29,6 +27,7 @@ import {
   GithubLogo,
   Globe,
   Hash,
+  type Icon,
   Info,
   Key,
   LinkSimple,
@@ -44,22 +43,19 @@ import {
   PushPin,
   RocketLaunch,
   Scroll,
-  SealCheck,
   ShieldCheck,
-  Sparkle,
   Square,
-  Stack,
   Tag,
-  Target,
   Trash,
   TreeStructure,
   TrendUp,
   UploadSimple,
   Wallet,
-  type Icon,
 } from "@/shared/ui/icons";
+import { HookIcon } from "@/shared/ui/hook-icon";
 import { TERMS } from "@/shared/lib/terms";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import type { AgentToolCall } from "@/shared/ui/agent/types";
 
 export type ApprovalSeverity = "destructive" | "warning" | "info";
 
@@ -162,7 +158,7 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     description: () => msg("auto.features.agent.panel.lib.tool.meta.literal.21"),
     confirmLabel: () => msg("auto.features.agent.panel.lib.tool.meta.literal.22"),
     severity: "info",
-    icon: CheckCircle,
+    icon: Check,
   },
   profile_datasets_profile_post: {
     title: () =>
@@ -203,7 +199,7 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
       }),
     confirmLabel: () => msg("auto.features.agent.panel.lib.tool.meta.literal.32"),
     severity: "warning",
-    icon: ArrowsClockwise,
+    icon: ArrowCounterClockwise,
   },
   bulk_pin_jobs_optimizations_bulk_pin_post: {
     title: () =>
@@ -286,7 +282,7 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     description: () => msg("agent.tool.github_create_repo.description"),
     confirmLabel: () => msg("agent.tool.github_create_repo.confirm"),
     severity: "warning",
-    icon: Sparkle,
+    icon: GithubLogo,
   },
   pause_job_optimizations: {
     title: () => formatMsg("agent.tool.pause_job.title", { p1: TERMS.optimization }),
@@ -309,12 +305,19 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     severity: "warning",
     icon: Play,
   },
+  launch_optimization: {
+    title: () => msg("agent.tool.launch_optimization.title"),
+    description: () => msg("agent.tool.launch_optimization.description"),
+    confirmLabel: () => msg("agent.tool.launch_optimization.confirm"),
+    severity: "warning",
+    icon: RocketLaunch,
+  },
   restart_job_optimizations: {
     title: () => formatMsg("agent.tool.restart_job.title", { p1: TERMS.optimization }),
     description: () => msg("agent.tool.restart_job.description"),
     confirmLabel: () => msg("agent.tool.restart_job.confirm"),
     severity: "warning",
-    icon: ArrowsClockwise,
+    icon: ArrowCounterClockwise,
   },
   submit_unified_run_optimize_post: {
     title: () => formatMsg("agent.tool.submit_blackbox.title", { p1: TERMS.optimization }),
@@ -359,6 +362,50 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     confirmLabel: () => msg("agent.tool.request_secret.confirm"),
     severity: "info",
     icon: Key,
+  },
+  // FolderAccessCard draws this one; each folder asks on its own, so it has no chat rule.
+  use_folder: {
+    title: () => msg("agent.tool.use_folder.title"),
+    description: () => msg("agent.tool.use_folder.description"),
+    confirmLabel: () => msg("agent.tool.use_folder.confirm"),
+    severity: "info",
+    icon: FolderOpen,
+  },
+  // A Mac command's output goes straight to the saved secrets; the agent never sees it.
+  save_secret_from_command: {
+    title: () => msg("agent.tool.save_secret_from_command.title"),
+    description: () => msg("agent.tool.save_secret_from_command.description"),
+    confirmLabel: () => msg("agent.tool.save_secret_from_command.confirm"),
+    severity: "info",
+    icon: Key,
+  },
+  delete_saved_secret: {
+    title: () => msg("agent.tool.delete_saved_secret.title"),
+    description: () => msg("agent.tool.delete_saved_secret.description"),
+    confirmLabel: () => msg("agent.tool.delete_saved_secret.confirm"),
+    severity: "destructive",
+    icon: Trash,
+  },
+  delete_artifact: {
+    title: () => msg("agent.tool.delete_artifact.title"),
+    description: () => msg("agent.tool.delete_artifact.description"),
+    confirmLabel: () => msg("agent.tool.delete_artifact.confirm"),
+    severity: "destructive",
+    icon: Trash,
+  },
+  delete_artifacts: {
+    title: () => msg("agent.tool.delete_artifacts.title"),
+    description: () => msg("agent.tool.delete_artifacts.description"),
+    confirmLabel: () => msg("agent.tool.delete_artifacts.confirm"),
+    severity: "destructive",
+    icon: Trash,
+  },
+  set_secret_hosts: {
+    title: () => msg("agent.tool.set_secret_hosts.title"),
+    description: () => msg("agent.tool.set_secret_hosts.description"),
+    confirmLabel: () => msg("agent.tool.set_secret_hosts.confirm"),
+    severity: "warning",
+    icon: Globe,
   },
   // The setup agent's file tools ask only in Ask mode; they change the setup draft, never the repository.
   write_workspace_file: {
@@ -435,6 +482,11 @@ const TOOL_TITLES: Record<string, LocaleString> = {
   hand_off_to_coding_agent: () => msg("agent.tool.coding_agent.title"),
   read_repo_file: () => msg("agent.tool.read_repo_file.title"),
   list_repo_folder: () => msg("agent.tool.list_repo_folder.title"),
+  list_scratch_files: () => msg("agent.tool.list_scratch_files.title"),
+  read_scratch_file: () => msg("agent.tool.read_scratch_file.title"),
+  write_scratch_file: () => msg("agent.tool.write_scratch_file.title"),
+  edit_scratch_file: () => msg("agent.tool.edit_scratch_file.title"),
+  set_environment: () => msg("agent.tool.set_environment.title"),
   write_workspace_file: () => msg("agent.tool.write_workspace_file.title"),
   edit_workspace_file: () => msg("agent.tool.edit_workspace_file.title"),
   crawl_site: () => msg("agent.tool.crawl_site.title"),
@@ -447,6 +499,9 @@ const TOOL_TITLES: Record<string, LocaleString> = {
   list_settings: () => msg("agent.tool.list_settings.title"),
   get_setting: () => msg("agent.tool.get_setting.title"),
   open_page: () => msg("agent.tool.open_page.title"),
+  open_tab: () => msg("agent.tool.open_tab.title"),
+  // A start writes only a draft, so it asks nothing and has no approval card (SKY-1164).
+  start_optimization: () => msg("agent.tool.start_optimization.title"),
   remember_for_later: () => msg("agent.note.title"),
   continue_to_next_screen: () => msg("agent.screen_nav.continued"),
   check_setup: () => msg("agent.tool.check_setup.title"),
@@ -476,13 +531,13 @@ const TOOL_TITLES: Record<string, LocaleString> = {
 // "What I can do" list show a fitting glyph in place of the wrench fallback.
 export const TOOL_ICONS: Record<string, Icon> = {
   list_models_for_agent: Cpu,
-  get_registry_snapshot_registry_get: Stack,
+  get_registry_snapshot_registry_get: Package,
   get_optimization_counts_optimizations_counts_get: Hash,
   get_job_summary_optimizations: FileText,
   get_optimizer_stats_analytics_optimizers_get: TrendUp,
-  get_model_stats_analytics_models_get: Gauge,
+  get_model_stats_analytics_models_get: ChartBar,
   list_sample_datasets_datasets_samples_get: Package,
-  validate_datasets_validate_post: SealCheck,
+  validate_datasets_validate_post: Check,
   web_search: Globe,
   search_docs: BookOpen,
   fetch_url: LinkSimple,
@@ -490,21 +545,28 @@ export const TOOL_ICONS: Record<string, Icon> = {
   hand_off_to_coding_agent: Code,
   read_repo_file: FileCode,
   list_repo_folder: FolderOpen,
+  list_scratch_files: FolderOpen,
+  read_scratch_file: FileCode,
+  write_scratch_file: Code,
+  edit_scratch_file: PencilSimple,
+  set_environment: FolderOpen,
   write_workspace_file: Code,
   edit_workspace_file: PencilSimple,
   crawl_site: TreeStructure,
-  blackbox_engines_blackbox_engines_get: Cube,
-  optimizer_catalog_optimizers_get: Target,
+  blackbox_engines_blackbox_engines_get: Engine,
+  optimizer_catalog_optimizers_get: Engine,
   list_github_repositories_connectors_github_repos_get: GithubLogo,
   list_host_repositories_connectors: GitBranch,
   request_user_dataset_datasets_request_upload_post: UploadSimple,
   list_settings: ListBullets,
   get_setting: GearSix,
   open_page: ArrowSquareOut,
+  open_tab: ArrowSquareOut,
+  start_optimization: FlowArrow,
   remember_for_later: Feather,
-  check_setup: SealCheck,
+  check_setup: Check,
   ask_user: ChatCenteredDots,
-  turn_check: Check,
+  turn_check: HookIcon,
   search_repositories: GithubLogo,
   search_code: FileMagnifyingGlass,
   search_commits: GitCommit,
@@ -522,7 +584,7 @@ export const TOOL_ICONS: Record<string, Icon> = {
   job_list: ListBullets,
   job_output: Scroll,
   job_message: ChatCenteredDots,
-  artifact_job_notice: CheckCircle,
+  artifact_job_notice: Check,
 };
 
 function prettifyToolName(tool: string): string {
@@ -566,7 +628,9 @@ export function getToolMeta(tool: string): ToolMeta {
   // A read tool has no approval meta; keep its own icon so its running row
   // does not show the default check mark.
   const icon = TOOL_ICONS[tool] ?? (isArtifactTool(tool) ? FileText : DEFAULT_META.icon);
-  return { ...resolveMeta(DEFAULT_META), icon };
+  // A tool with a row title keeps it on its approval card instead of the generic "Tool action".
+  const title = TOOL_TITLES[tool];
+  return { ...resolveMeta(DEFAULT_META), icon, ...(title ? { title: title() } : {}) };
 }
 
 // A row title in TOOL_TITLES wins over the approval title, so a screen move's
@@ -578,4 +642,68 @@ export function getToolTitle(tool: string): string {
     artifactToolTitle(tool) ??
     prettifyToolName(tool)
   );
+}
+
+// Codex names a known step by what it does, in the running form while the
+// step runs and the done form after ("Reading" / "Read src/app.ts"). A tool
+// with no verb here keeps its own title.
+const VERB_KEYS = {
+  read: ["agent_run.transcript.verb.reading", "agent_run.transcript.verb.read"],
+  list: ["agent.tool.verb.list.running", "agent.tool.verb.list.done"],
+  search: ["agent.tool.verb.search.running", "agent.tool.verb.search.done"],
+  web: ["agent.tool.verb.web.running", "agent.tool.verb.web.done"],
+  edit: ["agent_run.transcript.verb.editing", "agent_run.transcript.verb.edited"],
+  run: ["agent_run.transcript.verb.running", "agent_run.transcript.verb.ran"],
+} as const;
+
+const TOOL_VERBS: Record<string, keyof typeof VERB_KEYS> = {
+  read_repo_file: "read",
+  get_file_contents: "read",
+  fetch_url: "read",
+  crawl_site: "read",
+  list_repo_folder: "list",
+  list_scratch_files: "list",
+  read_scratch_file: "read",
+  write_scratch_file: "edit",
+  edit_scratch_file: "edit",
+  search_code: "search",
+  search_repositories: "search",
+  search_commits: "search",
+  search_docs: "search",
+  web_search: "web",
+  edit_workspace_file: "edit",
+  write_workspace_file: "edit",
+  exec_command: "run",
+};
+
+/** The step's label: its verb for a known tool, in the running or done form, else its title. */
+export function getToolLabel(tool: string, status: "running" | "done" | "error"): string {
+  const verb = TOOL_VERBS[tool];
+  if (!verb) return getToolTitle(tool);
+  const [running, done] = VERB_KEYS[verb];
+  return msg(status === "running" ? running : done);
+}
+
+/**
+ * The step's label for one call: "Auto-review denied" once the auto-review
+ * stopped it (SKY-706), "Declined" once the user declined it, "Awaiting approval" while it waits for the user, as
+ * Codex labels such a step, else its verb or title.
+ */
+export function getCallLabel(
+  call: Pick<AgentToolCall, "tool" | "status" | "autoReviewDenied" | "userDeclined">,
+  awaitingApproval = false,
+): string {
+  if (call.autoReviewDenied) return msg("agent.approval.auto_review_denied");
+  if (call.userDeclined) return msg("agent.tool.declined");
+  if (awaitingApproval) return msg("agent.tool.awaiting_approval");
+  return getToolLabel(call.tool, call.status);
+}
+
+/** A step's whole line, label then target, as a live group header shows "Running npm test". */
+export function toolStepLabel(
+  call: Pick<AgentToolCall, "tool" | "status" | "autoReviewDenied" | "userDeclined">,
+  summary?: string | null,
+): string {
+  const label = getCallLabel(call);
+  return summary ? `${label} ${summary}` : label;
 }

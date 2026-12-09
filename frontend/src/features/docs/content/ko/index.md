@@ -18,7 +18,7 @@ Skynet은 이미 가지고 있는 코드나 Skynet이 직접 작성한 코드를
 
 ## 하나의 제품, 여러 엔진
 
-**Auto**는 모든 실행의 기본값입니다. GEPA, AutoResearch, Meta-Harness, AutoSaddler, ShinkaEvolve를 시도한 다음, 가장 좋은 버전에서 GEPA를 이어 갑니다. 엔진 하나를 선택할 수도 있습니다: GEPA, Best-of-N, AutoResearch, Meta-Harness, AutoSaddler 또는 ShinkaEvolve. [최적화의 작동 방식](/docs/concepts/optimization) 및 [엔진](/docs/concepts/engines) 문서를 참고하세요.
+**Auto**는 모든 실행의 기본값입니다. GEPA, AutoResearch, ShinkaEvolve를 시도한 다음, 가장 좋은 버전에서 GEPA를 이어 갑니다. 엔진 하나를 선택할 수도 있습니다: GEPA, Best-of-N, AutoResearch 또는 ShinkaEvolve. [최적화의 작동 방식](/docs/concepts/optimization) 및 [엔진](/docs/concepts/engines) 문서를 참고하세요.
 
 ## 실행의 작동 방식
 

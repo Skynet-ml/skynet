@@ -278,35 +278,70 @@ def test_export_marks_a_removed_provider_key(harness: SimpleNamespace) -> None:
     assert all("secret_ciphertext" not in key for key in keys)
 
 
-def test_export_carries_the_saved_setup_draft_until_it_is_deleted(harness: SimpleNamespace) -> None:
-    """Export returns the account's saved setup and chat, and nothing once the draft is deleted.
+def _seed_setup_drafts(engine: Engine, username: str, *chats: str) -> None:
+    """Store one chat with one saved setup draft for each id in ``chats``.
+
+    Args:
+        engine: The test engine.
+        username: The owner.
+        *chats: The chat ids.
+    """
+    with Session(engine) as session:
+        for index, chat_id in enumerate(chats):
+            session.add(AgentConversationModel(id=chat_id, username=username, title="t"))
+            session.add(
+                SetupDraftModel(
+                    username=username,
+                    conversation_id=chat_id,
+                    left_at=1700000000000 + index,
+                    draft_values={"goal": f"goal of {chat_id}"},
+                    chat={"messages": [{"role": "user", "content": f"set up {chat_id}"}]},
+                    revision=3 + index,
+                    updated_at=datetime(2026, 1, 1 + index, tzinfo=UTC),
+                )
+            )
+        session.commit()
+
+
+def test_export_carries_each_chat_saved_setup_draft_until_it_is_deleted(harness: SimpleNamespace) -> None:
+    """Export lists the setup and chat of each chat's draft, and leaves a deleted draft out.
 
     Args:
         harness: The test client and its engine.
     """
-    assert harness.client.get("/account/export").json()["setup_draft"] is None
+    assert harness.client.get("/account/export").json()["setup_drafts"] == []
+    _seed_setup_drafts(harness.engine, _EMAIL, "chat-1", "chat-2")
+    _seed_setup_drafts(harness.engine, _OTHER, "chat-other")
+
+    drafts = harness.client.get("/account/export").json()["setup_drafts"]
+    assert [draft["conversation_id"] for draft in drafts] == ["chat-1", "chat-2"]
+    assert drafts[0]["values"] == {"goal": "goal of chat-1"}
+    assert drafts[0]["chat"]["messages"][0]["content"] == "set up chat-1"
+    assert (drafts[1]["left_at"], drafts[1]["revision"]) == (1700000000001, 4)
 
     with Session(harness.engine) as session:
-        session.add(
-            SetupDraftModel(
-                username=_EMAIL,
-                left_at=1700000000000,
-                draft_values={"goal": "summarize tickets"},
-                chat={"messages": [{"role": "user", "content": "help me set up"}]},
-                revision=3,
-            )
-        )
+        row = session.get(SetupDraftModel, (_EMAIL, "chat-1"))
+        assert row is not None
+        row.deleted = True
         session.commit()
-    draft = harness.client.get("/account/export").json()["setup_draft"]
-    assert draft["values"] == {"goal": "summarize tickets"}
-    assert draft["chat"]["messages"][0]["content"] == "help me set up"
-    assert draft["left_at"] == 1700000000000
-    assert draft["revision"] == 3
+    drafts = harness.client.get("/account/export").json()["setup_drafts"]
+    assert [draft["conversation_id"] for draft in drafts] == ["chat-2"]
 
+
+def test_delete_removes_every_setup_draft_of_the_account(harness: SimpleNamespace) -> None:
+    """Deletion removes the draft of each of the account's chats and keeps another account's.
+
+    Args:
+        harness: The test client and its engine.
+    """
+    _seed_setup_drafts(harness.engine, _EMAIL, "chat-1", "chat-2")
+    _seed_setup_drafts(harness.engine, _OTHER, "chat-other")
+
+    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+
+    assert resp.status_code == 200
     with Session(harness.engine) as session:
-        session.get(SetupDraftModel, _EMAIL).deleted = True
-        session.commit()
-    assert harness.client.get("/account/export").json()["setup_draft"] is None
+        assert session.scalars(select(SetupDraftModel.conversation_id)).all() == ["chat-other"]
 
 
 def _seed_feedback_report(engine: Engine, username: str) -> None:
@@ -371,123 +406,6 @@ def test_delete_removes_and_counts_the_feedback_reports(harness: SimpleNamespace
     with Session(harness.engine) as session:
         owners = session.scalars(select(AgentFeedbackReportModel.username)).all()
     assert owners == [_OTHER]
-
-
-def _create_tagging_tables(engine: Engine) -> None:
-    """Create the legacy tagging tables that the SKY-1058 migration keeps.
-
-    Args:
-        engine: The SQLite engine of the harness.
-    """
-    with engine.begin() as conn:
-        conn.execute(
-            text(
-                "CREATE TABLE tagging_sessions (id VARCHAR(36) PRIMARY KEY, username VARCHAR(255) NOT NULL, "
-                "name VARCHAR(200) NOT NULL DEFAULT '', phase VARCHAR(20) NOT NULL DEFAULT 'annotating', "
-                "config JSON NOT NULL DEFAULT '{}', annotations JSON NOT NULL DEFAULT '{}', "
-                "row_count INTEGER NOT NULL DEFAULT 0, tagged_count INTEGER NOT NULL DEFAULT 0, "
-                "created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)"
-            )
-        )
-        conn.execute(
-            text(
-                "CREATE TABLE tagging_session_share_links (token VARCHAR(48) PRIMARY KEY, "
-                "session_id VARCHAR(36) NOT NULL REFERENCES tagging_sessions(id) ON DELETE CASCADE, "
-                "created_by VARCHAR(255) NOT NULL)"
-            )
-        )
-        conn.execute(
-            text(
-                "CREATE TABLE tagging_session_share_grants ("
-                "session_id VARCHAR(36) NOT NULL REFERENCES tagging_sessions(id) ON DELETE CASCADE, "
-                "grantee_username VARCHAR(255) NOT NULL, role VARCHAR(16) NOT NULL, "
-                "created_by VARCHAR(255) NOT NULL, PRIMARY KEY (session_id, grantee_username))"
-            )
-        )
-
-
-def _tagging_rows(engine: Engine) -> dict[str, list[tuple[Any, ...]]]:
-    """Read every row of the legacy tagging tables.
-
-    Args:
-        engine: The SQLite engine of the harness.
-
-    Returns:
-        The sorted rows of each table, keyed by the table name.
-    """
-    queries = {
-        "sessions": "SELECT id, username FROM tagging_sessions",
-        "links": "SELECT token, session_id, created_by FROM tagging_session_share_links",
-        "grants": "SELECT session_id, grantee_username, created_by FROM tagging_session_share_grants",
-    }
-    with engine.connect() as conn:
-        return {name: sorted(tuple(row) for row in conn.execute(text(sql))) for name, sql in queries.items()}
-
-
-def test_export_and_delete_reach_the_legacy_tagging_tables(harness: SimpleNamespace) -> None:
-    """While the tagging tables remain, export lists and delete removes only the account's rows.
-
-    Args:
-        harness: The test client and its engine.
-    """
-    _create_tagging_tables(harness.engine)
-    with harness.engine.begin() as conn:
-        conn.execute(
-            text(
-                "INSERT INTO tagging_sessions (id, username, name, config, annotations, row_count, tagged_count, "
-                'created_at, updated_at) VALUES (:id, :username, :name, \'{"labels": ["a"]}\', \'{"0": "a"}\', '
-                "2, 1, '2026-01-01 00:00:00', '2026-01-02 00:00:00')"
-            ),
-            [
-                {"id": "ts-owner", "username": _EMAIL, "name": "mine"},
-                {"id": "ts-other", "username": _OTHER, "name": "theirs"},
-            ],
-        )
-        conn.execute(
-            text("INSERT INTO tagging_session_share_links VALUES (:token, :session_id, :created_by)"),
-            [
-                {"token": "tok-owner", "session_id": "ts-owner", "created_by": _EMAIL},
-                {"token": "tok-other", "session_id": "ts-other", "created_by": _OTHER},
-            ],
-        )
-        conn.execute(
-            text("INSERT INTO tagging_session_share_grants VALUES (:session_id, :grantee, 'viewer', :created_by)"),
-            [
-                {"session_id": "ts-owner", "grantee": _OTHER, "created_by": _EMAIL},
-                {"session_id": "ts-other", "grantee": _EMAIL, "created_by": _OTHER},
-                {"session_id": "ts-other", "grantee": "third@example.com", "created_by": _OTHER},
-            ],
-        )
-
-    [exported] = harness.client.get("/account/export").json()["tagging_sessions"]
-    assert (exported["id"], exported["name"], exported["config"], exported["annotations"]) == (
-        "ts-owner",
-        "mine",
-        {"labels": ["a"]},
-        {"0": "a"},
-    )
-
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
-
-    assert resp.status_code == 200
-    assert _tagging_rows(harness.engine) == {
-        "sessions": [("ts-other", _OTHER)],
-        "links": [("tok-other", "ts-other", _OTHER)],
-        "grants": [("ts-other", "third@example.com", _OTHER)],
-    }
-
-
-def test_export_and_delete_work_without_the_legacy_tagging_tables(harness: SimpleNamespace) -> None:
-    """Without the tagging tables, export lists no tagging session and delete succeeds.
-
-    Args:
-        harness: The test client and its engine.
-    """
-    assert harness.client.get("/account/export").json()["tagging_sessions"] == []
-
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
-
-    assert resp.status_code == 200
 
 
 @pytest.mark.parametrize(

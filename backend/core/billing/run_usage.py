@@ -382,7 +382,9 @@ def aggregate(
                 row.provider_cents = (row.provider_cents or Decimal(0)) + provider
         if record.state in _UNSETTLED_STATES:
             row.pending_calls += 1
-        if not model_call or record.state not in _CALL_STATES:
+        # A local call's list price above its reservation settles as a second operation (SKY-1144);
+        # its cost joins the call's row, but it is no call of its own.
+        if not model_call or record.state not in _CALL_STATES or record.evidence.get("overage") is True:
             continue
         row.calls += 1
         input_tokens, output_tokens = _tokens(record.evidence.get("usage"))

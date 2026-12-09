@@ -81,14 +81,13 @@ void describe("BlackboxConfigCard proposer rows", () => {
       },
     });
     for (const key of [
-      "submit.blackbox.proposer.max_candidates",
       "submit.blackbox.proposer.ralph",
       "optimization.config.proposer_install",
       "optimization.config.proposer_run",
     ]) {
       assert.match(html, new RegExp(key.replaceAll(".", "\\.")));
     }
-    assert.doesNotMatch(html, /proposer_idle|max_tool_calls/);
+    assert.doesNotMatch(html, /proposer_idle|max_tool_calls|max_candidates/);
     assert.doesNotMatch(html, /submit\.blackbox\.review\.proposer</);
     const named = renderOptimizationTab({ proposer: { harness: "codex", ralph: true } });
     assert.match(named, /submit\.blackbox\.review\.proposer</);
@@ -102,9 +101,9 @@ void describe("runProposerHarness", () => {
   } as never;
   const unstaged = { kind: "repo", repo: { repository: "o/r", editable_paths: ["."] } } as never;
 
-  void it("is Codex when the run chose no harness and no contract command applies", () => {
-    assert.equal(runProposerHarness({ ralph: true }, {}), "codex");
-    assert.equal(runProposerHarness({ ralph: true }, staged), "codex");
+  void it("is Pi when the run chose no harness and no contract command applies", () => {
+    assert.equal(runProposerHarness({ ralph: true }, {}), "pi");
+    assert.equal(runProposerHarness({ ralph: true }, staged), "pi");
   });
 
   void it("keeps the custom harness that staging wrote from the contract file", () => {
@@ -146,7 +145,7 @@ void describe("runProposerLabel", () => {
       },
     } as never;
     const html = renderToStaticMarkup(<>{runProposerLabel({ ralph: true }, fromFile)}</>);
-    // The UI catalog does not load under jiti, so the row text is its key, not "Codex".
+    // The UI catalog does not load under jiti, so the row text is its key, not "Pi".
     assert.match(html, /submit\.blackbox\.review\.proposer_file/);
     // The command is isolated left-to-right text, so RTL text around it cannot reorder its punctuation.
     assert.match(html, /<bdi dir="ltr">node agent\/run\.js<\/bdi>/);
@@ -253,42 +252,7 @@ void describe("BlackboxConfigCard budget slide for a This Mac run", () => {
     }
   }
 
-  const shares = [
-    { cli: "codex", limit: "weekly", percent: 20, used_percent: 5, stopped: false },
-    { cli: "claude", limit: "model:opus", percent: 10, used_percent: 10, stopped: true },
-  ];
-
-  void it("shows one bar for each plan share and no money", () => {
-    const html = renderBudget({ execution_budget: budget({ plan_shares: shares }) as never });
-    assert.equal(html.match(/role="progressbar"/g)?.length, 2);
-    assert.match(html, /usage_tab\.plan_share\.weekly/);
-    assert.match(html, /usage_tab\.plan_share\.model_weekly/);
-    assert.doesNotMatch(html, /\$1,000,000/);
-    assert.doesNotMatch(html, /submit\.budget\.label/);
-    assert.doesNotMatch(html, /usage_tab\.summary\.spent/);
-  });
-
-  void it("marks the share that stopped the run", () => {
-    const stopped = renderBudget({ execution_budget: budget({ plan_shares: shares }) as never });
-    assert.equal(stopped.match(/usage_tab\.plan_share\.stopped_badge/g)?.length, 1);
-    assert.equal(stopped.match(/usage_tab\.plan_share\.stopped</g)?.length, 1);
-    assert.match(stopped, /bg-destructive/);
-
-    const running = renderBudget({
-      execution_budget: budget({ plan_shares: [shares[0]] }) as never,
-    });
-    assert.doesNotMatch(running, /usage_tab\.plan_share\.stopped/);
-  });
-
-  void it("reads the shares from the terminal evidence when the job has no budget", () => {
-    const html = renderBudget({
-      execution_budget: null,
-      terminal_evidence: { execution_budget: budget({ plan_shares: shares }) } as never,
-    });
-    assert.equal(html.match(/role="progressbar"/g)?.length, 2);
-  });
-
-  void it("shows No limit once and no money for a run without plan shares", () => {
+  void it("shows No limit once and no money for a This Mac run with no limit", () => {
     // A scorer-run cap keeps that row from also saying No limit.
     const html = renderBudget(
       { execution_budget: budget() as never },
@@ -322,7 +286,6 @@ void describe("BlackboxConfigCard budget slide for a This Mac run", () => {
       assert.match(html, /\$5\.00/);
       assert.match(html, /usage_tab\.pace\.spent_of_limit/);
       assert.equal(html.match(/role="progressbar"/g)?.length, 1);
-      assert.doesNotMatch(html, /usage_tab\.plan_share/);
     }
   });
 });

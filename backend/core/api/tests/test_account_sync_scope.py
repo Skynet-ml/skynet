@@ -22,6 +22,7 @@ from core.api.desktop_auth import desktop_sync_route_allowed
         "/billing/transactions",
         "/billing/usage",
         "/billing/wallet",
+        "/billing/embedded-checkout",
     ],
 )
 def test_account_data_routes_accept_desktop_sync_scope(path: str) -> None:

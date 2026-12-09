@@ -12,7 +12,8 @@ export type ArtifactKind =
 
 export interface Artifact {
   id: string;
-  conversation_id: string;
+  /** The chat that made it; null after that chat is deleted. */
+  conversation_id: string | null;
   kind: ArtifactKind;
   title: string;
   dataset_id: string | null;
@@ -20,6 +21,19 @@ export interface Artifact {
   latest_version: number;
   /** The latest version's content. */
   content: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One row of the workspace list: an artifact from any chat, without its content. */
+export interface ArtifactSummary {
+  id: string;
+  /** The chat that made it; null after that chat is deleted. */
+  conversation_id: string | null;
+  conversation_title: string | null;
+  kind: ArtifactKind;
+  title: string;
+  latest_version: number;
   created_at: string;
   updated_at: string;
 }
@@ -86,14 +100,6 @@ export function isArtifactKind(value: unknown): value is ArtifactKind {
   return typeof value === "string" && KINDS.has(value);
 }
 
-/** The kinds that a user can share; hardening views and static kinds cannot (SKY-1057). */
-const SHAREABLE: ReadonlySet<string> = new Set<ArtifactKind>(["component_view", "html", "react", "app"]);
-
-/** Whether an artifact of this kind can be shared. */
-export function isShareable(kind: string): boolean {
-  return SHAREABLE.has(kind);
-}
-
 /** One saved UI of the caller's library (SKY-1057). `shared_by` is null for the caller's own UI. */
 export interface LibraryEntry {
   id: string;
@@ -104,6 +110,8 @@ export interface LibraryEntry {
   columns: string[];
   created_at: string;
   updated_at: string;
+  /** The caller's tier on the entry: an owner manages it, an editor saves versions, a viewer opens it. */
+  role: "owner" | "editor" | "viewer";
 }
 
 export interface LibrarySaveResult {
@@ -139,23 +147,13 @@ export interface LibraryOpenResult {
   missing_columns: string[];
   artifact: {
     id: string;
-    conversation_id: string;
+    conversation_id: string | null;
     kind: ArtifactKind;
     title: string;
     dataset_id: string | null;
     latest_version: number;
   } | null;
   setup: ArtifactSetup | null;
-}
-
-/** A share the caller sent, as its owner sees it. */
-export interface SentShare {
-  id: string;
-  recipient_email: string;
-  version_number: number;
-  status: string;
-  created_at: string;
-  responded_at: string | null;
 }
 
 /** A pending share the caller received. `update` means the caller already has this UI. */

@@ -21,19 +21,21 @@ import asyncio
 import base64
 import logging
 import re
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal, NamedTuple, cast
 from uuid import uuid4
 
 import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException
-from pydantic import BaseModel, Field, StringConstraints, model_validator
-from sqlalchemy import delete, select
+from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from ...billing.byok_vault import refuse_managed_under_byok_only
 from ...billing.cli_dispatch import CHAT_TITLE_ROLE, NEXT_PROMPT_ROLE
@@ -80,18 +82,32 @@ from ...service_gateway.agents.steering import (
     SteerLimitError,
     get_steer_store,
 )
+from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, DRAFT_FILES_FIELD
 from ...service_gateway.embedding_pipeline import queue_conversation_embed
 from ...service_gateway.language_models import usage_by_model_from_history
-from ...storage.models import AgentConversationModel, AgentMessageModel, ChatMediaModel
+from ...storage.models import AgentConversationModel, AgentMessageModel, ChatMediaModel, SetupDraftModel
 from ..agent_engine import engine_agent_model
 from ..auth import AuthenticatedUser, get_authenticated_user
+from ..chat_access import may_continue
 from ..errors import DomainError
 from ..model_catalog import ReasoningEffort, catalog_snapshot
 from ..model_fast_mode import with_fast_mode
 from ..model_router import effective_reasoning_effort, metering_token_source, route_agent_model, route_local_byok_model
 from ..suggest_model import hosted_suggest_model
 from ._helpers import enforce_llm_balance, enforce_storage_quota, sse_from_events, stream_with_llm_metering
-from .agent_history import ConversationWorkspace, bind_workspace
+from .agent_history import (
+    ACTIVITY_APPROVAL,
+    ACTIVITY_BEAT_SECONDS,
+    ACTIVITY_QUESTION,
+    ACTIVITY_STALE_SECONDS,
+    ACTIVITY_WORKING,
+    LOCAL_PROVIDER,
+    ConversationWorkspace,
+    bind_workspace,
+    ends_on_question,
+    row_activity,
+    turn_may_run,
+)
 from .chat_media import (
     MAX_MEDIA_PER_MESSAGE,
     MAX_MODEL_IMAGE_BYTES,
@@ -101,6 +117,12 @@ from .chat_media import (
     media_copy_bytes,
 )
 from .connectors import connector_secret
+from .setup_draft import (
+    AGENT_SETUP_LEASE_SECONDS,
+    SETUP_DRAFT_WRITE_TOOLS,
+    hold_agent_setup_lock,
+    release_agent_setup_lock,
+)
 
 logger = logging.getLogger(__name__)
 # A suggestion has a larger prompt than a thinking label, and on a CLI engine a
@@ -592,6 +614,281 @@ def _write_session(job_store, session: Session | None) -> Iterator[Session]:
         own.commit()
 
 
+# The browser's setup state outlives a setup it never submitted, so a plain chat
+# drops these fields and works only in its own stored environment.
+_SOURCE_FIELDS = frozenset(
+    {"repo_provider", "repository", "repo_path", "repo_branch"}
+    | {DRAFT_FILES_FIELD, DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, "ascent_toml"}
+)
+
+
+def _plain_chat_state(job_store, conversation_id: str | None, browser_state: WizardState) -> WizardState:
+    """Give a plain chat's turn its stored environment in place of the browser's setup source.
+
+    Args:
+        job_store: The store whose engine holds the conversation.
+        conversation_id: The chat of the turn; ``None`` for an unsaved chat.
+        browser_state: The wizard fields the browser sent with the turn.
+
+    Returns:
+        The browser's fields without any source or draft field, with the chat's
+        stored environment from :func:`_chat_environment` on top. An unbound
+        chat with its own setup draft keeps the browser's fields unchanged.
+    """
+    environment = _chat_environment(job_store, conversation_id)
+    if not environment and _has_setup_draft(job_store, conversation_id):
+        # The chat's Setup tab can be closed while its setup lives on: the
+        # browser's fields are then that setup, and dropping the repository
+        # refuses every later setup write as out of order.
+        return browser_state.copy()
+    kept = {key: value for key, value in browser_state.items() if key not in _SOURCE_FIELDS}
+    return {**kept, **environment}
+
+
+def _has_setup_draft(job_store, conversation_id: str | None) -> bool:
+    """Tell whether a chat holds a setup draft that is not deleted.
+
+    Args:
+        job_store: The store whose engine holds the drafts.
+        conversation_id: The chat of the turn; ``None`` for an unsaved chat.
+
+    Returns:
+        True when the chat has a live setup draft.
+    """
+    if not conversation_id:
+        return False
+    with Session(job_store.engine) as session:
+        return (
+            session.query(SetupDraftModel.conversation_id)
+            .filter(SetupDraftModel.conversation_id == conversation_id, SetupDraftModel.deleted.is_(False))
+            .first()
+            is not None
+        )
+
+
+def _chat_environment(job_store, conversation_id: str | None) -> WizardState:
+    """Read the folder or repository a plain chat works in, as wizard fields.
+
+    The chat's stored binding is its environment: the user or the agent may
+    change it between turns, so each turn reads it again.
+
+    Args:
+        job_store: The store whose engine holds the conversation.
+        conversation_id: The chat of the turn; ``None`` for an unsaved chat.
+
+    Returns:
+        ``repo_provider`` with ``repo_path`` for a folder, or with
+        ``repository`` and an optional ``repo_branch`` for a repository;
+        empty for an unbound or unsaved chat.
+    """
+    if not conversation_id:
+        return {}
+    with Session(job_store.engine) as session:
+        row = session.get(AgentConversationModel, conversation_id)
+        if row is None or not row.repo_provider:
+            return {}
+        if row.repo_provider == LOCAL_PROVIDER:
+            return {"repo_provider": LOCAL_PROVIDER, "repo_path": row.repo_path or ""}
+        fields: WizardState = {"repo_provider": row.repo_provider, "repository": row.repository or ""}
+        if row.repo_branch:
+            fields["repo_branch"] = row.repo_branch
+        return fields
+
+
+def _change_chat_environment(
+    job_store, conversation_id: str, username: str, raw: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Store a chat's new folder or repository binding for the agent's ``set_environment`` tool.
+
+    It runs the same checks as the chat PATCH: a folder needs the Mac app and
+    a folder the user picked there. Unlike the PATCH, it never copies the scratch
+    files into the folder: the agent writes there only through the gated workspace
+    tools, so an agent-started move cannot put a file in the user's project.
+
+    Args:
+        job_store: The store whose engine holds the conversation.
+        conversation_id: The chat of the turn.
+        username: The chat's owner.
+        raw: The new binding in the API's shape, or ``None`` to clear it.
+
+    Returns:
+        ``{"workspace": ...}`` with the stored binding (``None`` when cleared),
+        or ``{"error": reason}`` that the agent reads.
+    """
+    try:
+        workspace = ConversationWorkspace.model_validate(raw) if raw is not None else None
+    except ValidationError as exc:
+        return {"error": "; ".join(str(error["msg"]) for error in exc.errors())}
+    with Session(job_store.engine) as session:
+        row = session.get(AgentConversationModel, conversation_id)
+        if row is None or row.username != username:
+            return {"error": "The chat is not saved yet."}
+        try:
+            bind_workspace(row, workspace)
+        except DomainError as exc:
+            if exc.code == "local.folder_not_picked":
+                # The agent never reaches a folder the user did not open in the app.
+                return {"error": "The user did not open this folder in the app. Ask them to open it in the picker."}
+            return {"error": f"The environment cannot be set: {exc.code}."}
+        session.commit()
+    return {"workspace": workspace.model_dump() if workspace else None}
+
+
+class TurnClaim(NamedTuple):
+    """The owner a turn reads, and the ``working`` mark it writes with that read.
+
+    ``overlaps`` is True when another turn of the chat may still run.
+    """
+
+    owner: str
+    beat: datetime | None = None
+    prior_activity: str | None = None
+    prior_at: datetime | None = None
+    overlaps: bool = False
+
+
+def _turn_owner(
+    job_store, conversation_id: str | None, username: str, attaches_media: bool, replaces_turns: bool = False
+) -> TurnClaim:
+    """Return the owner of the chat a turn goes to, and refuse what an editor may not do.
+
+    An editor's turn adds to the owner's chat and bills the editor's own
+    wallet. It never uses the owner's command box, repository, folder or
+    files (see the router's ``guest`` turn).
+
+    The turn marks the chat ``working`` under the same row lock that an
+    ownership transfer takes. So a transfer either sees this turn and refuses,
+    or commits first and this read gets the new owner.
+
+    Args:
+        job_store: The store whose engine holds the conversation, or None.
+        conversation_id: The chat of the turn; ``None`` for a new chat.
+        username: The caller.
+        attaches_media: True when the turn attaches files.
+        replaces_turns: True when the turn edits a user message or
+            regenerates a reply, which deletes stored turns.
+
+    Returns:
+        The chat owner's username, with the mark's heartbeat and the activity
+        it replaced. A new or unknown chat gets ``username`` and no mark;
+        :func:`_ensure_conversation` handles it.
+
+    Raises:
+        DomainError: 403 when the caller is neither the owner nor an editor,
+            or when an editor attaches files, edits or regenerates a turn, or
+            sends a turn to a chat bound to the owner's local folder.
+    """
+    if job_store is None or not conversation_id:
+        return TurnClaim(username)
+    with Session(job_store.engine) as session:
+        row = session.scalars(
+            select(AgentConversationModel)
+            .where(AgentConversationModel.id == conversation_id)
+            .with_for_update(key_share=True)
+        ).first()
+        if row is None:
+            return TurnClaim(username)
+        # A caller who may not send a turn must not mark the chat working:
+        # that mark would block the owner's transfer.
+        if not may_continue(session, row, username):
+            raise DomainError("agent.conversation.forbidden", status=403)
+        # The editor's files would be stored as theirs, out of the owner's
+        # reach, an edit or a regenerate deletes the owner's history, and the
+        # local folder is on the owner's computer.
+        if row.username != username and (attaches_media or replaces_turns or row.repo_provider == LOCAL_PROVIDER):
+            raise DomainError("agent.conversation.forbidden", status=403)
+        claim = TurnClaim(row.username, datetime.now(UTC), row.activity, row.activity_at, turn_may_run(row))
+        row.activity = ACTIVITY_WORKING
+        row.activity_at = claim.beat
+        session.commit()
+    return claim
+
+
+def _newest_message_asks(session: Session, conversation_id: str) -> bool:
+    """Tell whether the chat's newest stored message asks a question, as the app shows it.
+
+    Args:
+        session: The open DB session.
+        conversation_id: The chat.
+
+    Returns:
+        Whether the newest message is an assistant reply that ends on a question.
+    """
+    last = session.execute(
+        select(AgentMessageModel.role, AgentMessageModel.tool_calls)
+        .where(AgentMessageModel.conversation_id == conversation_id)
+        .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
+        .limit(1)
+    ).first()
+    return last is not None and ends_on_question(last.role, last.tool_calls)
+
+
+def _release_turn_claim(job_store, conversation_id: str | None, claim: TurnClaim) -> None:
+    """Put back the activity that a turn's mark replaced, when the turn stops before it streams; never raise.
+
+    A question comes back only while the chat's newest message still asks
+    it: the turn can stop after it stored the user's answer.
+
+    Args:
+        job_store: Job-store instance whose engine backs the DB session.
+        conversation_id: The turn's chat; ``None`` for a new chat, which has no mark.
+        claim: The turn's claim. Nothing changes when a later turn owns the row.
+    """
+    if claim.beat is None or not conversation_id:
+        return
+    try:
+        with Session(job_store.engine) as session:
+            # The same row lock as the end write and a job notice, so a
+            # notice cannot land between the read and the update.
+            session.execute(
+                select(AgentConversationModel.id)
+                .where(AgentConversationModel.id == conversation_id)
+                .with_for_update(key_share=True)
+            )
+            prior = claim.prior_activity
+            if prior == ACTIVITY_QUESTION and not _newest_message_asks(session, conversation_id):
+                prior = None
+            session.execute(
+                update(AgentConversationModel)
+                .where(AgentConversationModel.id == conversation_id, AgentConversationModel.activity_at == claim.beat)
+                .values(activity=prior, activity_at=claim.prior_at)
+            )
+            session.commit()
+    except Exception:
+        logger.exception("Failed to release the turn's activity mark")
+
+
+class _TurnStreamingResponse(StreamingResponse):
+    """A turn's SSE response that runs ``on_close`` when it ends, also when the send fails."""
+
+    def __init__(self, content: AsyncIterator[str], on_close: Callable[[], Awaitable[None]], **kwargs: Any) -> None:
+        """Build the response.
+
+        Args:
+            content: The SSE body.
+            on_close: Runs once the response ends or fails.
+            **kwargs: The :class:`StreamingResponse` options.
+        """
+        super().__init__(content, **kwargs)
+        self._on_close = on_close
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Send the response, then run ``on_close``.
+
+        A disconnect before the first body read, or a header send that fails,
+        never starts the body, so the body's own ``finally`` never runs.
+
+        Args:
+            scope: The ASGI scope.
+            receive: The ASGI receive channel.
+            send: The ASGI send channel.
+        """
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._on_close()
+
+
 def _ensure_conversation(
     job_store,
     conversation_id: str | None,
@@ -622,8 +919,8 @@ def _ensure_conversation(
         was ``None``; ``title`` is the post-state value.
 
     Raises:
-        DomainError: 403 when ``conversation_id`` exists but is owned by a
-            different user; 404 when an explicit id is unknown; 400 when a
+        DomainError: 403 when ``conversation_id`` exists and the caller is
+            neither its owner nor an editor; 404 when an explicit id is unknown; 400 when a
             local folder binding is refused (see ``bind_workspace``).
     """
     now = datetime.now(UTC)
@@ -632,9 +929,12 @@ def _ensure_conversation(
             row = session.get(AgentConversationModel, conversation_id)
             if row is None:
                 raise DomainError("agent.conversation.not_found", status=404)
-            if row.username != username:
+            if not may_continue(session, row, username):
                 raise DomainError("agent.conversation.forbidden", status=403)
             row.updated_at = cast(Any, now)
+            if row.username == username:
+                # The owner's own message: they read the chat to write it.
+                row.last_seen_at = cast(Any, now)
             return cast(str, row.id), cast(str, row.title)
         new_id = str(uuid4())
         title = _derive_title(user_message, media_name)
@@ -646,6 +946,7 @@ def _ensure_conversation(
             archived_at=None,
             created_at=now,
             updated_at=now,
+            last_seen_at=now,
         )
         bind_workspace(row, workspace)
         session.add(row)
@@ -1066,6 +1367,68 @@ def _labelled(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _write_activity(
+    job_store,
+    conversation_id: str,
+    activity: str | None,
+    at: datetime,
+    own: list[datetime],
+    overlaps: bool,
+    ending: bool,
+) -> bool:
+    """Store a turn's activity state and heartbeat.
+
+    Several turns of one chat can run at the same time, and the row holds
+    one state. So a running turn always writes its state. An ending turn
+    leaves another turn's live mark in place. When the turn overlapped
+    another turn, its end state gets a future ``activity_at``
+    (:func:`turn_may_run`): the other turn may still run and write its next
+    beat in that time.
+
+    The app shows a question only while the asking reply is the chat's last
+    message (frontend ``askedChoices``). So an end state is a question
+    exactly when the chat's newest stored message asks one, whichever turn
+    ends. Such a question also replaces another turn's mark: the turn
+    cannot tell a live mark from the last beat of a turn that ended. A
+    later beat of the other turn replaces the question.
+
+    Args:
+        job_store: Job-store instance whose engine backs the DB session.
+        conversation_id: The turn's conversation.
+        activity: The new state of a running turn. An end state comes from
+            the chat's newest message.
+        at: The heartbeat time to store.
+        own: Every heartbeat this turn tried to write. A write can commit
+            and still raise, so the turn cannot know which of them landed.
+        overlaps: Whether the turn already knows of another turn of the chat.
+        ending: Whether this is the turn's end state.
+
+    Returns:
+        Whether the turn knows of another turn of the chat after this write:
+        ``overlaps``, or a heartbeat on the row that this turn did not write.
+    """
+    with Session(job_store.engine) as session:
+        row = session.scalars(
+            select(AgentConversationModel)
+            .where(AgentConversationModel.id == conversation_id)
+            .with_for_update(key_share=True)
+        ).first()
+        if row is None:
+            return overlaps
+        stored = row.activity_at.replace(tzinfo=row.activity_at.tzinfo or UTC) if row.activity_at else None
+        foreign = stored is not None and stored not in own
+        overlaps = overlaps or foreign
+        asks = ending and _newest_message_asks(session, conversation_id)
+        if ending:
+            activity = ACTIVITY_QUESTION if asks else None
+        if ending and foreign and not asks and row.activity != ACTIVITY_QUESTION and row_activity(row) != "idle":
+            return overlaps
+        row.activity = activity
+        row.activity_at = at + timedelta(seconds=ACTIVITY_STALE_SECONDS) if ending and overlaps else at
+        session.commit()
+    return overlaps
+
+
 async def _wrap_with_persistence(
     source: AsyncIterator[dict[str, Any]],
     *,
@@ -1075,6 +1438,9 @@ async def _wrap_with_persistence(
     wizard_state_before: dict[str, Any] | None = None,
     user_message_id: int | None = None,
     steer_ids: dict[str, int] | None = None,
+    claimed_beat: datetime | None = None,
+    claim_overlaps: bool = False,
+    on_start: Callable[[], None] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Mirror upstream SSE events, accumulate state, persist on ``done``.
 
@@ -1102,17 +1468,21 @@ async def _wrap_with_persistence(
             sends it back with that message, so a compaction finds its row.
         steer_ids: The saved row of each steered text, by text; each
             ``steer_applied`` event takes its id from here.
+        claimed_beat: The ``working`` heartbeat that :func:`_turn_owner`
+            wrote for this turn, or ``None`` when it wrote none.
+        claim_overlaps: Whether another turn of the chat may have run at the
+            claim (:attr:`TurnClaim.overlaps`).
+        on_start: Called when the stream starts. From then on, this
+            generator's ``finally`` settles the turn's activity.
 
     Yields:
         The same ``{event, data}`` mappings the SSE serializer expects, with
         the leading ``conversation_meta`` envelope when persistence is active.
     """
-    if conversation_id and job_store is not None:
-        meta: dict[str, Any] = {"conversation_id": conversation_id, "title": title or ""}
-        if user_message_id is not None:
-            meta["user_message_id"] = user_message_id
-        yield {"event": "conversation_meta", "data": meta}
-
+    # No await comes between this call and the ``try`` below, so a turn whose
+    # stream starts always settles its activity there.
+    if on_start is not None:
+        on_start()
     assistant_buf: list[str] = []
     tool_calls: dict[str, dict[str, Any]] = {}
     tool_order: list[str] = []
@@ -1128,6 +1498,130 @@ async def _wrap_with_persistence(
     saved_message_id: int | None = None
     late_labels = False
     late_stats: dict[str, Any] | None = None
+    # Every write of this turn rewrites the row (see ``_write_activity``), so
+    # the chat stays busy while any of its turns runs. Activity writes run in
+    # threads that a cancel does not stop: this lock orders them, each write
+    # stores the latest state, and a beat that starts after the end write
+    # writes nothing.
+    tracking = bool(conversation_id and job_store is not None)
+    activity_state: str | None = ACTIVITY_WORKING
+    own_beats: list[datetime] = [claimed_beat] if claimed_beat else []
+    overlaps = claim_overlaps
+    activity_lock = threading.Lock()
+    activity_closed = False
+    beat_task: asyncio.Task[None] | None = None
+    # The agent's edit lease on the chat's setup (SKY-1148). Lease writes run in
+    # threads that a cancel does not stop, so this lock orders them, and a renew
+    # that starts after the release writes nothing.
+    lease_lock = threading.Lock()
+    lease_started = False
+    lease_closed = False
+
+    def _hold_lease_sync() -> None:
+        """Take or renew the agent's setup lease unless the turn released it."""
+        with lease_lock:
+            if lease_closed or conversation_id is None:
+                return
+            hold_agent_setup_lock(job_store.engine, conversation_id, AGENT_SETUP_LEASE_SECONDS)
+
+    def _release_lease_sync() -> None:
+        """Release the agent's setup lease once; later renews write nothing.
+
+        It runs also when the first hold failed: it frees only an agent lease,
+        so it never moves a page's lease.
+        """
+        nonlocal lease_closed
+        with lease_lock:
+            lease_closed = True
+            if conversation_id is not None:
+                release_agent_setup_lock(job_store.engine, conversation_id)
+
+    async def _hold_lease() -> None:
+        """Take or renew the agent's setup lease; never raise."""
+        try:
+            await asyncio.to_thread(_hold_lease_sync)
+        except Exception:
+            logger.exception("Failed to hold the agent's setup lease")
+
+    def _store_activity_sync(ending: bool) -> None:
+        """Store the turn's current state, or its end state once; later writes store nothing.
+
+        Args:
+            ending: Whether this is the turn's end write. The chat's newest
+                message then decides the stored state.
+        """
+        nonlocal overlaps, activity_closed
+        with activity_lock:
+            if activity_closed or conversation_id is None:
+                return
+            activity_closed = ending
+            at = datetime.now(UTC)
+            own_beats.append(at)
+            try:
+                overlaps = _write_activity(job_store, conversation_id, activity_state, at, own_beats, overlaps, ending)
+            except Exception:
+                # The write can commit and still raise. Then the row holds
+                # this turn's beat, and the other turn's heartbeat that the
+                # write saw is lost. So the turn ends as an overlapped turn.
+                overlaps = True
+                raise
+
+    async def _mark(state: str | None) -> None:
+        """Store ``state`` as the chat's activity; never raise.
+
+        Args:
+            state: The new state, or ``None`` for idle.
+        """
+        nonlocal activity_state
+        activity_state = state
+        if not tracking:
+            return
+        try:
+            await asyncio.to_thread(_store_activity_sync, False)
+        except Exception:
+            logger.exception("Failed to store the chat's activity")
+
+    async def _beat() -> None:
+        """Rewrite the activity heartbeat while the turn runs."""
+        while True:
+            await asyncio.sleep(ACTIVITY_BEAT_SECONDS)
+            await _mark(activity_state)
+            if lease_started:
+                await _hold_lease()
+
+    def _settle_sync(release: bool, end_activity: bool) -> None:
+        """Free the agent's setup lease and store the turn's end activity; never raise.
+
+        Args:
+            release: Whether the turn took the lease.
+            end_activity: Whether the turn tracks the chat's activity.
+        """
+        if release:
+            try:
+                _release_lease_sync()
+            except Exception:
+                logger.exception("Failed to release the agent's setup lease")
+        if end_activity:
+            try:
+                _store_activity_sync(True)
+            except Exception:
+                logger.exception("Failed to store the chat's end activity")
+
+    async def _settle() -> None:
+        """Stop the heartbeat, free the setup lease and store the turn's end state; runs also when cancelled."""
+        nonlocal tracking
+        if beat_task is not None:
+            beat_task.cancel()
+        # A cancel can land while the first hold still runs in its thread, so
+        # the release keys on the start: it waits for that hold, then frees it.
+        release = lease_started and not lease_closed
+        end_activity = tracking
+        tracking = False
+        if not (release or end_activity):
+            return
+        # One awaited call: a disconnect cancels the stream's anyio scope again
+        # at every await, so a second await here would never run.
+        await _finish_in_thread(_settle_sync, release, end_activity)
 
     async def _do_persist(content: str) -> None:
         """Write the accumulated turn exactly once; never raise.
@@ -1141,9 +1635,12 @@ async def _wrap_with_persistence(
         nonlocal persisted, saved_message_id
         if persisted or not (conversation_id and job_store is not None):
             return
+        # Set first: a cancel that lands during the write must not let the
+        # salvage in ``finally`` write the turn a second time.
+        persisted = True
         ordered_tools = [tool_calls[tid] for tid in tool_order if tid in tool_calls]
         try:
-            saved_message_id = await asyncio.to_thread(
+            saved_message_id = await _finish_in_thread(
                 _persist_assistant_turn,
                 job_store,
                 conversation_id,
@@ -1168,13 +1665,24 @@ async def _wrap_with_persistence(
             )
         except Exception:
             logger.exception("Failed to persist assistant turn")
-        persisted = True
 
     try:
+        if conversation_id and job_store is not None:
+            meta: dict[str, Any] = {"conversation_id": conversation_id, "title": title or ""}
+            if user_message_id is not None:
+                meta["user_message_id"] = user_message_id
+            yield {"event": "conversation_meta", "data": meta}
+        await _mark(ACTIVITY_WORKING)
+        if tracking:
+            beat_task = asyncio.create_task(_beat())
         async for event in source:
             name = event.get("event")
             data = event.get("data") or {}
             thinking.observe(event)
+            if name == "pending_approval":
+                await _mark(ACTIVITY_APPROVAL)
+            elif name == "approval_resolved":
+                await _mark(ACTIVITY_WORKING)
             if name == "message_patch":
                 chunk = data.get("chunk")
                 if isinstance(chunk, str):
@@ -1205,6 +1713,11 @@ async def _wrap_with_persistence(
                     event = {**event, "data": {**data, "message_id": steer_id}}
             elif name == "tool_start":
                 tid = str(data.get("id", ""))
+                # The tool's thread may write before this hold lands; the draft's
+                # revision then makes an open page's older save stale.
+                if data.get("tool") in SETUP_DRAFT_WRITE_TOOLS and not lease_started and job_store is not None:
+                    lease_started = True
+                    await _hold_lease()
                 if tid:
                     tool_calls[tid] = {
                         "id": tid,
@@ -1237,28 +1750,34 @@ async def _wrap_with_persistence(
                 raw_stats = data.get("stats")
                 turn_stats = raw_stats if isinstance(raw_stats, dict) else None
                 await _do_persist(content)
+                await _settle()
             elif name == "thinking_summary" and persisted:
                 late_labels = True
             elif name == "turn_stats" and persisted and isinstance(data.get("stats"), dict):
                 late_stats = data["stats"]
             yield event
     finally:
-        late: dict[str, Any] = {}
-        if late_labels:
-            late["thinking"] = _labelled(thinking.rows())
-        if late_stats:
-            late["stats"] = late_stats
-        if late and saved_message_id is not None and job_store is not None:
-            try:
-                await asyncio.to_thread(_save_late_metadata, job_store, saved_message_id, late)
-            except Exception:
-                logger.exception("Failed to save the turn's late labels and stats")
-        # The frontend tears down the SSE stream the moment ``submit_job_run_post``
-        # succeeds, so ``done`` often never arrives and the wrapped generator is
-        # closed (GeneratorExit / CancelledError). Salvage the turn here when it
-        # carries real content; an empty greeting turn writes nothing.
-        if not persisted and (assistant_buf or any(c["status"] in ("done", "error") for c in tool_calls.values())):
-            await _do_persist("".join(assistant_buf))
+        try:
+            late: dict[str, Any] = {}
+            if late_labels:
+                late["thinking"] = _labelled(thinking.rows())
+            if late_stats:
+                late["stats"] = late_stats
+            if late and saved_message_id is not None and job_store is not None:
+                try:
+                    await asyncio.to_thread(_save_late_metadata, job_store, saved_message_id, late)
+                except Exception:
+                    logger.exception("Failed to save the turn's late labels and stats")
+            # The frontend tears down the SSE stream the moment ``submit_job_run_post``
+            # succeeds, so ``done`` often never arrives and the wrapped generator is
+            # closed (GeneratorExit / CancelledError). Salvage the turn here when it
+            # carries real content; an empty greeting turn writes nothing.
+            if not persisted and (assistant_buf or any(c["status"] in ("done", "error") for c in tool_calls.values())):
+                await _do_persist("".join(assistant_buf))
+        finally:
+            # Last, and also when a cancel stops the steps above: on a cancelled
+            # stream it re-raises the cancel once it ends.
+            await _settle()
 
 
 def _context_window(model_name: str) -> int:
@@ -1373,7 +1892,8 @@ def _auto_review_sender(
 
     The review is a managed call that reserves on the wallet before it runs.
     A BYOK, CLI or local turn has no managed wallet route, so it gets no
-    review and keeps the normal approval prompt. A CLI turn needs its own
+    review. Auto-safe then runs safe mutations with no prompt, and asks for
+    Mac host commands and saved-secret changes. A CLI turn needs its own
     check: :func:`metering_token_source` counts it as managed.
 
     Args:
@@ -1459,7 +1979,7 @@ def _save_compaction(
     Args:
         job_store: Job-store instance whose engine backs the DB session.
         conversation_id: The saved conversation.
-        username: The caller; another account's conversation is left alone.
+        username: The caller; a chat they may not continue is left alone.
         anchor_id: The id of the first kept user message, or ``None`` when the
             client did not send it.
         entry: The compaction entry, as the ``compaction`` event carries it.
@@ -1467,7 +1987,7 @@ def _save_compaction(
     """
     with Session(job_store.engine) as session:
         owner = session.get(AgentConversationModel, conversation_id)
-        if owner is None or owner.username != username:
+        if owner is None or not may_continue(session, owner, username):
             return
         if anchor_id is None and by_text is not None:
             text, after_id, before_id, skip, prior = by_text
@@ -1503,13 +2023,13 @@ def _add_side_cents(
     Args:
         job_store: Job-store instance whose engine backs the DB session.
         conversation_id: The saved conversation.
-        username: The caller; another account's conversation is left alone.
+        username: The caller; a chat they may not continue is left alone.
         cents: The call's cost in cents.
         message_id: The message to add them to; ``None`` picks the latest message.
     """
     with Session(job_store.engine) as session:
         owner = session.get(AgentConversationModel, conversation_id)
-        if owner is None or owner.username != username:
+        if owner is None or not may_continue(session, owner, username):
             return
         query = session.query(AgentMessageModel).filter(AgentMessageModel.conversation_id == conversation_id)
         if message_id is not None:
@@ -1926,33 +2446,63 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             return cid, ttl, user_message_id, held
 
         await asyncio.to_thread(enforce_llm_balance, job_store, current_user.username)
+        claim = await asyncio.to_thread(
+            _turn_owner,
+            job_store,
+            req.conversation_id if req.persist else None,
+            current_user.username,
+            bool(req.media_ids),
+            req.edit_user_text is not None or req.regenerate,
+        )
+        owner = claim.owner
+        # The claim's ``working`` mark keeps an ownership transfer out until the
+        # persistence wrapper takes it over; a turn that stops before then puts it
+        # back, here or in the response when the stream never starts.
+        try:
+            # An editor's turn gets no tool that reaches the owner's command box, repository binding, folder,
+            # files, saved secrets or connectors: the chat's runner is keyed by the chat, not by the caller.
+            guest = owner != current_user.username
 
-        wizard_state: WizardState = {**req.wizard_state}  # type: ignore[typeddict-item]
-        model_config = await _turn_model_config(current_user.username, req.model, req.reasoning_effort, req.fast_mode)
-        window = await asyncio.to_thread(_context_window, model_config.name)
-        if req.media_ids and engine is None:
-            raise HTTPException(status_code=503, detail="Chat media storage is not available.")
-        media = (
-            await asyncio.to_thread(load_owned_media, engine, current_user.username, req.media_ids)
-            if req.media_ids
-            else []
-        )
-        image_rows, media_references = _split_media(media, await asyncio.to_thread(_sees_images, model_config))
-        images = await asyncio.to_thread(_image_data_uris, engine, image_rows) if image_rows else []
-        # Model routing can refuse the turn with a 4xx. Store nothing before it
-        # passes: the client gets no conversation_meta for a refused turn and
-        # would resend it as a new edit.
-        conversation_id, title, user_message_id, held_media = await asyncio.to_thread(_setup_turn)
-        file_runner, file_tools = await asyncio.to_thread(
-            chat_command_tools, engine, current_user.username, conversation_id
-        )
-        if file_runner is None and conversation_id and not settings.local_mode and _repo_checkout(wizard_state):
-            # A setup chat's checkout (SKY-945) uses the chat's box with no attached file. The turn takes the
-            # same cached runner here, so its shown cost holds the box time it debits.
-            file_runner = chat_runner(engine, current_user.username, conversation_id)
-        agent_message = _with_media_references(
-            rewrite_paths(req.user_message, held_media), media_references, held_media if file_tools else None
-        )
+            wizard_state: WizardState = {**req.wizard_state}  # type: ignore[typeddict-item]
+            model_config = await _turn_model_config(
+                current_user.username, req.model, req.reasoning_effort, req.fast_mode
+            )
+            window = await asyncio.to_thread(_context_window, model_config.name)
+            if req.media_ids and engine is None:
+                raise HTTPException(status_code=503, detail="Chat media storage is not available.")
+            media = (
+                await asyncio.to_thread(load_owned_media, engine, current_user.username, req.media_ids)
+                if req.media_ids
+                else []
+            )
+            image_rows, media_references = _split_media(media, await asyncio.to_thread(_sees_images, model_config))
+            images = await asyncio.to_thread(_image_data_uris, engine, image_rows) if image_rows else []
+            # Model routing can refuse the turn with a 4xx. Store nothing before it
+            # passes: the client gets no conversation_meta for a refused turn and
+            # would resend it as a new edit.
+            conversation_id, title, user_message_id, held_media = await asyncio.to_thread(_setup_turn)
+            if "wizard_screen" not in wizard_state:
+                # A plain chat works in its stored environment; the setup screens send their own source.
+                # An editor's turn gets no environment: the stored binding is the owner's.
+                wizard_state = await asyncio.to_thread(
+                    _plain_chat_state, job_store, None if guest else conversation_id, wizard_state
+                )
+            file_runner, file_tools = (
+                (None, []) if guest else await asyncio.to_thread(chat_command_tools, engine, owner, conversation_id)
+            )
+            if file_runner is None and conversation_id and not settings.local_mode and _repo_checkout(wizard_state):
+                # A setup chat's checkout (SKY-945) uses the chat's box with no attached file. The turn takes the
+                # same cached runner here, so its shown cost holds the box time it debits.
+                file_runner = None if guest else chat_runner(engine, owner, conversation_id)
+            agent_message = _with_media_references(
+                rewrite_paths(req.user_message, held_media), media_references, held_media if file_tools else None
+            )
+            if not conversation_id:
+                await asyncio.to_thread(_release_turn_claim, job_store, req.conversation_id, claim)
+        except BaseException:
+            if claim.beat is not None:
+                await _finish_in_thread(_release_turn_claim, job_store, req.conversation_id, claim)
+            raise
         # A new chat gets a model title in parallel with the turn. The setup
         # wizard kickoff has no cut title and gets no model title either.
         title_task = (
@@ -1972,6 +2522,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         auto_review_send = _auto_review_sender(model_config, current_user.username, getattr(job_store, "engine", None))
         compaction_cents: float | None = None
         steer_ids: dict[str, int] = {}
+        # The agent offers its stored-chat tools (scratch files, checkout box, Mac shell and folder, connectors,
+        # saved secrets) only with a target, so an editor's turn gets none of them.
         feedback_target = (
             FeedbackTarget(
                 engine=engine,
@@ -1979,7 +2531,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 conversation_id=conversation_id,
                 user_message_id=user_message_id,
             )
-            if engine is not None and conversation_id and user_message_id is not None
+            if engine is not None and conversation_id and user_message_id is not None and not guest
             else None
         )
 
@@ -2097,6 +2649,11 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 chat_allowed_tools=req.chat_allowed_tools,
                 auto_review_send=auto_review_send,
                 file_tools=file_tools or None,
+                change_environment=(
+                    partial(_change_chat_environment, job_store, conversation_id, current_user.username)
+                    if conversation_id and job_store is not None and not guest
+                    else None
+                ),
             ):
                 yield event
 
@@ -2169,6 +2726,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     event = {**event, "data": {**data, "stats": {**stats, "compaction_cents": compaction_cents}}}
                 yield event
 
+        stream_started = threading.Event()
         metered = stream_with_llm_metering(
             _turn_source(),
             job_store=job_store,
@@ -2185,11 +2743,21 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             wizard_state_before=dict(wizard_state),
             user_message_id=user_message_id,
             steer_ids=steer_ids,
+            claimed_beat=claim.beat,
+            claim_overlaps=claim.overlaps,
+            on_start=stream_started.set,
         )
         if title_task is not None and conversation_id:
             wrapped = with_title_event(wrapped, title_task, conversation_id, title or "")
-        return StreamingResponse(
+
+        async def _release_unstarted() -> None:
+            """Put back the claim when the stream never started, so its wrapper never took the claim over."""
+            if claim.beat is not None and not stream_started.is_set():
+                await _finish_in_thread(_release_turn_claim, job_store, req.conversation_id, claim)
+
+        return _TurnStreamingResponse(
             sse_from_events(wrapped),
+            _release_unstarted,
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",

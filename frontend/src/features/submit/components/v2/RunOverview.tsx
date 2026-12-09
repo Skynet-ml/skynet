@@ -7,18 +7,18 @@ import {
   Desktop,
   FolderOpen,
   GitBranch,
-  Gauge,
   Globe,
   Key,
   Lightbulb,
   Lock,
-  Stack,
   Tag,
-  Target,
   TextAlignLeft,
   User,
   Wallet,
   Warning,
+  Engine,
+  Hash,
+  Repeat,
 } from "@/shared/ui/icons";
 import {
   SummaryTabs,
@@ -26,8 +26,7 @@ import {
   SummaryTextRow as TextRow,
   SummaryModel as ReadOnlyModel,
 } from "@/shared/ui/run-summary";
-import { cliLabel } from "@/features/local-runtime";
-import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
+import { msg, type MessageKey } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { tip } from "@/shared/lib/tooltips";
@@ -36,7 +35,6 @@ import type { ModelConfig } from "@/shared/types/api";
 import { HARDENING_SURVIVED, hardeningSurvived, type HardeningJob } from "@/shared/types/hardening";
 import { useWizardV2ShellOptional } from "../../hooks/use-unified-wizard";
 import { economyEligible } from "../../lib/model-config";
-import { MODEL_LIMIT_PREFIX, type PlanShare } from "../../lib/plan-share";
 import { aggregateTokenSource, runModels, storedMetricModel } from "../../lib/run-floor";
 import { scorerCallsModel } from "../../lib/scorer-dependencies";
 import { isLocalRepo, type WizardV2State } from "../../lib/wizard-v2";
@@ -45,22 +43,6 @@ import { optimizerLabel } from "./OptimizerPicker";
 
 const DASH = "—";
 const ICON = "size-3.5 shrink-0";
-
-/**
- * A This Mac run's budget in one line, for example "Codex 5% · Claude 5% of
- * weekly limits", or "No limit" when the run has none.
- */
-export function planShareSummary(shares: readonly PlanShare[], uncapped: boolean): string {
-  if (uncapped) return msg("submit.budget.plan_share.mode.uncapped");
-  if (shares.length === 0) return DASH;
-  const parts = shares.map(({ cli, limit, percent }) => {
-    const name = limit.startsWith(MODEL_LIMIT_PREFIX)
-      ? `${cliLabel(cli)} ${limit.slice(MODEL_LIMIT_PREFIX.length)}`
-      : cliLabel(cli);
-    return formatMsg("submit.budget.plan_share.part", { name, percent });
-  });
-  return formatMsg("submit.budget.plan_share.summary", { shares: parts.join(" · ") });
-}
 
 const TAB_ICONS: Record<OverviewTab, ReactNode> = {
   general: <User className={ICON} aria-hidden />,
@@ -80,12 +62,12 @@ export function RunOverview({
   state,
   guided,
   hardening = null,
-  planBudget,
+  localRun,
 }: {
   state: WizardV2State;
   guided: boolean;
-  /** The run's budget is a share of CLI plan limits (a This Mac run); the wizard's when absent. */
-  planBudget?: boolean;
+  /** The run runs on This Mac, so its limit is a usage limit at API value; the wizard's when absent. */
+  localRun?: boolean;
   /** The setup's hardening job; a job that ended well adds its line under the title. */
   hardening?: HardeningJob | null;
 }) {
@@ -93,8 +75,8 @@ export function RunOverview({
   const locale = getActiveIntlLocale();
   const fmt = (n: number) => new Intl.NumberFormat(locale).format(n);
   const { task, optimizer, workspace, meta } = state;
-  const shellPlanBudget = useWizardV2ShellOptional()?.planBudget ?? false;
-  const planRun = planBudget ?? shellPlanBudget;
+  const shellLocalRun = useWizardV2ShellOptional()?.localRun ?? false;
+  const usageLimit = localRun ?? shellLocalRun;
   // A repository run reads its own files, so it has no data tab.
   const tabs: readonly OverviewTab[] = ["general", "models", "budget"];
   const reflectionModels = [optimizer.reflectionModel, ...optimizer.extraReflectionModels].filter(
@@ -222,7 +204,7 @@ export function RunOverview({
                   </Row>
                 )}
                 <Row
-                  icon={<Target className={ICON} aria-hidden />}
+                  icon={<Engine className={ICON} aria-hidden />}
                   label={msg("submit.v2.stage.optimizer" as MessageKey)}
                   help={tip("optimizer.choice")}
                 >
@@ -294,26 +276,15 @@ export function RunOverview({
             )}
             {current === "budget" && (
               <>
-                {planRun ? (
-                  <Row
-                    icon={<Wallet className={ICON} aria-hidden />}
-                    label={msg("submit.budget.plan_share.title")}
-                  >
-                    <bdi className="tabular-nums">
-                      {planShareSummary(optimizer.planShares ?? [], !!optimizer.planShareUncapped)}
-                    </bdi>
-                  </Row>
-                ) : (
-                  <Row
-                    icon={<Wallet className={ICON} aria-hidden />}
-                    label={msg("submit.budget.label" as MessageKey)}
-                    help={tip("submit.cost_ceiling")}
-                  >
-                    <bdi className="tabular-nums">{limit}</bdi>
-                  </Row>
-                )}
                 <Row
-                  icon={<Gauge className={ICON} aria-hidden />}
+                  icon={<Wallet className={ICON} aria-hidden />}
+                  label={msg(usageLimit ? "submit.budget.local_label" : "submit.budget.label")}
+                  help={usageLimit ? undefined : tip("submit.cost_ceiling")}
+                >
+                  <bdi className="tabular-nums">{limit}</bdi>
+                </Row>
+                <Row
+                  icon={<Hash className={ICON} aria-hidden />}
                   label={t("submit.v2.optimizer.budget.max_runs")}
                 >
                   <bdi className="font-mono tabular-nums">
@@ -324,7 +295,7 @@ export function RunOverview({
                 </Row>
                 {optimizer.budget.max_iterations != null && (
                   <Row
-                    icon={<Stack className={ICON} aria-hidden />}
+                    icon={<Repeat className={ICON} aria-hidden />}
                     label={t("submit.v2.optimizer.budget.max_iterations")}
                   >
                     <bdi className="font-mono tabular-nums">
