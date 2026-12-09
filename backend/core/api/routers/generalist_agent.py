@@ -1702,7 +1702,8 @@ def _auto_review_sender(
 
     The review is a managed call that reserves on the wallet before it runs.
     A BYOK, CLI or local turn has no managed wallet route, so it gets no
-    review and keeps the normal approval prompt. A CLI turn needs its own
+    review. Auto-safe then runs safe mutations with no prompt, and asks for
+    Mac host commands and saved-secret changes. A CLI turn needs its own
     check: :func:`metering_token_source` counts it as managed.
 
     Args:

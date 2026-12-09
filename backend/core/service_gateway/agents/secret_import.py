@@ -8,10 +8,12 @@ result, its stream events and the logs carry the name, the size and the exit
 status only. The command's error output goes back only when the command
 printed nothing, because it can hold the value in a changed form. The
 approval gate guards the call as it guards ``exec_command``: Ask mode asks,
-Auto-review judges it, and Yolo runs it. The save keeps the secret's hosts,
-so a call whose value goes to any host, current or new, asks in every trust
-mode (``secret_save_hosts``). The save refuses the value when the secret's
-hosts changed after the gate checked them (``checked_save_hosts``).
+Auto-review judges it (and asks when the turn has no review), and Yolo runs
+it. The save keeps the secret's hosts, so a call whose value goes to any
+host, current or new, asks in every trust mode (``secret_save_hosts``). The
+tool runs nothing when the gate did not check the hosts, and the save refuses
+the value when the secret's hosts changed after the gate checked them
+(``checked_save_hosts``).
 """
 
 from __future__ import annotations
@@ -132,7 +134,7 @@ def read_command_output(runner: HostCommandRunner, command: str) -> tuple[int, b
 
 def save_secret_tool(
     runner: HostCommandRunner,
-    save: Callable[[str, str, list[str]], Any],
+    save: Callable[[str, str, list[str], Sequence[str]], bool],
     hosts_of: Callable[[str], Sequence[str]],
     scratch_root: Path | None = None,
 ) -> dspy.Tool:
@@ -140,7 +142,9 @@ def save_secret_tool(
 
     Args:
         runner: The chat's host runner.
-        save: Saves ``(name, value, allowed_hosts)`` on the user's account; it replaces the secret's hosts.
+        save: Saves ``(name, value, allowed_hosts, current_hosts)`` on the user's account and replaces the
+            secret's hosts, in one transaction with a check that the hosts are still ``current_hosts``.
+            It returns False, and saves nothing, when they changed.
         hosts_of: Returns the hosts that the named secret has now, or none when it does not exist.
         scratch_root: For a chat with no folder of the user's, its own folder:
             a command that names a user folder outside it does not run.
@@ -162,6 +166,9 @@ def save_secret_tool(
         """
         if problem := save_problem(name, command, host):
             return problem
+        checked = checked_save_hosts.get()
+        if checked is None:
+            return "Error: not saved. The approval check of the secret's hosts did not run."
         if (missing := runner.unavailable()) is not None:
             return missing
         if scratch_root is not None and (named := user_path_outside(command, runner.workspace, scratch_root)):
@@ -186,14 +193,13 @@ def save_secret_tool(
             return {**failed, "reason": f"The value is larger than {MAX_SECRET_BYTES} bytes."}
         try:
             # The save replaces the host list, so a new value keeps the approved hosts, as the Settings form does.
-            hosts = list(dict.fromkeys([*hosts_of(name), *(clean_allowed_hosts([host]) if host else [])]))
-            checked = checked_save_hosts.get()
-            if checked is not None and set(hosts) != set(checked):
+            current = list(hosts_of(name))
+            hosts = list(dict.fromkeys([*current, *(clean_allowed_hosts([host]) if host else [])]))
+            if set(hosts) != set(checked) or not save(name, value, hosts, current):
                 return {
                     **failed,
                     "reason": "The secret's hosts changed after the check, so the value was not saved. Try again.",
                 }
-            save(name, value, hosts)
         except DomainError as exc:
             return {**failed, "reason": f"The secret store refused the value ({exc.code})."}
         return {"name": name, "status": "saved", "bytes": len(value.encode("utf-8")), "host": host or None}
