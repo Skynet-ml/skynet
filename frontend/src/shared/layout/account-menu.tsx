@@ -2,20 +2,9 @@
 
 import * as React from "react";
 import Link from "next/link";
-import {
-  BookOpen,
-  Code,
-  Desktop,
-  DownloadSimple,
-  FileText,
-  Gear,
-  ShieldCheck,
-  SignIn,
-  SignOut,
-} from "@/shared/ui/icons";
+import { Desktop, DownloadSimple, Gear, SignIn, SignOut } from "@/shared/ui/icons";
 import { signOut, useSession } from "next-auth/react";
 import { toast } from "react-toastify";
-import { LEGAL_LINKS, SOURCE_CODE_URL } from "@/features/legal/legal-config";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
@@ -25,8 +14,7 @@ import {
   COMPACT_POPOVER_PANEL_CLASS,
 } from "@/shared/ui/compact-popover-menu";
 import { useLocale } from "@/shared/providers";
-import { dirForLocale, docsPathForLocale } from "@/shared/lib/locale";
-import { docsLinkProps } from "@/shared/lib/docs-link";
+import { dirForLocale } from "@/shared/lib/locale";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { useSettingsModal } from "@/features/settings";
@@ -283,11 +271,6 @@ export function AccountMenu({
           {msg("app.shell.account.settings")}
         </button>
 
-        <Link {...docsLinkProps(docsPathForLocale(locale), local)} onClick={close} className={COMPACT_POPOVER_ITEM_CLASS}>
-          <BookOpen className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
-          {msg("app.shell.account.docs")}
-        </Link>
-
         {local ? (
           <button
             type="button"
@@ -306,27 +289,6 @@ export function AccountMenu({
             {msg("downloads.title")}
           </Link>
         )}
-
-        <div role="separator" className="my-1 h-px bg-border/60" />
-
-        <Link href={LEGAL_LINKS.terms} onClick={close} className={COMPACT_POPOVER_ITEM_CLASS}>
-          <FileText className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
-          {msg("legal.terms_link")}
-        </Link>
-        <Link href={LEGAL_LINKS.privacy} onClick={close} className={COMPACT_POPOVER_ITEM_CLASS}>
-          <ShieldCheck className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
-          {msg("legal.privacy_link")}
-        </Link>
-        <a
-          href={SOURCE_CODE_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={close}
-          className={COMPACT_POPOVER_ITEM_CLASS}
-        >
-          <Code className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
-          {msg("legal.source_link")}
-        </a>
 
         {/* The Mac app's local session is never ended: its data stays on the Mac.
             Log out there unlinks the hosted account, so it shows only when linked. */}

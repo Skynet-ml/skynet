@@ -94,7 +94,7 @@ if (!process.env.JITI_ALIAS) {
         pin("he");
         const catalog = buildActiveCatalog("he");
         const html = renderToStaticMarkup(React.createElement(LegalDocument, { document, kind }));
-        for (const key of [document.title, document.sections[0]?.heading, "legal.chrome.contents"]) {
+        for (const key of [document.title, document.sections[0]?.heading, "legal.chrome.last_updated"]) {
           const text = key ? catalog[key] : undefined;
           assert.ok(text, `missing catalog text for ${key}`);
           // React escapes text the same way when it renders a lone <span>.

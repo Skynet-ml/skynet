@@ -12,6 +12,8 @@ import { isNearBottom } from "./scroll-position";
 interface AgentThreadProps {
   children: React.ReactNode;
   scrollDeps?: readonly unknown[];
+  /** Changes when the user sends a message; the thread then follows the bottom again. */
+  followKey?: unknown;
   emptyState?: React.ReactNode;
   isEmpty?: boolean;
   /** The agent is writing a reply; the jump-to-latest button plays the reply loop. */
@@ -24,6 +26,7 @@ interface AgentThreadProps {
 export function AgentThread({
   children,
   scrollDeps = [],
+  followKey,
   emptyState,
   isEmpty,
   streaming = false,
@@ -51,6 +54,13 @@ export function AgentThread({
     stickToBottomRef.current = isNearBottom(el);
     setAtBottom(stickToBottomRef.current);
   }, []);
+
+  // A send means the user wants to see the reply, even when they were reading
+  // history. This effect runs before the pin below, so the pin follows; the
+  // scroll event from the pin then clears the jump button.
+  React.useEffect(() => {
+    stickToBottomRef.current = true;
+  }, [followKey]);
 
   React.useEffect(() => {
     const el = scrollRef.current;

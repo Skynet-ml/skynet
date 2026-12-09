@@ -428,3 +428,36 @@ def test_login_route_takes_no_command_from_the_request(engine, monkeypatch: pyte
     response = client.post("/local/cli-usage/claude/login?args=--help", json={"args": ["--help"]})
     assert response.status_code == 200
     assert calls == [("claude", settings)]
+
+
+def test_logout_route_is_404_outside_local_mode(engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hosted deployments answer 404 and never sign a CLI out."""
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(local_cli_usage_router, "sign_out_cli", lambda *_a: pytest.fail("logout ran"))
+    assert _client(engine).post("/local/cli-usage/claude/logout").status_code == 404
+
+
+def test_logout_route_signs_out_the_named_cli_only(engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In local mode the route signs the named CLI out, and refuses a CLI it does not know."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    calls: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(
+        local_cli_usage_router,
+        "sign_out_cli",
+        lambda *args: calls.append(args) or {"status": "signed_out"},
+    )
+    client = _client(engine)
+    response = client.post("/local/cli-usage/antigravity/logout?args=--all", json={"args": ["--all"]})
+    assert response.status_code == 200
+    assert response.json() == {"status": "signed_out"}
+    assert client.post("/local/cli-usage/gemini/logout").status_code == 422
+    assert calls == [("antigravity", settings)]
+
+
+def test_logout_route_needs_a_signed_in_user(engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request with no sign-in is refused and signs no CLI out."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(local_cli_usage_router, "sign_out_cli", lambda *_a: pytest.fail("logout ran"))
+    app = FastAPI()
+    app.include_router(create_local_cli_usage_router(job_store=SimpleNamespace(engine=engine)))
+    assert TestClient(app).post("/local/cli-usage/claude/logout").status_code == 401

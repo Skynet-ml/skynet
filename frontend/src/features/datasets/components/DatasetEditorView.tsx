@@ -241,7 +241,6 @@ export function DatasetEditorView({
   React.useEffect(() => {
     if (savedName) onName?.(savedName);
   }, [savedName, onName]);
-  const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
   const runSave = React.useCallback(async () => {
     const current = stateRef.current;
@@ -988,7 +987,7 @@ export function DatasetEditorView({
                 </Button>
               </TooltipTrigger>
               <TooltipContent>
-                {msg("datasets.editor.undo")} · {isMac ? "⌘Z" : "Ctrl+Z"}
+                {msg("datasets.editor.undo")}
               </TooltipContent>
             </Tooltip>
             <Tooltip>
@@ -1004,7 +1003,7 @@ export function DatasetEditorView({
                 </Button>
               </TooltipTrigger>
               <TooltipContent>
-                {msg("datasets.editor.redo")} · {isMac ? "⌘⇧Z" : "Ctrl+Y"}
+                {msg("datasets.editor.redo")}
               </TooltipContent>
             </Tooltip>
           </div>

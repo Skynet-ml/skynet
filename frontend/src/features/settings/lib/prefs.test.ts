@@ -63,11 +63,10 @@ test("readPref falls back to the default outside the browser", () => {
   assert.equal(readPref("agentTrustMode"), "ask");
 });
 
-test("new optimizations default to Auto, the catalog's models and the wizard's own budget", () => {
+test("new optimizations default to Auto, and the catalog's models", () => {
   assert.equal(readPref("optimizerEngine"), "auto");
   assert.deepEqual(readPref("optimizerTaskModel"), { name: "" });
   assert.deepEqual(readPref("optimizerReflectionModel"), { name: "" });
-  assert.equal(readPref("optimizerMaxRuns"), null);
 });
 
 test("a saved DSPy default engine reads as Auto; a repository engine stays", () => {

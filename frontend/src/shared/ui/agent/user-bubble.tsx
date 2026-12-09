@@ -71,11 +71,11 @@ const MessageMarkdown = dynamic(() => import("./message-markdown").then((m) => m
   ssr: false,
 });
 
-/** Pill button styles for the edit-and-resend row under a user message. */
+/** Square button styles for the edit-and-resend row under a user message. */
 const USER_BUBBLE_EDIT_CANCEL_CLASS =
-  "text-[0.75rem] font-medium text-foreground/80 hover:text-foreground bg-card border border-border hover:bg-muted px-3.5 py-1.5 rounded-full transition-all duration-150 cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 focus-visible:ring-offset-1";
+  "text-[0.75rem] font-medium text-foreground/80 hover:text-foreground bg-card border border-border hover:bg-muted px-3.5 py-1.5 rounded-md transition-all duration-150 cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/25 focus-visible:ring-offset-1";
 const USER_BUBBLE_EDIT_SEND_CLASS =
-  "text-[0.75rem] font-medium text-primary-foreground bg-primary-fill hover:bg-primary-hover px-4 py-1.5 rounded-full transition-all duration-150 cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-1 disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100";
+  "text-[0.75rem] font-medium text-primary-foreground bg-primary-fill hover:bg-primary-hover px-4 py-1.5 rounded-md transition-all duration-150 cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-offset-1 disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100";
 
 interface UserBubbleProps {
   content: string;
@@ -123,9 +123,12 @@ export function UserBubble({
           <SentLineComment key={`comment-${i}`} comment={comment} />
         ))}
         {text && (
+          // Apple Messages' sent bubble shape in the app's own color: a tail at
+          // the bottom end corner that mirrors in RTL.
+          // `!` because the global ::selection rule is unlayered and beats any utility.
           <div
             data-user-message-bubble
-            className="max-w-full rounded-[22px] rounded-ee-[4px] bg-primary-fill text-primary-foreground px-4 py-2.5 text-sm leading-[1.45]"
+            className="relative max-w-full rounded-[18px] bg-primary-fill text-primary-foreground px-3.5 py-2 text-sm leading-[1.45] selection:bg-primary-foreground/35! selection:text-primary-foreground"
             dir="auto"
           >
             <CollapsibleMessage>
@@ -133,6 +136,16 @@ export function UserBubble({
                 <MessageMarkdown content={text} tone="user-message" />
               </React.Suspense>
             </CollapsibleMessage>
+            <svg
+              aria-hidden
+              viewBox="0 0 16 20"
+              className="pointer-events-none absolute bottom-0 -end-[6px] h-5 w-4 text-primary-fill rtl:-scale-x-100"
+            >
+              <path
+                d="M0 0H10V8C10 13 12 17.5 16 20C10.5 20.5 5 19 1.5 15.5Z"
+                fill="currentColor"
+              />
+            </svg>
           </div>
         )}
         {/* Copy, edit and the send time show on hover, like the assistant
@@ -283,7 +296,7 @@ export function UserBubbleEditor({
           autoFocus
           className={cn(
             TEXTAREA_SURFACE_CLASS,
-            "block max-h-[120px] min-h-[40px] overflow-y-auto focus:border-ring focus:ring-[3px] focus:ring-ring/50",
+            "block max-h-[120px] min-h-[40px] overflow-y-auto rounded-md focus:border-ring focus:ring-[3px] focus:ring-ring/50",
           )}
         />
         <div className="flex justify-end gap-1.5">

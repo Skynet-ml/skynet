@@ -57,14 +57,6 @@ function DocsNav({ locale, current }: { locale: DocsLocale; current: string }) {
   );
 }
 
-/** A long date in the page language, from YYYY-MM-DD. */
-function formatDate(date: string, locale: DocsLocale): string {
-  return new Intl.DateTimeFormat(locale, {
-    dateStyle: "long",
-    timeZone: "UTC",
-  }).format(new Date(`${date}T00:00:00Z`));
-}
-
 /**
  * The docs frame: header with search, page list, the page, its table of
  * contents and prev/next links. Renders bare, outside the app chrome.
@@ -98,7 +90,7 @@ export function DocsShell({
       >
         {t.skip}
       </a>
-      <header className="sticky top-0 z-40 border-b border-border bg-background/90 backdrop-blur">
+      <header className="app-shell-header sticky top-0 z-40 border-b border-border bg-background/90 backdrop-blur">
         <div className="flex h-14 items-center gap-3 px-4 sm:px-6">
           <Link
             href={docsHref("", locale)}
@@ -222,9 +214,6 @@ export function DocsShell({
                   </Link>
                 )}
               </div>
-              <p className="mt-6 text-sm text-muted-foreground">
-                {fillChrome(t.lastUpdated, { date: formatDate(page.updated, locale) })}
-              </p>
             </footer>
           </article>
         </main>

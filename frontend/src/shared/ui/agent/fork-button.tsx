@@ -27,15 +27,8 @@ export function ForkButton({ onFork }: { onFork: () => void }) {
             <GitFork className="size-3.5" />
           </Button>
         </TooltipTrigger>
-        {/* Screen readers get the hint only; the title repeats the button's label. */}
-        <TooltipContent
-          side="top"
-          dir={getActiveDir()}
-          aria-label={msg("shared.agent.fork_hint")}
-          className="text-start text-pretty"
-        >
-          <p className="font-semibold">{msg("shared.agent.fork")}</p>
-          <p className="font-normal text-muted-foreground">{msg("shared.agent.fork_hint")}</p>
+        <TooltipContent side="top" dir={getActiveDir()}>
+          {msg("shared.agent.fork")}
         </TooltipContent>
       </Tooltip>
     </TooltipProvider>

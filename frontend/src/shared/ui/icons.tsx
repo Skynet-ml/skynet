@@ -138,7 +138,6 @@ import { GearSix as GearSixBase } from "@phosphor-icons/react/dist/ssr/GearSix";
 import { Gift as GiftBase } from "@phosphor-icons/react/dist/ssr/Gift";
 import { GitBranch as GitBranchBase } from "@phosphor-icons/react/dist/ssr/GitBranch";
 import { GitCommit as GitCommitBase } from "@phosphor-icons/react/dist/ssr/GitCommit";
-import { GitFork as GitForkBase } from "@phosphor-icons/react/dist/ssr/GitFork";
 import { GitDiff as GitDiffBase } from "@phosphor-icons/react/dist/ssr/GitDiff";
 import { GitMerge as GitMergeBase } from "@phosphor-icons/react/dist/ssr/GitMerge";
 import { GithubLogo as GithubLogoBase } from "@phosphor-icons/react/dist/ssr/GithubLogo";
@@ -367,7 +366,21 @@ export const GearSix = /* @__PURE__ */ bold(GearSixBase);
 export const Gift = /* @__PURE__ */ bold(GiftBase);
 export const GitBranch = /* @__PURE__ */ bold(GitBranchBase);
 export const GitCommit = /* @__PURE__ */ bold(GitCommitBase);
-export const GitFork = /* @__PURE__ */ bold(GitForkBase);
+// The fork action draws one line that curves into two arrows, not the git fork
+// glyph. Phosphor has no such icon, so it uses the bold weight's 256 grid and stroke.
+export const GitFork: Icon = /* @__PURE__ */ (() => {
+  const Fork = forwardRef<SVGSVGElement, IconProps>(({ size = "1em", color = "currentColor", weight: _weight, mirrored, children, ...props }, ref) =>
+    createElement(
+      "svg",
+      { ref, xmlns: "http://www.w3.org/2000/svg", width: size, height: size, viewBox: "0 0 256 256", fill: "none", stroke: color, strokeWidth: 24, strokeLinecap: "round", strokeLinejoin: "round", transform: mirrored ? "scale(-1, 1)" : undefined, ...props },
+      children,
+      createElement("path", { d: "M32 128h48c48 0 56-64 128-64M80 128c48 0 56 64 128 64" }),
+      createElement("path", { d: "M184 32l32 32-32 32M184 160l32 32-32 32" }),
+    ),
+  );
+  Fork.displayName = "GitFork";
+  return Fork as Icon;
+})();
 export const GitDiff = /* @__PURE__ */ bold(GitDiffBase);
 export const GitMerge = /* @__PURE__ */ bold(GitMergeBase);
 export const GithubLogo = /* @__PURE__ */ bold(GithubLogoBase);

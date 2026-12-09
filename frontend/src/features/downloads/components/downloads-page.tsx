@@ -18,14 +18,13 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/primitives/dialog";
+import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
 import { cn } from "@/shared/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { LanguageSwitcher } from "@/shared/ui/language-switcher";
 import { useLocale } from "@/shared/providers";
 import { DocsThemeToggle } from "@/features/docs/client";
 import { docsPathForLocale } from "@/shared/lib/locale";
-import { docsLinkProps } from "@/shared/lib/docs-link";
 import { hostedAppUrl } from "@/shared/lib/share-link";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { msg } from "@/shared/lib/messages";
@@ -102,7 +101,7 @@ function DownloadsContent({
       <section
         className={cn(
           "relative text-center",
-          compact ? "pt-6 pb-6" : "pt-12 pb-10 sm:pt-16 sm:pb-12",
+          compact ? "px-10 pt-10 pb-8" : "pt-12 pb-10 sm:pt-16 sm:pb-12",
         )}
         aria-labelledby={headingId}
       >
@@ -189,7 +188,7 @@ function DownloadsContent({
           >
             <Button asChild size="lg" className={actionClass}>
               <Link
-                {...docsLinkProps(docsPathForLocale(locale, "mcp"), local)}
+                href={docsPathForLocale(locale, "mcp")}
                 onClick={onNavigate}
               >
                 {msg("downloads.connect_agent")}
@@ -206,7 +205,6 @@ function DownloadsContent({
 export function DownloadsPage() {
   const { locale } = useLocale();
   const docs = docsPathForLocale(locale);
-  const local = isLocalMode();
 
   return (
     <div className="min-h-dvh bg-background text-foreground">
@@ -249,7 +247,7 @@ export function DownloadsPage() {
             <Tooltip>
               <TooltipTrigger asChild>
                 <Link
-                  {...docsLinkProps(docs, local)}
+                  href={docs}
                   aria-label={msg("downloads.docs")}
                   className="inline-flex size-7 items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
                 >
@@ -282,15 +280,9 @@ export function DownloadsDialog({
         aria-describedby={undefined}
         className="w-[calc(100vw-2rem)] gap-0 overflow-hidden p-0 sm:max-w-5xl"
       >
-        <DialogHeader className="border-b border-border/40 px-4 py-3 pe-12 sm:px-5">
-          <DialogTitle
-            className="font-medium"
-            style={{ fontSize: "0.875rem", fontFamily: "var(--font-ui)" }}
-          >
-            {msg("downloads.title")}
-          </DialogTitle>
-        </DialogHeader>
-        <div className="max-h-[calc(100dvh-6rem)] overflow-y-auto overscroll-contain px-5 sm:px-8">
+        {/* No visible header bar: the hero heading names the dialog, and the X floats in the corner. */}
+        <DialogTitle className="sr-only">{msg("downloads.title")}</DialogTitle>
+        <div className="max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain px-5 sm:px-8">
           <DownloadsContent
             headingId="downloads-dialog-hero"
             compact

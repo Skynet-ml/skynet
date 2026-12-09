@@ -128,7 +128,7 @@ void it("renders the user bubble's time and fork button with no outer tooltip pr
   assert.ok(html.includes(`aria-label="${msg("shared.agent.fork")}"`), html);
 });
 
-void it("reads only the fork hint, not the repeated label, from the fork tooltip", async () => {
+void it("shows only \"Fork from here\" in the fork tooltip", async () => {
   const { ForkButton } = await import("./fork-button");
   const container = document.createElement("div");
   document.body.append(container);
@@ -137,7 +137,7 @@ void it("reads only the fork hint, not the repeated label, from the fork tooltip
   try {
     await React.act(async () => container.querySelector("button")!.focus());
     const tooltip = document.querySelector('[role="tooltip"]');
-    assert.equal(tooltip?.textContent, msg("shared.agent.fork_hint"));
+    assert.equal(tooltip?.textContent, msg("shared.agent.fork"));
   } finally {
     await React.act(async () => root.unmount());
     container.remove();

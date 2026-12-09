@@ -7,7 +7,6 @@ import {
   Eye,
   PaperPlaneTilt,
   PencilSimple,
-  Plus,
   ShieldCheck,
 } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -267,7 +266,6 @@ export function JobsTab({
             iconWrap="tile"
             title={`${msg("auto.features.dashboard.components.jobstab.4")}${TERMS.optimizationPlural}`}
             description={msg("auto.features.dashboard.components.jobstab.5")}
-            action={{ label: TERMS.notificationNewOpt, href: "/submit", icon: Plus }}
             className={EMPTY_CARD_STATE}
           />
         )}

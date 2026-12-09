@@ -28,19 +28,21 @@ import { isLocalMode } from "@/shared/lib/runtime-env";
 
 type MessageKey = Parameters<typeof msg>[0];
 
+// Rail order, and so the group order: who you are, how runs work, what runs
+// may reach, what they cost, then the admin tools.
 const SETTINGS_TAB_ORDER = [
-  "wizard",
   "account",
-  "notifications",
-  "code",
   "security",
   "privacy",
-  "billing",
-  "usage",
+  "notifications",
+  "wizard",
+  "code",
   "providers",
   "connectors",
   "secrets",
   "api",
+  "billing",
+  "usage",
   "admin",
 ] as const;
 
@@ -51,7 +53,7 @@ export type SettingsTabMeta = {
   labelKey: MessageKey;
   /** Space/comma separated terms for what the tab contains, localized. */
   keywordsKey: MessageKey;
-  group: "workflows" | "preferences" | "access";
+  group: "account" | "workflows" | "integrations" | "billing" | "system";
   adminOnly?: boolean;
 };
 
@@ -66,73 +68,73 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     icon: User,
     labelKey: "settings.tab.account",
     keywordsKey: "app.shell.search.kw.account",
-    group: "preferences",
+    group: "account",
   },
   notifications: {
     icon: Bell,
     labelKey: "settings.tab.notifications",
     keywordsKey: "app.shell.search.kw.notifications",
-    group: "preferences",
+    group: "account",
   },
   code: {
     icon: BracketsCurly,
     labelKey: "settings.tab.code",
     keywordsKey: "app.shell.search.kw.code",
-    group: "preferences",
+    group: "workflows",
   },
   security: {
     icon: Lock,
     labelKey: "settings.tab.security",
     keywordsKey: "app.shell.search.kw.security",
-    group: "access",
+    group: "account",
   },
   privacy: {
     icon: ShieldCheck,
     labelKey: "settings.tab.privacy",
     keywordsKey: "app.shell.search.kw.privacy",
-    group: "access",
+    group: "account",
   },
   billing: {
     icon: CreditCard,
     labelKey: "settings.tab.billing",
     keywordsKey: "app.shell.search.kw.billing",
-    group: "access",
+    group: "billing",
   },
   usage: {
     icon: ChartBar,
     labelKey: "settings.tab.usage",
     keywordsKey: "app.shell.search.kw.usage",
-    group: "access",
+    group: "billing",
   },
   providers: {
     icon: Plug,
     labelKey: "settings.tab.providers",
     keywordsKey: "app.shell.search.kw.providers",
-    group: "access",
+    group: "integrations",
   },
   connectors: {
     icon: HardDrives,
     labelKey: "settings.tab.connectors",
     keywordsKey: "app.shell.search.kw.connectors",
-    group: "access",
+    group: "integrations",
   },
   secrets: {
     icon: Key,
     labelKey: "settings.tab.secrets",
     keywordsKey: "app.shell.search.kw.secrets",
-    group: "access",
+    group: "integrations",
   },
   api: {
     icon: Code,
     labelKey: "settings.tab.api",
     keywordsKey: "app.shell.search.kw.api",
-    group: "access",
+    group: "integrations",
   },
   admin: {
     icon: HardDrive,
     labelKey: "settings.tab.admin",
     keywordsKey: "app.shell.search.kw.admin",
-    group: "access",
+    group: "system",
     adminOnly: true,
   },
 };

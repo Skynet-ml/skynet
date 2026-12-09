@@ -518,12 +518,16 @@ def _render_ui_ts(catalogs: dict[str, dict[str, str]]) -> str:
 
 
 def _write(path: Path, content: str) -> None:
-    """Write ``content`` to ``path``, creating parent directories as needed.
+    """Write ``content`` to ``path`` when it differs, creating parent directories as needed.
 
     Args:
         path: Destination file.
         content: UTF-8 text to write.
     """
+    # An unchanged rewrite still bumps the mtime, and the dev backend's
+    # auto-reload then restarts and kills every chat turn in flight.
+    if path.is_file() and path.read_text(encoding="utf-8") == content:
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
 

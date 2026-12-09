@@ -1538,12 +1538,21 @@ mcp = "eval/.mcp.json"
   refuses `[proposer] mcp` for every engine (see the proposer settings
   above).
 - The run, not the repository, says where each user secret may go. Each
-  secret in `target.repo.secrets` has `allowed_hosts`: up to 20 entries, each
-  an exact host (`api.example.com`) or a suffix (`*.example.com`, which
-  matches `eu.api.example.com` but not `example.com`). A `[services]` url and
-  an MCP server url must both use a host on the list. An empty or missing
-  list allows no host, so a shared file cannot send your key to a host you
-  did not choose.
+  secret in `target.repo.secrets` has `allowed_hosts`: up to 20 entries.
+  Each entry is one of these:
+  - An exact host: `api.example.com`.
+  - A suffix: `*.example.com`. It matches `eu.api.example.com` but not
+    `example.com`.
+  - A regex that starts with `re:`, for example `re:(eu|us)-api\.example\.com`.
+    The regex must match the whole lower-case host. It must end with a
+    literal domain of two or more labels, with escaped dots. The matched host
+    must also end with that domain. So `re:.*` and `re:.*\.com` fail. A regex
+    has at most 200 characters and at most 3 quantifiers. It may not use a
+    lookaround or repeat a group (`(a+)+`), so a match is always fast.
+
+  Each url that receives the secret, in `[services]` or in an MCP server,
+  must use a host that matches one entry. An empty or missing list allows no
+  host, so a shared file cannot send your key to a host you did not choose.
 - Each `${NAME}` binds to `user` (the user's own secret, with no Skynet fee)
   or `managed` (Skynet's key, metered for each call). The run sets this in
   `target.repo.secret_bindings`; a name it does not list is `user`. Managed

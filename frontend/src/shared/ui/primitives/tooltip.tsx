@@ -179,7 +179,7 @@ function TooltipContent({
         collisionPadding={collisionPadding}
         className={cn(
           "bui-tooltip max-w-[min(240px,var(--radix-tooltip-content-available-width))] break-words",
-          "w-fit origin-(--radix-tooltip-content-transform-origin) rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-balance text-foreground shadow-[var(--shadow-float)]",
+          "w-fit origin-(--radix-tooltip-content-transform-origin) rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs font-medium text-pretty text-foreground shadow-[var(--shadow-float)]",
           className,
         )}
         style={{ zIndex: 50 }}

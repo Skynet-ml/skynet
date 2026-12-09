@@ -20,8 +20,6 @@ import {
   SIDEBAR_ROW_IDLE_CLASS,
   SIDEBAR_ROW_MENU_CLASS,
   SIDEBAR_ROW_OPEN_CLASS,
-  SIDEBAR_ROW_TRAILING_CLASS,
-  SIDEBAR_ROW_TRAILING_HIDDEN_CLASS,
 } from "@/shared/ui/sidebar-row";
 import { chatRowStatus } from "@/shared/ui/sidebar-row-status";
 import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
@@ -49,7 +47,7 @@ export interface ConversationListProps {
   busyIds: ReadonlySet<string>;
   /** Conversations that wait for the user's answer or approval. */
   waitingIds?: ReadonlySet<string>;
-  /** The date that orders the rows, names their day groups and shows as their age. */
+  /** The date that orders the rows and names their day groups. */
   sortBy?: ConversationSortField;
   /** The empty-state title; the default says that no chat exists. */
   emptyTitle?: string;
@@ -141,40 +139,6 @@ function groupConversationsByRecency(
   return groups;
 }
 
-const AGE_UNITS = [
-  { unit: "minute", ms: 60_000, below: 60 },
-  { unit: "hour", ms: 3_600_000, below: 24 },
-  { unit: "day", ms: DAY_MS, below: 7 },
-  { unit: "week", ms: 7 * DAY_MS, below: 5 },
-] as const;
-
-/**
- * Format how long ago a chat changed, in the short form of the Codex list ("5m", "2h", "3d", "1w").
- *
- * Args:
- *   iso: The chat's last update time.
- *
- * Returns:
- *   The short age, "now" under a minute, or a short date past four weeks.
- */
-function shortAge(iso: string | null | undefined): string {
-  const date = new Date(iso ?? "");
-  if (Number.isNaN(date.getTime())) return "";
-  const diff = Math.max(0, Date.now() - date.getTime());
-  if (diff < 60_000) return msg("auto.shared.lib.formatters.literal.1");
-  const locale = getActiveIntlLocale();
-  for (const { unit, ms, below } of AGE_UNITS) {
-    const n = Math.floor(diff / ms);
-    if (n < below) {
-      return new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "narrow" }).format(
-        n,
-      );
-    }
-  }
-  // Narrow months read as minutes in English ("2m"), so older chats show a date.
-  return date.toLocaleDateString(locale, { day: "numeric", month: "short" });
-}
-
 /**
  * The grouped chat history (pinned, then by date), with its loading and empty states.
  * The sidebar's Chats view shows it.
@@ -245,7 +209,6 @@ export function ConversationList({
             unread={unreadIds.has(row.id)}
             busy={busyIds.has(row.id)}
             waiting={waitingIds?.has(row.id) ?? false}
-            age={shortAge(row[sortBy])}
             hideWorkspace={hideWorkspace}
             onMove={onReorder ? (delta) => move(row.id, delta) : undefined}
             onPick={onPick}
@@ -376,8 +339,6 @@ interface RowProps {
   busy: boolean;
   /** The chat waits for the user's answer or approval. */
   waiting: boolean;
-  /** The short age that shows at the row's end. */
-  age: string;
   /** Hide the repository or folder name. */
   hideWorkspace: boolean;
   /** Set when the user can move the row: called with -1 (up) or 1 (down). */
@@ -446,7 +407,6 @@ function ConversationRow({
   unread,
   busy,
   waiting,
-  age,
   hideWorkspace,
   onMove,
   onPick,
@@ -506,11 +466,11 @@ function ConversationRow({
             : undefined
         }
         aria-current={active ? "page" : undefined}
-        className={cn(SIDEBAR_ROW_HIT_CLASS, "cursor-pointer focus-visible:outline-none")}
+        className={cn(SIDEBAR_ROW_HIT_CLASS, "cursor-pointer pe-9 focus-visible:outline-none")}
       >
         {status && (
-          // Touch keeps the menu button at the row's end, so the live mark leads the title there.
-          <span className="hidden shrink-0 any-pointer-coarse:inline-flex">
+          // The menu button always holds the row's end, so the live mark leads the title.
+          <span className="inline-flex shrink-0">
             <SidebarRowStatusMark status={status} label={STATUS_LABEL[status]()} />
           </span>
         )}
@@ -529,19 +489,6 @@ function ConversationRow({
         {row.pinned && (
           <PushPin className="size-2.5 shrink-0 text-muted-foreground/60" aria-hidden="true" />
         )}
-        <span
-          className={cn(
-            SIDEBAR_ROW_TRAILING_CLASS,
-            "text-[0.625rem] tabular-nums text-muted-foreground/70",
-            menuOpen && SIDEBAR_ROW_TRAILING_HIDDEN_CLASS,
-          )}
-        >
-          {status ? (
-            <SidebarRowStatusMark status={status} label={STATUS_LABEL[status]()} />
-          ) : (
-            age
-          )}
-        </span>
       </button>
       <PopoverPrimitive.Root open={menuOpen} onOpenChange={setMenuOpen}>
         <PopoverPrimitive.Trigger asChild>
@@ -553,7 +500,7 @@ function ConversationRow({
               e.stopPropagation();
             }}
             autoTooltip={false}
-            className={SIDEBAR_ROW_MENU_CLASS}
+            className={cn(SIDEBAR_ROW_MENU_CLASS, "scale-100 opacity-100")}
             aria-label={msg("auto.features.agent.panel.components.conversationdrawer.row_menu")}
           >
             <DotsThree

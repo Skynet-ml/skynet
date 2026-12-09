@@ -5,7 +5,6 @@ import { Reorder, useDragControls } from "motion/react";
 import {
   ArrowBendDownRight,
   DotsSixVertical,
-  DotsThree,
   PencilSimple,
   Trash,
   TreeView,
@@ -14,12 +13,6 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { splitLineComments } from "./line-comments";
 import { splitPastes } from "./pasted-text";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/shared/ui/primitives/dropdown-menu";
 import { cn } from "@/shared/lib/utils";
 
 import type { PendingMessage } from "./steer-queue";
@@ -77,7 +70,6 @@ function PendingRow({
 }) {
   const controls = useDragControls();
   const removeLabel = msg("agent.pending.remove");
-  const moreLabel = msg("agent.pending.more");
   return (
     <Reorder.Item
       value={item.id}
@@ -124,38 +116,12 @@ function PendingRow({
           <ArrowBendDownRight className="size-4 rtl:-scale-x-100" />
         </IconAction>
       )}
-      <IconAction
-        label={removeLabel}
-        onClick={() => onRemove(item.id)}
-        disabled={item.pulling}
-        className="max-[400px]:hidden"
-      >
+      <IconAction label={msg("agent.pending.edit")} onClick={() => onEdit(item.id)} disabled={item.pulling}>
+        <PencilSimple className="size-4" />
+      </IconAction>
+      <IconAction label={removeLabel} onClick={() => onRemove(item.id)} disabled={item.pulling}>
         <Trash className="size-4" />
       </IconAction>
-      <DropdownMenu>
-        <TooltipButton tooltip={moreLabel} side="top">
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              aria-label={moreLabel}
-              disabled={item.pulling}
-              className={iconButtonClass}
-            >
-              <DotsThree className="size-4" />
-            </button>
-          </DropdownMenuTrigger>
-        </TooltipButton>
-        <DropdownMenuContent align="end" side="top">
-          <DropdownMenuItem onSelect={() => onEdit(item.id)} className="[@media(pointer:coarse)]:min-h-[44px]">
-            <PencilSimple className="size-4" />
-            {msg("agent.pending.edit")}
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => onRemove(item.id)} className="[@media(pointer:coarse)]:min-h-[44px]">
-            <Trash className="size-4" />
-            {removeLabel}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
     </Reorder.Item>
   );
 }

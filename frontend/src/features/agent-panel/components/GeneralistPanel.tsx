@@ -48,7 +48,6 @@ import {
   withLineComments,
   type LineComment,
 } from "@/shared/ui/agent/line-comments";
-import { AppMark } from "@/shared/ui/app-mark";
 import { ComposerModelMenu, type ModelMenuHandle } from "@/shared/ui/agent/composer-model-menu";
 import {
   labelsOnlyValue,
@@ -72,7 +71,6 @@ import { ProviderLogo } from "@/shared/ui/provider-logo";
 import type { CatalogModel } from "@/shared/types/api";
 import { QuestionChoices } from "@/shared/ui/agent/question-choices";
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
-import { EmptyState } from "@/shared/ui/empty-state";
 import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 import { cn } from "@/shared/lib/utils";
 import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
@@ -118,6 +116,9 @@ import { FOLDER_PICKED_EVENT } from "./FolderRequestCard";
 import { WorkspaceChip } from "./WorkspaceChip";
 import { parseWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
 import { CompactionHold, CompactionMarker, CompactionStatus } from "./CompactionRow";
+import { ChatGreeting } from "./ChatGreeting";
+import { useLinkedAccount } from "@/shared/hooks/use-linked-account";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { SessionStatsCard, useSessionCard } from "./SessionStatsCard";
 import { useGeneralistAgent, type SessionEventContext } from "../hooks/use-generalist-agent";
 import { useGeneralistPanelState } from "../hooks/use-panel-state";
@@ -357,6 +358,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const searchParams = useSearchParams();
   const { data: session } = useSession();
   const account = sessionIdentity(session) || null;
+  // The Mac app's session user is a placeholder; the person is the linked hosted account.
+  const linkedAccount = useLinkedAccount();
   const [submitSplash, setSubmitSplash] = React.useState(false);
   const splashTimersRef = React.useRef<Array<ReturnType<typeof setTimeout>>>([]);
   React.useEffect(() => () => splashTimersRef.current.forEach(clearTimeout), []);
@@ -1650,10 +1653,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
 
   const emptyState = (
-    <EmptyState
-      icon={AppMark}
-      variant="compact"
-      title={msg("auto.features.agent.panel.components.generalistpanel.1")}
+    <ChatGreeting
+      name={
+        isLocalMode() ? (linkedAccount?.linked ? linkedAccount.name : null) : session?.user?.name
+      }
     />
   );
 
@@ -1701,14 +1704,17 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         />
       )}
 
-      {/* Minimized, the floating chat keeps its thread mounted, so its scroll place survives. */}
+      {/* Minimized, the floating chat keeps its thread mounted, so its scroll place survives and its height can ease. */}
       <div
         className={cn(
           !chatFloat
             ? "contents"
-            : chatFloat.expanded
-              ? "flex h-[min(50vh,440px)] min-h-0 flex-col border-y border-border/70"
-              : "hidden",
+            : cn(
+                "flex min-h-0 flex-col overflow-hidden border-y transition-[height,opacity,visibility,border-color] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none",
+                chatFloat.expanded
+                  ? "visible h-[min(50vh,440px)] border-border/70 opacity-100"
+                  : "invisible h-0 border-transparent opacity-0",
+              ),
         )}
       >
         <AgentThread
@@ -1717,6 +1723,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           streaming={streaming}
           isEmpty={agent.messages.length === 0}
           emptyState={emptyState}
+          followKey={agent.messages.filter((m) => m.role === "user" && !m.hidden).length}
           scrollDeps={[
             agent.messages.length,
             agent.messages[agent.messages.length - 1]?.content,

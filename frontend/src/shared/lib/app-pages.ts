@@ -49,7 +49,6 @@ export const APP_PAGES: readonly AppPage[] = [
     href: "/datasets",
     label: { key: "sidebar.nav.data" },
     keywordsKey: "app.shell.search.kw.data",
-    sidebar: true,
   },
   {
     id: "submit",
