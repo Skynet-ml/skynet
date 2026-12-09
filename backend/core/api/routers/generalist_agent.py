@@ -804,8 +804,30 @@ def _turn_owner(
     return claim
 
 
+def _newest_message_asks(session: Session, conversation_id: str) -> bool:
+    """Tell whether the chat's newest stored message asks a question, as the app shows it.
+
+    Args:
+        session: The open DB session.
+        conversation_id: The chat.
+
+    Returns:
+        Whether the newest message is an assistant reply that ends on a question.
+    """
+    last = session.execute(
+        select(AgentMessageModel.role, AgentMessageModel.tool_calls)
+        .where(AgentMessageModel.conversation_id == conversation_id)
+        .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
+        .limit(1)
+    ).first()
+    return last is not None and last.role == "assistant" and _asked_question(last.tool_calls or [])
+
+
 def _release_turn_claim(job_store, conversation_id: str | None, claim: TurnClaim) -> None:
     """Put back the activity that a turn's mark replaced, when the turn stops before it streams; never raise.
+
+    A question comes back only while the chat's newest message still asks
+    it: the turn can stop after it stored the user's answer.
 
     Args:
         job_store: Job-store instance whose engine backs the DB session.
@@ -816,10 +838,13 @@ def _release_turn_claim(job_store, conversation_id: str | None, claim: TurnClaim
         return
     try:
         with Session(job_store.engine) as session:
+            prior = claim.prior_activity
+            if prior == ACTIVITY_QUESTION and not _newest_message_asks(session, conversation_id):
+                prior = None
             session.execute(
                 update(AgentConversationModel)
                 .where(AgentConversationModel.id == conversation_id, AgentConversationModel.activity_at == claim.beat)
-                .values(activity=claim.prior_activity, activity_at=claim.prior_at)
+                .values(activity=prior, activity_at=claim.prior_at)
             )
             session.commit()
     except Exception:
@@ -1383,18 +1408,11 @@ def _write_activity(
         ).first()
         if row is None:
             return overlaps
-        asks = False
         stored = row.activity_at.replace(tzinfo=row.activity_at.tzinfo or UTC) if row.activity_at else None
         foreign = stored is not None and stored not in own
         overlaps = overlaps or foreign
+        asks = ending and _newest_message_asks(session, conversation_id)
         if ending:
-            last = session.scalars(
-                select(AgentMessageModel)
-                .where(AgentMessageModel.conversation_id == conversation_id)
-                .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
-                .limit(1)
-            ).first()
-            asks = last is not None and last.role == "assistant" and _asked_question(last.tool_calls or [])
             activity = ACTIVITY_QUESTION if asks else None
         if ending and foreign and not asks and row.activity != ACTIVITY_QUESTION and row_activity(row) != "idle":
             return overlaps
@@ -1536,12 +1554,12 @@ async def _wrap_with_persistence(
         except Exception:
             logger.exception("Failed to hold the agent's setup lease")
 
-    def _store_activity_sync(final: str | None, ending: bool) -> None:
+    def _store_activity_sync(ending: bool) -> None:
         """Store the turn's current state, or its end state once; later writes store nothing.
 
         Args:
-            final: The end state; ignored unless ``ending``.
-            ending: Whether this is the turn's end write.
+            ending: Whether this is the turn's end write. The chat's newest
+                message then decides the stored state.
         """
         nonlocal overlaps, activity_closed
         with activity_lock:
@@ -1549,10 +1567,9 @@ async def _wrap_with_persistence(
                 return
             activity_closed = ending
             at = datetime.now(UTC)
-            state = final if ending else activity_state
             own_beats.append(at)
             try:
-                overlaps = _write_activity(job_store, conversation_id, state, at, own_beats, overlaps, ending)
+                overlaps = _write_activity(job_store, conversation_id, activity_state, at, own_beats, overlaps, ending)
             except Exception:
                 # The write can commit and still raise. Then the row holds
                 # this turn's beat, and the other turn's heartbeat that the
@@ -1571,7 +1588,7 @@ async def _wrap_with_persistence(
         if not tracking:
             return
         try:
-            await asyncio.to_thread(_store_activity_sync, None, False)
+            await asyncio.to_thread(_store_activity_sync, False)
         except Exception:
             logger.exception("Failed to store the chat's activity")
 
@@ -1597,7 +1614,7 @@ async def _wrap_with_persistence(
                 logger.exception("Failed to release the agent's setup lease")
         if end_activity:
             try:
-                _store_activity_sync(None, True)
+                _store_activity_sync(True)
             except Exception:
                 logger.exception("Failed to store the chat's end activity")
 
