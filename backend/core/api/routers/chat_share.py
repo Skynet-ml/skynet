@@ -1,0 +1,646 @@
+"""Google-Drive-style sharing for agent chats.
+
+The chat twin of :mod:`core.api.routers.dataset_share`. A shared chat is
+read-only for everyone but its owner; a visitor can fork it into a chat of
+their own. Routes:
+
+* ``GET    /agent/conversations/{id}/sharing`` — current sharing config (owner).
+* ``PUT    /agent/conversations/{id}/sharing`` — set the general-access policy.
+* ``POST   /agent/conversations/{id}/sharing/members`` — add/replace a member grant.
+* ``PATCH  /agent/conversations/{id}/sharing/members/{username}`` — change a role.
+* ``DELETE /agent/conversations/{id}/sharing/members/{username}`` — remove a grant.
+* ``POST   /agent/conversations/{id}/sharing/transfer`` — reassign ownership to
+  an existing member (the previous owner is demoted to an editor).
+* ``GET    /agent/share/{token}`` — access-gated read-only chat (viewer+).
+* ``GET    /agent/share/{token}/media/{media_id}`` — one file of the shared chat.
+* ``POST   /agent/share/{token}/fork`` — copy the shared chat into a new chat
+  owned by the caller.
+* ``GET    /agent/shared-with-me`` — the chats that others shared with the caller.
+"""
+
+from __future__ import annotations
+
+import secrets
+from datetime import UTC, datetime
+from typing import Annotated
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session, defer
+
+from ...service_gateway.agents.attachment_sandbox import rewrite_paths
+from ...storage.models import (
+    AgentConversationModel,
+    AgentMessageModel,
+    AgentScratchFileModel,
+    ChatMediaModel,
+    ChatShareGrantModel,
+    ChatShareLinkModel,
+    ConversationEmbeddingModel,
+)
+from ..auth import AuthenticatedUser, get_authenticated_user
+from ..chat_access import (
+    get_active_link,
+    get_grant,
+    get_link_by_token,
+    list_grants,
+    require_owner,
+    resolve_share_access,
+)
+from ..errors import DomainError
+from ..sharing_access import (
+    GENERAL_ACCESS_ANYONE,
+    GENERAL_ACCESS_RESTRICTED,
+    LINK_GRANT_MARKER,
+    LINK_ROLES,
+    MEMBER_ROLES,
+    ShareRole,
+)
+from ._helpers import enforce_storage_quota
+from .agent_history import (
+    ConversationDetail,
+    ConversationSummary,
+    _fetch_previews,
+    _fork_metadata,
+    _media_ids,
+    _row_to_summary,
+    conversation_detail,
+)
+from .chat_media import copy_chat_media, load_media_data, media_response
+
+AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
+
+_GENERAL_ACCESS_VALUES = (GENERAL_ACCESS_RESTRICTED, GENERAL_ACCESS_ANYONE)
+_LINK_ROLE_VALUES = tuple(sorted(LINK_ROLES))
+
+
+class ChatSharingMember(BaseModel):
+    """One invited member of a chat (username + tier role)."""
+
+    username: str
+    role: str
+
+
+class ChatSharingState(BaseModel):
+    """Owner-facing sharing config for one agent chat."""
+
+    general_access: str
+    general_role: str = "viewer"
+    token: str | None = None
+    share_path: str | None = None
+    owner: str | None = None
+    members: list[ChatSharingMember] = Field(default_factory=list)
+
+
+class PutChatSharingRequest(BaseModel):
+    """Request body for ``PUT /agent/conversations/{id}/sharing``."""
+
+    general_access: str
+    general_role: str | None = None
+
+
+class AddChatMemberRequest(BaseModel):
+    """Request body for ``POST /agent/conversations/{id}/sharing/members``."""
+
+    username: str
+    role: str
+
+
+class UpdateChatMemberRequest(BaseModel):
+    """Request body for ``PATCH /agent/conversations/{id}/sharing/members/{username}``."""
+
+    role: str
+
+
+class TransferChatOwnershipRequest(BaseModel):
+    """Request body for ``POST /agent/conversations/{id}/sharing/transfer``."""
+
+    username: str
+
+
+class SharedChatResponse(BaseModel):
+    """Envelope for ``GET /agent/share/{token}``: the read-only chat and the caller's role."""
+
+    conversation_id: str
+    role: str
+    owner: str | None = None
+    conversation: ConversationDetail
+
+
+class SharedChatItem(BaseModel):
+    """One chat that another user shared with the caller."""
+
+    token: str
+    conversation_id: str
+    title: str
+    owner: str
+    role: str
+    updated_at: datetime
+
+
+def create_chat_share_router(*, job_store) -> APIRouter:
+    """Build the Google-Drive-style chat sharing router.
+
+    Args:
+        job_store: Storage backend whose ``engine`` holds the chat and chat-share tables.
+
+    Returns:
+        A FastAPI ``APIRouter`` with the owner-gated management routes and the
+        access-gated read and fork routes.
+    """
+    router = APIRouter()
+
+    def _sharing_state(session: Session, conversation_id: str, owner: str | None) -> ChatSharingState:
+        """Assemble the current :class:`ChatSharingState` for a chat.
+
+        Args:
+            session: Open DB session.
+            conversation_id: Chat to describe.
+            owner: The chat owner username (shown to the manager).
+
+        Returns:
+            The populated :class:`ChatSharingState`.
+        """
+        link = get_active_link(session, conversation_id)
+        token = link.token if link is not None else None
+        return ChatSharingState(
+            general_access=link.general_access if link is not None else GENERAL_ACCESS_RESTRICTED,
+            general_role=link.general_role if link is not None else str(ShareRole.viewer),
+            token=token,
+            share_path=f"/chat/share/{token}" if token else None,
+            owner=owner,
+            members=[
+                ChatSharingMember(username=g.grantee_username, role=g.role)
+                for g in list_grants(session, conversation_id)
+                if g.created_by != LINK_GRANT_MARKER
+            ],
+        )
+
+    def _ensure_link(session: Session, conversation_id: str, created_by: str) -> ChatShareLinkModel:
+        """Return the active link, minting one if none exists.
+
+        Args:
+            session: Open DB session (caller commits).
+            conversation_id: Chat the link belongs to.
+            created_by: Username recorded as the link creator.
+
+        Returns:
+            The active :class:`ChatShareLinkModel`.
+        """
+        link = get_active_link(session, conversation_id)
+        if link is None:
+            link = ChatShareLinkModel(
+                token=secrets.token_urlsafe(24),
+                conversation_id=conversation_id,
+                created_by=created_by,
+                created_at=datetime.now(UTC),
+                general_access=GENERAL_ACCESS_RESTRICTED,
+                general_role=str(ShareRole.viewer),
+            )
+            session.add(link)
+        return link
+
+    def _check_member_role(role: str) -> None:
+        """Reject a role that a member grant cannot hold.
+
+        Args:
+            role: The requested tier role.
+
+        Raises:
+            DomainError: 400 when ``role`` is not a member role.
+        """
+        if role not in MEMBER_ROLES:
+            raise DomainError("share.invalid_role", status=400, role=role, allowed=", ".join(sorted(MEMBER_ROLES)))
+
+    @router.get(
+        "/agent/conversations/{conversation_id}/sharing",
+        response_model=ChatSharingState,
+        summary="Get the sharing config (general access + members) for a chat",
+    )
+    def get_sharing(conversation_id: str, current_user: AuthenticatedUserDep) -> ChatSharingState:
+        """Return the chat's sharing config for its owner.
+
+        Args:
+            conversation_id: Chat to inspect.
+            current_user: Authenticated owner/admin.
+
+        Returns:
+            The current :class:`ChatSharingState`.
+        """
+        with Session(job_store.engine) as session:
+            owner = require_owner(session, conversation_id, current_user)
+            return _sharing_state(session, conversation_id, owner)
+
+    @router.put(
+        "/agent/conversations/{conversation_id}/sharing",
+        response_model=ChatSharingState,
+        summary="Set the general-access policy (restricted vs anyone-with-link)",
+    )
+    def put_sharing(
+        conversation_id: str, req: PutChatSharingRequest, current_user: AuthenticatedUserDep
+    ) -> ChatSharingState:
+        """Set the link's general-access policy and tier, minting a link if needed.
+
+        Args:
+            conversation_id: Chat to update.
+            req: The new ``general_access`` policy and optional ``general_role``.
+            current_user: Authenticated owner/admin.
+
+        Returns:
+            The updated :class:`ChatSharingState`.
+
+        Raises:
+            DomainError: 400 when ``general_access`` or ``general_role`` is invalid.
+        """
+        if req.general_access not in _GENERAL_ACCESS_VALUES:
+            raise DomainError("share.invalid_general_access", status=400, allowed=", ".join(_GENERAL_ACCESS_VALUES))
+        if req.general_role is not None and req.general_role not in LINK_ROLES:
+            raise DomainError(
+                "share.invalid_role", status=400, role=req.general_role, allowed=", ".join(_LINK_ROLE_VALUES)
+            )
+        with Session(job_store.engine) as session:
+            owner = require_owner(session, conversation_id, current_user)
+            link = _ensure_link(session, conversation_id, current_user.username)
+            link.general_access = req.general_access
+            if req.general_role is not None:
+                link.general_role = req.general_role
+            session.commit()
+            return _sharing_state(session, conversation_id, owner)
+
+    @router.post(
+        "/agent/conversations/{conversation_id}/sharing/members",
+        response_model=ChatSharingState,
+        summary="Invite a user (add or replace a member grant)",
+    )
+    def add_member(
+        conversation_id: str, req: AddChatMemberRequest, current_user: AuthenticatedUserDep
+    ) -> ChatSharingState:
+        """Add or replace a member grant on the chat.
+
+        Args:
+            conversation_id: Chat to share.
+            req: The grantee ``username`` and tier ``role``.
+            current_user: Authenticated owner/admin.
+
+        Returns:
+            The updated :class:`ChatSharingState`.
+
+        Raises:
+            DomainError: 400 when the role is invalid or the grantee is the owner.
+        """
+        _check_member_role(req.role)
+        grantee = req.username.strip().lower()
+        with Session(job_store.engine) as session:
+            owner = require_owner(session, conversation_id, current_user)
+            if owner is not None and grantee == owner:
+                raise DomainError("chat.share.cannot_grant_self", status=400)
+            # A member opens the chat through its link, so an invite mints one.
+            _ensure_link(session, conversation_id, current_user.username)
+            existing = get_grant(session, conversation_id, grantee)
+            if existing is not None:
+                existing.role = req.role
+                existing.created_by = current_user.username
+            else:
+                session.add(
+                    ChatShareGrantModel(
+                        conversation_id=conversation_id,
+                        grantee_username=grantee,
+                        role=req.role,
+                        created_by=current_user.username,
+                        created_at=datetime.now(UTC),
+                    )
+                )
+            session.commit()
+            return _sharing_state(session, conversation_id, owner)
+
+    @router.patch(
+        "/agent/conversations/{conversation_id}/sharing/members/{username}",
+        response_model=ChatSharingState,
+        summary="Change an existing member's role",
+    )
+    def update_member(
+        conversation_id: str,
+        username: str,
+        req: UpdateChatMemberRequest,
+        current_user: AuthenticatedUserDep,
+    ) -> ChatSharingState:
+        """Change an existing member's tier role.
+
+        Args:
+            conversation_id: Chat to update.
+            username: Grantee whose role changes.
+            req: The new ``role``.
+            current_user: Authenticated owner/admin.
+
+        Returns:
+            The updated :class:`ChatSharingState`.
+
+        Raises:
+            DomainError: 404 when the member has no grant; 400 when the role is
+                invalid or the caller targets their own grant.
+        """
+        _check_member_role(req.role)
+        grantee = username.strip().lower()
+        with Session(job_store.engine) as session:
+            owner = require_owner(session, conversation_id, current_user)
+            if grantee == current_user.username.strip().lower():
+                raise DomainError("chat.share.cannot_modify_self", status=400)
+            grant = get_grant(session, conversation_id, grantee)
+            if grant is None:
+                raise DomainError("chat.share.member_not_found", status=404, username=grantee)
+            grant.role = req.role
+            session.commit()
+            return _sharing_state(session, conversation_id, owner)
+
+    @router.delete(
+        "/agent/conversations/{conversation_id}/sharing/members/{username}",
+        response_model=ChatSharingState,
+        summary="Remove a member's grant",
+    )
+    def remove_member(conversation_id: str, username: str, current_user: AuthenticatedUserDep) -> ChatSharingState:
+        """Remove a member's grant from the chat.
+
+        Args:
+            conversation_id: Chat to update.
+            username: Grantee whose grant is removed.
+            current_user: Authenticated owner/admin.
+
+        Returns:
+            The updated :class:`ChatSharingState`.
+
+        Raises:
+            DomainError: 404 when the member has no grant; 400 when the caller
+                targets their own grant.
+        """
+        grantee = username.strip().lower()
+        with Session(job_store.engine) as session:
+            owner = require_owner(session, conversation_id, current_user)
+            if grantee == current_user.username.strip().lower():
+                raise DomainError("chat.share.cannot_modify_self", status=400)
+            grant = get_grant(session, conversation_id, grantee)
+            if grant is None:
+                raise DomainError("chat.share.member_not_found", status=404, username=grantee)
+            session.delete(grant)
+            session.commit()
+            return _sharing_state(session, conversation_id, owner)
+
+    @router.post(
+        "/agent/conversations/{conversation_id}/sharing/transfer",
+        response_model=ChatSharingState,
+        summary="Transfer ownership to an existing member (old owner becomes an editor)",
+    )
+    def transfer_ownership(
+        conversation_id: str, req: TransferChatOwnershipRequest, current_user: AuthenticatedUserDep
+    ) -> ChatSharingState:
+        """Hand a chat's ownership to an existing member.
+
+        The chat's ``username`` moves to the new owner, the previous owner
+        becomes an ``editor`` grant, and the new owner's grant is dropped.
+
+        Args:
+            conversation_id: Chat whose ownership moves.
+            req: The new owner ``username`` (an existing member).
+            current_user: Authenticated current owner/admin.
+
+        Returns:
+            The updated :class:`ChatSharingState`.
+
+        Raises:
+            DomainError: 400 when transferring to the current owner; 404 when
+                the target is not a member.
+        """
+        new_owner = req.username.strip().lower()
+        with Session(job_store.engine) as session:
+            owner = require_owner(session, conversation_id, current_user)
+            if owner is not None and new_owner == owner:
+                raise DomainError("chat.share.cannot_grant_self", status=400)
+            grant = get_grant(session, conversation_id, new_owner)
+            if grant is None:
+                raise DomainError("chat.share.member_not_found", status=404, username=new_owner)
+            row = session.get(AgentConversationModel, conversation_id)
+            if row is None:
+                raise DomainError("agent.conversation.not_found", status=404)
+            row.username = new_owner
+            # The history search filters on this copy of the owner.
+            session.execute(
+                update(ConversationEmbeddingModel)
+                .where(ConversationEmbeddingModel.conversation_id == conversation_id)
+                .values(username=new_owner)
+            )
+            session.delete(grant)
+            if owner is not None:
+                session.add(
+                    ChatShareGrantModel(
+                        conversation_id=conversation_id,
+                        grantee_username=owner,
+                        role=str(ShareRole.editor),
+                        created_by=current_user.username,
+                        created_at=datetime.now(UTC),
+                    )
+                )
+            session.commit()
+            return _sharing_state(session, conversation_id, new_owner)
+
+    def _shared_row(session: Session, token: str, user: AuthenticatedUser) -> tuple[AgentConversationModel, ShareRole]:
+        """Resolve a share token to its chat row and the caller's role.
+
+        Args:
+            session: Open DB session.
+            token: The share token from the URL.
+            user: Authenticated caller.
+
+        Returns:
+            The chat row and the caller's effective role.
+
+        Raises:
+            DomainError: 404 when the token is unknown or revoked, the chat is
+                gone, or the caller has no access.
+        """
+        role = resolve_share_access(session, token, user)
+        link = get_link_by_token(session, token)
+        row = session.get(AgentConversationModel, link.conversation_id) if link is not None else None
+        if role is None or row is None:
+            raise DomainError("chat.share.not_found", status=404)
+        return row, role
+
+    @router.get(
+        "/agent/share/{token}",
+        response_model=SharedChatResponse,
+        summary="Access-gated read-only view of a shared chat (viewer+)",
+    )
+    def get_shared_chat(token: str, current_user: AuthenticatedUserDep) -> SharedChatResponse:
+        """Return the shared chat's turns for a read-only view.
+
+        The owner's workspace binding and pane tabs stay private.
+
+        Args:
+            token: The share token from the URL.
+            current_user: Authenticated caller.
+
+        Returns:
+            The :class:`SharedChatResponse`.
+        """
+        with Session(job_store.engine) as session:
+            row, role = _shared_row(session, token, current_user)
+            detail = conversation_detail(session, row).model_copy(update={"workspace": None, "pane_tabs": None})
+            return SharedChatResponse(
+                conversation_id=row.id, role=role.value, owner=row.username.strip().lower(), conversation=detail
+            )
+
+    @router.get(
+        "/agent/share/{token}/media/{media_id}",
+        summary="Read one file of a shared chat (viewer+)",
+    )
+    def read_shared_media(token: str, media_id: str, current_user: AuthenticatedUserDep) -> Response:
+        """Return the bytes of one file that the shared chat holds.
+
+        Args:
+            token: The share token from the URL.
+            media_id: The file id that a turn of the chat names.
+            current_user: Authenticated caller.
+
+        Returns:
+            The file bytes with the sniffed content type.
+
+        Raises:
+            HTTPException: 404 when the chat does not hold the file.
+        """
+        with Session(job_store.engine) as session:
+            chat, _role = _shared_row(session, token, current_user)
+            row = session.scalars(
+                select(ChatMediaModel)
+                .options(defer(ChatMediaModel.data))
+                .where(ChatMediaModel.id == media_id, ChatMediaModel.conversation_id == chat.id)
+            ).first()
+            if row is None:
+                raise HTTPException(status_code=404, detail="Attachment not found.")
+            session.expunge(row)
+        data = load_media_data(job_store.engine, [row.id]).get(row.id)
+        if data is None:
+            raise HTTPException(status_code=404, detail="Attachment not found.")
+        return media_response(row, data)
+
+    @router.post(
+        "/agent/share/{token}/fork",
+        response_model=ConversationSummary,
+        summary="Copy a shared chat into a new chat owned by the caller",
+    )
+    def fork_shared_chat(token: str, current_user: AuthenticatedUserDep) -> ConversationSummary:
+        """Copy every turn and scratch file of a shared chat into a new chat.
+
+        The copy drops the owner's repository binding. It gets its own copies
+        of the chat's files, which the caller owns.
+
+        Args:
+            token: The share token from the URL.
+            current_user: Authenticated caller; becomes the copy's owner.
+
+        Returns:
+            The new chat projected as ``ConversationSummary``.
+
+        Raises:
+            DomainError: 409 ``user.storage.quota_exceeded`` when the file
+                copies would go over the caller's storage quota.
+        """
+        with Session(job_store.engine) as session:
+            source, _role = _shared_row(session, token, current_user)
+            msgs = session.scalars(
+                select(AgentMessageModel)
+                .where(AgentMessageModel.conversation_id == source.id)
+                .order_by(AgentMessageModel.created_at.asc(), AgentMessageModel.id.asc())
+            ).all()
+            media_ids = [media_id for m in msgs for media_id in _media_ids(m)]
+            # The quota measure sweeps in its own transaction, so it runs
+            # before the fork writes anything.
+            copied = sum(
+                session.scalars(
+                    select(ChatMediaModel.byte_size).where(
+                        ChatMediaModel.id.in_(media_ids), ChatMediaModel.conversation_id == source.id
+                    )
+                )
+            )
+            if copied:
+                enforce_storage_quota(job_store, current_user.username, copied)
+            now = datetime.now(UTC)
+            row = AgentConversationModel(
+                id=str(uuid4()),
+                username=current_user.username,
+                title=source.title,
+                pinned=False,
+                archived_at=None,
+                created_at=now,
+                updated_at=now,
+                last_seen_at=now,
+            )
+            session.add(row)
+            session.flush()
+            held = copy_chat_media(session, source.id, media_ids, current_user.username, row.id)
+            session.add_all(
+                AgentMessageModel(
+                    conversation_id=row.id,
+                    role=m.role,
+                    content=rewrite_paths(m.content, held),
+                    tool_calls=m.tool_calls,
+                    model=m.model,
+                    router_metadata=_fork_metadata(m.router_metadata, held),
+                    created_at=m.created_at,
+                )
+                for m in msgs
+            )
+            session.add_all(
+                AgentScratchFileModel(
+                    conversation_id=row.id,
+                    path=scratch.path,
+                    content=scratch.content,
+                    updated_at=scratch.updated_at,
+                )
+                for scratch in session.scalars(
+                    select(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id == source.id)
+                ).all()
+            )
+            session.commit()
+            session.refresh(row)
+            return _row_to_summary(row, _fetch_previews(session, [row.id]).get(row.id))
+
+    @router.get(
+        "/agent/shared-with-me",
+        response_model=list[SharedChatItem],
+        summary="List the chats that other users shared with the caller",
+    )
+    def list_shared_chats(current_user: AuthenticatedUserDep) -> list[SharedChatItem]:
+        """List the chats that name the caller in a member grant, newest first.
+
+        Args:
+            current_user: Authenticated caller.
+
+        Returns:
+            One item for each shared chat that has a live link.
+        """
+        with Session(job_store.engine) as session:
+            rows = session.execute(
+                select(ChatShareLinkModel.token, AgentConversationModel, ChatShareGrantModel.role)
+                .join(ChatShareGrantModel, ChatShareGrantModel.conversation_id == ChatShareLinkModel.conversation_id)
+                .join(AgentConversationModel, AgentConversationModel.id == ChatShareLinkModel.conversation_id)
+                .where(
+                    ChatShareGrantModel.grantee_username == current_user.username.strip().lower(),
+                    ChatShareGrantModel.role.in_(MEMBER_ROLES),
+                    ChatShareLinkModel.revoked_at.is_(None),
+                )
+                .order_by(AgentConversationModel.updated_at.desc())
+            ).all()
+            return [
+                SharedChatItem(
+                    token=token,
+                    conversation_id=chat.id,
+                    title=chat.title,
+                    owner=chat.username.strip().lower(),
+                    role=role,
+                    updated_at=chat.updated_at,
+                )
+                for token, chat, role in rows
+            ]
+
+    return router

@@ -316,6 +316,8 @@ _SAFE_MUTATIONS: frozenset[str] = frozenset(
         "ui_library_save",
         "ui_library_update",
         "ui_library_open",
+        # The save stores a copy of the chat's own file; the chat keeps it too.
+        "save_attached_dataset_to_library",
     }
 )
 
@@ -762,6 +764,11 @@ def _serialize_tool_result(v: Any) -> Any:
 # The Metric agent writes the metric from real values, so it reads a few rows of
 # the staged or saved library dataset; the upload stays on the Data screen (SKY-752).
 DATASET_ROWS_TOOL = "read_dataset_rows_for_agent"
+SAVE_ATTACHED_DATASET_TOOL = "save_attached_dataset_to_library"
+_NO_ATTACHED_DATASET = (
+    "No file is attached to this chat, or the attached file expired, so nothing was saved. "
+    "Tell the user to attach the file in this chat once more."
+)
 _NO_DATASET_ROWS = (
     "No dataset rows can be read: no dataset is set, or the staged file expired. The user adds a file "
     "on the Data screen: call go_back_to_screen with screen_id source."
@@ -1024,6 +1031,11 @@ class _ApprovalGatedTool:
                 "source_dataset_id": self._wizard_state.get("source_dataset_id"),
             }
             kwargs = {key: value for key, value in ids.items() if value}
+        if self._tool_name == SAVE_ATTACHED_DATASET_TOOL:
+            # The chat's own file, never an id the model typed.
+            kwargs.pop("staged_dataset_id", None)
+            if self._staged_dataset_id:
+                kwargs["staged_dataset_id"] = self._staged_dataset_id
         # A placeholder skips the dedup, so the refusal below runs even when
         # the stored value is the same placeholder.
         if self._tool_name == "update_wizard_state" and kwargs and _placeholder_error(kwargs) is None:
@@ -1051,6 +1063,8 @@ class _ApprovalGatedTool:
         try:
             if self._tool_name == DATASET_ROWS_TOOL and not kwargs:
                 raise ValueError(_NO_DATASET_ROWS)
+            if self._tool_name == SAVE_ATTACHED_DATASET_TOOL and "staged_dataset_id" not in kwargs:
+                raise ValueError(_NO_ATTACHED_DATASET)
             if self._tool_name == "update_wizard_state":
                 order_error = _placeholder_error(kwargs) or validate_wizard_screen(
                     self._tool_name, kwargs, self._wizard_state, moved_to=self._authoring_flag.moved_to
@@ -1194,6 +1208,8 @@ class _ApprovalGatedTool:
                 # A 404 carries only a message key; the agent needs the steer to the Data screen.
                 if self._tool_name == DATASET_ROWS_TOOL and "HTTP error 404" in str(exc):
                     raise ValueError(_NO_DATASET_ROWS) from exc
+                if self._tool_name == SAVE_ATTACHED_DATASET_TOOL and "HTTP error 404" in str(exc):
+                    raise ValueError(_NO_ATTACHED_DATASET) from exc
                 raise
             finally:
                 tool_stream.reset(token)
@@ -1680,6 +1696,8 @@ _ARTIFACT_TOOLS = _CHAT_TAB_TOOLS | frozenset(
         "ui_library_open",
         "ui_library_save",
         "ui_library_update",
+        # A page binds only a library dataset, so a file attached in the chat is saved first.
+        SAVE_ATTACHED_DATASET_TOOL,
     }
 )
 # The artifact tools whose route names the chat; the turn fills it in. A job
@@ -2996,7 +3014,7 @@ def note_sample_language(tool: dspy.Tool, reply_language: str) -> dspy.Tool:
     return tool
 
 
-def scope_artifact_tool(tool: dspy.Tool, conversation_id: str | None) -> dspy.Tool:
+def scope_artifact_tool(tool: dspy.Tool, conversation_id: str | None, turn_id: str | None = None) -> dspy.Tool:
     """Bind an artifact tool to the turn's chat.
 
     The agent cannot know the chat id or the id of the message it writes, so
@@ -3009,6 +3027,8 @@ def scope_artifact_tool(tool: dspy.Tool, conversation_id: str | None) -> dspy.To
         tool: An MCP tool about to be offered to the agent.
         conversation_id: The stored chat of the turn; ``None`` leaves the
             tool as it is, because the turn then offers no artifact tool.
+        turn_id: The turn's id, sent as ``message_id`` to every write that
+            takes one, so all writes of one turn make one version.
 
     Returns:
         ``tool``, with its arguments narrowed and its call bound in place
@@ -3016,6 +3036,7 @@ def scope_artifact_tool(tool: dspy.Tool, conversation_id: str | None) -> dspy.To
     """
     if tool.name not in _ARTIFACT_TOOLS or conversation_id is None:
         return tool
+    takes_message_id = "message_id" in (tool.args or {})
     tool.args = {key: value for key, value in tool.args.items() if key not in _RUNTIME_ARTIFACT_ARGS}
     tool.arg_types = {key: value for key, value in (tool.arg_types or {}).items() if key not in _RUNTIME_ARTIFACT_ARGS}
     tool.arg_desc = {key: value for key, value in (tool.arg_desc or {}).items() if key not in _RUNTIME_ARTIFACT_ARGS}
@@ -3043,6 +3064,8 @@ def scope_artifact_tool(tool: dspy.Tool, conversation_id: str | None) -> dspy.To
         kwargs = {key: value for key, value in kwargs.items() if key not in _RUNTIME_ARTIFACT_ARGS}
         if chat_bound:
             kwargs["conversation_id"] = conversation_id
+        if takes_message_id and turn_id is not None:
+            kwargs["message_id"] = turn_id
         result = original(*args, **kwargs)
         if inspect.isawaitable(result):
             result = await result
@@ -3564,18 +3587,29 @@ Capabilities worth knowing about:
   artifact code (no fetch, no request to an outside URL). To bind a
   dataset, send its id from ``list_datasets_for_agent`` as dataset_id
   when you create the artifact. Only a dataset with the owner role
-  binds; a dataset shared with the user does not.
+  binds; a dataset shared with the user does not. A file attached in
+  this chat is not in the library: when no saved dataset holds it, call
+  ``save_attached_dataset_to_library`` with the file's name, and bind
+  the dataset id it returns. Never ask the user to upload or pick an
+  attached file again.
   When the user asks to tag or label a dataset, create a component_view
   artifact with the default labeling view ``{"version": 1,
   "label_column": "label", "children": [{"type": "filter_bar"},
   {"type": "progress"}, {"type": "row_viewer"}, {"type":
   "label_controls", "controls": [{"column": "label", "control":
   "single", "options": ["<label 1>", "<label 2>"]}]}]}``, with the
-  user's distinct labels as options. When the user names no labels,
-  ask for them in one short question first. To have a model suggest and check labels, add
+  user's distinct labels as options. To retag existing columns, make
+  controls only for the columns the user names, and add no other
+  editable or new column unless the user asks. Take each control's
+  options from the column's distinct values in the rows you see (for
+  example 0 and 1); use a free number or text control only for a free
+  value, such as coordinates or a radius. Ask for labels in one short
+  question only when the user names none and the rows you see may not
+  show them all. Ask it before you build, never again after. To have a model suggest and check labels, add
   ai_help and judge children with an exact model slug. To bind the
   data, send the dataset's id from ``list_datasets_for_agent`` as
-  dataset_id; when no saved dataset fits, create the view with no
+  dataset_id, or save the attached file as above. Only when no saved
+  dataset fits and no file is attached, create the view with no
   dataset, and the view asks the user for one. For other data views,
   write a component_view when the kit fits, or else an html or react
   page. Labels are dataset columns that a run can read.
@@ -3599,14 +3633,17 @@ Capabilities worth knowing about:
   The user's UI library keeps saved pages across chats. When the user
   asks to label a dataset, call ``ui_library_list`` first. If an entry
   fits, open it with ``ui_library_open`` on that dataset; build a new
-  page only when no entry fits. A ``columns_do_not_fit`` result names
+  page only when no entry fits. Do not tell the user about this check:
+  say only what you open or build. A ``columns_do_not_fit`` result names
   the missing columns: tell the user, and offer another dataset or a
   new page. An opened entry starts with empty storage and no budget.
   When an entry came from another user, the result has a setup report:
   tell the user what the code does, and tell them to confirm the setup
-  stage in the pane before it runs. Save a page the user wants to keep
-  with ``ui_library_save``, and add a new version to an entry with
-  ``ui_library_update``.
+  stage in the pane before it runs. Every artifact and each of its new
+  versions goes to the library automatically, so do not call
+  ``ui_library_save`` for it. Use ``ui_library_save`` only to rename an
+  entry or to save into another entry, and ``ui_library_update`` to add
+  a version to an entry.
 * Never inline dataset rows into tool arguments. The wizard stages the
   parsed rows on the backend after upload and surfaces a
   ``staged_dataset_id`` in the wizard_state snapshot. If it is absent
@@ -4980,11 +5017,13 @@ async def _drive_generalist_agent(
         authoring_flag.chat_allowed = chat_rules(chat_allowed_tools)
         authoring_flag.auto_review = auto_review
         screen = wizard_state.get("wizard_screen") if "wizard_screen" in wizard_state else None
+        turn_id = uuid.uuid4().hex
         dspy_tools = [
             _wrap_tool_with_approval(
                 scope_artifact_tool(
                     note_sample_language(scope_wizard_tool(tool_from_mcp(session, spec), wizard_state), reply_language),
                     feedback_target.conversation_id if feedback_target else None,
+                    turn_id,
                 ),
                 trust_mode=trust_mode,
                 registry=registry,

@@ -175,24 +175,25 @@ def test_the_four_agent_routes_are_the_ui_library_tools(harness: _Harness) -> No
 
 
 def test_save_names_an_entry_and_a_later_save_adds_a_version(harness: _Harness) -> None:
-    """A save makes a named entry with the bound columns the code names; a later save adds a version."""
+    """A save names the auto-saved entry with the bound columns the code names; a later save adds a version."""
     artifact_id = harness.artifact()
     saved = harness.client.post("/artifact-library", json={"artifact_id": artifact_id, "title": "My labeler"}).json()
     assert saved["result"] == "saved"
     entry = saved["entry"]
+    # The create already saved version 1 to the library, so the explicit save is version 2.
     assert (entry["title"], entry["kind"], entry["latest_version"], entry["columns"]) == (
         "My labeler",
         "html",
-        1,
+        2,
         ["text", "label"],
     )
     harness.client.post(f"/artifacts/{artifact_id}/rewrite", json={"content": "<p>v2</p>"})
     again = harness.client.post("/artifact-library", json={"artifact_id": artifact_id, "columns": []}).json()
-    assert (again["entry"]["id"], again["entry"]["latest_version"]) == (entry["id"], 2)
+    assert (again["entry"]["id"], again["entry"]["latest_version"]) == (entry["id"], 4)
     updated = harness.client.post(
         f"/artifact-library/{entry['id']}/versions", json={"artifact_id": artifact_id, "columns": ["text"]}
     ).json()
-    assert (updated["entry"]["latest_version"], updated["entry"]["columns"]) == (3, ["text"])
+    assert (updated["entry"]["latest_version"], updated["entry"]["columns"]) == (5, ["text"])
     [listed] = harness.client.get("/artifact-library").json()
     assert listed["id"] == entry["id"]
 
@@ -203,8 +204,8 @@ def test_a_version_of_another_kind_is_404(harness: _Harness) -> None:
     notes = harness.artifact(kind="markdown", content="# x", dataset=None)
     response = harness.client.post(f"/artifact-library/{entry['id']}/versions", json={"artifact_id": notes})
     assert (response.status_code, response.json()["code"]) == (404, "artifacts.not_found")
-    [listed] = harness.client.get("/artifact-library").json()
-    assert (listed["kind"], listed["latest_version"]) == ("html", 1)
+    [listed] = [item for item in harness.client.get("/artifact-library").json() if item["id"] == entry["id"]]
+    assert (listed["kind"], listed["latest_version"]) == ("html", 2)
 
 
 def test_a_full_library_gets_a_typed_result(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:

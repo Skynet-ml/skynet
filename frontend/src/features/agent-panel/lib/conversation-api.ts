@@ -346,3 +346,102 @@ export async function forkConversation(
     return null;
   }
 }
+
+/** A chat that another user shared by link or invite, read-only for the reader. */
+export interface SharedChat {
+  role: "viewer" | "editor" | "owner";
+  owner: string;
+  conversation: ConversationDetail;
+}
+
+/**
+ * Load the chat a share link opens.
+ *
+ * Returns:
+ *   The shared chat, or null when the link is wrong, revoked or not open to the caller.
+ */
+export async function getSharedChat(token: string): Promise<SharedChat | null> {
+  try {
+    const res = await fetchWithAuthRetry(`${apiBase()}/agent/share/${encodeURIComponent(token)}`, {
+      method: "GET",
+    });
+    if (!res.ok) return null;
+    const raw = (await res.json()) as {
+      role: SharedChat["role"];
+      owner: string;
+      conversation: RawDetail;
+    };
+    return {
+      role: raw.role,
+      owner: raw.owner,
+      conversation: {
+        ...toSummary(raw.conversation),
+        messages: raw.conversation.messages.map(toMessage),
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Copy a shared chat into the caller's own chats.
+ *
+ * Returns:
+ *   The new chat, or null on any failure.
+ */
+export async function forkSharedChat(token: string): Promise<ConversationSummary | null> {
+  try {
+    const res = await fetchWithAuthRetry(
+      `${apiBase()}/agent/share/${encodeURIComponent(token)}/fork`,
+      {
+        method: "POST",
+      },
+    );
+    if (!res.ok) return null;
+    return toSummary((await res.json()) as RawSummary);
+  } catch {
+    return null;
+  }
+}
+
+/** A chat that another user shared with the caller by invite. */
+export interface SharedChatItem {
+  token: string;
+  conversationId: string;
+  title: string;
+  owner: string;
+  role: "viewer" | "editor";
+  updatedAt: string;
+}
+
+/**
+ * List the chats that other users shared with the caller, newest first.
+ *
+ * Returns:
+ *   The shared chats, or an empty list on any failure.
+ */
+export async function listSharedChats(): Promise<SharedChatItem[]> {
+  try {
+    const res = await fetchWithAuthRetry(`${apiBase()}/agent/shared-with-me`, { method: "GET" });
+    if (!res.ok) return [];
+    const raw = (await res.json()) as Array<{
+      token: string;
+      conversation_id: string;
+      title: string;
+      owner: string;
+      role: SharedChatItem["role"];
+      updated_at: string;
+    }>;
+    return raw.map((r) => ({
+      token: r.token,
+      conversationId: r.conversation_id,
+      title: r.title,
+      owner: r.owner,
+      role: r.role,
+      updatedAt: r.updated_at,
+    }));
+  } catch {
+    return [];
+  }
+}

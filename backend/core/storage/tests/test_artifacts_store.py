@@ -187,6 +187,22 @@ def test_rewrite_and_update_append_versions(engine: Engine) -> None:
     ]
 
 
+def test_writes_of_one_message_make_one_version(engine: Engine) -> None:
+    """Writes from the message that made the newest version replace it, so one turn makes one version."""
+    store = ArtifactStore(engine)
+    created = store.create(
+        _OWNER, conversation_id="chat-owner", kind="code", title="t", content="a = 1", message_id="turn-1"
+    )
+    store.rewrite(_OWNER, created.id, content="a = 2", message_id="turn-1")
+    same = store.update(_OWNER, created.id, old_string="a = 2", new_string="a = 3", message_id="turn-1")
+    later = store.rewrite(_OWNER, created.id, content="a = 4", message_id="turn-2")
+    assert same.latest_version == 1
+    assert same.content == "a = 3"
+    assert later.latest_version == 2
+    versions = store.list_versions(_OWNER, created.id)
+    assert [(v.number, v.content, v.message_id) for v in versions] == [(1, "a = 3", "turn-1"), (2, "a = 4", "turn-2")]
+
+
 @pytest.mark.parametrize(
     ("content", "old_string", "count"), [("x", "a", 0), ("aa", "a", 2), ("aaaa", "a", 2), ("aaa", "aa", 2)]
 )

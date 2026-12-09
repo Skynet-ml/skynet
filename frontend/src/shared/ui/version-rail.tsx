@@ -13,9 +13,17 @@ import { cn } from "@/shared/lib/utils";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { tip } from "@/shared/lib/tooltips";
 import { formatBlackboxDelta, formatBlackboxScore } from "@/shared/lib";
-import type { CandidateVersion } from "../lib/blackbox-versions";
+/** One version on the rail; a version with no `score` field (a chat artifact's) shows no score. */
+export interface RailVersion {
+  number: number;
+  score?: number | null;
+  meanScore?: number | null;
+  evals?: number;
+  isBest?: boolean;
+  isSeed?: boolean;
+}
 
-function deltaFromPrevious(versions: CandidateVersion[], index: number): number | null {
+function deltaFromPrevious(versions: RailVersion[], index: number): number | null {
   const current = versions[index]?.score;
   const previous = versions[index - 1]?.score;
   if (current == null || previous == null) return null;
@@ -23,11 +31,11 @@ function deltaFromPrevious(versions: CandidateVersion[], index: number): number 
 }
 
 /** What the headline score is made of — the validation sweep with the running mean beside it, or the mean alone. */
-function scoreTip(version: CandidateVersion): string | null {
-  if (version.meanScore == null || version.evals === 0) return null;
+function scoreTip(version: RailVersion): string | null {
+  if (version.meanScore == null || !version.evals) return null;
   if (version.score != null && version.score !== version.meanScore) {
     return formatMsg("optimization.blackbox.versions.score_tip.validation", {
-      evals: version.evals,
+      evals: version.evals ?? 0,
       mean: formatBlackboxScore(version.meanScore),
     });
   }
@@ -51,7 +59,7 @@ function VersionRow({
   selected,
   onSelect,
 }: {
-  versions: CandidateVersion[];
+  versions: RailVersion[];
   index: number;
   selected: boolean;
   onSelect: () => void;
@@ -73,9 +81,11 @@ function VersionRow({
       <span className={cn("w-8 shrink-0 font-mono", selected && "font-semibold")}>
         {formatMsg("optimization.blackbox.versions.label", { n: version.number })}
       </span>
-      <span className={version.score == null ? "text-muted-foreground/60" : undefined}>
-        {formatBlackboxScore(version.score)}
-      </span>
+      {version.score !== undefined && (
+        <span className={version.score == null ? "text-muted-foreground/60" : undefined}>
+          {formatBlackboxScore(version.score)}
+        </span>
+      )}
       {delta != null && (
         <span className="text-muted-foreground/80">{formatBlackboxDelta(delta)}</span>
       )}
@@ -98,16 +108,21 @@ export function VersionRail({
   versions,
   index,
   onSelect,
+  triggerId = "blackbox-version-trigger",
 }: {
-  versions: CandidateVersion[];
+  versions: RailVersion[];
   index: number;
   onSelect: (index: number) => void;
+  /** The list button's id, for a host that moves focus back to it. */
+  triggerId?: string;
 }) {
   const current = versions[index];
   if (!current) return null;
   const newestFirst = versions.map((_, i) => versions.length - 1 - i);
   const tipText = scoreTip(current);
-  const scoreLabel = (
+  // A rail with no scores (a chat artifact's) lists only names, so its menu hugs them.
+  const scored = versions.some((v) => v.score !== undefined);
+  const scoreLabel = current.score !== undefined && (
     <span className="text-muted-foreground">
       {"· "}
       {formatBlackboxScore(current.score)}
@@ -133,7 +148,7 @@ export function VersionRail({
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
-              id="blackbox-version-trigger"
+              id={triggerId}
               variant="ghost"
               size="xs"
               className="px-1.5 font-normal tabular-nums"
@@ -159,7 +174,10 @@ export function VersionRail({
               <CaretDown className="size-3 text-muted-foreground" aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-72 overflow-hidden p-0">
+          <DropdownMenuContent
+            align="start"
+            className={cn("overflow-hidden p-0", scored ? "w-72" : "w-auto min-w-28")}
+          >
             <div
               className="max-h-[min(18rem,var(--radix-dropdown-menu-content-available-height))] overflow-y-auto py-1"
               dir="ltr"

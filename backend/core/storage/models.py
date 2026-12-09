@@ -2306,6 +2306,59 @@ class DatasetShareGrantModel(Base):
     __table_args__ = (Index("ix_dataset_share_grants_grantee", "grantee_username"),)
 
 
+class ChatShareLinkModel(Base):
+    """Per-chat sharing config keyed by a public link token.
+
+    The agent-chat twin of :class:`DatasetShareLinkModel`. The active
+    (``revoked_at IS NULL``) row per conversation holds the config; the
+    ``conversation_id`` foreign key cascades, so deleting a chat removes it.
+    """
+
+    __tablename__ = "chat_share_links"
+
+    token: Mapped[str] = mapped_column(String(48), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("agent_conversations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    created_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    general_access: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="restricted", server_default="restricted"
+    )
+    general_role: Mapped[str] = mapped_column(String(16), nullable=False, default="viewer", server_default="viewer")
+
+
+class ChatShareGrantModel(Base):
+    """A single per-user access grant on a shared agent chat.
+
+    The agent-chat twin of :class:`DatasetShareGrantModel`; the pair
+    ``(conversation_id, grantee_username)`` is the primary key.
+    """
+
+    __tablename__ = "chat_share_grants"
+
+    conversation_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("agent_conversations.id", ondelete="CASCADE"),
+        primary_key=True,
+        index=True,
+    )
+    grantee_username: Mapped[str] = mapped_column(String(255), primary_key=True)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+    __table_args__ = (Index("ix_chat_share_grants_grantee", "grantee_username"),)
+
+
 class ContinuousPlanModel(Base):
     """A schedule that keeps one successful run improving with fresh, linked runs.
 
@@ -2457,8 +2510,9 @@ class ArtifactModel(Base):
     )
 
 
-# One immutable full copy of an artifact's content. ``message_id`` names the
-# chat message that made it. It has no foreign key on purpose: an edit or a
+# One full copy of an artifact's content. ``message_id`` names the chat
+# message that made it; a later write from the same message replaces the copy,
+# so one agent turn makes one version. It has no foreign key on purpose: an edit or a
 # regenerate deletes that message, and the version must stay.
 class ArtifactVersionModel(Base):
     __tablename__ = "artifact_versions"
@@ -2525,6 +2579,55 @@ class ArtifactLibraryVersionModel(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
+
+
+# The sharing config of one library entry, keyed by its public link token. It
+# mirrors ``DatasetShareLinkModel``: the active (``revoked_at IS NULL``) row
+# holds ``general_access`` (``restricted`` or ``anyone``) and the
+# ``general_role`` an ``anyone`` link grants. The entry foreign key cascades.
+class ArtifactLibraryShareLinkModel(Base):
+    __tablename__ = "artifact_library_share_links"
+
+    token: Mapped[str] = mapped_column(String(48), primary_key=True)
+    entry_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("artifact_library_entries.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    created_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    general_access: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="restricted", server_default="restricted"
+    )
+    general_role: Mapped[str] = mapped_column(String(16), nullable=False, default="viewer", server_default="viewer")
+
+
+# One member grant on a library entry. It mirrors ``DatasetShareGrantModel``:
+# ``(entry_id, grantee_username)`` is the key, so a new invite replaces the
+# grant. ``hidden_at`` is set when the grantee removes the entry from their own
+# library; access stays the same.
+class ArtifactLibraryShareGrantModel(Base):
+    __tablename__ = "artifact_library_share_grants"
+
+    entry_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("artifact_library_entries.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    grantee_username: Mapped[str] = mapped_column(String(255), primary_key=True)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    hidden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # The key leads with entry_id, so the "shared with me" listing needs its own index.
+    __table_args__ = (Index("ix_artifact_library_share_grants_grantee", "grantee_username"),)
 
 
 # A UI one account sends to another Skynet account by email (SKY-1057). It

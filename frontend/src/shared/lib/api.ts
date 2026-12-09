@@ -3221,6 +3221,55 @@ export function transferDatasetOwnership(datasetId: string, username: string) {
   });
 }
 
+/** The owner's view of an agent chat's sharing, from ``/agent/conversations/{id}/sharing``. */
+export type ChatSharingState = DatasetSharingState;
+
+function chatSharingPath(conversationId: string, suffix = ""): string {
+  return `/agent/conversations/${encodeURIComponent(conversationId)}/sharing${suffix}`;
+}
+
+export function getChatSharing(conversationId: string) {
+  return request<ChatSharingState>(chatSharingPath(conversationId));
+}
+
+export function putChatSharing(
+  conversationId: string,
+  body: { general_access: GeneralAccess; general_role?: LinkRole },
+) {
+  return request<ChatSharingState>(chatSharingPath(conversationId), {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
+}
+
+export function addChatShareMember(conversationId: string, body: { username: string; role: MemberRole }) {
+  return request<ChatSharingState>(chatSharingPath(conversationId, "/members"), {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function updateChatShareMember(conversationId: string, username: string, body: { role: MemberRole }) {
+  return request<ChatSharingState>(
+    chatSharingPath(conversationId, `/members/${encodeURIComponent(username)}`),
+    { method: "PATCH", body: JSON.stringify(body) },
+  );
+}
+
+export function removeChatShareMember(conversationId: string, username: string) {
+  return request<ChatSharingState>(
+    chatSharingPath(conversationId, `/members/${encodeURIComponent(username)}`),
+    { method: "DELETE" },
+  );
+}
+
+export function transferChatOwnership(conversationId: string, username: string) {
+  return request<ChatSharingState>(chatSharingPath(conversationId, "/transfer"), {
+    method: "POST",
+    body: JSON.stringify({ username }),
+  });
+}
+
 /** Result of redeeming a dataset share link — the target id and granted tier. */
 export interface ClaimDatasetResult {
   dataset_id: string;

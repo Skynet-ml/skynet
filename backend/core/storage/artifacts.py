@@ -32,6 +32,8 @@ from .models import (
     ArtifactConnectorGrantModel,
     ArtifactJobModel,
     ArtifactLibraryEntryModel,
+    ArtifactLibraryShareGrantModel,
+    ArtifactLibraryShareLinkModel,
     ArtifactLibraryVersionModel,
     ArtifactModel,
     ArtifactShareModel,
@@ -474,6 +476,9 @@ class ArtifactStore:
     def _append(self, session: Session, row: ArtifactModel, content: str, message_id: str | None) -> ArtifactRecord:
         """Write the next version of a locked artifact and commit.
 
+        A write from the same message as the newest version replaces that
+        version, so one agent turn makes one version, not one per edit.
+
         Args:
             session: The session that holds the lock.
             row: The artifact row.
@@ -484,8 +489,14 @@ class ArtifactStore:
             The artifact after the write.
         """
         now = datetime.now(UTC)
-        row.latest_version += 1
         row.updated_at = now
+        latest = session.get(ArtifactVersionModel, (row.id, row.latest_version)) if message_id is not None else None
+        if latest is not None and latest.message_id == message_id:
+            latest.content = content
+            session.commit()
+            session.refresh(row)
+            return _to_record(row, content)
+        row.latest_version += 1
         session.add(
             ArtifactVersionModel(
                 artifact_id=row.id, number=row.latest_version, content=content, message_id=message_id, created_at=now
@@ -746,6 +757,30 @@ class ArtifactStore:
             session.refresh(row)
             return _to_record(row, self._content(session, row.id, row.latest_version))
 
+    def rename(self, username: str, artifact_id: str, title: str) -> ArtifactRecord:
+        """Rename an artifact. The content and the versions do not change.
+
+        Args:
+            username: The owner.
+            artifact_id: The artifact.
+            title: The new title.
+
+        Returns:
+            The artifact after the change.
+
+        Raises:
+            ArtifactNotFoundError: When it does not exist for this owner.
+            ArtifactTextUnstorableError: When the title holds a NUL or a lone surrogate.
+        """
+        _check_storable(title)
+        with Session(self._engine) as session:
+            row = self._owned(session, username, artifact_id, lock=True)
+            row.title = title
+            row.updated_at = datetime.now(UTC)
+            session.commit()
+            session.refresh(row)
+            return _to_record(row, self._content(session, row.id, row.latest_version))
+
     def set_budget(self, username: str, artifact_id: str, budget_id: str, cap_cents: int) -> ArtifactRecord:
         """Keep the artifact's execution budget and the cap the user set (SKY-1050).
 
@@ -996,6 +1031,8 @@ class LibraryEntryRecord:
     columns: list[str]
     created_at: datetime
     updated_at: datetime
+    role: str = "owner"
+    author: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1042,6 +1079,23 @@ def _manifest(columns: list[str]) -> dict[str, Any]:
         The manifest.
     """
     return {"columns": list(dict.fromkeys(columns))}
+
+
+# The tiers of a library entry, in the order of ``core.api.sharing_access.role_rank``.
+ENTRY_ROLE_RANK = {"viewer": 1, "editor": 2, "owner": 3}
+
+
+def _manifest_author(manifest: Mapping[str, Any] | None) -> str | None:
+    """Read who saved a version from its manifest.
+
+    Args:
+        manifest: A stored manifest, or None.
+
+    Returns:
+        The username, or None for versions saved before entries had members.
+    """
+    author = (manifest or {}).get("author")
+    return author if isinstance(author, str) else None
 
 
 def _manifest_columns(manifest: Mapping[str, Any] | None) -> list[str]:
@@ -1111,6 +1165,51 @@ class ArtifactLibraryStore:
         return row
 
     @staticmethod
+    def entry_role(session: Session, username: str, row: ArtifactLibraryEntryModel) -> str | None:
+        """Resolve an account's tier on one entry: its owner, or a member grant.
+
+        Args:
+            session: An open session.
+            username: The account.
+            row: The entry row.
+
+        Returns:
+            ``owner``, ``editor`` or ``viewer``, or None without access.
+        """
+        name = normalize_username(username)
+        if normalize_username(row.username) == name:
+            return "owner"
+        grant = session.get(ArtifactLibraryShareGrantModel, (row.id, name))
+        if grant is not None and grant.role in ("viewer", "editor"):
+            return grant.role
+        return None
+
+    def _entry(
+        self, session: Session, username: str, entry_id: str, minimum: str
+    ) -> tuple[ArtifactLibraryEntryModel, str]:
+        """Load one entry that the account reaches with at least ``minimum``.
+
+        Args:
+            session: An open session.
+            username: The account.
+            entry_id: The entry.
+            minimum: The lowest tier the action needs.
+
+        Returns:
+            The entry row and the account's tier.
+
+        Raises:
+            ArtifactNotFoundError: When it does not exist or the tier is too low.
+        """
+        if not is_storable(entry_id):
+            raise ArtifactNotFoundError
+        row = session.get(ArtifactLibraryEntryModel, entry_id)
+        role = self.entry_role(session, username, row) if row is not None else None
+        if row is None or role is None or ENTRY_ROLE_RANK[role] < ENTRY_ROLE_RANK[minimum]:
+            raise ArtifactNotFoundError
+        return row, role
+
+    @staticmethod
     def _latest(session: Session, row: ArtifactLibraryEntryModel) -> ArtifactLibraryVersionModel | None:
         """Read the newest version of an entry.
 
@@ -1123,28 +1222,32 @@ class ArtifactLibraryStore:
         """
         return session.get(ArtifactLibraryVersionModel, (row.id, row.latest_version))
 
-    def _record(self, session: Session, row: ArtifactLibraryEntryModel) -> LibraryEntryRecord:
+    def _record(self, session: Session, row: ArtifactLibraryEntryModel, role: str = "owner") -> LibraryEntryRecord:
         """Project an entry row and its newest manifest into a record.
 
         Args:
             session: An open session.
             row: The entry row.
+            role: The reader's tier; a member sees the owner as the sharer.
 
         Returns:
             The record.
         """
         latest = self._latest(session, row)
+        manifest = latest.manifest if latest else None
         return LibraryEntryRecord(
             id=row.id,
             username=row.username,
             source_artifact_id=row.source_artifact_id,
-            shared_by=row.shared_by,
+            shared_by=row.shared_by if role == "owner" else row.username,
             kind=row.kind,
             title=row.title,
             latest_version=row.latest_version,
-            columns=_manifest_columns(latest.manifest if latest else None),
+            columns=_manifest_columns(manifest),
             created_at=row.created_at,
             updated_at=row.updated_at,
+            role=role,
+            author=_manifest_author(manifest),
         )
 
     @staticmethod
@@ -1217,21 +1320,38 @@ class ArtifactLibraryStore:
         return row
 
     def list_entries(self, username: str) -> list[LibraryEntryRecord]:
-        """List the owner's library, the newest change first.
+        """List the account's library and the entries shared with it, the newest change first.
 
         Args:
-            username: The owner.
+            username: The account.
 
         Returns:
             The entries.
         """
         with Session(self._engine) as session:
+            granted = {
+                grant.entry_id: grant.role
+                for grant in session.scalars(
+                    select(ArtifactLibraryShareGrantModel).where(
+                        ArtifactLibraryShareGrantModel.grantee_username == normalize_username(username),
+                        ArtifactLibraryShareGrantModel.hidden_at.is_(None),
+                        ArtifactLibraryShareGrantModel.role.in_(("viewer", "editor")),
+                    )
+                )
+            }
             rows = session.scalars(
                 select(ArtifactLibraryEntryModel)
-                .where(ArtifactLibraryEntryModel.username == username)
+                .where(
+                    or_(
+                        ArtifactLibraryEntryModel.username == username,
+                        ArtifactLibraryEntryModel.id.in_(list(granted)),
+                    )
+                )
                 .order_by(ArtifactLibraryEntryModel.updated_at.desc(), ArtifactLibraryEntryModel.id)
             )
-            return [self._record(session, row) for row in rows]
+            return [
+                self._record(session, row, "owner" if row.username == username else granted[row.id]) for row in rows
+            ]
 
     def get(self, username: str, entry_id: str) -> tuple[LibraryEntryRecord, str]:
         """Read one entry with the code of its newest version.
@@ -1244,12 +1364,12 @@ class ArtifactLibraryStore:
             The entry and its newest code.
 
         Raises:
-            ArtifactNotFoundError: When it does not exist for this owner.
+            ArtifactNotFoundError: When it does not exist for this account, owned or shared.
         """
         with Session(self._engine) as session:
-            row = self._owned_entry(session, username, entry_id)
+            row, role = self._entry(session, username, entry_id, "viewer")
             latest = self._latest(session, row)
-            return self._record(session, row), latest.content if latest else ""
+            return self._record(session, row, role), latest.content if latest else ""
 
     def save(
         self,
@@ -1293,27 +1413,29 @@ class ArtifactLibraryStore:
                 raise ArtifactSetupPendingError
             content = ArtifactStore._content(session, artifact.id, artifact.latest_version)
             source = None
+            source_role = None
             if artifact.library_entry_id is not None:
-                source = session.scalar(
-                    select(ArtifactLibraryEntryModel).where(
-                        ArtifactLibraryEntryModel.id == artifact.library_entry_id,
-                        ArtifactLibraryEntryModel.username == username,
-                    )
-                )
-            shared_by = source.shared_by if source is not None else None
+                source = session.get(ArtifactLibraryEntryModel, artifact.library_entry_id)
+                source_role = self.entry_role(session, username, source) if source is not None else None
+                if source_role is None:
+                    source = None
+            shared_by = None
+            if source is not None:
+                shared_by = source.shared_by if source_role == "owner" else source.username
             # Shared code keeps its sharer in every entry it reaches, so each open
             # runs the setup stage again. With its entry gone, nothing names the sharer.
-            if artifact.setup_state is not None and shared_by is None:
+            if artifact.setup_state is not None and source is None:
                 raise ArtifactNotFoundError
             row: ArtifactLibraryEntryModel | None
             if entry_id is not None:
-                row = self._owned_entry(session, username, entry_id)
+                row, _ = self._entry(session, username, entry_id, "editor")
                 # An entry opens with the renderer of its kind, so a version of
                 # another kind would render wrong on the next open.
                 if row.kind != artifact.kind:
                     raise ArtifactNotFoundError
             else:
-                row = source
+                # A viewer cannot write to the shared entry, so the save makes a copy.
+                row = source if source_role in ("owner", "editor") else None
                 if row is None:
                     row = self._new_entry(
                         session,
@@ -1323,14 +1445,16 @@ class ArtifactLibraryStore:
                         source_artifact_id=artifact.id,
                         shared_by=None,
                     )
+            role = self.entry_role(session, username, row) or "owner"
             if title is not None:
                 row.title = title
-            if row.shared_by is None:
+            if row.shared_by is None and role == "owner":
                 row.shared_by = shared_by
-            self._add_version(session, row, content, _manifest(columns))
+            # The author makes the owner's next open run the setup stage when a member wrote the code.
+            self._add_version(session, row, content, {**_manifest(columns), "author": normalize_username(username)})
             artifact.library_entry_id = row.id
             session.commit()
-            return self._record(session, row)
+            return self._record(session, row, role)
 
     def rename(self, username: str, entry_id: str, title: str) -> LibraryEntryRecord:
         """Rename one entry.
@@ -1358,16 +1482,26 @@ class ArtifactLibraryStore:
     def delete(self, username: str, entry_id: str) -> None:
         """Delete one entry and its versions. Artifacts opened from it stay.
 
+        A member only removes the entry from their own library; access stays.
+
         Args:
-            username: The owner.
+            username: The owner, or a member.
             entry_id: The entry.
 
         Raises:
-            ArtifactNotFoundError: When it does not exist for this owner.
+            ArtifactNotFoundError: When it does not exist for this account.
         """
         with Session(self._engine) as session:
-            row = self._owned_entry(session, username, entry_id)
-            session.execute(delete(ArtifactLibraryVersionModel).where(ArtifactLibraryVersionModel.entry_id == row.id))
+            row, role = self._entry(session, username, entry_id, "viewer")
+            if role != "owner":
+                grant = session.get(ArtifactLibraryShareGrantModel, (row.id, normalize_username(username)))
+                if grant is not None:
+                    grant.hidden_at = datetime.now(UTC)
+                session.commit()
+                return
+            # These rows cascade from their entry in Postgres; SQLite runs with foreign keys off.
+            for model in (ArtifactLibraryVersionModel, ArtifactLibraryShareGrantModel, ArtifactLibraryShareLinkModel):
+                session.execute(delete(model).where(model.entry_id == row.id))
             session.delete(row)
             session.commit()
 
@@ -1377,7 +1511,8 @@ class ArtifactLibraryStore:
         """Open an entry as a new artifact in one of the owner's chats.
 
         The artifact starts with empty storage and no budget. An entry from
-        an accepted share opens with its setup stage pending.
+        an accepted share, an entry of another owner, and code that another
+        account saved open with the setup stage pending.
 
         Args:
             username: The owner.
@@ -1400,7 +1535,9 @@ class ArtifactLibraryStore:
             content=content,
             dataset_id=dataset_id,
             library_entry_id=record.id,
-            setup_state=SETUP_PENDING if record.shared_by is not None else None,
+            setup_state=SETUP_PENDING
+            if record.shared_by is not None or record.author not in (None, normalize_username(username))
+            else None,
         )
         return artifact, record
 

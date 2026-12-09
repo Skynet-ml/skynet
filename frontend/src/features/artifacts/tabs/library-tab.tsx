@@ -11,6 +11,13 @@ import { ShareNotice } from "../components/ShareNotice";
 import { askAgent, EmptyState } from "./empty-state";
 import type { TabProps, TabView } from "./registry";
 
+const LIBRARY_PARAM = "library";
+
+/** The chat with its Library tab open: where a claimed artifact share link lands. */
+export function libraryHref(): string {
+  return `/chat?${LIBRARY_PARAM}`;
+}
+
 /**
  * The Library tab: the user's UI library and received shares, with a dot for a
  * new share (SKY-1057), and one line with one action when all are empty (SKY-1154).

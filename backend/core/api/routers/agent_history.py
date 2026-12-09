@@ -46,6 +46,7 @@ from ...storage.models import (
 )
 from ...storage.scratch_files import carry_scratch_files
 from ..auth import AuthenticatedUser, get_authenticated_user
+from ..chat_access import may_continue
 from ..errors import DomainError
 from ._helpers import enforce_storage_quota
 from .chat_media import attach_media_to_chat
@@ -422,20 +423,21 @@ def create_agent_history_router(*, job_store) -> APIRouter:
 
         Args:
             conversation_id: UUID of the conversation to load.
-            user: Authenticated caller; must own the conversation.
+            user: Authenticated caller; must own the conversation or hold
+                its ``editor`` grant.
 
         Returns:
             A ``ConversationDetail`` carrying the thread header plus messages
             ordered ``created_at`` ascending.
 
         Raises:
-            DomainError: 404 when unknown, 403 when the caller does not own it.
+            DomainError: 404 when unknown, 403 when the caller may not open it.
         """
         with Session(job_store.engine) as session:
             row = session.get(AgentConversationModel, conversation_id)
             if row is None:
                 raise DomainError("agent.conversation.not_found", status=404)
-            if row.username != user.username:
+            if not may_continue(session, row, user.username):
                 raise DomainError("agent.conversation.forbidden", status=403)
             return conversation_detail(session, row)
 
@@ -456,14 +458,15 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             req: Partial update body; at least one field must be supplied.
                 An explicit ``workspace: null`` unbinds the chat; an explicit
                 ``pane_tabs: null`` clears the saved tabs.
-            user: Authenticated caller; must own the row.
+            user: Authenticated caller; must own the row. A member with the
+                ``editor`` grant may change only the title.
 
         Returns:
             The updated row projected as ``ConversationSummary``.
 
         Raises:
             DomainError: 422 when no field supplied, 404 when unknown,
-                403 when the caller does not own the row, 400 when a local
+                403 when the caller may not make the change, 400 when a local
                 folder binding is refused (see :func:`bind_workspace`).
         """
         sent = req.model_fields_set
@@ -473,7 +476,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             row = session.get(AgentConversationModel, conversation_id)
             if row is None:
                 raise DomainError("agent.conversation.not_found", status=404)
-            if row.username != user.username:
+            if row.username != user.username and (sent - {"title"} or not may_continue(session, row, user.username)):
                 raise DomainError("agent.conversation.forbidden", status=403)
             if req.title is not None:
                 row.title = cast(Any, req.title.strip())
@@ -506,17 +509,21 @@ def create_agent_history_router(*, job_store) -> APIRouter:
 
         Args:
             conversation_id: UUID of the conversation the user read.
-            user: Authenticated caller; must own the row.
+            user: Authenticated caller; must own the row or hold its
+                ``editor`` grant.
 
         Raises:
-            DomainError: 404 when unknown, 403 when the caller does not own it.
+            DomainError: 404 when unknown, 403 when the caller may not open it.
         """
         with Session(job_store.engine) as session:
             row = session.get(AgentConversationModel, conversation_id)
             if row is None:
                 raise DomainError("agent.conversation.not_found", status=404)
             if row.username != user.username:
-                raise DomainError("agent.conversation.forbidden", status=403)
+                if not may_continue(session, row, user.username):
+                    raise DomainError("agent.conversation.forbidden", status=403)
+                # The read mark is the owner's: an editor's read leaves it alone.
+                return
             row.last_seen_at = cast(Any, datetime.now(UTC))
             session.commit()
 

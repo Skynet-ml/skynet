@@ -87,6 +87,7 @@ import { DownloadSimple as DownloadSimpleBase } from "@phosphor-icons/react/dist
 import { Engine as EngineBase } from "@phosphor-icons/react/dist/ssr/Engine";
 import { Envelope as EnvelopeBase } from "@phosphor-icons/react/dist/ssr/Envelope";
 import { Eraser as EraserBase } from "@phosphor-icons/react/dist/ssr/Eraser";
+import { Export as ExportBase } from "@phosphor-icons/react/dist/ssr/Export";
 import { Eye as EyeBase } from "@phosphor-icons/react/dist/ssr/Eye";
 import { FadersHorizontal as FadersHorizontalBase } from "@phosphor-icons/react/dist/ssr/FadersHorizontal";
 import { FastForward as FastForwardBase } from "@phosphor-icons/react/dist/ssr/FastForward";
@@ -315,6 +316,7 @@ export const DownloadSimple = /* @__PURE__ */ bold(DownloadSimpleBase);
 export const Engine = /* @__PURE__ */ bold(EngineBase);
 export const Envelope = /* @__PURE__ */ bold(EnvelopeBase);
 export const Eraser = /* @__PURE__ */ bold(EraserBase);
+export const Export = /* @__PURE__ */ bold(ExportBase);
 export const Eye = /* @__PURE__ */ bold(EyeBase);
 export const FadersHorizontal = /* @__PURE__ */ bold(FadersHorizontalBase);
 export const FastForward = /* @__PURE__ */ bold(FastForwardBase);

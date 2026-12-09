@@ -7,16 +7,20 @@ import {
   cardKey,
   endArtifactDraft,
   isArtifactKind,
-  kindLabel,
   openArtifact,
   publishArtifactDraft,
   titleDir,
-  useChatCard,
   type ArtifactKind,
 } from "@/features/artifacts";
-import { formatMsg, msg } from "@/shared/lib/messages";
-import { CircleNotch, FileText, Warning } from "@/shared/ui/icons";
-import type { AgentToolCall } from "@/shared/ui/agent/types";
+import { msg } from "@/shared/lib/messages";
+import { ArrowUpRight, CircleNotch, FileText, Warning } from "@/shared/ui/icons";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/shared/ui/primitives/tooltip";
+import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 
 import { isPendingToolCall } from "../lib/pending-tool-calls";
 import { queueAgentPrompt } from "../lib/prompt-queue";
@@ -81,6 +85,63 @@ export function artifactCallInfo(call: AgentToolCall): ArtifactCallInfo {
 }
 
 /**
+ * Find the artifact calls whose card a later call of the same turn replaces.
+ *
+ * One turn makes one version of an artifact, so the chat shows one card for
+ * it: the turn's last write. A later write that failed replaces nothing.
+ * An edit whose arguments have not arrived yet has no artifact id: it counts
+ * as a write of the turn's last known artifact, or of the next one when none
+ * came before, so a run of edits shows one loading card, not one per edit.
+ *
+ * Args:
+ *   messages: The chat's messages; a user message starts a new turn.
+ *   isArtifact: Whether a tool name is an artifact tool.
+ *
+ * Returns:
+ *   The ids of the calls whose card the chat leaves out.
+ */
+export function replacedArtifactCalls(
+  messages: AgentMessage[],
+  isArtifact: (tool: string) => boolean,
+): Set<string> {
+  const replaced = new Set<string>();
+  const turns: AgentToolCall[][] = [[]];
+  for (const message of messages) {
+    if (message.role === "user") turns.push([]);
+    else
+      turns[turns.length - 1]?.push(...(message.toolCalls ?? []).filter((c) => isArtifact(c.tool)));
+  }
+  for (const calls of turns) {
+    const keys: Array<string | null> = calls.map((call) => {
+      const id = artifactCallInfo(call).id;
+      // A create with no id yet makes a new artifact, so it keeps its own card.
+      return id ?? (call.tool.startsWith("create") ? `new:${call.id}` : null);
+    });
+    let known: string | null = null;
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (key && !key.startsWith("new:")) known = key;
+      else if (!key) keys[i] = known;
+    }
+    known = null;
+    for (let i = keys.length - 1; i >= 0; i--) {
+      const key = keys[i];
+      if (key && !key.startsWith("new:")) known = key;
+      else if (!key) keys[i] = known ?? "edit";
+    }
+    const later = new Set<string>();
+    for (let i = calls.length - 1; i >= 0; i--) {
+      const call = calls[i];
+      const key = keys[i];
+      if (!call || !key) continue;
+      if (later.has(key)) replaced.add(call.id);
+      else if (call.status !== "error") later.add(key);
+    }
+  }
+  return replaced;
+}
+
+/**
  * The chat's card for an artifact call: its title, kind and version, as a
  * button that opens the artifact's tab. While the call runs, it streams
  * the call's text into the pane; a `tool_pending` row opens the draft tab
@@ -108,7 +169,10 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
       // A call that ended long ago is from a saved chat, so it takes no running placeholder's tab.
       const old = !running && stale(call.endedAt);
       const at = placeholder || old ? -1 : handoffs.findIndex((h) => h.tool === call.tool);
-      takeover.current = { callId: call.id, replaces: at < 0 ? undefined : handoffs.splice(at, 1)[0]?.callId };
+      takeover.current = {
+        callId: call.id,
+        replaces: at < 0 ? undefined : handoffs.splice(at, 1)[0]?.callId,
+      };
       const { replaces } = takeover.current;
       // An ended call renames the placeholder's tab first, so its end or save acts on that tab.
       if (!running && replaces)
@@ -123,9 +187,6 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
   const saved = !running && call.status !== "error" && !unfinished ? id : null;
   // A call that fails, is stopped or saves nothing ends its draft, so no tab stays "Writing…".
   const ended = !running && !saved;
-  const cardRef = React.useRef<HTMLButtonElement>(null);
-  // The same condition as the button's `data-artifact-card` below.
-  useChatCard(saved && version !== null ? cardKey(saved, version) : null, cardRef);
   React.useEffect(() => {
     if (ended) endArtifactDraft({ callId: call.id, artifactId: id, failed: true });
   }, [ended, call.id, id]);
@@ -165,14 +226,9 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
   }, [running, ended, id, call.id, call.endedAt, title, kind]);
 
   const name = title || msg("artifacts.untitled");
-  const meta = [
-    kindLabel(kind),
-    version !== null ? formatMsg("artifacts.version", { n: version }) : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  // One quiet row with a hairline border, as the Claude app's turn card shows an artifact.
   const box =
-    "flex w-full items-center gap-3 rounded-xl border border-border bg-card px-3 py-2 text-start";
+    "flex min-h-9 w-full items-center gap-2 rounded-lg border border-border px-3 py-1.5 text-start";
 
   if (!saved) {
     const failed = !running;
@@ -183,11 +239,11 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
         ) : (
           <Warning className="size-4 shrink-0 text-destructive" aria-hidden />
         )}
-        <span className="flex min-w-0 flex-1 flex-col items-start">
-          <span dir={titleDir(name)} className="block w-full truncate text-sm font-medium text-foreground">{name}</span>
-          <span className="block text-xs text-muted-foreground">
-            {failed ? msg("artifacts.card_failed") : msg("artifacts.writing")}
-          </span>
+        <span dir={titleDir(name)} className="min-w-0 flex-1 truncate text-sm text-foreground">
+          {name}
+        </span>
+        <span className="shrink-0 text-xs text-muted-foreground">
+          {failed ? msg("artifacts.card_failed") : msg("artifacts.writing")}
         </span>
       </div>
     );
@@ -196,20 +252,27 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
   return (
     <>
       <button
-        ref={cardRef}
         type="button"
         data-artifact-card={version !== null ? cardKey(saved, version) : undefined}
-        aria-label={formatMsg("artifacts.card_label", { title: name, meta })}
         className={`${box} cursor-pointer transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring`}
         onClick={() => {
           if (!openArtifact({ id: saved, version, title, kind })) setAlone({ version });
         }}
       >
         <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="flex min-w-0 flex-1 flex-col items-start">
-          <span dir={titleDir(name)} className="block w-full truncate text-sm font-medium text-foreground">{name}</span>
-          <span className="block text-xs text-muted-foreground">{meta}</span>
+        <span dir={titleDir(name)} className="min-w-0 flex-1 truncate text-sm text-foreground">
+          {name}
         </span>
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span data-open-icon className="shrink-0 rounded-md p-1 text-muted-foreground">
+                <ArrowUpRight className="size-3.5" aria-hidden />
+              </span>
+            </TooltipTrigger>
+            <TooltipContent side="top">{msg("artifacts.kit.open_row")}</TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
       </button>
       {alone && (
         <ArtifactDialog

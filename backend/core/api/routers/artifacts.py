@@ -37,6 +37,7 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..dataset_access import dataset_owner
 from ..errors import DomainError
 from ..sharing_access import _normalize_username
+from .artifact_library import autosave_to_library
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
@@ -49,6 +50,11 @@ class ArtifactCreateRequest(BaseModel):
     content: str = Field(description="The full content of version 1. At most 1 MB in UTF-8.")
     dataset_id: str | None = Field(default=None, max_length=36, description="The dataset the artifact binds to.")
     message_id: str | None = Field(default=None, max_length=64, description="The chat message that made it.")
+
+
+# The body of ``PATCH /artifacts/{id}``.
+class ArtifactRenameRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200, description="The new title.")
 
 
 # The body of ``POST /artifacts/{id}/rewrite``.
@@ -240,6 +246,7 @@ def create_artifacts_router(*, job_store: Any) -> APIRouter:
             raise _unstorable() from None
         except ArtifactContentTooLargeError:
             raise _too_large() from None
+        autosave_to_library(job_store.engine, user.username, record.id)
         return _artifact(record)
 
     @router.post(
@@ -274,6 +281,7 @@ def create_artifacts_router(*, job_store: Any) -> APIRouter:
             raise _unstorable() from None
         except ArtifactContentTooLargeError:
             raise _too_large() from None
+        autosave_to_library(job_store.engine, user.username, record.id)
         return _artifact(record)
 
     @router.post(
@@ -316,6 +324,7 @@ def create_artifacts_router(*, job_store: Any) -> APIRouter:
             raise DomainError(code, status=422, count=exc.count) from None
         except ArtifactContentTooLargeError:
             raise _too_large() from None
+        autosave_to_library(job_store.engine, user.username, record.id)
         return _artifact(record)
 
     @router.get(
@@ -415,6 +424,36 @@ def create_artifacts_router(*, job_store: Any) -> APIRouter:
             return _version(store.get_version(user.username, artifact_id, number))
         except ArtifactNotFoundError:
             raise _not_found() from None
+
+    @router.patch(
+        "/artifacts/{artifact_id}",
+        response_model=ArtifactResponse,
+        operation_id="rename_artifact",
+        summary="Rename an artifact",
+        tags=["agent"],
+    )
+    def rename_artifact(artifact_id: str, body: ArtifactRenameRequest, user: AuthenticatedUserDep) -> ArtifactResponse:
+        """Rename one of the caller's artifacts.
+
+        Args:
+            artifact_id: The artifact.
+            body: The new title.
+            user: The caller; must own the artifact.
+
+        Returns:
+            The artifact after the change.
+
+        Raises:
+            DomainError: 404 when not found for the caller; 422 when the title
+                holds a NUL or a lone surrogate.
+        """
+        try:
+            record = store.rename(user.username, artifact_id, body.title)
+        except ArtifactNotFoundError:
+            raise _not_found() from None
+        except ArtifactTextUnstorableError:
+            raise _unstorable() from None
+        return _artifact(record)
 
     @router.delete(
         "/artifacts/{artifact_id}",

@@ -47,7 +47,7 @@ import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { readOnlyEditorHeight } from "@/shared/ui/code-editor-height";
 import { LazyCodeEditor as CodeEditor } from "@/shared/ui/lazy-code-editor";
 import { CandidatePreview } from "./CandidatePreview";
-import { VersionRail } from "./VersionRail";
+import { VersionRail } from "@/shared/ui/version-rail";
 import { RepoVersionBrowser } from "./RepoVersionBrowser";
 import {
   ADDED_BG,

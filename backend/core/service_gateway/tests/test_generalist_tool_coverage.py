@@ -45,10 +45,11 @@ _HIDDEN_FROM_GENERALIST = {
     # The tree diff is the same owner-only debug data, read by the candidate replay (SKY-1022).
     "diff_trees_optimizations",
     # The chat agent writes and reads the newest artifact (SKY-1047); the version history and
-    # delete stay with the user's artifact pane.
+    # delete and rename stay with the user's artifact pane.
     "list_artifact_versions",
     "get_artifact_version",
     "delete_artifact",
+    "rename_artifact",
 }
 
 # Tools that ``tools_for`` adds only on one wizard screen, so no phase list holds them.

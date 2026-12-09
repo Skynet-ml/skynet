@@ -88,6 +88,7 @@ from ...service_gateway.language_models import usage_by_model_from_history
 from ...storage.models import AgentConversationModel, AgentMessageModel, ChatMediaModel
 from ..agent_engine import engine_agent_model
 from ..auth import AuthenticatedUser, get_authenticated_user
+from ..chat_access import may_continue
 from ..errors import DomainError
 from ..model_catalog import ReasoningEffort, catalog_snapshot
 from ..model_fast_mode import with_fast_mode
@@ -701,6 +702,39 @@ def _change_chat_environment(
     return {"workspace": workspace.model_dump() if workspace else None}
 
 
+def _turn_owner(job_store, conversation_id: str | None, username: str, attaches_media: bool) -> str:
+    """Return the owner of the chat a turn goes to, and refuse what an editor may not do.
+
+    An editor's turn runs in the owner's chat: it uses the chat's files, which
+    belong to the owner, and bills the editor's own wallet.
+
+    Args:
+        job_store: The store whose engine holds the conversation, or None.
+        conversation_id: The chat of the turn; ``None`` for a new chat.
+        username: The caller.
+        attaches_media: True when the turn attaches files.
+
+    Returns:
+        The chat owner's username; ``username`` for a new or unknown chat,
+        which :func:`_ensure_conversation` handles.
+
+    Raises:
+        DomainError: 403 when an editor attaches files, or sends a turn to a
+            chat bound to the owner's local folder.
+    """
+    if job_store is None or not conversation_id:
+        return username
+    with Session(job_store.engine) as session:
+        row = session.get(AgentConversationModel, conversation_id)
+        if row is None or row.username == username:
+            return username
+        # The editor's files would be stored as theirs, out of the owner's
+        # reach, and the local folder is on the owner's computer.
+        if attaches_media or row.repo_provider == LOCAL_PROVIDER:
+            raise DomainError("agent.conversation.forbidden", status=403)
+        return row.username
+
+
 def _ensure_conversation(
     job_store,
     conversation_id: str | None,
@@ -731,8 +765,8 @@ def _ensure_conversation(
         was ``None``; ``title`` is the post-state value.
 
     Raises:
-        DomainError: 403 when ``conversation_id`` exists but is owned by a
-            different user; 404 when an explicit id is unknown; 400 when a
+        DomainError: 403 when ``conversation_id`` exists and the caller is
+            neither its owner nor an editor; 404 when an explicit id is unknown; 400 when a
             local folder binding is refused (see ``bind_workspace``).
     """
     now = datetime.now(UTC)
@@ -741,11 +775,12 @@ def _ensure_conversation(
             row = session.get(AgentConversationModel, conversation_id)
             if row is None:
                 raise DomainError("agent.conversation.not_found", status=404)
-            if row.username != username:
+            if not may_continue(session, row, username):
                 raise DomainError("agent.conversation.forbidden", status=403)
             row.updated_at = cast(Any, now)
-            # The user's own message: they read the chat to write it.
-            row.last_seen_at = cast(Any, now)
+            if row.username == username:
+                # The owner's own message: they read the chat to write it.
+                row.last_seen_at = cast(Any, now)
             return cast(str, row.id), cast(str, row.title)
         new_id = str(uuid4())
         title = _derive_title(user_message, media_name)
@@ -1747,7 +1782,7 @@ def _save_compaction(
     Args:
         job_store: Job-store instance whose engine backs the DB session.
         conversation_id: The saved conversation.
-        username: The caller; another account's conversation is left alone.
+        username: The caller; a chat they may not continue is left alone.
         anchor_id: The id of the first kept user message, or ``None`` when the
             client did not send it.
         entry: The compaction entry, as the ``compaction`` event carries it.
@@ -1755,7 +1790,7 @@ def _save_compaction(
     """
     with Session(job_store.engine) as session:
         owner = session.get(AgentConversationModel, conversation_id)
-        if owner is None or owner.username != username:
+        if owner is None or not may_continue(session, owner, username):
             return
         if anchor_id is None and by_text is not None:
             text, after_id, before_id, skip, prior = by_text
@@ -1791,13 +1826,13 @@ def _add_side_cents(
     Args:
         job_store: Job-store instance whose engine backs the DB session.
         conversation_id: The saved conversation.
-        username: The caller; another account's conversation is left alone.
+        username: The caller; a chat they may not continue is left alone.
         cents: The call's cost in cents.
         message_id: The message to add them to; ``None`` picks the latest message.
     """
     with Session(job_store.engine) as session:
         owner = session.get(AgentConversationModel, conversation_id)
-        if owner is None or owner.username != username:
+        if owner is None or not may_continue(session, owner, username):
             return
         query = session.query(AgentMessageModel).filter(AgentMessageModel.conversation_id == conversation_id)
         if message_id is not None:
@@ -2214,6 +2249,13 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             return cid, ttl, user_message_id, held
 
         await asyncio.to_thread(enforce_llm_balance, job_store, current_user.username)
+        owner = await asyncio.to_thread(
+            _turn_owner,
+            job_store,
+            req.conversation_id if req.persist else None,
+            current_user.username,
+            bool(req.media_ids),
+        )
 
         wizard_state: WizardState = {**req.wizard_state}  # type: ignore[typeddict-item]
         model_config = await _turn_model_config(current_user.username, req.model, req.reasoning_effort, req.fast_mode)
@@ -2234,13 +2276,11 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         if "wizard_screen" not in wizard_state:
             # A plain chat works in its stored environment; the setup screens send their own source.
             wizard_state = await asyncio.to_thread(_plain_chat_state, job_store, conversation_id, wizard_state)
-        file_runner, file_tools = await asyncio.to_thread(
-            chat_command_tools, engine, current_user.username, conversation_id
-        )
+        file_runner, file_tools = await asyncio.to_thread(chat_command_tools, engine, owner, conversation_id)
         if file_runner is None and conversation_id and not settings.local_mode and _repo_checkout(wizard_state):
             # A setup chat's checkout (SKY-945) uses the chat's box with no attached file. The turn takes the
             # same cached runner here, so its shown cost holds the box time it debits.
-            file_runner = chat_runner(engine, current_user.username, conversation_id)
+            file_runner = chat_runner(engine, owner, conversation_id)
         agent_message = _with_media_references(
             rewrite_paths(req.user_message, held_media), media_references, held_media if file_tools else None
         )

@@ -18,7 +18,6 @@ import {
   Cpu,
   DownloadSimple,
   Gear,
-  GitDiff,
   GitFork,
   PencilSimple,
   Plus,
@@ -27,8 +26,7 @@ import {
 import { msg } from "@/shared/lib/messages";
 
 import { Button } from "@/shared/ui/primitives/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
-import { TooltipButton, TooltipShortcuts, commandKey } from "@/shared/ui/tooltip-button";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 import { AgentThread } from "@/shared/ui/agent/agent-thread";
 import { CHAT_ERROR_ICON_BUTTON_CLASS, ChatErrorBanner } from "@/shared/ui/agent/chat-error-banner";
@@ -60,7 +58,8 @@ import {
   slashModels as slashListedModels,
   type SlashCommand,
 } from "@/shared/ui/agent/slash-commands";
-import { chatToMarkdown } from "@/shared/lib/chat-export";
+import { downloadChatMarkdown } from "@/shared/lib/chat-export";
+import { ChatHeader } from "./ChatHeader";
 import { cliEffort, liveEffort } from "@/shared/lib/effort-slider";
 import { cachedCatalog, getModelCatalog } from "@/shared/lib/model-catalog";
 import { effortLabel, effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
@@ -165,6 +164,7 @@ import {
 } from "../lib/screen-agent";
 import { messageEdits } from "../lib/turn-edits";
 import { isArtifactTool } from "../lib/tool-meta";
+import { replacedArtifactCalls } from "./ArtifactCard";
 import { isSetupCardCall } from "../lib/tool-results";
 import {
   isWizardWrite,
@@ -1253,8 +1253,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
 
   const pendingApprovalId = agent.pendingApproval?.id;
+  const replacedArtifacts = React.useMemo(
+    () => replacedArtifactCalls(agent.messages, isArtifactTool),
+    [agent.messages],
+  );
   const renderToolCall = React.useCallback(
     (call: AgentToolCall, ctx: { isRetry: boolean }) => {
+      // The turn's last write of an artifact shows its one card.
+      if (replacedArtifacts.has(call.id)) return null;
       if (call.tool === REQUEST_DATASET_TOOL) {
         if (confirmedUploadCalls.has(call.id)) return null;
         // Intentionally NOT gated on ``streaming``: the agent's expected
@@ -1308,6 +1314,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     },
     [
       pendingApprovalId,
+      replacedArtifacts,
       confirmedUploadCalls,
       handleDatasetConfirm,
       handleLibraryPick,
@@ -1577,20 +1584,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           );
           return;
         }
-        case "export": {
-          const title = store.conversations.find((c) => c.id === agent.conversationId)?.title;
-          const blob = new Blob([chatToMarkdown(agent.messages, "messages", title)], {
-            type: "text/markdown",
-          });
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement("a");
-          link.href = url;
-          link.download = "skynet-chat.md";
-          link.click();
-          // Revoke after the click's download starts, as api.ts does.
-          setTimeout(() => URL.revokeObjectURL(url), 0);
+        case "export":
+          downloadChatMarkdown(
+            agent.messages,
+            store.conversations.find((c) => c.id === agent.conversationId)?.title,
+          );
           return;
-        }
         case "compact":
           agent.compact(arg);
           return;
@@ -1668,36 +1667,17 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         </div>
       )}
       {wizardCtx?.changesToggle && !chatFloat && (
-        <div className="flex shrink-0 items-center justify-end border-b border-border/40 px-3 py-1.5">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-pressed={wizardCtx.changesToggle.open}
-                onClick={wizardCtx.changesToggle.toggle}
-                className={cn(
-                  "text-muted-foreground hover:text-foreground",
-                  wizardCtx.changesToggle.open && "text-foreground",
-                )}
-                aria-label={msg("submit.agentic_ide.changes_tab")}
-              >
-                <GitDiff className="size-3.5" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              <TooltipShortcuts
-                rows={[
-                  {
-                    label: msg("submit.agentic_ide.changes_tab"),
-                    keys: [commandKey(), commandKey() === "⌘" ? "⌥" : "Alt", "B"],
-                  },
-                ]}
-              />
-            </TooltipContent>
-          </Tooltip>
-        </div>
+        <ChatHeader
+          title={store.conversations.find((c) => c.id === agent.conversationId)?.title}
+          messages={agent.messages}
+          onRename={
+            agent.conversationId
+              ? (next) => void store.rename(agent.conversationId as string, next)
+              : null
+          }
+          conversationId={agent.conversationId ?? null}
+          workspace={wizardCtx.changesToggle}
+        />
       )}
 
       {/* Minimized, the floating chat keeps its thread mounted, so its scroll place survives. */}
