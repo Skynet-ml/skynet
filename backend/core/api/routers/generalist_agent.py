@@ -24,7 +24,7 @@ import re
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Annotated, Any, Literal, NamedTuple, cast
 from uuid import uuid4
@@ -100,10 +100,13 @@ from .agent_history import (
     ACTIVITY_APPROVAL,
     ACTIVITY_BEAT_SECONDS,
     ACTIVITY_QUESTION,
+    ACTIVITY_STALE_SECONDS,
     ACTIVITY_WORKING,
     LOCAL_PROVIDER,
     ConversationWorkspace,
     bind_workspace,
+    row_activity,
+    turn_may_run,
 )
 from .chat_media import (
     MAX_MEDIA_PER_MESSAGE,
@@ -704,12 +707,16 @@ def _change_chat_environment(
 
 
 class TurnClaim(NamedTuple):
-    """The owner a turn reads, and the ``working`` mark it writes with that read."""
+    """The owner a turn reads, and the ``working`` mark it writes with that read.
+
+    ``overlaps`` is True when another turn of the chat may still run.
+    """
 
     owner: str
     beat: datetime | None = None
     prior_activity: str | None = None
     prior_at: datetime | None = None
+    overlaps: bool = False
 
 
 def _turn_owner(
@@ -762,7 +769,7 @@ def _turn_owner(
         # local folder is on the owner's computer.
         if row.username != username and (attaches_media or replaces_turns or row.repo_provider == LOCAL_PROVIDER):
             raise DomainError("agent.conversation.forbidden", status=403)
-        claim = TurnClaim(row.username, datetime.now(UTC), row.activity, row.activity_at)
+        claim = TurnClaim(row.username, datetime.now(UTC), row.activity, row.activity_at, turn_may_run(row))
         row.activity = ACTIVITY_WORKING
         row.activity_at = claim.beat
         session.commit()
@@ -1301,28 +1308,54 @@ def _labelled(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _write_activity(
-    job_store, conversation_id: str, activity: str | None, at: datetime, expected: list[datetime]
+    job_store,
+    conversation_id: str,
+    activity: str | None,
+    at: datetime,
+    own: list[datetime],
+    overlaps: bool,
+    ending: bool,
 ) -> bool:
-    """Store a turn's activity state and heartbeat, unless a newer turn owns the row.
+    """Store a turn's activity state and heartbeat.
+
+    Several turns of one chat can run at the same time, and the row holds
+    one state. So a running turn always writes its state. An ending turn
+    leaves another turn's live mark in place. When the turn overlapped
+    another turn, its end state gets a future ``activity_at``
+    (:func:`turn_may_run`): the other turn may still run and write its next
+    beat in that time.
 
     Args:
         job_store: Job-store instance whose engine backs the DB session.
         conversation_id: The turn's conversation.
         activity: The new state, or ``None`` for idle.
         at: The heartbeat time to store.
-        expected: The heartbeats this turn wrote before; empty for its first
-            write. When the row holds another heartbeat, a newer turn owns it.
+        own: Every heartbeat this turn tried to write. A write can commit
+            and still raise, so the turn cannot know which of them landed.
+        overlaps: Whether the turn already knows of another turn of the chat.
+        ending: Whether this is the turn's end state.
 
     Returns:
-        Whether the row changed.
+        Whether the turn knows of another turn of the chat after this write:
+        ``overlaps``, or a heartbeat on the row that this turn did not write.
     """
     with Session(job_store.engine) as session:
-        query = session.query(AgentConversationModel).filter(AgentConversationModel.id == conversation_id)
-        if expected:
-            query = query.filter(AgentConversationModel.activity_at.in_(expected))
-        count = query.update({"activity": activity, "activity_at": at}, synchronize_session=False)
+        row = session.scalars(
+            select(AgentConversationModel)
+            .where(AgentConversationModel.id == conversation_id)
+            .with_for_update(key_share=True)
+        ).first()
+        if row is None:
+            return overlaps
+        stored = row.activity_at.replace(tzinfo=row.activity_at.tzinfo or UTC) if row.activity_at else None
+        foreign = stored is not None and stored not in own
+        overlaps = overlaps or foreign
+        if ending and foreign and row.activity != ACTIVITY_QUESTION and row_activity(row) != "idle":
+            return overlaps
+        row.activity = activity
+        row.activity_at = at + timedelta(seconds=ACTIVITY_STALE_SECONDS) if ending and overlaps else at
         session.commit()
-    return count > 0
+    return overlaps
 
 
 def _asked_question(calls: list[dict[str, Any]]) -> bool:
@@ -1353,6 +1386,7 @@ async def _wrap_with_persistence(
     user_message_id: int | None = None,
     steer_ids: dict[str, int] | None = None,
     claimed_beat: datetime | None = None,
+    claim_overlaps: bool = False,
     on_start: Callable[[], None] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Mirror upstream SSE events, accumulate state, persist on ``done``.
@@ -1383,6 +1417,8 @@ async def _wrap_with_persistence(
             ``steer_applied`` event takes its id from here.
         claimed_beat: The ``working`` heartbeat that :func:`_turn_owner`
             wrote for this turn, or ``None`` when it wrote none.
+        claim_overlaps: Whether another turn of the chat may have run at the
+            claim (:attr:`TurnClaim.overlaps`).
         on_start: Called when the stream starts. From then on, this
             generator's ``finally`` settles the turn's activity.
 
@@ -1409,18 +1445,17 @@ async def _wrap_with_persistence(
     saved_message_id: int | None = None
     late_labels = False
     late_stats: dict[str, Any] | None = None
-    # The row's activity is this turn's while the row holds a heartbeat it
-    # wrote; ``pending_beat`` covers a write whose thread is still running.
-    # A later turn's claim replaces the heartbeat, and a claim that stops
-    # before it streams puts back this turn's last heartbeat. So a turn that
-    # finds a foreign heartbeat keeps its own and tries again at each beat: it
-    # takes the row back after a failed claim, and never orphans its mark or
-    # its end state.
+    # Every write of this turn rewrites the row (see ``_write_activity``), so
+    # the chat stays busy while any of its turns runs. Activity writes run in
+    # threads that a cancel does not stop: this lock orders them, each write
+    # stores the latest state, and a beat that starts after the end write
+    # writes nothing.
     tracking = bool(conversation_id and job_store is not None)
     activity_state: str | None = ACTIVITY_WORKING
-    written_beats: list[datetime] = [claimed_beat] if claimed_beat else []
-    pending_beat: datetime | None = None
-    activity_lock = asyncio.Lock()
+    own_beats: list[datetime] = [claimed_beat] if claimed_beat else []
+    overlaps = claim_overlaps
+    activity_lock = threading.Lock()
+    activity_closed = False
     beat_task: asyncio.Task[None] | None = None
     # The agent's edit lease on the chat's setup (SKY-1148). Lease writes run in
     # threads that a cancel does not stop, so this lock orders them, and a renew
@@ -1455,29 +1490,37 @@ async def _wrap_with_persistence(
         except Exception:
             logger.exception("Failed to hold the agent's setup lease")
 
+    def _store_activity_sync(final: str | None, ending: bool) -> None:
+        """Store the turn's current state, or its end state once; later writes store nothing.
+
+        Args:
+            final: The end state; ignored unless ``ending``.
+            ending: Whether this is the turn's end write.
+        """
+        nonlocal overlaps, activity_closed
+        with activity_lock:
+            if activity_closed or conversation_id is None:
+                return
+            activity_closed = ending
+            at = datetime.now(UTC)
+            state = final if ending else activity_state
+            own_beats.append(at)
+            overlaps = _write_activity(job_store, conversation_id, state, at, own_beats, overlaps, ending)
+
     async def _mark(state: str | None) -> None:
-        """Store ``state`` as the chat's activity while this turn owns the row; never raise.
+        """Store ``state`` as the chat's activity; never raise.
 
         Args:
             state: The new state, or ``None`` for idle.
         """
-        nonlocal activity_state, written_beats, pending_beat
+        nonlocal activity_state
         activity_state = state
         if not tracking:
             return
-        async with activity_lock:
-            conv_id = conversation_id
-            if not tracking or conv_id is None:
-                return
-            at = datetime.now(UTC)
-            pending_beat = at
-            try:
-                owned = await asyncio.to_thread(_write_activity, job_store, conv_id, state, at, written_beats[-1:])
-            except Exception:
-                logger.exception("Failed to store the chat's activity")
-                return
-            if owned:
-                written_beats = [at]
+        try:
+            await asyncio.to_thread(_store_activity_sync, None, False)
+        except Exception:
+            logger.exception("Failed to store the chat's activity")
 
     async def _beat() -> None:
         """Rewrite the activity heartbeat while the turn runs."""
@@ -1487,23 +1530,22 @@ async def _wrap_with_persistence(
             if lease_started:
                 await _hold_lease()
 
-    def _settle_sync(release: bool, end_activity: bool, final: str | None, beats: list[datetime]) -> None:
+    def _settle_sync(release: bool, end_activity: bool, final: str | None) -> None:
         """Free the agent's setup lease and store the turn's end activity; never raise.
 
         Args:
             release: Whether the turn took the lease.
-            end_activity: Whether the turn still owns the chat's activity.
+            end_activity: Whether the turn tracks the chat's activity.
             final: The end state to store.
-            beats: The heartbeats this turn wrote.
         """
         if release:
             try:
                 _release_lease_sync()
             except Exception:
                 logger.exception("Failed to release the agent's setup lease")
-        if end_activity and conversation_id is not None:
+        if end_activity:
             try:
-                _write_activity(job_store, conversation_id, final, datetime.now(UTC), beats)
+                _store_activity_sync(final, True)
             except Exception:
                 logger.exception("Failed to store the chat's end activity")
 
@@ -1515,17 +1557,14 @@ async def _wrap_with_persistence(
         # A cancel can land while the first hold still runs in its thread, so
         # the release keys on the start: it waits for that hold, then frees it.
         release = lease_started and not lease_closed
-        # A turn closed before its first heartbeat write owns only its claim's
-        # heartbeat; with none, an unconditional write could hit a later turn's row.
-        end_activity = tracking and bool(written_beats or pending_beat)
+        end_activity = tracking
         tracking = False
         if not (release or end_activity):
             return
         final = ACTIVITY_QUESTION if _asked_question([tool_calls[t] for t in tool_order if t in tool_calls]) else None
-        beats = [*written_beats, *([pending_beat] if pending_beat else [])]
         # One awaited call: a disconnect cancels the stream's anyio scope again
         # at every await, so a second await here would never run.
-        await _finish_in_thread(_settle_sync, release, end_activity, final, beats)
+        await _finish_in_thread(_settle_sync, release, end_activity, final)
 
     async def _do_persist(content: str) -> None:
         """Write the accumulated turn exactly once; never raise.
@@ -2648,6 +2687,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             user_message_id=user_message_id,
             steer_ids=steer_ids,
             claimed_beat=claim.beat,
+            claim_overlaps=claim.overlaps,
             on_start=stream_started.set,
         )
         if title_task is not None and conversation_id:
