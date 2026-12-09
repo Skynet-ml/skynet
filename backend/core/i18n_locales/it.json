@@ -207,6 +207,7 @@
     "agent.status.tool_end": "Strumento terminato.",
     "agent.status.tool_start": "L'agente sta invocando lo strumento…",
     "agent.turn.not_found": "Turno dell'agente non trovato o scaduto.",
+    "chat.share.transfer_busy": "La chat sta eseguendo un turno. Attendi che finisca o fermalo, poi trasferisci di nuovo la proprietà.",
     "analytics.other_bucket": "Altro",
     "auth.account_not_found": "Questo account non esiste più. Accedi di nuovo.",
     "auth.invalid_token": "Il token di autenticazione non è valido o è scaduto.",

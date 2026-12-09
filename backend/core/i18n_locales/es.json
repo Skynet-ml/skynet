@@ -207,6 +207,7 @@
     "agent.status.tool_end": "Herramienta finalizada.",
     "agent.status.tool_start": "El agente está invocando la herramienta…",
     "agent.turn.not_found": "No se encontró el turno del agente o ha caducado.",
+    "chat.share.transfer_busy": "El chat está ejecutando un turno. Espera a que termine o detenlo, y luego vuelve a transferir la propiedad.",
     "analytics.other_bucket": "Otros",
     "auth.account_not_found": "Esta cuenta ya no existe. Vuelva a iniciar sesión.",
     "auth.invalid_token": "El token de autenticación no es válido o ha caducado.",

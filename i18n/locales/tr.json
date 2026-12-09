@@ -207,6 +207,7 @@
     "agent.status.tool_end": "Araç tamamlandı.",
     "agent.status.tool_start": "Aracı, aracı çağırıyor…",
     "agent.turn.not_found": "Aracı turu bulunamadı veya süresi doldu.",
+    "chat.share.transfer_busy": "Sohbette şu anda bir tur çalışıyor. Bitmesini bekleyin ya da durdurun, sonra sahipliği yeniden aktarın.",
     "analytics.other_bucket": "Diğer",
     "auth.account_not_found": "Bu hesap artık mevcut değil. Yeniden oturum açın.",
     "auth.invalid_token": "Kimlik doğrulama belirteci geçersiz veya süresi dolmuş.",

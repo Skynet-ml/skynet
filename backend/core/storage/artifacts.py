@@ -1254,15 +1254,37 @@ class ArtifactLibraryStore:
     def _add_version(session: Session, row: ArtifactLibraryEntryModel, content: str, manifest: dict[str, Any]) -> None:
         """Write the next version of an entry; the caller commits.
 
+        A save of the same artifact from the same chat message as the newest
+        version replaces that version, so one agent turn makes one library
+        version, as :meth:`ArtifactStore._append` makes one artifact version.
+
         Args:
             session: An open session.
             row: The entry row.
             content: The UI code.
-            manifest: The version's manifest.
+            manifest: The version's manifest. Its ``artifact_id`` and
+                ``message_id`` name the artifact write it saves, if any.
         """
         now = datetime.now(UTC)
-        row.latest_version += 1
         row.updated_at = now
+        # Two saves to one shared entry (two members' autosaves) would both
+        # read one number and both insert it, so read the number under a lock.
+        row.latest_version = session.scalars(
+            select(ArtifactLibraryEntryModel.latest_version)
+            .where(ArtifactLibraryEntryModel.id == row.id)
+            .with_for_update()
+        ).one()
+        if manifest.get("message_id") is not None:
+            latest = session.get(ArtifactLibraryVersionModel, (row.id, row.latest_version))
+            if (
+                latest is not None
+                and (latest.manifest or {}).get("artifact_id") == manifest.get("artifact_id")
+                and (latest.manifest or {}).get("message_id") == manifest["message_id"]
+            ):
+                latest.content = content
+                latest.manifest = manifest
+                return
+        row.latest_version += 1
         session.add(
             ArtifactLibraryVersionModel(
                 entry_id=row.id, number=row.latest_version, content=content, manifest=manifest, created_at=now
@@ -1450,8 +1472,15 @@ class ArtifactLibraryStore:
                 row.title = title
             if row.shared_by is None and role == "owner":
                 row.shared_by = shared_by
-            # The author makes the owner's next open run the setup stage when a member wrote the code.
-            self._add_version(session, row, content, {**_manifest(columns), "author": normalize_username(username)})
+            written = session.get(ArtifactVersionModel, (artifact.id, artifact.latest_version))
+            manifest = {
+                **_manifest(columns),
+                # The author makes the owner's next open run the setup stage when a member wrote the code.
+                "author": normalize_username(username),
+                "artifact_id": artifact.id,
+                "message_id": written.message_id if written is not None else None,
+            }
+            self._add_version(session, row, content, manifest)
             artifact.library_entry_id = row.id
             session.commit()
             return self._record(session, row, role)
