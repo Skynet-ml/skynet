@@ -15,7 +15,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, update
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -26,6 +26,7 @@ from ...storage.models import (
     AgentScratchFileModel,
     Base,
     ChatMediaModel,
+    ChatShareLinkModel,
 )
 from ...storage.remote import RemoteDBJobStore
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -39,6 +40,7 @@ from ..routers.generalist_agent import _ensure_conversation, _turn_owner
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
 _BOB = AuthenticatedUser(username="bob", role="user", groups=())
 _CAROL = AuthenticatedUser(username="carol", role="user", groups=())
+_ADMIN = AuthenticatedUser(username="root", role="admin", groups=())
 
 
 class _MemStore(RemoteDBJobStore):
@@ -169,7 +171,7 @@ def test_restricted_link_needs_an_invite() -> None:
 
 
 def test_fork_copies_turns_and_drops_the_binding() -> None:
-    """A fork belongs to the caller, keeps turns and scratch files, and drops the repo and cost."""
+    """A fork belongs to the caller, keeps turns, and drops the repo, cost and hidden scratch files."""
     store = _MemStore()
     chat_id = _chat(store)
     alice, carol = _client(store, _ALICE), _client(store, _CAROL)
@@ -191,7 +193,62 @@ def test_fork_copies_turns_and_drops_the_binding() -> None:
         paths = session.scalars(
             select(AgentScratchFileModel.path).where(AgentScratchFileModel.conversation_id == fork_id)
         ).all()
-        assert paths == ["notes.md"]
+        assert paths == []
+
+
+def test_chat_link_grants_only_viewer() -> None:
+    """An anyone link may not grant editor, so a link visitor gets the read-only view."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice, carol = _client(store, _ALICE), _client(store, _CAROL)
+    token = _share_anyone(alice, chat_id)
+    resp = alice.put(
+        f"/agent/conversations/{chat_id}/sharing", json={"general_access": "anyone", "general_role": "editor"}
+    )
+    assert resp.status_code == 400
+    assert resp.json()["code"] == "share.invalid_role"
+    assert alice.get(f"/agent/conversations/{chat_id}/sharing").json()["general_role"] == "viewer"
+    assert carol.get(f"/agent/share/{token}").json()["role"] == "viewer"
+    assert carol.get(f"/agent/conversations/{chat_id}").status_code == 403
+
+
+def test_share_view_reports_editor_only_when_the_caller_may_continue() -> None:
+    """An admin and a link visitor get viewer; a named editor and the owner may continue."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice, bob, carol = _client(store, _ALICE), _client(store, _BOB), _client(store, _CAROL)
+    admin = _client(store, _ADMIN)
+    token = _share_anyone(alice, chat_id)
+    with Session(store.engine) as session:
+        session.execute(update(ChatShareLinkModel).values(general_role="editor"))
+        session.commit()
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"})
+    assert admin.get(f"/agent/share/{token}").json()["role"] == "viewer"
+    assert admin.get(f"/agent/conversations/{chat_id}").status_code == 403
+    assert carol.get(f"/agent/share/{token}").json()["role"] == "viewer"
+    assert bob.get(f"/agent/share/{token}").json()["role"] == "editor"
+    assert bob.get(f"/agent/conversations/{chat_id}").status_code == 200
+    assert alice.get(f"/agent/share/{token}").json()["role"] == "owner"
+
+
+def test_editor_gets_no_owner_workspace_or_pane_tabs() -> None:
+    """A named editor opens the real chat without the owner's binding or saved tabs."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    with Session(store.engine) as session:
+        row = session.get(AgentConversationModel, chat_id)
+        assert row is not None
+        row.pane_tabs = {"tabs": [{"id": "d1", "kind": "data", "ref": "/Users/alice/private"}]}
+        session.commit()
+    alice, bob = _client(store, _ALICE), _client(store, _BOB)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"})
+    owner_view = alice.get(f"/agent/conversations/{chat_id}").json()
+    assert owner_view["workspace"] is not None
+    assert owner_view["pane_tabs"] is not None
+    editor_view = bob.get(f"/agent/conversations/{chat_id}").json()
+    assert editor_view["workspace"] is None
+    assert editor_view["pane_tabs"] is None
+    assert [m["content"] for m in editor_view["messages"]] == ["hi", "hello"]
 
 
 def test_revoking_the_link_and_removing_members() -> None:
