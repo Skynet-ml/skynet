@@ -279,7 +279,6 @@
   "submit.v2.edge_case.bool.false": "Nein",
   "submit.v2.overview.tabs_label": "Zusammenfassung des Laufs",
   "submit.v2.overview.tab.general": "Allgemein",
-  "submit.v2.overview.tab.data": "Daten",
   "submit.v2.overview.tab.models": "Modelle",
   "submit.v2.overview.tab.budget": "Budget",
   "submit.v2.overview.row.name": "Name des Laufs",

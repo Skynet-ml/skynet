@@ -279,7 +279,6 @@
   "submit.v2.edge_case.bool.false": "Нет",
   "submit.v2.overview.tabs_label": "Сводка запуска",
   "submit.v2.overview.tab.general": "Общее",
-  "submit.v2.overview.tab.data": "Данные",
   "submit.v2.overview.tab.models": "Модели",
   "submit.v2.overview.tab.budget": "Бюджет",
   "submit.v2.overview.row.name": "Название запуска",

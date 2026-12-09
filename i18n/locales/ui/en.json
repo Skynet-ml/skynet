@@ -3568,7 +3568,6 @@
   "submit.v2.edge_case.bool.false": "No",
   "submit.v2.overview.tabs_label": "Run summary",
   "submit.v2.overview.tab.general": "General",
-  "submit.v2.overview.tab.data": "Data",
   "submit.v2.overview.tab.models": "Models",
   "submit.v2.overview.tab.budget": "Budget",
   "submit.v2.overview.row.name": "Run name",

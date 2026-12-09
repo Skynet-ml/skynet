@@ -279,7 +279,6 @@
   "submit.v2.edge_case.bool.false": "否",
   "submit.v2.overview.tabs_label": "运行摘要",
   "submit.v2.overview.tab.general": "常规",
-  "submit.v2.overview.tab.data": "数据",
   "submit.v2.overview.tab.models": "模型",
   "submit.v2.overview.tab.budget": "预算",
   "submit.v2.overview.row.name": "运行名称",

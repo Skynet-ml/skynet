@@ -279,7 +279,6 @@
   "submit.v2.edge_case.bool.false": "Hayır",
   "submit.v2.overview.tabs_label": "Çalıştırma özeti",
   "submit.v2.overview.tab.general": "Genel",
-  "submit.v2.overview.tab.data": "Veri",
   "submit.v2.overview.tab.models": "Modeller",
   "submit.v2.overview.tab.budget": "Bütçe",
   "submit.v2.overview.row.name": "Çalıştırma adı",

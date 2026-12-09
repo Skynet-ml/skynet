@@ -279,7 +279,6 @@
   "submit.v2.edge_case.bool.false": "Não",
   "submit.v2.overview.tabs_label": "Resumo da execução",
   "submit.v2.overview.tab.general": "Geral",
-  "submit.v2.overview.tab.data": "Dados",
   "submit.v2.overview.tab.models": "Modelos",
   "submit.v2.overview.tab.budget": "Orçamento",
   "submit.v2.overview.row.name": "Nome da execução",
