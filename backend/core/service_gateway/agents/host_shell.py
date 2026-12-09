@@ -9,19 +9,31 @@ the user's terminal. The approval gate guards each command instead, as Claude
 Code's permission prompts do: Ask mode asks before every command,
 Auto-review judges it, and Yolo runs it.
 
-A Mac plain chat with no folder gets the same shell in its own scratch
-folder, as a projectless Codex chat does. The agent asks for the user's
-folder only when the task needs the user's files: ``use_folder`` names a
-path, which the user must approve in every trust mode, and ``request_folder``
-shows a folder picker when the agent does not know the path. A scratch command runs
-under a ``sandbox-exec`` profile that denies the user's home and other disks.
-It may only read the shell startup files and a few tool setup folders, and it
-may write only in its own folder, so the agent cannot reach the user's files
-around ``use_folder``. A scratch command that names such a folder is also
-refused early, with a message that points to ``use_folder``.
+A Mac plain chat with no folder gets no shell while ``SCRATCH_SHELL_ENABLED``
+is off. The agent asks for the user's folder when the task needs the user's
+files or a command: ``use_folder`` names a path, which the user must approve
+in every trust mode, and ``request_folder`` shows a folder picker when the
+agent does not know the path.
+
+With the switch on, such a chat runs the same shell in its own scratch folder,
+as a projectless Codex chat does, under the ``sandbox-exec`` profile of
+:func:`scratch_profile`. The profile denies every operation that it does not
+allow. A command may write only in its own folders, and it may not read the
+user folders, other disks or shared folders, except the shell startup files,
+a few tool setup folders and the chat's attached files. It may not connect to
+a service on the Mac's own addresses, a Unix socket other than DNS, or most
+system services, and it may signal and inspect only its own processes. A
+scratch command that names a folder of the user's is also refused early, with
+a message that points to ``use_folder``. The switch stays off because the
+profile cannot stop a command from reading the arguments and environment of
+the user's other processes (``KERN_PROCARGS2``), so it could read the
+backend's keys.
 
 The environment keeps only the variables that the Mac app passes to its own
-children (``desktop/src/main/shell-env.ts``), so no backend key reaches a command.
+children (``desktop/src/main/shell-env.ts``), so no backend key is in a
+command's own environment. A command in a picked folder runs as the user,
+with no sandbox, so it can still read what the user can read, the backend's
+process included.
 """
 
 from __future__ import annotations
@@ -45,6 +57,9 @@ EXEC_COMMAND_TOOL = "exec_command"
 WRITE_STDIN_TOOL = "write_stdin"
 REQUEST_FOLDER_TOOL = "request_folder"
 USE_FOLDER_TOOL = "use_folder"
+# A sandboxed command can still read the backend's environment (KERN_PROCARGS2), so a chat
+# with no folder gets no shell. True gives it the scratch shell of scratch_profile again.
+SCRATCH_SHELL_ENABLED = False
 
 # The keys of ALLOWED_ENV_KEYS in desktop/src/main/shell-env.ts, without the agent CLI logins.
 _PASSED_ENV = (
@@ -270,9 +285,11 @@ _NEVER_EXEC = ("/usr/bin/osascript", "/bin/launchctl")
 def scratch_profile() -> str:
     """Return the ``sandbox-exec`` profile of a scratch chat's commands.
 
-    Later rules win. The command keeps the network and reads the system, but
-    it may write only in the chat's own folder, its own temporary folder and
-    its open streams. A deny list would leave every path that it forgets
+    Later rules win, and the profile denies every operation that no rule
+    allows. The command keeps the internet and reads the system, but it may
+    not connect to a service on the Mac's own addresses, and it may inspect
+    only the processes of its own sandbox. It may write only in the chat's
+    own folder, its own temporary folder and its open streams. A deny list would leave every path that it forgets
     writable, so every other write is denied. The command may not read the
     user folders, other disks, or the shared folders that other users and apps
     write. It may read the shell startup files and a short list of tool setup
@@ -318,7 +335,24 @@ def scratch_profile() -> str:
     return "\n".join(
         [
             "(version 1)",
-            "(allow default)",
+            # Every operation that no rule names is denied, so a new kind of access stays closed.
+            "(deny default)",
+            "(allow process-fork)",
+            "(allow file-read*)",
+            "(allow file-ioctl)",
+            "(allow pseudo-tty)",
+            "(allow file-map-executable)",
+            "(allow ipc-posix-sem ipc-posix-shm*)",
+            "(allow sysctl-read)",
+            # zsh lowers the priority of a background job, and stops with "nice(5) failed" without this rule.
+            "(allow system-sched)",
+            "(allow system-socket)",
+            "(allow network-bind network-inbound (local ip))",
+            "(allow network-outbound (remote ip))",
+            # The loopback, LAN and 0.0.0.0 services on the Mac (the backend, databases, dev servers) stay closed.
+            '(deny network-outbound (remote ip "localhost:*"))',
+            # ps and process inspection see only the processes of this sandbox.
+            "(allow process-info* (target same-sandbox))",
             "(deny file-write*)",
             f"(deny file-read-data file-read-xattr {shared})",
             f"(allow file-read-data file-read-xattr {rules(_SHELL_STARTUP, 'literal')})",
@@ -355,6 +389,11 @@ the path, call request_folder with the reason: the chat shows the user a \
 folder picker. Then end your turn with \
 one short line that asks them to pick it. Do not ask for a folder for work \
 that the scratch folder can do."""
+
+NO_FOLDER_SHELL_PROMPT = """\
+Commands: this chat has no shell until it has a folder of the user's. When \
+the request needs a command (git, npm, a script), ask for the folder as \
+above."""
 
 
 class HostCommandRunner(LocalCommandRunner):
@@ -609,23 +648,6 @@ def host_shell_tools(
     ]
 
 
-__all__ = [
-    "FOLDER_REQUEST_PROMPT",
-    "HOST_SHELL_PROMPT",
-    "SCRATCH_PATH_REFUSAL",
-    "SCRATCH_SHELL_PROMPT",
-    "HostCommandRunner",
-    "host_runner",
-    "host_shell_tools",
-    "request_folder_tool",
-    "scratch_host_runner",
-    "scratch_profile",
-    "stop_host_runner",
-    "use_folder_tool",
-    "user_path_outside",
-]
-
-
 def request_folder_tool() -> dspy.Tool:
     """Build the ``request_folder`` tool for a Mac chat that has no picked folder.
 
@@ -707,3 +729,22 @@ def use_folder_tool(bind: Callable[[str], Awaitable[dict[str, Any]]]) -> dspy.To
             "reason": "Why you need the folder, in one short line in the reply language.",
         },
     )
+
+
+__all__ = [
+    "FOLDER_REQUEST_PROMPT",
+    "HOST_SHELL_PROMPT",
+    "NO_FOLDER_SHELL_PROMPT",
+    "SCRATCH_PATH_REFUSAL",
+    "SCRATCH_SHELL_ENABLED",
+    "SCRATCH_SHELL_PROMPT",
+    "HostCommandRunner",
+    "host_runner",
+    "host_shell_tools",
+    "request_folder_tool",
+    "scratch_host_runner",
+    "scratch_profile",
+    "stop_host_runner",
+    "use_folder_tool",
+    "user_path_outside",
+]

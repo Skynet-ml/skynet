@@ -461,6 +461,106 @@ def test_a_scratch_runner_cannot_reach_a_unix_socket(tmp_path: Path, monkeypatch
     assert "not permitted" in out
 
 
+def test_the_scratch_profile_denies_what_it_does_not_allow() -> None:
+    """Check that the profile starts from deny, so an operation that no rule names stays closed."""
+    rules = scratch_profile().splitlines()
+    assert rules[:2] == ["(version 1)", "(deny default)"]
+    assert "(allow default)" not in rules
+    assert '(deny network-outbound (remote ip "localhost:*"))' in rules
+    assert "(allow process-info* (target same-sandbox))" in rules
+
+
+def test_a_chat_with_no_folder_gets_no_scratch_shell() -> None:
+    """Check that the scratch shell is off, because a sandboxed command can read the backend's environment."""
+    assert host_shell.SCRATCH_SHELL_ENABLED is False
+
+
+@pytest.mark.skipif(not SANDBOX_EXEC.exists() or not Path("/bin/zsh").exists(), reason="needs macOS sandbox-exec")
+@pytest.mark.parametrize(
+    ("family", "bind", "connect"),
+    [
+        (socket.AF_INET, "127.0.0.1", "127.0.0.1"),
+        (socket.AF_INET6, "::1", "::1"),
+        (socket.AF_INET, "0.0.0.0", "0.0.0.0"),
+        (socket.AF_INET, "0.0.0.0", "localhost"),
+    ],
+)
+def test_a_scratch_runner_cannot_reach_a_service_on_the_mac(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, family: socket.AddressFamily, bind: str, connect: str
+) -> None:
+    """Check that a scratch command cannot connect to a local TCP service, such as the backend or a database.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Pytest's patcher.
+        family: The listener's address family.
+        bind: The listener's address.
+        connect: The address that the command connects to.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    server = socket.socket(family)
+    server.bind((bind, 0))
+    server.listen(1)
+    port = server.getsockname()[1]
+    runner = HostCommandRunner(home / "state" / "chat" / "shell", scratch=True)
+    runner.workspace.mkdir(parents=True)
+    probe = f"import socket; socket.create_connection(({connect!r}, {port}), timeout=3); print('connected')"
+    try:
+        out = runner.exec_command(f'python3 -c "{probe}"', None, 10000, None)
+    finally:
+        runner.close()
+        server.close()
+    assert "connected" not in out
+    assert "not permitted" in out
+
+
+@pytest.mark.skipif(not SANDBOX_EXEC.exists() or not Path("/bin/zsh").exists(), reason="needs macOS sandbox-exec")
+def test_a_scratch_runner_cannot_list_other_processes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that ps in a scratch command does not see a process outside its sandbox."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    other = subprocess.Popen(["/bin/sleep", "60"])
+    runner = HostCommandRunner(home / "state" / "chat" / "shell", scratch=True)
+    runner.workspace.mkdir(parents=True)
+    try:
+        out = runner.exec_command(f"ps -p {other.pid} -o command=; echo rc=$?", None, 10000, None)
+    finally:
+        runner.close()
+        other.kill()
+        other.wait()
+    assert "sleep" not in out
+    assert "rc=0" not in out
+
+
+@pytest.mark.skipif(not SANDBOX_EXEC.exists() or not Path("/bin/zsh").exists(), reason="needs macOS sandbox-exec")
+def test_a_scratch_runner_still_runs_common_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that git, python3 and a background job work under the deny-default profile, with no nice error."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    runner = HostCommandRunner(home / "state" / "chat" / "shell", scratch=True)
+    runner.workspace.mkdir(parents=True)
+    try:
+        out = runner.exec_command(
+            "git init -q repo && git -C repo status --short && python3 -c 'print(6 * 7)' "
+            "&& { sleep 1 & wait; } && echo done",
+            None,
+            20000,
+            None,
+        )
+    finally:
+        runner.close()
+    assert "42" in out
+    assert "done" in out
+    assert "nice(5)" not in out
+
+
 @pytest.mark.skipif(not SANDBOX_EXEC.exists() or not Path("/bin/zsh").exists(), reason="needs macOS sandbox-exec")
 def test_a_scratch_runner_signals_only_its_own_processes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Check that a scratch command can stop its own child but not another process, and the runner still stops it."""

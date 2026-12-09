@@ -114,6 +114,8 @@ from .github_mcp import github_repo_tools, tool_from_mcp
 from .host_shell import (
     FOLDER_REQUEST_PROMPT,
     HOST_SHELL_PROMPT,
+    NO_FOLDER_SHELL_PROMPT,
+    SCRATCH_SHELL_ENABLED,
     SCRATCH_SHELL_PROMPT,
     USE_FOLDER_TOOL,
     host_runner,
@@ -126,7 +128,12 @@ from .pi_bridge import turn_stopped
 from .pi_react import run_react_turn_on_pi
 from .repo_browser import checkout_commit, checkout_fetcher
 from .scratch_tools import EDIT_SCRATCH_TOOL, SCRATCH_PROMPT, SCRATCH_TOOLS, WRITE_SCRATCH_TOOL, scratch_tools
-from .secret_import import SAVE_SECRET_FROM_COMMAND_TOOL, SECRET_IMPORT_PROMPT, save_secret_tool
+from .secret_import import (
+    SAVE_SECRET_FROM_COMMAND_TOOL,
+    SECRET_IMPORT_PROMPT,
+    checked_save_hosts,
+    save_secret_tool,
+)
 from .secret_manage import (
     DELETE_SAVED_SECRET_TOOL,
     SECRET_MANAGE_PROMPT,
@@ -1179,6 +1186,8 @@ class _ApprovalGatedTool:
                     return declined
             stream = ToolOutputStream(call_id, self._emit)
             token = tool_stream.set(stream)
+            # The save sends the value only to the hosts that this gate checked and the user approved.
+            hosts_token = checked_save_hosts.set(save_hosts) if save_hosts is not None else None
             try:
                 result = await self._original(*args, **kwargs)
             except Exception as exc:
@@ -1188,6 +1197,8 @@ class _ApprovalGatedTool:
                 raise
             finally:
                 tool_stream.reset(token)
+                if hosts_token is not None:
+                    checked_save_hosts.reset(hosts_token)
                 stream.close()
             shown = self._keep_existing_job_name(_serialize_tool_result(result))
             if self._tool_name == "update_wizard_state":
@@ -5042,8 +5053,12 @@ async def _drive_generalist_agent(
                 folder_shell = False
         mac_chat = settings.local_mode and screen is None and feedback_target is not None
         # A Mac plain chat bound to a picked folder runs its commands in that folder, as Claude Code does.
-        # A chat with no environment runs them in its own scratch folder, as a projectless Codex chat does.
-        scratch = mac_chat and not any(wizard_state.get(key) for key in ("repo_provider", "repo_path", "repository"))
+        # A chat with no environment gets no shell while SCRATCH_SHELL_ENABLED is off, and asks for a folder.
+        scratch = (
+            SCRATCH_SHELL_ENABLED
+            and mac_chat
+            and not any(wizard_state.get(key) for key in ("repo_provider", "repo_path", "repository"))
+        )
         host = None
         if mac_chat and feedback_target is not None:
             if wizard_state.get("repo_provider") == LOCAL_REPO_PROVIDER and wizard_state.get("repo_path"):
@@ -5124,7 +5139,10 @@ async def _drive_generalist_agent(
         # A Mac plain chat with no picked folder asks for one only when the task needs the user's files.
         folder_request = mac_chat and (host is None or scratch)
         if folder_request:
-            files_prompt = f"{files_prompt}\n\n{FOLDER_REQUEST_PROMPT}" if files_prompt else FOLDER_REQUEST_PROMPT
+            request_prompt = (
+                FOLDER_REQUEST_PROMPT if host is not None else f"{FOLDER_REQUEST_PROMPT}\n\n{NO_FOLDER_SHELL_PROMPT}"
+            )
+            files_prompt = f"{files_prompt}\n\n{request_prompt}" if files_prompt else request_prompt
         # A stored chat with no wizard screen gets a browse and an import tool for each linked connector (SKY-1151).
         linked_tools = (
             await asyncio.to_thread(connector_tools, feedback_target.engine, feedback_target.username)

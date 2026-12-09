@@ -10,7 +10,8 @@ printed nothing, because it can hold the value in a changed form. The
 approval gate guards the call as it guards ``exec_command``: Ask mode asks,
 Auto-review judges it, and Yolo runs it. The save keeps the secret's hosts,
 so a call whose value goes to any host, current or new, asks in every trust
-mode (``secret_save_hosts``).
+mode (``secret_save_hosts``). The save refuses the value when the secret's
+hosts changed after the gate checked them (``checked_save_hosts``).
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import signal
 import subprocess
 import threading
 from collections.abc import Callable, Sequence
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +38,9 @@ _TIMEOUT_SECONDS = 60
 _STDERR_TAIL_CHARS = 600
 # A command that leaves a child holding the pipe open stops the read after this wait.
 _DRAIN_SECONDS = 5
+# The hosts that the approval gate checked for this call. The model cannot set them, and the
+# save refuses when the secret's hosts changed after the check (the command may run 60 seconds).
+checked_save_hosts: ContextVar[tuple[str, ...] | None] = ContextVar("checked_save_hosts", default=None)
 
 SECRET_IMPORT_PROMPT = """\
 Secrets from commands: to save a secret that a command prints (gcloud secrets \
@@ -182,6 +187,12 @@ def save_secret_tool(
         try:
             # The save replaces the host list, so a new value keeps the approved hosts, as the Settings form does.
             hosts = list(dict.fromkeys([*hosts_of(name), *(clean_allowed_hosts([host]) if host else [])]))
+            checked = checked_save_hosts.get()
+            if checked is not None and set(hosts) != set(checked):
+                return {
+                    **failed,
+                    "reason": "The secret's hosts changed after the check, so the value was not saved. Try again.",
+                }
             save(name, value, hosts)
         except DomainError as exc:
             return {**failed, "reason": f"The secret store refused the value ({exc.code})."}

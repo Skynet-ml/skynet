@@ -13,7 +13,11 @@ import pytest
 from core.api.errors import DomainError
 from core.service_gateway.agents.generalist import _needs_approval, chat_rule_allowed
 from core.service_gateway.agents.host_shell import HostCommandRunner
-from core.service_gateway.agents.secret_import import SAVE_SECRET_FROM_COMMAND_TOOL, save_secret_tool
+from core.service_gateway.agents.secret_import import (
+    SAVE_SECRET_FROM_COMMAND_TOOL,
+    checked_save_hosts,
+    save_secret_tool,
+)
 
 on_mac = pytest.mark.skipif(sys.platform != "darwin" or not Path("/bin/zsh").exists(), reason="needs macOS zsh")
 
@@ -118,6 +122,26 @@ def test_a_new_value_keeps_the_hosts_that_the_secret_has(
     call(tool, name="MY_KEY", command=f"printf %s {VALUE}", host=host)
     assert saved == [("MY_KEY", VALUE, expected)]
     assert asked == ["MY_KEY"]
+
+
+@on_mac
+@pytest.mark.parametrize(
+    ("checked", "saves"), [(("b.example.com", "a.example.com"), True), (("a.example.com",), False)]
+)
+def test_the_save_uses_only_the_hosts_that_the_gate_checked(
+    runner: HostCommandRunner, checked: tuple[str, ...], saves: bool
+) -> None:
+    """Check that a host added after the approval check stops the save, and the same hosts in any order save."""
+    saved: list[tuple[str, str, list[str]]] = []
+    tool = save_secret_tool(runner, lambda *args: saved.append(args), lambda name: ["a.example.com", "b.example.com"])
+    token = checked_save_hosts.set(checked)
+    try:
+        result = call(tool, name="MY_KEY", command=f"printf %s {VALUE}", host="")
+    finally:
+        checked_save_hosts.reset(token)
+    assert bool(saved) is saves
+    assert result["status"] == ("saved" if saves else "not_saved")
+    assert VALUE not in json.dumps(result)
 
 
 @on_mac

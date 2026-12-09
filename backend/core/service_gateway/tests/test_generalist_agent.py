@@ -86,6 +86,7 @@ from core.service_gateway.agents.generalist import (
 )
 from core.service_gateway.agents.github_mcp import tool_from_mcp
 from core.service_gateway.agents.host_shell import HostCommandRunner
+from core.service_gateway.agents.secret_import import checked_save_hosts
 from core.service_gateway.agents.tool_output import FLUSH_SECONDS, TOOL_OUTPUT_EVENT, ToolOutputStream, tool_stream
 from core.service_gateway.agents.workspace_tools import FOLDER_SHELL_TOOLS
 from core.service_gateway.artifacts import runtime as artifact_runtime
@@ -2321,6 +2322,34 @@ async def test_save_secret_from_command_asks_in_yolo_when_its_value_reaches_a_ho
     assert isinstance(pending, dict)
 
 
+async def test_a_command_save_runs_with_the_hosts_that_its_gate_checked() -> None:
+    """The gate hands its checked host list to the save, and clears it when the call ends."""
+    seen: list[tuple[str, ...] | None] = []
+
+    async def save(**_kwargs: Any) -> str:
+        """Record the checked hosts that the save sees.
+
+        Returns:
+            A fixed result.
+        """
+        seen.append(checked_save_hosts.get())
+        return "ran"
+
+    flag = _TurnAuthoringFlag()
+    flag.secret_save_hosts = lambda _arguments: ()
+    tool = _wrap_tool_with_approval(
+        dspy.Tool(func=save, name="save_secret_from_command", desc="test tool", args={}, arg_types={}, arg_desc={}),
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        outer_loop=asyncio.get_running_loop(),
+        authoring_flag=flag,
+    )
+    assert await cast(Any, tool.func)._async_body(name="K", command="op read x") == "ran"
+    assert seen == [()]
+    assert checked_save_hosts.get() is None
+
+
 async def test_a_stopped_pi_turn_ends_an_approval_wait_in_its_tool_thread() -> None:
     """When the Pi turn stops, the tool thread cancels the call waiting for approval and gives up."""
     events: list[dict] = []
@@ -3306,10 +3335,18 @@ async def test_a_mac_chat_on_a_picked_folder_asks_then_runs_a_host_command(
     assert "marker.txt" in streamed
 
 
-async def test_a_mac_chat_with_no_folder_gets_a_scratch_shell_and_the_folder_tools(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("scratch_shell", [False, True])
+async def test_a_mac_chat_with_no_folder_gets_the_folder_tools_and_a_shell_only_when_the_switch_is_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scratch_shell: bool
 ) -> None:
-    """A Mac plain chat with no folder runs commands in its scratch folder, and request_folder needs no approval."""
+    """A Mac plain chat with no folder asks for one with no approval, and has a scratch shell only when it is on.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+        tmp_path: Pytest's temporary directory.
+        scratch_shell: The value of ``SCRATCH_SHELL_ENABLED``.
+    """
+    monkeypatch.setattr(generalist_module, "SCRATCH_SHELL_ENABLED", scratch_shell)
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     monkeypatch.setattr(settings, "firecrawl_api_key", None)
@@ -3350,15 +3387,19 @@ async def test_a_mac_chat_with_no_folder_gets_a_scratch_shell_and_the_folder_too
 
     assert reply == "Pick a folder."
     allowed = set(events[0]["data"]["allowed_tools"])
-    assert {"request_folder", "exec_command"} <= allowed
+    shell_tools = {"exec_command", "write_stdin", "save_secret_from_command"}
+    assert "request_folder" in allowed
+    assert (shell_tools <= allowed) is scratch_shell
+    assert scratch_shell or not shell_tools & allowed
     assert "use_folder" not in allowed
     assert not [e for e in events if e["event"] == "pending_approval"]
     [end] = [e["data"] for e in events if e["event"] == "tool_end" and e["data"]["tool"] == "request_folder"]
     assert end["status"] == "ok"
     prompt = str(lm.requests[0]["messages"])
-    assert "scratch folder" in prompt
     assert "call request_folder" in prompt
-    assert (tmp_path / "chat-workspaces" / "c1" / "shell").is_dir()
+    assert ("Folder: this chat has no folder of the user" in prompt) is scratch_shell
+    assert ("Commands: this chat has no shell" in prompt) is not scratch_shell
+    assert (tmp_path / "chat-workspaces" / "c1" / "shell").is_dir() is scratch_shell
 
 
 async def test_a_mac_chat_on_a_picked_folder_can_move_to_a_new_folder_by_path(
