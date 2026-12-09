@@ -87,6 +87,7 @@ from core.service_gateway.agents.generalist import (
 from core.service_gateway.agents.github_mcp import tool_from_mcp
 from core.service_gateway.agents.host_shell import HostCommandRunner
 from core.service_gateway.agents.secret_import import checked_save_hosts
+from core.service_gateway.agents.secret_manage import checked_secret_hosts
 from core.service_gateway.agents.tool_output import FLUSH_SECONDS, TOOL_OUTPUT_EVENT, ToolOutputStream, tool_stream
 from core.service_gateway.agents.workspace_tools import FOLDER_SHELL_TOOLS
 from core.service_gateway.artifacts import runtime as artifact_runtime
@@ -2298,7 +2299,7 @@ async def test_auto_safe_with_no_review_asks_for_host_commands_and_secret_change
         flag.no_chat_rule |= {"exec_command", "write_stdin"}
         flag.ask_without_review |= {"exec_command", "write_stdin"}
         flag.secret_save_hosts = lambda _arguments: ()
-        flag.secret_hosts_added = lambda _arguments: False
+        flag.secret_current_hosts = lambda _arguments: ()
         assert flag.auto_review is None
         pending = await _pending_or_result(name, "auto_safe", flag, **kwargs)
         assert isinstance(pending, dict), name
@@ -2314,12 +2315,59 @@ async def test_auto_safe_with_no_review_asks_for_host_commands_and_secret_change
 async def test_set_secret_hosts_asks_in_yolo_only_when_it_adds_a_host() -> None:
     """A new host for a saved secret needs the user in every mode; removing hosts stays automatic."""
     flag = _TurnAuthoringFlag()
-    flag.secret_hosts_added = lambda arguments: True
-    pending = await _pending_or_result("set_secret_hosts", "yolo", flag, name="K", hosts=["new.example.com"])
+    flag.secret_current_hosts = lambda arguments: ("a.example.com",)
+    pending = await _pending_or_result(
+        "set_secret_hosts", "yolo", flag, name="K", hosts=["a.example.com", "new.example.com"]
+    )
     assert isinstance(pending, dict)
     assert pending["tool"] == "set_secret_hosts"
-    flag.secret_hosts_added = lambda arguments: False
     assert await _pending_or_result("set_secret_hosts", "yolo", flag, name="K", hosts=[]) == "ran"
+    flag.secret_current_hosts = None
+    assert isinstance(await _pending_or_result("set_secret_hosts", "yolo", flag, name="K", hosts=[]), dict)
+
+
+async def test_set_secret_hosts_runs_with_the_hosts_that_its_gate_read() -> None:
+    """The gate hands the hosts it read to the host change, and clears them when the call ends."""
+    seen: list[tuple[str, ...] | None] = []
+
+    async def set_hosts(**_kwargs: Any) -> str:
+        """Record the hosts that the host change sees.
+
+        Returns:
+            A fixed result.
+        """
+        seen.append(checked_secret_hosts.get())
+        return "ran"
+
+    flag = _TurnAuthoringFlag()
+    flag.secret_current_hosts = lambda _arguments: ("a.example.com",)
+    tool = _wrap_tool_with_approval(
+        dspy.Tool(func=set_hosts, name="set_secret_hosts", desc="test tool", args={}, arg_types={}, arg_desc={}),
+        trust_mode="yolo",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        outer_loop=asyncio.get_running_loop(),
+        authoring_flag=flag,
+    )
+    assert await cast(Any, tool.func)._async_body(name="K", hosts=[]) == "ran"
+    assert seen == [("a.example.com",)]
+    assert checked_secret_hosts.get() is None
+
+
+async def test_a_write_stdin_poll_skips_the_auto_safe_card_and_review() -> None:
+    """A write_stdin call with no input only reads output, so Auto-safe runs it; input and Ask mode still ask."""
+    flag = _TurnAuthoringFlag()
+    # As the turn sets them for a Mac chat with a host shell.
+    flag.no_chat_rule |= {"exec_command", "write_stdin"}
+    flag.ask_without_review |= {"exec_command", "write_stdin"}
+    assert await _pending_or_result("write_stdin", "auto_safe", flag, session_id=1) == "ran"
+    assert await _pending_or_result("write_stdin", "auto_safe", flag, session_id=1, chars="") == "ran"
+    assert isinstance(await _pending_or_result("write_stdin", "auto_safe", flag, session_id=1, chars="y"), dict)
+    assert isinstance(await _pending_or_result("write_stdin", "ask", flag, session_id=1), dict)
+    reviewer = _CountingReviewer()
+    flag.auto_review = cast(Any, reviewer)
+    assert await _pending_or_result("write_stdin", "auto_safe", flag, session_id=1) == "ran"
+    assert reviewer.reviewed == []
 
 
 async def test_save_secret_from_command_asks_in_yolo_when_its_value_reaches_a_host() -> None:

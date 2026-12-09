@@ -198,25 +198,37 @@ class SavedSecretStore:
             session.refresh(row)
             return _view(row)
 
-    def set_allowed_hosts(self, username: str, name: str, allowed_hosts: Sequence[str]) -> SavedSecretView | None:
-        """Replace the hosts of one saved secret and keep its value.
+    def set_allowed_hosts(
+        self, username: str, name: str, allowed_hosts: Sequence[str], current_hosts: Collection[str]
+    ) -> SavedSecretView | None:
+        """Replace the hosts of one saved secret and keep its value, only while its hosts are still ``current_hosts``.
+
+        The check and the write share one transaction, so a host change
+        between the caller's read and this write stops the write.
 
         Args:
             username: Owner of the secret.
             name: Environment variable name of the secret.
             allowed_hosts: The new hosts, already cleaned by
                 :func:`clean_allowed_hosts`.
+            current_hosts: The hosts that the caller read.
 
         Returns:
-            The masked view, or None when the user has no secret of that name.
+            The masked view, or None when the secret's hosts are no longer ``current_hosts``.
+
+        Raises:
+            DomainError: 404 when the user has no secret of that name.
         """
         with Session(self._engine) as session:
             row = (
                 session.query(UserSecretModel)
                 .filter(UserSecretModel.username == username, UserSecretModel.name == name)
+                .with_for_update()
                 .first()
             )
             if row is None:
+                raise DomainError("secrets.not_found", status=404)
+            if set(row.allowed_hosts or ()) != set(current_hosts):
                 return None
             row.allowed_hosts = list(allowed_hosts)
             row.updated_at = datetime.now(UTC)

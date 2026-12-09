@@ -5,7 +5,9 @@
 trust mode: Ask mode asks, Auto-review judges the call (and asks when the
 turn has no review), and Yolo runs it. A ``set_secret_hosts`` call that
 adds a host asks in every trust mode
-(:func:`secret_hosts_added`): a new host can receive the secret. A
+(:func:`secret_hosts_added`): a new host can receive the secret. The gate
+hands the hosts it read to the tool (``checked_secret_hosts``), and the tool
+changes them only while they are still the same. A
 ``save_secret_from_command`` call that sends its value to any host asks in
 every trust mode too (:func:`secret_save_hosts`). No tool here reads or returns a value; to change a value the agent uses
 ``request_secret`` (the user types it) or ``save_secret_from_command``, which
@@ -15,15 +17,19 @@ both replace a saved secret of the same name.
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 from typing import Any
 
 import dspy
 
+from ...api.errors import DomainError
 from ...connectors.saved_secrets import SavedSecretStore, SavedSecretView, clean_allowed_hosts
 
 LIST_SAVED_SECRETS_TOOL = "list_saved_secrets"
 DELETE_SAVED_SECRET_TOOL = "delete_saved_secret"
 SET_SECRET_HOSTS_TOOL = "set_secret_hosts"
+# The hosts that the approval gate read for this set_secret_hosts call; None when no gate ran.
+checked_secret_hosts: ContextVar[tuple[str, ...] | None] = ContextVar("checked_secret_hosts", default=None)
 
 SECRET_MANAGE_PROMPT = """\
 Managing saved secrets: list_saved_secrets shows the names and hosts, never \
@@ -47,8 +53,8 @@ def _row(view: SavedSecretView) -> dict[str, Any]:
     return {"name": view.name, "hosts": list(view.allowed_hosts), "updated_at": view.updated_at.isoformat()}
 
 
-def secret_hosts_added(store: SavedSecretStore, username: str, arguments: dict[str, Any]) -> bool:
-    """Tell whether a ``set_secret_hosts`` call gives a saved secret a host it did not have.
+def secret_current_hosts(store: SavedSecretStore, username: str, arguments: dict[str, Any]) -> tuple[str, ...]:
+    """Read the hosts that the saved secret of a ``set_secret_hosts`` call has now.
 
     Args:
         store: The saved-secret store.
@@ -56,15 +62,27 @@ def secret_hosts_added(store: SavedSecretStore, username: str, arguments: dict[s
         arguments: The call's arguments, as the tool receives them.
 
     Returns:
-        True when the new list holds a host that the secret does not have now.
+        The secret's hosts, or an empty tuple when the user has no secret of that name.
     """
     name = str(arguments.get("name") or "").strip()
+    return next((view.allowed_hosts for view in store.list(username) if view.name == name), ())
+
+
+def secret_hosts_added(current: tuple[str, ...], arguments: dict[str, Any]) -> bool:
+    """Tell whether a ``set_secret_hosts`` call gives a saved secret a host it did not have.
+
+    Args:
+        current: The secret's hosts now, from :func:`secret_current_hosts`.
+        arguments: The call's arguments, as the tool receives them.
+
+    Returns:
+        True when the new list holds a host that is not in ``current``.
+    """
     try:
         hosts = clean_allowed_hosts(list(arguments.get("hosts") or []))
     except ValueError:
         # The tool refuses the same list and changes nothing.
         return False
-    current = next((view.allowed_hosts for view in store.list(username) if view.name == name), ())
     return bool(set(hosts) - set(current))
 
 
@@ -151,9 +169,17 @@ def secret_manage_tools(store: SavedSecretStore, username: str) -> list[dspy.Too
             cleaned = clean_allowed_hosts(hosts)
         except ValueError as exc:
             return f"Error: not changed. {exc}"
-        view = store.set_allowed_hosts(username, name, cleaned)
-        if view is None:
+        current = checked_secret_hosts.get()
+        if current is None:
+            return "Error: not changed. The approval check of the secret's hosts did not run."
+        try:
+            view = store.set_allowed_hosts(username, name, cleaned, current)
+        except DomainError:
             return {"name": name, "status": "not_found"}
+        if view is None:
+            return (
+                "Error: not changed. The secret's hosts changed after the check. Call list_saved_secrets and try again."
+            )
         return {**_row(view), "status": "updated"}
 
     async def set_secret_hosts(name: str, hosts: list[str]) -> Any:
@@ -203,6 +229,8 @@ __all__ = [
     "LIST_SAVED_SECRETS_TOOL",
     "SECRET_MANAGE_PROMPT",
     "SET_SECRET_HOSTS_TOOL",
+    "checked_secret_hosts",
+    "secret_current_hosts",
     "secret_hosts_added",
     "secret_manage_tools",
     "secret_save_hosts",

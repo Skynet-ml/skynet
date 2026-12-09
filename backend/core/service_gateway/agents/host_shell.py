@@ -382,7 +382,8 @@ def scratch_profile() -> str:
 
 
 # Codex asks for a folder only when the task needs one: a named path asks the user, else a picker.
-FOLDER_REQUEST_PROMPT = """\
+FOLDER_REQUEST_PROMPT = (
+    """\
 User folders: when the request needs files in a folder of the user's (their \
 project or repository), call use_folder with its absolute path and the reason. \
 The user must allow it first, and a declined call gives no access. Name the \
@@ -390,9 +391,9 @@ project folder, never the home folder or a system folder. When you do not know \
 the path, call request_folder with the reason: the chat shows the user a \
 folder picker. Then end your turn with \
 one short line that asks them to pick it."""
-# With the scratch shell off, a chat with no folder has no shell, so no scratch folder can do the work.
-if SCRATCH_SHELL_ENABLED:
-    FOLDER_REQUEST_PROMPT += " Do not ask for a folder for work that the scratch folder can do."
+    # With the scratch shell off, a chat with no folder has no shell, so no scratch folder can do the work.
+    + (" Do not ask for a folder for work that the scratch folder can do." if SCRATCH_SHELL_ENABLED else "")
+)
 
 NO_FOLDER_SHELL_PROMPT = """\
 Commands: this chat has no shell until it has a folder of the user's. When \
