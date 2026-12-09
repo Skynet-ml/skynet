@@ -321,7 +321,11 @@ def test_agy_sign_in_after_a_late_refusal_starts_a_new_sign_in(tmp_path: Path) -
         assert refused[0].poll() is None
         cli_login.start_cli_login("antigravity", settings, url_wait=0.2)
         assert cli_login._logins["antigravity"][0] is not refused[0]
-        assert [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()].count(["acp"]) == 2
+        starts = 0
+        while starts < 2 and time.monotonic() < deadline:
+            time.sleep(0.02)
+            starts = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()].count(["acp"])
+        assert starts == 2
     finally:
         # The new sign-in replaced it in ``_logins``, so the fixture no longer stops it.
         cli_login._signal_group(refused[0], signal.SIGKILL)
