@@ -207,6 +207,7 @@
     "agent.status.tool_end": "Outil terminé.",
     "agent.status.tool_start": "L'agent appelle l'outil…",
     "agent.turn.not_found": "Tour de l'agent introuvable ou expiré.",
+    "chat.share.transfer_busy": "Le chat exécute un tour. Attendez qu'il se termine ou arrêtez-le, puis transférez à nouveau la propriété.",
     "analytics.other_bucket": "Autre",
     "auth.account_not_found": "Ce compte n'existe plus. Reconnectez-vous.",
     "auth.invalid_token": "Le jeton d'authentification est invalide ou expiré.",

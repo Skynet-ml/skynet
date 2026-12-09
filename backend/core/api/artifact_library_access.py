@@ -33,13 +33,15 @@ def get_active_link(session: Session, entry_id: str) -> ArtifactLibraryShareLink
         entry_id: Library entry to look up.
 
     Returns:
-        The active link row, or ``None``.
+        The newest active link row, or ``None``.
     """
     return session.scalars(
-        select(ArtifactLibraryShareLinkModel).where(
+        select(ArtifactLibraryShareLinkModel)
+        .where(
             ArtifactLibraryShareLinkModel.entry_id == entry_id,
             ArtifactLibraryShareLinkModel.revoked_at.is_(None),
         )
+        .order_by(ArtifactLibraryShareLinkModel.created_at.desc())
     ).first()
 
 

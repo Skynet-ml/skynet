@@ -222,6 +222,7 @@
     "agent.status.tool_start": "הסוכן מפעיל כלי…",
     "agent.status.tool_end": "הכלי סיים לפעול.",
     "agent.turn.not_found": "סבב הסוכן לא נמצא או שפג תוקפו.",
+    "chat.share.transfer_busy": "הצ'אט מריץ סבב כרגע. המתינו לסיומו או עצרו אותו, ואז העבירו את הבעלות שוב.",
     "wizard.column_roles_not_object": "column_roles חייב להיות אובייקט.",
     "wizard.setup_draft.too_large": "טיוטת ההגדרה גדולה מדי לשמירה, גם בלי הצ'אט שלה.",
     "wizard.setup_draft.locked": "חלון אחר עורך את ההגדרה הזו. כדי לערוך כאן, השתלטו על העריכה.",

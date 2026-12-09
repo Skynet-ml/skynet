@@ -754,8 +754,8 @@
       },
       {
         "rule": "invalid-argument-type",
-        "startColumn": 98,
-        "endColumn": 110,
+        "startColumn": 102,
+        "endColumn": 114,
         "lineCount": 1
       },
       {

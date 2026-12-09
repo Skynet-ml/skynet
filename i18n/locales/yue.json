@@ -178,6 +178,7 @@
     "agent.status.tool_end": "工具執行完成。",
     "agent.status.tool_start": "Agent 正在調用工具…",
     "agent.turn.not_found": "搵唔到 Agent 回合，或者已經過期。",
+    "chat.share.transfer_busy": "對話而家喺度執行緊一個回合。等佢完成或者停止佢，然後再轉移擁有權。",
     "analytics.other_bucket": "其他",
     "auth.account_not_found": "呢個帳戶已經唔存在。請重新登入。",
     "auth.invalid_token": "身份驗證權杖無效或已過期。",

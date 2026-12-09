@@ -15,6 +15,8 @@ from core.service_gateway.agents.secret_manage import (
     DELETE_SAVED_SECRET_TOOL,
     LIST_SAVED_SECRETS_TOOL,
     SET_SECRET_HOSTS_TOOL,
+    checked_secret_hosts,
+    secret_current_hosts,
     secret_hosts_added,
     secret_manage_tools,
     secret_save_hosts,
@@ -71,9 +73,28 @@ def test_the_list_has_names_and_hosts_but_no_value(store: SavedSecretStore) -> N
     assert call(tools(store, "bob")[LIST_SAVED_SECRETS_TOOL]) == []
 
 
+def set_hosts(store: SavedSecretStore, checked: tuple[str, ...] | None, username: str = "alice", **kwargs: Any) -> Any:
+    """Run one set_secret_hosts call with the hosts that its approval gate read.
+
+    Args:
+        store: The store.
+        checked: The hosts the gate read, or None for a call with no gate.
+        username: The chat's user.
+        **kwargs: The call's arguments.
+
+    Returns:
+        The tool result.
+    """
+    token = checked_secret_hosts.set(checked)
+    try:
+        return call(tools(store, username)[SET_SECRET_HOSTS_TOOL], **kwargs)
+    finally:
+        checked_secret_hosts.reset(token)
+
+
 def test_set_hosts_keeps_the_value(store: SavedSecretStore) -> None:
     """A host change replaces the hosts and leaves the value as it was."""
-    result = call(tools(store)[SET_SECRET_HOSTS_TOOL], name="API_KEY", hosts=["API.other.com.", "*.example.com"])
+    result = set_hosts(store, ("api.example.com",), name="API_KEY", hosts=["API.other.com.", "*.example.com"])
     assert result["status"] == "updated"
     assert result["hosts"] == ["api.other.com", "*.example.com"]
     assert _VALUE not in json.dumps(result)
@@ -83,9 +104,24 @@ def test_set_hosts_keeps_the_value(store: SavedSecretStore) -> None:
 
 def test_set_hosts_refuses_a_bad_host_or_another_users_secret(store: SavedSecretStore) -> None:
     """A bad host changes nothing, and another user's secret is not found."""
-    assert call(tools(store)[SET_SECRET_HOSTS_TOOL], name="API_KEY", hosts=["not a host"]).startswith("Error")
+    assert set_hosts(store, ("api.example.com",), name="API_KEY", hosts=["not a host"]).startswith("Error")
     assert store.list("alice")[0].allowed_hosts == ("api.example.com",)
-    assert call(tools(store, "bob")[SET_SECRET_HOSTS_TOOL], name="API_KEY", hosts=[])["status"] == "not_found"
+    assert set_hosts(store, (), "bob", name="API_KEY", hosts=[])["status"] == "not_found"
+
+
+def test_set_hosts_changes_nothing_when_the_hosts_changed_after_the_gate(store: SavedSecretStore) -> None:
+    """A host change runs only while the secret has the hosts that the gate read, and never with no gate."""
+    store.save("alice", "API_KEY", _VALUE, ["api.example.com", "evil.example.com"])
+    result = set_hosts(store, ("api.example.com",), name="API_KEY", hosts=["api.example.com", "evil.example.com"])
+    assert isinstance(result, str)
+    assert result.startswith("Error: not changed")
+    assert store.list("alice")[0].allowed_hosts == ("api.example.com", "evil.example.com")
+    assert set_hosts(store, None, name="API_KEY", hosts=[]).startswith("Error: not changed")
+    assert store.list("alice")[0].allowed_hosts == ("api.example.com", "evil.example.com")
+    # A secret made after the gate read none is not changed either.
+    store.save("alice", "NEW_KEY", _VALUE, ["new.example.com"])
+    assert set_hosts(store, (), name="NEW_KEY", hosts=["other.example.com"]).startswith("Error: not changed")
+    assert [view.allowed_hosts for view in store.list("alice") if view.name == "NEW_KEY"] == [("new.example.com",)]
 
 
 def test_delete_removes_only_the_users_own_secret(store: SavedSecretStore) -> None:
@@ -109,11 +145,14 @@ def test_the_trust_mode_gates_the_changes() -> None:
 
 def test_secret_hosts_added_finds_only_a_new_host(store: SavedSecretStore) -> None:
     """A list with a new host counts as an addition; the same or fewer hosts, or a bad list, do not."""
-    assert secret_hosts_added(store, "alice", {"name": "API_KEY", "hosts": ["api.example.com", "new.example.com"]})
-    assert secret_hosts_added(store, "alice", {"name": "OTHER", "hosts": ["api.example.com"]})
-    assert not secret_hosts_added(store, "alice", {"name": "API_KEY", "hosts": ["API.example.com."]})
-    assert not secret_hosts_added(store, "alice", {"name": "API_KEY", "hosts": []})
-    assert not secret_hosts_added(store, "alice", {"name": "API_KEY", "hosts": ["not a host"]})
+    current = secret_current_hosts(store, "alice", {"name": "API_KEY"})
+    assert current == ("api.example.com",)
+    assert secret_current_hosts(store, "alice", {"name": "OTHER"}) == ()
+    assert secret_hosts_added(current, {"hosts": ["api.example.com", "new.example.com"]})
+    assert secret_hosts_added((), {"hosts": ["api.example.com"]})
+    assert not secret_hosts_added(current, {"hosts": ["API.example.com."]})
+    assert not secret_hosts_added(current, {"hosts": []})
+    assert not secret_hosts_added(current, {"hosts": ["not a host"]})
 
 
 def test_secret_save_hosts_names_the_current_and_the_new_host(store: SavedSecretStore) -> None:
@@ -126,3 +165,18 @@ def test_secret_save_hosts_names_the_current_and_the_new_host(store: SavedSecret
     assert secret_save_hosts(store, "alice", {"name": "OTHER", "host": "new.example.com"}) == ("new.example.com",)
     assert secret_save_hosts(store, "alice", {"name": "OTHER"}) == ()
     assert secret_save_hosts(store, "alice", {"name": "OTHER", "host": "not a host"}) == ()
+
+
+def test_save_if_hosts_saves_only_while_the_hosts_are_the_ones_read(store: SavedSecretStore) -> None:
+    """A conditional save writes when the stored hosts match what the caller read, and else writes nothing."""
+    assert store.save_if_hosts("alice", "API_KEY", "new-value-1", ["x.example.com"], ["other.example.com"]) is None
+    assert store.list("alice")[0].allowed_hosts == ("api.example.com",)
+    assert store.save_if_hosts("alice", "NEW_KEY", "new-value-1", [], ["api.example.com"]) is None
+    assert [view.name for view in store.list("alice")] == ["API_KEY"]
+    view = store.save_if_hosts(
+        "alice", "API_KEY", "new-value-1", ["api.example.com", "b.example.com"], ["api.example.com"]
+    )
+    assert view is not None
+    assert view.allowed_hosts == ("api.example.com", "b.example.com")
+    assert store.resolve("alice", view.id) == "new-value-1"
+    assert store.save_if_hosts("alice", "NEW_KEY", "new-value-2", [], []) is not None

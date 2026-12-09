@@ -2944,6 +2944,7 @@
   "share.transfer.action": "Eigentum übertragen",
   "share.transfer.cancel": "Abbrechen",
   "share.transfer.confirm_body": "Eigentum an {name} übertragen? Du wirst zum Bearbeiter und verlierst die Eigentümerrechte.",
+  "share.transfer.chat_note": "Die Übertragung löscht die temporären Dateien des Chats und entfernt seine Verknüpfung mit einem Repository oder Ordner.",
   "share.transfer.confirm_cta": "Eigentum übertragen",
   "share.transfer.confirm_title": "Eigentum übertragen?",
   "share.transfer.success": "Eigentum an {name} übertragen",
