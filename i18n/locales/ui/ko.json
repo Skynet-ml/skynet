@@ -4085,6 +4085,7 @@
   "agent.tool.file.empty": "빈 파일",
   "agent.tool.file.lines": "{count, plural, other {#줄}}",
   "agent.tool.file.repeat": "이 답변에서 이미 읽음",
+  "agent.tool.file.from_line": "{line}번째 줄부터",
   "agent.tool.folder.editable": "변경 가능",
   "agent.tool.folder.empty": "빈 폴더",
   "agent.tool.folder.files": "{count, plural, other {파일 #개}}",

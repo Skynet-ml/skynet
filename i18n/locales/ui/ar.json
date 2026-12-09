@@ -4085,6 +4085,7 @@
   "agent.tool.file.empty": "ملف فارغ",
   "agent.tool.file.lines": "{count, plural, zero {لا أسطر} one {سطر واحد} two {سطران} few {# أسطر} many {# سطرًا} other {# سطر}}",
   "agent.tool.file.repeat": "تمت قراءته سابقًا في هذا الرد",
+  "agent.tool.file.from_line": "من السطر {line}",
   "agent.tool.folder.editable": "قابل للتعديل",
   "agent.tool.folder.empty": "مجلد فارغ",
   "agent.tool.folder.files": "{count, plural, zero {لا ملفات} one {ملف واحد} two {ملفان} few {# ملفات} many {# ملفًا} other {# ملف}}",

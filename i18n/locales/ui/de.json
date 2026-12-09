@@ -4085,6 +4085,7 @@
   "agent.tool.file.empty": "Leere Datei",
   "agent.tool.file.lines": "{count, plural, one {# Zeile} other {# Zeilen}}",
   "agent.tool.file.repeat": "Bereits früher in dieser Antwort gelesen",
+  "agent.tool.file.from_line": "ab Zeile {line}",
   "agent.tool.folder.editable": "änderbar",
   "agent.tool.folder.empty": "Leerer Ordner",
   "agent.tool.folder.files": "{count, plural, one {# Datei} other {# Dateien}}",

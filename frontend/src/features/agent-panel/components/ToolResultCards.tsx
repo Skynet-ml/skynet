@@ -370,10 +370,14 @@ export function WebPagesCard({ call }: { call: AgentToolCall }) {
   );
 }
 
-/** ``read_repo_file``: the path and its line count. Opens to the numbered lines. */
+/**
+ * ``read_repo_file``: the path, the start line of a part read (SKY-1180) and
+ * the line count. Opens to the numbered lines.
+ */
 export function RepoFileCard({ call }: { call: AgentToolCall }) {
   const view = useResult(call, numberedFile);
   const path = argText(call, "path") || call.reason?.trim() || "";
+  const startLine = Number(argText(call, "start_line"));
   const file = view?.kind === "file" ? view : null;
   return (
     <ResultStep
@@ -384,6 +388,9 @@ export function RepoFileCard({ call }: { call: AgentToolCall }) {
         <Detail
           parts={[
             path && <PathDetail path={path} />,
+            Number.isInteger(startLine) &&
+              startLine > 1 &&
+              formatMsg("agent.tool.file.from_line", { line: startLine }),
             file &&
               (file.lines.length
                 ? countText("agent.tool.file.lines", file.lines.length)

@@ -4085,6 +4085,7 @@
   "agent.tool.file.empty": "Порожній файл",
   "agent.tool.file.lines": "{count, plural, one {# рядок} few {# рядки} many {# рядків} other {# рядка}}",
   "agent.tool.file.repeat": "Уже прочитано раніше в цій відповіді",
+  "agent.tool.file.from_line": "з рядка {line}",
   "agent.tool.folder.editable": "можна змінювати",
   "agent.tool.folder.empty": "Порожня тека",
   "agent.tool.folder.files": "{count, plural, one {# файл} few {# файли} many {# файлів} other {# файлу}}",

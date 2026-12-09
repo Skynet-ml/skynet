@@ -4085,6 +4085,7 @@
   "agent.tool.file.empty": "فایل خالی",
   "agent.tool.file.lines": "{count, plural, one {# خط} other {# خط}}",
   "agent.tool.file.repeat": "پیش‌تر در همین پاسخ خوانده شد",
+  "agent.tool.file.from_line": "از خط {line}",
   "agent.tool.folder.editable": "قابل تغییر",
   "agent.tool.folder.empty": "پوشه خالی",
   "agent.tool.folder.files": "{count, plural, one {# فایل} other {# فایل}}",
