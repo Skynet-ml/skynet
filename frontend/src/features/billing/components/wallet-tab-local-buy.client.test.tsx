@@ -1,0 +1,397 @@
+/*
+ * node --test cannot load .tsx, so wallet-tab-local-buy.render.test.ts runs this file
+ * through jiti inside `npm run test:unit`. To run it by hand from frontend/:
+ * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
+ */
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://example.test/",
+  pretendToBeVisual: true,
+});
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  self: dom.window,
+  document: dom.window.document,
+  Window: dom.window.Window,
+  HTMLElement: dom.window.HTMLElement,
+  HTMLInputElement: dom.window.HTMLInputElement,
+  HTMLIFrameElement: dom.window.HTMLIFrameElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  Text: dom.window.Text,
+  Event: dom.window.Event,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  MouseEvent: dom.window.MouseEvent,
+  FocusEvent: dom.window.FocusEvent,
+  CustomEvent: dom.window.CustomEvent,
+  MutationObserver: dom.window.MutationObserver,
+  NodeFilter: dom.window.NodeFilter,
+  DocumentFragment: dom.window.DocumentFragment,
+  localStorage: dom.window.localStorage,
+  sessionStorage: dom.window.sessionStorage,
+  location: dom.window.location,
+  history: dom.window.history,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  IS_REACT_ACT_ENVIRONMENT: true,
+  // A Node BroadcastChannel with a listener keeps the process alive after the tests.
+  BroadcastChannel: undefined,
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+  IntersectionObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+});
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+dom.window.matchMedia = ((query: string) => ({
+  matches: false,
+  media: query,
+  addEventListener() {},
+  removeEventListener() {},
+  addListener() {},
+  removeListener() {},
+  onchange: null,
+  dispatchEvent: () => false,
+})) as never;
+Object.assign(globalThis, { matchMedia: dom.window.matchMedia });
+(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
+  buildActiveCatalog("en");
+(dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = {
+  apiUrl: "https://api.example.test",
+  localMode: true,
+};
+
+// A fake Stripe.js: loadStripe reuses window.Stripe, and the dialog asks it for the checkout page.
+let checkoutOptions: { clientSecret?: string; onComplete?: () => void } | null = null;
+let stripeRefuses = false;
+const fakeStripe = Object.assign(
+  () => ({
+    createEmbeddedCheckoutPage: async (options: typeof checkoutOptions) => {
+      if (stripeRefuses) throw new Error("refused");
+      checkoutOptions = options;
+      return { mount() {}, unmount() {}, destroy() {} };
+    },
+  }),
+  { version: "endive" },
+);
+(dom.window as unknown as { Stripe: unknown }).Stripe = fakeStripe;
+
+const opened: string[] = [];
+dom.window.open = ((url: string) => {
+  opened.push(url);
+  return null;
+}) as never;
+
+const calls: Array<{ path: string; method: string; body: unknown }> = [];
+let hostedCents = 1000;
+let hostedWalletStatus = 200;
+let checkoutStatus = 200;
+let checkoutCode = "billing.not_configured";
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+const wallet = (cents: number) => ({ balance_cents: cents, usage: [] });
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const path = new URL(String(input), "https://example.test").pathname;
+  const method = init?.method ?? "GET";
+  calls.push({ path, method, body: JSON.parse(String(init?.body ?? "null")) });
+  switch (path) {
+    case "/billing/wallet":
+      return json(wallet(1_000_000));
+    case "/local/hosted-link/status":
+      return json({ linked: true });
+    case "/local/hosted/billing/wallet":
+      return hostedWalletStatus === 200
+        ? json(wallet(hostedCents))
+        : json({ detail: "down" }, hostedWalletStatus);
+    case "/local/hosted/billing/profile":
+      return json({
+        available: true,
+        has_customer: false,
+        email: null,
+        name: null,
+        phone: null,
+        address: {
+          line1: null,
+          line2: null,
+          city: null,
+          state: null,
+          postal_code: null,
+          country: null,
+        },
+        payment_methods: [],
+      });
+    case "/local/hosted/billing/transactions":
+      return json({ available: true, entries: [] });
+    case "/local/hosted/billing/embedded-checkout":
+      return checkoutStatus === 200
+        ? json({ client_secret: "cs_local", publishable_key: "pk_test_local" })
+        : json({ code: checkoutCode, detail: "no form" }, checkoutStatus);
+    default:
+      return json({ detail: "not found" }, 404);
+  }
+}) as typeof fetch;
+
+const { createRoot } = await import("react-dom/client");
+const { SessionProvider } = await import("next-auth/react");
+const { ToastContainer } = await import("react-toastify");
+const { LocaleProvider } = await import("@/shared/providers");
+const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+const { msg } = await import("@/shared/lib/messages");
+const { BalanceProvider } = await import("../providers/balance-provider");
+const { WalletTab } = await import("./WalletTab");
+
+after(() => dom.window.close());
+
+/** Flush React work and let fetches settle, outside act for real timers. */
+async function settle(ms = 30) {
+  await new Promise((r) => setTimeout(r, ms));
+  await React.act(async () => {});
+}
+
+/** Poll until `check` holds or the time runs out. */
+async function waitFor(check: () => boolean, what: string, ms = 4000) {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) assert.fail(`timed out waiting for ${what}`);
+    await settle();
+  }
+}
+
+const count = (path: string, method = "GET") =>
+  calls.filter((c) => c.path === path && c.method === method).length;
+const dialog = () => document.querySelector('[role="dialog"]');
+const toastText = () => document.querySelector(".Toastify")?.textContent ?? "";
+
+/** Render the wallet tab in the Mac app, wait for the linked balance, then click Buy. */
+async function renderAndBuy() {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await React.act(async () =>
+    root.render(
+      <SessionProvider
+        session={{ user: { name: "Test User", email: "t@example.test" }, expires: "2099-01-01" }}
+        refetchOnWindowFocus={false}
+      >
+        <BalanceProvider>
+          <LocaleProvider initialLocale="en">
+            <TooltipProvider>
+              <WalletTab />
+              <ToastContainer />
+            </TooltipProvider>
+          </LocaleProvider>
+        </BalanceProvider>
+      </SessionProvider>,
+    ),
+  );
+  const buy = () =>
+    container.querySelector<HTMLButtonElement>('[data-telemetry="wallet-buy-credits"]');
+  await waitFor(() => buy() !== null, "the buy button");
+  calls.length = 0;
+  await React.act(async () => buy()!.click());
+  return {
+    container,
+    async cleanup() {
+      await React.act(async () => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+void test("a Mac buy asks the web account for the in-app form and opens it", async () => {
+  checkoutStatus = 200;
+  const startHref = dom.window.location.href;
+  const view = await renderAndBuy();
+  try {
+    await waitFor(() => dialog() !== null, "the checkout dialog");
+    assert.deepEqual(
+      calls.filter((c) => c.method === "POST"),
+      [
+        {
+          path: "/local/hosted/billing/embedded-checkout",
+          method: "POST",
+          body: { pack_id: "plus" },
+        },
+      ],
+    );
+    assert.equal(
+      calls.some((c) => c.path.endsWith("/billing/checkout")),
+      false,
+    );
+    assert.equal(dom.window.location.href, startHref);
+    assert.equal(opened.length, 0);
+    await waitFor(() => checkoutOptions?.clientSecret === "cs_local", "the Stripe checkout page");
+  } finally {
+    await view.cleanup();
+  }
+});
+
+void test("a finished payment closes the form, toasts, and polls the web wallet until it moves", async () => {
+  checkoutStatus = 200;
+  hostedCents = 1000;
+  checkoutOptions = null;
+  const view = await renderAndBuy();
+  try {
+    await waitFor(() => checkoutOptions?.onComplete !== undefined, "the Stripe checkout page");
+    calls.length = 0;
+    await React.act(async () => checkoutOptions!.onComplete!());
+    assert.equal(dialog() === null, true, "the dialog closes");
+    await waitFor(
+      () => toastText().includes(msg("billing.upgrade.success_toast")),
+      "the success toast",
+    );
+    // The first poll sees the old balance; the webhook lands before the next one.
+    await waitFor(() => count("/local/hosted/billing/wallet") >= 1, "the first hosted poll");
+    hostedCents = 3000;
+    await waitFor(() => view.container.textContent!.includes("$30.00"), "the new balance", 5000);
+    assert.ok(count("/local/hosted/billing/wallet") >= 2, "polls the web wallet again");
+  } finally {
+    await view.cleanup();
+  }
+});
+
+void test("a hosted API without the in-app form sends the buyer to web billing", async () => {
+  checkoutStatus = 503;
+  opened.length = 0;
+  const view = await renderAndBuy();
+  try {
+    await waitFor(() => opened.length > 0, "the web billing page");
+    assert.match(opened[0]!, /settings=billing/);
+    await settle();
+    assert.equal(dialog() === null, true, "no dialog");
+    assert.equal(toastText().includes(msg("billing.checkout.error")), false, "no error toast");
+  } finally {
+    await view.cleanup();
+    checkoutStatus = 200;
+  }
+});
+
+void test("an older hosted API with no in-app form route sends the buyer to web billing", async () => {
+  checkoutStatus = 404;
+  opened.length = 0;
+  const view = await renderAndBuy();
+  try {
+    await waitFor(() => opened.length > 0, "the web billing page");
+    assert.match(opened[0]!, /settings=billing/);
+    await settle();
+    assert.equal(dialog() === null, true, "no dialog");
+    assert.equal(toastText().includes(msg("billing.checkout.error")), false, "no error toast");
+  } finally {
+    await view.cleanup();
+    checkoutStatus = 200;
+  }
+});
+
+void test("an unreachable hosted API shows an error and opens no web page", async () => {
+  checkoutStatus = 503;
+  checkoutCode = "hosted_link.unreachable";
+  opened.length = 0;
+  const view = await renderAndBuy();
+  try {
+    await waitFor(() => toastText().includes(msg("billing.checkout.error")), "the error toast");
+    assert.deepEqual(opened, [], "no web billing page");
+    assert.equal(dialog() === null, true, "no dialog");
+  } finally {
+    await view.cleanup();
+    checkoutStatus = 200;
+    checkoutCode = "billing.not_configured";
+  }
+});
+
+void test("closing the form with Escape polls the wallet until the late credit shows", async () => {
+  checkoutStatus = 200;
+  hostedCents = 1000;
+  const view = await renderAndBuy();
+  try {
+    await waitFor(() => dialog() !== null, "the checkout dialog");
+    await settle();
+    calls.length = 0;
+    await React.act(async () => {
+      dialog()!.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+    assert.equal(dialog() === null, true, "the dialog closes");
+    await waitFor(() => count("/local/hosted/billing/wallet") >= 1, "the first hosted poll");
+    // The webhook of a payment that finished as the form closed lands after the first read.
+    hostedCents = 4000;
+    await waitFor(() => view.container.textContent!.includes("$40.00"), "the late credit", 5000);
+  } finally {
+    await view.cleanup();
+  }
+});
+
+void test("a failed wallet read while the form is open keeps the form", async () => {
+  checkoutStatus = 200;
+  checkoutOptions = null;
+  const view = await renderAndBuy();
+  try {
+    await waitFor(() => checkoutOptions?.clientSecret === "cs_local", "the Stripe checkout page");
+    calls.length = 0;
+    hostedWalletStatus = 500;
+    // Coming back to the window reads the web wallet again.
+    await React.act(async () => {
+      dom.window.dispatchEvent(new dom.window.Event("focus"));
+    });
+    await waitFor(() => count("/local/hosted/billing/wallet") >= 1, "the refocus read");
+    await settle(100);
+    assert.equal(dialog() !== null, true, "the form stays open");
+  } finally {
+    hostedWalletStatus = 200;
+    await view.cleanup();
+  }
+});
+
+void test("a form that Stripe refuses closes with an error and does not poll the wallet", async () => {
+  checkoutStatus = 200;
+  stripeRefuses = true;
+  const view = await renderAndBuy();
+  try {
+    await waitFor(() => toastText().includes(msg("billing.checkout.error")), "the error toast");
+    assert.equal(dialog() === null, true, "the dialog closes");
+    calls.length = 0;
+    await settle(1500);
+    assert.equal(count("/local/hosted/billing/wallet"), 0, "no wallet poll");
+  } finally {
+    stripeRefuses = false;
+    await view.cleanup();
+  }
+});
+
+// Last: with no baseline the poll runs its whole budget, after this test ends.
+void test("a payment after a failed wallet read keeps polling until the credit shows", async () => {
+  checkoutStatus = 200;
+  hostedCents = 1000;
+  checkoutOptions = null;
+  const view = await renderAndBuy();
+  try {
+    await waitFor(() => checkoutOptions?.onComplete !== undefined, "the Stripe checkout page");
+    hostedWalletStatus = 500;
+    await React.act(async () => {
+      dom.window.dispatchEvent(new dom.window.Event("focus"));
+    });
+    await waitFor(() => !view.container.textContent!.includes("$10.00"), "the wallet to go away");
+    hostedWalletStatus = 200;
+    calls.length = 0;
+    await React.act(async () => checkoutOptions!.onComplete!());
+    // The first poll sees the old balance; the webhook lands before the next one.
+    await waitFor(() => count("/local/hosted/billing/wallet") >= 1, "the first hosted poll");
+    hostedCents = 5000;
+    await waitFor(() => view.container.textContent!.includes("$50.00"), "the new balance", 5000);
+  } finally {
+    hostedWalletStatus = 200;
+    await view.cleanup();
+  }
+});

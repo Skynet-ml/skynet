@@ -212,38 +212,48 @@ export function BalanceProvider({ children }: { children: React.ReactNode }) {
   // return we poll the wallet (without toggling `loading`, to avoid wiping the
   // prior balance) until it changes or a short budget elapses. The chip reads
   // `syncing` and shimmers over the prior balance instead of flashing a zero.
-  const beginSync = React.useCallback(
-    () => {
-      setSyncing(true);
-      let attempt = 0;
-      const baseline = wallet.balanceCents;
-      const poll = () => {
-        attempt += 1;
-        void getWallet()
-          .then((r) => {
+  const beginSync = React.useCallback(() => {
+    setSyncing(true);
+    let attempt = 0;
+    // The Mac app buys on the linked account, so it waits for that wallet, not the local one.
+    const baseline = local
+      ? hosted.kind === "hosted"
+        ? hosted.wallet.balanceCents
+        : null
+      : wallet.balanceCents;
+    const read = local
+      ? baseline === null
+        ? // No hosted balance was on screen, so nothing tells when the credit lands:
+          // show each read and poll until the budget ends.
+          () => readHosted(true).then(() => false)
+        : () => getLocalHostedWallet().then((r) => r.balance_cents !== baseline)
+      : () =>
+          getWallet().then((r) => {
             setWallet((prev) => applyWalletResponse(prev, r));
             setAvailable(true);
             setLoadError(false);
             return r.balance_cents !== baseline;
-          })
-          .catch(() => {
-            setLoadError(true);
-            return false;
-          })
-          .then((landed) => {
-            // Stop once the webhook's effect is visible, or after ~12s of polling
-            // so the shimmer is never permanent if nothing changes (e.g. cancel).
-            if (landed || attempt >= 8) {
-              setSyncing(false);
-              return;
-            }
-            window.setTimeout(poll, 1500);
           });
-      };
-      poll();
-    },
-    [wallet.balanceCents],
-  );
+    const poll = () => {
+      attempt += 1;
+      void read()
+        .catch(() => {
+          if (!local) setLoadError(true);
+          return false;
+        })
+        .then((landed) => {
+          // Stop once the webhook's effect is visible, or after ~12s of polling
+          // so the shimmer is never permanent if nothing changes (e.g. cancel).
+          if (landed || attempt >= 8) {
+            if (local) void readHosted(true).finally(() => setSyncing(false));
+            else setSyncing(false);
+            return;
+          }
+          window.setTimeout(poll, 1500);
+        });
+    };
+    poll();
+  }, [local, hosted, wallet.balanceCents, readHosted]);
 
   // Stripe Checkout returns to `/?billing=success|cancel` (there is no
   // standalone add-funds page). On success, toast and enter the syncing

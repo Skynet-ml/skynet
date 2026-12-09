@@ -29,7 +29,9 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, inspect
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
+from core.api.auth import AuthenticatedUser, get_authenticated_user
 from core.api.errors import DomainError
 from core.api.routers.billing import create_billing_router
 from core.billing.pricing import ModelUsage, cents_for_usage
@@ -1021,6 +1023,65 @@ def test_custom_checkout_builds_ad_hoc_price_and_metadata(engine: object, config
     assert "payment_method_types" not in captured
 
 
+def test_embedded_checkout_returns_client_secret_without_return_urls(engine: object, configured: None) -> None:
+    """An embedded top-up has no redirect, and keeps the metadata the webhook credits from."""
+    _seed_customer(engine, "u@x.com")
+    service = StripeBillingService(engine=engine)
+    captured: dict[str, object] = {}
+
+    def _create(**kwargs: object) -> object:
+        """Record the session arguments and return an embedded session."""
+        captured.update(kwargs)
+        return type("Obj", (), {"url": None, "client_secret": "cs_123_secret_abc"})()
+
+    with patch("stripe.checkout.Session.create", side_effect=_create):
+        secret = service.create_custom_checkout("u@x.com", 1234, embedded=True)
+    assert secret == "cs_123_secret_abc"
+    assert captured["ui_mode"] == "embedded"
+    assert captured["redirect_on_completion"] == "never"
+    assert "success_url" not in captured
+    assert "cancel_url" not in captured
+    metadata = captured["metadata"]
+    assert isinstance(metadata, dict)
+    assert metadata["cents"] == "1234"
+    assert metadata["username"] == "u@x.com"
+    # A link token alone must not reach the account's saved cards.
+    assert "customer" not in captured
+    assert "saved_payment_method_options" not in captured
+    assert captured["customer_email"] == "u@x.com"
+    assert "customer_update" not in captured
+
+
+def test_embedded_pack_checkout_keeps_pack_metadata(
+    engine: object, configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An embedded pack purchase returns a client secret and credits the pack the webhook reads."""
+    monkeypatch.setattr(settings, "stripe_price_pack_starter", "price_starter")
+    _seed_customer(engine, "u@x.com")
+    service = StripeBillingService(engine=engine)
+    captured: dict[str, object] = {}
+
+    def _create(**kwargs: object) -> object:
+        """Record the session arguments and return an embedded session."""
+        captured.update(kwargs)
+        return type("Obj", (), {"url": None, "client_secret": "cs_pack_secret"})()
+
+    with patch("stripe.checkout.Session.create", side_effect=_create):
+        secret = service.create_pack_checkout("u@x.com", "starter", embedded=True)
+    assert secret == "cs_pack_secret"
+    assert captured["ui_mode"] == "embedded"
+    metadata = captured["metadata"]
+    assert isinstance(metadata, dict)
+    assert metadata["pack_id"] == "starter"
+    assert metadata["cents"] == "500"
+    assert metadata["username"] == "u@x.com"
+    line_items = captured["line_items"]
+    assert isinstance(line_items, list)
+    assert line_items[0] == {"price": "price_starter", "quantity": 1}
+    assert "customer" not in captured
+    assert "customer_update" not in captured
+
+
 def test_billing_profile_is_empty_without_stripe_customer(engine: object, configured: None) -> None:
     """Opening Billing for a customerless account does not provision Stripe state."""
     service = StripeBillingService(engine=engine)
@@ -1101,10 +1162,43 @@ def test_transactions_map_invoice_and_refund_status(engine: object, configured: 
     assert entry.currency == "USD"
     assert entry.cents == 500
     assert entry.document_url == "https://invoice"
-    kwargs = list_sessions.call_args.kwargs
+    kwargs = list_sessions.call_args_list[0].kwargs
     assert kwargs["customer"] == "cus_u@x.com"
     assert kwargs["status"] == "complete"
     assert kwargs["expand"] == ["data.payment_intent.latest_charge", "data.invoice"]
+
+
+def test_transactions_include_guest_checkouts_this_account_started(engine: object, configured: None) -> None:
+    """Mac app purchases have no Stripe customer; history finds them by email and keeps only this account's."""
+    service = StripeBillingService(engine=engine)
+
+    def _checkout(session_id: str, day: int, owner: str) -> dict[str, object]:
+        """Build a completed checkout session that `owner` started on day `day` of August 2026."""
+        return {
+            "id": session_id,
+            "created": int(datetime(2026, 8, day, tzinfo=UTC).timestamp()),
+            "amount_total": 1000,
+            "currency": "usd",
+            "payment_status": "paid",
+            "metadata": {"username": owner, "cents": "1000", "pack_id": "custom"},
+            "payment_intent": {"latest_charge": {}},
+            "invoice": {},
+        }
+
+    guests = [
+        _checkout("cs_old", 2, "U@x.com"),
+        _checkout("cs_other", 3, "other@x.com"),
+        _checkout("cs_new", 5, "u@x.com"),
+    ]
+    with patch("stripe.checkout.Session.list", return_value={"data": guests}) as list_sessions:
+        snapshot = service.get_transactions(
+            "u@x.com", datetime(2026, 7, 1, tzinfo=UTC), datetime(2026, 9, 1, tzinfo=UTC)
+        )
+    assert snapshot.available is True
+    assert [entry.id for entry in snapshot.entries] == ["cs_new", "cs_old"]
+    (call,) = list_sessions.call_args_list
+    assert call.kwargs["customer_details"] == {"email": "u@x.com"}
+    assert "customer" not in call.kwargs
 
 
 def test_payment_method_portal_deep_links_and_returns_to_billing(
@@ -1578,6 +1672,32 @@ def test_retired_checkout_route_and_wallet_plan_are_absent(engine: object, monke
     with TestClient(app) as client:
         assert client.post("/billing/subscription/checkout").status_code == 404
     assert not hasattr(StripeBillingService, "create_subscription_checkout")
+
+
+def test_embedded_checkout_route_needs_publishable_key(configured: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answer 503 without a publishable key, and return the form's secret and key with one.
+
+    Args:
+        configured: Fake Stripe key fixture.
+        monkeypatch: Sets the publishable key.
+    """
+    # TestClient serves on another thread, so the in-memory database must share one connection.
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    _seed_customer(engine, "u@x.com")
+    app = FastAPI()
+    app.include_router(create_billing_router(job_store=SimpleNamespace(engine=engine)))
+    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser("u@x.com", "user", ())
+    session = type("Obj", (), {"url": None, "client_secret": "cs_1_secret_x"})()
+    with TestClient(app) as client, patch("stripe.checkout.Session.create", return_value=session):
+        monkeypatch.setattr(settings, "stripe_publishable_key", "")
+        missing = client.post("/billing/embedded-checkout", json={"cents": 1000})
+        assert missing.status_code == 503
+        monkeypatch.setattr(settings, "stripe_publishable_key", "pk_test_1")
+        response = client.post("/billing/embedded-checkout", json={"cents": 1000})
+        assert response.status_code == 200
+        assert response.json() == {"client_secret": "cs_1_secret_x", "publishable_key": "pk_test_1"}
+        assert client.post("/billing/embedded-checkout", json={}).status_code == 400
 
 
 def test_provisioning_keeps_only_prepaid_prices(configured: None, capsys: pytest.CaptureFixture[str]) -> None:
