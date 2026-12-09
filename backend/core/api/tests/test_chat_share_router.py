@@ -1363,6 +1363,42 @@ async def test_the_last_turn_to_end_decides_the_question(monkeypatch: pytest.Mon
     assert await chat.transfer() == 409
 
 
+async def _failed_turn(release: asyncio.Event) -> AsyncIterator[dict[str, Any]]:
+    """Fail at once with no reply, then wait.
+
+    Args:
+        release: Set to end the turn.
+
+    Yields:
+        The turn's events.
+    """
+    yield {"event": "error", "data": {"message": "failed"}}
+    await release.wait()
+
+
+async def test_a_turn_that_saves_no_reply_keeps_the_question(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A question stays when the turn that ends after it saved no message: the asking reply is still last.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.setattr(agent_mod, "ACTIVITY_BEAT_SECONDS", 0.02)
+    chat = _Overlap(monkeypatch)
+    ask, failed_end = asyncio.Event(), asyncio.Event()
+    asking = chat.turn(_long_turn(ask), await chat.claim())
+    assert (await anext(asking))["event"] == "conversation_meta"
+    assert (await anext(asking))["event"] == "tool_start"
+    failed = chat.turn(_failed_turn(failed_end), await chat.claim())
+    assert (await anext(failed))["event"] == "conversation_meta"
+    assert (await anext(failed))["event"] == "error"
+    ask.set()
+    assert [event async for event in asking][-1]["event"] == "done"
+    failed_end.set()
+    assert not [event async for event in failed]
+    assert (await chat.activity())[0] == "question"
+    assert await chat.transfer() == 409
+
+
 def test_a_transfer_stops_only_the_previous_owners_runner(monkeypatch: pytest.MonkeyPatch) -> None:
     """The transfer names the previous owner, so the stop leaves a runner the new owner already made.
 
