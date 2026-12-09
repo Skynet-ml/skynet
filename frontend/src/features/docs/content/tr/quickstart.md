@@ -79,7 +79,7 @@ Ardından kontrolü çalıştırın. Kontrol, kurulumunuzu, `[run]` giriş nokta
 
 ## 6. Başlatın ve izleyin
 
-Özet ekranında "Çalıştırmaya hazır" yazar. Sekmeleri Genel, Veri, Modeller, Bütçe ve Ödül'dür. Kurulumu kontrol edin, ardından optimizasyonu başlatın.
+Özet ekranında "Çalıştırmaya hazır" yazar. Sekmeleri Genel, Modeller ve Bütçe'dir. Kurulumu kontrol edin, ardından optimizasyonu başlatın.
 
 Çalıştırmayı izlemek için optimizasyonlar listenizden açın. Skynet her adayı yeni deponuzda kendi dalına gönderir. `skynet/best` dalı her zaman en iyi sürümü gösterir. Puanları ve kazanan sürümü anlamak için [Sonuçlar](/docs/guides/results) sayfasını okuyun.
 

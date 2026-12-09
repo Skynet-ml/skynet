@@ -115,7 +115,7 @@ Puedes volver a ejecutar la optimización de forma programada después de que te
 
 ### Listo para ejecutar
 
-La última pantalla muestra un resumen en cinco pestañas: **General**, **Datos**, **Modelos**, **Presupuesto** y **Recompensa**. Revisa la configuración y luego inicia la optimización.
+La última pantalla muestra un resumen en tres pestañas: **General**, **Modelos** y **Presupuesto**. Revisa la configuración y luego inicia la optimización.
 
 El resumen también muestra la visibilidad de la ejecución. Las ejecuciones nuevas son públicas por defecto. Cámbiala más tarde en el cuadro de diálogo **Compartir y privacidad** de la página de la ejecución. Lee [Compartir y publicar](/docs/guides/sharing).
 
