@@ -465,6 +465,17 @@ def test_file_write_replaces_a_hard_link_and_keeps_its_target(tmp_path: Path) ->
     assert sorted(p.name for p in (workspace / "attachments" / "m1").iterdir()) == ["a.txt"]
 
 
+def _stop_and_wait(conversation_id: str) -> None:
+    """Stop a chat's runner and wait for the close.
+
+    Args:
+        conversation_id: The chat.
+    """
+    stopping = module.stop_chat_runner(conversation_id)
+    assert stopping is not None
+    stopping.join(timeout=10)
+
+
 def test_stop_chat_runner_deletes_a_mac_workspace_with_no_runner(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -474,7 +485,7 @@ def test_stop_chat_runner_deletes_a_mac_workspace_with_no_runner(
     folder = module.local_workspace("chat-1") / "attachments" / "m1"
     folder.mkdir(parents=True)
     (folder / "a.txt").write_bytes(b"a")
-    module.stop_chat_runner("chat-1").join(timeout=10)
+    _stop_and_wait("chat-1")
     assert not module.local_workspace("chat-1").exists()
 
 
@@ -512,13 +523,35 @@ def test_a_runner_made_for_another_owner_is_replaced(monkeypatch: pytest.MonkeyP
     assert module._RUNNERS["chat-1"] is new
 
 
+def test_a_transfer_stop_keeps_the_new_owners_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that a stop for the old owner leaves a runner that the new owner's turn already made."""
+    monkeypatch.setattr(module.settings, "local_mode", False)
+    monkeypatch.setattr(module, "_RUNNERS", {})
+    monkeypatch.setattr(module, "_RUNNERS_USED", {})
+    monkeypatch.setattr(module, "_RUNNER_OWNERS", {})
+    new = module.chat_runner(None, "bob", "chat-1")
+    assert module.stop_chat_runner("chat-1", "alice") is None
+    assert module._RUNNERS["chat-1"] is new
+    assert module._RUNNER_OWNERS["chat-1"] == "bob"
+    boxes: list[FakeBox] = []
+    old = make_runner([], boxes, Clock())
+    old.exec_command("true")
+    module._RUNNERS["chat-1"] = old
+    module._RUNNER_OWNERS["chat-1"] = "alice"
+    stopping = module.stop_chat_runner("chat-1", "alice")
+    assert stopping is not None
+    stopping.join(timeout=10)
+    assert "chat-1" not in module._RUNNERS
+    assert boxes[0].stopped
+
+
 def test_stop_chat_runner_closes_the_box(monkeypatch: pytest.MonkeyPatch) -> None:
     """Check that stopping a chat's runner stops its box and forgets it."""
     boxes: list[FakeBox] = []
     runner = make_runner([], boxes, Clock())
     runner.exec_command("true")
     monkeypatch.setitem(module._RUNNERS, "chat-1", runner)
-    module.stop_chat_runner("chat-1").join(timeout=10)
+    _stop_and_wait("chat-1")
     assert "chat-1" not in module._RUNNERS
     assert boxes[0].stopped
 
@@ -530,7 +563,7 @@ def test_a_chat_deleted_mid_turn_still_charges_the_turn(monkeypatch: pytest.Monk
     runner.exec_command("true")
     clock.now = 600
     monkeypatch.setitem(module._RUNNERS, "chat-1", runner)
-    module.stop_chat_runner("chat-1").join(timeout=10)
+    _stop_and_wait("chat-1")
     clock.now = 900
     assert runner.take_charge_cents() == _cents(600)
     assert runner.take_charge_cents() == 0

@@ -501,7 +501,9 @@ def test_two_chats_hold_two_copies_at_the_same_time(state_dir: Path, source: Pat
 def test_deleting_a_chat_deletes_its_folder_copy(state_dir: Path, source: Path) -> None:
     """The chat delete path closes the copy with the chat's other sandbox state."""
     workspace, _ = open_workspace("chat1", source)
-    stop_chat_runner("chat1").join(10)
+    stopping = stop_chat_runner("chat1")
+    assert stopping is not None
+    stopping.join(10)
     assert workspace.closed
     assert live_workspace("chat1") is None
     assert not session_folder("chat1").exists()
