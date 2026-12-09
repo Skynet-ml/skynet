@@ -126,3 +126,18 @@ def test_secret_save_hosts_names_the_current_and_the_new_host(store: SavedSecret
     assert secret_save_hosts(store, "alice", {"name": "OTHER", "host": "new.example.com"}) == ("new.example.com",)
     assert secret_save_hosts(store, "alice", {"name": "OTHER"}) == ()
     assert secret_save_hosts(store, "alice", {"name": "OTHER", "host": "not a host"}) == ()
+
+
+def test_save_if_hosts_saves_only_while_the_hosts_are_the_ones_read(store: SavedSecretStore) -> None:
+    """A conditional save writes when the stored hosts match what the caller read, and else writes nothing."""
+    assert store.save_if_hosts("alice", "API_KEY", "new-value-1", ["x.example.com"], ["other.example.com"]) is None
+    assert store.list("alice")[0].allowed_hosts == ("api.example.com",)
+    assert store.save_if_hosts("alice", "NEW_KEY", "new-value-1", [], ["api.example.com"]) is None
+    assert [view.name for view in store.list("alice")] == ["API_KEY"]
+    view = store.save_if_hosts(
+        "alice", "API_KEY", "new-value-1", ["api.example.com", "b.example.com"], ["api.example.com"]
+    )
+    assert view is not None
+    assert view.allowed_hosts == ("api.example.com", "b.example.com")
+    assert store.resolve("alice", view.id) == "new-value-1"
+    assert store.save_if_hosts("alice", "NEW_KEY", "new-value-2", [], []) is not None

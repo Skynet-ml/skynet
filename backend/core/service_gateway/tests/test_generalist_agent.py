@@ -2276,6 +2276,41 @@ async def test_a_chat_rule_does_not_cover_the_host_shell() -> None:
         assert pending["chat_rule"] is False
 
 
+async def test_auto_safe_with_no_review_asks_for_host_commands_and_secret_changes() -> None:
+    """With no auto-review (the Mac app, BYOK), Auto-safe asks for a Mac command or a secret change.
+
+    The Mac host shell adds exec_command and write_stdin for its turn. A web
+    chat's sandboxed command still runs with no card, and a turn with a review
+    sends these tools to the review.
+    """
+    calls: dict[str, dict[str, Any]] = {
+        "exec_command": {"cmd": "ls"},
+        "write_stdin": {"session_id": 1, "chars": "y"},
+        "save_secret_from_command": {"name": "K", "command": "op read x"},
+        "delete_saved_secret": {"name": "K"},
+        "set_secret_hosts": {"name": "K", "hosts": []},
+    }
+    web = _TurnAuthoringFlag()
+    assert await _pending_or_result("exec_command", "auto_safe", web, cmd="ls") == "ran"
+    for name, kwargs in calls.items():
+        flag = _TurnAuthoringFlag()
+        # As the turn sets them for a Mac chat with a host shell and the saved-secret tools.
+        flag.no_chat_rule |= {"exec_command", "write_stdin"}
+        flag.ask_without_review |= {"exec_command", "write_stdin"}
+        flag.secret_save_hosts = lambda _arguments: ()
+        flag.secret_hosts_added = lambda _arguments: False
+        assert flag.auto_review is None
+        pending = await _pending_or_result(name, "auto_safe", flag, **kwargs)
+        assert isinstance(pending, dict), name
+        assert pending["tool"] == name
+        assert "auto_review" not in pending
+        assert await _pending_or_result(name, "yolo", flag, **kwargs) == "ran"
+        reviewer = _CountingReviewer()
+        flag.auto_review = cast(Any, reviewer)
+        assert isinstance(await _pending_or_result(name, "auto_safe", flag, **kwargs), dict)
+        assert reviewer.reviewed == [name]
+
+
 async def test_set_secret_hosts_asks_in_yolo_only_when_it_adds_a_host() -> None:
     """A new host for a saved secret needs the user in every mode; removing hosts stays automatic."""
     flag = _TurnAuthoringFlag()

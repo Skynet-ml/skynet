@@ -327,7 +327,7 @@ _SAFE_MUTATIONS: frozenset[str] = frozenset(
 # The scratch writes ask too: a later folder pick copies the scratch files into the user's project.
 # ``set_environment`` changes the chat's stored environment, as ``update_wizard_state`` changes the setup's.
 # ``save_secret_from_command`` runs a Mac command too, and saves its output as a secret.
-# Deleting or re-hosting a saved secret asks in Ask mode and goes to Auto-review, not to a prompt.
+# Deleting or re-hosting a saved secret asks in Ask mode and goes to the auto-review in Auto-safe.
 SET_ENVIRONMENT_TOOL = "set_environment"
 _ASK_FILE_TOOLS: frozenset[str] = frozenset(
     {
@@ -342,6 +342,12 @@ _ASK_FILE_TOOLS: frozenset[str] = frozenset(
         DELETE_SAVED_SECRET_TOOL,
         SET_SECRET_HOSTS_TOOL,
     }
+)
+# Auto-safe runs these only after the auto-review allows them. A turn with no review (BYOK, CLI or the
+# Mac app) asks for them instead: a saved secret's change cannot be undone. A Mac host shell adds its
+# own command tools for its turn (``_TurnAuthoringFlag.ask_without_review``).
+_ASK_WITHOUT_REVIEW_TOOLS: frozenset[str] = frozenset(
+    {SAVE_SECRET_FROM_COMMAND_TOOL, DELETE_SAVED_SECRET_TOOL, SET_SECRET_HOSTS_TOOL}
 )
 
 # "Allow for this chat" never covers these (SKY-706). Each call starts a paid
@@ -711,6 +717,8 @@ class _TurnAuthoringFlag:
         self.auto_review: AutoReviewer | None = None
         # Tools that no chat rule covers this turn: a Mac host command runs outside any sandbox box.
         self.no_chat_rule: set[str] = set()
+        # Tools that Auto-safe asks for when ``auto_review`` is ``None``, instead of running them unreviewed.
+        self.ask_without_review: set[str] = set(_ASK_WITHOUT_REVIEW_TOOLS)
         # Tells whether a ``set_secret_hosts`` call adds a host; such a call asks in every trust mode.
         self.secret_hosts_added: Callable[[dict[str, Any]], bool] | None = None
         # Names the hosts a ``save_secret_from_command`` call sends its value to; any host asks in every trust mode.
@@ -1092,6 +1100,12 @@ class _ApprovalGatedTool:
                 or bool(save_hosts)
                 or await self._adds_secret_host(kwargs)
                 or self._needs_approval(self._tool_name, self._trust_mode)
+                # With no auto-review, Auto-safe must not run a Mac command or a secret change unchecked.
+                or (
+                    self._trust_mode == "auto_safe"
+                    and self._authoring_flag.auto_review is None
+                    and self._tool_name in self._authoring_flag.ask_without_review
+                )
             )
             denied = False
             # A chat rule is the user's own choice, so it also skips the auto-review.
@@ -5093,12 +5107,15 @@ async def _drive_generalist_agent(
             # One "allow for this chat" must not run every later command on the Mac with no prompt.
             authoring_flag.no_chat_rule |= {EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL}
             authoring_flag.chat_allowed -= authoring_flag.no_chat_rule
+            authoring_flag.ask_without_review |= {EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL}
             store = SavedSecretStore(target.engine)
             host_tools = [
                 *host_shell_tools(host, write_files if file_tools else None, scratch_root),
                 save_secret_tool(
                     host,
-                    lambda name, value, hosts: store.save(target.username, name, value, hosts),
+                    lambda name, value, hosts, current: (
+                        store.save_if_hosts(target.username, name, value, hosts, current) is not None
+                    ),
                     lambda name: next(
                         (view.allowed_hosts for view in store.list(target.username) if view.name == name), ()
                     ),

@@ -2,8 +2,9 @@
 
 ``list_saved_secrets`` reads names and hosts. ``delete_saved_secret`` and
 ``set_secret_hosts`` change the account, so the approval gate guards them by
-trust mode: Ask mode asks, Auto-review judges the call, and Yolo runs it. A
-``set_secret_hosts`` call that adds a host asks in every trust mode
+trust mode: Ask mode asks, Auto-review judges the call (and asks when the
+turn has no review), and Yolo runs it. A ``set_secret_hosts`` call that
+adds a host asks in every trust mode
 (:func:`secret_hosts_added`): a new host can receive the secret. A
 ``save_secret_from_command`` call that sends its value to any host asks in
 every trust mode too (:func:`secret_save_hosts`). No tool here reads or returns a value; to change a value the agent uses

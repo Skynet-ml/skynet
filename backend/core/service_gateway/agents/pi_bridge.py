@@ -464,6 +464,12 @@ class _BridgeApp:
                 # A dropped stream must not leave the metered model call running.
                 if pending is not None and not pending.done():
                     pending.cancel()
+                    # aclose() fails while an __anext__ still runs, so the cancel must finish first.
+                    await asyncio.wait({pending})
+                # A stream dropped between chunks leaves the handler suspended; aclose() runs its cleanup.
+                aclose = getattr(chunks, "aclose", None)
+                if aclose is not None:
+                    await aclose()
             yield b"data: [DONE]\n\n"
 
         return StreamingResponse(stream(), media_type="text/event-stream")

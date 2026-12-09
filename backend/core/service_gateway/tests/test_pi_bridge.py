@@ -9,11 +9,12 @@ import stat
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import anyio
 import httpx
 import pytest
+from starlette.requests import Request
 
 from core.api.routers.artifacts import ArtifactCreateRequest, ArtifactRewriteRequest, ArtifactUpdateRequest
 from core.service_gateway.agents import generalist, pi_bridge
@@ -290,6 +291,49 @@ async def test_dropped_model_stream_cancels_the_waiting_model_call(monkeypatch: 
     await pi_bridge.asyncio.gather(request, return_exceptions=True)
     await client.aclose()
     await pi_bridge.asyncio.wait_for(cancelled.wait(), timeout=5)
+
+
+async def test_a_stream_dropped_between_chunks_closes_the_model_call() -> None:
+    """A response stream closed after a chunk closes the handler's stream at once, so its cleanup runs."""
+    closed = pi_bridge.asyncio.Event()
+
+    class _Two(_Handlers):
+        """Handlers whose model call sends two chunks and records its cleanup."""
+
+        async def complete(self, body: dict[str, Any]) -> AsyncIterator[str]:
+            """Send two chunks.
+
+            Args:
+                body: Pi's request.
+
+            Yields:
+                Stream chunks.
+            """
+            try:
+                yield "one"
+                yield "two"
+            finally:
+                closed.set()
+
+    async def receive() -> dict[str, Any]:
+        """Return the request body in one message.
+
+        Returns:
+            The ASGI message.
+        """
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "headers": [(b"authorization", f"Bearer {_TOKEN}".encode())],
+    }
+    response = await _BridgeApp(_Two(), _TOKEN)._complete(Request(scope, receive))
+    stream = cast(Any, response).body_iterator
+    assert await anext(stream) == b"data: one\n\n"
+    await stream.aclose()
+    assert closed.is_set()
 
 
 async def test_server_shutdown_cancels_running_tool_calls() -> None:
