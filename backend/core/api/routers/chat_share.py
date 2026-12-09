@@ -29,13 +29,14 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session, defer
 
 from ...service_gateway.agents.attachment_sandbox import rewrite_paths
 from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
+    AgentScratchFileModel,
     ChatMediaModel,
     ChatShareGrantModel,
     ChatShareLinkModel,
@@ -192,6 +193,11 @@ def create_chat_share_router(*, job_store) -> APIRouter:
         Returns:
             The active :class:`ChatShareLinkModel`.
         """
+        # Lock the chat row first, so two concurrent calls (a double click)
+        # cannot both see no link and mint two active links.
+        session.execute(
+            select(AgentConversationModel.id).where(AgentConversationModel.id == conversation_id).with_for_update()
+        )
         link = get_active_link(session, conversation_id)
         if link is None:
             link = ChatShareLinkModel(
@@ -402,6 +408,9 @@ def create_chat_share_router(*, job_store) -> APIRouter:
 
         The chat's ``username`` moves to the new owner, the previous owner
         becomes an ``editor`` grant, and the new owner's grant is dropped.
+        The previous owner's environment stays private: the transfer clears
+        the repository or local-folder binding and the pane tabs, and deletes
+        the chat's scratch files.
 
         Args:
             conversation_id: Chat whose ownership moves.
@@ -427,6 +436,16 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             if row is None:
                 raise DomainError("agent.conversation.not_found", status=404)
             row.username = new_owner
+            # The binding, the tabs and the scratch files are the old owner's
+            # environment; the new owner's next turn must not load them.
+            row.repo_provider = None
+            row.repository = None
+            row.repo_path = None
+            row.repo_branch = None
+            row.pane_tabs = None
+            session.execute(
+                delete(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id == conversation_id)
+            )
             # The history search filters on this copy of the owner.
             session.execute(
                 update(ConversationEmbeddingModel)
@@ -619,7 +638,8 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             current_user: Authenticated caller.
 
         Returns:
-            One item for each shared chat that has a live link.
+            One item for each shared chat that has a live link; a chat with
+            more than one live link appears once.
         """
         with Session(job_store.engine) as session:
             rows = session.execute(
@@ -633,16 +653,19 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 )
                 .order_by(AgentConversationModel.updated_at.desc())
             ).all()
-            return [
-                SharedChatItem(
-                    token=token,
-                    conversation_id=chat.id,
-                    title=chat.title,
-                    owner=chat.username.strip().lower(),
-                    role=role,
-                    updated_at=chat.updated_at,
+            items: dict[str, SharedChatItem] = {}
+            for token, chat, role in rows:
+                items.setdefault(
+                    chat.id,
+                    SharedChatItem(
+                        token=token,
+                        conversation_id=chat.id,
+                        title=chat.title,
+                        owner=chat.username.strip().lower(),
+                        role=role,
+                        updated_at=chat.updated_at,
+                    ),
                 )
-                for token, chat, role in rows
-            ]
+            return list(items.values())
 
     return router

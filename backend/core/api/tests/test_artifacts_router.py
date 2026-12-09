@@ -411,6 +411,21 @@ def test_every_artifact_version_goes_to_the_library(harness: _Harness) -> None:
     assert library.list_entries("bob") == []
 
 
+def test_one_turn_makes_one_library_version(harness: _Harness) -> None:
+    """Writes from one chat message merge into one library version; the next message adds one."""
+    library = ArtifactLibraryStore(harness.store.engine)
+    aid = harness.create(message_id="m1")["id"]
+    for word in ("two", "three"):
+        harness.client.post(f"/artifacts/{aid}/rewrite", json={"content": f"# {word}", "message_id": "m1"})
+    [entry] = library.list_entries("alice")
+    assert entry.latest_version == 1
+    assert library.get("alice", entry.id)[1] == "# three"
+    harness.client.post(f"/artifacts/{aid}/rewrite", json={"content": "# four", "message_id": "m2"})
+    [entry] = library.list_entries("alice")
+    assert entry.latest_version == 2
+    assert library.get("alice", entry.id)[1] == "# four"
+
+
 def test_a_full_library_does_not_fail_the_artifact_write(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     """The write succeeds and the library keeps its entries when the library is full."""
     monkeypatch.setattr(artifacts_storage, "MAX_LIBRARY_ENTRIES", 1)

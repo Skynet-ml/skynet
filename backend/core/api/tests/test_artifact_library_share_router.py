@@ -15,6 +15,7 @@ from ..routers.artifact_library_share import create_artifact_library_share_route
 from .test_artifact_library_router import _ALICE, _BOB, _Harness
 
 _CAROL = AuthenticatedUser(username="carol@example.test", role="user", groups=())
+_ADMIN = AuthenticatedUser(username="root@example.test", role="admin", groups=())
 
 
 @pytest.fixture
@@ -155,6 +156,30 @@ def test_a_link_claim_lists_the_entry_until_the_link_is_restricted(harness: _Har
     assert harness.client.get("/artifact-library").json() == []
     assert harness.client.get(f"/artifact-library/share/{token}").status_code == 404
     assert harness.client.post(f"/artifact-library/share/{token}/claim").status_code == 404
+
+
+def test_claim_returns_the_role_the_library_applies(harness: _Harness) -> None:
+    """A named viewer under an editor link claims as viewer; an admin claims at the link tier."""
+    entry_id = _entry(harness)
+    _invite(harness, entry_id, "viewer")
+    token = harness.client.put(
+        f"/artifact-library/{entry_id}/sharing", json={"general_access": "anyone", "general_role": "editor"}
+    ).json()["token"]
+    harness.as_user(_BOB)
+    assert harness.client.post(f"/artifact-library/share/{token}/claim").json() == {
+        "entry_id": entry_id,
+        "role": "viewer",
+    }
+    [listed] = harness.client.get("/artifact-library").json()
+    assert listed["role"] == "viewer"
+    harness.as_user(_ADMIN)
+    assert harness.client.post(f"/artifact-library/share/{token}/claim").json()["role"] == "editor"
+    harness.as_user(_ALICE)
+    harness.client.put(f"/artifact-library/{entry_id}/sharing", json={"general_access": "restricted"})
+    harness.as_user(_ADMIN)
+    assert harness.client.post(f"/artifact-library/share/{token}/claim").status_code == 404
+    harness.as_user(_ALICE)
+    assert harness.client.post(f"/artifact-library/share/{token}/claim").json()["role"] == "owner"
 
 
 def test_transfer_moves_ownership_and_demotes_the_old_owner(harness: _Harness) -> None:

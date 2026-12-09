@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ...storage.artifacts import ArtifactLibraryStore, normalize_username
 from ...storage.models import (
     ArtifactLibraryEntryModel,
     ArtifactLibraryShareGrantModel,
@@ -481,13 +482,16 @@ def create_artifact_library_share_router(*, job_store) -> APIRouter:
         Under an ``anyone`` link the caller gets a link membership at the
         link's tier. It follows later link changes. A ``restricted`` link adds
         nothing: the caller must be the owner or a named member, else 404.
+        An admin claims as any other account: the admin tier does not reach
+        the library.
 
         Args:
             token: The share token from the URL.
             current_user: Authenticated caller.
 
         Returns:
-            The target ``entry_id`` and the caller's role.
+            The target ``entry_id`` and the role the library applies to the
+            caller (:meth:`ArtifactLibraryStore.entry_role`).
 
         Raises:
             DomainError: 404 when the token is unknown or revoked, the entry is
@@ -496,15 +500,16 @@ def create_artifact_library_share_router(*, job_store) -> APIRouter:
         with Session(job_store.engine) as session:
             role = resolve_share_access(session, token, current_user)
             link = get_link_by_token(session, token) if role is not None else None
-            if role is None or link is None or session.get(ArtifactLibraryEntryModel, link.entry_id) is None:
+            entry = session.get(ArtifactLibraryEntryModel, link.entry_id) if link is not None else None
+            if role is None or link is None or entry is None:
                 raise DomainError("artifacts.share.not_found", status=404)
             entry_id = link.entry_id
+            username = normalize_username(current_user.username)
             if (
-                role != ShareRole.owner
+                normalize_username(entry.username) != username
                 and link.general_access == GENERAL_ACCESS_ANYONE
                 and link.general_role in MEMBER_ROLES
             ):
-                username = current_user.username.strip().lower()
                 existing = get_grant(session, entry_id, username)
                 if existing is None:
                     session.add(
@@ -527,6 +532,11 @@ def create_artifact_library_share_router(*, job_store) -> APIRouter:
                 if existing is not None and existing.hidden_at is not None:
                     existing.hidden_at = None
                     session.commit()
-        return ClaimArtifactResponse(entry_id=entry_id, role=str(role))
+            # The library reads the owner or a member grant, never the link
+            # tier or the admin tier, so the answer names that role.
+            applied = ArtifactLibraryStore.entry_role(session, username, entry)
+            if applied is None:
+                raise DomainError("artifacts.share.not_found", status=404)
+        return ClaimArtifactResponse(entry_id=entry_id, role=applied)
 
     return router

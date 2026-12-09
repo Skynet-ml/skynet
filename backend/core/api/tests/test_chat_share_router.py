@@ -281,6 +281,61 @@ def test_transfer_moves_ownership() -> None:
     assert alice.get(f"/agent/conversations/{chat_id}/sharing").status_code == 403
 
 
+def test_transfer_drops_the_old_owner_environment() -> None:
+    """Transfer clears the binding and the pane tabs, and deletes the scratch files."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    with Session(store.engine) as session:
+        row = session.get(AgentConversationModel, chat_id)
+        assert row is not None
+        row.repo_path = "/Users/alice/private"
+        row.repo_branch = "dev"
+        row.pane_tabs = {"tabs": [{"id": "d1", "kind": "data", "ref": "/Users/alice/private"}]}
+        session.commit()
+    alice, bob = _client(store, _ALICE), _client(store, _BOB)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
+    assert alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"}).status_code == 200
+    with Session(store.engine) as session:
+        row = session.get(AgentConversationModel, chat_id)
+        assert row is not None
+        assert (row.repo_provider, row.repository, row.repo_path, row.repo_branch, row.pane_tabs) == (
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        paths = session.scalars(
+            select(AgentScratchFileModel.path).where(AgentScratchFileModel.conversation_id == chat_id)
+        ).all()
+        assert paths == []
+    body = bob.get(f"/agent/conversations/{chat_id}").json()
+    assert body["workspace"] is None
+    assert body["pane_tabs"] is None
+
+
+def test_shared_with_me_lists_a_chat_once_with_two_live_links() -> None:
+    """A second live link (a double-click race) does not list the chat twice."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice, bob = _client(store, _ALICE), _client(store, _BOB)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
+    with Session(store.engine) as session:
+        session.add(
+            ChatShareLinkModel(
+                token="second",
+                conversation_id=chat_id,
+                created_by="alice",
+                created_at=datetime.now(UTC),
+                general_access="restricted",
+                general_role="viewer",
+            )
+        )
+        session.commit()
+    items = bob.get("/agent/shared-with-me").json()
+    assert [i["conversation_id"] for i in items] == [chat_id]
+
+
 def _add_media(store: _MemStore, media_id: str, conversation_id: str | None, owner: str = "alice") -> None:
     """Save one image file for a chat and name it in a new user turn.
 
