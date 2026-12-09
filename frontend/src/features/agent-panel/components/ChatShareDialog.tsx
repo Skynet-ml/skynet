@@ -38,6 +38,8 @@ export function ChatShareDialog({
       removeMember: (username) => removeChatShareMember(id, username),
       transfer: (username) => transferChatOwnership(id, username),
       linkPath: (token) => `/chat/share/${token}`,
+      // An editor continues the owner's real chat, so only a named invite grants it.
+      linkRoles: ["viewer"],
     };
   }, [conversationId]);
   return <ObjectShareDialog target={target} open={open} onOpenChange={onOpenChange} hideTrigger />;

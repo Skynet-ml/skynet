@@ -963,8 +963,14 @@ class StripeBillingService:
                     checkouts[str(_stripe_value(checkout, "id", ""))] = checkout
             # Mac app sessions are not attached to the account's Customer (Stripe can make a new one for
             # each purchase), so they are found by email. Another payer can type the same email, so only
-            # sessions this account started (its metadata) count.
-            guests = stripe_mod.checkout.Session.list(customer_details={"email": username}, **query)
+            # sessions this account started (its metadata) count. The email search runs only when the
+            # webhook credited a top-up in the window that the customer search did not return, so an
+            # account that never paid in the Mac app makes no extra Stripe call.
+            guests = (
+                stripe_mod.checkout.Session.list(customer_details={"email": username}, **query)
+                if self._has_unlisted_topup(username, start, checkouts.values())
+                else {}
+            )
         except stripe.StripeError as exc:
             raise DomainError("billing.provider_unavailable", status=502) from exc
         for checkout in _stripe_value(guests, "data", []) or []:
@@ -1013,6 +1019,30 @@ class StripeBillingService:
                 )
             )
         return BillingTransactionsSnapshot(available=True, entries=entries)
+
+    def _has_unlisted_topup(self, username: str, start: datetime, listed: Iterable[Any]) -> bool:
+        """Tell if the ledger holds a top-up since ``start`` that no listed checkout paid.
+
+        Args:
+            username: Account whose top-up ledger rows are read.
+            start: Lower bound on the ledger row time. A top-up row lands after its
+                session starts, so a row at or after ``start`` covers every session
+                in the window.
+            listed: Checkout sessions already found, with an expanded ``payment_intent``.
+
+        Returns:
+            True when a top-up row has a PaymentIntent (or none) that no listed checkout has.
+        """
+        paid = {_stripe_value(_stripe_value(checkout, "payment_intent", {}), "id") for checkout in listed}
+        with Session(self._engine) as session:
+            credited = session.scalars(
+                select(WalletLedgerModel.stripe_payment_intent_id).where(
+                    WalletLedgerModel.username == username,
+                    WalletLedgerModel.kind == "topup",
+                    WalletLedgerModel.created_at >= start,
+                )
+            )
+            return any(payment_intent is None or payment_intent not in paid for payment_intent in credited)
 
     def create_portal_session(self, username: str, *, payment_method_update: bool) -> str:
         """Create a Stripe-hosted billing-management session for the account.
