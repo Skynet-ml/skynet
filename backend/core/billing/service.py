@@ -22,7 +22,7 @@ import os
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
 import stripe
@@ -289,6 +289,8 @@ USAGE_ENTRY_LIMIT = 200
 # a concise payment-method list and a recent, date-filtered purchase history.
 PAYMENT_METHOD_LIMIT = 20
 TRANSACTION_LIMIT = 100
+# Stripe expires an open Checkout Session after 24 hours, so a top-up can land up to a day after its session.
+_CHECKOUT_SESSION_LIFETIME = timedelta(hours=24)
 
 
 @dataclass(frozen=True)
@@ -968,7 +970,7 @@ class StripeBillingService:
             # account that never paid in the Mac app makes no extra Stripe call.
             guests = (
                 stripe_mod.checkout.Session.list(customer_details={"email": username}, **query)
-                if self._has_unlisted_topup(username, start, checkouts.values())
+                if self._has_unlisted_topup(username, start, end, checkouts.values())
                 else {}
             )
         except stripe.StripeError as exc:
@@ -1020,14 +1022,17 @@ class StripeBillingService:
             )
         return BillingTransactionsSnapshot(available=True, entries=entries)
 
-    def _has_unlisted_topup(self, username: str, start: datetime, listed: Iterable[Any]) -> bool:
-        """Tell if the ledger holds a top-up since ``start`` that no listed checkout paid.
+    def _has_unlisted_topup(self, username: str, start: datetime, end: datetime, listed: Iterable[Any]) -> bool:
+        """Tell if the ledger holds a top-up for the window that no listed checkout paid.
 
         Args:
             username: Account whose top-up ledger rows are read.
             start: Lower bound on the ledger row time. A top-up row lands after its
                 session starts, so a row at or after ``start`` covers every session
                 in the window.
+            end: Upper bound on the session time. A session made near ``end`` can be
+                paid up to a day later (Stripe expires a Checkout Session after 24
+                hours), so rows up to a day after ``end`` count.
             listed: Checkout sessions already found, with an expanded ``payment_intent``.
 
         Returns:
@@ -1040,6 +1045,7 @@ class StripeBillingService:
                     WalletLedgerModel.username == username,
                     WalletLedgerModel.kind == "topup",
                     WalletLedgerModel.created_at >= start,
+                    WalletLedgerModel.created_at <= end + _CHECKOUT_SESSION_LIFETIME,
                 )
             )
             return any(payment_intent is None or payment_intent not in paid for payment_intent in credited)
@@ -1179,7 +1185,8 @@ class StripeBillingService:
         # Stripe customer and shows no saved card: a stolen token cannot charge one. Saved
         # cards stay on the web page, behind the full sign-in.
         buyer: dict[str, Any] = (
-            {"customer_email": username}
+            # Stripe refuses a customer_email that is not an address; some usernames are not.
+            ({"customer_email": username} if "@" in username else {})
             if embedded
             else {
                 "customer": self.get_or_create_customer(username),

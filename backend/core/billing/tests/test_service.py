@@ -1052,6 +1052,22 @@ def test_embedded_checkout_returns_client_secret_without_return_urls(engine: obj
     assert "customer_update" not in captured
 
 
+def test_embedded_checkout_sends_no_customer_email_for_a_non_email_username(engine: object, configured: None) -> None:
+    """A username that is not an address is not sent as customer_email, which Stripe would refuse."""
+    _seed_customer(engine, "plain-user")
+    captured: dict[str, object] = {}
+
+    def _create(**kwargs: object) -> object:
+        """Record the session arguments and return an embedded session."""
+        captured.update(kwargs)
+        return type("Obj", (), {"url": None, "client_secret": "cs_123_secret_abc"})()
+
+    with patch("stripe.checkout.Session.create", side_effect=_create):
+        StripeBillingService(engine=engine).create_custom_checkout("plain-user", 1234, embedded=True)
+    assert "customer_email" not in captured
+    assert "customer" not in captured
+
+
 def test_embedded_pack_checkout_keeps_pack_metadata(
     engine: object, configured: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1235,6 +1251,8 @@ def test_transactions_skip_email_search_without_an_unlisted_topup(
         _seed_topup(engine, "u@x.com", ledger_pi, datetime(2026, 8, 2, tzinfo=UTC))
     # An old Mac app top-up before the window does not start the email search.
     _seed_topup(engine, "u@x.com", "pi_old_guest", datetime(2026, 6, 2, tzinfo=UTC))
+    # A Mac app top-up more than a day after the window ends does not start it either.
+    _seed_topup(engine, "u@x.com", "pi_later_guest", datetime(2026, 9, 3, tzinfo=UTC))
     hosted = {
         "id": "cs_hosted",
         "created": int(datetime(2026, 8, 2, tzinfo=UTC).timestamp()),
