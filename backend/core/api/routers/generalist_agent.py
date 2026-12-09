@@ -1353,11 +1353,11 @@ def _write_activity(
     (:func:`turn_may_run`): the other turn may still run and write its next
     beat in that time.
 
-    A question waits for the user, so a turn that overlapped the asking turn
-    must not erase it. The asking turn stores its question over another
-    turn's live mark, with a future ``activity_at``. Another turn's beat or
-    plain end keeps such a question and moves its ``activity_at`` forward,
-    so the chat stays busy while that turn runs.
+    The app shows a question only while the asking reply is the chat's last
+    message (frontend ``askedChoices``). So the last turn to end decides
+    the state. An asking turn always stores its question, also over another
+    turn's mark: it cannot tell a live mark from the last beat of a turn
+    that ended. A later beat or end of the other turn replaces the question.
 
     Args:
         job_store: Job-store instance whose engine backs the DB session.
@@ -1385,15 +1385,10 @@ def _write_activity(
         foreign = stored is not None and stored not in own
         overlaps = overlaps or foreign
         asks = ending and activity == ACTIVITY_QUESTION
-        hold = timedelta(seconds=ACTIVITY_STALE_SECONDS)
-        if foreign and not asks and row.activity == ACTIVITY_QUESTION and stored > at:
-            row.activity_at = at + hold
-            session.commit()
-            return overlaps
         if ending and foreign and not asks and row.activity != ACTIVITY_QUESTION and row_activity(row) != "idle":
             return overlaps
         row.activity = activity
-        row.activity_at = at + hold if ending and overlaps else at
+        row.activity_at = at + timedelta(seconds=ACTIVITY_STALE_SECONDS) if ending and overlaps else at
         session.commit()
     return overlaps
 
