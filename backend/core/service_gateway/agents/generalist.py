@@ -4030,7 +4030,7 @@ SCREEN_FOCUS: dict[str, str] = {
         "``objective`` from ``task_objective``); the user approves it, and the wizard selects the new "
         "repository. When ``github_connected`` is false, tell the user to link GitHub with the Connect "
         "GitHub button on this screen; never ask for a token. "
-        'Say that Skynet verified the repository only when repo_check is "ok". When it is "unchecked", '
+        "Say that Skynet verified the repository only when ``repo_check`` is ``ok``. When it is ``unchecked``, "
         "the app could not check the repository (for example a rate limit or a host error): the run can go, "
         "but never say that the repository is verified.\n"
         "* A run checks out the repository's default branch; the wizard has no branch setting. When the "
