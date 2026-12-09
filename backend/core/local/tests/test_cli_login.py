@@ -229,36 +229,83 @@ def test_agy_signs_in_through_acp_authenticate_and_stops(tmp_path: Path) -> None
     ]
 
 
+_REFUSE = "reply({'jsonrpc': '2.0', 'id': request['id'], 'error': {'code': -32000, 'message': 'no'}})"
+_IGNORE_SIGTERM = "import signal\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+
+
+def _pid_line(pid_file: Path) -> str:
+    """Return a fake-agy line that writes agy's process id to ``pid_file``.
+
+    Args:
+        pid_file: Where the fake writes its process id.
+
+    Returns:
+        One Python line for the ``answer`` of ``_fake_agy``.
+    """
+    return f"import os; open({str(pid_file)!r}, 'a').write(str(os.getpid()) + '\\n')\n"
+
+
+def _wait_pid_gone(pid: int, seconds: float = 10) -> bool:
+    """Wait until the process ``pid`` exited and its parent reaped it.
+
+    Args:
+        pid: The process id.
+        seconds: How long to wait.
+
+    Returns:
+        ``True`` when the process is gone in time.
+    """
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
 def test_agy_sign_in_that_agy_refuses_is_an_error(tmp_path: Path) -> None:
-    """An error answer to ``authenticate`` gives ``error`` and stops agy."""
-    settings, _log = _fake_agy(
-        tmp_path,
-        "reply({'jsonrpc': '2.0', 'id': request['id'], 'error': {'code': -32000, 'message': 'no'}})\ntime.sleep(60)",
-    )
+    """An error answer to ``authenticate`` gives ``error``, stops agy, and leaves no running sign-in."""
+    pid_file = tmp_path / "agy.pid"
+    settings, _log = _fake_agy(tmp_path, _pid_line(pid_file) + _REFUSE + "\ntime.sleep(60)")
     assert cli_login.start_cli_login("antigravity", settings, url_wait=5) == {
         "status": "error",
         "url": None,
         "seconds_left": None,
     }
-    _wait_gone("antigravity")
-    assert cli_login._logins["antigravity"][0].poll() is not None
+    assert "antigravity" not in cli_login._logins
+    assert _wait_pid_gone(int(pid_file.read_text(encoding="utf-8")))
 
 
-def test_agy_sign_in_that_agy_refuses_is_an_error_when_agy_exits_late(tmp_path: Path) -> None:
-    """An error answer to ``authenticate`` gives ``error`` also when agy ignores SIGTERM."""
-    settings, _log = _fake_agy(
-        tmp_path,
-        "import signal\n"
-        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-        "reply({'jsonrpc': '2.0', 'id': request['id'], 'error': {'code': -32000, 'message': 'no'}})\n"
-        "time.sleep(60)",
-    )
+def test_agy_sign_in_that_agy_refuses_is_an_error_when_agy_exits_late(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An error answer to ``authenticate`` gives ``error`` also when agy ignores SIGTERM, and SIGKILL stops agy."""
+    monkeypatch.setattr(cli_login, "_STOP_GRACE_SECONDS", 0.3)
+    pid_file = tmp_path / "agy.pid"
+    settings, _log = _fake_agy(tmp_path, _IGNORE_SIGTERM + _pid_line(pid_file) + _REFUSE + "\ntime.sleep(60)")
     assert cli_login.start_cli_login("antigravity", settings, url_wait=5) == {
         "status": "error",
         "url": None,
         "seconds_left": None,
     }
-    assert cli_login._logins["antigravity"][0].poll() is None
+    assert "antigravity" not in cli_login._logins
+    assert _wait_pid_gone(int(pid_file.read_text(encoding="utf-8")))
+
+
+def test_agy_sign_in_after_a_refusal_starts_a_new_sign_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second click while the refused agy still exits starts a new agy, not the dead sign-in."""
+    monkeypatch.setattr(cli_login, "_STOP_GRACE_SECONDS", 0.3)
+    pid_file = tmp_path / "agy.pid"
+    settings, log = _fake_agy(tmp_path, _IGNORE_SIGTERM + _pid_line(pid_file) + _REFUSE + "\ntime.sleep(60)")
+    first = cli_login.start_cli_login("antigravity", settings, url_wait=5)
+    second = cli_login.start_cli_login("antigravity", settings, url_wait=5)
+    assert first == second == {"status": "error", "url": None, "seconds_left": None}
+    pids = [int(row) for row in pid_file.read_text(encoding="utf-8").split()]
+    assert len(set(pids)) == 2
+    assert all(_wait_pid_gone(pid) for pid in pids)
+    assert [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()].count(["acp"]) == 2
 
 
 def test_agy_sign_in_gives_a_printed_url_but_not_links_in_json_rpc(tmp_path: Path) -> None:

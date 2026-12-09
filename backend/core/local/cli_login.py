@@ -196,7 +196,8 @@ def start_cli_login(cli: CliProvider, settings: Settings, *, url_wait: float = _
         sign-in page, or ``None`` when the CLI printed none. ``seconds_left``
         is the time until Skynet stops this sign-in, or ``None`` on ``error``.
         A second call while the first sign-in runs gets that sign-in's time
-        left, so the app never waits past the real stop.
+        left, so the app never waits past the real stop. A sign-in that agy
+        refused does not run: the next call starts a new one.
     """
     if cli not in LOGIN_ARGS:
         return {"status": "error", "url": None, "seconds_left": None}
@@ -204,7 +205,8 @@ def start_cli_login(cli: CliProvider, settings: Settings, *, url_wait: float = _
         if cli in _signing_out:
             return {"status": "error", "url": None, "seconds_left": None}
         running = _logins.get(cli)
-        if running is not None and running[0].poll() is None:
+        # A sign-in that agy refused is over, even while agy still exits.
+        if running is not None and running[0].poll() is None and running[1]["signed_in"] is not False:
             return _started(running[1])
         acp = cli == "antigravity"
         try:
@@ -243,11 +245,20 @@ def start_cli_login(cli: CliProvider, settings: Settings, *, url_wait: float = _
     timer.daemon = True
     timer.start()
     found.wait(url_wait)
-    if state["signed_in"]:
+    # The watch thread writes the answer; a plain subscript reads as the
+    # literal ``None`` set above to the type checker.
+    signed_in = state.get("signed_in")
+    if signed_in:
         return _started(state)
     # agy refused the sign-in. It can take longer than the wait below to exit
-    # on SIGTERM, so its exit cannot decide the answer.
-    if state["signed_in"] is False:
+    # on SIGTERM, so its exit cannot decide the answer. Stop it in the
+    # background, so a refused agy does not run until the sign-in timer ends.
+    if signed_in is False:
+        with _lock:
+            if cli in _logins and _logins[cli][0] is process:
+                del _logins[cli]
+        timer.cancel()
+        threading.Thread(target=_stop, args=(process, done), daemon=True, name=f"{cli}-login-stop").start()
         return {"status": "error", "url": None, "seconds_left": None}
     if state["url"] is None:
         try:
