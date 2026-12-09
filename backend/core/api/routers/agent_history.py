@@ -35,6 +35,7 @@ from ...models import (
     BulkDeleteByIdsSkipped,
 )
 from ...service_gateway.agents.attachment_sandbox import rewrite_paths, stop_chat_runner
+from ...service_gateway.agents.generalist import ASK_USER_TOOL
 from ...service_gateway.embedding_pipeline.embeddings import get_embedder
 from ...storage.artifacts import release_conversation_artifacts
 from ...storage.models import (
@@ -233,6 +234,37 @@ def _utc(value: datetime) -> datetime:
         The same time with a UTC time zone.
     """
     return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _asked_question(calls: list[dict[str, Any]]) -> bool:
+    """Tell whether a turn ends on a question with answers to pick; mirrors the frontend ``askedChoices``.
+
+    Args:
+        calls: The turn's tool calls, in order.
+
+    Returns:
+        Whether the latest finished ``ask_user`` call offers two or more labelled options.
+    """
+    call = next((c for c in reversed(calls) if c.get("tool") == ASK_USER_TOOL and c.get("status") == "done"), None)
+    result = (call.get("payload") or {}).get("result") if call else None
+    options = result.get("options") if isinstance(result, dict) else None
+    if not isinstance(options, list):
+        return False
+    labels = [o.get("label") for o in options if isinstance(o, dict)]
+    return sum(1 for label in labels if isinstance(label, str) and label.strip()) >= 2
+
+
+def ends_on_question(role: str, tool_calls: list[dict[str, Any]] | None) -> bool:
+    """Tell whether a chat whose newest message is this one waits on a question, as the app shows it.
+
+    Args:
+        role: The newest message's role.
+        tool_calls: The newest message's tool calls.
+
+    Returns:
+        Whether the message is an assistant reply that ends on a question.
+    """
+    return role == "assistant" and _asked_question(tool_calls or [])
 
 
 def row_activity(row: AgentConversationModel) -> Literal["idle", "working", "waiting"]:
@@ -627,6 +659,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 repository=source.repository,
                 repo_path=source.repo_path,
                 repo_branch=source.repo_branch,
+                # The app shows the question of a last copied reply that asks one.
+                activity=ACTIVITY_QUESTION if kept and ends_on_question(kept[-1].role, kept[-1].tool_calls) else None,
                 created_at=now,
                 updated_at=now,
                 last_seen_at=now,
