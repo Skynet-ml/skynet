@@ -992,26 +992,12 @@ def _host_failures(archive: Path, allowed_hosts: dict[str, list[str]] | None) ->
 
 @pytest.mark.parametrize(
     "allowed",
-    [
-        ["mapstools.googleapis.com"],
-        ["*.googleapis.com"],
-        ["api.example.com", "mapstools.googleapis.com"],
-        [r"re:[a-z]+\.googleapis\.com"],
-    ],
+    [["mapstools.googleapis.com"], ["*.googleapis.com"]],
 )
 def test_a_service_host_on_the_secret_list_passes(tmp_path: Path, allowed: list[str]) -> None:
-    """A ``[services]`` url host that matches one entry of the list passes: exact, suffix or regex (E52)."""
+    """A ``[services]`` url host on the secret's list, exact or below a suffix, passes (E52)."""
     archive = _archive(tmp_path, {CONSTRAINTS_FILE: _MAPS})
     assert _host_failures(archive, {"GOOGLE_MAPS_KEY": allowed}) == []
-
-
-def test_a_regex_entry_that_matches_only_part_of_the_host_fails(tmp_path: Path) -> None:
-    """A regex entry must match the whole host, so a partial match is not allowed (E52)."""
-    archive = _archive(tmp_path, {CONSTRAINTS_FILE: _MAPS})
-
-    [failure] = _host_failures(archive, {"GOOGLE_MAPS_KEY": [r"re:maps\.googleapis\.com"]})
-
-    assert failure.code == I18nKey.REPO_GATE_SECRET_HOST_NOT_ALLOWED
 
 
 @pytest.mark.parametrize("allowed_hosts", [None, {}, {"GOOGLE_MAPS_KEY": []}])

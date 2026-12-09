@@ -125,6 +125,7 @@ import {
   initialWizardV2State,
   isLocalRepo,
   presetEngine,
+  repoCheckRefused,
   repoCheckTarget,
   sandboxCatalogForRepo,
   withRepository,
@@ -1128,8 +1129,8 @@ export function WizardV2Provider({
       .then(() => {
         if (!cancelled) setRepoCheck({ target: repoTarget, ok: true });
       })
-      .catch(() => {
-        if (!cancelled) setRepoCheck({ target: repoTarget, ok: false });
+      .catch((err: unknown) => {
+        if (!cancelled) setRepoCheck({ target: repoTarget, ok: !repoCheckRefused(err) });
       });
     return () => {
       cancelled = true;

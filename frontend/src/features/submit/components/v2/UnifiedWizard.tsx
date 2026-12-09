@@ -714,9 +714,10 @@ function SetupScreenPublisher({ framed }: { framed: boolean }) {
         saved: readSessionValue(WIZARD_SCREEN_KEY),
       });
   // A layout effect: it is an earlier sibling of the pane, so a frame that
-  // mounts in the same commit publishes after it and wins.
+  // mounts in the same commit publishes after it and wins. No frame shows this
+  // screen, so the panel sends it no kickoff and no move turn.
   useLayoutEffect(() => {
-    if (!framed) setWizardScreen?.(screen, true);
+    if (!framed) setWizardScreen?.(screen, true, false);
   }, [framed, screen, setWizardScreen]);
   useLayoutEffect(() => () => setWizardScreen?.(null), [setWizardScreen]);
   return null;

@@ -51,7 +51,12 @@ interface WizardStateContextValue {
   wizardScreen: string | null;
   /** The screen on view comes from a chat's Setup tab, not from the /submit page. */
   wizardInPane: boolean;
-  setWizardScreen: (screen: string | null, pane?: boolean) => void;
+  /**
+   * A wizard frame shows `wizardScreen`. False while a chat's Setup tab is
+   * closed: its screen still scopes the agent, but the user cannot see it.
+   */
+  wizardFramed: boolean;
+  setWizardScreen: (screen: string | null, pane?: boolean, framed?: boolean) => void;
   /** What the Continue button refuses on the screen on view; null when it is open. */
   screenIssue: string | null;
   setScreenIssue: (issue: string | null) => void;
@@ -210,17 +215,28 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
   const agentWrittenRef = React.useRef<Set<string>>(new Set());
   // One state for the screen and its frame: a reader never sees a new screen
   // with the old frame's flag (SKY-1160).
-  const [shownWizard, setShownWizard] = React.useState<{ screen: string | null; pane: boolean }>({
+  const [shownWizard, setShownWizard] = React.useState<{
+    screen: string | null;
+    pane: boolean;
+    framed: boolean;
+  }>({
     screen: null,
     pane: false,
+    framed: true,
   });
   const wizardScreen = shownWizard.screen;
   const wizardInPane = shownWizard.pane;
-  const setWizardScreen = React.useCallback((screen: string | null, pane = false) => {
-    setShownWizard((prev) =>
-      prev.screen === screen && prev.pane === pane ? prev : { screen, pane },
-    );
-  }, []);
+  const wizardFramed = shownWizard.framed;
+  const setWizardScreen = React.useCallback(
+    (screen: string | null, pane = false, framed = true) => {
+      setShownWizard((prev) =>
+        prev.screen === screen && prev.pane === pane && prev.framed === framed
+          ? prev
+          : { screen, pane, framed },
+      );
+    },
+    [],
+  );
   const [screenIssue, setScreenIssue] = React.useState<string | null>(null);
   const [moveHeld, setMoveHeld] = React.useState(false);
   const [nextScreen, setNextScreen] = React.useState<string | null>(null);
@@ -433,6 +449,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       reset,
       wizardScreen,
       wizardInPane,
+      wizardFramed,
       setWizardScreen,
       screenIssue,
       setScreenIssue,
@@ -493,6 +510,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
       reset,
       wizardScreen,
       wizardInPane,
+      wizardFramed,
       setWizardScreen,
       screenIssue,
       moveHeld,
