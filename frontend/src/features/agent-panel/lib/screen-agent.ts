@@ -170,16 +170,23 @@ export function runScreenNav(nav: ScreenNav, navigator: ScreenNavigator | null):
  * Returns the moves that still wait. The rest wait for the next navigator: a
  * Continue changes the screen only in a later render, so a second move run
  * against this navigator would check its ``from`` against the old screen.
+ * A move whose ``from`` is not the screen on view is dropped, a back move too:
+ * the move before it did not open the screen the agent asked from, and a back
+ * that runs at a later, unrelated render would move the wizard by surprise.
  */
 export function runPendingScreenNavs(
   pending: readonly ScreenNav[],
   navigator: ScreenNavigator | null,
   tick: number,
 ): readonly ScreenNav[] {
-  const [first, ...rest] = pending;
-  if (!first || !navigator || (navigator.pulse ?? Infinity) < tick) return pending;
-  runScreenNav(first, navigator);
-  return rest;
+  if (!navigator || (navigator.pulse ?? Infinity) < tick) return pending;
+  for (let i = 0; i < pending.length; i++) {
+    const nav = pending[i]!;
+    if (nav.from && nav.from !== navigator.screen) continue;
+    runScreenNav(nav, navigator);
+    return pending.slice(i + 1);
+  }
+  return [];
 }
 
 /**
