@@ -97,6 +97,49 @@ void test("a move behind a held Continue still runs after the commit, with no ne
   unmount();
 });
 
+void test("three waiting Continues each run once, on the screen the move before opened", async () => {
+  const screens = ["brief", "artifact", "data", "metric"];
+  const calls: string[] = [];
+  let ctxRef: Ctx | null = null;
+  // Registers like UnifiedWizard: in a layout effect, again on each screen and pulse.
+  function Frame() {
+    const ctx = useWizardStateOptional()!;
+    ctxRef = ctx;
+    const [index, setIndex] = React.useState(0);
+    const pulse = ctx.agentPulseTick;
+    React.useLayoutEffect(() => {
+      const screen = screens[index]!;
+      ctx.setScreenNavigator({
+        screen,
+        pulse,
+        forward: () => {
+          calls.push(`forward:${screen}`);
+          setIndex((i) => i + 1);
+        },
+        goToScreen: (s) => calls.push(`go:${s}`),
+        goForwardTo: (s) => calls.push(`to:${s}`),
+      });
+    }, [ctx, index, pulse]);
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await React.act(async () =>
+    root.render(
+      <WizardStateProvider>
+        <Frame />
+      </WizardStateProvider>,
+    ),
+  );
+  await React.act(async () => {
+    ctxRef!.applyAgentPatch({ task_objective: "Geocode addresses" });
+    ctxRef!.navigateScreen({ action: "continue", from: "brief" });
+    ctxRef!.navigateScreen({ action: "continue", from: "artifact" });
+    ctxRef!.navigateScreen({ action: "continue", from: "data" });
+  });
+  assert.deepEqual(calls, ["forward:brief", "forward:artifact", "forward:data"]);
+  root.unmount();
+});
+
 void test("a move with no wizard on view is dropped, and unmount and reset clear waiting moves", async () => {
   const { ctx, unmount } = await mountProvider();
   const calls: string[] = [];
