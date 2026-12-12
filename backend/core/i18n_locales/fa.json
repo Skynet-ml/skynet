@@ -437,6 +437,7 @@
     "hosted_link.page_open_app": "باز کردن {term.appName}",
     "hosted_link.page_failed_title": "این Mac پیوند داده نشده است",
     "hosted_link.linked_unknown_account": "حساب شما",
+    "local.disk_full": "دیسک پر است. در Mac خود فضا آزاد کنید و دوباره تلاش کنید.",
     "local.not_available": "این قابلیت فقط در برنامهٔ {term.appName} برای Mac در دسترس است.",
     "local.folder_not_picked": "{term.appName} فقط پوشه‌ای را می‌خواند که در برنامه انتخاب کرده‌اید. پوشه را دوباره انتخاب کنید.",
     "models.subscription_local_only": "مدل‌های اشتراکی و پیشنهاددهنده‌های CLI محلی فقط در برنامهٔ {term.appName} برای Mac اجرا می‌شوند.",

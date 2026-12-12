@@ -18,6 +18,7 @@ extraction rules.
 from __future__ import annotations
 
 import asyncio
+import errno
 import gc
 import logging
 import os
@@ -37,6 +38,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from psycopg2 import errors as pg_errors
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.gzip import GZipMiddleware, GZipResponder
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -584,6 +586,34 @@ def _format_validation_loc(loc: Iterable[Any]) -> str:
         else:
             parts.append(str(entry))
     return ".".join(parts) if parts else "body"
+
+
+# psycopg2 raises this class for SQLSTATE 53100. Its type stubs do not
+# declare ``errors.DiskFull``, so look the class up by code.
+_PG_DISK_FULL = pg_errors.lookup("53100")
+
+
+def _is_disk_full(exc: BaseException) -> bool:
+    """Return whether ``exc`` or an exception it wraps reports a full disk.
+
+    Args:
+        exc: The unhandled exception.
+
+    Returns:
+        True for an ``ENOSPC`` ``OSError`` or a Postgres ``disk_full`` error
+        (SQLSTATE 53100), also when SQLAlchemy wraps it (``.orig``) or it is a
+        cause or context.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, OSError) and current.errno == errno.ENOSPC:
+            return True
+        if isinstance(current, _PG_DISK_FULL) or isinstance(getattr(current, "orig", None), _PG_DISK_FULL):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
 
 
 def _cache_control_for(path: str, query_string: bytes) -> str | None:
@@ -1199,8 +1229,21 @@ def create_app(
             exc: The unhandled exception.
 
         Returns:
-            A 500 :class:`JSONResponse` with a generic ``internal_error`` envelope.
+            A 500 :class:`JSONResponse` with a generic ``internal_error`` envelope,
+            or a 507 ``local.disk_full`` envelope when the Mac app's disk is full.
         """
+        if settings.local_mode and _is_disk_full(exc):
+            # The Mac app has no storage budget (SKY-1187), so a full disk is
+            # the one storage limit. The user can fix it, so it is not a crash.
+            logger.error("Disk full in %s %s: %s", request.method, request.url.path, exc)
+            return _problem_response(
+                request,
+                status=507,
+                error_type="insufficient_storage",
+                detail="The disk is full. Free up space on your Mac and try again.",
+                code="local.disk_full",
+                headers=_cors_headers_for(request),
+            )
         capture_exception(exc)
         logger.error(
             "Unhandled exception in %s %s: %s",

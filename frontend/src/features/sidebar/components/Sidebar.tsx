@@ -75,6 +75,7 @@ import { ShareDialog } from "@/features/optimizations";
 import { StorageMeter } from "@/features/storage";
 import { useNewOptimization } from "@/features/submit";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { perLocale } from "@/shared/lib/per-locale";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
@@ -863,7 +864,8 @@ export function Sidebar() {
         {isCollapsed && <div className="flex-1" aria-hidden="true" />}
 
         <div className="border-t border-sidebar-border/60">
-          <StorageMeter collapsed={isCollapsed} />
+          {/* The Mac's own data has no storage budget (SKY-1187). */}
+          {(!isLocalMode() || web) && <StorageMeter collapsed={isCollapsed} />}
           <div
             className={cn("py-2", isCollapsed ? "flex justify-center px-2" : "px-2")}
             data-setup="account"

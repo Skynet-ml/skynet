@@ -437,6 +437,7 @@
     "hosted_link.page_open_app": "Ouvrir {term.appName}",
     "hosted_link.page_failed_title": "Ce Mac n'est pas associé",
     "hosted_link.linked_unknown_account": "votre compte",
+    "local.disk_full": "Le disque est plein. Libérez de l'espace sur votre Mac et réessayez.",
     "local.not_available": "Cette fonction est disponible uniquement dans l'app Mac {term.appName}.",
     "local.folder_not_picked": "{term.appName} lit uniquement un dossier que vous avez choisi dans l’app. Choisissez de nouveau le dossier.",
     "models.subscription_local_only": "Les modèles par abonnement et les proposeurs CLI locaux fonctionnent uniquement dans l'app Mac {term.appName}.",
