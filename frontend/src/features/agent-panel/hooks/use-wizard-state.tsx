@@ -207,7 +207,11 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
   const [pulseLog, setPulseLog] = React.useState<readonly AgentPulse[]>([]);
   const pulseTick = pulseLog.at(-1)?.tick ?? 0;
   const pulseKeys = pulseLog.at(-1)?.keys ?? NO_KEYS;
+  // The tick the next render shows, known at once: a move that comes with
+  // the write it follows reads it before that render.
+  const pulseTickRef = React.useRef(0);
   const pushPulse = React.useCallback((keys: readonly string[]) => {
+    pulseTickRef.current += 1;
     setPulseLog((prev) => {
       return appendPulse(prev, keys);
     });
@@ -317,8 +321,20 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
   // handlers, and the agent reads it only when a move arrives.
   const navigatorRef = React.useRef<ScreenNavigator | null>(null);
   const [returnScreen, setReturnScreen] = React.useState<string | null>(null);
+  // A move from the same tool result as a write waits until the form holds
+  // that write: the Continue handlers read the form, and a Continue on the
+  // older form holds on a field the agent already filled.
+  const pendingNavRef = React.useRef<ScreenNav | null>(null);
+  const runPendingNav = React.useCallback((navigator: ScreenNavigator | null) => {
+    const nav = pendingNavRef.current;
+    if (!nav || !navigator || (navigator.pulse ?? Infinity) < pulseTickRef.current) return;
+    pendingNavRef.current = null;
+    runScreenNav(nav, navigator);
+  }, []);
   const setScreenNavigator = React.useCallback((navigator: ScreenNavigator | null) => {
     navigatorRef.current = navigator;
+    if (navigator === null) pendingNavRef.current = null;
+    else runPendingNav(navigator);
     // Null means the wizard unmounted. The provider outlives it, so the next
     // setup must not inherit this one's return screen. The screen alone cannot
     // say so: on an account switch the new frame's screen lands in the same
@@ -340,8 +356,9 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
     // Continue still sees the screen the user is on.
     const shown = navigatorRef.current?.screen ?? null;
     setReturnScreen((prev) => nextReturnScreen(prev, nav, shown));
-    runScreenNav(nav, navigatorRef.current);
-  }, []);
+    pendingNavRef.current = nav;
+    runPendingNav(navigatorRef.current);
+  }, [runPendingNav]);
   const setField = React.useCallback<WizardStateContextValue["setField"]>(
     (key, value, source = "user") => {
       setState((prev) => {

@@ -124,6 +124,8 @@ export interface ScreenNavigator {
   goToScreen: (screen: string) => void;
   /** Jump forward to a later screen; the Continue button's checks, except the ascent.toml check, still apply. */
   goForwardTo: (screen: string) => void;
+  /** The last agent write the wizard's form holds; absent means it holds every one. */
+  pulse?: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
