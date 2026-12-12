@@ -166,6 +166,20 @@ export function runScreenNav(nav: ScreenNav, navigator: ScreenNavigator | null):
 }
 
 /**
+ * Run the waiting moves in order once the navigator's form holds agent write ``tick``.
+ * Returns the moves that still wait: all of them while the form is behind, none after.
+ */
+export function runPendingScreenNavs(
+  pending: readonly ScreenNav[],
+  navigator: ScreenNavigator | null,
+  tick: number,
+): readonly ScreenNav[] {
+  if (!navigator || (navigator.pulse ?? Infinity) < tick) return pending;
+  for (const nav of pending) runScreenNav(nav, navigator);
+  return [];
+}
+
+/**
  * The wizard's screens in order: the backend's ``_SCREEN_ORDER``, plus ``harden`` and ``schedule``.
  */
 const SCREEN_ORDER: readonly string[] = [

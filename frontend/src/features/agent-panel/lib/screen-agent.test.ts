@@ -29,6 +29,7 @@ const {
   reachedReturnScreen,
   opensWithKickoff,
   parseScreenNav,
+  runPendingScreenNavs,
   runScreenNav,
   SETUP_CHAT_MAX_CHARS,
   setupChatLedger,
@@ -49,6 +50,43 @@ test("a continue result runs the Continue button's own handler", () => {
   assert.deepEqual(nav, { action: "continue", from: "brief" });
   runScreenNav(nav!, navigator);
   assert.deepEqual(calls, ["forward"]);
+});
+
+test("an agent move waits until the form holds the agent's write (SKY-1188)", () => {
+  const calls: string[] = [];
+  const navigator = (pulse?: number) => ({
+    screen: "brief",
+    pulse,
+    forward: () => calls.push("forward"),
+    goToScreen: (s: string) => calls.push(`go:${s}`),
+    goForwardTo: (s: string) => calls.push(`to:${s}`),
+  });
+  const pending = [{ action: "continue" as const, from: "brief" }];
+  // The form still holds write 2 while the agent's write 3 is out.
+  assert.deepEqual(runPendingScreenNavs(pending, navigator(2), 3), pending);
+  assert.deepEqual(calls, []);
+  // With no wizard on view the moves keep waiting.
+  assert.deepEqual(runPendingScreenNavs(pending, null, 3), pending);
+  assert.deepEqual(calls, []);
+  // Once the form holds write 3, the move runs once and nothing waits.
+  assert.deepEqual(runPendingScreenNavs(pending, navigator(3), 3), []);
+  assert.deepEqual(calls, ["forward"]);
+});
+
+test("waiting agent moves run in order, and a navigator with no pulse runs them at once (SKY-1188)", () => {
+  const calls: string[] = [];
+  const navigator = {
+    screen: "brief",
+    forward: () => calls.push("forward"),
+    goToScreen: (s: string) => calls.push(`go:${s}`),
+    goForwardTo: (s: string) => calls.push(`to:${s}`),
+  };
+  const pending = [
+    { action: "continue" as const, from: "brief" },
+    { action: "back" as const, from: "brief", screen: "brief", request: "" },
+  ];
+  assert.deepEqual(runPendingScreenNavs(pending, navigator, 7), []);
+  assert.deepEqual(calls, ["forward", "go:brief"]);
 });
 
 test("a continue with a return screen jumps straight back there", () => {
