@@ -324,16 +324,29 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
   // A move from the same tool result as a write waits until the form holds
   // that write: the Continue handlers read the form, and a Continue on the
   // older form holds on a field the agent already filled. Moves that wait
-  // together run in order, one for each registration of the navigator.
+  // together run in order, one for each registration of the navigator. A held
+  // Continue opens no screen and so brings no registration: the provider's
+  // own render, in the same batch as the move's updates, runs the next move
+  // after that commit, as the moves ran before the wait.
   const pendingNavsRef = React.useRef<readonly ScreenNav[]>([]);
+  const [navRun, setNavRun] = React.useState(0);
+  const navRunRef = React.useRef(0);
   const runPendingNavs = React.useCallback((navigator: ScreenNavigator | null) => {
     const pending = pendingNavsRef.current;
     if (pending.length === 0) return;
     // Clear before the run: a Continue can register the next screen's navigator
     // synchronously, and that call must not run the same moves again.
     pendingNavsRef.current = [];
-    pendingNavsRef.current = runPendingScreenNavs(pending, navigator, pulseTickRef.current);
+    const rest = runPendingScreenNavs(pending, navigator, pulseTickRef.current);
+    pendingNavsRef.current = rest;
+    if (rest.length === pending.length || rest.length === 0) return;
+    navRunRef.current += 1;
+    setNavRun(navRunRef.current);
   }, []);
+  React.useEffect(() => {
+    // A registration in the same commit already ran the next move.
+    if (navRun === navRunRef.current) runPendingNavs(navigatorRef.current);
+  }, [navRun, runPendingNavs]);
   const setScreenNavigator = React.useCallback((navigator: ScreenNavigator | null) => {
     navigatorRef.current = navigator;
     if (navigator === null) pendingNavsRef.current = [];

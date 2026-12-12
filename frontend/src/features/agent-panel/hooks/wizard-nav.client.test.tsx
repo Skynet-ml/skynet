@@ -81,6 +81,22 @@ void test("an agent Continue waits until the wizard's form holds the agent's wri
   unmount();
 });
 
+void test("a move behind a held Continue still runs after the commit, with no new registration", async () => {
+  const { ctx, unmount } = await mountProvider();
+  const calls: string[] = [];
+  await React.act(async () => ctx().setScreenNavigator(wizard(calls, "brief", 0)));
+  await React.act(async () => {
+    ctx().applyAgentPatch({ task_objective: "Geocode addresses" });
+    ctx().navigateScreen({ action: "continue", from: "brief" });
+    ctx().navigateScreen({ action: "back", from: "brief", screen: "data", request: "" });
+  });
+  assert.deepEqual(calls, []);
+  // The Continue's budget hold keeps the wizard on "brief": nothing registers again.
+  await React.act(async () => ctx().setScreenNavigator(wizard(calls, "brief", 1)));
+  assert.deepEqual(calls, ["forward:brief", "go:data"]);
+  unmount();
+});
+
 void test("a move with no wizard on view is dropped, and unmount and reset clear waiting moves", async () => {
   const { ctx, unmount } = await mountProvider();
   const calls: string[] = [];

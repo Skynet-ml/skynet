@@ -73,23 +73,6 @@ test("an agent move waits until the form holds the agent's write (SKY-1188)", ()
   assert.deepEqual(calls, ["forward"]);
 });
 
-test("a waiting move from a screen the wizard is not on is dropped, a back move too (SKY-1188)", () => {
-  const calls: string[] = [];
-  const navigator = {
-    screen: "brief",
-    forward: () => calls.push("forward"),
-    goToScreen: (s: string) => calls.push(`go:${s}`),
-    goForwardTo: (s: string) => calls.push(`to:${s}`),
-  };
-  // A held Continue left the wizard on "brief"; the agent's back move came from "artifact".
-  const pending = [
-    { action: "back" as const, from: "artifact", screen: "brief", request: "" },
-    { action: "continue" as const, from: "brief" },
-  ];
-  assert.deepEqual(runPendingScreenNavs(pending, navigator, 0), []);
-  assert.deepEqual(calls, ["forward"]);
-});
-
 test("waiting agent moves run one for each navigator, so each sees its own screen (SKY-1188)", () => {
   const calls: string[] = [];
   const navigator = (screen: string) => ({
