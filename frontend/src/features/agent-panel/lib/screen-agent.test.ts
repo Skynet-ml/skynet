@@ -73,20 +73,22 @@ test("an agent move waits until the form holds the agent's write (SKY-1188)", ()
   assert.deepEqual(calls, ["forward"]);
 });
 
-test("waiting agent moves run in order, and a navigator with no pulse runs them at once (SKY-1188)", () => {
+test("waiting agent moves run one for each navigator, so each sees its own screen (SKY-1188)", () => {
   const calls: string[] = [];
-  const navigator = {
-    screen: "brief",
-    forward: () => calls.push("forward"),
+  const navigator = (screen: string) => ({
+    screen,
+    forward: () => calls.push(`forward:${screen}`),
     goToScreen: (s: string) => calls.push(`go:${s}`),
     goForwardTo: (s: string) => calls.push(`to:${s}`),
-  };
-  const pending = [
-    { action: "continue" as const, from: "brief" },
-    { action: "back" as const, from: "brief", screen: "brief", request: "" },
-  ];
-  assert.deepEqual(runPendingScreenNavs(pending, navigator, 7), []);
-  assert.deepEqual(calls, ["forward", "go:brief"]);
+  });
+  const second = { action: "continue" as const, from: "artifact" };
+  const pending = [{ action: "continue" as const, from: "brief" }, second];
+  // A navigator with no pulse holds every write, so the first move runs at once.
+  assert.deepEqual(runPendingScreenNavs(pending, navigator("brief"), 7), [second]);
+  assert.deepEqual(calls, ["forward:brief"]);
+  // The second move runs on the navigator of the screen the first one opened.
+  assert.deepEqual(runPendingScreenNavs([second], navigator("artifact"), 7), []);
+  assert.deepEqual(calls, ["forward:brief", "forward:artifact"]);
 });
 
 test("a continue with a return screen jumps straight back there", () => {

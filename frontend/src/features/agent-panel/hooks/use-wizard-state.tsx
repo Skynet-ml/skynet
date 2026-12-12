@@ -323,8 +323,8 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
   const [returnScreen, setReturnScreen] = React.useState<string | null>(null);
   // A move from the same tool result as a write waits until the form holds
   // that write: the Continue handlers read the form, and a Continue on the
-  // older form holds on a field the agent already filled. Moves from one batch
-  // of tool results wait together and then run in order, as before the wait.
+  // older form holds on a field the agent already filled. Moves that wait
+  // together run in order, one for each registration of the navigator.
   const pendingNavsRef = React.useRef<readonly ScreenNav[]>([]);
   const runPendingNavs = React.useCallback((navigator: ScreenNavigator | null) => {
     const pending = pendingNavsRef.current;

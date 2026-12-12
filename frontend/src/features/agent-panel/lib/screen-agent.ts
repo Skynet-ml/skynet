@@ -166,17 +166,20 @@ export function runScreenNav(nav: ScreenNav, navigator: ScreenNavigator | null):
 }
 
 /**
- * Run the waiting moves in order once the navigator's form holds agent write ``tick``.
- * Returns the moves that still wait: all of them while the form is behind, none after.
+ * Run the first waiting move once the navigator's form holds agent write ``tick``.
+ * Returns the moves that still wait. The rest wait for the next navigator: a
+ * Continue changes the screen only in a later render, so a second move run
+ * against this navigator would check its ``from`` against the old screen.
  */
 export function runPendingScreenNavs(
   pending: readonly ScreenNav[],
   navigator: ScreenNavigator | null,
   tick: number,
 ): readonly ScreenNav[] {
-  if (!navigator || (navigator.pulse ?? Infinity) < tick) return pending;
-  for (const nav of pending) runScreenNav(nav, navigator);
-  return [];
+  const [first, ...rest] = pending;
+  if (!first || !navigator || (navigator.pulse ?? Infinity) < tick) return pending;
+  runScreenNav(first, navigator);
+  return rest;
 }
 
 /**
