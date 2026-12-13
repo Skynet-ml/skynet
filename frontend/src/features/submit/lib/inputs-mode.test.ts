@@ -281,3 +281,13 @@ test("a split that only rounds to 1.00 is scaled to sum to exactly 1 (SKY-1196)"
   const empty = { train: 0, val: 0, test: 0 };
   assert.equal(normalizedSplit(empty), empty);
 });
+
+test("the field counts follow the run: train never empty and the split scaled to 1 (SKY-1196)", () => {
+  assert.deepEqual(heldOutCounts(20, { train: 0, val: 0.5, test: 0.5 }, "pairs"), {
+    train: 10,
+    val: 0,
+    test: 10,
+    heldOut: true,
+  });
+  assert.equal(heldOutCounts(1000, { train: 0.7, val: 0.15, test: 0.149 }, "pairs").train, 701);
+});

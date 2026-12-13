@@ -209,6 +209,25 @@ def test_inline_case_issue_counts_the_bad_cases() -> None:
     ]
 
 
+def test_a_draft_split_reaches_the_run_request_and_no_split_keeps_the_default(harness: Any) -> None:
+    """The data step's split goes into the run request; a draft without one splits 70/15/15 (SKY-1196).
+
+    Args:
+        harness: MCP client, database engine and recorded calls.
+    """
+    client, engine, _calls = harness
+    draft_id = _complete_draft(client)
+    cases = [{"input": i, "expected": i} for i in range(6)]
+    _step(client, "repo_draft_set_data", draft_id=draft_id, cases=cases)
+    assert remote_mcp_repo.build_request(_spec(engine, draft_id)).split is None
+
+    split = {"train": 1.0, "val": 0.0, "test": 0.0}
+    _step(client, "repo_draft_set_data", draft_id=draft_id, cases=cases, split=split)
+    request_split = remote_mcp_repo.build_request(_spec(engine, draft_id)).split
+    assert request_split is not None
+    assert request_split.model_dump() == split
+
+
 def test_data_tool_says_the_candidate_gets_only_input(harness: Any) -> None:
     """Tell the agent in the tool description that the candidate gets only the case input (E42)."""
     client, _engine, _calls = harness

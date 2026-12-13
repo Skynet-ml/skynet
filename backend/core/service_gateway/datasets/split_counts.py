@@ -7,8 +7,8 @@ the most, so the three counts always add up to the dataset. Two rules sit
 on top: a split with a non-zero fraction always gets at least one example,
 taken from the largest split if need be, and a split with a zero fraction
 never gets any. The submit wizard mirrors this in
-``frontend/src/features/submit/lib/split-example-counts.ts`` so the counts
-it shows under the manual fields are the ones the run will use.
+``frontend/src/features/submit/lib/split-example-counts.ts``; its manual
+fields show these counts after the run's own rules in ``heldOutCounts``.
 """
 
 from __future__ import annotations

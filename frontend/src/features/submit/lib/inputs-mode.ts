@@ -149,6 +149,7 @@ export function inputsWithRoles(
  * its one case everywhere, and pairs below MIN_PAIRS_FOR_HELD_OUT keep no test
  * cases, sharing train and validation in their own proportion. Train is never
  * empty: with no train cases the validation cases, else the test cases, search.
+ * The split is first scaled to sum to 1, as submit sends it.
  */
 export function heldOutCounts(
   total: number,
@@ -158,12 +159,13 @@ export function heldOutCounts(
   if (mode !== "pairs" || total <= 0) {
     return { train: total, val: 0, test: 0, heldOut: false };
   }
-  const kept = split.train + split.val;
-  const train = kept > 0 ? split.train / kept : 1;
+  const sent = normalizedSplit(split);
+  const kept = sent.train + sent.val;
+  const train = kept > 0 ? sent.train / kept : 1;
   const counts =
     total < MIN_PAIRS_FOR_HELD_OUT
       ? splitExampleCounts(total, { train, val: 1 - train, test: 0 })
-      : splitExampleCounts(total, split);
+      : splitExampleCounts(total, sent);
   if (counts.train === 0) {
     return counts.val > 0
       ? { train: counts.val, val: 0, test: counts.test, heldOut: counts.test > 0 }

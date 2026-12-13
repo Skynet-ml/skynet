@@ -43,6 +43,7 @@ from ...models import (
 )
 from ...service_gateway.datasets.planner import recommend_split
 from ...service_gateway.datasets.profiler import profile_dataset
+from ...service_gateway.datasets.split_counts import split_counts
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..dataset_access import ShareRole, require_role
@@ -346,18 +347,19 @@ def create_datasets_router(*, job_store) -> APIRouter:
         total = payload.row_count
         if total <= 0:
             errors.append("Dataset is empty.")
+        elif total < MIN_PAIRS_FOR_HELD_OUT:
+            warnings.append(
+                f"Fewer than {MIN_PAIRS_FOR_HELD_OUT} cases: none is held out. The final scores will use "
+                "cases the optimizer saw, so they are not a held-out result."
+            )
         else:
-            val_count = int(total * payload.fractions.val)
-            test_count = int(total * payload.fractions.test)
-            if val_count + test_count == 0:
+            # The run's own counts give every non-zero fraction at least one row,
+            # so a small dataset at 70/15/15 still holds cases out.
+            counts = split_counts(total, payload.fractions)
+            if counts.val + counts.test == 0:
                 warnings.append(
                     "The split has 0 validation and 0 test rows. The optimizer selects and the final scores "
                     "use the train cases, so they are not a held-out result."
-                )
-            elif total < MIN_PAIRS_FOR_HELD_OUT:
-                warnings.append(
-                    f"Fewer than {MIN_PAIRS_FOR_HELD_OUT} cases: none is held out. The final scores will use "
-                    "cases the optimizer saw, so they are not a held-out result."
                 )
         return ValidateDatasetResponse(valid=not errors, errors=errors, warnings=warnings)
 

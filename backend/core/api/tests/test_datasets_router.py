@@ -334,6 +334,29 @@ def test_validate_accepts_a_train_only_split_with_a_warning(datasets_client: Tes
     assert "0 validation and 0 test rows" in body["warnings"][0]
 
 
+@pytest.mark.parametrize(
+    ("row_count", "fractions", "warning"),
+    [
+        (6, {"train": 0.7, "val": 0.15, "test": 0.15}, None),
+        (5, {"train": 0.7, "val": 0.15, "test": 0.15}, None),
+        (3, {"train": 0.7, "val": 0.15, "test": 0.15}, "Fewer than 5 cases"),
+        (3, {"train": 1.0, "val": 0.0, "test": 0.0}, "Fewer than 5 cases"),
+        (20, {"train": 1.0, "val": 0.0, "test": 0.0}, "0 validation and 0 test rows"),
+    ],
+)
+def test_validate_warns_from_the_runs_own_counts(
+    datasets_client: TestClient, row_count: int, fractions: dict[str, float], warning: str | None
+) -> None:
+    """The held-out warning follows the run's split counts, which give each non-zero fraction a row."""
+    body = datasets_client.post("/datasets/validate", json={"row_count": row_count, "fractions": fractions}).json()
+    assert body["valid"] is True
+    if warning is None:
+        assert body["warnings"] == []
+    else:
+        assert len(body["warnings"]) == 1
+        assert warning in body["warnings"][0]
+
+
 def test_rows_for_agent_returns_three_cut_rows_of_the_staged_dataset(
     staged_client: tuple[TestClient, FakeJobStore],
 ) -> None:
