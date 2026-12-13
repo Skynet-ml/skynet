@@ -41,7 +41,6 @@ interface AgentBubbleProps {
   stepKind?: (call: AgentToolCall) => ActivityKind;
   /** The running step's line for its group's header, as Codex shows "Running npm test". */
   stepLabel?: (call: AgentToolCall) => string | null;
-  onRunCode?: (code: string, language: string) => void;
   /** Which links in the answer stay links; the rest render as plain text. */
   allowLink?: (href: string) => boolean;
   toolCallsBeforeContent?: boolean;
@@ -88,7 +87,6 @@ export function AgentBubble({
   isStepCall,
   stepKind,
   stepLabel,
-  onRunCode,
   allowLink,
   toolCallsBeforeContent = false,
   afterContent,
@@ -134,7 +132,6 @@ export function AgentBubble({
       <React.Suspense fallback={<span className="whitespace-pre-wrap">{content}</span>}>
         <MessageMarkdown
           content={content}
-          onRunCode={onRunCode}
           allowLink={allowLink}
           streaming={live}
         />

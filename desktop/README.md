@@ -166,7 +166,7 @@ These variables are for development and tests:
 | --- | --- |
 | `SKYNET_DESKTOP_FAKE_CLI_DIR` | Look up `container`, `docker`, `claude` and `codex` only in this directory. Put small shell scripts there to trigger each onboarding screen. |
 | `SKYNET_DESKTOP_DATA_DIR` | Use this directory instead of `~/Library/Application Support/Skynet`. Write `local/cli_limits.json` there to trigger the usage-limit screen. |
-| `SKYNET_DESKTOP_LANG` | `en` or `he`. Also sets Chromium's language, so the web app gets the same `Accept-Language` |
+| `SKYNET_DESKTOP_LANG` | `en` or `he`. Sets Chromium's language, so the web app gets that `Accept-Language`. The startup screens are always English |
 | `SKYNET_DESKTOP_THEME` | `light` or `dark` |
 | `SKYNET_DESKTOP_NO_UPDATE` | `1` turns off the update check |
 | `SKYNET_DESKTOP_PG_VOLUME` | Use this `container` volume for Postgres instead of `skynet-local-pgdata`, so a test run does not touch your data. Only a plain volume name is accepted |

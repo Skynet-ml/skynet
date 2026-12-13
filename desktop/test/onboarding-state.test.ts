@@ -6,7 +6,6 @@ import type { RuntimeStatus } from "../src/main/container-runtime";
 import { STARTUP_STEPS } from "../src/main/step-timing";
 import { computeOnboardingState, type Inputs } from "../src/main/supervisor";
 import en from "../src/renderer/locales/en.json";
-import he from "../src/renderer/locales/he.json";
 
 const NOW = new Date("2026-10-21T12:00:00Z");
 const RUNTIME_OK: RuntimeStatus = { macos: "26.1.0", macosOk: true, path: "/Applications/Skynet.app/Contents/Resources/container/bin/container", running: true, error: null };
@@ -101,10 +100,7 @@ describe("onboarding locale keys", () => {
   const source = fs.readFileSync(path.join(renderer, "onboarding.ts"), "utf8");
   const html = fs.readFileSync(path.join(renderer, "index.html"), "utf8");
 
-  // The welcome and sign-in screens are English in every language.
-  const englishOnly = (key: string) => /^(welcome|signin|sign_in)\./.test(key);
-
-  it("has every key the renderer reads, in English and Hebrew", () => {
+  it("has every key the renderer reads", () => {
     const kinds = [...(/type Kind =([^;]+);/.exec(source)?.[1] ?? "").matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
     expect(kinds).toContain("runtime_stopped");
     const used = new Set([
@@ -116,10 +112,5 @@ describe("onboarding locale keys", () => {
       ...STARTUP_STEPS.map((step) => `step.${step}`),
     ]);
     expect([...used].filter((key) => !(key in en))).toEqual([]);
-    expect([...used].filter((key) => !englishOnly(key) && !(key in he))).toEqual([]);
-  });
-
-  it("has the same keys in both files", () => {
-    expect(Object.keys(he).sort()).toEqual(Object.keys(en).filter((key) => !englishOnly(key)).sort());
   });
 });

@@ -80,6 +80,8 @@ interface CopyButtonProps
   ariaLabel: string;
   /** Optional label announced while the check mark is showing. */
   copiedAriaLabel?: string;
+  /** How long the check mark stays after a copy. */
+  copiedMs?: number;
   /** Fired after a successful copy — e.g. to raise a toast. */
   onCopied?: () => void;
   /** Fired when clipboard access is denied. */
@@ -98,6 +100,7 @@ export function CopyButton({
   text,
   ariaLabel,
   copiedAriaLabel,
+  copiedMs,
   onCopied,
   onCopyError,
   variant = "ghost",
@@ -106,7 +109,7 @@ export function CopyButton({
   stopPropagation,
   ...rest
 }: CopyButtonProps) {
-  const { copied, copy } = useCopyToClipboard();
+  const { copied, copy } = useCopyToClipboard(copiedMs);
   return (
     <Button
       variant={variant}

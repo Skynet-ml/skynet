@@ -30,6 +30,8 @@ if (window.location.protocol === "file:") {
       pickFolder: (): Promise<string | null> => ipcRenderer.invoke("folders:pick"),
       createFolder: (name: string): Promise<string | null> => ipcRenderer.invoke("folders:create", name),
       signedOut: (): Promise<void> => ipcRenderer.invoke("account:signed-out"),
+      openFile: (folder: string, file: string, reveal: boolean): Promise<boolean> =>
+        ipcRenderer.invoke("files:open", folder, file, reveal),
     });
   }
   // The web app marks its dark theme with a "dark" class on <html>. The main

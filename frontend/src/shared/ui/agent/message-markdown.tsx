@@ -1,10 +1,12 @@
 "use client";
 
 import * as React from "react";
-import { ArrowsOut, BookOpenText, Code, Eye, Play, TextAlignLeft } from "@/shared/ui/icons";
+import { ArrowsOut, BookOpenText, Code, Eye, TextAlignLeft } from "@/shared/ui/icons";
 import ReactMarkdown, {
   defaultUrlTransform,
   type Components,
+  type ExtraProps,
+  type Options,
   type UrlTransform,
 } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -27,21 +29,34 @@ import {
   codeBlockLabel,
   endsInOpenFence,
   guessLanguage,
+  HEX_COLOR,
+  isHexColor,
   isInlineImageSrc,
   isMathFence,
   isSvgFence,
+  parseFilePath,
   prepareMath,
+  remoteImageHost,
   repairStreamingMarkdown,
   svgDataUrl,
 } from "./markdown-source";
+import {
+  FileLinkCode,
+  FileLinkContext,
+  HexSwatch,
+  ImageGalleryContext,
+  ImageViewer,
+  MarkdownImage,
+  type ImageGallery,
+} from "./markdown-media";
 import { MARKDOWN_CSS } from "./message-markdown-styles";
 import { useSkillHover } from "./skill-hover-card";
 import { SkillsContext } from "./skill-names";
 
 const MarkdownMath = React.lazy(() => import("./markdown-math"));
+const MarkdownMermaid = React.lazy(() => import("./markdown-mermaid"));
 
 interface MarkdownContextValue {
-  onRunCode?: (code: string, language: string) => void;
   /** The exact text the parser read, so a table can copy its own source. */
   source: string;
   userTone: boolean;
@@ -154,19 +169,21 @@ const WRAP_CLASS = { on: "whitespace-pre-wrap wrap-anywhere", off: "whitespace-p
 
 function CodeBlock({
   language,
+  guessed,
   code,
   open,
   preview,
 }: {
   language: string;
+  /** A language guessed for an untagged fence: it colors the code, but as in Codex and Claude the header names none. */
+  guessed?: string;
   code: string;
   open: boolean;
   /** A rendered view of the code (an image or a formula); the header toggles it with the source. */
   preview?: React.ReactNode;
 }) {
-  const { onRunCode } = React.useContext(MarkdownContext);
   const wrap = React.useSyncExternalStore(subscribeWrap, readWrap, () => false);
-  const highlighted = useHighlight(language, code);
+  const highlighted = useHighlight(language || guessed || "", code);
   const [showSource, setShowSource] = React.useState(false);
   const previewing = preview != null && !showSource;
   const wrapLabel = msg(wrap ? "shared.agent.wrap_off" : "shared.agent.wrap_on");
@@ -174,10 +191,9 @@ function CodeBlock({
   return (
     <div className="md-code">
       <CodeThemeStyle />
-      <div className="sticky top-0 z-[1] flex min-h-12 items-center gap-2 bg-[var(--md-code-bg,var(--surface-2))] ps-4 pe-1.5 text-sm font-medium">
+      <div className="sticky top-0 z-10 flex min-h-12 items-center gap-2 bg-[var(--md-code-bg,var(--surface-2))] ps-4 pe-1.5 text-sm font-medium">
         <span className="min-w-0 flex-1 truncate text-foreground/70">
-          {codeBlockLabel(language) ||
-            msg(language ? "shared.agent.plain_text" : "shared.agent.code_block")}
+          {language ? codeBlockLabel(language) || msg("shared.agent.plain_text") : null}
         </span>
         <div className="flex shrink-0 items-center gap-0.5">
           {preview != null && (
@@ -205,19 +221,15 @@ function CodeBlock({
               <TextAlignLeft className="size-3.5" aria-hidden="true" />
             </Button>
           )}
-          {onRunCode && (
-            <button
-              type="button"
-              onClick={() => onRunCode(code, language)}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-foreground/60 hover:text-foreground/80 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors cursor-pointer"
-              aria-label={msg("shared.agent.run_code")}
-            >
-              <Play className="size-3" />
-              <span>{msg("shared.agent.run_code")}</span>
-            </button>
-          )}
           {/* As in Codex, a fence that is still streaming has no copy yet. */}
-          {!open && <CopyButton text={code} ariaLabel={msg("shared.agent.copy_code")} />}
+          {!open && (
+            <CopyButton
+              text={code}
+              ariaLabel={msg("shared.agent.copy_code")}
+              copiedAriaLabel={msg("shared.agent.copied")}
+              copiedMs={2000}
+            />
+          )}
         </div>
       </div>
       {previewing ? (
@@ -448,7 +460,11 @@ function remarkBreakTags() {
   return (tree: MdNode) => walk(tree);
 }
 
-const REMARK_PLUGINS = [remarkGfm, remarkBreakTags];
+// As in Claude and Codex, only `~~x~~` strikes text through; a single `~` stays text.
+const REMARK_PLUGINS: Options["remarkPlugins"] = [
+  [remarkGfm, { singleTilde: false }],
+  remarkBreakTags,
+];
 
 type HastNode = {
   type: string;
@@ -493,6 +509,81 @@ function rehypeTableColumns() {
 }
 
 const REHYPE_PLUGINS = [rehypeTableColumns];
+
+/** Split prose around each six-digit hex color into a `data-hex` span, outside code and links, as in Codex. */
+function rehypeHexSwatches() {
+  const split = (text: HastNode): HastNode[] => {
+    const value = text.value ?? "";
+    const out: HastNode[] = [];
+    let last = 0;
+    for (const m of value.matchAll(HEX_COLOR)) {
+      const hex = m[2] ?? "";
+      const start = m.index + (m[1]?.length ?? 0);
+      if (start > last) out.push({ type: "text", value: value.slice(last, start) });
+      out.push({
+        type: "element",
+        tagName: "span",
+        properties: { dataHex: hex },
+        children: [{ type: "text", value: hex }],
+      });
+      last = start + hex.length;
+    }
+    if (out.length === 0) return [text];
+    if (last < value.length) out.push({ type: "text", value: value.slice(last) });
+    return out;
+  };
+  const walk = (node: HastNode) => {
+    if (node.type === "element" && ["code", "pre", "a"].includes(node.tagName ?? "")) return;
+    node.children = node.children?.flatMap((child) => {
+      if (child.type === "text") return split(child);
+      walk(child);
+      return [child];
+    });
+  };
+  return (tree: HastNode) => walk(tree);
+}
+
+/**
+ * Number each image the reader can see, in order, into `images`, so the viewer can step through them.
+ *
+ * Args:
+ *   images: The list to fill.
+ *   allowLink: The surface's link check; a remote image it rejects stays out of the viewer too.
+ */
+function rehypeGallery(images: ImageGallery["images"], allowLink?: (href: string) => boolean) {
+  const walk = (node: HastNode) => {
+    if (node.type === "element" && node.tagName === "img") {
+      const src = node.properties?.src;
+      if (
+        typeof src === "string" &&
+        (isInlineImageSrc(src) || (remoteImageHost(src) && (allowLink?.(src) ?? true)))
+      ) {
+        node.properties = { ...node.properties, dataGalleryIndex: images.length };
+        images.push({
+          src,
+          alt: typeof node.properties.alt === "string" ? node.properties.alt : "",
+        });
+      }
+    }
+    node.children?.forEach(walk);
+  };
+  return () => (tree: HastNode) => {
+    images.length = 0;
+    walk(tree);
+  };
+}
+
+/** True for a hast paragraph that holds only images, more than one, with nothing but spaces between. */
+function isImageRun(node: HastNode | undefined): boolean {
+  const kids = node?.children ?? [];
+  const images = kids.filter((k) => k.type === "element" && k.tagName === "img").length;
+  return (
+    images > 1 &&
+    kids.every((k) =>
+      k.type === "element" ? k.tagName === "img" || k.tagName === "br" : !k.value?.trim(),
+    )
+  );
+}
 
 // The backend's skill mention pattern (skills.py `_MENTION_RE`), as the composer uses it.
 const SKILL_MENTION = /(?<![\w$])\$([A-Za-z0-9_][A-Za-z0-9_:.-]*)/g;
@@ -546,6 +637,26 @@ function SkillToken({ name }: { name: string }) {
   );
 }
 
+/** Inline code that names a file: a link when the chat can open it, else plain code. */
+function FileCode({
+  text,
+  file,
+  rest,
+}: {
+  text: string;
+  file: { path: string; line: number | null };
+  rest: React.ComponentProps<"code">;
+}) {
+  const links = React.useContext(FileLinkContext);
+  if (links?.canOpen(file.path))
+    return <FileLinkCode text={text} path={file.path} line={file.line} links={links} />;
+  return (
+    <code dir="ltr" {...rest}>
+      {text}
+    </code>
+  );
+}
+
 const urlTransform: UrlTransform = (url, key, node) =>
   key === "src" && node.tagName === "img" && isInlineImageSrc(url) ? url : defaultUrlTransform(url);
 
@@ -554,6 +665,8 @@ function PreBlock({ end, children }: { end?: number; children?: React.ReactNode 
   const [svgFailed, setSvgFailed] = React.useState(false);
   const [mathFailed, setMathFailed] = React.useState(false);
   const onMathError = React.useCallback(() => setMathFailed(true), []);
+  const [mermaidFailed, setMermaidFailed] = React.useState(false);
+  const onMermaidError = React.useCallback(() => setMermaidFailed(true), []);
   const child = React.Children.toArray(children).find(
     (c): c is React.ReactElement<{ className?: string; children?: React.ReactNode }> =>
       React.isValidElement(c),
@@ -585,11 +698,17 @@ function PreBlock({ end, children }: { end?: number; children?: React.ReactNode 
   ) : isMathFence(language) && !mathFailed ? (
     // TeX that KaTeX cannot draw, such as a whole document, shows as highlighted code.
     <MathFormula tex={code} display onError={onMathError} />
+  ) : language.toLowerCase() === "mermaid" && !mermaidFailed ? (
+    // A diagram Mermaid cannot parse shows its source, as in Codex.
+    <React.Suspense fallback={<div className="h-24" aria-busy="true" />}>
+      <MarkdownMermaid code={code} onError={onMermaidError} />
+    </React.Suspense>
   ) : undefined;
-  // As in Codex, a fence with no tag gets a guessed language; text outside fences gets none.
+  // As in Codex, a fence with no tag is colored by a guessed language, but its header names none.
   return (
     <CodeBlock
-      language={language || (open ? "" : guessLanguage(code))}
+      language={language}
+      guessed={language || open ? undefined : guessLanguage(code)}
       code={code}
       open={open}
       preview={preview}
@@ -597,8 +716,34 @@ function PreBlock({ end, children }: { end?: number; children?: React.ReactNode 
   );
 }
 
+/**
+ * Show one Markdown image: inline data at once, a remote one after a click.
+ *
+ * Args:
+ *   props: The image props from react-markdown.
+ *
+ * Returns:
+ *   The image element.
+ */
+function renderImage({ node, src, alt }: React.ComponentProps<"img"> & ExtraProps) {
+  const index = node?.properties?.dataGalleryIndex;
+  return (
+    <MarkdownImage
+      src={typeof src === "string" ? src : ""}
+      alt={alt ?? ""}
+      index={typeof index === "number" ? index : undefined}
+    />
+  );
+}
+
 const COMPONENTS: Components = {
-  p: ({ node: _node, ...props }) => <p dir="auto" {...props} />,
+  // As in Codex, a paragraph of images only is a wrapping grid.
+  p: ({ node, ...props }) =>
+    isImageRun(node as HastNode | undefined) ? (
+      <div dir="auto" className="md-image-grid" {...props} />
+    ) : (
+      <p dir="auto" {...props} />
+    ),
   h1: ({ node: _node, ...props }) => <h1 dir="auto" {...props} />,
   h2: ({ node: _node, ...props }) => <h2 dir="auto" {...props} />,
   h3: ({ node: _node, ...props }) => <h3 dir="auto" {...props} />,
@@ -610,14 +755,23 @@ const COMPONENTS: Components = {
   blockquote: ({ node: _node, ...props }) => <blockquote dir="auto" {...props} />,
   span: ({ node: _node, ...props }) => {
     const skill = (props as Record<string, unknown>)["data-skill"];
-    return typeof skill === "string" ? <SkillToken name={skill} /> : <span {...props} />;
+    if (typeof skill === "string") return <SkillToken name={skill} />;
+    const hex = (props as Record<string, unknown>)["data-hex"];
+    if (typeof hex === "string")
+      return (
+        <span>
+          {hex}
+          <HexSwatch hex={hex} />
+        </span>
+      );
+    return <span {...props} />;
   },
   a: ({ node: _node, children, href, ...rest }) => (
     <a
       {...rest}
       href={href}
-      target="_blank"
-      rel="noreferrer noopener"
+      // A footnote's `#` link moves within this message; every other link opens a new tab.
+      {...(href?.startsWith("#") ? {} : { target: "_blank", rel: "noreferrer noopener" })}
     >
       {children}
     </a>
@@ -626,6 +780,17 @@ const COMPONENTS: Components = {
     const text = typeof children === "string" ? children : "";
     if (text.startsWith(INLINE_MATH_MARK))
       return <MathFormula tex={text.slice(1)} display={false} />;
+    if (isHexColor(text))
+      return (
+        <>
+          <code dir="ltr" {...rest}>
+            {children}
+          </code>
+          <HexSwatch hex={text} />
+        </>
+      );
+    const file = parseFilePath(text);
+    if (file) return <FileCode text={text} file={file} rest={rest} />;
     return (
       <code dir="ltr" {...rest}>
         {children}
@@ -638,20 +803,14 @@ const COMPONENTS: Components = {
       {children}
     </TableBlock>
   ),
-  img: ({ node: _node, src, alt }) =>
-    // A remote image would load with no click, so an injected reply could send chat data to
-    // any host in its URL. A link would skip `allowLink` and can nest inside a Markdown link.
-    typeof src === "string" && isInlineImageSrc(src) ? (
-      <img src={src} alt={alt ?? ""} />
-    ) : (
-      <span>{alt}</span>
-    ),
+  // A remote image loads only after a click that names its host, as in Claude and Codex, so a
+  // reply cannot send chat data to a host in its URL unseen.
+  img: renderImage,
 };
 
 export interface MessageMarkdownProps {
   content: string;
   className?: string;
-  onRunCode?: (code: string, language: string) => void;
   /** When set, a link whose href fails this check renders as plain text. */
   allowLink?: (href: string) => boolean;
   /** The user's own message: plain code fences, no paragraph margins. */
@@ -665,7 +824,6 @@ const LinkRenderer = COMPONENTS.a as React.ComponentType<React.ComponentProps<"a
 export function MessageMarkdown({
   content,
   className,
-  onRunCode,
   allowLink,
   tone,
   streaming,
@@ -678,17 +836,27 @@ export function MessageMarkdown({
   const openFenceEnd =
     streaming && !userTone && endsInOpenFence(source) ? source.trimEnd().length : null;
   const ctx = React.useMemo<MarkdownContextValue>(
-    () => ({ onRunCode, source, userTone, openFenceEnd }),
-    [onRunCode, source, userTone, openFenceEnd],
+    () => ({ source, userTone, openFenceEnd }),
+    [source, userTone, openFenceEnd],
   );
   const skills = React.useContext(SkillsContext);
   const skillHover = useSkillHover(skills);
+  const [viewerIndex, setViewerIndex] = React.useState<number | null>(null);
+  const galleryImages = React.useMemo<ImageGallery["images"]>(() => [], []);
+  const gallery = React.useMemo<ImageGallery>(
+    () => ({ images: galleryImages, open: setViewerIndex }),
+    [galleryImages],
+  );
   const rehypePlugins = React.useMemo(
-    () =>
-      userTone && skills.length > 0
-        ? [...REHYPE_PLUGINS, rehypeSkillTokens(new Set(skills.map((s) => s.name)))]
-        : REHYPE_PLUGINS,
-    [userTone, skills],
+    () => [
+      ...REHYPE_PLUGINS,
+      rehypeHexSwatches,
+      rehypeGallery(galleryImages, allowLink),
+      ...(userTone && skills.length > 0
+        ? [rehypeSkillTokens(new Set(skills.map((s) => s.name)))]
+        : []),
+    ],
+    [userTone, skills, galleryImages, allowLink],
   );
   const { font, size } = useCodeAppearance();
   const codeFont = safeFontFamily(font);
@@ -697,6 +865,13 @@ export function MessageMarkdown({
     "--md-code-font": codeFont ? `${codeFont}, var(--font-mono)` : undefined,
     "--md-code-size": size > 0 ? `${size}px` : undefined,
   } as React.CSSProperties;
+  // remark-gfm gives each message the same footnote ids; a prefix per message keeps a
+  // footnote link in its own message when two replies in one chat both use [^1].
+  const footnoteId = React.useId().replace(/[^\w-]/g, "");
+  const footnoteIds = React.useMemo(
+    () => ({ clobberPrefix: `user-content-${footnoteId}-` }),
+    [footnoteId],
+  );
   const components = React.useMemo<Components>(
     () =>
       allowLink
@@ -708,33 +883,46 @@ export function MessageMarkdown({
               ) : (
                 <>{props.children}</>
               ),
+            // A surface that limits links limits remote images too: a click on one also
+            // sends a request to the host in its URL.
+            img: (props) =>
+              typeof props.src === "string" &&
+              (isInlineImageSrc(props.src) || allowLink(props.src)) ? (
+                renderImage(props)
+              ) : (
+                <span>{props.alt}</span>
+              ),
           }
         : COMPONENTS,
     [allowLink],
   );
   return (
     <MarkdownContext.Provider value={ctx}>
-      {/* React hoists this into the head once, however many messages render. */}
-      <style href="skynet-message-markdown" precedence="default">
-        {MARKDOWN_CSS}
-      </style>
-      <div
-        dir="auto"
-        className={cn("md-root", userTone ? "md-user" : "md-fade", className)}
-        style={codeStyle}
-        onPointerOver={skillHover.onPointerOver}
-        onPointerOut={skillHover.onPointerOut}
-      >
-        <ReactMarkdown
-          remarkPlugins={REMARK_PLUGINS}
-          rehypePlugins={rehypePlugins}
-          components={components}
-          urlTransform={urlTransform}
+      <ImageGalleryContext.Provider value={gallery}>
+        {/* React hoists this into the head once, however many messages render. */}
+        <style href="skynet-message-markdown" precedence="default">
+          {MARKDOWN_CSS}
+        </style>
+        <div
+          dir="auto"
+          className={cn("md-root", userTone ? "md-user" : "md-fade", className)}
+          style={codeStyle}
+          onPointerOver={skillHover.onPointerOver}
+          onPointerOut={skillHover.onPointerOut}
         >
-          {source}
-        </ReactMarkdown>
-        {skillHover.card}
-      </div>
+          <ReactMarkdown
+            remarkPlugins={REMARK_PLUGINS}
+            rehypePlugins={rehypePlugins}
+            components={components}
+            urlTransform={urlTransform}
+            remarkRehypeOptions={footnoteIds}
+          >
+            {source}
+          </ReactMarkdown>
+          {skillHover.card}
+        </div>
+        <ImageViewer images={galleryImages} index={viewerIndex} onIndex={setViewerIndex} />
+      </ImageGalleryContext.Provider>
     </MarkdownContext.Provider>
   );
 }

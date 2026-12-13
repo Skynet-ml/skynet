@@ -42,7 +42,8 @@ void describe("MessageMarkdown", () => {
   void it("gives a code block a language title, a wrap toggle and a copy button", () => {
     const html = render("```html\n<p>x</p>\n```\n\n```\nplain\n```");
     assert.ok(html.includes(">HTML</span>"), html);
-    assert.ok(html.includes(">Code</span>"), html);
+    // As in Codex and Claude, a fence with no tag has no title.
+    assert.ok(!html.includes(">Code</span>"), html);
     assert.ok(html.includes('aria-label="Enable word wrap"'), html);
     assert.ok(html.includes('aria-pressed="false"'), html);
     assert.ok(html.includes('aria-label="Copy code"'), html);
@@ -79,21 +80,40 @@ void describe("MessageMarkdown", () => {
     assert.ok(html.includes("font-size: var(--md-code-size, 0.875rem)"), html);
   });
 
-  void it("loads only inline raster images and shows remote ones as alt text", () => {
+  void it("loads inline images, gates remote ones behind a host click, and refuses the rest", () => {
     const html = render(
       "![in](data:image/png;base64,AAAA) ![remote](https://a.b/i.png?d=x) ![bad](http://a.b/i.png)",
     );
-    assert.ok(html.includes('<img src="data:image/png;base64,AAAA" alt="in"'), html);
+    assert.ok(/<img src="data:image\/png;base64,AAAA" alt="in"/.test(html), html);
     assert.ok(!html.includes('<img src="https://'), html);
-    assert.ok(!html.includes('href="https://a.b/i.png'), html);
-    assert.ok(html.includes("<span>remote</span>"), html);
-    assert.ok(html.includes("<span>bad</span>"), html);
+    assert.ok(html.includes("Show image from a.b"), html);
+    assert.ok(html.includes("Image unavailable"), html);
+    assert.ok(!html.includes("http://a.b"), html);
+  });
+
+  void it("groups a paragraph of images into a grid and adds hex swatches", () => {
+    const html = render(
+      "![a](data:image/png;base64,AA) ![b](data:image/png;base64,BB)\n\nUse #1a2b3c and `#ffffff`.",
+    );
+    assert.ok(html.includes('class="md-image-grid"'), html);
+    assert.equal(html.match(/data-hex-color-swatch/g)?.length, 2, html);
+    assert.ok(html.includes("background-color:#1a2b3c"), html);
   });
 
   void it("does not nest a link for a linked remote image", () => {
     const html = render("[![i](https://a.b/i)](https://c.d)");
     assert.equal(html.match(/<a /g)?.length ?? 0, 1, html);
     assert.ok(!html.includes("https://a.b/i"), html);
+  });
+
+  void it("offers no remote image on a surface whose link check rejects it", () => {
+    const html = renderToStaticMarkup(
+      <MessageMarkdown content={"![chart](https://a.b/i.png)"} allowLink={() => false} />,
+    );
+    assert.ok(!html.includes("<button"), html);
+    assert.ok(html.includes("<span>chart</span>"), html);
+    const open = renderToStaticMarkup(<MessageMarkdown content={"![chart](https://a.b/i.png)"} />);
+    assert.ok(open.includes('<button type="button" class="md-image-note"'), open);
   });
 
   void it("shows raw HTML as text but turns <br> into a line break", () => {
@@ -128,9 +148,11 @@ void describe("MessageMarkdown", () => {
     assert.ok(html.includes('aria-label="Show source"'), html);
   });
 
-  void it("names an untagged fence by a guessed language", () => {
-    assert.ok(render('```\n{"a": 1}\n```').includes(">JSON</span>"));
-    assert.ok(render("```\ndef f(x):\n    return x\n```").includes(">Python</span>"));
+  void it("gives an untagged fence no title, even when its language is guessed", () => {
+    const json = render('```\n{"a": 1}\n```');
+    assert.ok(!json.includes(">JSON</span>"), json);
+    assert.ok(json.includes('truncate text-foreground/70"></span>'), json);
+    assert.ok(!render("```\ndef f(x):\n    return x\n```").includes(">Python</span>"));
   });
 
   void it("renders a user message's code fence as a plain block", () => {
@@ -164,5 +186,45 @@ void describe("MessageMarkdown", () => {
       </SkillsContext.Provider>,
     );
     assert.equal(count(html, "data-skill-token"), 0, html);
+  });
+
+  void it("strikes through only a double tilde, as Claude and Codex do", () => {
+    const html = render("a ~one~ b ~~two~~");
+    assert.equal(count(html, "<del>"), 1, html);
+    assert.ok(html.includes("~one~") && html.includes("<del>two</del>"), html);
+  });
+
+  void it("keeps a footnote link in the same tab and an outside link in a new one", () => {
+    const html = render("Text[^1] and [site](https://example.com)\n\n[^1]: Note.");
+    assert.ok(html.includes('class="footnotes"'), html);
+    const footnoteLink = /<a [^>]*href="#(user-content-[\w-]*fn-1)"[^>]*>/.exec(html);
+    assert.ok(footnoteLink && !footnoteLink[0].includes("target="), html);
+    assert.ok(html.includes(`id="${footnoteLink[1]}"`), html);
+    assert.ok(/<a [^>]*href="https:\/\/example.com"[^>]*target="_blank"/.test(html), html);
+  });
+
+  void it("gives each message its own footnote ids", () => {
+    const note = "Text[^1]\n\n[^1]: Note.";
+    const html = renderToStaticMarkup(
+      <>
+        <MessageMarkdown content={note} />
+        <MessageMarkdown content={note} />
+      </>,
+    );
+    const ids = [...html.matchAll(/href="#(user-content-[\w-]*fn-1)"/g)].map((m) => m[1]);
+    assert.equal(ids.length, 2, html);
+    assert.notEqual(ids[0], ids[1], html);
+  });
+
+  void it("gives a closed mermaid fence a diagram view with its source one click away", () => {
+    const html = render("```mermaid\ngraph TD; A-->B\n```");
+    assert.ok(html.includes(">Mermaid</span>"), html);
+    assert.ok(html.includes('aria-label="Show source"'), html);
+  });
+
+  void it("shows a streaming mermaid fence as code until it closes", () => {
+    const html = render("```mermaid\ngraph TD; A-->", undefined, true);
+    assert.ok(!html.includes('aria-label="Show source"'), html);
+    assert.ok(html.includes("graph TD; A--&gt;"), html);
   });
 });
