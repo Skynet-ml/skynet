@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import pytest
 
 from core.config import Settings
 from core.local import cli_probe
+from core.local.cli_catalog import cli_model_arg, set_listed_models
 from core.local.cli_probe import (
     clear_probe_cache,
     cli_env,
@@ -106,9 +108,12 @@ AGY_USAGE = "Gemini Models\tFive Hour Limit Remaining\t98%\t2026-12-06T01:37:58Z
 
 
 @pytest.fixture(autouse=True)
-def _fresh_cache() -> None:
-    """Start every test without cached probe results."""
+def _fresh_cache() -> Iterator[None]:
+    """Start every test without cached probe results or listed models."""
     clear_probe_cache()
+    yield
+    for cli in ("codex", "claude", "antigravity"):
+        set_listed_models(cli, {})
 
 
 @pytest.fixture(autouse=True)
@@ -335,6 +340,39 @@ def test_antigravity_usage_check_runs_in_a_private_home(tmp_path: Path, monkeypa
     assert os.path.realpath(record["home"]) == record["pwd"]
     assert not Path(record["home"]).exists()
     assert (tmp_path / "home.txt").read_text().split() == ["Library"]
+
+
+def test_codex_status_adds_the_models_codex_lists(tmp_path: Path) -> None:
+    """A model codex lists, but the static table lacks, shows and runs after the probe."""
+    codex = tmp_path / "codex"
+    listing = json.dumps(
+        {
+            "models": [
+                {
+                    "slug": "gpt-6.3-astra",
+                    "visibility": "list",
+                    "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}],
+                    "additional_speed_tiers": ["fast"],
+                }
+            ]
+        }
+    )
+    codex.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "codex-cli 0.177.4"; exit 0; fi\n'
+        'if [ "$1" = "debug" ]; then cat <<\'EOF\'\n' + listing + "\nEOF\nexit 0; fi\n"
+        "echo 'Logged in using ChatGPT'\n",
+        encoding="utf-8",
+    )
+    codex.chmod(codex.stat().st_mode | stat.S_IXUSR)
+
+    status = probe_cli("codex", _settings(tmp_path, codex_bin=str(codex)))
+
+    assert "openai/gpt-6.3-astra" in status.models
+    assert "openai/gpt-6-sol" in status.models
+    assert status.efforts["openai/gpt-6.3-astra"] == ["medium", "high"]
+    assert "openai/gpt-6.3-astra" in status.fast
+    assert cli_model_arg("codex", "openai/gpt-6.3-astra") == "gpt-6.3-astra"
 
 
 def test_missing_antigravity_names_the_agy_command(tmp_path: Path) -> None:

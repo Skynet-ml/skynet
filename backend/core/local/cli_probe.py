@@ -28,9 +28,21 @@ from collections.abc import Generator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from core.config import Settings
-from core.local.cli_catalog import CLI_EFFORTS, CLI_FAST, CLI_MODELS, MIN_VERSIONS, CliProvider
+from core.local.cli_catalog import (
+    CLI_MODELS,
+    MIN_VERSIONS,
+    CliProvider,
+    ListedModel,
+    cli_efforts,
+    cli_fast,
+    listed_models,
+    parse_agy_models,
+    parse_codex_models,
+    set_listed_models,
+)
 
 CLI_IDS: tuple[CliProvider, ...] = ("codex", "claude", "antigravity")
 
@@ -109,6 +121,9 @@ _LOGIN_HINTS: dict[CliProvider, str] = {
 
 _cache_lock = threading.Lock()
 _cache: dict[tuple[str, ...], tuple[float, list[CliStatus]]] = {}
+# Keyed by CLI, binary path and version: a CLI lists the same models until it
+# updates, and an update changes the version.
+_listed_cache: dict[tuple[str, str, str], dict[str, ListedModel]] = {}
 _limits_lock = threading.Lock()
 
 
@@ -376,6 +391,39 @@ def _active_limit(limits: dict[str, dict[str, str]], cli: CliProvider, now: date
     return reset_at if parsed > now else None
 
 
+def _read_listed_models(cli: CliProvider, path: str, version: str) -> dict[str, ListedModel] | None:
+    """Ask a CLI which models it offers, once for each installed version.
+
+    Args:
+        cli: The CLI to ask.
+        path: Resolved path of its binary.
+        version: Its installed version.
+
+    Returns:
+        The models by catalog slug; ``None`` when the CLI has no list
+        command (Claude Code) or the command failed.
+    """
+    key = (cli, path, version)
+    with _cache_lock:
+        cached = _listed_cache.get(key)
+    if cached is not None:
+        return cached
+    if cli == "codex":
+        result = _run([path, "debug", "models"])
+        listed = parse_codex_models(result.stdout) if result is not None and result.returncode == 0 else {}
+    elif cli == "antigravity":
+        with antigravity_home(os.environ) as env:
+            result = _run([path, "models"], env=env, cwd=env["HOME"])
+        listed = parse_agy_models(result.stdout) if result is not None and result.returncode == 0 else {}
+    else:
+        return None
+    if not listed:
+        return None
+    with _cache_lock:
+        _listed_cache[key] = listed
+    return listed
+
+
 def probe_cli(cli: CliProvider, settings: Settings) -> CliStatus:
     """Find a CLI, read its version, and check its login.
 
@@ -388,9 +436,6 @@ def probe_cli(cli: CliProvider, settings: Settings) -> CliStatus:
         ``logged_in=None``.
     """
     min_version = MIN_VERSIONS[cli]
-    models = sorted(CLI_MODELS[cli])
-    efforts = {slug: list(levels) for slug, levels in CLI_EFFORTS[cli].items()}
-    fast = sorted(CLI_FAST[cli])
     rate_limited_until = _active_limit(read_cli_limits(settings), cli, datetime.now(UTC))
     path = shutil.which(cli_binary(cli, settings))
     if path is None:
@@ -403,14 +448,16 @@ def probe_cli(cli: CliProvider, settings: Settings) -> CliStatus:
             logged_in=None,
             login_hint=f"Install the {CLI_COMMANDS[cli]} CLI. Then: {_LOGIN_HINTS[cli]}",
             rate_limited_until=rate_limited_until,
-            models=models,
-            efforts=efforts,
-            fast=fast,
+            **_model_fields(cli),
         )
     result = _run([path, "--version"])
     found = _version_tuple(result.stdout + result.stderr) if result is not None else None
     required = _version_tuple(min_version)
     version_ok = found is not None and required is not None and found >= required
+    if found is not None and version_ok:
+        listed = _read_listed_models(cli, path, ".".join(str(part) for part in found))
+        if listed is not None:
+            set_listed_models(cli, listed)
     return CliStatus(
         id=cli,
         path=path,
@@ -420,10 +467,26 @@ def probe_cli(cli: CliProvider, settings: Settings) -> CliStatus:
         logged_in=_logged_in(cli, path),
         login_hint=_LOGIN_HINTS[cli],
         rate_limited_until=rate_limited_until,
-        models=models,
-        efforts=efforts,
-        fast=fast,
+        **_model_fields(cli),
     )
+
+
+def _model_fields(cli: CliProvider) -> dict[str, Any]:
+    """Return the ``models``, ``efforts`` and ``fast`` fields of a CLI's status.
+
+    Args:
+        cli: The CLI to describe.
+
+    Returns:
+        The ``CLI_MODELS`` slugs and the ones the CLI listed, with their
+        effort levels and the slugs that take fast mode.
+    """
+    models = sorted({*CLI_MODELS[cli], *listed_models(cli)})
+    return {
+        "models": models,
+        "efforts": {slug: list(cli_efforts(cli, slug)) for slug in models},
+        "fast": [slug for slug in models if cli_fast(cli, slug)],
+    }
 
 
 def _cache_key(settings: Settings) -> tuple[str, ...]:
@@ -462,9 +525,10 @@ def probe_clis(settings: Settings) -> list[CliStatus]:
 
 
 def clear_probe_cache() -> None:
-    """Forget cached probe results, so the next ``probe_clis`` runs fresh."""
+    """Forget cached probe results and model lists, so the next ``probe_clis`` runs fresh."""
     with _cache_lock:
         _cache.clear()
+        _listed_cache.clear()
 
 
 def _limits_path(settings: Settings) -> Path | None:

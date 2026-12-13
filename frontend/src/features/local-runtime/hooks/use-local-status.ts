@@ -57,6 +57,12 @@ function loadLocalStatus(force = false): Promise<LocalStatus> {
   return promise;
 }
 
+/** Load `/local/status` again now, so every model menu shows what a CLI lists after an update. */
+export function refreshLocalStatus(): void {
+  // A failed reload keeps the last status; the next mount or refresh tries again.
+  loadLocalStatus(true).catch(() => undefined);
+}
+
 /** The last status any caller loaded, for code outside React (agent requests). */
 function peekLocalStatus(): LocalStatus | null {
   return cached?.status ?? null;

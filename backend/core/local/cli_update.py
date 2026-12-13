@@ -21,12 +21,14 @@ its progress, so the app can show how much of the download arrived.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import platform
 import pty
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -395,6 +397,9 @@ def _run_update(cli: CliProvider, command: list[str], job: dict[str, Any]) -> No
             stderr=subprocess.DEVNULL,
             cwd=tempfile.gettempdir(),
             env=cli_env(),
+            # Its own process group, so a timeout also stops the updater's
+            # children (brew's download, the curl of ``claude update``).
+            start_new_session=True,
         )
         done = threading.Event()
         counter = threading.Thread(target=_count_bytes, args=(job, process.pid, done), daemon=True)
@@ -402,7 +407,8 @@ def _run_update(cli: CliProvider, command: list[str], job: dict[str, Any]) -> No
         try:
             ok = process.wait(timeout=_UPDATE_SECONDS) == 0
         except subprocess.TimeoutExpired:
-            process.kill()
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
             process.wait()
         finally:
             done.set()

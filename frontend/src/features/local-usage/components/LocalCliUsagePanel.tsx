@@ -4,7 +4,7 @@ import { Claude, OpenAI } from "@lobehub/icons";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
 
 import type { CliProvider } from "@/features/billing";
-import { cliLabel } from "@/features/local-runtime";
+import { cliLabel, refreshLocalStatus } from "@/features/local-runtime";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -210,7 +210,8 @@ function useCliUpdate(
       delete next[cli];
       return next;
     });
-    if (status !== "updated") setFailed((current) => new Set(current).add(cli));
+    if (status === "updated") refreshLocalStatus();
+    else setFailed((current) => new Set(current).add(cli));
   };
   let button: ReactNode = null;
   if (onUpdate && cli in running) {

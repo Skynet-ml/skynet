@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Iterator
+
 import pytest
 
 from core.local.cli_catalog import (
@@ -9,12 +12,100 @@ from core.local.cli_catalog import (
     CLI_FAST,
     CLI_MODELS,
     MIN_VERSIONS,
+    ListedModel,
     cli_efforts,
     cli_fast,
     cli_model_arg,
     current_cli_slug,
+    listed_models,
+    parse_agy_models,
+    parse_codex_models,
     parse_subscription_model_id,
+    set_listed_models,
 )
+
+# Trimmed from codex 0.177.4 `debug models`.
+CODEX_MODELS_JSON = json.dumps(
+    {
+        "models": [
+            {
+                "slug": "gpt-6.3-astra",
+                "visibility": "list",
+                "supported_reasoning_levels": [{"effort": "low"}, {"effort": "xhigh"}, {"effort": "ultra"}],
+                "additional_speed_tiers": ["fast", "ultrafast"],
+            },
+            {"slug": "gpt-6-sol", "visibility": "list", "supported_reasoning_levels": [{"effort": "high"}]},
+            {"slug": "gpt-reserve", "visibility": "hide", "supported_reasoning_levels": []},
+            {"slug": "Bad Name; rm", "visibility": "list"},
+        ]
+    }
+)
+
+# Trimmed from agy 1.5.25 `models`.
+AGY_MODELS_TEXT = (
+    "Fetching available models...\n"
+    "gemini-4-neon-high\tGemini 4 Neon (High)\n"
+    "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\n"
+    "claude-opus-5-5-low\tClaude Opus 5.5 (Low)\n"
+    "claude-opus-5-5-high\tClaude Opus 5.5 (High)\n"
+    "gemini-4-orchestrator\tOrchestrator\n"
+)
+
+
+@pytest.fixture(autouse=True)
+def _no_listed_models() -> Iterator[None]:
+    """Run every test with no listed models, and leave none behind."""
+    for cli in ("codex", "claude", "antigravity"):
+        set_listed_models(cli, {})
+    yield
+    for cli in ("codex", "claude", "antigravity"):
+        set_listed_models(cli, {})
+
+
+def test_parse_codex_models_keeps_listed_models_with_known_efforts() -> None:
+    """Hidden models, unsafe names and unknown effort levels are dropped."""
+    listed = parse_codex_models(CODEX_MODELS_JSON)
+
+    assert listed == {
+        "openai/gpt-6.3-astra": ListedModel(arg="gpt-6.3-astra", efforts=("low", "xhigh"), fast=True),
+        "openai/gpt-6-sol": ListedModel(arg="gpt-6-sol", efforts=("high",), fast=False),
+    }
+
+
+@pytest.mark.parametrize("text", ["", "not json", "[]", '{"models": 3}'])
+def test_parse_codex_models_reads_bad_output_as_empty(text: str) -> None:
+    """Output that is not the expected JSON lists no models."""
+    assert parse_codex_models(text) == {}
+
+
+def test_parse_agy_models_groups_efforts_by_family() -> None:
+    """Each family gets its catalog slug and efforts; rows with no effort are skipped."""
+    listed = parse_agy_models(AGY_MODELS_TEXT)
+
+    assert listed == {
+        "google/gemini-4-neon": ListedModel(arg="gemini-4-neon", efforts=("high", "xhigh"), fast=False),
+        "anthropic/claude-opus-5.5": ListedModel(arg="claude-opus-5-5", efforts=("low", "high"), fast=False),
+    }
+
+
+def test_listed_model_runs_like_a_catalog_model() -> None:
+    """A model the CLI listed is accepted, with its own argument, efforts and fast mode."""
+    set_listed_models("codex", parse_codex_models(CODEX_MODELS_JSON))
+
+    assert current_cli_slug("codex", "openai/gpt-6.3-astra") == "openai/gpt-6.3-astra"
+    assert cli_model_arg("codex", "openai/gpt-6.3-astra") == "gpt-6.3-astra"
+    assert cli_efforts("codex", "openai/gpt-6.3-astra") == ("low", "xhigh")
+    assert cli_fast("codex", "openai/gpt-6.3-astra") is True
+    # The static table keeps its own entry for a slug it names.
+    assert "openai/gpt-6-sol" not in listed_models("codex")
+    assert cli_efforts("codex", "openai/gpt-6-sol") == CLI_EFFORTS["codex"]["openai/gpt-6-sol"]
+
+
+def test_unlisted_model_is_still_refused() -> None:
+    """A slug that neither the table nor the CLI names still has no model."""
+    assert current_cli_slug("codex", "openai/gpt-6.3-astra") is None
+    with pytest.raises(ValueError, match="no model"):
+        cli_model_arg("codex", "openai/gpt-6.3-astra")
 
 
 @pytest.mark.parametrize(

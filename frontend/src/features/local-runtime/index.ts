@@ -1,5 +1,6 @@
 export {
   useLocalStatus,
+  refreshLocalStatus,
   localAgentModel,
   localAgentEffort,
   localModelRefusalMessage,
