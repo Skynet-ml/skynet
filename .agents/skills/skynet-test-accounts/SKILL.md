@@ -80,9 +80,9 @@ eval "$(python3 .agents/skills/skynet-test-accounts/account.py env <id>)"
 `login.sh` reads `<PREFIX>_EMAIL`, signs in with a new emailed code (through
 `account.py token`), sets `TOKEN` (and no other variable), and prints only
 HTTP statuses. Source it from the repository root, or set `ACCOUNT_PY` to the
-path of `account.py`. The backend allows 5 code requests per email per hour,
-and `create` and `delete` use one each. So sign in at most 3 times in one
-check, and reuse `TOKEN`. Export the variables
+path of `account.py`. The backend allows 20 code requests per email per hour
+(`RATE_LIMIT_ACCOUNT_REQUESTS_PER_HOUR`), and `create` and `delete` use one
+each. Sign in once per check and reuse `TOKEN`. Export the variables
 first, then source the script in bash or zsh. Do not put them on the same
 line as the `.` command: the shell drops them after the script returns, and
 the next API call fails. If `APP`, `API` or `PREFIX` is empty, the script
