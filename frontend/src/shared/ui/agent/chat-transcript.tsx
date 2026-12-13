@@ -225,7 +225,13 @@ export function ChatTranscript({
               disabled={streaming}
             />
           ) : answered ? (
-            <AnsweredQuestion question={answered.question} answer={answered.answer} />
+            <AnsweredQuestion
+              question={answered.question}
+              answer={answered.answer}
+              editable={!streaming}
+              onEdit={() => pair.user && startEdit(pair.user.index, pair.user.msg.content)}
+              onFork={onFork && (() => pair.user && onFork(pair.user.index))}
+            />
           ) : (
             <UserBubble
               content={pair.user.msg.content}

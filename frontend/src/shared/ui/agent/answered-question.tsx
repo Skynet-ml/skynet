@@ -1,28 +1,82 @@
 /** Answered ask_user question: the question, then the chosen answer with a check. */
 
-/** Show the confirmed choice in place of the user's bubble in the transcript. */
-export function AnsweredQuestion({ question, answer }: { question: string; answer: string }) {
+import { PencilSimple } from "@/shared/ui/icons";
+import { cn } from "@/shared/lib/utils";
+import { msg } from "@/shared/lib/messages";
+import { Button } from "@/shared/ui/primitives/button";
+import { ForkButton } from "./fork-button";
+
+/**
+ * Show the confirmed choice in place of the user's bubble in the transcript.
+ *
+ * Args:
+ *   question: The question the agent asked.
+ *   answer: The option the user picked.
+ *   onEdit: Edit and resend the answer, as on the user's bubble.
+ *   editable: False while the agent streams.
+ *   onFork: Start a new chat from before this answer; no button without it.
+ */
+export function AnsweredQuestion({
+  question,
+  answer,
+  onEdit,
+  editable = true,
+  onFork,
+}: {
+  question: string;
+  answer: string;
+  onEdit?: () => void;
+  editable?: boolean;
+  onFork?: () => void;
+}) {
   return (
-    <dl className="w-full rounded-lg border border-border bg-card px-3 py-2.5 text-start wrap-anywhere">
-      <dt dir="auto" className="text-xs leading-snug text-balance text-muted-foreground">
-        {question}
-      </dt>
-      <dd className="mt-2 flex items-start gap-2.5 text-sm font-medium leading-snug text-foreground">
-        {/* The Feather check, shared with the Mac app's startup timeline. */}
-        <svg
-          viewBox="0 0 24 24"
-          aria-hidden
-          className="size-5 shrink-0 fill-none stroke-current text-primary"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+    <div className="flex flex-col items-end gap-1.5 group/user">
+      {/* The rail's jump glow looks for this attribute. */}
+      <dl
+        data-user-message-bubble
+        className="w-full rounded-lg border border-border bg-card px-3 py-2.5 text-start wrap-anywhere"
+      >
+        <dt dir="auto" className="text-xs leading-snug text-balance text-muted-foreground">
+          {question}
+        </dt>
+        <dd className="mt-2 flex items-start gap-2.5 text-sm font-medium leading-snug text-foreground">
+          {/* The Feather check, shared with the Mac app's startup timeline. */}
+          <svg
+            viewBox="0 0 24 24"
+            aria-hidden
+            className="size-5 shrink-0 fill-none stroke-current text-primary"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M3 11.4Q6.6 12.4 9.1 18.3C12.2 12.8 16.2 7.7 21 5.3" strokeWidth={2.65} />
+            <path d="M14.8 17.8Q17 14.1 20.4 12" strokeWidth={2} opacity={0.72} />
+          </svg>
+          <span dir="auto" className="min-w-0 text-pretty">
+            {answer}
+          </span>
+        </dd>
+      </dl>
+      {((editable && onEdit) || onFork) && (
+        <div
+          className={cn(
+            "flex items-center gap-0.5 -me-1",
+            "opacity-0 group-hover/user:opacity-100 has-[:focus-visible]:opacity-100 transition-opacity",
+            "any-pointer-coarse:opacity-100",
+          )}
         >
-          <path d="M3 11.4Q6.6 12.4 9.1 18.3C12.2 12.8 16.2 7.7 21 5.3" strokeWidth={2.65} />
-          <path d="M14.8 17.8Q17 14.1 20.4 12" strokeWidth={2} opacity={0.72} />
-        </svg>
-        <span dir="auto" className="min-w-0 text-pretty">
-          {answer}
-        </span>
-      </dd>
-    </dl>
+          {editable && onEdit && (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              onClick={onEdit}
+              aria-label={msg("shared.agent.edit_and_resend")}
+            >
+              <PencilSimple className="size-3.5" />
+            </Button>
+          )}
+          {onFork && <ForkButton onFork={onFork} />}
+        </div>
+      )}
+    </div>
   );
 }

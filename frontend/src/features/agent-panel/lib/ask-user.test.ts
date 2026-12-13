@@ -74,3 +74,12 @@ test("answeredQuestion skips hidden messages and ignores a typed reply", () => {
   assert.equal(answeredQuestion([shown, { role: "user", content: "Something else" }], 1), null);
   assert.equal(answeredQuestion([{ role: "user", content: "Exact match" }], 0), null);
 });
+
+test("answeredQuestion keeps a reply with an attachment as a normal message", () => {
+  const image = { id: "m1", name: "a.png", kind: "image" as const, url: "blob:a" };
+  const chat: AgentMessage[] = [
+    asked("done", { question: "Which measure?", options }),
+    { role: "user", content: "Judge model", media: [image] },
+  ];
+  assert.equal(answeredQuestion(chat, 1), null);
+});

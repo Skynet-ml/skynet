@@ -39,14 +39,15 @@ export function askedChoices(messages: readonly AgentMessage[]): QuestionChoice[
 
 /**
  * The question a user message answers by one of its offered answers, as
- * Claude Code shows it after a pick; null for a typed reply.
+ * Claude Code shows it after a pick; null for a typed reply, or a reply with
+ * attachments, because the card cannot show them.
  */
 export function answeredQuestion(
   messages: readonly AgentMessage[],
   userIndex: number,
 ): { question: string; answer: string } | null {
   const reply = messages[userIndex];
-  if (reply?.role !== "user") return null;
+  if (reply?.role !== "user" || reply.media?.length) return null;
   let before = userIndex - 1;
   while (before >= 0 && messages[before]?.hidden) before--;
   const shown = shownQuestion(messages[before]);
