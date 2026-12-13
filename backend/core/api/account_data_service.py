@@ -98,6 +98,7 @@ from ..storage.models import (
     DesktopLinkCodeModel,
     DesktopLinkModel,
     DesktopTokenModel,
+    EmailVerificationAttemptModel,
     ImageBuildModel,
     JobEmbeddingModel,
     JobModel,
@@ -883,6 +884,10 @@ def delete_account(
     _run_delete(delete(UserIdentityModel).where(UserIdentityModel.username == username))
     _run_delete(delete(ApiTokenModel).where(ApiTokenModel.username == username))
     _run_delete(delete(TwoFactorEmailCodeModel).where(TwoFactorEmailCodeModel.email == username))
+    # No sign-in path holds one of these rows while it waits for the user
+    # lock, and this delete never locks a code row, so it cannot deadlock
+    # with a sign-in (SKY-1195).
+    _run_delete(delete(EmailVerificationAttemptModel).where(EmailVerificationAttemptModel.email == username))
     # Codes, then links, then tokens. An exchange that got the user lock
     # first commits before this runs, so the link delete sees its link
     # (R782D-1). Links before tokens: a desktop refresh locks the link, then

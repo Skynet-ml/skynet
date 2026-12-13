@@ -32,6 +32,7 @@ class I18nKey(StrEnum):
     ACCOUNTS_PASSWORD_COMMON = 'accounts.password_common'
     ACCOUNTS_PASSWORD_CONTAINS_EMAIL = 'accounts.password_contains_email'
     ACCOUNTS_PASSWORD_TOO_LONG = 'accounts.password_too_long'
+    ACCOUNTS_SESSION_REQUIRED = 'accounts.session_required'
     ACCOUNTS_SIGNUPS_CLOSED = 'accounts.signups_closed'
     ACCOUNTS_TOO_MANY_ATTEMPTS = 'accounts.too_many_attempts'
     ACCOUNTS_TOTP_SETUP_REQUIRED = 'accounts.totp_setup_required'

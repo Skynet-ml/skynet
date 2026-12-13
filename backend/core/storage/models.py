@@ -699,14 +699,16 @@ class PasswordResetCodeModel(Base):
 
 
 class EmailVerificationCodeModel(Base):
-    """The active email-confirmation code for a freshly registered account.
+    """The active emailed sign-in code for an email, new account or not.
 
-    One row per email (re-sending replaces it), holding only the scrypt hash of
-    the emailed 6-digit code. ``attempts`` counts failed verifies so a code dies
-    after a handful of guesses well before ``expires_at``. ``sent_at`` backs a
-    per-account resend cooldown, since the resend route is unauthenticated and
-    would otherwise be a mail-bomb oracle. Kept separate from the sign-in and
-    reset code tables so a pending confirmation never collides with either.
+    One row per email, holding only the scrypt hash of the emailed 6-digit
+    code. A resend replaces the hash and keeps the count while the code lives.
+    ``attempts`` counts failed verifies from every client address; at the
+    per-email ceiling the code locks until ``expires_at`` (SKY-1195).
+    ``sent_at`` backs a per-account resend cooldown, since the resend route is
+    unauthenticated and would otherwise be a mail-bomb oracle. Kept separate
+    from the two-factor and reset code tables so a pending code never collides
+    with either.
     """
 
     __tablename__ = "email_verification_codes"
@@ -718,6 +720,22 @@ class EmailVerificationCodeModel(Base):
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class EmailVerificationAttemptModel(Base):
+    """Failed sign-in code guesses for one email from one client address.
+
+    The per-address count stops one client from locking an email for all
+    other clients (SKY-1195). The code row's ``attempts`` stays the per-email
+    ceiling. A count ends at ``expires_at``.
+    """
+
+    __tablename__ = "email_verification_attempts"
+
+    email: Mapped[str] = mapped_column(String(255), primary_key=True)
+    source: Mapped[str] = mapped_column(String(64), primary_key=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class BillingCustomerModel(Base):

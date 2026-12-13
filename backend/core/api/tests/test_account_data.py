@@ -56,6 +56,7 @@ from ...storage.models import (
     BillingProviderKeyModel,
     ChatMediaModel,
     DatasetModel,
+    EmailVerificationAttemptModel,
     ExecutionBudgetModel,
     ExecutionOperationModel,
     GepaCheckpointModel,
@@ -491,6 +492,28 @@ def test_delete_answers_503_and_keeps_the_account_when_the_tree_purge_fails(harn
         assert session.get(JobModel, f"job-{_EMAIL}") is not None
 
 
+def test_delete_refuses_a_personal_access_token_and_keeps_the_account(harness: SimpleNamespace) -> None:
+    """A personal access token cannot delete the account; nothing is removed (SKY-1195).
+
+    Args:
+        harness: The test client and its engine.
+    """
+
+    def token_user(request: Request) -> AuthenticatedUser:
+        """Act as a caller that signed in with a personal access token."""
+        request.state.auth_channel = "api_token"
+        return AuthenticatedUser(username=_EMAIL, role="user", groups=())
+
+    harness.app.dependency_overrides[get_authenticated_user] = token_user
+    resp = harness.client.post("/account/delete")
+    assert resp.status_code == 403
+    assert resp.json()["code"] == "accounts.session_required"
+    assert resp.json()["detail"] != "accounts.session_required"
+    with Session(harness.engine) as session:
+        assert session.get(UserModel, _EMAIL) is not None
+        assert session.get(JobModel, f"job-{_EMAIL}") is not None
+
+
 def test_delete_purges_owned_data_and_anonymizes_records(harness: SimpleNamespace) -> None:
     """Deletion removes owned rows, anonymizes financial/telemetry rows, spares others.
 
@@ -522,6 +545,28 @@ def test_delete_purges_owned_data_and_anonymizes_records(harness: SimpleNamespac
         assert session.get(JobModel, f"job-{_OTHER}") is not None
         assert session.get(NotificationPreferenceModel, _OTHER) is not None
         assert session.scalars(select(WalletLedgerModel).where(WalletLedgerModel.username == _OTHER)).all()
+
+
+def test_delete_removes_only_the_account_sign_in_guess_counts(harness: SimpleNamespace) -> None:
+    """Deletion removes the account's failed-guess rows, which hold client addresses (SKY-1195).
+
+    Args:
+        harness: The test client and its engine.
+    """
+    with Session(harness.engine) as session:
+        for email in (_EMAIL, _OTHER):
+            session.add(
+                EmailVerificationAttemptModel(
+                    email=email, source="203.0.113.7", attempts=2, expires_at=datetime.now(UTC) + timedelta(minutes=5)
+                )
+            )
+        session.commit()
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    with Session(harness.engine) as session:
+        assert session.get(EmailVerificationAttemptModel, (_EMAIL, "203.0.113.7")) is None
+        assert session.get(EmailVerificationAttemptModel, (_OTHER, "203.0.113.7")) is not None
 
 
 def test_delete_removes_only_the_account_image_builds(harness: SimpleNamespace) -> None:

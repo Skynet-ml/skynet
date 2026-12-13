@@ -27,6 +27,7 @@ from webauthn.helpers import bytes_to_base64url
 from ...brand import APP_NAME
 from ...config import settings
 from ...storage.models import (
+    EmailVerificationAttemptModel,
     EmailVerificationCodeModel,
     UserIdentityModel,
     UserModel,
@@ -77,6 +78,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
         WebAuthnCredentialModel,
         WebAuthnChallengeModel,
         EmailVerificationCodeModel,
+        EmailVerificationAttemptModel,
         UserIdentityModel,
     ):
         model.__table__.create(engine)

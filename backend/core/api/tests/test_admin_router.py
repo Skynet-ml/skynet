@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...config import settings
-from ...storage.models import EmailVerificationCodeModel, UserIdentityModel, UserModel
+from ...storage.models import EmailVerificationAttemptModel, EmailVerificationCodeModel, UserIdentityModel, UserModel
 from .. import auth as auth_mod
 from ..email_verification import issue_verification_code
 from ..routers.accounts import create_accounts_router
@@ -120,6 +120,7 @@ def _users_engine() -> Engine:
     UserModel.__table__.create(engine)
     UserIdentityModel.__table__.create(engine)
     cast(Table, EmailVerificationCodeModel.__table__).create(engine)
+    cast(Table, EmailVerificationAttemptModel.__table__).create(engine)
     return engine
 
 

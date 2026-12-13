@@ -132,6 +132,7 @@ def _delete_alice(engine: Engine) -> None:
     router = create_account_data_router(job_store=_Store(engine))
     endpoint = next(route.endpoint for route in router.routes if route.path == "/account/delete")
     endpoint(
+        request=Request({"type": "http", "headers": []}),
         user=AuthenticatedUser(username=ALICE, role="user", groups=()),
     )
 
