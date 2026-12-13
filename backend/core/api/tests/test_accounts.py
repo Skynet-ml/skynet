@@ -313,7 +313,7 @@ def _end_cooldown(client: TestClient, email: str) -> None:
 
 
 def test_a_new_code_keeps_the_failed_guesses(accounts_client: TestClient, mailbox: Mailbox) -> None:
-    """A resend inside the code lifetime gives no new guesses, so 5 in total lock the email (SKY-1195)."""
+    """A resend inside the code lifetime gives no new guesses, so 5 in total lock this client address (SKY-1195)."""
     code = _start(accounts_client, mailbox, "eve@example.com")
     for _ in range(3):
         _verify(accounts_client, "eve@example.com", _wrong(code))

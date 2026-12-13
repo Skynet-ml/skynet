@@ -77,7 +77,7 @@ async function verifyBackendEmailCode(
   email: string,
   code: string,
   factors: { totpCode: string; recoveryCode: string },
-  clientAddress: string,
+  source: string,
 ): Promise<EmailCodeOutcome> {
   if (!backendAuthSecret) return { kind: "failed", code: "auth.not_configured" };
   try {
@@ -86,7 +86,7 @@ async function verifyBackendEmailCode(
       headers: {
         "Content-Type": "application/json",
         "X-Internal-Auth": backendAuthSecret,
-        "X-Client-Address": clientAddress,
+        "X-Client-Address": source,
       },
       body: JSON.stringify({
         email,
