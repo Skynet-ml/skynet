@@ -6,6 +6,7 @@ import GitHub from "next-auth/providers/github";
 import { createHmac, randomUUID } from "crypto";
 import { cookies } from "next/headers";
 import { ACCOUNT_LINK_COOKIE, LEGACY_ACCOUNT_LINK_COOKIE, decodeAccountLink } from "./account-link";
+import { clientAddress } from "./client-address";
 import { saveSessionPicture, savablePicture } from "./session-picture";
 
 /**
@@ -383,16 +384,11 @@ providers.push(
       const email = str(credentials?.email).trim().toLowerCase();
       const code = str(credentials?.code).trim();
       if (!email || !code) return null;
-      // The hosting proxy appends the last hop, so the browser cannot pick it.
-      const hops = (request.headers.get("x-forwarded-for") ?? "")
-        .split(",")
-        .map((hop) => hop.trim())
-        .filter(Boolean);
       const result = await verifyBackendEmailCode(
         email,
         code,
         { totpCode: str(credentials?.totpCode), recoveryCode: str(credentials?.recoveryCode) },
-        hops.at(-1) ?? "unknown",
+        clientAddress(request.headers.get("x-forwarded-for")),
       );
       // The outcome rides the CredentialsSignin ``code`` so the login form
       // can move to (or stay on) the right step.

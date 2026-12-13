@@ -56,6 +56,7 @@ from ...storage.models import (
     BillingProviderKeyModel,
     ChatMediaModel,
     DatasetModel,
+    EmailVerificationAttemptModel,
     ExecutionBudgetModel,
     ExecutionOperationModel,
     GepaCheckpointModel,
@@ -543,6 +544,28 @@ def test_delete_purges_owned_data_and_anonymizes_records(harness: SimpleNamespac
         assert session.get(JobModel, f"job-{_OTHER}") is not None
         assert session.get(NotificationPreferenceModel, _OTHER) is not None
         assert session.scalars(select(WalletLedgerModel).where(WalletLedgerModel.username == _OTHER)).all()
+
+
+def test_delete_removes_only_the_account_sign_in_guess_counts(harness: SimpleNamespace) -> None:
+    """Deletion removes the account's failed-guess rows, which hold client addresses (SKY-1195).
+
+    Args:
+        harness: The test client and its engine.
+    """
+    with Session(harness.engine) as session:
+        for email in (_EMAIL, _OTHER):
+            session.add(
+                EmailVerificationAttemptModel(
+                    email=email, source="203.0.113.7", attempts=2, expires_at=datetime.now(UTC) + timedelta(minutes=5)
+                )
+            )
+        session.commit()
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    with Session(harness.engine) as session:
+        assert session.get(EmailVerificationAttemptModel, (_EMAIL, "203.0.113.7")) is None
+        assert session.get(EmailVerificationAttemptModel, (_OTHER, "203.0.113.7")) is not None
 
 
 def test_delete_removes_only_the_account_image_builds(harness: SimpleNamespace) -> None:
