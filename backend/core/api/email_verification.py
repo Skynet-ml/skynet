@@ -67,6 +67,8 @@ def issue_verification_code(session: Session, email: str) -> str:
     A new code for an unexpired row keeps its failed-attempt count, so a resend
     every cooldown does not give new guesses each time (SKY-1195). A row at
     the per-email ceiling also keeps its expiry, so the lock lasts until it ends.
+    A new code for an expired row starts every count again, as a verify on the
+    expired row does.
 
     Args:
         session: Open ORM session (caller commits).
@@ -78,15 +80,21 @@ def issue_verification_code(session: Session, email: str) -> str:
     code = f"{secrets.randbelow(1_000_000):06d}"
     now = datetime.now(UTC)
     row = session.get(EmailVerificationCodeModel, email)
+    expired = row is not None and _aware(row.expires_at) <= now
     if row is None:
         row = EmailVerificationCodeModel(email=email, attempts=0)
         session.add(row)
-    elif _aware(row.expires_at) <= now:
+    elif expired:
         row.attempts = 0
     row.code_hash = hash_password(code)
     if int(row.attempts) < VERIFY_CODE_MAX_EMAIL_ATTEMPTS:
         row.expires_at = now + VERIFY_CODE_TTL
     row.sent_at = now
+    if expired:
+        # Write the code row before the address rows, the order a verify
+        # locks them in, so the two cannot deadlock.
+        session.flush()
+        clear_failed_guesses(session, email)
     return code
 
 

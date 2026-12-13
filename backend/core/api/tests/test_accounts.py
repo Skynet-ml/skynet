@@ -371,6 +371,23 @@ def test_a_locked_address_guesses_again_after_its_lifetime(accounts_client: Test
         assert session.query(EmailVerificationAttemptModel).count() == 0
 
 
+def test_a_new_code_after_the_lifetime_unlocks_the_address(accounts_client: TestClient, mailbox: Mailbox) -> None:
+    """A resend of an expired code starts the address count again, as a verify on it does (SKY-1195)."""
+    code = _start(accounts_client, mailbox, "late@example.com")
+    for _ in range(5):
+        _verify(accounts_client, "late@example.com", _wrong(code))
+    with Session(cast(FastAPI, accounts_client.app).state.job_store.engine) as session:
+        row = session.get(EmailVerificationCodeModel, "late@example.com")
+        assert row is not None
+        row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        row.sent_at = datetime.now(UTC) - timedelta(minutes=31)
+        session.commit()
+
+    code = _start(accounts_client, mailbox, "late@example.com")
+
+    assert _verify(accounts_client, "late@example.com", code).status_code == 200
+
+
 def test_a_locked_address_does_not_lock_the_owner(accounts_client: TestClient, mailbox: Mailbox) -> None:
     """Five wrong guesses from one address leave the code usable from another address (SKY-1195)."""
     code = _start(accounts_client, mailbox, "own@example.com")

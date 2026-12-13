@@ -101,9 +101,10 @@ def create_account_data_router(*, job_store) -> APIRouter:
     def delete_my_account(request: Request, user: AuthenticatedUserDep) -> AccountDeletionResult:
         """Permanently delete the caller's account and everything it owns.
 
-        A browser or Mac session authorizes the deletion: sign-in uses no
-        password, so there is no password to confirm. A personal access token
-        cannot delete, so a leaked token cannot erase the account (SKY-1195).
+        A browser session authorizes the deletion: sign-in uses no password,
+        so there is no password to confirm. A personal access token cannot
+        delete, so a leaked token cannot erase the account (SKY-1195). Mac
+        link tokens never reach this route (``desktop_auth`` refuses them).
         Financial and audit rows are anonymized rather than deleted, to satisfy
         record-retention obligations.
 
