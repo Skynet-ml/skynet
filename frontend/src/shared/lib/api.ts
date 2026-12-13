@@ -1216,17 +1216,6 @@ export function connectLocalRelay(provider: ConnectorProvider) {
 }
 
 /**
- * Start linking the Mac app to a hosted account. The returned consent URL
- * redirects back to this API's loopback callback, which finishes the link.
- */
-export function startLocalHostedLink() {
-  return request<{ authorize_url: string }>("/local/hosted-link/start", {
-    method: "POST",
-    body: JSON.stringify({}),
-  });
-}
-
-/**
  * Lease the queued macOS notifications in the UI locale. A lease that is not
  * confirmed runs out, and the server hands those notifications out again.
  */

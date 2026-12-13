@@ -53,7 +53,7 @@ pytestmark = pytest.mark.skipif(
     reason="Set APP_DESKTOP_LINK_TEST_DB_URL to an explicitly disposable PostgreSQL database.",
 )
 
-REDIRECT = "http://127.0.0.1:54321/local/hosted-link/callback"
+REDIRECT = "skynet://link/callback"
 MAC_HOLD_SECONDS = 0.5
 DELETION_HOLD_SECONDS = 0.5
 ALICE = "alice@example.test"

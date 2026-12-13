@@ -1,6 +1,7 @@
 import en from "./locales/en.json";
 import he from "./locales/he.json";
 import { formatClock, runningView, stepPhase, stepTime as formatStepTime, totalElapsed, type Timeline } from "./timeline";
+import { mountWordmark, mountWordmarkPhrase } from "./wordmark";
 
 type Kind =
   | "checking"
@@ -41,8 +42,10 @@ interface State {
   timeline?: Timeline;
   error?: string;
   backupDir?: string;
-  signIn?: "waiting" | "unavailable" | "unreachable" | "failed" | "declined";
+  signIn?: "waiting" | "signed_out" | "unavailable" | "unreachable" | "failed" | "declined";
 }
+
+type EmailResult = { ok: true } | { ok: false; code: string };
 
 interface Bridge {
   getState(): Promise<State>;
@@ -53,7 +56,9 @@ interface Bridge {
   fit(height: number): Promise<void>;
   openLogs(): Promise<void>;
   copyLogs(): Promise<void>;
-  signIn(): Promise<void>;
+  signIn(provider?: "google" | "github"): Promise<void>;
+  emailStart(email: string): Promise<EmailResult>;
+  emailVerify(input: { email: string; code: string; totpCode?: string; recoveryCode?: string }): Promise<EmailResult>;
   onState(listener: (state: State) => void): () => void;
 }
 
@@ -74,8 +79,12 @@ const INSTALL_COMMANDS: Record<Cli["id"], string> = {
   codex: "npm install -g @openai/codex",
 };
 
+// The welcome and sign-in screens stay in English in every language.
+const PRIVACY_URL = "https://skynetml.com/privacy";
+const ENGLISH_ONLY = /^(welcome|signin|sign_in)\./;
+
 function t(key: string, vars: Record<string, string> = {}): string {
-  const text = messages[key] ?? en[key as keyof typeof en] ?? key;
+  const text = (ENGLISH_ONLY.test(key) ? undefined : messages[key]) ?? en[key as keyof typeof en] ?? key;
   return text.replace(/\{(\w+)\}/g, (_, name: string) => vars[name] ?? "");
 }
 
@@ -180,29 +189,46 @@ const CHECK_ORDER: Kind[][] = [
   ["not_logged_in"],
   ["rate_capped"],
   ["starting", "error", "image_missing", "copy_docker_stopped", "copy_docker_missing", "copy_ask", "copy_failed"],
-  ["sign_in", "ready"],
 ];
 
 function rowStatuses(state: State): { key: string; status: RowStatus }[] {
-  const keys = ["check.runtime", "check.cli", "check.login", "check.limits", "check.stack", "check.account"];
+  const keys = ["check.runtime", "check.cli", "check.login", "check.limits", "check.stack"];
+  // The checklist covers only the build; the account has its own sign-in screen.
+  const built = state.kind === "sign_in" || state.kind === "ready";
   const at = CHECK_ORDER.findIndex((kinds) => kinds.includes(state.kind));
   return keys.map((key, i) => {
     if (state.kind === "checking") return { key, status: i === 0 ? "active" : "pending" };
-    if (i < at || (i === at && state.kind === "ready")) return { key, status: "ok" };
-    if (i === at) return { key, status: state.kind === "starting" || state.kind === "sign_in" ? "active" : "fail" };
+    if (built || i < at) return { key, status: "ok" };
+    if (i === at) return { key, status: state.kind === "starting" ? "active" : "fail" };
     return { key, status: "pending" };
   });
+}
+
+const STEP_ICONS: Record<RowStatus, string[]> = {
+  ok: ["M3 11.4Q6.6 12.4 9.1 18.3C12.2 12.8 16.2 7.7 21 5.3", "M14.8 17.8Q17 14.1 20.4 12"],
+  active: ["M20.5 12a8.5 8.5 0 1 1-8.5-8.5M16.6 4.8a8.5 8.5 0 0 1 2.6 2.6", "M12 12h.01"],
+  pending: ["M16 12a4 4 0 1 1-8 0a4 4 0 1 1 8 0Z"],
+  fail: ["M10 4.9Q12 1.5 14 4.9L21.3 17.5Q22.9 20.5 19.4 20.5H4.6Q1.1 20.5 2.7 17.5Z", "M12 9v4.4M12 16.9v.1"],
+};
+
+function stepIcon(status: RowStatus | "done", className: "dot" | "tl-icon"): SVGSVGElement {
+  const mark = icon(STEP_ICONS[status === "done" ? "ok" : status]);
+  mark.classList.add(className);
+  return mark;
 }
 
 function renderChecklist(state: State): void {
   const list = document.getElementById("checklist") as HTMLOListElement;
   list.replaceChildren(
-    ...rowStatuses(state).map(({ key, status }) =>
-      el("li", { className: `check check-${status}` }, [
-        el("span", { className: "dot", text: status === "ok" ? "✓" : status === "fail" ? "!" : "" }),
+    ...rowStatuses(state).map(({ key, status }) => {
+      const row = el("li", { className: `check check-${status}` }, [
+        stepIcon(status, "dot"),
         el("span", { className: "check-label", text: t(key) }),
-      ]),
-    ),
+      ]);
+      if (status === "active" || status === "fail") row.setAttribute("aria-current", "step");
+      if (status === "fail") row.setAttribute("aria-describedby", "intro");
+      return row;
+    }),
   );
 }
 
@@ -222,7 +248,7 @@ function timelinePanel(timeline: Timeline): HTMLElement {
     const phase = stepPhase(step);
     const time = el("span", { className: "tl-time", dir: "ltr" });
     const row = el("li", { className: `tl-step tl-${phase}` }, [
-      el("span", { className: "tl-icon", text: phase === "done" ? "✓" : "" }),
+      stepIcon(phase, "tl-icon"),
       el("span", { className: "tl-label", text: t(`step.${step.name}`) }),
       time,
     ]);
@@ -231,16 +257,17 @@ function timelinePanel(timeline: Timeline): HTMLElement {
     if (phase === "pending" && estimate !== undefined) time.textContent = `~${stepTime(estimate)}`;
     if (phase !== "active") return row;
 
+    row.setAttribute("aria-current", "step");
     const startedAt = step.startedAt as number;
     if (estimate !== undefined) {
-      const bar = el("div", { className: "tl-bar" }, [el("div", { className: "tl-sweep" })]);
+      const bar = el("div", { className: "tl-bar" });
       const hasFill = runningView(0, estimate, seconds).fill;
       if (hasFill) {
         const fill = el("div", { className: "tl-fill" });
-        // A CSS animation fills the bar; the negative delay resumes it after a re-render without a jump.
-        fill.style.animationDuration = `${estimate}ms`;
-        fill.style.animationDelay = `-${Math.min(Date.now() - startedAt, estimate)}ms`;
-        bar.prepend(fill);
+        updates.push((now) => {
+          fill.style.inlineSize = `${Math.min(100, Math.max(0, ((now - startedAt) / estimate) * 100))}%`;
+        });
+        bar.append(fill);
       }
       // Without a fill, the bar stays hidden until the step passes its estimate.
       row.append(el("div", { className: hasFill ? "tl-extra" : "tl-extra tl-late" }, [bar]));
@@ -344,19 +371,9 @@ function panelBody(state: State): Node[] {
     case "starting":
       if (state.timeline) nodes.push(timelinePanel(state.timeline));
       break;
-    case "sign_in": {
-      if (state.signIn === "waiting") {
-        // The browser shows the link page; the window shows only the timeline.
-      } else if (state.signIn === "unavailable") {
-        nodes.push(el("pre", { className: "detail", text: t("sign_in.unavailable") }));
-      } else {
-        if (state.signIn === "declined") nodes.push(el("p", { className: "lead", text: t("sign_in.declined") }));
-        if (state.signIn === "unreachable") nodes.push(el("p", { className: "lead", text: t("sign_in.unreachable") }));
-        if (state.signIn === "failed") nodes.push(el("pre", { className: "detail detail-error", text: state.error || t("sign_in.failed"), dir: "auto" }));
-        nodes.push(actions(button(t("action.retry"), "primary", () => void bridge.signIn())));
-      }
-      break;
-    }
+    // The first hosted check shows the finished checklist; every other
+    // sign-in step has its own screen (signInCard).
+    case "sign_in":
     case "ready":
       break;
     case "error":
@@ -371,15 +388,304 @@ function panelBody(state: State): Node[] {
   return nodes;
 }
 
+// The email sign-in runs in the card: the email, then the emailed code, then
+// the second factor when the account has one. The step lives here, so a new
+// state from the main process does not reset what the user typed.
+type EmailStep =
+  | { kind: "email" }
+  | { kind: "code"; email: string }
+  | { kind: "second"; email: string; code: string; recovery: boolean };
+let emailStep: EmailStep = { kind: "email" };
+let emailDraft = "";
+let emailBusy = false;
+let emailError: { key: string; browser: boolean } | null = null;
+let emailNote = "";
+
+// Error codes from the hosted email sign-in; any other code shows the general text.
+const EMAIL_ERRORS: Record<string, string> = {
+  "accounts.invalid_email": "signin.error.invalid_email",
+  "desktop.email_unavailable": "signin.error.email_unavailable",
+  "desktop.invalid_code": "signin.error.invalid_code",
+  "accounts.invalid_second_factor": "signin.error.invalid_second_factor",
+  "desktop.too_many_links": "signin.error.too_many_links",
+  "rate_limit.exceeded": "signin.error.rate_limited",
+  "hosted_link.unreachable": "sign_in.unreachable",
+  "accounts.signups_closed": "signin.error.signups_closed",
+  "accounts.monthly_capacity_reached": "signin.error.capacity",
+};
+// These refusals can still finish in the browser.
+const BROWSER_FALLBACK = new Set(["desktop.email_unavailable", "hosted_link.not_configured"]);
+
+const GOOGLE_MARK =
+  '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 48 48"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2c-2 1.5-4.5 2.4-7.2 2.4-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg>';
+
+// GitHub's mark; currentColor keeps it readable on the light and the dark card.
+const GITHUB_MARK =
+  '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>';
+
+function rebuildSignInCard(): void {
+  if (lastState) (document.getElementById("signin-card") as HTMLElement).replaceChildren(...signInCard(lastState));
+}
+
+function emailFailed(code: string): void {
+  emailBusy = false;
+  emailError = { key: EMAIL_ERRORS[code] ?? "sign_in.failed", browser: BROWSER_FALLBACK.has(code) };
+  rebuildSignInCard();
+}
+
+async function sendCode(email: string, resend = false): Promise<void> {
+  emailBusy = true;
+  emailError = null;
+  emailNote = "";
+  rebuildSignInCard();
+  const result = await window.skynetDesktop.emailStart(email);
+  if (!result.ok) return emailFailed(result.code);
+  emailBusy = false;
+  emailStep = { kind: "code", email };
+  emailNote = resend ? t("signin.resent") : "";
+  rebuildSignInCard();
+}
+
+async function verifyCode(email: string, code: string, second?: { value: string; recovery: boolean }): Promise<void> {
+  // The local route refuses a code under 6 characters with a bare 422, which would show the general error.
+  if (code.length < 6) return emailFailed("desktop.invalid_code");
+  emailBusy = true;
+  emailError = null;
+  emailNote = "";
+  rebuildSignInCard();
+  const result = await window.skynetDesktop.emailVerify({
+    email,
+    code,
+    totpCode: second && !second.recovery ? second.value : undefined,
+    recoveryCode: second?.recovery ? second.value : undefined,
+  });
+  // On success the main process opens the app; the card stays busy until then.
+  if (result.ok) return;
+  if (result.code === "desktop.two_factor_required") {
+    emailBusy = false;
+    emailStep = { kind: "second", email, code, recovery: false };
+    return rebuildSignInCard();
+  }
+  emailFailed(result.code);
+}
+
+/** One input and its submit button in a form, so Return submits it. */
+function emailForm(
+  input: { type: string; placeholder: string; autocomplete: string; value: string; inputMode?: string; maxLength?: number; onInput?: (value: string) => void },
+  submit: string,
+  onSubmit: (value: string) => void,
+): HTMLFormElement {
+  const field = el("input", { className: "signin-input" });
+  field.type = input.type;
+  field.placeholder = input.placeholder;
+  field.autocomplete = input.autocomplete as AutoFill;
+  field.value = input.value;
+  field.required = true;
+  field.disabled = emailBusy;
+  field.spellcheck = false;
+  field.dir = "ltr";
+  if (emailError) field.setAttribute("aria-describedby", "signin-error");
+  if (input.inputMode) field.inputMode = input.inputMode;
+  if (input.maxLength) field.maxLength = input.maxLength;
+  if (input.onInput) field.addEventListener("input", () => input.onInput?.(field.value));
+  const go = el("button", { className: "btn btn-primary btn-full", text: submit });
+  go.type = "submit";
+  go.disabled = emailBusy;
+  if (emailBusy) go.prepend(el("span", { className: "spinner spinner-on-primary" }));
+  const form = el("form", { className: "signin-form" });
+  field.setAttribute("aria-label", input.placeholder);
+  form.append(field);
+  form.append(go);
+  form.noValidate = true;
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const value = field.value.trim();
+    if (emailBusy) return;
+    if (!value || (input.type === "email" && !field.checkValidity())) {
+      emailError = { key: input.type === "email" ? "signin.error.invalid_email" : "signin.error.missing_code", browser: false };
+      return rebuildSignInCard();
+    }
+    onSubmit(value);
+  });
+  // Focus the field once the card is in the page.
+  if (!emailBusy) requestAnimationFrame(() => field.isConnected && document.activeElement === document.body && field.focus());
+  return form;
+}
+
+/** The consent line under the email button, with the Privacy Policy link. */
+function legalNote(): HTMLElement {
+  const [before, after = ""] = t("signin.legal", { privacy: "\u0000" }).split("\u0000");
+  const link = el("a", { text: t("signin.privacy") });
+  // The window-open handler sends https links to the default browser.
+  link.href = PRIVACY_URL;
+  link.target = "_blank";
+  link.rel = "noreferrer";
+  return el("p", { className: "signin-legal" }, [document.createTextNode(before), link, document.createTextNode(after)]);
+}
+
+function linkButton(label: string, onClick: () => void): HTMLButtonElement {
+  const b = el("button", { className: "signin-link", text: label });
+  b.type = "button";
+  b.disabled = emailBusy;
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+/** Browser status precedes the choices. Email feedback stays with its form. */
+function signInCard(state: State): Node[] {
+  const bridge = window.skynetDesktop;
+  const nodes: Node[] = [];
+  const notice = (text: string, error = false) => {
+    const message = el("p", { className: error ? "signin-notice signin-error" : "signin-notice", text });
+    if (error) {
+      message.setAttribute("role", "alert");
+      message.title = text;
+    }
+    nodes.push(message);
+  };
+  switch (state.signIn) {
+    case "unavailable":
+      notice(t("sign_in.unavailable"));
+      return nodes;
+    case "waiting":
+      nodes.push(el("p", { className: "signin-notice signin-waiting" }, [el("span", { className: "spinner" }), document.createTextNode(t("signin.waiting"))]));
+      break;
+    case "declined":
+    case "unreachable":
+      notice(t(`sign_in.${state.signIn}`), state.signIn === "unreachable");
+      break;
+    case "failed":
+      notice(state.error || t("sign_in.failed"), true);
+      break;
+  }
+  const step = emailStep;
+  const feedback = () => {
+    if (!emailError) {
+      if (emailNote) nodes.push(el("p", { className: "signin-hint", text: emailNote }));
+      return;
+    }
+    const box = el("p", { className: "signin-error", text: t(emailError.key) });
+    box.id = "signin-error";
+    box.setAttribute("role", "alert");
+    nodes.push(box);
+    if (emailError.browser) {
+      const browser = button(t("signin.continue"), "secondary", () => void bridge.signIn());
+      browser.classList.add("btn-full");
+      nodes.push(browser);
+    }
+  };
+  if (step.kind === "email") {
+    const google = el("button", { className: "btn btn-secondary btn-full btn-provider" });
+    google.type = "button";
+    google.disabled = emailBusy;
+    google.innerHTML = GOOGLE_MARK;
+    google.append(el("span", { text: t("signin.google") }));
+    google.addEventListener("click", () => void bridge.signIn("google"));
+    const github = el("button", { className: "btn btn-secondary btn-full btn-provider" });
+    github.type = "button";
+    github.disabled = emailBusy;
+    github.innerHTML = GITHUB_MARK;
+    github.append(el("span", { text: t("signin.github") }));
+    github.addEventListener("click", () => void bridge.signIn("github"));
+    nodes.push(google, github, el("div", { className: "signin-or", text: t("signin.or") }));
+    nodes.push(
+      emailForm(
+        { type: "email", placeholder: t("signin.email_placeholder"), autocomplete: "email", value: emailDraft, onInput: (v) => (emailDraft = v) },
+        t("signin.email_continue"),
+        (email) => void sendCode(email),
+      ),
+      legalNote(),
+    );
+    feedback();
+  } else {
+    if (step.kind === "code") {
+      const address = el("strong", { className: "signin-address", text: step.email });
+      address.title = step.email;
+      nodes.push(
+        el("p", { className: "signin-step-text" }, [document.createTextNode(t("signin.code_sent") + " "), address]),
+        emailForm(
+          { type: "text", placeholder: t("signin.code_placeholder"), autocomplete: "one-time-code", value: "", inputMode: "numeric", maxLength: 12 },
+          t("signin.code_verify"),
+          (code) => void verifyCode(step.email, code),
+        ),
+      );
+    } else {
+      nodes.push(
+        el("p", { className: "signin-step-text", text: t(step.recovery ? "signin.recovery_hint" : "signin.second_factor") }),
+        emailForm(
+          step.recovery
+            ? { type: "text", placeholder: t("signin.recovery_placeholder"), autocomplete: "off", value: "", maxLength: 64 }
+            : { type: "text", placeholder: t("signin.totp_placeholder"), autocomplete: "one-time-code", value: "", inputMode: "numeric", maxLength: 12 },
+          t("signin.code_verify"),
+          (value) => void verifyCode(step.email, step.code, { value, recovery: step.recovery }),
+        ),
+      );
+    }
+    feedback();
+    const back = () => {
+      emailStep = { kind: "email" };
+      emailError = null;
+      emailNote = "";
+      rebuildSignInCard();
+    };
+    const links = [linkButton(t("signin.other_email"), back)];
+    if (step.kind === "code") links.push(linkButton(t("signin.resend"), () => void sendCode(step.email, true)));
+    else {
+      links.push(
+        linkButton(t(step.recovery ? "signin.use_totp" : "signin.use_recovery"), () => {
+          emailStep = { ...step, recovery: !step.recovery };
+          emailError = null;
+          rebuildSignInCard();
+        }),
+      );
+    }
+    nodes.push(el("div", { className: "signin-links" }, links));
+  }
+  return nodes;
+}
+
+// The sign-in screen stays up while the browser sign-in runs ("waiting"); the
+// first hosted check at startup is also "waiting" and keeps the checklist.
+let onSignInScreen = false;
+// The card is rebuilt only when what it shows changes, so a repeated state
+// does not drop keyboard focus.
+let signInCardKey = "";
+// As in the Claude app, a signed-out window opens on the welcome step;
+// "Get started" moves to the sign-in step for the rest of the session.
+let welcomeDone = false;
+let lastState: State | null = null;
+
 const PROGRESS: Kind[] = ["checking", "starting", "ready"];
 const isProgress = (state: State) =>
   PROGRESS.includes(state.kind) || (state.kind === "sign_in" && state.signIn === "waiting");
 
+const shell = document.querySelector(".shell") as HTMLElement;
+const setup = document.querySelector(".setup") as HTMLElement;
+
 function render(state: State): void {
+  lastState = state;
   tick = null;
   document.body.dataset.state = state.kind;
+  onSignInScreen = state.kind === "sign_in" && (state.signIn !== "waiting" || onSignInScreen);
+  document.body.toggleAttribute("data-signin", onSignInScreen);
+  (document.getElementById("signin") as HTMLElement).hidden = !onSignInScreen;
+  setup.hidden = onSignInScreen;
+  if (onSignInScreen) {
+    const welcome = state.signIn === "signed_out" && !welcomeDone;
+    (document.getElementById("welcome") as HTMLElement).hidden = !welcome;
+    (document.getElementById("signin-step") as HTMLElement).hidden = welcome;
+    const key = `${state.signIn}:${state.error ?? ""}`;
+    if (key !== signInCardKey) {
+      signInCardKey = key;
+      (document.getElementById("signin-card") as HTMLElement).replaceChildren(...signInCard(state));
+    }
+    return;
+  }
+  signInCardKey = "";
   document.body.toggleAttribute("data-progress", isProgress(state));
   renderChecklist(state);
+  // The startup timeline already lists every step, so the checklist would repeat it.
+  (document.getElementById("checklist") as HTMLOListElement).hidden = state.kind === "starting";
   const lead = `${state.kind}.body`;
   const intro = document.getElementById("intro") as HTMLDivElement;
   // Progress screens show only the brand and the timeline; the timeline says what is happening.
@@ -399,12 +705,23 @@ for (const node of document.querySelectorAll<HTMLElement>("[data-i18n]")) {
 }
 
 // The window takes the height of the content, so no screen shows empty space.
-const shell = document.querySelector(".shell") as HTMLElement;
-const setup = document.querySelector(".setup") as HTMLElement;
+// The sign-in screen has a fixed size instead (SIGN_IN_SIZE in the main process).
 new ResizeObserver(() => {
+  if (setup.hidden) return;
   const style = getComputedStyle(shell);
   void window.skynetDesktop.fit(setup.offsetHeight + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom));
 }).observe(setup);
+
+mountWordmark(document.getElementById("welcome-wordmark") as HTMLElement);
+mountWordmarkPhrase(document.getElementById("signin-wordmark") as HTMLElement, "SIGN IN TO SKYNET");
+document.getElementById("welcome-start")?.addEventListener("click", () => {
+  welcomeDone = true;
+  if (!lastState) return;
+  const state = lastState;
+  // The sign-in page slides in from the right (onboarding.css).
+  if (document.startViewTransition) document.startViewTransition(() => render(state));
+  else render(state);
+});
 
 window.skynetDesktop.onState(render);
 void window.skynetDesktop.getState().then(render);

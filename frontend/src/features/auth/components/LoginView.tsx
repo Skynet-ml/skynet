@@ -26,6 +26,11 @@ import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { callbackPath } from "@/shared/lib/oauth-return";
 import {
+  appSignInParams,
+  appSignInProviderOfPath,
+  appSignInReturnPath,
+} from "@/features/desktop-link";
+import {
   getPasskeyRegistrationOptions,
   getSecurityStatus,
   registerPasskey,
@@ -161,6 +166,19 @@ export function LoginView() {
             }
             setLocalSignIn(false);
             setError(msg("local_auth.failed"));
+          }
+          // The Mac app's "Continue with Google" or "Continue with GitHub" goes
+          // straight to that provider. After a failed or cancelled round-trip
+          // (?error=) the normal form shows.
+          const query = new URLSearchParams(window.location.search);
+          const appProvider = appSignInProviderOfPath(postLoginTarget());
+          if (appProvider && providers?.[appProvider] && !query.get("error")) {
+            void signIn(
+              appProvider,
+              { callbackUrl: appSignInReturnPath(postLoginTarget()) },
+              appSignInParams(appProvider),
+            );
+            return;
           }
           setOauth({ google: !!providers?.google, github: !!providers?.github });
           setMode("ready");

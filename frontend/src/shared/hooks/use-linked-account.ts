@@ -1,13 +1,11 @@
 "use client";
 
 import * as React from "react";
-import { toast } from "react-toastify";
 import {
   ApiError,
   getLocalHostedLinkStatus,
   getLocalHostedWhoami,
   HOSTED_LINK_CHANGED_EVENT,
-  startLocalHostedLink,
   unlinkLocalHostedLink,
 } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
@@ -136,18 +134,13 @@ export async function unlinkHostedAccount(unlink = unlinkLocalHostedLink): Promi
   writeCache(null);
   // An offline link may never have been known as linked, so announce the log out anyway.
   if (!linkedBefore) announceLinkChange();
+  // The Mac app then replaces this page with its sign-in step, as the Claude app does.
+  await window.skynetDesktop?.signedOut?.();
 }
 
-/** Start the hosted sign-in and open its consent page in the browser. */
-export function startHostedSignIn(
-  start: () => Promise<{ authorize_url: string }> = startLocalHostedLink,
-  // The Mac app opens new windows in the default browser.
-  open: (url: string) => void = (url) => window.open(url, "_blank", "noopener"),
-  fail: () => void = () => toast.error(msg("local_identity.sign_in_failed")),
-): Promise<void> {
-  return start()
-    .then(({ authorize_url }) => open(authorize_url))
-    .catch(fail);
+/** Show the Mac app's own sign-in step, which it shows only while the Mac is not linked. */
+export async function startHostedSignIn(): Promise<void> {
+  await window.skynetDesktop?.signedOut?.();
 }
 
 /** Call `listener` on each link change; returns the unsubscribe. */

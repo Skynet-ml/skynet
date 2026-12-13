@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Desktop, DownloadSimple, Gear, SignIn, SignOut } from "@/shared/ui/icons";
+import { Desktop, DownloadSimple, Gear, SignOut } from "@/shared/ui/icons";
 import { signOut, useSession } from "next-auth/react";
 import { toast } from "react-toastify";
 import { msg } from "@/shared/lib/messages";
@@ -21,12 +21,9 @@ import { useSettingsModal } from "@/features/settings";
 import { DownloadsDialog } from "@/features/downloads";
 import {
   type LinkedAccount,
-  startHostedSignIn,
   unlinkHostedAccount,
   useLinkedAccount,
 } from "@/shared/hooks/use-linked-account";
-
-export { startHostedSignIn };
 
 /**
  * The Mac app's identity labels. An unknown link (`undefined`: loading, or the
@@ -244,20 +241,6 @@ export function AccountMenu({
         </div>
 
         <div role="separator" className="my-1 h-px bg-border/60" />
-
-        {local && account?.linked === false && (
-          <button
-            type="button"
-            onClick={() => {
-              close();
-              void startHostedSignIn();
-            }}
-            className={COMPACT_POPOVER_ITEM_CLASS}
-          >
-            <SignIn className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
-            {msg("local_identity.sign_in")}
-          </button>
-        )}
 
         <button
           type="button"
