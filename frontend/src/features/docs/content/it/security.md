@@ -15,34 +15,23 @@ Il team si impegna a confermare la ricezione di ogni segnalazione entro cinque g
 
 Puoi accedere con:
 
-- Un indirizzo email e una password.
+- Il tuo indirizzo email. Skynet ti invia un codice di accesso di 6 cifre. Non c'è nessuna password.
 - **Continua con Google** o **Continua con GitHub**.
 - **Accedi con una passkey**. Una passkey usa Face ID, Touch ID o una chiave hardware.
 
 Puoi gestire i provider che usi in **Account collegati**.
 
-### Regole per la password
+### Codici di accesso
 
-Una password deve:
+Il primo accesso con un indirizzo email crea il tuo account. Non esiste una registrazione separata.
 
-- Avere almeno 8 caratteri.
-- Avere al massimo 128 caratteri.
-- Non contenere il tuo indirizzo email.
-
-Un nuovo account deve verificare il proprio indirizzo email con un codice. Anche la reimpostazione della password usa un codice che Skynet invia per email.
-
-Dopo ripetuti tentativi falliti, Skynet blocca per un certo periodo l'accesso per quell'indirizzo email.
+Un codice di accesso funziona una sola volta, per 30 minuti. Dopo 5 tentativi errati, il codice smette di funzionare. A quel punto chiedi un nuovo codice.
 
 ### Verifica in due passaggi
 
-Attiva la verifica in due passaggi per una protezione maggiore. Scegli un metodo:
+Attiva la verifica in due passaggi per una protezione maggiore. Dopo aver inserito il codice email, inserisci un codice di 6 cifre dalla tua app di autenticazione.
 
-| Metodo                      | Come funziona                                                             |
-| --------------------------- | ------------------------------------------------------------------------- |
-| **App di autenticazione**   | Inserisci un codice di 6 cifre dalla tua app di autenticazione.           |
-| **Codici via email**        | Inserisci un codice di 6 cifre che Skynet invia a ogni accesso.           |
-
-Skynet ti fornisce anche dei codici di recupero. Conservali in un luogo sicuro. Usane uno se perdi l'accesso al tuo metodo.
+Skynet ti fornisce anche dei codici di recupero. Conservali in un luogo sicuro. Usane uno se perdi l'accesso alla tua app di autenticazione.
 
 > [!NOTE]
 > Se accedi con Google o GitHub, è quel provider a gestire la verifica in due passaggi.
@@ -123,7 +112,7 @@ Fai clic su **Esporta** in **Esporta i miei dati**. L'esportazione contiene tutt
 
 ### Eliminare l'account
 
-Fai clic su **Elimina account**. Inserisci la password attuale e digita il tuo indirizzo email per confermare.
+Fai clic su **Elimina account**. Digita `DELETE` per confermare.
 
 > [!WARNING]
 > Questa azione elimina definitivamente il tuo account e tutti i suoi dati. Non puoi annullarla.

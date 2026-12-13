@@ -15,34 +15,23 @@ A equipe procura confirmar o recebimento de cada relato em até cinco dias útei
 
 Você pode entrar com:
 
-- Um endereço de e-mail e uma senha.
+- O seu endereço de e-mail. O Skynet envia um código de login de 6 dígitos para ele. Não há senha.
 - **Continuar com a Google** ou **Continuar com o GitHub**.
 - **Iniciar sessão com uma passkey**. Uma passkey usa Face ID, Touch ID ou uma chave de hardware.
 
 Você pode gerenciar os provedores que usa em **Contas associadas**.
 
-### Regras de senha
+### Códigos de login
 
-Uma senha deve:
+O seu primeiro login com um endereço de e-mail cria a sua conta. Não há um cadastro separado.
 
-- Ter pelo menos 8 caracteres.
-- Ter no máximo 128 caracteres.
-- Não conter o seu endereço de e-mail.
-
-Uma nova conta precisa verificar o endereço de e-mail com um código. Uma redefinição de senha também usa um código que o Skynet envia por e-mail.
-
-O Skynet bloqueia o login de um endereço de e-mail por um período após repetidas tentativas sem sucesso.
+Um código de login funciona só uma vez, por 30 minutos. Depois de 5 tentativas erradas, o código para de funcionar. Então peça um novo código.
 
 ### Verificação em duas etapas
 
-Ative a verificação em duas etapas para ter mais proteção. Escolha um método:
+Ative a verificação em duas etapas para ter mais proteção. Depois de digitar o código do e-mail, digite um código de 6 dígitos do seu app autenticador.
 
-| Método                         | Como funciona                                                       |
-| ------------------------------ | ------------------------------------------------------------------- |
-| **Aplicação de autenticação**  | Digite um código de 6 dígitos do seu app autenticador.              |
-| **Códigos por e-mail**         | Digite um código de 6 dígitos que o Skynet envia a cada login.      |
-
-O Skynet também fornece códigos de recuperação. Guarde-os em um lugar seguro. Use um deles se perder o acesso ao seu método.
+O Skynet também fornece códigos de recuperação. Guarde-os em um lugar seguro. Use um deles se perder o acesso ao seu app autenticador.
 
 > [!NOTE]
 > Se você entra com Google ou GitHub, esse provedor gerencia a sua verificação em duas etapas.
@@ -123,7 +112,7 @@ Clique em **Exportar** em **Exportar os meus dados**. A exportação contém tod
 
 ### Excluir a sua conta
 
-Clique em **Eliminar conta**. Digite a sua senha atual e o seu endereço de e-mail para confirmar.
+Clique em **Eliminar conta**. Digite `DELETE` para confirmar.
 
 > [!WARNING]
 > Isso exclui permanentemente a sua conta e todos os dados dela. Não é possível desfazer.

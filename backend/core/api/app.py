@@ -95,7 +95,6 @@ from .observability import (
     start_staged_dataset_sweeper,
     start_stale_conversation_sweeper,
 )
-from .rate_limit import build_login_throttle
 from .remote_mcp import mount_remote_mcp
 from .remote_mcp_repo import drain_judge_scores, register_repo_tools
 from .remote_mcp_routes import register_route_tools
@@ -1421,7 +1420,7 @@ def create_app(
     app.include_router(create_execution_runtimes_router(), tags=["Wizard"])
     app.include_router(create_wizard_preflight_router(job_store=job_store), tags=["Wizard"])
     app.include_router(
-        create_accounts_router(job_store=job_store, login_throttle=build_login_throttle()),
+        create_accounts_router(job_store=job_store),
         tags=["Auth"],
     )
     app.include_router(create_account_security_router(job_store=job_store), tags=["Auth"])

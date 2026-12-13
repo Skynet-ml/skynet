@@ -15,34 +15,23 @@ Das Team bemüht sich, jede Meldung innerhalb von fünf Werktagen zu bestätigen
 
 Sie können sich anmelden mit:
 
-- Einer E-Mail-Adresse und einem Passwort.
+- Ihrer E-Mail-Adresse. Skynet sendet einen 6-stelligen Anmeldecode an diese Adresse. Es gibt kein Passwort.
 - **Mit Google fortfahren** oder **Mit GitHub fortfahren**.
 - **Mit Passkey anmelden**. Ein Passkey verwendet Face ID, Touch ID oder einen Hardwareschlüssel.
 
 Die Anbieter, die Sie verwenden, verwalten Sie unter **Verknüpfte Konten**.
 
-### Passwortregeln
+### Anmeldecodes
 
-Ein Passwort muss:
+Ihre erste Anmeldung mit einer E-Mail-Adresse erstellt Ihr Konto. Es gibt keine separate Registrierung.
 
-- Mindestens 8 Zeichen haben.
-- Höchstens 128 Zeichen haben.
-- Ihre E-Mail-Adresse nicht enthalten.
-
-Ein neues Konto muss seine E-Mail-Adresse mit einem Code bestätigen. Auch beim Zurücksetzen des Passworts sendet Skynet einen Code per E-Mail.
-
-Nach wiederholten fehlgeschlagenen Versuchen sperrt Skynet die Anmeldung für eine E-Mail-Adresse für eine gewisse Zeit.
+Ein Anmeldecode funktioniert nur einmal und nur 30 Minuten lang. Nach 5 falschen Versuchen funktioniert der Code nicht mehr. Fordern Sie dann einen neuen Code an.
 
 ### Zwei-Faktor-Authentifizierung
 
-Aktivieren Sie die Zwei-Faktor-Authentifizierung für mehr Schutz. Wählen Sie eine Methode:
+Aktivieren Sie die Zwei-Faktor-Authentifizierung für mehr Schutz. Geben Sie nach dem E-Mail-Code einen 6-stelligen Code aus Ihrer Authenticator-App ein.
 
-| Methode               | So funktioniert sie                                                    |
-| --------------------- | ---------------------------------------------------------------------- |
-| **Authenticator-App** | Geben Sie einen 6-stelligen Code aus Ihrer Authenticator-App ein.      |
-| **E-Mail-Codes**      | Geben Sie einen 6-stelligen Code ein, den Skynet bei jeder Anmeldung sendet. |
-
-Skynet gibt Ihnen außerdem Wiederherstellungscodes. Bewahren Sie sie an einem sicheren Ort auf. Verwenden Sie einen davon, wenn Sie den Zugriff auf Ihre Methode verlieren.
+Skynet gibt Ihnen außerdem Wiederherstellungscodes. Bewahren Sie sie an einem sicheren Ort auf. Verwenden Sie einen davon, wenn Sie den Zugriff auf Ihre Authenticator-App verlieren.
 
 > [!NOTE]
 > Wenn Sie sich mit Google oder GitHub anmelden, verwaltet dieser Anbieter Ihre Zwei-Faktor-Authentifizierung.
@@ -123,7 +112,7 @@ Klicken Sie unter **Meine Daten exportieren** auf **Exportieren**. Der Export en
 
 ### Ihr Konto löschen
 
-Klicken Sie auf **Konto löschen**. Geben Sie Ihr aktuelles Passwort ein und tippen Sie zur Bestätigung Ihre E-Mail-Adresse ein.
+Klicken Sie auf **Konto löschen**. Geben Sie zur Bestätigung `DELETE` ein.
 
 > [!WARNING]
 > Dadurch werden Ihr Konto und alle zugehörigen Daten dauerhaft gelöscht. Sie können das nicht rückgängig machen.

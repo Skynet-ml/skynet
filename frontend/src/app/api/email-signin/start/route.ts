@@ -1,13 +1,12 @@
 import { NextResponse } from "next/server";
 
 /**
- * Server-side proxy for "email me a password-reset code" (forgot-password step
- * one). The browser never holds the shared backend secret, so the login form
- * POSTs here; this handler forwards to the backend's internal
- * /auth/password-reset/request with the X-Internal-Auth secret attached. The
- * backend returns the same acknowledgement for known and unknown addresses, so
- * this route can't be used to enumerate registered emails. Failures surface the
- * backend's semantic ``code`` so the form can localize them.
+ * Server-side proxy for "email me a sign-in code" on the login screen. The
+ * browser never holds the shared backend secret, so the form POSTs here, and
+ * this handler forwards to the backend's internal /auth/email/start with the
+ * X-Internal-Auth secret. The backend gives the same answer whether or not the
+ * address has an account, so this route can't be used to list accounts.
+ * Failures carry the backend's semantic ``code`` so the form can localize them.
  */
 
 export const runtime = "nodejs";
@@ -33,7 +32,7 @@ export async function POST(request: Request): Promise<NextResponse> {
   }
   let res: Response;
   try {
-    res = await fetch(`${backendBaseUrl}/auth/password-reset/request`, {
+    res = await fetch(`${backendBaseUrl}/auth/email/start`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Internal-Auth": backendAuthSecret },
       body: JSON.stringify({ email }),

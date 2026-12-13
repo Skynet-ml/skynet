@@ -1,17 +1,15 @@
 """Account security: two-factor enrollment and WebAuthn passkeys. [INTERNAL]
 
 Two audiences share this router. The ``/auth/security/*`` routes are normal
-bearer-authenticated endpoints — the signed-in user manages their own TOTP,
-emailed-code, and passkey enrollment from the settings modal, with identity
-taken from the session token (never the request body). The ``/auth/2fa/*``
-and ``/auth/webauthn/options|verify`` routes run *before* a session exists,
-so like ``/auth/register|login`` they are gated by the shared
-``BACKEND_AUTH_SECRET`` and only callable by the trusted frontend server.
+bearer-authenticated endpoints — the signed-in user manages their own TOTP
+and passkey enrollment from the settings modal, with identity taken from the
+session token (never the request body). The ``/auth/webauthn/options|verify``
+routes run *before* a session exists, so like ``/auth/email/start|verify``
+they are gated by the shared ``BACKEND_AUTH_SECRET`` and only callable by the
+trusted frontend server.
 
-Passkeys are open to every identity (a Google/GitHub sign-in has no ``users``
-row but can still register one — the email is the cross-provider identity),
-while TOTP/email 2FA only guards password sign-ins and therefore requires a
-local account.
+Passkeys are open to every identity — the email is the cross-provider
+identity. TOTP guards the email-code sign-in and needs a ``users`` row.
 """
 
 from __future__ import annotations
@@ -44,26 +42,21 @@ from webauthn.helpers.structs import (
 
 from ...brand import APP_NAME
 from ...config import settings
-from ...notifications.email_render import render_account_email
 from ...storage.models import UserIdentityModel, UserModel, WebAuthnChallengeModel, WebAuthnCredentialModel
 from ..auth import AuthenticatedUser, get_authenticated_user
-from ..email_sender import email_configured, send_email
 from ..errors import DomainError
 from ..monthly_active_users import enforce_monthly_active_user_limit
-from ..passwords import verify_password
 from ..two_factor import (
     consume_recovery_code,
     generate_recovery_codes,
     generate_totp_secret,
     hash_recovery_codes,
-    issue_email_code,
     totp_provisioning_uri,
     verify_totp,
 )
 from .accounts import (
     AccountInfo,
     OkResponse,
-    _has_password,
     _normalise_email,
     _require_internal_auth,
     _role_for,
@@ -234,10 +227,7 @@ class LinkedIdentity(BaseModel):
 
 
 class SecurityStatus(BaseModel):
-    has_password: bool = Field(description="Whether a local email/password account exists (2FA applies only to those).")
     totp_enabled: bool = Field(description="Whether an authenticator app is enrolled.")
-    email_2fa_enabled: bool = Field(description="Whether emailed sign-in codes are enabled.")
-    email_2fa_available: bool = Field(description="Whether this deployment can deliver email at all.")
     passkeys: list[PasskeyInfo] = Field(description="Registered passkeys, oldest first.")
     identities: list[LinkedIdentity] = Field(
         default_factory=list, description="Linked Google and GitHub accounts, oldest first."
@@ -260,11 +250,6 @@ class TotpEnableResponse(BaseModel):
     recovery_codes: list[str] = Field(description="Single-use recovery codes; shown exactly once.")
 
 
-# Toggle for emailed sign-in codes.
-class EmailCodesRequest(BaseModel):
-    enabled: bool = Field(description="Desired state of email-code 2FA.")
-
-
 # Browser-produced WebAuthn credential plus its display label.
 class PasskeyRegisterRequest(BaseModel):
     credential: dict[str, Any] = Field(description="JSON result of navigator.credentials.create().")
@@ -280,12 +265,6 @@ class PasskeyAssertRequest(BaseModel):
     credential: dict[str, Any] = Field(description="JSON result of navigator.credentials.get().")
 
 
-# Request to email a one-time sign-in code mid-login (password re-proved).
-class EmailCodeSendRequest(BaseModel):
-    email: str = Field(description="Account email.")
-    password: str = Field(description="Account password, re-verified before any email is sent.")
-
-
 def create_account_security_router(*, job_store) -> APIRouter:
     """Build the account-security router (2FA + passkeys).
 
@@ -299,7 +278,7 @@ def create_account_security_router(*, job_store) -> APIRouter:
     router = APIRouter()
 
     def _local_account(session: Session, email: str) -> UserModel:
-        """Fetch the local account row 2FA settings hang off, or 422.
+        """Fetch the account row 2FA settings hang off, or 422.
 
         Args:
             session: Open ORM session.
@@ -309,12 +288,10 @@ def create_account_security_router(*, job_store) -> APIRouter:
             The ``users`` row.
 
         Raises:
-            DomainError: 422 when the identity has no local password account
-                (OAuth/SSO sign-ins delegate 2FA to their provider, whether or
-                not a provisioned row exists).
+            DomainError: 422 when the identity has no ``users`` row.
         """
         row = session.get(UserModel, email)
-        if not _has_password(row):
+        if row is None:
             raise DomainError("accounts.two_factor_unavailable", status=422)
         return row
 
@@ -346,10 +323,7 @@ def create_account_security_router(*, job_store) -> APIRouter:
                 .order_by(UserIdentityModel.created_at)
             ).all()
             return SecurityStatus(
-                has_password=_has_password(row),
                 totp_enabled=bool(row is not None and row.totp_secret),
-                email_2fa_enabled=bool(row is not None and row.email_2fa_enabled),
-                email_2fa_available=email_configured(),
                 passkeys=[_passkey_info(p) for p in passkeys],
                 identities=[
                     LinkedIdentity(
@@ -448,35 +422,6 @@ def create_account_security_router(*, job_store) -> APIRouter:
             row.totp_secret = None
             row.totp_pending_secret = None
             row.recovery_codes = None
-            session.commit()
-        return OkResponse()
-
-    @router.put(
-        "/auth/security/email-codes",
-        response_model=OkResponse,
-        summary="Toggle emailed one-time sign-in codes",
-    )
-    def email_codes_toggle(body: EmailCodesRequest, user: AuthenticatedUserDep) -> OkResponse:
-        """Enable or disable email-code 2FA for the caller's local account.
-
-        Args:
-            body: The desired state.
-            user: The bearer-authenticated caller.
-
-        Returns:
-            Acknowledgement.
-
-        Raises:
-            DomainError: 422 without a local account; 422
-                ``accounts.email_delivery_unavailable`` when enabling on a
-                deployment with no SMTP relay.
-        """
-        email = _normalise_email(user.username)
-        with Session(job_store.engine) as session:
-            row = _local_account(session, email)
-            if body.enabled and not email_configured():
-                raise DomainError("accounts.email_delivery_unavailable", status=422)
-            row.email_2fa_enabled = body.enabled
             session.commit()
         return OkResponse()
 
@@ -633,8 +578,8 @@ def create_account_security_router(*, job_store) -> APIRouter:
     def identity_delete(provider: str, user: AuthenticatedUserDep) -> OkResponse:
         """Stop a provider account from signing in to the caller's account.
 
-        Refused when it is the account's last way in, so nobody locks
-        themselves out by unlinking.
+        Always allowed: an emailed code still signs in to the account's
+        email, so unlinking never locks the owner out.
 
         Args:
             provider: Provider id from the linked-accounts list.
@@ -644,8 +589,7 @@ def create_account_security_router(*, job_store) -> APIRouter:
             Acknowledgement.
 
         Raises:
-            DomainError: 404 when no such link belongs to the caller; 409 when
-                no password, passkey or other linked account would remain.
+            DomainError: 404 when no such link belongs to the caller.
         """
         email = _normalise_email(user.username)
         with Session(job_store.engine) as session:
@@ -653,62 +597,9 @@ def create_account_security_router(*, job_store) -> APIRouter:
             doomed = [link for link in links if str(link.provider) == provider]
             if not doomed:
                 raise DomainError("accounts.identity_not_found", status=404)
-            has_passkey = (
-                session.scalars(
-                    select(WebAuthnCredentialModel.credential_id).where(WebAuthnCredentialModel.user_email == email)
-                ).first()
-                is not None
-            )
-            if len(doomed) == len(links) and not _has_password(session.get(UserModel, email)) and not has_passkey:
-                raise DomainError("accounts.last_sign_in_method", status=409)
             for link in doomed:
                 session.delete(link)
             session.commit()
-        return OkResponse()
-
-    @router.post(
-        "/auth/2fa/email/send",
-        response_model=OkResponse,
-        summary="Email a one-time sign-in code (internal)",
-    )
-    def email_code_send(
-        body: EmailCodeSendRequest,
-        x_internal_auth: Annotated[str | None, Header()] = None,
-    ) -> OkResponse:
-        """Deliver an emailed second-factor code mid-login.
-
-        Password re-verification keeps this from becoming a mail-bomb oracle:
-        only a caller who already holds valid credentials can trigger a send.
-
-        Args:
-            body: Account email and password.
-            x_internal_auth: Shared-secret header proving the trusted frontend.
-
-        Returns:
-            Acknowledgement.
-
-        Raises:
-            DomainError: 403 on a bad internal secret; 401 on bad credentials;
-                422 when email 2FA is off for the account or undeliverable;
-                502 when the SMTP relay rejects the send.
-        """
-        _require_internal_auth(x_internal_auth)
-        email = _normalise_email(body.email)
-        with Session(job_store.engine) as session:
-            row = session.get(UserModel, email)
-            if row is None or not verify_password(body.password, str(row.password_hash)):
-                raise DomainError("accounts.invalid_credentials", status=401)
-            if not bool(row.email_2fa_enabled):
-                raise DomainError("accounts.two_factor_unavailable", status=422)
-            if not email_configured():
-                raise DomainError("accounts.email_delivery_unavailable", status=422)
-            code = issue_email_code(session, email)
-            session.commit()
-        try:
-            subject, html, text = render_account_email("sign_in", code)
-            send_email(email, subject, text, html_body=html)
-        except (OSError, RuntimeError) as exc:
-            raise DomainError("accounts.email_send_failed", status=502) from exc
         return OkResponse()
 
     @router.post(

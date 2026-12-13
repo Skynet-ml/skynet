@@ -32,7 +32,6 @@ import {
   exportAccountData,
   type AccountExportFormat,
   getModelPrivacy,
-  getSecurityStatus,
   invalidateCache,
   updateModelPrivacy,
 } from "@/shared/lib/api";
@@ -141,11 +140,8 @@ export function PrivacyTab() {
   const [optedOut, setOptedOut] = React.useState(() => isTelemetryOptedOut());
   const [exporting, setExporting] = React.useState(false);
   const [deleteOpen, setDeleteOpen] = React.useState(false);
-  const [password, setPassword] = React.useState("");
   const [confirmation, setConfirmation] = React.useState("");
   const [deleting, setDeleting] = React.useState(false);
-  // null until the security probe resolves; OAuth-only identities have no password.
-  const [hasPassword, setHasPassword] = React.useState<boolean | null>(null);
   const [modelPolicy, setModelPolicy] = React.useState<ModelDataPolicy | null>(null);
   const [modelPolicyLoading, setModelPolicyLoading] = React.useState(false);
   const [modelPolicySaving, setModelPolicySaving] = React.useState(false);
@@ -160,13 +156,6 @@ export function PrivacyTab() {
   const copyName = local ? (linked?.name ?? linked?.email ?? "") : (session?.user?.name ?? "");
   const copyEmail = local ? (linked?.email ?? "") : email;
   const copySignedOut = local ? !linked : signedOut;
-
-  React.useEffect(() => {
-    if (signedOut) return;
-    getSecurityStatus()
-      .then((s) => setHasPassword(s.has_password))
-      .catch(() => setHasPassword(null));
-  }, [signedOut]);
 
   const loadModelPolicy = React.useCallback(async () => {
     if (signedOut) return;
@@ -245,7 +234,6 @@ export function PrivacyTab() {
   }, []);
 
   function openDeleteDialog() {
-    setPassword("");
     setConfirmation("");
     setDeleteOpen(true);
   }
@@ -255,7 +243,7 @@ export function PrivacyTab() {
     if (!canDelete || deleting) return;
     setDeleting(true);
     try {
-      await deleteAccount(password);
+      await deleteAccount();
       // The account is gone; drop the local session and land on the sign-in page.
       setDeleteOpen(false);
       await signOut({ callbackUrl: "/" });
@@ -266,8 +254,7 @@ export function PrivacyTab() {
     }
   }
 
-  const canDelete =
-    !signedOut && accountDeletionConfirmed(confirmation, hasPassword, password);
+  const canDelete = !signedOut && accountDeletionConfirmed(confirmation);
 
   return (
     <div className="space-y-4">
@@ -463,25 +450,6 @@ export function PrivacyTab() {
             <DialogDescription>{msg("settings.privacy.delete.dialog.hint")}</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleDelete} className="space-y-3">
-            {hasPassword !== false && (
-              <div>
-                <Label
-                  htmlFor="delete-password"
-                  className="mb-1.5 block text-xs font-medium text-muted-foreground"
-                >
-                  {msg("settings.privacy.delete.dialog.password_label")}
-                </Label>
-                <Input
-                  id="delete-password"
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  autoComplete="current-password"
-                  dir="ltr"
-                  className={TOUCH_FIELD}
-                />
-              </div>
-            )}
             <div>
               <Label
                 htmlFor="delete-confirm"

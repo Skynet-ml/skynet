@@ -202,25 +202,6 @@ def test_local_session_signs_in_the_local_user(local_client: TestClient, monkeyp
     assert second.json()["first_login"] is False
 
 
-def test_local_account_has_no_password_login(local_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The local row has an empty hash, so ``/auth/login`` never opens it.
-
-    Args:
-        local_client: Client over the account routes.
-        monkeypatch: Pytest fixture used to turn on local mode.
-    """
-    monkeypatch.setattr(settings, "local_mode", True)
-    local_client.post("/auth/local/session", headers={"X-Internal-Auth": _SECRET})
-
-    login = local_client.post(
-        "/auth/login",
-        json={"email": "local@skynet.local", "password": ""},
-        headers={"X-Internal-Auth": _SECRET},
-    )
-
-    assert login.status_code != 200
-
-
 def test_local_session_rejects_a_wrong_secret(local_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     """A wrong or missing internal secret gets 403.
 

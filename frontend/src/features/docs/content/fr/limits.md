@@ -66,7 +66,7 @@ Les connecteurs qui importent des enregistrements comprennent les tables de base
 | Soumissions d'exécutions                                                        | 30 par compte sur une minute glissante            |
 | Clips de dictée                                                                 | 120 par compte et par heure                       |
 | Fichiers lus pour les conversations avec l'agent                                | 300 par compte et par heure                       |
-| Requêtes de compte (inscription, réinitialisation du mot de passe, vérification de l'e-mail) | 20 par adresse e-mail sur une heure glissante |
+| Requêtes de code de connexion (envoyer un code, vérifier un code)               | 20 par adresse e-mail sur une heure glissante     |
 | Tours de l'assistant IA de soumission                                           | 50 par compte et par jour UTC                     |
 | Jetons de recherche et d'indexation                                             | 2 000 000 par compte et par mois                  |
 

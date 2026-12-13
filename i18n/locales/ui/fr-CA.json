@@ -10,7 +10,6 @@
   "app.shell.search.kw.usage": "utilisation dépenses coût dollars dépensés jetons exécutions par modèle activité usage spend cost tokens",
   "app.shell.search.kw.wizard": "optimisation assistant génération de code jeu de données découpage modèles optimization wizard split pip models",
   "auth.login.email": "Courriel",
-  "auth.login.invalid_credentials": "Courriel ou mot de passe incorrect",
   "auto.features.submit.components.steps.codestep.template.2": "L'agent a écrit le code à partir de votre {p1}. Vous pouvez demander une modification dans le clavardage ou passer en mode manuel.",
   "common.empty": "—",
   "optimizations.duration.lt_0_1s": "<0.1s",

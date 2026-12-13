@@ -95,7 +95,6 @@ from ..routers.accounts import create_accounts_router
 _SECRET = "test-internal-secret"
 _AUTH_HEADER = {"X-Internal-Auth": _SECRET}
 _EMAIL = "owner@example.com"
-_PASSWORD = "correct horse battery"
 _OTHER = "bystander@example.com"
 _PG_URL = app_env("APP_BUDGET_TEST_DB_URL")
 
@@ -209,8 +208,8 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         username=_EMAIL, role="user", groups=()
     )
     client = TestClient(app)
-    resp = client.post("/auth/register", json={"email": _EMAIL, "password": _PASSWORD}, headers=_AUTH_HEADER)
-    assert resp.status_code == 201
+    resp = client.post("/auth/oauth/provision", json={"email": _EMAIL}, headers=_AUTH_HEADER)
+    assert resp.status_code == 200
     _seed_user_data(engine, _EMAIL, "cus_owner")
     _seed_user_data(engine, _OTHER, "cus_other")
     return SimpleNamespace(client=client, app=app, engine=engine)
@@ -337,7 +336,7 @@ def test_delete_removes_every_setup_draft_of_the_account(harness: SimpleNamespac
     _seed_setup_drafts(harness.engine, _EMAIL, "chat-1", "chat-2")
     _seed_setup_drafts(harness.engine, _OTHER, "chat-other")
 
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+    resp = harness.client.post("/account/delete")
 
     assert resp.status_code == 200
     with Session(harness.engine) as session:
@@ -399,7 +398,7 @@ def test_delete_removes_and_counts_the_feedback_reports(harness: SimpleNamespace
         session.rollback()
     _seed_feedback_report(harness.engine, _EMAIL)
 
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+    resp = harness.client.post("/account/delete")
 
     assert resp.status_code == 200
     assert resp.json()["deleted_rows"] == baseline.deleted_rows + 2
@@ -442,7 +441,7 @@ def test_export_lists_and_delete_removes_the_chat_media(
     assert [(m["filename"], m["kind"], m["byte_size"]) for m in exported] == [(filename, kind, 4)]
     assert "data" not in exported[0]
 
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+    resp = harness.client.post("/account/delete")
 
     assert resp.status_code == 200
     with Session(harness.engine) as session:
@@ -470,24 +469,10 @@ def test_delete_stops_only_the_account_chat_sandboxes(
         )
     assert len(owned) == 2
 
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+    resp = harness.client.post("/account/delete")
 
     assert resp.status_code == 200
     assert sorted(stopped) == owned
-
-
-def test_delete_rejects_wrong_password_for_local_account(harness: SimpleNamespace) -> None:
-    """A local account keeps all its data when the confirm password is wrong.
-
-    Args:
-        harness: The test client and its engine.
-    """
-    resp = harness.client.post("/account/delete", json={"password": "not my password"})
-    assert resp.status_code == 401
-    assert resp.json()["code"] == "accounts.invalid_credentials"
-    with Session(harness.engine) as session:
-        assert session.get(UserModel, _EMAIL) is not None
-        assert session.get(JobModel, f"job-{_EMAIL}") is not None
 
 
 def test_delete_answers_503_and_keeps_the_account_when_the_tree_purge_fails(harness: SimpleNamespace) -> None:
@@ -497,7 +482,7 @@ def test_delete_answers_503_and_keeps_the_account_when_the_tree_purge_fails(harn
         harness: The client and seeded data of the account-data routers.
     """
     with patch("core.api.account_data_service.tree_purge.purge_user", side_effect=TreePurgeError("packs/w1/p1 failed")):
-        resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+        resp = harness.client.post("/account/delete")
 
     assert resp.status_code == 503
     assert resp.json()["code"] == "accounts.deletion_storage_unavailable"
@@ -512,7 +497,7 @@ def test_delete_purges_owned_data_and_anonymizes_records(harness: SimpleNamespac
     Args:
         harness: The test client and its engine.
     """
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+    resp = harness.client.post("/account/delete")
     assert resp.status_code == 200
     assert resp.json()["deleted_rows"] > 0
 
@@ -550,7 +535,7 @@ def test_delete_removes_only_the_account_image_builds(harness: SimpleNamespace) 
             session.add(ImageBuildModel(username=username, input_hash="sha256:abc", builder="local", log="step 1/2"))
         session.commit()
 
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+    resp = harness.client.post("/account/delete")
     assert resp.status_code == 200
 
     with Session(harness.engine) as session:
@@ -634,7 +619,7 @@ def test_delete_removes_the_account_repository_from_the_registry(
     registry = _FakeImageRegistry()
     monkeypatch.setattr(account_data_service, "image_registry", lambda **_: registry)
 
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+    resp = harness.client.post("/account/delete")
 
     assert resp.status_code == 200
     assert registry.repositories == [image_owner(_EMAIL)]
@@ -673,7 +658,7 @@ def test_an_image_registry_failure_answers_503_and_keeps_the_account(
     _seed_image_builds(harness.engine)
     monkeypatch.setattr(account_data_service, "image_registry", image_registry)
 
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+    resp = harness.client.post("/account/delete")
 
     assert resp.status_code == 503
     assert resp.json()["code"] == "accounts.deletion_storage_unavailable"
@@ -696,7 +681,7 @@ def test_no_registry_skips_the_registry_delete(
     monkeypatch.setattr(image_registry_module.settings, "user_images_repository_prefix_uri", "")
     monkeypatch.setattr(image_registry_module, "boto3", None)
 
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+    resp = harness.client.post("/account/delete")
 
     assert resp.status_code == 200
     with Session(harness.engine) as session:
@@ -744,7 +729,7 @@ def test_a_refused_vercel_copy_delete_answers_503_and_keeps_the_account(
     monkeypatch.setattr(account_data_service, "image_registry", lambda **_: _FakeImageRegistry())
     monkeypatch.setattr(account_data_service, "delete_copies", refuse)
 
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+    resp = harness.client.post("/account/delete")
 
     assert resp.status_code == 503
     assert resp.json()["code"] == "accounts.deletion_storage_unavailable"
@@ -772,7 +757,7 @@ def test_a_run_in_progress_refuses_the_deletion_with_a_registry(
     registry = _FakeImageRegistry()
     monkeypatch.setattr(account_data_service, "image_registry", lambda **_: registry)
 
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+    resp = harness.client.post("/account/delete")
 
     assert resp.status_code == 409
     assert resp.json()["code"] == "accounts.deletion_runs_active"
@@ -800,7 +785,7 @@ def test_finished_runs_allow_the_deletion_with_a_registry(
     registry = _FakeImageRegistry()
     monkeypatch.setattr(account_data_service, "image_registry", lambda **_: registry)
 
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+    resp = harness.client.post("/account/delete")
 
     assert resp.status_code == 200
     assert registry.repositories == [image_owner(_EMAIL)]
@@ -829,7 +814,7 @@ def test_a_cancelled_run_whose_worker_holds_its_lease_refuses_the_deletion(
     registry = _FakeImageRegistry()
     monkeypatch.setattr(account_data_service, "image_registry", lambda **_: registry)
 
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+    resp = harness.client.post("/account/delete")
 
     assert resp.status_code == 409
     assert resp.json()["code"] == "accounts.deletion_runs_active"
@@ -861,7 +846,7 @@ def test_a_cancelled_run_with_an_expired_worker_lease_allows_the_deletion(
     registry = _FakeImageRegistry()
     monkeypatch.setattr(account_data_service, "image_registry", lambda **_: registry)
 
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+    resp = harness.client.post("/account/delete")
 
     assert resp.status_code == 200
     assert registry.repositories == [image_owner(_EMAIL)]
@@ -962,7 +947,7 @@ def test_a_hard_killed_worker_build_is_stopped_and_refuses_the_deletion_until_it
     monkeypatch.setattr(account_data_service, "image_registry", lambda **_: registry)
     monkeypatch.setattr(account_data_service, "codebuild_client", lambda region: codebuild)
 
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+    resp = harness.client.post("/account/delete")
 
     assert resp.status_code == 409
     assert resp.json()["code"] == "accounts.deletion_runs_active"
@@ -973,7 +958,7 @@ def test_a_hard_killed_worker_build_is_stopped_and_refuses_the_deletion_until_it
         assert session.get(UserModel, _EMAIL) is not None
 
     codebuild.complete = True
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+    resp = harness.client.post("/account/delete")
 
     assert resp.status_code == 200
     assert codebuild.stopped == ["images:1"]
@@ -996,7 +981,7 @@ def test_a_codebuild_failure_answers_503_and_keeps_the_account(
     monkeypatch.setattr(account_data_service, "image_registry", lambda **_: registry)
     monkeypatch.setattr(account_data_service, "codebuild_client", lambda region: _FakeCodeBuild(fail=True))
 
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+    resp = harness.client.post("/account/delete")
 
     assert resp.status_code == 503
     assert resp.json()["code"] == "accounts.deletion_storage_unavailable"
@@ -1020,7 +1005,7 @@ def test_another_account_run_in_progress_does_not_block_the_deletion(
     registry = _FakeImageRegistry()
     monkeypatch.setattr(account_data_service, "image_registry", lambda **_: registry)
 
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+    resp = harness.client.post("/account/delete")
 
     assert resp.status_code == 200
     with Session(harness.engine) as session:
@@ -1041,7 +1026,7 @@ def test_a_run_in_progress_does_not_block_the_deletion_without_a_registry(
         session.commit()
     monkeypatch.setattr(image_registry_module.settings, "user_images_repository_prefix_uri", "")
 
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+    resp = harness.client.post("/account/delete")
 
     assert resp.status_code == 200
     with Session(harness.engine) as session:
@@ -1135,7 +1120,7 @@ def test_delete_oauth_account_needs_no_password(harness: SimpleNamespace) -> Non
         username=oauth_email, role="user", groups=()
     )
 
-    resp = harness.client.post("/account/delete", json={"password": ""})
+    resp = harness.client.post("/account/delete")
     assert resp.status_code == 200
 
     with Session(harness.engine) as session:
@@ -1161,7 +1146,7 @@ def test_delete_provisioned_oauth_account_needs_no_password(harness: SimpleNames
         username=oauth_email, role="user", groups=()
     )
 
-    resp = harness.client.post("/account/delete", json={"password": ""})
+    resp = harness.client.post("/account/delete")
     assert resp.status_code == 200
 
     with Session(harness.engine) as session:
@@ -1241,7 +1226,7 @@ def test_delete_removes_channels_and_connectors(harness: SimpleNamespace) -> Non
     Args:
         harness: The test client and its engine.
     """
-    assert harness.client.post("/account/delete", json={"password": _PASSWORD}).status_code == 200
+    assert harness.client.post("/account/delete").status_code == 200
     with Session(harness.engine) as session:
         for model in (NotificationModel, PushSubscriptionModel, SlackConnectionModel, UserConnectorModel):
             owners = set(session.scalars(select(model.username)))
@@ -1285,7 +1270,7 @@ def test_delete_closes_the_wallet_and_records_the_forfeited_balance(harness: Sim
         harness: The test client and its engine.
     """
     _open_wallets(harness.engine)
-    assert harness.client.post("/account/delete", json={"password": _PASSWORD}).status_code == 200
+    assert harness.client.post("/account/delete").status_code == 200
 
     with Session(harness.engine) as session:
         assert session.get(BillingCustomerModel, _EMAIL) is None
@@ -1964,7 +1949,7 @@ def test_delete_answers_503_and_keeps_the_account_when_a_run_records_an_unknown_
         session.execute(update(JobModel).where(JobModel.optimization_id == f"job-{_EMAIL}").values(step_log_shard="s9"))
         session.commit()
 
-    resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+    resp = harness.client.post("/account/delete")
 
     assert resp.status_code == 503
     assert resp.json()["code"] == "accounts.deletion_storage_unavailable"
@@ -2020,7 +2005,7 @@ def test_delete_answers_200_when_the_pack_delete_after_the_commit_fails(harness:
         session.commit()
 
     with patch("core.storage.tree_purge.bucket_deleter", return_value=_fail):
-        resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+        resp = harness.client.post("/account/delete")
 
     assert resp.status_code == 200
     with Session(harness.engine) as session:
@@ -2126,7 +2111,7 @@ def test_delete_answers_200_and_stops_the_chats_when_the_pack_rows_fail_after_th
         patch("core.storage.tree_purge.bucket_deleter", return_value=deleted.extend),
         patch("core.storage.tree_purge.Session", _session_that_fails(step)),
     ):
-        resp = harness.client.post("/account/delete", json={"password": _PASSWORD})
+        resp = harness.client.post("/account/delete")
 
     assert resp.status_code == 200
     assert stopped == [conversation_id]
@@ -2155,7 +2140,7 @@ def test_delete_stops_the_chats_before_the_pack_delete(
         patch.object(account_data_mod, "delete_unused_packs", side_effect=RuntimeError("unexpected")),
         pytest.raises(RuntimeError, match="unexpected"),
     ):
-        harness.client.post("/account/delete", json={"password": _PASSWORD})
+        harness.client.post("/account/delete")
 
     assert stopped == [conversation_id]
 

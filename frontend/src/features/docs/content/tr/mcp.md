@@ -67,7 +67,7 @@ Hiçbir araç bakiye yüklemez, bakiyenizi değiştirmez veya faturalandırma ay
 
 ## Güvenlik
 
-- Her istemci kendi yetkisini alır. İstemci parolanızı hiçbir zaman görmez.
+- Her istemci kendi yetkisini alır. İstemci giriş kodlarınızı hiçbir zaman görmez.
 - Giriş PKCE (S256) kullanır. İstemci kendini dinamik istemci kaydı veya bir istemci kimliği meta veri belgesi ile kaydeder.
 - Erişim belirteçlerinin süresi 1 saat sonra dolar. İstemci bunları bir yenileme belirteciyle yeniler.
 - Bir yenileme belirteci 30 gün kullanılmazsa süresi dolar. Bir yetki en fazla 90 gün sürer. Ardından bağlantıyı yeniden onaylarsınız.

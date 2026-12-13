@@ -81,13 +81,6 @@ def _client(job_store: Any = None) -> tuple[TestClient, list[dict[str, Any]]]:
         calls.append({"path": f"/auth/security/passkeys/{credential_id}"})
         return {"removed": True}
 
-    @app.put("/auth/security/email-codes")
-    async def _email_codes(request: Request) -> dict[str, Any]:
-        """Echo the toggle."""
-        body = await request.json()
-        calls.append({"path": "/auth/security/email-codes", "body": body})
-        return {"email_2fa_enabled": body["enabled"]}
-
     return TestClient(app), calls
 
 
@@ -216,7 +209,7 @@ def test_tools_refuse_only_security_in_a_linked_mac_app(monkeypatch: pytest.Monk
     }
     _assert_hosted_only(client.post("/agent/open-page", json={"tab": "security"}), "security")
     _assert_hosted_only(
-        client.post("/agent/protected-settings", json={"action": "security.email_codes", "values": {"enabled": True}}),
+        client.post("/agent/protected-settings", json={"action": "security.remove_passkey", "target": "cred-1"}),
         "security",
     )
 
@@ -283,10 +276,6 @@ def test_protected_action_quotes_target_and_checks_inputs() -> None:
         "/agent/protected-settings", json={"action": "security.remove_passkey", "target": "../../account"}
     )
     assert traversal.status_code == 422
-    toggle = client.post(
-        "/agent/protected-settings", json={"action": "security.email_codes", "values": {"enabled": True}}
-    )
-    assert toggle.json()["result"] == {"email_2fa_enabled": True}
 
 
 def test_protected_action_rejects_unknown_action() -> None:

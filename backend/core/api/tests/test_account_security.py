@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pyotp
 import pytest
@@ -27,13 +27,14 @@ from webauthn.helpers import bytes_to_base64url
 from ...brand import APP_NAME
 from ...config import settings
 from ...storage.models import (
-    TwoFactorEmailCodeModel,
+    EmailVerificationCodeModel,
     UserIdentityModel,
     UserModel,
     WebAuthnChallengeModel,
     WebAuthnCredentialModel,
 )
 from ..auth import AuthenticatedUser, get_authenticated_user
+from ..email_verification import issue_verification_code
 from ..errors import DomainError
 from ..routers import account_security as security_module
 from ..routers.account_security import create_account_security_router
@@ -42,7 +43,6 @@ from ..routers.accounts import create_accounts_router
 _SECRET = "test-internal-secret"
 _AUTH_HEADER = {"X-Internal-Auth": _SECRET}
 _EMAIL = "user@example.com"
-_PASSWORD = "correct horse battery"
 
 
 class _Store:
@@ -68,19 +68,15 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
         monkeypatch: Pytest fixture used to set the shared internal secret.
 
     Returns:
-        A ``TestClient`` with one registered email/password account.
+        A ``TestClient`` with one provisioned account.
     """
     monkeypatch.setattr(settings, "backend_auth_secret", SecretStr(_SECRET))
-    # The repository's backend/.env may configure SMTP on a developer machine;
-    # keep the default account-security fixture deterministic and let the
-    # email-code flow opt in to a fake relay explicitly below.
-    monkeypatch.setattr(settings, "smtp_host", None)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     for model in (
         UserModel,
         WebAuthnCredentialModel,
         WebAuthnChallengeModel,
-        TwoFactorEmailCodeModel,
+        EmailVerificationCodeModel,
         UserIdentityModel,
     ):
         model.__table__.create(engine)
@@ -104,27 +100,30 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     )
     test_client = TestClient(app)
     resp = test_client.post(
-        "/auth/register",
-        json={"email": _EMAIL, "password": _PASSWORD},
+        "/auth/oauth/provision",
+        json={"email": _EMAIL},
         headers=_AUTH_HEADER,
     )
-    assert resp.status_code == 201
+    assert resp.status_code == 200
     return test_client
 
 
 def _login(client: TestClient, **codes: str):
-    """POST /auth/login for the test account with optional 2FA codes.
+    """Sign in to the test account with a fresh emailed code and optional 2FA codes.
 
     Args:
         client: The fixture client.
-        **codes: Optional ``totp_code`` / ``email_code`` / ``recovery_code``.
+        **codes: Optional ``totp_code`` / ``recovery_code``.
 
     Returns:
         The raw response.
     """
+    with Session(cast(FastAPI, client.app).state.job_store.engine) as session:
+        code = issue_verification_code(session, _EMAIL)
+        session.commit()
     return client.post(
-        "/auth/login",
-        json={"email": _EMAIL, "password": _PASSWORD, **codes},
+        "/auth/email/verify",
+        json={"email": _EMAIL, "code": code, **codes},
         headers=_AUTH_HEADER,
     )
 
@@ -146,29 +145,20 @@ def _enable_totp(client: TestClient) -> tuple[str, list[str]]:
 
 
 def test_security_status_defaults(client: TestClient) -> None:
-    """A fresh local account has a password, no 2FA, and no passkeys."""
+    """A fresh account has no 2FA and no passkeys."""
     status = client.get("/auth/security").json()
     assert status == {
-        "has_password": True,
         "totp_enabled": False,
-        "email_2fa_enabled": False,
-        "email_2fa_available": False,
         "passkeys": [],
         "identities": [],
     }
 
 
-def test_provisioned_oauth_account_has_no_password_features(client: TestClient) -> None:
-    """A provider-provisioned row reports no password and cannot enroll in 2FA."""
-    oauth_email = "sso@example.com"
-    provisioned = client.post("/auth/oauth/provision", json={"email": oauth_email, "name": "SSO"}, headers=_AUTH_HEADER)
-    assert provisioned.status_code == 200
+def test_totp_setup_needs_an_account_row(client: TestClient) -> None:
+    """An identity with no ``users`` row cannot enroll in 2FA."""
     client.app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
-        username=oauth_email, role="user", groups=()
+        username="ghost@example.com", role="user", groups=()
     )
-    status = client.get("/auth/security").json()
-    assert status["has_password"] is False
-    assert status["totp_enabled"] is False
     setup = client.post("/auth/security/totp/setup")
     assert setup.status_code == 422
     assert setup.json()["code"] == "accounts.two_factor_unavailable"
@@ -212,49 +202,6 @@ def test_totp_disable_restores_plain_login(client: TestClient) -> None:
     assert resp.status_code == 200
     assert client.get("/auth/security").json()["totp_enabled"] is False
     assert _login(client).status_code == 200
-
-
-def test_email_code_flow(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Email 2FA sends a code (password re-proved) that then unlocks login."""
-    sent: list[tuple[str, str, str]] = []
-    monkeypatch.setattr(settings, "smtp_host", "smtp.test")
-    monkeypatch.setattr(
-        security_module, "send_email", lambda to, subject, body, html_body=None: sent.append((to, subject, body))
-    )
-    assert client.put("/auth/security/email-codes", json={"enabled": True}).status_code == 200
-
-    wrong = client.post(
-        "/auth/2fa/email/send",
-        json={"email": _EMAIL, "password": "not-the-password"},
-        headers=_AUTH_HEADER,
-    )
-    assert wrong.status_code == 401
-    assert sent == []
-
-    resp = client.post(
-        "/auth/2fa/email/send",
-        json={"email": _EMAIL, "password": _PASSWORD},
-        headers=_AUTH_HEADER,
-    )
-    assert resp.status_code == 200
-    assert len(sent) == 1
-    assert sent[0][0] == _EMAIL
-    code = next(word for word in sent[0][2].split() if word.rstrip(".").isdigit()).rstrip(".")
-
-    bare = _login(client)
-    assert bare.status_code == 401
-    assert bare.json()["params"]["methods"] == "email"
-    assert _login(client, email_code="999999").status_code == 401
-    assert _login(client, email_code=code).status_code == 200
-    replay = _login(client, email_code=code)
-    assert replay.status_code == 401
-
-
-def test_email_code_toggle_requires_smtp(client: TestClient) -> None:
-    """Enabling email codes on a mail-less deployment is a typed 422."""
-    resp = client.put("/auth/security/email-codes", json={"enabled": True})
-    assert resp.status_code == 422
-    assert resp.json()["code"] == "accounts.email_delivery_unavailable"
 
 
 def _fake_credential(challenge_b64: str, raw_id: bytes = b"cred-1") -> dict[str, Any]:
@@ -343,10 +290,10 @@ def test_passkey_signin_resolves_identity(client: TestClient, monkeypatch: pytes
     )
     assert resp.status_code == 200
     assert resp.json()["email"] == _EMAIL
-    # The fixture only registers the account, so this passkey sign-in is its first.
-    assert resp.json()["first_login"] is True
+    # The fixture's provision call was the account's first sign-in.
+    assert resp.json()["first_login"] is False
 
-    store: _Store = client.app.state.job_store
+    store: _Store = cast(FastAPI, client.app).state.job_store
     with Session(store.engine) as session:
         row = session.query(WebAuthnCredentialModel).one()
         assert int(row.sign_count) == 7
@@ -368,7 +315,7 @@ def test_passkey_signin_rejects_unknown_credential(client: TestClient, monkeypat
 def test_internal_routes_reject_bad_secret(client: TestClient) -> None:
     """The pre-session routes stay closed without the shared secret."""
     assert client.post("/auth/webauthn/options").status_code == 403
-    assert client.post("/auth/2fa/email/send", json={"email": _EMAIL, "password": _PASSWORD}).status_code == 403
+    assert client.post("/auth/email/verify", json={"email": _EMAIL, "code": "000000"}).status_code == 403
 
 
 def _act_as(client: TestClient, email: str) -> None:
@@ -419,7 +366,7 @@ def test_linked_provider_account_signs_in_to_its_account(client: TestClient) -> 
     )
     assert signed_in.status_code == 200
     assert signed_in.json()["email"] == _EMAIL
-    with Session(client.app.state.job_store.engine) as session:
+    with Session(cast(FastAPI, client.app).state.job_store.engine) as session:
         assert session.get(UserModel, "gh@work.edu") is None
     identities = client.get("/auth/security").json()["identities"]
     assert [(i["provider"], i["email"]) for i in identities] == [("github", "gh@work.edu")]
@@ -460,17 +407,15 @@ def test_provision_remembers_the_provider_account(client: TestClient) -> None:
     assert renamed.json()["email"] == "sam@gmail.com"
 
 
-def test_unlink_keeps_at_least_one_way_to_sign_in(client: TestClient) -> None:
-    """A provider-only account can't unlink its last provider, but a password account can."""
+def test_unlink_always_leaves_email_sign_in(client: TestClient) -> None:
+    """An account can unlink its last provider, because an emailed code still signs it in."""
     client.post(
         "/auth/oauth/provision",
         json={"email": "solo@gmail.com", "provider": "google", "provider_account_id": "g-1"},
         headers=_AUTH_HEADER,
     )
     _act_as(client, "solo@gmail.com")
-    refused = client.delete("/auth/security/identities/google")
-    assert refused.status_code == 409
-    assert refused.json()["code"] == "accounts.last_sign_in_method"
+    assert client.delete("/auth/security/identities/google").status_code == 200
 
     _act_as(client, _EMAIL)
     _link(client, _EMAIL)

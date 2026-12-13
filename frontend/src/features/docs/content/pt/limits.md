@@ -66,7 +66,7 @@ Os conectores que importam registros incluem tabelas de banco de dados, traces d
 | Envios de execuções                                                  | 30 por conta em um minuto móvel                |
 | Clipes de ditado                                                     | 120 por conta em uma hora                      |
 | Arquivos lidos para conversas com o agente                           | 300 por conta em uma hora                      |
-| Requisições de conta (cadastro, redefinição de senha, verificação de e-mail) | 20 por endereço de e-mail em uma hora móvel |
+| Requisições de código de login (enviar um código, verificar código)  | 20 por endereço de e-mail em uma hora móvel    |
 | Turnos do assistente do formulário                                   | 50 por conta em um dia UTC                     |
 | Tokens de pesquisa e indexação                                       | 2.000.000 por conta em um mês                  |
 

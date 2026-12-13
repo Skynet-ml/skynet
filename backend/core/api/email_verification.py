@@ -1,11 +1,9 @@
-"""Email-confirmation code lifecycle for Skynet-native accounts.
+"""Emailed sign-in code lifecycle.
 
-Leaf module (imports no routers) used by :mod:`core.api.routers.accounts` to
-confirm that a new account controls the address it signed up with: issue a
-one-time emailed code at registration, then verify it before the account is
-allowed to sign in. Mirrors the emailed-code machinery in
-:mod:`core.api.password_reset` but keeps a separate table so a pending
-confirmation never collides with a pending sign-in or reset code.
+Leaf module (imports no routers). The web and Mac app email-code sign-in in
+:mod:`core.api.routers.accounts` issues a one-time code here, and the code
+proves that the user controls the address. The check of the code lives with
+the sign-in, because the code stays usable until the second factor passes.
 """
 
 from __future__ import annotations
@@ -16,12 +14,12 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy.orm import Session
 
 from ..storage.models import EmailVerificationCodeModel
-from .passwords import hash_password, verify_password
+from .passwords import hash_password
 
 VERIFY_CODE_TTL = timedelta(minutes=30)
 VERIFY_CODE_MAX_ATTEMPTS = 5
-# Ceiling on how often a fresh code is emailed to one address. The resend route
-# takes no password, so this cooldown is the mail-bomb guard.
+# Ceiling on how often a fresh code is emailed to one address. Sending a code
+# takes no proof of anything, so this cooldown is the mail-bomb guard.
 VERIFY_CODE_RESEND_COOLDOWN = timedelta(seconds=60)
 
 
@@ -42,7 +40,7 @@ def _aware(value: datetime) -> datetime:
 
 
 def verification_code_on_cooldown(session: Session, email: str) -> bool:
-    """Return whether a confirmation code was emailed to this account too recently.
+    """Return whether a sign-in code was emailed to this address too recently.
 
     Args:
         session: Open ORM session.
@@ -59,7 +57,7 @@ def verification_code_on_cooldown(session: Session, email: str) -> bool:
 
 
 def issue_verification_code(session: Session, email: str) -> str:
-    """Create (or replace) the active email-confirmation code for an account.
+    """Create (or replace) the active sign-in code for an email address.
 
     Args:
         session: Open ORM session (caller commits).
@@ -79,29 +77,3 @@ def issue_verification_code(session: Session, email: str) -> str:
     row.sent_at = now
     row.attempts = 0
     return code
-
-
-def verify_verification_code(session: Session, email: str, code: str) -> bool:
-    """Check a confirmation code, counting attempts and consuming it on success.
-
-    Args:
-        session: Open ORM session (caller commits — including after a failed
-            attempt, so the attempt counter always persists).
-        email: Normalized account email.
-        code: User-supplied 6-digit code.
-
-    Returns:
-        True when the code is valid, unexpired, and under the attempt cap. The
-        row is consumed on success and dropped once expired or exhausted.
-    """
-    row = session.get(EmailVerificationCodeModel, email)
-    if row is None:
-        return False
-    if _aware(row.expires_at) < datetime.now(UTC) or int(row.attempts) >= VERIFY_CODE_MAX_ATTEMPTS:
-        session.delete(row)
-        return False
-    if not verify_password(code.strip(), str(row.code_hash)):
-        row.attempts = int(row.attempts) + 1
-        return False
-    session.delete(row)
-    return True

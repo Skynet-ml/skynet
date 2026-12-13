@@ -15,34 +15,23 @@ The team aims to acknowledge each report within five business days.
 
 You can sign in with:
 
-- An email address and a password.
+- Your email address. Skynet sends a 6-digit sign-in code to it. There is no password.
 - **Continue with Google** or **Continue with GitHub**.
 - **Sign in with a passkey**. A passkey uses Face ID, Touch ID or a hardware key.
 
 You can manage the providers that you use under **Connected accounts**.
 
-### Password rules
+### Sign-in codes
 
-A password must:
+Your first sign-in with an email address creates your account. There is no separate sign-up.
 
-- Have at least 8 characters.
-- Have at most 128 characters.
-- Not contain your email address.
-
-A new account must verify its email address with a code. A password reset also uses a code that Skynet sends by email.
-
-Skynet locks sign-in for an email address for a period after repeated failed attempts.
+A sign-in code works only once, for 30 minutes. After 5 wrong attempts, the code stops working. Then ask for a new code.
 
 ### Two-step verification
 
-Turn on two-step verification for more protection. Choose one method:
+Turn on two-step verification for more protection. After you enter the email code, enter a 6-digit code from your authenticator app.
 
-| Method                | How it works                                            |
-| --------------------- | ------------------------------------------------------- |
-| **Authenticator app** | Enter a 6-digit code from your authenticator app.       |
-| **Email codes**       | Enter a 6-digit code that Skynet sends at each sign-in. |
-
-Skynet also gives you recovery codes. Keep them in a safe place. Use one if you lose access to your method.
+Skynet also gives you recovery codes. Keep them in a safe place. Use one if you lose access to your authenticator app.
 
 > [!NOTE]
 > If you sign in with Google or GitHub, that provider manages your two-step verification.
@@ -123,7 +112,7 @@ Click **Export** under **Export my data**. The export holds all the data in your
 
 ### Delete your account
 
-Click **Delete account**. Enter your current password and type your email address to confirm.
+Click **Delete account**. Type `DELETE` to confirm.
 
 > [!WARNING]
 > This permanently deletes your account and all its data. You cannot undo it.
