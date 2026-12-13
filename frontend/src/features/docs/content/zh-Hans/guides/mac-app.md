@@ -120,7 +120,7 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 ### 在此 Mac 上登录
 
 1. 点击 **Get started**。
-2. 在 **Sign in to Skynet** 步骤，点击 **Continue with Google** 或 **Continue with GitHub**。你的默认浏览器会打开。在浏览器中登录，然后浏览器会让你返回应用。
+2. 在 **Sign in to Skynet** 步骤，点击 **Continue with Google** 或 **Continue with GitHub**。你的默认浏览器会打开。在浏览器中登录，然后点击 **继续前往 Mac 应用**。浏览器会让你返回应用。
 3. 或者输入你的电子邮件地址，然后点击 **Continue with email**。输入 Skynet 发给你的验证码，然后点击 **Verify code**。如果你的账户使用身份验证器应用，也请输入它的验证码。
 
 如果登录失败，应用会显示错误。请重试。

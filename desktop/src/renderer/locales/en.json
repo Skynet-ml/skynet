@@ -78,7 +78,6 @@
   "signin.error.missing_code": "Enter a code to continue.",
   "signin.error.invalid_code": "This code is incorrect or expired. Try again or request a new code.",
   "signin.error.invalid_second_factor": "This code is not correct. Try again.",
-  "signin.error.browser_required": "This account requires browser sign-in.",
   "signin.error.too_many_links": "This account is signed in on too many Macs. Remove one in Settings on skynetml.com.",
   "signin.error.rate_limited": "Too many tries. Wait a minute, then try again.",
   "signin.error.signups_closed": "Skynet does not accept new accounts right now.",

@@ -761,7 +761,8 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
 
         Raises:
             DomainError: 422 ``accounts.invalid_email``, 503
-                ``desktop.email_unavailable`` without a mail relay, or 429.
+                ``desktop.email_unavailable`` without a mail relay, 502
+                ``accounts.email_send_failed`` when the send fails, or 429.
         """
         _limit(f"desktop-email-start:{_client_address(request)}", limit=20, window_seconds=3600)
         email = _normalise_email(body.email)
@@ -776,7 +777,10 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
             code = issue_verification_code(session, email)
             session.commit()
         subject, html, text = render_account_email("sign_in", code, minutes=SIGN_IN_CODE_MINUTES)
-        send_email(email, subject, text, html_body=html)
+        try:
+            send_email(email, subject, text, html_body=html)
+        except (OSError, RuntimeError) as exc:
+            raise DomainError("accounts.email_send_failed", status=502) from exc
         return EmailCodeStartResponse(expires_in=int(VERIFY_CODE_TTL.total_seconds()))
 
     @router.post(

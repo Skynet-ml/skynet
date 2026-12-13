@@ -120,7 +120,7 @@ Necesitas una cuenta de Skynet para usar la app. Al iniciar sesión, la app vinc
 ### Iniciar sesión en este Mac
 
 1. Haz clic en **Get started**.
-2. En el paso **Sign in to Skynet**, haz clic en **Continue with Google** o **Continue with GitHub**. Se abre tu navegador predeterminado. Inicia sesión allí y el navegador te devuelve a la app.
+2. En el paso **Sign in to Skynet**, haz clic en **Continue with Google** o **Continue with GitHub**. Se abre tu navegador predeterminado. Inicia sesión allí y haz clic en **Continuar a la app de Mac**. El navegador te devuelve a la app.
 3. O escribe tu dirección de correo electrónico y haz clic en **Continue with email**. Escribe el código que te envía Skynet y haz clic en **Verify code**. Si tu cuenta usa una app de autenticación, escribe también su código.
 
 Si el inicio de sesión falla, la app muestra el error. Inténtalo de nuevo.

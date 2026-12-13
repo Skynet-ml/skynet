@@ -120,7 +120,7 @@ App 以前嘅版本將資料庫放喺 Docker 入面。新版本第一次開嗰�
 ### 喺呢部 Mac 登入
 
 1. 撳 **Get started**。
-2. 去到 **Sign in to Skynet** 呢一步，撳 **Continue with Google** 或者 **Continue with GitHub**。你嘅預設瀏覽器會打開。喺嗰度登入，瀏覽器就會帶你返去應用程式。
+2. 去到 **Sign in to Skynet** 呢一步，撳 **Continue with Google** 或者 **Continue with GitHub**。你嘅預設瀏覽器會打開。喺嗰度登入，再撳 **繼續去 Mac app**。瀏覽器就會帶你返去應用程式。
 3. 或者輸入你嘅電郵地址，再撳 **Continue with email**。輸入 Skynet 寄俾你嘅驗證碼，再撳 **Verify code**。如果你嘅帳戶用驗證器 app，都要輸入佢嘅驗證碼。
 
 如果登入失敗，應用程式會顯示錯誤。再試一次。

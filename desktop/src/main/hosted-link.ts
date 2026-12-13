@@ -102,7 +102,7 @@ export class HostedLinkClient {
 
   async start(provider?: SignInProvider): Promise<StartResult> {
     // The consent page opens in the default browser and hands the result back through skynet://.
-    const res = await this.call("POST", "/local/hosted-link/start", { app_callback: true, provider: provider ?? null });
+    const res = await this.call("POST", "/local/hosted-link/start", { provider: provider ?? null });
     const body = (await res.json().catch(() => ({}))) as { authorize_url?: string; code?: string; detail?: string };
     if (res.ok && body.authorize_url?.startsWith("https://")) return { ok: true, url: body.authorize_url };
     if (res.status === 503 || body.code === "hosted_link.not_configured") {

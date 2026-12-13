@@ -1559,3 +1559,29 @@ def test_email_start_needs_a_mail_relay_and_a_valid_email(harness: Any, monkeypa
 
     assert (bad.status_code, _code(bad)) == (422, "accounts.invalid_email")
     assert (off.status_code, _code(off)) == (503, "desktop.email_unavailable")
+
+
+def test_email_start_reports_a_failed_send(harness: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A relay failure answers 502 ``accounts.email_send_failed``, as the web route does."""
+    client, _, _ = harness
+
+    def _broken(to: str, subject: str, body: str, *, html_body: str) -> None:
+        """Fail like a relay that is down.
+
+        Args:
+            to: Recipient.
+            subject: Subject line.
+            body: Message body.
+            html_body: HTML alternative.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("relay down")
+
+    monkeypatch.setattr(desktop_link, "email_configured", lambda: True)
+    monkeypatch.setattr(desktop_link, "send_email", _broken)
+
+    response = client.post("/desktop/link/email/start", json={"email": "alice@example.test"})
+
+    assert (response.status_code, _code(response)) == (502, "accounts.email_send_failed")

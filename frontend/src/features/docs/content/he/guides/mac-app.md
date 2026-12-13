@@ -120,7 +120,7 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 ### התחברות ב-Mac הזה
 
 1. לחץ/י על **Get started**.
-2. בשלב **Sign in to Skynet**, לחץ/י על **Continue with Google** או על **Continue with GitHub**. דפדפן ברירת המחדל נפתח. התחבר/י שם, והדפדפן מחזיר אותך לאפליקציה.
+2. בשלב **Sign in to Skynet**, לחץ/י על **Continue with Google** או על **Continue with GitHub**. דפדפן ברירת המחדל נפתח. התחבר/י שם, ואז לחץ/י על **המשיכו לאפליקציית ה-Mac**. הדפדפן מחזיר אותך לאפליקציה.
 3. אפשר גם להקליד את כתובת האימייל שלך וללחוץ על **Continue with email**. הקלד/י את הקוד ש-Skynet שולח לך, ולחץ/י על **Verify code**. אם החשבון שלך משתמש באפליקציית אימות, הקלד/י גם את הקוד שלה.
 
 אם ההתחברות נכשלת, האפליקציה מציגה את השגיאה. נסה/נסי שוב.

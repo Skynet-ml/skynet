@@ -120,7 +120,7 @@ Uygulamayı kullanmak için bir Skynet hesabına ihtiyacınız var. Oturum açt�
 ### Bu Mac'te oturum açın
 
 1. **Get started** düğmesine tıklayın.
-2. **Sign in to Skynet** adımında **Continue with Google** veya **Continue with GitHub** düğmesine tıklayın. Varsayılan tarayıcınız açılır. Orada oturum açın; tarayıcı sizi uygulamaya geri döndürür.
+2. **Sign in to Skynet** adımında **Continue with Google** veya **Continue with GitHub** düğmesine tıklayın. Varsayılan tarayıcınız açılır. Orada oturum açın, sonra **Mac uygulamasına devam et** düğmesine tıklayın. Tarayıcı sizi uygulamaya geri döndürür.
 3. Ya da e-posta adresinizi yazın ve **Continue with email** düğmesine tıklayın. Skynet'in size gönderdiği kodu yazın ve **Verify code** düğmesine tıklayın. Hesabınız bir kimlik doğrulama uygulaması kullanıyorsa onun kodunu da yazın.
 
 Oturum açma başarısız olursa uygulama hatayı gösterir. Yeniden deneyin.

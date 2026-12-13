@@ -120,7 +120,7 @@ You need a Skynet account to use the app. When you sign in, the app links this M
 ### Sign in on this Mac
 
 1. Click **Get started**.
-2. At the **Sign in to Skynet** step, click **Continue with Google** or **Continue with GitHub**. Your default browser opens. Sign in there, and the browser returns you to the app.
+2. At the **Sign in to Skynet** step, click **Continue with Google** or **Continue with GitHub**. Your default browser opens. Sign in there, then click **Continue to the Mac app**. The browser returns you to the app.
 3. Or type your email address and click **Continue with email**. Type the code that Skynet sends you, and click **Verify code**. If your account uses an authenticator app, type its code too.
 
 If the sign-in fails, the app shows the error. Try again.

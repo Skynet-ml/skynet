@@ -71,7 +71,7 @@ describe("HostedLinkClient start and finish requests", () => {
 
     const [startUrl, startInit] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(startUrl).toBe("http://127.0.0.1:1/local/hosted-link/start");
-    expect(JSON.parse(startInit.body as string)).toEqual({ app_callback: true, provider: null });
+    expect(JSON.parse(startInit.body as string)).toEqual({ provider: null });
     const [finishUrl, finishInit] = fetchMock.mock.calls[1] as [string, RequestInit];
     expect(finishUrl).toBe("http://127.0.0.1:1/local/hosted-link/finish");
     expect(finishInit.method).toBe("POST");

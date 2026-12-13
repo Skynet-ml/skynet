@@ -120,7 +120,7 @@ Per usare l'app ti serve un account Skynet. Quando accedi, l'app collega questo 
 ### Accedere su questo Mac
 
 1. Fai clic su **Get started**.
-2. Al passaggio **Sign in to Skynet**, fai clic su **Continue with Google** o **Continue with GitHub**. Si apre il tuo browser predefinito. Accedi lì e il browser ti riporta all'app.
+2. Al passaggio **Sign in to Skynet**, fai clic su **Continue with Google** o **Continue with GitHub**. Si apre il tuo browser predefinito. Accedi lì e fai clic su **Continua nell’app per Mac**. Il browser ti riporta all'app.
 3. Oppure digita il tuo indirizzo email e fai clic su **Continue with email**. Digita il codice che Skynet ti invia e fai clic su **Verify code**. Se il tuo account usa un'app di autenticazione, digita anche il suo codice.
 
 Se l'accesso non riesce, l'app mostra l'errore. Riprova.
