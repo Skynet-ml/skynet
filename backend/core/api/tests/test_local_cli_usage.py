@@ -33,7 +33,11 @@ def _client(*, signed_in: bool = True) -> TestClient:
 
 
 def test_reset_route_is_404_and_hidden_outside_local_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Hosted deployments answer 404, keep the route out of the schema and use no reset."""
+    """Hosted deployments answer 404, keep the route out of the schema and use no reset.
+
+    Args:
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     monkeypatch.setattr(settings, "local_mode", False)
     monkeypatch.setattr(local_cli_usage_router, "use_cli_reset", lambda *_a: pytest.fail("reset ran"))
     client = _client()
@@ -44,7 +48,12 @@ def test_reset_route_is_404_and_hidden_outside_local_mode(monkeypatch: pytest.Mo
 
 @pytest.mark.parametrize("cli", ["claude", "antigravity"])
 def test_reset_route_uses_the_named_cli_reset(monkeypatch: pytest.MonkeyPatch, cli: str) -> None:
-    """In local mode the route passes only the CLI id and returns its outcome."""
+    """In local mode the route passes only the CLI id and returns its outcome.
+
+    Args:
+        monkeypatch: Pytest fixture that patches the code under test.
+        cli: The CLI under test.
+    """
     monkeypatch.setattr(settings, "local_mode", True)
     calls: list[tuple[object, ...]] = []
     monkeypatch.setattr(local_cli_usage_router, "use_cli_reset", lambda *args: calls.append(args) or "reset")
@@ -55,7 +64,11 @@ def test_reset_route_uses_the_named_cli_reset(monkeypatch: pytest.MonkeyPatch, c
 
 
 def test_codex_reset_goes_through_the_generic_reset(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A Codex reset runs ``use_cli_reset``, which also ends the saved cap."""
+    """A Codex reset runs ``use_cli_reset``, which also ends the saved cap.
+
+    Args:
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     monkeypatch.setattr(settings, "local_mode", True)
     calls: list[tuple[object, ...]] = []
     monkeypatch.setattr(local_cli_usage_router, "use_cli_reset", lambda *args: calls.append(args) or "reset")
@@ -64,14 +77,22 @@ def test_codex_reset_goes_through_the_generic_reset(monkeypatch: pytest.MonkeyPa
 
 
 def test_reset_route_refuses_an_unknown_cli(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A CLI id outside the catalog is refused before any reset runs."""
+    """A CLI id outside the catalog is refused before any reset runs.
+
+    Args:
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(local_cli_usage_router, "use_cli_reset", lambda *_a: pytest.fail("reset ran"))
     assert _client().post("/local/cli-usage/gemini/reset").status_code == 422
 
 
 def test_reset_route_needs_a_signed_in_user(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A request with no sign-in is refused and uses no reset."""
+    """A request with no sign-in is refused and uses no reset.
+
+    Args:
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(local_cli_usage_router, "use_cli_reset", lambda *_a: pytest.fail("reset ran"))
     assert _client(signed_in=False).post("/local/cli-usage/claude/reset").status_code == 401

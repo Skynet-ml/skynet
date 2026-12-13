@@ -154,6 +154,30 @@ test("the picker lists the CLI's slugs, enriched from the catalog when it knows 
   assert.deepEqual(subscriptionCatalogModels(undefined, []), []);
 });
 
+test("the picker shows the name the CLI's own picker shows, over the catalog's", () => {
+  const models = subscriptionCatalogModels(
+    cli({ labels: { "anthropic/claude-sonnet-4.5": "Sonnet 4.5" } }),
+    [
+      {
+        value: "openrouter/anthropic/claude-sonnet-4.5",
+        label: "Claude Sonnet 4.5",
+        display_name: "Claude Sonnet 4.5",
+        provider: "anthropic",
+        supports_thinking: true,
+        supports_vision: true,
+        available: false,
+      },
+    ] as Parameters<typeof subscriptionCatalogModels>[1],
+  );
+  assert.deepEqual(
+    models.map((m) => [m.value, m.label, m.display_name, m.supports_vision]),
+    [
+      ["anthropic/claude-sonnet-4.5", "Sonnet 4.5", "Sonnet 4.5", true],
+      ["anthropic/claude-opus-4.1", "claude-opus-4.1", undefined, false],
+    ],
+  );
+});
+
 test("an agent menu lists only the CLI's models, as the ids the request sends", () => {
   const codex = cli({ id: "codex", models: ["openai/gpt-5"] });
   const models = subscriptionMenuModels(codex, [

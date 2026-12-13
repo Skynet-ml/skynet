@@ -44,7 +44,11 @@ MIN_VERSIONS: dict[CliProvider, str] = {
 # the families in ``agy models`` (agy 1.5.25) without the effort suffix: agy
 # takes ``--model <family> --effort <level>`` and rejects a level the family
 # lacks. agy's orchestrator models have no OpenRouter slug, so they are left
-# out. Every key is a slug in the public OpenRouter catalog.
+# out. Every key is a slug in the public OpenRouter catalog. Each CLI's slugs
+# are in the order its own picker shows them: Claude Code's ``initialize``
+# model list (2.1.346; it lists no Opus 4.5), the ``agy models`` order, and
+# the ``codex debug models`` order, which the Codex app shows unsorted. The
+# first slug is the CLI's default.
 CLI_MODELS: dict[CliProvider, dict[str, str]] = {
     "codex": {
         "openai/gpt-6.1-sol": "gpt-6.1-sol",
@@ -56,18 +60,18 @@ CLI_MODELS: dict[CliProvider, dict[str, str]] = {
         "openai/gpt-5.6-luna": "gpt-5.6-luna",
     },
     "claude": {
-        "anthropic/claude-fable-5.1": "claude-fable-5-1",
-        "anthropic/claude-fable-5": "claude-fable-5",
         "anthropic/claude-opus-5.5": "claude-opus-5-5",
+        "anthropic/claude-sonnet-5.5": "claude-sonnet-5-5",
+        "anthropic/claude-haiku-5.5": "claude-haiku-5-5",
+        "anthropic/claude-fable-5.1": "claude-fable-5-1",
+        "anthropic/claude-sonnet-5": "claude-sonnet-5",
         "anthropic/claude-opus-5": "claude-opus-5",
+        "anthropic/claude-fable-5": "claude-fable-5",
         "anthropic/claude-opus-4.8": "claude-opus-4-8",
         "anthropic/claude-opus-4.7": "claude-opus-4-7",
         "anthropic/claude-opus-4.6": "claude-opus-4-6",
-        "anthropic/claude-opus-4.5": "claude-opus-4-5-20251101",
-        "anthropic/claude-sonnet-5.5": "claude-sonnet-5-5",
-        "anthropic/claude-sonnet-5": "claude-sonnet-5",
         "anthropic/claude-sonnet-4.6": "claude-sonnet-4-6",
-        "anthropic/claude-haiku-5.5": "claude-haiku-5-5",
+        "anthropic/claude-opus-4.5": "claude-opus-4-5-20251101",
     },
     "antigravity": {
         "google/gemini-4-neon": "gemini-4-neon",
@@ -129,6 +133,45 @@ CLI_FAST: dict[CliProvider, frozenset[str]] = {
     "antigravity": frozenset(),
 }
 
+# The name each CLI's own model picker shows for each slug in CLI_MODELS.
+# Claude Code: the ``displayName`` of each model in its ``initialize`` control
+# response (2.1.346), the list its ``/model`` picker shows. Codex: the
+# ``display_name`` in ``codex debug models`` (0.177.4), as the Codex app's
+# composer shows it (see ``codex_picker_label``). agy: the ``agy models``
+# label without its effort, which Skynet picks apart from the model.
+CLI_LABELS: dict[CliProvider, dict[str, str]] = {
+    "codex": {
+        "openai/gpt-6.1-sol": "GPT-6.1 Sol",
+        "openai/gpt-6-sol": "GPT-6 Sol",
+        "openai/gpt-6-astra": "GPT-6 Astra",
+        "openai/gpt-6-luna": "GPT-6 Luna",
+        "openai/gpt-5.6-sol": "GPT-5.6 Sol",
+        "openai/gpt-5.6-terra": "GPT-5.6 Terra",
+        "openai/gpt-5.6-luna": "GPT-5.6 Luna",
+    },
+    "claude": {
+        "anthropic/claude-opus-5.5": "Opus 5.5",
+        "anthropic/claude-sonnet-5.5": "Sonnet 5.5",
+        "anthropic/claude-haiku-5.5": "Haiku 5.5",
+        "anthropic/claude-fable-5.1": "Fable 5.1",
+        "anthropic/claude-sonnet-5": "Sonnet 5",
+        "anthropic/claude-opus-5": "Opus 5",
+        "anthropic/claude-fable-5": "Fable 5",
+        "anthropic/claude-opus-4.8": "Opus 4.8",
+        "anthropic/claude-opus-4.7": "Opus 4.7",
+        "anthropic/claude-opus-4.6": "Opus 4.6",
+        "anthropic/claude-sonnet-4.6": "Sonnet 4.6",
+        "anthropic/claude-opus-4.5": "Opus 4.5",
+    },
+    "antigravity": {
+        "google/gemini-4-neon": "Gemini 4 Neon",
+        "google/gemini-4-carbon": "Gemini 4 Carbon",
+        "google/gemini-4-hydrogen": "Gemini 4 Hydrogen",
+        "anthropic/claude-opus-5.5": "Claude Opus 5.5",
+        "anthropic/claude-sonnet-5.5": "Claude Sonnet 5.5",
+    },
+}
+
 _CLI_PROVIDERS: tuple[str, ...] = get_args(CliProvider)
 
 # A model name goes to ``--model`` as one argument; this keeps a strange name
@@ -136,16 +179,79 @@ _CLI_PROVIDERS: tuple[str, ...] = get_args(CliProvider)
 _MODEL_NAME_RE = re.compile(r"[a-z0-9][a-z0-9.\-]*")
 # One ``agy models`` row: ``<family>-<effort>\t<label>``. The orchestrator rows
 # have no effort suffix, so they do not match.
-_AGY_ROW_RE = re.compile(r"^([a-z0-9][a-z0-9.\-]*?)-(low|medium|high|xhigh|max)\t", re.MULTILINE)
+_AGY_ROW_RE = re.compile(r"^([a-z0-9][a-z0-9.\-]*?)-(low|medium|high|xhigh|max)\t([^\n]*)$", re.MULTILINE)
+# The effort agy adds to each label, as in ``Gemini 4 Neon (High)``.
+_AGY_EFFORT_LABEL_RE = re.compile(r"\s*\([^()]*\)\s*$")
+# A label goes to the UI as text; this keeps a strange one out of it.
+_MAX_LABEL_LENGTH = 80
 
 
 @dataclass(frozen=True)
 class ListedModel:
-    """A model a CLI lists itself and ``CLI_MODELS`` does not name."""
+    """A model a CLI lists itself; the tables above win for a slug they name."""
 
     arg: str
     efforts: tuple[str, ...]
     fast: bool
+    # The name the CLI's own picker shows; empty when the CLI gave none.
+    label: str = ""
+
+
+def _clean_label(value: object) -> str:
+    """Return a CLI's model name as safe display text.
+
+    Args:
+        value: The name the CLI gave.
+
+    Returns:
+        The trimmed name; empty for a missing, blank or overlong name.
+    """
+    if not isinstance(value, str):
+        return ""
+    label = " ".join(value.split())
+    return label if len(label) <= _MAX_LABEL_LENGTH and label.isprintable() else ""
+
+
+def codex_picker_label(name: str) -> str:
+    """Return a Codex ``display_name`` the way the Codex app's composer shows it.
+
+    The Codex app (ChatGPT.app webview, its model-label helper) splits a
+    ``gpt-<digit>`` name at each hyphen, joins the parts with spaces and keeps
+    the hyphen after ``GPT``: ``GPT-6.3-Astra`` becomes ``GPT-6.3 Astra``.
+    Other ``gpt`` names keep their hyphens. Parts after the first start with a
+    capital letter.
+
+    Args:
+        name: The ``display_name`` from ``codex debug models``.
+
+    Returns:
+        The name as the Codex app shows it; other names are unchanged.
+    """
+    if not name.lstrip().lower().startswith("gpt"):
+        return name
+    joiner = " " if re.match(r"gpt-\d", name.lstrip(), re.IGNORECASE) else "-"
+
+    def word(part: str, index: int) -> str:
+        """Return one hyphen part of a word in the Codex app's case.
+
+        Args:
+            part: The part.
+            index: The part's position in its word.
+
+        Returns:
+            The part with the Codex app's case.
+        """
+        if part.lower() in ("gpt", "oai"):
+            return part.upper()
+        return part[:1].upper() + part[1:] if index > 0 else part
+
+    words = [
+        chunk
+        if not chunk.strip()
+        else re.sub(r"^GPT (?=\d)", "GPT-", joiner.join(word(part, i) for i, part in enumerate(chunk.split("-"))))
+        for chunk in re.split(r"(\s+)", name)
+    ]
+    return "".join(words)
 
 
 LISTED_MODELS_FILENAME = "cli_models.json"
@@ -171,10 +277,11 @@ def listed_models_path(state_dir: str) -> Path | None:
     return Path(state_dir) / LISTED_MODELS_FILENAME if state_dir else None
 
 
-def _saved_model(row: object) -> ListedModel | None:
+def _saved_model(cli: str, row: object) -> ListedModel | None:
     """Read one saved model, checked like a model the CLI lists.
 
     Args:
+        cli: The CLI that listed the model.
         row: One entry of the saved file.
 
     Returns:
@@ -187,7 +294,14 @@ def _saved_model(row: object) -> ListedModel | None:
         return None
     if not isinstance(efforts, list) or not isinstance(fast, bool):
         return None
-    return ListedModel(arg=arg, efforts=tuple(level for level in _FULL_EFFORTS if level in efforts), fast=fast)
+    label = _clean_label(row.get("label"))
+    return ListedModel(
+        arg=arg,
+        efforts=tuple(level for level in _FULL_EFFORTS if level in efforts),
+        fast=fast,
+        # A file saved before the Codex naming rule still holds raw Codex names.
+        label=codex_picker_label(label) if cli == "codex" else label,
+    )
 
 
 def _read_saved_lists(path: Path) -> dict[str, dict[str, ListedModel]]:
@@ -211,7 +325,7 @@ def _read_saved_lists(path: Path) -> dict[str, dict[str, ListedModel]]:
         rows = document.get(cli)
         if not isinstance(rows, dict):
             continue
-        found = {slug: _saved_model(row) for slug, row in rows.items() if slug not in CLI_MODELS.get(cli, {})}  # type: ignore[call-overload]
+        found = {slug: _saved_model(cli, row) for slug, row in rows.items()}
         lists[cli] = {slug: model for slug, model in found.items() if model is not None}
     return lists
 
@@ -224,15 +338,22 @@ def _save_lists(path: Path, lists: Mapping[str, Mapping[str, ListedModel]]) -> N
         lists: The models of each CLI by catalog slug.
     """
     document = {
-        cli: {slug: {"arg": m.arg, "efforts": list(m.efforts), "fast": m.fast} for slug, m in models.items()}
+        cli: {
+            slug: {"arg": m.arg, "efforts": list(m.efforts), "fast": m.fast, "label": m.label}
+            for slug, m in models.items()
+        }
         for cli, models in lists.items()
     }
+    tmp_name = ""
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+            tmp_name = handle.name
             json.dump(document, handle)
-        Path(handle.name).replace(path)
+        Path(tmp_name).replace(path)
     except OSError:
+        if tmp_name:
+            Path(tmp_name).unlink(missing_ok=True)
         # Without the file, other processes run only the CLI_MODELS slugs.
         logger.warning("Could not save the CLI model lists to %s", path, exc_info=True)
 
@@ -260,26 +381,27 @@ def set_listed_models(cli: CliProvider, models: Mapping[str, ListedModel], state
 
     Args:
         cli: The CLI that listed the models.
-        models: The listed models by catalog slug; empty when the CLI is
-            missing or its list is unknown. ``CLI_MODELS`` keeps its own
-            entry for a slug it names.
+        models: The listed models by catalog slug, in the CLI's own order;
+            empty when the CLI is missing or its list is unknown. The
+            tables above keep their own entry for a slug they name.
         state_dir: The local state directory. When set, a changed list is
             saved there for the other processes.
     """
-    kept = {slug: model for slug, model in models.items() if slug not in CLI_MODELS[cli]}
+    kept = dict(models)
     lists = _lists()
+    path = listed_models_path(state_dir)
+    # The write stays under the lock, so an older snapshot never lands last.
     with _listed_lock:
-        if lists.get(cli) == kept:
+        # Compared as lists, so a new order alone also counts as a change.
+        if list((lists.get(cli) or {}).items()) == list(kept.items()):
             return
         lists[cli] = kept
-        snapshot = {name: dict(found) for name, found in lists.items()}
-    path = listed_models_path(state_dir)
-    if path is not None:
-        _save_lists(path, snapshot)
+        if path is not None:
+            _save_lists(path, lists)
 
 
 def listed_models(cli: str) -> dict[str, ListedModel]:
-    """Return the models a CLI listed that ``CLI_MODELS`` does not name.
+    """Return the models a CLI listed, in the CLI's own order.
 
     Args:
         cli: The CLI to look up.
@@ -312,14 +434,18 @@ def parse_codex_models(text: str) -> dict[str, ListedModel]:
         name = row.get("slug")
         if not isinstance(name, str) or not _MODEL_NAME_RE.fullmatch(name):
             continue
+        rows_levels = row.get("supported_reasoning_levels")
         levels = {
-            level.get("effort") for level in row.get("supported_reasoning_levels") or [] if isinstance(level, dict)
+            level.get("effort")
+            for level in (rows_levels if isinstance(rows_levels, list) else [])
+            if isinstance(level, dict)
         }
         tiers = row.get("additional_speed_tiers") or []
         listed[f"openai/{name}"] = ListedModel(
             arg=name,
             efforts=tuple(level for level in _FULL_EFFORTS if level in levels),
             fast=isinstance(tiers, list) and "fast" in tiers,
+            label=codex_picker_label(_clean_label(row.get("display_name"))),
         )
     return listed
 
@@ -351,14 +477,16 @@ def parse_agy_models(text: str) -> dict[str, ListedModel]:
         The families by catalog slug. agy has no fast mode.
     """
     levels: dict[str, set[str]] = {}
-    for family, level in _AGY_ROW_RE.findall(text):
+    labels: dict[str, str] = {}
+    for family, level, label in _AGY_ROW_RE.findall(text):
         levels.setdefault(family, set()).add(level)
+        labels.setdefault(family, _clean_label(_AGY_EFFORT_LABEL_RE.sub("", label)))
     listed: dict[str, ListedModel] = {}
     for family, found in levels.items():
         slug = _agy_slug(family)
         if slug is not None:
             efforts = tuple(level for level in _FULL_EFFORTS if level in found)
-            listed[slug] = ListedModel(arg=family, efforts=efforts, fast=False)
+            listed[slug] = ListedModel(arg=family, efforts=efforts, fast=False, label=labels[family])
     return listed
 
 
@@ -379,6 +507,23 @@ def cli_efforts(cli: str, slug: str) -> tuple[str, ...]:
     return listed.efforts if listed is not None else ()
 
 
+def cli_label(cli: str, slug: str) -> str:
+    """Return the name ``cli``'s own model picker shows for a catalog slug.
+
+    Args:
+        cli: The CLI that runs the call.
+        slug: OpenRouter catalog slug, such as ``openai/gpt-6.3-astra``.
+
+    Returns:
+        The name; empty when neither ``CLI_LABELS`` nor the CLI's list has one.
+    """
+    known = CLI_LABELS.get(cli, {}).get(slug)  # type: ignore[call-overload]
+    if known is not None:
+        return known
+    listed = _lists().get(cli, {}).get(slug)
+    return listed.label if listed is not None else ""
+
+
 def cli_fast(cli: str, slug: str) -> bool:
     """Return whether ``cli`` takes fast mode for a catalog slug.
 
@@ -391,6 +536,8 @@ def cli_fast(cli: str, slug: str) -> bool:
     """
     if slug in CLI_FAST.get(cli, frozenset()):  # type: ignore[call-overload]
         return True
+    if slug in CLI_MODELS.get(cli, {}):  # type: ignore[call-overload]
+        return False
     listed = _lists().get(cli, {}).get(slug)
     return listed is not None and listed.fast
 

@@ -1311,7 +1311,13 @@ def test_a_call_above_the_room_runs_when_the_runtime_keeps_cents(database: Engin
 def test_a_used_reset_lets_the_dispatcher_run_the_capped_cli(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cli: CliProvider
 ) -> None:
-    """The limit card's Reset ends the saved cap, so its retried turn runs on that CLI (SKY-1190)."""
+    """The limit card's Reset ends the saved cap, so its retried turn runs on that CLI (SKY-1190).
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+        cli: The CLI under test.
+    """
     settings = config.Settings(local_state_dir=str(tmp_path))
     write_cli_limit(settings, cli, datetime(2030, 1, 1, tzinfo=UTC), "capped")
     assert cli_dispatch._future_reset(settings, cli) is not None

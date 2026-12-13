@@ -468,7 +468,12 @@ def test_logout_route_needs_a_signed_in_user(engine, monkeypatch: pytest.MonkeyP
 
 
 def test_update_route_is_404_outside_local_mode(engine, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Hosted deployments answer 404 and never update a CLI or report an update."""
+    """Hosted deployments answer 404 and never update a CLI or report an update.
+
+    Args:
+        engine: Database engine of the test app.
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     monkeypatch.setattr(settings, "local_mode", False)
     monkeypatch.setattr(local_cli_usage_router, "start_update", lambda *_a: pytest.fail("update ran"))
     monkeypatch.setattr(local_cli_usage_router, "read_update", lambda *_a: pytest.fail("progress read"))
@@ -478,7 +483,12 @@ def test_update_route_is_404_outside_local_mode(engine, monkeypatch: pytest.Monk
 
 
 def test_update_route_updates_the_named_cli_only(engine, monkeypatch: pytest.MonkeyPatch) -> None:
-    """In local mode the route updates the named CLI, takes no command, and refuses a CLI it does not know."""
+    """In local mode the route updates the named CLI, takes no command, and refuses a CLI it does not know.
+
+    Args:
+        engine: Database engine of the test app.
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     monkeypatch.setattr(settings, "local_mode", True)
     calls: list[tuple[Any, ...]] = []
     running = {"status": "running", "bytes": None, "total": None}
@@ -492,7 +502,12 @@ def test_update_route_updates_the_named_cli_only(engine, monkeypatch: pytest.Mon
 
 
 def test_update_progress_route_reports_the_named_cli(engine, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The progress route returns the named CLI's progress and refuses a CLI it does not know."""
+    """The progress route returns the named CLI's progress and refuses a CLI it does not know.
+
+    Args:
+        engine: Database engine of the test app.
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     monkeypatch.setattr(settings, "local_mode", True)
     progress = {"status": "running", "bytes": 1200, "total": 4800}
     monkeypatch.setattr(local_cli_usage_router, "read_update", lambda cli: progress if cli == "claude" else None)
@@ -502,7 +517,12 @@ def test_update_progress_route_reports_the_named_cli(engine, monkeypatch: pytest
 
 
 def test_update_route_needs_a_signed_in_user(engine, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A request with no sign-in is refused, updates no CLI and reads no progress."""
+    """A request with no sign-in is refused, updates no CLI and reads no progress.
+
+    Args:
+        engine: Database engine of the test app.
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(local_cli_usage_router, "start_update", lambda *_a: pytest.fail("update ran"))
     monkeypatch.setattr(local_cli_usage_router, "read_update", lambda *_a: pytest.fail("progress read"))

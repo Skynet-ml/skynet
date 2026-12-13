@@ -21,10 +21,19 @@ from ..cli_catalog import CliProvider
 
 @pytest.fixture(autouse=True)
 def _no_cache(monkeypatch: pytest.MonkeyPatch):
-    """Start and end every test with no cached version, probe or update, and no network."""
+    """Start and end every test with no cached version, probe or update, and no network.
+
+    Args:
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
 
     def offline(url: str, **_kwargs: Any) -> httpx.Response:
-        """Fail like a machine with no network."""
+        """Fail like a machine with no network.
+
+        Args:
+            url: The requested URL.
+            **_kwargs: The other request options, which the fake ignores.
+        """
         raise httpx.ConnectError(f"offline: {url}")
 
     monkeypatch.setattr(cli_update.httpx, "get", offline)
@@ -112,7 +121,12 @@ def _fake_http(monkeypatch: pytest.MonkeyPatch, answers: dict[str, Any]) -> list
     urls: list[str] = []
 
     def get(url: str, **_kwargs: Any) -> httpx.Response:
-        """Return the fake answer for ``url``."""
+        """Return the fake answer for ``url``.
+
+        Args:
+            url: The requested URL.
+            **_kwargs: The other request options, which the fake ignores.
+        """
         urls.append(url)
         answer = answers.get(url, httpx.ConnectError(f"offline: {url}"))
         if isinstance(answer, Exception):
@@ -145,7 +159,12 @@ def _finish(cli: CliProvider) -> dict[str, Any]:
 
 
 def test_reports_an_update_only_when_a_newer_version_exists(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A newer version gives ``{current, latest}``; the same or an older one gives ``None``."""
+    """A newer version gives ``{current, latest}``; the same or an older one gives ``None``.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
     settings = _settings(
         tmp_path,
@@ -164,7 +183,12 @@ def test_reports_an_update_only_when_a_newer_version_exists(tmp_path: Path, monk
 
 
 def test_claude_follows_its_release_channel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The check reads the channel that ``claude update`` installs from."""
+    """The check reads the channel that ``claude update`` installs from.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     config = tmp_path / "claude-config"
     config.mkdir()
     (config / "settings.json").write_text(json.dumps({"autoUpdatesChannel": "stable"}), encoding="utf-8")
@@ -176,7 +200,12 @@ def test_claude_follows_its_release_channel(tmp_path: Path, monkeypatch: pytest.
 
 
 def test_a_failed_check_shows_no_update_and_is_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A network error means no update, and the next read does not ask again at once."""
+    """A network error means no update, and the next read does not ask again at once.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     settings = _settings(tmp_path, codex_bin=str(_fake_cli(tmp_path, "codex", "codex-cli 0.1.0")))
     urls = _fake_http(
         monkeypatch,
@@ -188,7 +217,12 @@ def test_a_failed_check_shows_no_update_and_is_cached(tmp_path: Path, monkeypatc
 
 
 def test_homebrew_agy_reads_the_cask_and_upgrades_with_brew(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """agy from the Homebrew cask compares with the cask version and updates through ``brew``."""
+    """agy from the Homebrew cask compares with the cask version and updates through ``brew``.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     cask = tmp_path / "Caskroom" / "antigravity-cli" / "1.5.25,1"
     cask.mkdir(parents=True)
     agy = _fake_cli(cask, "agy", "1.5.25")
@@ -207,15 +241,22 @@ def test_homebrew_agy_reads_the_cask_and_upgrades_with_brew(tmp_path: Path, monk
 
 
 def test_update_runs_the_cli_updater_and_clears_the_caches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``start_update`` runs ``<cli> update`` and the next read checks again."""
+    """``start_update`` runs ``<cli> update`` and the next read checks again.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     codex = _fake_cli(tmp_path, "codex", "codex-cli 0.1.0")
     settings = _settings(tmp_path, codex_bin=str(codex))
     urls = _fake_http(monkeypatch, {"https://registry.npmjs.org/@openai/codex/latest": {"version": "0.2.0"}})
     assert cli_update.read_update("codex") == {"status": "idle", "bytes": None, "total": None}
     assert cli_update.read_cli_updates(settings)["codex"] == {"current": "0.1.0", "latest": "0.2.0"}
+    cli_probe._listed_cache[("codex", str(codex), "0.1.0")] = (time.monotonic(), {})
     cli_update.start_update("codex", settings)
     assert _finish("codex")["status"] == "updated"
     assert _calls(tmp_path / "codex.log").count("update") == 1
+    assert cli_probe._listed_cache == {}
     cli_update.read_cli_updates(settings)
     assert len([url for url in urls if "npmjs" in url]) == 2
 
@@ -223,12 +264,23 @@ def test_update_runs_the_cli_updater_and_clears_the_caches(tmp_path: Path, monke
 def test_progress_reports_the_counted_bytes_and_the_release_size(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The progress carries the bytes the counter saw and the size of the release download."""
+    """The progress carries the bytes the counter saw and the size of the release download.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     settings = _settings(tmp_path, codex_bin=str(_fake_cli(tmp_path, "codex", "codex-cli 0.1.0")))
     monkeypatch.setattr(cli_update, "_download_size", lambda *_a: 1000)
 
     def count(job: dict[str, Any], root: int, done: Any) -> None:
-        """Count a fixed download for the updater process."""
+        """Count a fixed download for the updater process.
+
+        Args:
+            job: The update job to write the bytes into.
+            root: Process id of the updater.
+            done: Event that the update sets when it ends.
+        """
         assert root > 0
         with cli_update._lock:
             job["bytes"] = 400
@@ -239,7 +291,11 @@ def test_progress_reports_the_counted_bytes_and_the_release_size(
 
 
 def test_a_failed_or_missing_updater_is_an_error(tmp_path: Path) -> None:
-    """A non-zero exit or a missing CLI gives ``error``."""
+    """A non-zero exit or a missing CLI gives ``error``.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+    """
     settings = _settings(tmp_path, claude_bin=str(_fake_cli(tmp_path, "claude", "2.1.0", exit_code=1)))
     cli_update.start_update("claude", settings)
     assert _finish("claude")["status"] == "error"
@@ -247,7 +303,11 @@ def test_a_failed_or_missing_updater_is_an_error(tmp_path: Path) -> None:
 
 
 def test_a_second_update_while_one_runs_starts_nothing(tmp_path: Path) -> None:
-    """Only one update of a CLI runs at a time; a second start returns the running one."""
+    """Only one update of a CLI runs at a time; a second start returns the running one.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+    """
     settings = _settings(tmp_path, codex_bin=str(_fake_cli(tmp_path, "codex", "codex-cli 0.1.0")))
     running = {"status": "running", "bytes": 10, "total": 100}
     cli_update._jobs["codex"] = dict(running)
@@ -257,7 +317,12 @@ def test_a_second_update_while_one_runs_starts_nothing(tmp_path: Path) -> None:
 
 
 def test_download_sizes_come_from_the_release_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Claude reads its release manifest; a standalone Codex and the agy cask read the file size."""
+    """Claude reads its release manifest; a standalone Codex and the agy cask read the file size.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     monkeypatch.setattr(cli_update.sys, "platform", "darwin")
     monkeypatch.setattr(cli_update.platform, "machine", lambda: "arm64")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
@@ -298,10 +363,21 @@ def test_the_byte_counter_reads_nettop_lines_and_the_process_tree() -> None:
 
 
 def test_a_timed_out_update_kills_its_process_group(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An updater that runs too long is killed with its whole group, and the update is an error."""
+    """An updater that runs too long is killed with its whole group, and the update is an error.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     codex = tmp_path / "codex"
+    child_pid = tmp_path / "child.pid"
     codex.write_text(
-        f"#!{sys.executable}\nimport sys, time\nif sys.argv[1:] == ['--version']:\n    print('codex-cli 0.1.0'); sys.exit(0)\ntime.sleep(30)\n",
+        f"#!{sys.executable}\n"
+        "import subprocess, sys, time\n"
+        "if sys.argv[1:] == ['--version']:\n    print('codex-cli 0.1.0'); sys.exit(0)\n"
+        "child = subprocess.Popen(['sleep', '30'])\n"
+        f"open({str(child_pid)!r}, 'w').write(str(child.pid))\n"
+        "time.sleep(30)\n",
         encoding="utf-8",
     )
     codex.chmod(codex.stat().st_mode | stat.S_IXUSR)
@@ -310,7 +386,12 @@ def test_a_timed_out_update_kills_its_process_group(tmp_path: Path, monkeypatch:
     real_killpg = os.killpg
 
     def killpg(pgid: int, sig: int) -> None:
-        """Record the group, then kill it."""
+        """Record the group, then kill it.
+
+        Args:
+            pgid: The process group to kill.
+            sig: The signal to send.
+        """
         killed.append(pgid)
         real_killpg(pgid, sig)
 
@@ -321,3 +402,20 @@ def test_a_timed_out_update_kills_its_process_group(tmp_path: Path, monkeypatch:
     assert len(killed) == 1
     with pytest.raises(ProcessLookupError):
         real_killpg(killed[0], 0)
+    # The updater's own child dies with the group; only its zombie may stay until init reaps it.
+    pid = int(child_pid.read_text(encoding="utf-8"))
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        if (
+            subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], check=False, capture_output=True, text=True)
+            .stdout.strip()
+            .startswith("Z")
+        ):
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail(f"child {pid} of the updater still runs")

@@ -344,7 +344,7 @@ def test_agent_models_in_local_mode_are_the_signed_in_subscriptions(
     with patch("core.api.routers.models.get_catalog_cached", return_value=managed):
         body = client.get("/models/for-agent").json()
     names = [row["name"] for row in body["models"]]
-    assert names == [f"subscription/claude/{slug}" for slug in sorted(CLI_MODELS["claude"])]
+    assert names == [f"subscription/claude/{slug}" for slug in CLI_MODELS["claude"]]
     assert body["models"][0]["provider"] == "anthropic"
     assert all(model_router.route_menu_model(name) == name for name in names)
 

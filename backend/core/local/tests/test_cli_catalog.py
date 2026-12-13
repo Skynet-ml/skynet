@@ -6,7 +6,6 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -16,12 +15,15 @@ from core.local import cli_catalog
 from core.local.cli_catalog import (
     CLI_EFFORTS,
     CLI_FAST,
+    CLI_LABELS,
     CLI_MODELS,
     MIN_VERSIONS,
     ListedModel,
     cli_efforts,
     cli_fast,
+    cli_label,
     cli_model_arg,
+    codex_picker_label,
     current_cli_slug,
     listed_models,
     parse_agy_models,
@@ -36,11 +38,17 @@ CODEX_MODELS_JSON = json.dumps(
         "models": [
             {
                 "slug": "gpt-6.3-astra",
+                "display_name": "GPT-6.3-Astra",
                 "visibility": "list",
                 "supported_reasoning_levels": [{"effort": "low"}, {"effort": "xhigh"}, {"effort": "ultra"}],
                 "additional_speed_tiers": ["fast", "ultrafast"],
             },
-            {"slug": "gpt-6-sol", "visibility": "list", "supported_reasoning_levels": [{"effort": "high"}]},
+            {
+                "slug": "gpt-6-sol",
+                "display_name": "GPT-6-Sol\n" + "x" * 90,
+                "visibility": "list",
+                "supported_reasoning_levels": [{"effort": "high"}],
+            },
             {"slug": "gpt-reserve", "visibility": "hide", "supported_reasoning_levels": []},
             {"slug": "Bad Name; rm", "visibility": "list"},
         ]
@@ -59,18 +67,14 @@ AGY_MODELS_TEXT = (
 
 
 @pytest.fixture(autouse=True)
-def _no_listed_models(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def _no_listed_models(monkeypatch: pytest.MonkeyPatch) -> None:
     """Run every test with no listed models, and leave none behind.
 
     Args:
         monkeypatch: Pytest fixture that keeps the saved lists of this machine out.
     """
+    monkeypatch.setattr(cli_catalog, "_LISTED", {})
     monkeypatch.setattr(cli_catalog, "_listed_loaded", True)
-    for cli in ("codex", "claude", "antigravity"):
-        set_listed_models(cli, {})
-    yield
-    for cli in ("codex", "claude", "antigravity"):
-        set_listed_models(cli, {})
 
 
 def test_parse_codex_models_keeps_listed_models_with_known_efforts() -> None:
@@ -78,14 +82,21 @@ def test_parse_codex_models_keeps_listed_models_with_known_efforts() -> None:
     listed = parse_codex_models(CODEX_MODELS_JSON)
 
     assert listed == {
-        "openai/gpt-6.3-astra": ListedModel(arg="gpt-6.3-astra", efforts=("low", "xhigh"), fast=True),
+        "openai/gpt-6.3-astra": ListedModel(
+            arg="gpt-6.3-astra", efforts=("low", "xhigh"), fast=True, label="GPT-6.3 Astra"
+        ),
+        # An overlong name shows no label rather than a cut one.
         "openai/gpt-6-sol": ListedModel(arg="gpt-6-sol", efforts=("high",), fast=False),
     }
 
 
 @pytest.mark.parametrize("text", ["", "not json", "[]", '{"models": 3}'])
 def test_parse_codex_models_reads_bad_output_as_empty(text: str) -> None:
-    """Output that is not the expected JSON lists no models."""
+    """Output that is not the expected JSON lists no models.
+
+    Args:
+        text: CLI output that is not a usable model list.
+    """
     assert parse_codex_models(text) == {}
 
 
@@ -94,9 +105,55 @@ def test_parse_agy_models_groups_efforts_by_family() -> None:
     listed = parse_agy_models(AGY_MODELS_TEXT)
 
     assert listed == {
-        "google/gemini-4-neon": ListedModel(arg="gemini-4-neon", efforts=("high", "xhigh"), fast=False),
-        "anthropic/claude-opus-5.5": ListedModel(arg="claude-opus-5-5", efforts=("low", "high"), fast=False),
+        "google/gemini-4-neon": ListedModel(
+            arg="gemini-4-neon", efforts=("high", "xhigh"), fast=False, label="Gemini 4 Neon"
+        ),
+        "anthropic/claude-opus-5.5": ListedModel(
+            arg="claude-opus-5-5", efforts=("low", "high"), fast=False, label="Claude Opus 5.5"
+        ),
     }
+
+
+def test_every_cli_model_has_the_name_its_cli_shows() -> None:
+    """Each static slug has a label, and the label table names only static slugs."""
+    for cli, models in CLI_MODELS.items():
+        assert set(CLI_LABELS[cli]) == set(models)
+    assert cli_label("claude", "anthropic/claude-opus-5.5") == "Opus 5.5"
+    assert cli_label("antigravity", "anthropic/claude-opus-5.5") == "Claude Opus 5.5"
+    assert cli_label("codex", "openai/unknown") == ""
+
+
+def test_a_listed_model_shows_the_name_its_cli_gave() -> None:
+    """A listed model takes the CLI's own name, also through the saved file."""
+    set_listed_models("codex", parse_codex_models(CODEX_MODELS_JSON))
+
+    assert cli_label("codex", "openai/gpt-6.3-astra") == "GPT-6.3 Astra"
+    assert cli_label("codex", "openai/gpt-6-sol") == "GPT-6 Sol"
+
+
+@pytest.mark.parametrize(
+    ("display_name", "shown"),
+    [
+        # The names ``codex debug models`` gave (0.177.4) and the Codex app showed.
+        ("GPT-6.3-Astra", "GPT-6.3 Astra"),
+        ("GPT-6.2-Sol", "GPT-6.2 Sol"),
+        ("GPT-6.1 Terra", "GPT-6.1 Terra"),
+        ("GPT-6-Luna", "GPT-6 Luna"),
+        ("GPT-5.6-Luna", "GPT-5.6 Luna"),
+        ("GPT-Reserve", "GPT-Reserve"),
+        ("gpt-6-sol", "GPT-6 Sol"),
+        ("Codex Auto Review", "Codex Auto Review"),
+        ("", ""),
+    ],
+)
+def test_a_codex_name_shows_as_the_codex_app_shows_it(display_name: str, shown: str) -> None:
+    """Codex names follow the Codex app's composer rule, not the raw ``display_name``.
+
+    Args:
+        display_name: The name ``codex debug models`` gave.
+        shown: The name the Codex app shows.
+    """
+    assert codex_picker_label(display_name) == shown
 
 
 def test_listed_model_runs_like_a_catalog_model() -> None:
@@ -108,8 +165,9 @@ def test_listed_model_runs_like_a_catalog_model() -> None:
     assert cli_efforts("codex", "openai/gpt-6.3-astra") == ("low", "xhigh")
     assert cli_fast("codex", "openai/gpt-6.3-astra") is True
     # The static table keeps its own entry for a slug it names.
-    assert "openai/gpt-6-sol" not in listed_models("codex")
     assert cli_efforts("codex", "openai/gpt-6-sol") == CLI_EFFORTS["codex"]["openai/gpt-6-sol"]
+    assert cli_fast("codex", "openai/gpt-6-sol") is True
+    assert cli_label("codex", "openai/gpt-6-sol") == CLI_LABELS["codex"]["openai/gpt-6-sol"]
 
 
 def test_unlisted_model_is_still_refused() -> None:
@@ -295,7 +353,12 @@ def test_antigravity_runs_the_gemini_model_without_an_effort_suffix(slug: str, m
 
 
 def test_saved_lists_load_in_a_process_that_never_probed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A run's spawned child, or a restarted backend, runs the models the last probe saved."""
+    """A run's spawned child, or a restarted backend, runs the models the last probe saved.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     set_listed_models("codex", parse_codex_models(CODEX_MODELS_JSON), str(tmp_path))
     assert (tmp_path / cli_catalog.LISTED_MODELS_FILENAME).exists()
 
@@ -306,10 +369,15 @@ def test_saved_lists_load_in_a_process_that_never_probed(tmp_path: Path, monkeyp
     assert cli_model_arg("codex", "openai/gpt-6.3-astra") == "gpt-6.3-astra"
     assert cli_efforts("codex", "openai/gpt-6.3-astra") == ("low", "xhigh")
     assert cli_fast("codex", "openai/gpt-6.3-astra") is True
+    assert cli_label("codex", "openai/gpt-6.3-astra") == "GPT-6.3 Astra"
 
 
 def test_a_fresh_interpreter_reads_the_saved_lists(tmp_path: Path) -> None:
-    """A new Python process, like the run child that ``spawn`` starts, sees the saved models."""
+    """A new Python process, like the run child that ``spawn`` starts, sees the saved models.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+    """
     set_listed_models("codex", parse_codex_models(CODEX_MODELS_JSON), str(tmp_path))
     env = {**os.environ, "SKYNET_LOCAL_STATE_DIR": str(tmp_path), "APP_LOCAL_STATE_DIR": str(tmp_path)}
     result = subprocess.run(
@@ -330,12 +398,17 @@ def test_a_fresh_interpreter_reads_the_saved_lists(tmp_path: Path) -> None:
 
 
 def test_saved_lists_drop_malformed_entries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A saved entry with an unsafe name, a bad field or a static slug does not run."""
+    """A saved entry with an unsafe name or a bad field drops; a static slug keeps its table entry.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     (tmp_path / cli_catalog.LISTED_MODELS_FILENAME).write_text(
         json.dumps(
             {
                 "codex": {
-                    "openai/gpt-ok": {"arg": "gpt-ok", "efforts": ["high", "turbo"], "fast": False},
+                    "openai/gpt-ok": {"arg": "gpt-ok", "efforts": ["high", "turbo"], "fast": False, "label": 7},
                     "openai/gpt-bad": {"arg": "gpt bad; rm", "efforts": [], "fast": False},
                     "openai/gpt-nofast": {"arg": "gpt-nofast", "efforts": [], "fast": "yes"},
                     "openai/gpt-6-sol": {"arg": "other", "efforts": [], "fast": False},
@@ -348,13 +421,71 @@ def test_saved_lists_drop_malformed_entries(tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setattr(cli_catalog, "_listed_loaded", False)
     monkeypatch.setattr(config.settings, "local_state_dir", str(tmp_path))
 
-    assert listed_models("codex") == {"openai/gpt-ok": ListedModel(arg="gpt-ok", efforts=("high",), fast=False)}
+    assert listed_models("codex") == {
+        "openai/gpt-ok": ListedModel(arg="gpt-ok", efforts=("high",), fast=False),
+        "openai/gpt-6-sol": ListedModel(arg="other", efforts=(), fast=False),
+    }
     assert cli_model_arg("codex", "openai/gpt-6-sol") == CLI_MODELS["codex"]["openai/gpt-6-sol"]
     assert listed_models("unknown-cli") == {}
 
 
+def test_a_new_order_alone_is_saved_and_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A list that only changes its order is saved, and loads in that order.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
+    first = ListedModel(arg="gpt-a", efforts=(), fast=False)
+    second = ListedModel(arg="gpt-b", efforts=(), fast=False)
+    set_listed_models("codex", {"openai/gpt-a": first, "openai/gpt-b": second}, str(tmp_path))
+    set_listed_models("codex", {"openai/gpt-b": second, "openai/gpt-a": first}, str(tmp_path))
+    monkeypatch.setattr(cli_catalog, "_LISTED", {})
+    monkeypatch.setattr(cli_catalog, "_listed_loaded", False)
+    monkeypatch.setattr(config.settings, "local_state_dir", str(tmp_path))
+
+    assert list(listed_models("codex")) == ["openai/gpt-b", "openai/gpt-a"]
+
+
+def test_an_old_saved_codex_name_loads_as_the_codex_app_shows_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file saved before the naming rule shows Codex names the new way; other CLIs keep theirs.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
+    (tmp_path / cli_catalog.LISTED_MODELS_FILENAME).write_text(
+        json.dumps(
+            {
+                "codex": {
+                    "openai/gpt-6.3-astra": {
+                        "arg": "gpt-6.3-astra",
+                        "efforts": [],
+                        "fast": False,
+                        "label": "GPT-6.3-Astra",
+                    }
+                },
+                "antigravity": {"google/gpt-9-x": {"arg": "gpt-9-x", "efforts": [], "fast": False, "label": "GPT-9-X"}},
+            }
+        )
+    )
+    monkeypatch.setattr(cli_catalog, "_LISTED", {})
+    monkeypatch.setattr(cli_catalog, "_listed_loaded", False)
+    monkeypatch.setattr(config.settings, "local_state_dir", str(tmp_path))
+
+    assert listed_models("codex")["openai/gpt-6.3-astra"].label == "GPT-6.3 Astra"
+    assert listed_models("antigravity")["google/gpt-9-x"].label == "GPT-9-X"
+
+
 def test_a_malformed_saved_file_loads_no_lists(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A broken file gives only the static models, with no error."""
+    """A broken file gives only the static models, with no error.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     (tmp_path / cli_catalog.LISTED_MODELS_FILENAME).write_text("{not json")
     monkeypatch.setattr(cli_catalog, "_LISTED", {})
     monkeypatch.setattr(cli_catalog, "_listed_loaded", False)

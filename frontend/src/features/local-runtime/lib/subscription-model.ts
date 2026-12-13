@@ -32,6 +32,8 @@ export interface CliStatus {
   efforts?: Record<string, string[]>;
   /** The slugs in `models` that take fast mode. */
   fast?: string[];
+  /** The name the CLI's own model picker shows, by slug in `models`. */
+  labels?: Record<string, string>;
 }
 
 /** `GET /local/status`; the route exists only on a local-mode backend. */
@@ -114,7 +116,8 @@ function catalogValueMatchesSlug(value: string, slug: string): boolean {
  * the catalog knows the model. The saved name is always the CLI's own slug.
  * Each model takes the levels the CLI takes for it (`cli.efforts`, from the
  * backend's one table), not the catalog's, so no picker offers a level the CLI
- * cannot run. Models without effort controls are not offered.
+ * cannot run. Models without effort controls are not offered. Each row shows
+ * the name the CLI's own picker shows (`cli.labels`) when the CLI has one.
  */
 export function subscriptionCatalogModels(
   cli: CliStatus | undefined,
@@ -124,12 +127,16 @@ export function subscriptionCatalogModels(
   return cli.models.map((slug) => {
     const hit = catalog?.find((model) => catalogValueMatchesSlug(model.value, slug));
     const efforts = [...(cli.efforts?.[slug] ?? [])];
+    const base = hit ?? {
+      label: slug.split("/").pop() || slug,
+      provider: slug.includes("/") ? slug.slice(0, slug.indexOf("/")) : cli.id,
+      supports_vision: false,
+    };
+    const cliName = cli.labels?.[slug];
     return {
-      ...(hit ?? {
-        label: slug.split("/").pop() || slug,
-        provider: slug.includes("/") ? slug.slice(0, slug.indexOf("/")) : cli.id,
-        supports_vision: false,
-      }),
+      ...base,
+      // Name helpers read `display_name` first, so the CLI's name goes there too.
+      ...(cliName ? { label: cliName, display_name: cliName } : {}),
       value: slug,
       available: true,
       supports_thinking: efforts.length > 0,

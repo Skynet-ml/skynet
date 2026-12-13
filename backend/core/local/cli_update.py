@@ -42,7 +42,7 @@ import httpx
 
 from ..config import Settings
 from .cli_catalog import CliProvider
-from .cli_probe import _version_tuple, clear_probe_cache, cli_binary, cli_env, probe_clis
+from .cli_probe import _version_tuple, clear_listed_cache, clear_probe_cache, cli_binary, cli_env, probe_clis
 
 _CLAUDE_RELEASES = "https://downloads.claude.ai/claude-code-releases/{channel}"
 _CODEX_NPM = "https://registry.npmjs.org/@openai/codex/latest"
@@ -418,6 +418,7 @@ def _run_update(cli: CliProvider, command: list[str], job: dict[str, Any]) -> No
     finally:
         # The next read must see the new version, or the failed one again.
         clear_probe_cache()
+        clear_listed_cache()
         clear_update_cache()
         with _lock:
             job["status"] = "updated" if ok else "error"

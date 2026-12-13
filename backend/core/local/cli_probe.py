@@ -38,6 +38,7 @@ from core.local.cli_catalog import (
     ListedModel,
     cli_efforts,
     cli_fast,
+    cli_label,
     listed_models,
     parse_agy_models,
     parse_codex_models,
@@ -109,8 +110,10 @@ CLI_LIMITS_FILENAME = "cli_limits.json"
 _PROBE_TIMEOUT_SECONDS = 15.0
 _PROBE_CACHE_SECONDS = 30.0
 # agy fetches its model list over the network, so a failed read is tried
-# again after a while, not on every probe.
+# again after a while, not on every probe, and a good list is read again
+# now and then to pick up new server-side models.
 _LISTED_RETRY_SECONDS = 300.0
+_LISTED_REFRESH_SECONDS = 6 * 3600.0
 _VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
 _LOGIN_HINTS: dict[CliProvider, str] = {
@@ -126,7 +129,7 @@ _cache_lock = threading.Lock()
 _cache: dict[tuple[str, ...], tuple[float, list[CliStatus]]] = {}
 # Keyed by CLI, binary path and version: a CLI lists the same models until it
 # updates, and an update changes the version. Each entry keeps its read time.
-_listed_cache: dict[tuple[str, str, str], tuple[float, dict[str, ListedModel]]] = {}
+_listed_cache: dict[tuple[str, str, str], tuple[float, dict[str, ListedModel] | None]] = {}
 _limits_lock = threading.Lock()
 
 
@@ -147,6 +150,8 @@ class CliStatus:
     efforts: dict[str, list[str]] = field(default_factory=dict)
     # The models that take fast mode.
     fast: list[str] = field(default_factory=list)
+    # The name the CLI's own model picker shows for each model that has one.
+    labels: dict[str, str] = field(default_factory=dict)
 
 
 def cli_child_env(source: Mapping[str, str]) -> dict[str, str]:
@@ -394,7 +399,7 @@ def _active_limit(limits: dict[str, dict[str, str]], cli: CliProvider, now: date
     return reset_at if parsed > now else None
 
 
-def _read_listed_models(cli: CliProvider, path: str, version: str) -> dict[str, ListedModel]:
+def _read_listed_models(cli: CliProvider, path: str, version: str) -> dict[str, ListedModel] | None:
     """Ask a CLI which models it offers, once for each installed version.
 
     Args:
@@ -404,7 +409,8 @@ def _read_listed_models(cli: CliProvider, path: str, version: str) -> dict[str, 
 
     Returns:
         The models by catalog slug; empty when the CLI has no list command
-        (Claude Code) or the command failed, so only ``CLI_MODELS`` runs.
+        (Claude Code). ``None`` when the command failed, so the caller keeps
+        the last good list.
     """
     if cli == "claude":
         return {}
@@ -412,15 +418,17 @@ def _read_listed_models(cli: CliProvider, path: str, version: str) -> dict[str, 
     now = time.monotonic()
     with _cache_lock:
         cached = _listed_cache.get(key)
-    if cached is not None and (cached[1] or now - cached[0] < _LISTED_RETRY_SECONDS):
-        return cached[1]
+    if cached is not None:
+        max_age = _LISTED_RETRY_SECONDS if cached[1] is None else _LISTED_REFRESH_SECONDS
+        if now - cached[0] < max_age:
+            return cached[1]
     if cli == "codex":
         result = _run([path, "debug", "models"])
-        listed = parse_codex_models(result.stdout) if result is not None and result.returncode == 0 else {}
+        listed = parse_codex_models(result.stdout) if result is not None and result.returncode == 0 else None
     elif cli == "antigravity":
         with antigravity_home(os.environ) as env:
             result = _run([path, "models"], env=env, cwd=env["HOME"])
-        listed = parse_agy_models(result.stdout) if result is not None and result.returncode == 0 else {}
+        listed = parse_agy_models(result.stdout) if result is not None and result.returncode == 0 else None
     with _cache_lock:
         _listed_cache[key] = (now, listed)
     return listed
@@ -458,7 +466,8 @@ def probe_cli(cli: CliProvider, settings: Settings) -> CliStatus:
     required = _version_tuple(min_version)
     version_ok = found is not None and required is not None and found >= required
     listed = _read_listed_models(cli, path, ".".join(map(str, found))) if found is not None and version_ok else {}
-    set_listed_models(cli, listed, settings.local_state_dir)
+    if listed is not None:
+        set_listed_models(cli, listed, settings.local_state_dir)
     return CliStatus(
         id=cli,
         path=path,
@@ -473,20 +482,22 @@ def probe_cli(cli: CliProvider, settings: Settings) -> CliStatus:
 
 
 def _model_fields(cli: CliProvider) -> dict[str, Any]:
-    """Return the ``models``, ``efforts`` and ``fast`` fields of a CLI's status.
+    """Return the ``models``, ``efforts``, ``fast`` and ``labels`` fields of a CLI's status.
 
     Args:
         cli: The CLI to describe.
 
     Returns:
-        The ``CLI_MODELS`` slugs and the ones the CLI listed, with their
-        effort levels and the slugs that take fast mode.
+        The slugs the CLI listed in its own picker's order, then the other
+        ``CLI_MODELS`` slugs, with their effort levels, the slugs that take
+        fast mode and the names the CLI's own picker shows.
     """
-    models = sorted({*CLI_MODELS[cli], *listed_models(cli)})
+    models = list(dict.fromkeys([*listed_models(cli), *CLI_MODELS[cli]]))
     return {
         "models": models,
         "efforts": {slug: list(cli_efforts(cli, slug)) for slug in models},
         "fast": [slug for slug in models if cli_fast(cli, slug)],
+        "labels": {slug: label for slug in models if (label := cli_label(cli, slug))},
     }
 
 
@@ -526,9 +537,14 @@ def probe_clis(settings: Settings) -> list[CliStatus]:
 
 
 def clear_probe_cache() -> None:
-    """Forget cached probe results and model lists, so the next ``probe_clis`` runs fresh."""
+    """Forget cached probe results, so the next ``probe_clis`` runs fresh."""
     with _cache_lock:
         _cache.clear()
+
+
+def clear_listed_cache() -> None:
+    """Forget the cached model lists, so the next probe asks each CLI again."""
+    with _cache_lock:
         _listed_cache.clear()
 
 

@@ -422,7 +422,12 @@ def _restart() -> None:
 
 
 def test_a_restart_keeps_the_last_good_quota_on_disk(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """After a restart, a rate-limited read shows the good quota from the disk copy, with its age."""
+    """After a restart, a rate-limited read shows the good quota from the disk copy, with its age.
+
+    Args:
+        monkeypatch: Pytest fixture that patches the code under test.
+        tmp_path: Temporary directory for the test files.
+    """
     monkeypatch.setattr(cli_quota, "_last_good_path", tmp_path / cli_quota.LAST_GOOD_FILENAME)
     wall = [5_000.0]
     monkeypatch.setattr(cli_quota.time, "time", lambda: wall[0])
@@ -443,7 +448,12 @@ def test_a_restart_keeps_the_last_good_quota_on_disk(monkeypatch: pytest.MonkeyP
 
 
 def test_an_old_disk_copy_is_not_shown(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """A disk copy older than the age limit gives ``unavailable`` after a restart."""
+    """A disk copy older than the age limit gives ``unavailable`` after a restart.
+
+    Args:
+        monkeypatch: Pytest fixture that patches the code under test.
+        tmp_path: Temporary directory for the test files.
+    """
     monkeypatch.setattr(cli_quota, "_last_good_path", tmp_path / cli_quota.LAST_GOOD_FILENAME)
     wall = [5_000.0]
     monkeypatch.setattr(cli_quota.time, "time", lambda: wall[0])
@@ -458,7 +468,12 @@ def test_an_old_disk_copy_is_not_shown(monkeypatch: pytest.MonkeyPatch, tmp_path
 
 
 def test_a_reconnect_or_a_clear_drops_the_disk_copy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """A ``reconnect`` read drops that CLI's disk entry, and a clear, as on sign-out, deletes the file."""
+    """A ``reconnect`` read drops that CLI's disk entry, and a clear, as on sign-out, deletes the file.
+
+    Args:
+        monkeypatch: Pytest fixture that patches the code under test.
+        tmp_path: Temporary directory for the test files.
+    """
     path = tmp_path / cli_quota.LAST_GOOD_FILENAME
     monkeypatch.setattr(cli_quota, "_last_good_path", path)
     monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
@@ -477,7 +492,12 @@ def test_a_reconnect_or_a_clear_drops_the_disk_copy(monkeypatch: pytest.MonkeyPa
 def test_read_cli_quotas_keeps_the_disk_copy_in_the_state_folder(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """``read_cli_quotas`` puts the disk copy in ``local_state_dir``."""
+    """``read_cli_quotas`` puts the disk copy in ``local_state_dir``.
+
+    Args:
+        monkeypatch: Pytest fixture that patches the code under test.
+        tmp_path: Temporary directory for the test files.
+    """
     good = _good_quota("2030-01-01T00:00:00+00:00")
     monkeypatch.setattr(cli_quota, "read_claude_quota", lambda refresh=None: good)
     monkeypatch.setattr(cli_quota, "read_codex_quota", lambda settings: {"status": "unavailable", "windows": []})
@@ -817,7 +837,12 @@ def _post(status: int, body: Any, seen: list[dict[str, Any]]):
     """
 
     def post(url: str, **kwargs: Any) -> httpx.Response:
-        """Record the call and answer."""
+        """Record the call and answer.
+
+        Args:
+            url: The requested URL.
+            **kwargs: The other request options.
+        """
         seen.append({"url": url, **kwargs})
         return httpx.Response(status, json=body, request=httpx.Request("POST", url))
 
@@ -840,14 +865,25 @@ def _post(status: int, body: Any, seen: list[dict[str, Any]]):
 def test_claude_reads_its_limit_resets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: dict[str, Any], expected: dict[str, Any] | None
 ) -> None:
-    """Claude's resets count only grants with a reset left that are not paused or ended."""
+    """Claude's resets count only grants with a reset left that are not paused or ended.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+        body: The JSON body the fake API returns.
+        expected: The resets the test expects, or ``None``.
+    """
     _credentials(tmp_path, monkeypatch, {"accessToken": "tok", "expiresAt": None})
     assert cli_quota.read_claude_quota(http_get=_http(200, body))["resets"] == expected
 
 
 @pytest.mark.parametrize("next_grant_id", [["grant_1"], {"id": "grant_1"}, 7])
 def test_claude_grants_ignore_a_next_grant_id_of_another_type(next_grant_id: object) -> None:
-    """A next grant id that is not a string reads as a missing one, not an error."""
+    """A next grant id that is not a string reads as a missing one, not an error.
+
+    Args:
+        next_grant_id: A next grant id that is not a string.
+    """
     body, missing = _cedar(), _cedar()
     body["cedar_ember"]["next_grant_id"] = next_grant_id
     del missing["cedar_ember"]["next_grant_id"]
@@ -867,7 +903,14 @@ def test_claude_grants_ignore_a_next_grant_id_of_another_type(next_grant_id: obj
 def test_claude_reset_claims_the_next_grant(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result: str | None, outcome: str
 ) -> None:
-    """The reset posts the grant Claude names as next, with a new request id, and maps Claude's result."""
+    """The reset posts the grant Claude names as next, with a new request id, and maps Claude's result.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+        result: The reset result the fake API returns.
+        outcome: The reset outcome the test expects.
+    """
     _claude_org(tmp_path, monkeypatch)
     seen: list[dict[str, Any]] = []
     got = cli_quota.use_claude_reset(http_get=_http(200, _cedar()), http_post=_post(200, {"result": result}, seen))
@@ -889,7 +932,13 @@ def test_claude_reset_claims_the_next_grant(
 def test_claude_reset_without_a_usable_grant_sends_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: dict[str, Any]
 ) -> None:
-    """With no grant to claim the reset gives ``noCredit`` and posts nothing."""
+    """With no grant to claim the reset gives ``noCredit`` and posts nothing.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+        body: The JSON body the fake API returns.
+    """
     _claude_org(tmp_path, monkeypatch)
     seen: list[dict[str, Any]] = []
     assert cli_quota.use_claude_reset(http_get=_http(200, body), http_post=_post(200, {}, seen)) == "noCredit"
@@ -900,7 +949,13 @@ def test_claude_reset_without_a_usable_grant_sends_nothing(
 def test_claude_reset_refuses_a_grant_id_of_another_shape(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grant_id: str
 ) -> None:
-    """A grant id outside Claude Code's own shape never goes into the claim."""
+    """A grant id outside Claude Code's own shape never goes into the claim.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+        grant_id: A grant id of the wrong shape.
+    """
     _claude_org(tmp_path, monkeypatch)
     body = {"cedar_ember": {"eligible": True, "grants": [{**CLAUDE_GRANT, "id": grant_id}], "next_grant_id": grant_id}}
     seen: list[dict[str, Any]] = []
@@ -909,7 +964,12 @@ def test_claude_reset_refuses_a_grant_id_of_another_shape(
 
 
 def test_claude_reset_without_an_organization_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Without the account's organization the claim has no address, so nothing is sent."""
+    """Without the account's organization the claim has no address, so nothing is sent.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     _credentials(tmp_path, monkeypatch, {"accessToken": "tok", "expiresAt": None})
     seen: list[dict[str, Any]] = []
     assert cli_quota.use_claude_reset(http_get=_http(200, _cedar()), http_post=_post(200, {}, seen)) == "error"
@@ -918,14 +978,25 @@ def test_claude_reset_without_an_organization_is_an_error(tmp_path: Path, monkey
 
 @pytest.mark.parametrize("status", [401, 429, 500])
 def test_claude_reset_refused_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int) -> None:
-    """A refused claim gives ``error``."""
+    """A refused claim gives ``error``.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+        status: The HTTP status the fake API returns.
+    """
     _claude_org(tmp_path, monkeypatch)
     post = _post(status, {"result": "reset"}, [])
     assert cli_quota.use_claude_reset(http_get=_http(200, _cedar()), http_post=post) == "error"
 
 
 def test_claude_reset_drops_the_cached_claude_quota(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """After a claim the next read asks Claude again."""
+    """After a claim the next read asks Claude again.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     _claude_org(tmp_path, monkeypatch)
     cli_quota._cache["claude"] = (time.monotonic(), {"status": "ok"})
     cli_quota._cache["codex"] = (time.monotonic(), {"status": "ok"})
@@ -935,7 +1006,11 @@ def test_claude_reset_drops_the_cached_claude_quota(tmp_path: Path, monkeypatch:
 
 
 def test_cli_reset_sends_each_cli_to_its_own_reset(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Claude and Codex use their own resets; Antigravity has none this module can use."""
+    """Claude and Codex use their own resets; Antigravity has none this module can use.
+
+    Args:
+        monkeypatch: Pytest fixture that patches the code under test.
+    """
     monkeypatch.setattr(cli_quota, "use_claude_reset", lambda: "reset")
     monkeypatch.setattr(cli_quota, "use_codex_reset", lambda settings: "noCredit")
     assert cli_quota.use_cli_reset("claude", Settings()) == "reset"
@@ -949,7 +1024,14 @@ def test_cli_reset_sends_each_cli_to_its_own_reset(monkeypatch: pytest.MonkeyPat
 def test_cli_reset_ends_the_saved_cap_only_after_a_reset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str, cleared: bool
 ) -> None:
-    """A used or already used reset ends the saved cap, so the retried turn runs on that CLI."""
+    """A used or already used reset ends the saved cap, so the retried turn runs on that CLI.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+        monkeypatch: Pytest fixture that patches the code under test.
+        outcome: The reset outcome the test expects.
+        cleared: Whether the reset must end the saved cap.
+    """
     settings = Settings(local_state_dir=str(tmp_path))
     write_cli_limit(settings, "claude", datetime(2030, 1, 1, tzinfo=UTC), "capped")
     monkeypatch.setattr(cli_quota, "use_claude_reset", lambda: outcome)

@@ -13,8 +13,9 @@ import pytest
 
 from core.config import Settings
 from core.local import cli_catalog, cli_probe
-from core.local.cli_catalog import cli_model_arg, listed_models, set_listed_models
+from core.local.cli_catalog import CLI_MODELS, cli_model_arg, listed_models, set_listed_models
 from core.local.cli_probe import (
+    clear_listed_cache,
     clear_probe_cache,
     cli_env,
     docker_status,
@@ -114,11 +115,12 @@ def _fresh_cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     Args:
         monkeypatch: Pytest fixture that keeps the saved lists of this machine out.
     """
+    monkeypatch.setattr(cli_catalog, "_LISTED", {})
     monkeypatch.setattr(cli_catalog, "_listed_loaded", True)
     clear_probe_cache()
+    clear_listed_cache()
     yield
-    for cli in ("codex", "claude", "antigravity"):
-        set_listed_models(cli, {})
+    clear_listed_cache()
 
 
 @pytest.fixture(autouse=True)
@@ -197,7 +199,8 @@ def test_missing_binary_reports_no_path(tmp_path: Path) -> None:
     assert status.efforts["anthropic/claude-sonnet-4.6"] == ["low", "medium", "high", "max"]
     assert "anthropic/claude-haiku-4.5" not in status.models
     assert status.efforts["anthropic/claude-opus-5.5"][-1] == "max"
-    assert status.fast == ["anthropic/claude-opus-4.8", "anthropic/claude-opus-5", "anthropic/claude-opus-5.5"]
+    assert status.models == list(CLI_MODELS["claude"])
+    assert status.fast == ["anthropic/claude-opus-5.5", "anthropic/claude-opus-5", "anthropic/claude-opus-4.8"]
 
 
 def test_old_version_is_flagged(tmp_path: Path) -> None:
@@ -348,13 +351,18 @@ def test_antigravity_usage_check_runs_in_a_private_home(tmp_path: Path, monkeypa
 
 
 def test_codex_status_adds_the_models_codex_lists(tmp_path: Path) -> None:
-    """A model codex lists, but the static table lacks, shows and runs after the probe."""
+    """A model codex lists, but the static table lacks, shows and runs after the probe.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+    """
     codex = tmp_path / "codex"
     listing = json.dumps(
         {
             "models": [
                 {
                     "slug": "gpt-6.3-astra",
+                    "display_name": "GPT-6.3-Astra",
                     "visibility": "list",
                     "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}],
                     "additional_speed_tiers": ["fast"],
@@ -377,7 +385,25 @@ def test_codex_status_adds_the_models_codex_lists(tmp_path: Path) -> None:
     assert "openai/gpt-6-sol" in status.models
     assert status.efforts["openai/gpt-6.3-astra"] == ["medium", "high"]
     assert "openai/gpt-6.3-astra" in status.fast
+    assert status.labels["openai/gpt-6.3-astra"] == "GPT-6.3 Astra"
+    assert status.labels["openai/gpt-6-sol"] == "GPT-6 Sol"
     assert cli_model_arg("codex", "openai/gpt-6.3-astra") == "gpt-6.3-astra"
+
+
+def test_codex_status_keeps_the_order_codex_lists(tmp_path: Path) -> None:
+    """The models show in the order codex lists them, then the other static slugs.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+    """
+    names = ["gpt-6.3-astra", "gpt-6.1-sol", "gpt-6-astra"]
+    listing = json.dumps({"models": [{"slug": name, "display_name": name, "visibility": "list"} for name in names]})
+    codex = _listing_cli(tmp_path, "codex", "codex-cli 0.177.4", "debug models", listing)
+
+    status = probe_cli("codex", _settings(tmp_path, codex_bin=str(codex)))
+
+    listed = [f"openai/{name}" for name in names]
+    assert status.models == listed + [slug for slug in CLI_MODELS["codex"] if slug not in listed]
 
 
 def _listing_cli(directory: Path, name: str, version: str, list_args: str, listing: str) -> Path:
@@ -424,25 +450,64 @@ def test_antigravity_status_adds_the_models_agy_lists(tmp_path: Path, monkeypatc
     assert cli_model_arg("antigravity", "google/gemini-4-xenon") == "gemini-4-xenon"
 
 
-def test_a_failed_listing_waits_before_it_runs_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A failed list command runs once per retry window, and leaves no listed models."""
-    set_listed_models("codex", {"openai/gpt-old": cli_catalog.ListedModel("gpt-old", (), False)})
+def test_a_failed_listing_keeps_the_last_list_and_waits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed list command keeps the last good list, here and on disk, and runs once per retry window.
+
+    Args:
+        tmp_path: Directory for the fake binary and the state directory.
+        monkeypatch: Pytest fixture used to shorten the retry window.
+    """
     codex = _listing_cli(tmp_path, "codex", "codex-cli 0.177.4", "debug models", "")
     settings = _settings(tmp_path, codex_bin=str(codex))
+    old = {"openai/gpt-old": cli_catalog.ListedModel("gpt-old", (), False)}
+    set_listed_models("codex", old, settings.local_state_dir)
+    saved = Path(settings.local_state_dir) / cli_catalog.LISTED_MODELS_FILENAME
+    before = saved.read_text()
     lists = tmp_path / "codex.lists"
 
     probe_cli("codex", settings)
+    clear_probe_cache()
     probe_cli("codex", settings)
     assert len(lists.read_text().splitlines()) == 1
-    assert listed_models("codex") == {}
+    assert listed_models("codex") == old
+    assert saved.read_text() == before
 
     monkeypatch.setattr(cli_probe, "_LISTED_RETRY_SECONDS", 0.0)
     probe_cli("codex", settings)
     assert len(lists.read_text().splitlines()) == 2
 
 
+def test_a_good_listing_is_read_again_only_after_the_refresh_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rate-limit write does not ask the CLI again; the refresh window does.
+
+    Args:
+        tmp_path: Directory for the fake binary and the state directory.
+        monkeypatch: Pytest fixture used to shorten the refresh window.
+    """
+    listing = json.dumps({"models": [{"slug": "gpt-6.3-astra", "visibility": "list"}]})
+    codex = _listing_cli(tmp_path, "codex", "codex-cli 0.177.4", "debug models", listing)
+    settings = _settings(tmp_path, codex_bin=str(codex))
+    lists = tmp_path / "codex.lists"
+
+    probe_cli("codex", settings)
+    clear_probe_cache()
+    probe_cli("codex", settings)
+    assert len(lists.read_text().splitlines()) == 1
+    assert "openai/gpt-6.3-astra" in listed_models("codex")
+
+    monkeypatch.setattr(cli_probe, "_LISTED_REFRESH_SECONDS", 0.0)
+    probe_cli("codex", settings)
+    assert len(lists.read_text().splitlines()) == 2
+
+
 def test_a_removed_cli_drops_its_listed_models(tmp_path: Path) -> None:
-    """When the binary goes away, its listed models stop running, here and in the saved file."""
+    """When the binary goes away, its listed models stop running, here and in the saved file.
+
+    Args:
+        tmp_path: Temporary directory for the test files.
+    """
     settings = _settings(tmp_path)
     set_listed_models(
         "codex", {"openai/gpt-old": cli_catalog.ListedModel("gpt-old", (), False)}, settings.local_state_dir
