@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass
+from typing import Any
 
 from ....models.blackbox import UnifiedSplitCounts
 from ....models.common import SplitFractions
@@ -100,6 +101,24 @@ def split_cases(
             report_split="test" if test else ("val" if val else "all"),
         ),
     )
+
+
+def legacy_case_splits(
+    cases: list[Any], seed: int | None, split: SplitFractions | dict[str, Any] | None = None
+) -> CaseSplits:
+    """Split a black-box job's cases with the request's fractions.
+
+    Args:
+        cases: The job's cases, in submitted order.
+        seed: The job's seed; 0 when unset.
+        split: The request's ``split``, as a model or as its stored dict;
+            unset keeps the default 70/15/15.
+
+    Returns:
+        Train, validation and held-out test cases.
+    """
+    fractions = SplitFractions.model_validate(split) if split else SplitFractions()
+    return split_cases(cases, "pairs" if len(cases) > 1 else "single", fractions, shuffle=True, seed=seed or 0)
 
 
 def selection_cases(splits: CaseSplits) -> list[UnifiedCase]:

@@ -14,6 +14,7 @@ from gepa.core.state import GEPAState, ValsetEvaluation
 from core.billing.runtime import UsagePendingError
 from core.billing.signals import BudgetReached, BudgetStopLatch
 from core.constants import PROGRESS_CANDIDATE
+from core.service_gateway.optimization.unified.split import legacy_case_splits
 from core.storage.remote import ORPHANED_RUN_MESSAGE
 from core.storage.tests.test_remote_jobstore import SQLiteJobStore, _fund_checkpoint
 from core.worker.checkpoint_compat import (
@@ -127,23 +128,54 @@ def test_evaluated_incumbent_accepts_only_finite_completed_candidate_events() ->
     assert evaluated_incumbent_from_progress(PROGRESS_CANDIDATE, {**metrics, "per_example": []}, payload) is None
 
 
-def test_evaluated_incumbent_reads_the_repository_runs_top_level_split() -> None:
-    """A repository run with no train or no val fraction records its incumbent on training (SKY-1196)."""
+_TRAIN_ONLY = {"train": 1.0, "val": 0.0, "test": 0.0}
+_VAL_ONLY = {"train": 0.0, "val": 1.0, "test": 0.0}
+_TEST_ONLY = {"train": 0.0, "val": 0.0, "test": 1.0}
+_HELD_OUT = {"train": 0.7, "val": 0.15, "test": 0.15}
+
+
+@pytest.mark.parametrize(
+    ("case_count", "split", "scope"),
+    [
+        (1, _TRAIN_ONLY, "validation"),
+        (1, None, "validation"),
+        (20, _TRAIN_ONLY, "training"),
+        (20, _VAL_ONLY, "training"),
+        (20, _TEST_ONLY, "training"),
+        (20, _HELD_OUT, "validation"),
+        (0, _TRAIN_ONLY, "training"),
+        (0, _VAL_ONLY, "training"),
+        (0, _HELD_OUT, "validation"),
+    ],
+)
+def test_evaluated_incumbent_selects_on_the_split_the_run_makes(
+    case_count: int, split: dict[str, float] | None, scope: str
+) -> None:
+    """The incumbent's selection scope is the one the repository run uses (SKY-1196).
+
+    A run with one case is in single mode and reuses that case as validation.
+    A payload with no cases falls back to the fractions.
+
+    Args:
+        case_count: Inline cases in the payload; 0 means the payload has none.
+        split: The payload's top-level split, or ``None`` for the default.
+        scope: The selection scope the run reports.
+    """
     metrics = {
         "candidate_id": "1",
         "score": 0.8,
         "prompt": {"predict": "improved"},
         "per_example": [{"id": "0", "score": 0.8}],
     }
-    train_only = {"split": {"train": 1.0, "val": 0.0, "test": 0.0}}
-    val_only = {"split": {"train": 0.0, "val": 1.0, "test": 0.0}}
-    test_only = {"split": {"train": 0.0, "val": 0.0, "test": 1.0}}
-    held_out = {"split": {"train": 0.7, "val": 0.15, "test": 0.15}}
-    cases = [(train_only, "training"), (val_only, "training"), (test_only, "training"), (held_out, "validation")]
-    for payload, scope in cases:
-        incumbent = evaluated_incumbent_from_progress(PROGRESS_CANDIDATE, metrics, payload)
-        assert incumbent is not None
-        assert incumbent["selection_scope"] == scope
+    cases = [{"input": {"n": index}} for index in range(case_count)]
+    payload = {"cases": cases, "seed": 3, "split": split}
+    incumbent = evaluated_incumbent_from_progress(PROGRESS_CANDIDATE, metrics, payload)
+    assert incumbent is not None
+    assert incumbent["selection_scope"] == scope
+    if cases:
+        # The repository run labels its selection the same way (blackbox service).
+        run_splits = legacy_case_splits(cases, 3, split)
+        assert scope == ("validation" if run_splits.val else "training")
 
 
 def test_orphaned_run_stays_failed() -> None:
