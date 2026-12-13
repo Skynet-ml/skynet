@@ -2676,7 +2676,10 @@ def _ask_question(raw: Any, number: int) -> dict[str, Any] | str:
         return f"{where} has no question text"
     if not isinstance(header, str) or not header.strip():
         return f"{where} has no header"
-    multi = raw.get("multiSelect", False)
+    # A JSON null means the default, as for the option fields.
+    multi = raw.get("multiSelect")
+    if multi is None:
+        multi = False
     if not isinstance(multi, bool):
         return f"{where} multiSelect is not true or false"
     raw_options = raw.get("options")
@@ -2710,7 +2713,7 @@ def _ask_questions(questions_json: str) -> dict[str, Any] | str:
     body = {"questions": raw} if isinstance(raw, list) else raw
     if not isinstance(body, dict):
         return 'questions_json is not a {"questions": [...]} object'
-    title = body.get("title", "")
+    title = body.get("title") or ""
     if not isinstance(title, str):
         return "title is not text"
     raw_questions = body.get("questions")

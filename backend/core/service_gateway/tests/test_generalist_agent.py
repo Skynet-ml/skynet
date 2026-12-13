@@ -4569,10 +4569,15 @@ async def test_ask_user_shows_one_question_with_choices() -> None:
 
 
 @pytest.mark.asyncio
-async def test_ask_user_treats_a_null_description_or_preview_as_absent() -> None:
-    """A JSON null ``description`` or ``preview`` is empty, not a refusal."""
-    question = _question(options=[{"label": "A", "description": None}, {"label": "B", "preview": None}])
-    result = await _ask(_TurnAuthoringFlag(), [question])
+async def test_ask_user_treats_null_optional_fields_as_absent() -> None:
+    """A JSON null ``title``, ``multiSelect``, ``description`` or ``preview`` takes its default."""
+    question = _question(
+        options=[{"label": "A", "description": None}, {"label": "B", "preview": None}],
+        multiSelect=None,
+    )
+    result = await _ask(_TurnAuthoringFlag(), {"title": None, "questions": [question]})
+    assert "title" not in result
+    assert result["questions"][0]["multiSelect"] is False
     assert result["questions"][0]["options"] == [
         {"label": "A", "description": ""},
         {"label": "B", "description": ""},
