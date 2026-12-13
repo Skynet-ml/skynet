@@ -11,6 +11,7 @@ from __future__ import annotations
 import secrets
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..storage.models import EmailVerificationAttemptModel, EmailVerificationCodeModel
@@ -18,7 +19,7 @@ from .passwords import hash_password
 
 VERIFY_CODE_TTL = timedelta(minutes=30)
 # Failed guesses per (email, client address). The per-address count stops
-# one client from locking the address for everyone (SKY-1195).
+# one client from locking the email for everyone (SKY-1195).
 VERIFY_CODE_MAX_ATTEMPTS = 5
 # Failed guesses per email from all addresses together, the brute-force
 # ceiling against a guesser that spreads over many addresses.
@@ -136,6 +137,28 @@ def record_failed_guess(session: Session, code_row: EmailVerificationCodeModel, 
         row.attempts = 0
         row.expires_at = now + VERIFY_CODE_TTL
     row.attempts = int(row.attempts) + 1
+    _delete_expired_guesses(session, now)
+
+
+def _delete_expired_guesses(session: Session, now: datetime) -> None:
+    """Delete expired per-address counts of any email.
+
+    A count for an email that never signs in again would otherwise keep its
+    client address forever (SKY-1195). SKIP LOCKED leaves rows that another
+    sign-in holds, so the sweep never waits on a lock and cannot deadlock.
+
+    Args:
+        session: Open ORM session (caller commits).
+        now: Current UTC time.
+    """
+    stale = session.scalars(
+        select(EmailVerificationAttemptModel)
+        .where(EmailVerificationAttemptModel.expires_at <= now)
+        .limit(100)
+        .with_for_update(skip_locked=True)
+    ).all()
+    for row in stale:
+        session.delete(row)
 
 
 def clear_failed_guesses(session: Session, email: str) -> None:

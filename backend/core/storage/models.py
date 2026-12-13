@@ -701,8 +701,8 @@ class PasswordResetCodeModel(Base):
 class EmailVerificationCodeModel(Base):
     """The active email-confirmation code for a freshly registered account.
 
-    One row per email (re-sending replaces it), holding only the scrypt hash of
-    the emailed 6-digit code. ``attempts`` counts failed verifies from every
+    One row per email, holding only the scrypt hash of the emailed 6-digit
+    code. A resend replaces the hash and keeps the count while the code lives. ``attempts`` counts failed verifies from every
     client address; at the per-email ceiling the code locks until
     ``expires_at`` (SKY-1195). ``sent_at`` backs a
     per-account resend cooldown, since the resend route is unauthenticated and
@@ -724,7 +724,7 @@ class EmailVerificationCodeModel(Base):
 class EmailVerificationAttemptModel(Base):
     """Failed sign-in code guesses for one email from one client address.
 
-    The per-address count stops one client from locking an address for all
+    The per-address count stops one client from locking an email for all
     other clients (SKY-1195). The code row's ``attempts`` stays the per-email
     ceiling. A count ends at ``expires_at``.
     """

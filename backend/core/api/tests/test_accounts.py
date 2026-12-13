@@ -388,6 +388,24 @@ def test_a_new_code_after_the_lifetime_unlocks_the_address(accounts_client: Test
     assert _verify(accounts_client, "late@example.com", code).status_code == 200
 
 
+def test_a_failed_guess_deletes_expired_counts_of_other_emails(accounts_client: TestClient, mailbox: Mailbox) -> None:
+    """Expired counts do not keep client addresses after their lock ends (SKY-1195)."""
+    code = _start(accounts_client, mailbox, "old@example.com")
+    _verify(accounts_client, "old@example.com", _wrong(code), source="192.0.2.10")
+    with Session(cast(FastAPI, accounts_client.app).state.job_store.engine) as session:
+        row = session.get(EmailVerificationAttemptModel, ("old@example.com", "192.0.2.10"))
+        assert row is not None
+        row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        session.commit()
+
+    code = _start(accounts_client, mailbox, "new@example.com")
+    _verify(accounts_client, "new@example.com", _wrong(code))
+
+    with Session(cast(FastAPI, accounts_client.app).state.job_store.engine) as session:
+        assert session.get(EmailVerificationAttemptModel, ("old@example.com", "192.0.2.10")) is None
+        assert session.query(EmailVerificationAttemptModel).filter_by(email="new@example.com").count() == 1
+
+
 def test_a_locked_address_does_not_lock_the_owner(accounts_client: TestClient, mailbox: Mailbox) -> None:
     """Five wrong guesses from one address leave the code usable from another address (SKY-1195)."""
     code = _start(accounts_client, mailbox, "own@example.com")

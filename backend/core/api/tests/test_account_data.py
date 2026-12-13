@@ -508,6 +508,7 @@ def test_delete_refuses_a_personal_access_token_and_keeps_the_account(harness: S
     resp = harness.client.post("/account/delete")
     assert resp.status_code == 403
     assert resp.json()["code"] == "accounts.session_required"
+    assert resp.json()["detail"] != "accounts.session_required"
     with Session(harness.engine) as session:
         assert session.get(UserModel, _EMAIL) is not None
         assert session.get(JobModel, f"job-{_EMAIL}") is not None
