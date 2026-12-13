@@ -8,7 +8,7 @@ registerHooks({
     if (specifier.startsWith("@/")) {
       return { shortCircuit: true, url: new URL(`${specifier.slice(2)}.ts`, srcUrl).href };
     }
-    if (specifier === "./run-floor") {
+    if (["./run-floor", "./inputs-mode", "./split-example-counts"].includes(specifier)) {
       return { shortCircuit: true, url: new URL(`${specifier}.ts`, context.parentURL).href };
     }
     return nextResolve(specifier, context);
@@ -349,4 +349,6 @@ test("a clone keeps the source run's split (SKY-1196)", () => {
   const slices = cloneToSlices({ split: { train: 1, val: 0, test: 0 } });
   assert.deepEqual(slices.inputs.split, { train: 1, val: 0, test: 0 });
   assert.equal(cloneToSlices({}).inputs.split, undefined);
+  const cloned = cloneToSlices({ split: { train: 0.7, val: 0.15, test: 0.149 } }).inputs.split;
+  assert.ok(cloned && Math.abs(cloned.train + cloned.val + cloned.test - 1) < 1e-12);
 });

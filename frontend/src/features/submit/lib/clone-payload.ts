@@ -8,6 +8,7 @@ import type {
   TaskSlice,
   WorkspaceSlice,
 } from "./wizard-v2";
+import { normalizedSplit } from "./inputs-mode";
 import { scanMetricDeclarations, scanMetricModel, storedMetricModel } from "./run-floor";
 
 /**
@@ -200,7 +201,7 @@ function cloneLegacyBlackbox(payload: ClonePayload): Omit<CloneSlices, "meta"> {
         typeof split.train === "number" &&
         typeof split.val === "number" &&
         typeof split.test === "number" && {
-          split: { train: split.train, val: split.val, test: split.test },
+          split: normalizedSplit({ train: split.train, val: split.val, test: split.test }),
         }),
     },
     // Stored payloads may be dumped by alias or by field name.

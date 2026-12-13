@@ -28,6 +28,7 @@ const {
   inputsFromRoles,
   inputsIssue,
   inputsWithRoles,
+  normalizedSplit,
   rolesFromFields,
   rowsToCases,
   singleInputCase,
@@ -268,4 +269,15 @@ test("a wizard that mounts later keeps the agent's roles; the live event gets no
   );
   const handoff = { address: "input", lat: "ignore" } as const;
   assert.deepEqual(stagedDatasetRoles({ column_roles: handoff }, columns, shared), handoff);
+});
+
+test("a split that only rounds to 1.00 is scaled to sum to exactly 1 (SKY-1196)", () => {
+  const split = normalizedSplit({ train: 0.7, val: 0.15, test: 0.149 });
+  assert.ok(Math.abs(split.train + split.val + split.test - 1) < 1e-12);
+  assert.ok(Math.abs(split.train - 0.7 / 0.999) < 1e-12);
+  assert.ok(split.test > 0.149);
+  const exact = { train: 0.7, val: 0.15, test: 0.15 };
+  assert.equal(normalizedSplit(exact), exact);
+  const empty = { train: 0, val: 0, test: 0 };
+  assert.equal(normalizedSplit(empty), empty);
 });

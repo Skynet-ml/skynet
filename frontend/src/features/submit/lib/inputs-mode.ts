@@ -182,6 +182,19 @@ export function splitSum(split: SplitFractions): number {
   return Math.round((split.train + split.val + split.test) * 100) / 100;
 }
 
+/**
+ * The split scaled to sum to exactly 1. The editor accepts a sum that rounds
+ * to 1.00, but the server allows only 1e-6 (SKY-1196). A split that already
+ * sums to 1 stays as is, and so does an all-zero one, which the server rejects.
+ */
+export function normalizedSplit(split: SplitFractions): SplitFractions {
+  const sum = split.train + split.val + split.test;
+  if (sum <= 0 || Math.abs(sum - 1) < 1e-9) return split;
+  const train = split.train / sum;
+  const val = split.val / sum;
+  return { train, val, test: Math.max(0, 1 - train - val) };
+}
+
 export interface InputsCheck {
   mode: DataMode | null;
   caseCount: number;
