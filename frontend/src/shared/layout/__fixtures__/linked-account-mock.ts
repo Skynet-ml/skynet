@@ -7,7 +7,6 @@ export {
   linkedUsername,
   loadLinkedAccount,
   onLinkChange,
-  startHostedSignIn,
   unlinkHostedAccount,
   wasLinked,
 } from "../../hooks/use-linked-account";

@@ -115,16 +115,15 @@ Uygulamadaki CLI adları **Claude Code** ve **Codex**'tir.
 
 ## Skynet hesabınıza bağlayın
 
-Uygulamayı bir hesap olmadan kullanabilirsiniz. Bunun için **Use without signing in** düğmesine tıklayın. Barındırılan hesabınızla eşitlemek için uygulamayı bağlayın.
+Uygulamayı kullanmak için bir Skynet hesabına ihtiyacınız var. Oturum açtığınızda uygulama bu Mac'i hesabınıza bağlar.
 
-### Bu Mac'i bağlayın
+### Bu Mac'te oturum açın
 
-1. **Sign in to Skynet** adımında uygulama, varsayılan tarayıcınızda **Link a Mac** sayfasını açar.
-2. Tarayıcı isterse Skynet'te oturum açın.
-3. **Bağlandıktan sonra bu Mac şunları yapabilir:** altındaki listeyi kontrol edin.
-4. **Bu Mac’i bağla** düğmesine tıklayın. Sayfa "Mac uygulamasına dönülüyor…" mesajını gösterir.
+1. **Get started** düğmesine tıklayın.
+2. **Sign in to Skynet** adımında **Continue with Google** veya **Continue with GitHub** düğmesine tıklayın. Varsayılan tarayıcınız açılır. Orada oturum açın; tarayıcı sizi uygulamaya geri döndürür.
+3. Ya da e-posta adresinizi yazın ve **Continue with email** düğmesine tıklayın. Skynet'in size gönderdiği kodu yazın ve **Verify code** düğmesine tıklayın. Hesabınız bir kimlik doğrulama uygulaması kullanıyorsa onun kodunu da yazın.
 
-Oturum açma başarısız olursa veya iptal ederseniz uygulama **Try again** ve **Use without signing in** seçeneklerini gösterir.
+Oturum açma başarısız olursa uygulama hatayı gösterir. Yeniden deneyin.
 
 Bağlandıktan sonra Mac şunları yapabilir:
 
@@ -150,7 +149,7 @@ Boşta kalma süresi veya en uzun ömür dolduktan sonra Mac'i yeniden bağlayı
 
 ### Bağlantı durumu
 
-Uygulama şu durumlardan birini gösterir: **Yerel mod**, **Bu Mac’e bağlı**, **Eşitlemek için giriş yapın** veya **Bağlı (çevrimdışı)**.
+Uygulama şu durumlardan birini gösterir: **Yerel mod**, **Bu Mac’te oturum açık**, **Eşitlemek için giriş yapın** veya **Oturum açık (çevrimdışı)**.
 
 ## Yerel hizmetler ve veriler
 

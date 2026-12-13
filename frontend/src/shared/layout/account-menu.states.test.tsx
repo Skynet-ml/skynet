@@ -122,71 +122,21 @@ void describe("AccountMenu link states in local mode", () => {
   void it("marks the linked account offline", () => {
     const html = render({ ...ada, offline: true });
     assert.match(html, /Ada/);
-    assert.match(html, /Linked \(offline\)/);
+    assert.match(html, /Signed in \(offline\)/);
     assert.doesNotMatch(html, /Not signed in/);
   });
 
-  void it("shows not signed in and sign in to sync when not linked", () => {
+  void it("shows not signed in, with no sign-in item, when not linked", () => {
     const html = render({ linked: false });
     assert.match(html, /Local mode/);
     assert.match(html, /Not signed in/);
-    assert.match(html, /Sign in to sync/);
-    assert.doesNotMatch(html, /Log out|skynet\.local/);
+    assert.doesNotMatch(html, /Sign in|Log out|skynet\.local/);
   });
 
   void it("shows a neutral local mode while the link is unknown", () => {
     const html = render(undefined);
     assert.match(html, /Local mode/);
-    assert.doesNotMatch(html, /Not signed in|Sign in to sync|Log out|skynet\.local/);
-  });
-});
-
-void describe("AccountMenu sign in to sync", () => {
-  const realFetch = globalThis.fetch;
-  let opened: string[] = [];
-  let requests: string[] = [];
-
-  beforeEach(() => {
-    process.env.APP_LOCAL_MODE = "1";
-    opened = [];
-    requests = [];
-  });
-  afterEach(() => {
-    delete process.env.APP_LOCAL_MODE;
-    delete (globalThis as { window?: unknown }).window;
-    globalThis.fetch = realFetch;
-  });
-
-  /** Render the not-linked menu, then click "Sign in to sync" with `status` from start. */
-  async function clickSignIn(status: number): Promise<void> {
-    render({ linked: false });
-    const item = menuItem("Sign in to sync");
-    // Set after the render: runtime-env reads the server env while `window` is unset.
-    (globalThis as { window?: unknown }).window = {
-      __APP_ENV__: { apiUrl: "http://api.test", appVersion: "0", localMode: true },
-      open: (url: string) => opened.push(url),
-    };
-    globalThis.fetch = (async (url: string, init?: RequestInit) => {
-      requests.push(`${init?.method ?? "GET"} ${url}`);
-      return new Response(JSON.stringify({ authorize_url: "https://example.com/consent" }), {
-        status,
-        headers: { "Content-Type": "application/json" },
-      });
-    }) as typeof fetch;
-    item.onClick();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-
-  void it("starts the link, then opens the consent page", async () => {
-    await clickSignIn(200);
-    assert.deepEqual(requests, ["POST http://api.test/local/hosted-link/start"]);
-    assert.deepEqual(opened, ["https://example.com/consent"]);
-  });
-
-  void it("opens nothing when the start fails", async () => {
-    await clickSignIn(400);
-    assert.equal(requests.length, 1);
-    assert.deepEqual(opened, []);
+    assert.doesNotMatch(html, /Not signed in|Sign in|Log out|skynet\.local/);
   });
 });
 

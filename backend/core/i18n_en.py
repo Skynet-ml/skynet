@@ -204,13 +204,6 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "hosted_link.unreachable": f"The Mac app cannot reach the hosted {APP_NAME} site. Check your connection and try again.",
     "hosted_link.revoked": f"This Mac is no longer linked to your {APP_NAME} account. Link it again to continue.",
     "hosted_link.not_linked": f"Link your {APP_NAME} account in Settings first.",
-    "hosted_link.page_linked_title": "Successfully paired",
-    "hosted_link.page_linked_lead": f"This Mac is now linked to your {APP_NAME} account.",
-    "hosted_link.page_device_label": "This Mac",
-    "hosted_link.page_account_label": "Signed in as",
-    "hosted_link.page_open_app": f"Open {APP_NAME}",
-    "hosted_link.page_failed_title": "This Mac is not linked",
-    "hosted_link.linked_unknown_account": "your account",
     "notifier.body.stuck": "No improvement over the last {percent}% of the optimization's evaluation budget.",
     "optimization.already_terminal": "Optimization is already in terminal state '{status}'.",
     "optimization.cancel_conflict": (

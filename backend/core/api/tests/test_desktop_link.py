@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 from unittest.mock import MagicMock, patch
 
+import pyotp
 import pytest
 from cryptography.fernet import Fernet
 from fastapi import Depends, FastAPI, Request
@@ -56,7 +58,7 @@ _SyncDep = Annotated[DesktopPrincipal, Depends(get_desktop_principal("sync"))]
 ALL_SCOPES = "identity balance:read sync models connectors web"
 # One ``(to, subject, body, html)`` row per sent security notice.
 Mailbox = list[tuple[str, str, str, str]]
-REDIRECT = "http://127.0.0.1:54321/local/hosted-link/callback"
+REDIRECT = "skynet://link/callback"
 
 
 class _Store:
@@ -376,6 +378,8 @@ def test_database_holds_only_hashes(harness: Any) -> None:
 @pytest.mark.parametrize(
     "redirect_uri",
     [
+        "http://127.0.0.1:54321/local/hosted-link/callback",
+        "http://[::1]:1024/local/hosted-link/callback",
         "http://localhost:54321/local/hosted-link/callback",
         "https://127.0.0.1:54321/local/hosted-link/callback",
         "http://127.0.0.2:54321/local/hosted-link/callback",
@@ -399,21 +403,12 @@ def test_database_holds_only_hashes(harness: Any) -> None:
         "skynet-evil://link/callback",
     ],
 )
-def test_authorize_rejects_non_loopback_redirects(harness: Any, redirect_uri: str) -> None:
-    """Only the exact app URL or the exact RFC 8252 loopback callback form is accepted."""
+def test_authorize_rejects_other_redirects(harness: Any, redirect_uri: str) -> None:
+    """Only the exact app URL is accepted; the old loopback callback is refused too."""
     client, _, _ = harness
     response, _ = _authorize(client, redirect_uri=redirect_uri)
     assert response.status_code == 400
     assert _code(response) == "desktop.invalid_redirect"
-
-
-def test_authorize_accepts_ipv6_loopback(harness: Any) -> None:
-    """The IPv6 loopback form is accepted and must match at exchange."""
-    client, _, _ = harness
-    redirect = "http://[::1]:1024/local/hosted-link/callback"
-    response, verifier = _authorize(client, redirect_uri=redirect)
-    assert response.status_code == 200
-    assert _exchange(client, response.json()["code"], verifier, redirect_uri=redirect).status_code == 200
 
 
 def test_authorize_accepts_the_app_url(harness: Any) -> None:
@@ -421,7 +416,7 @@ def test_authorize_accepts_the_app_url(harness: Any) -> None:
     client, _, _ = harness
     response, verifier = _authorize(client, redirect_uri="skynet://link/callback")
     assert response.status_code == 200
-    assert _exchange(client, response.json()["code"], verifier, redirect_uri=REDIRECT).status_code == 400
+    assert _exchange(client, response.json()["code"], verifier, redirect_uri="skynet://link/other").status_code == 400
 
     response, verifier = _authorize(client, redirect_uri="skynet://link/callback")
     exchanged = _exchange(client, response.json()["code"], verifier, redirect_uri="skynet://link/callback")
@@ -1407,3 +1402,160 @@ def test_connector_relay_needs_the_connectors_scope(harness: Any, connector_vaul
     response = client.get("/desktop/v1/connectors/github", headers=_bearer(pair["access_token"]))
 
     assert (response.status_code, _code(response)) == (403, "desktop.scope_missing")
+
+
+APP_REDIRECT = "skynet://link/callback"
+
+
+def _start_email(client: TestClient, mailbox: Mailbox, email: str) -> str:
+    """Ask for an emailed sign-in code and return the code from the mail.
+
+    Args:
+        client: Test client.
+        mailbox: Captured mail.
+        email: Address to sign in with.
+
+    Returns:
+        The 6-digit code.
+    """
+    response = client.post("/desktop/link/email/start", json={"email": email})
+    assert response.status_code == 200, response.text
+    assert response.json() == {"expires_in": 1800}
+    found = re.search(r"\b(\d{6})\b", mailbox[-1][2])
+    assert found is not None
+    return found.group(1)
+
+
+def _verify_email(client: TestClient, email: str, code: str, **extra: Any) -> tuple[Any, str]:
+    """Trade an emailed code for a link code and return ``(response, verifier)``.
+
+    Args:
+        client: Test client.
+        email: Address the code went to.
+        code: The emailed code.
+        **extra: Body fields that replace the defaults.
+
+    Returns:
+        The response and the PKCE verifier.
+    """
+    verifier, challenge = _pkce()
+    body = {
+        "email": email,
+        "code": code,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "scope": ALL_SCOPES,
+        "device_name": "Alice's MacBook Pro",
+    }
+    body.update(extra)
+    return client.post("/desktop/link/email/verify", json=body), verifier
+
+
+def test_email_code_signs_in_an_existing_account(harness: Any, mailbox: Mailbox) -> None:
+    """The emailed code links the Mac to the account through the app callback."""
+    client, engine, _ = harness
+    code = _start_email(client, mailbox, " Alice@Example.test ")
+    assert mailbox[-1][0] == "alice@example.test"
+
+    response, verifier = _verify_email(client, "alice@example.test", code)
+    assert response.status_code == 200, response.text
+    tokens = _exchange(client, response.json()["code"], verifier, redirect_uri=APP_REDIRECT)
+    assert tokens.status_code == 200, tokens.text
+    assert tokens.json()["account"]["email"] == "alice@example.test"
+    with Session(engine) as session:
+        row = session.get(UserModel, "alice@example.test")
+        assert row is not None
+        assert row.last_login_at is not None
+        assert row.password_hash == "x"
+
+    again, _ = _verify_email(client, "alice@example.test", code)
+    assert (again.status_code, _code(again)) == (400, "desktop.invalid_code")
+
+
+def test_email_code_creates_a_verified_account_without_a_password(harness: Any, mailbox: Mailbox) -> None:
+    """A new address gets a verified account that the password path cannot open."""
+    client, engine, _ = harness
+    code = _start_email(client, mailbox, "new@example.test")
+
+    response, _ = _verify_email(client, "new@example.test", code)
+
+    assert response.status_code == 200, response.text
+    with Session(engine) as session:
+        row = session.get(UserModel, "new@example.test")
+        assert row is not None
+        assert (row.email_verified, row.password_hash) == (True, "")
+
+
+def test_email_code_clears_the_password_of_an_unverified_account(harness: Any, mailbox: Mailbox) -> None:
+    """A password set without proof of the address stops working."""
+    client, engine, _ = harness
+    with Session(engine) as session:
+        session.add(
+            UserModel(email="squat@example.test", name="S", password_hash="set-by-someone", email_verified=False)
+        )
+        session.commit()
+    code = _start_email(client, mailbox, "squat@example.test")
+
+    response, _ = _verify_email(client, "squat@example.test", code)
+
+    assert response.status_code == 200, response.text
+    with Session(engine) as session:
+        row = session.get(UserModel, "squat@example.test")
+        assert row is not None
+        assert (row.email_verified, row.password_hash) == (True, "")
+
+
+def test_wrong_email_codes_use_up_the_code(harness: Any, mailbox: Mailbox) -> None:
+    """Five wrong codes end the code, so the right code no longer works."""
+    client, _, _ = harness
+    code = _start_email(client, mailbox, "alice@example.test")
+    wrong = "000000" if code != "000000" else "111111"
+    for _ in range(5):
+        response, _ = _verify_email(client, "alice@example.test", wrong)
+        assert (response.status_code, _code(response)) == (400, "desktop.invalid_code")
+
+    response, _ = _verify_email(client, "alice@example.test", code)
+    assert (response.status_code, _code(response)) == (400, "desktop.invalid_code")
+
+
+def test_email_code_asks_for_the_authenticator_code(harness: Any, mailbox: Mailbox) -> None:
+    """An account with an authenticator needs its code, and keeps the email code until then."""
+    client, engine, _ = harness
+    secret = pyotp.random_base32()
+    with Session(engine) as session:
+        row = session.get(UserModel, "alice@example.test")
+        assert row is not None
+        row.totp_secret = secret
+        session.commit()
+    code = _start_email(client, mailbox, "alice@example.test")
+
+    missing, _ = _verify_email(client, "alice@example.test", code)
+    assert (missing.status_code, _code(missing)) == (401, "desktop.two_factor_required")
+    wrong, _ = _verify_email(client, "alice@example.test", code, totp_code="000000")
+    assert (wrong.status_code, _code(wrong)) == (401, "accounts.invalid_second_factor")
+    right, _ = _verify_email(client, "alice@example.test", code, totp_code=pyotp.TOTP(secret).now())
+    assert right.status_code == 200, right.text
+
+
+def test_email_start_sends_once_per_cooldown(harness: Any, mailbox: Mailbox) -> None:
+    """A second request inside the cooldown answers the same and sends nothing."""
+    client, _, _ = harness
+    _start_email(client, mailbox, "alice@example.test")
+    sent = len(mailbox)
+
+    response = client.post("/desktop/link/email/start", json={"email": "alice@example.test"})
+
+    assert response.status_code == 200
+    assert len(mailbox) == sent
+
+
+def test_email_start_needs_a_mail_relay_and_a_valid_email(harness: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a relay the route says so; a bad address is refused first."""
+    client, _, _ = harness
+    monkeypatch.setattr(desktop_link, "email_configured", lambda: False)
+
+    bad = client.post("/desktop/link/email/start", json={"email": "not-an-email"})
+    off = client.post("/desktop/link/email/start", json={"email": "alice@example.test"})
+
+    assert (bad.status_code, _code(bad)) == (422, "accounts.invalid_email")
+    assert (off.status_code, _code(off)) == (503, "desktop.email_unavailable")

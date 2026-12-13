@@ -30,7 +30,7 @@ export type OnboardingKind =
   | "error";
 
 /** Where the hosted-account sign-in is, while kind is "sign_in". */
-export type SignInPhase = "waiting" | "unavailable" | "unreachable" | "failed" | "declined";
+export type SignInPhase = "waiting" | "signed_out" | "unavailable" | "unreachable" | "failed" | "declined";
 
 export interface OnboardingState {
   kind: OnboardingKind;

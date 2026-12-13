@@ -75,6 +75,10 @@ class FakeHosted:
     echo_bodies: list[dict[str, Any]] = field(default_factory=list)
     # Provider slug -> the body of GET /desktop/v1/connectors/{provider}.
     connectors: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # The one emailed sign-in code it accepts, and whether that account has an authenticator.
+    email_code: str = "424242"
+    totp_code: str | None = None
+    email_requests: list[str] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def transport(self) -> httpx.MockTransport:
@@ -266,6 +270,27 @@ class FakeHosted:
             raise httpx.ReadTimeout("response lost", request=request)
         return response
 
+    def _email_verify(self, body: dict[str, Any]) -> httpx.Response:
+        """Answer ``POST /desktop/link/email/verify`` with a link code for ``skynet://``.
+
+        Args:
+            body: The request body.
+
+        Returns:
+            The response.
+        """
+        if body["code"] != self.email_code:
+            return self._problem(400, "desktop.invalid_code")
+        if self.totp_code is not None:
+            if not body.get("totp_code"):
+                return self._problem(401, "desktop.two_factor_required")
+            if body["totp_code"] != self.totp_code:
+                return self._problem(401, "accounts.invalid_second_factor")
+        assert body["code_challenge_method"] == "S256"
+        code = secrets.token_urlsafe(32)
+        self.codes[code] = _Code(body["code_challenge"], "skynet://link/callback", body["scope"])
+        return httpx.Response(200, json={"code": code, "expires_in": 60})
+
     def _route(self, request: httpx.Request, path: str) -> httpx.Response:
         """Answer one request under the fake's lock.
 
@@ -279,6 +304,11 @@ class FakeHosted:
         self.calls.append((request.method, path))
         if request.method == "POST" and path == "/desktop/link/token":
             return self._token(json.loads(request.content))
+        if request.method == "POST" and path == "/desktop/link/email/start":
+            self.email_requests.append(json.loads(request.content)["email"])
+            return httpx.Response(200, json={"expires_in": 1800})
+        if request.method == "POST" and path == "/desktop/link/email/verify":
+            return self._email_verify(json.loads(request.content))
         if request.method == "POST" and path == "/desktop/link/revoke":
             self.revoke_bodies.append(json.loads(request.content))
             self.revoked = True

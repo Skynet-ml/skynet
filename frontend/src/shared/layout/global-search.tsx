@@ -9,7 +9,6 @@ import {
   ChatsCircle,
   MagnifyingGlass,
   Robot,
-  SignIn,
   SignOut,
   Sparkle,
 } from "@/shared/ui/icons";
@@ -29,7 +28,6 @@ import { dirForLocale } from "@/shared/lib/locale";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { unlinkHostedAccount, useLinkedAccount } from "@/shared/hooks/use-linked-account";
-import { startHostedSignIn } from "@/shared/layout/account-menu";
 import { cn } from "@/shared/lib/utils";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { Spinner } from "@/shared/ui/spinner";
@@ -127,21 +125,7 @@ export function GlobalSearch() {
             },
           ]
         : []),
-      // The Mac app keeps its local session: Log out unlinks the hosted
-      // account, and an unlinked Mac offers the hosted sign-in, as its account menu does.
-      ...(isLocalMode() && linkState === false
-        ? [
-            {
-              id: "action-sign-in",
-              group: "actions" as const,
-              label: msg("local_identity.sign_in"),
-              // The label is searched too; the sign-out words would match it wrongly.
-              keywords: [],
-              icon: SignIn,
-              run: () => void startHostedSignIn(),
-            },
-          ]
-        : []),
+      // The Mac app keeps its local session: Log out unlinks the hosted account.
       ...(!isLocalMode() || linkState === true
         ? [
             {

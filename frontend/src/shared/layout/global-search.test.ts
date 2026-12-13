@@ -37,7 +37,6 @@ stub("@/shared/hooks/use-linked-account", {
   useLinkedAccount: () => undefined,
   unlinkHostedAccount: () => Promise.resolve(),
 });
-stub("@/shared/layout/account-menu", { startHostedSignIn: () => {} });
 
 // Render the palette contents without the dialog's client-only portal.
 const inline = ({ children }: React.PropsWithChildren) =>

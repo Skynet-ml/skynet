@@ -115,16 +115,15 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 
 ## Skynet 계정에 연결하기
 
-계정 없이도 앱을 사용할 수 있습니다. 그러려면 **Use without signing in**을 클릭합니다. 호스팅된 계정과 동기화하려면 앱을 연결하세요.
+앱을 사용하려면 Skynet 계정이 필요합니다. 로그인하면 앱이 이 Mac을 계정에 연결합니다.
 
-### 이 Mac 연결하기
+### 이 Mac에서 로그인하기
 
-1. **Sign in to Skynet** 단계에서 앱이 기본 브라우저로 **Link a Mac** 페이지를 엽니다.
-2. 브라우저에서 요청하면 Skynet에 로그인합니다.
-3. **연결하면 이 Mac에서 다음을 할 수 있습니다:** 아래 목록을 확인합니다.
-4. **이 Mac 연결**을 클릭합니다. 페이지에 "Mac 앱으로 돌아가는 중…"이 표시됩니다.
+1. **Get started**를 클릭합니다.
+2. **Sign in to Skynet** 단계에서 **Continue with Google** 또는 **Continue with GitHub**를 클릭합니다. 기본 브라우저가 열립니다. 브라우저에서 로그인하면 앱으로 돌아옵니다.
+3. 또는 이메일 주소를 입력하고 **Continue with email**을 클릭합니다. Skynet이 보낸 코드를 입력하고 **Verify code**를 클릭합니다. 계정에서 인증 앱을 사용하면 그 코드도 입력합니다.
 
-로그인이 실패하거나 취소하면 앱에 **Try again**과 **Use without signing in**이 표시됩니다.
+로그인이 실패하면 앱에 오류가 표시됩니다. 다시 시도하세요.
 
 연결하면 Mac에서 다음을 할 수 있습니다.
 
@@ -150,7 +149,7 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 
 ### 연결 상태
 
-앱은 다음 상태 중 하나를 표시합니다: **로컬 모드**, **이 Mac에 연결됨**, **로그인하여 동기화**, **연결됨(오프라인)**.
+앱은 다음 상태 중 하나를 표시합니다: **로컬 모드**, **이 Mac에서 로그인됨**, **로그인하여 동기화**, **로그인됨(오프라인)**.
 
 ## 로컬 서비스와 데이터
 

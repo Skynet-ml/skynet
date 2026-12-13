@@ -115,16 +115,15 @@ Die Einstellung **Proposer auf meiner CLI ausführen** legt fest, wo der Propose
 
 ## Mit Ihrem Skynet-Konto verknüpfen
 
-Sie können die App ohne Konto verwenden. Klicken Sie dazu auf **Use without signing in**. Um mit Ihrem gehosteten Konto zu synchronisieren, verknüpfen Sie die App.
+Sie benötigen ein Skynet-Konto, um die App zu verwenden. Wenn Sie sich anmelden, verknüpft die App diesen Mac mit Ihrem Konto.
 
-### Diesen Mac verknüpfen
+### Auf diesem Mac anmelden
 
-1. Im Schritt **Sign in to Skynet** öffnet die App in Ihrem Standardbrowser die Seite **Link a Mac**.
-2. Melden Sie sich im Browser bei Skynet an, falls Sie dazu aufgefordert werden.
-3. Prüfen Sie die Liste unter **Nach der Verknüpfung kann dieser Mac:**.
-4. Klicken Sie auf **Diesen Mac verknüpfen**. Die Seite zeigt „Zurück zur Mac-App …“.
+1. Klicken Sie auf **Get started**.
+2. Klicken Sie im Schritt **Sign in to Skynet** auf **Continue with Google** oder **Continue with GitHub**. Ihr Standardbrowser öffnet sich. Melden Sie sich dort an. Der Browser bringt Sie dann zur App zurück.
+3. Oder geben Sie Ihre E-Mail-Adresse ein und klicken Sie auf **Continue with email**. Geben Sie den Code ein, den Skynet Ihnen sendet, und klicken Sie auf **Verify code**. Wenn Ihr Konto eine Authenticator-App verwendet, geben Sie auch deren Code ein.
 
-Schlägt die Anmeldung fehl oder brechen Sie ab, zeigt die App **Try again** und **Use without signing in**.
+Schlägt die Anmeldung fehl, zeigt die App den Fehler. Versuchen Sie es erneut.
 
 Nach der Verknüpfung kann der Mac:
 
@@ -150,7 +149,7 @@ Nach dem Inaktivitätszeitlimit oder dem maximalen Alter verknüpfen Sie den Mac
 
 ### Status der Verknüpfung
 
-Die App zeigt einen dieser Status: **Lokaler Modus**, **Mit diesem Mac verknüpft**, **Zum Synchronisieren anmelden** oder **Verknüpft (offline)**.
+Die App zeigt einen dieser Status: **Lokaler Modus**, **Auf diesem Mac angemeldet**, **Zum Synchronisieren anmelden** oder **Angemeldet (offline)**.
 
 ## Lokale Dienste und Daten
 

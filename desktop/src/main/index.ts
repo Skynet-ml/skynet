@@ -3,7 +3,7 @@ import path from "node:path";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, screen, shell, type IpcMainInvokeEvent } from "electron";
 import { APP_SCHEME, appUrlFromArgv, appWindowUrl, HOSTED_APP_ORIGINS, hostedAppOrigin, parseLinkCallback, appDocsUrl } from "./app-url";
 import { createFolderIn, isAppPageSender, rememberPickedFolder } from "./folders";
-import { HostedLinkClient, type LinkCheck, watchLink } from "./hosted-link";
+import { type EmailResult, HostedLinkClient, type SignInProvider, type LinkCheck, parseEmailVerify, watchLink } from "./hosted-link";
 import { isOpenAppUrl, parseTheme, pickTheme, type Theme } from "./theme";
 import { childPath, containerBin, probeClis, probeDocker, readCliLimits, searchDirs, type DockerStatus } from "./cli-detect";
 import { bundledContainerBin, ensureRuntime, removeSandboxes, type RuntimeCtx } from "./container-runtime";
@@ -103,8 +103,23 @@ let setupHeight = SETUP_SIZE.height;
 
 const APP_SIZE = { width: 1440, height: 900, minWidth: 960, minHeight: 640 };
 
+// Signed out, the window shows a full sign-in page as the Claude app does,
+// not a setup card, so it keeps one fixed size.
+const SIGN_IN_SIZE = { width: 600, height: 590 };
+
+/**
+ * The window shows the sign-in screen. The first hosted check at startup is
+ * "waiting" too, but it keeps the setup checklist; a browser sign-in that
+ * the user started (signInUrl) keeps the sign-in screen.
+ */
+const onSignInScreen = () => state.kind === "sign_in" && (state.signIn !== "waiting" || signInUrl !== null);
+
 function setState(next: OnboardingState): void {
+  const wasSignIn = onSignInScreen();
   state = next;
+  if (onSignInScreen() && !wasSignIn) useSignInSize();
+  // openApp sizes the window for the web app itself.
+  else if (wasSignIn && !onSignInScreen() && next.kind !== "ready") useSetupSize();
   log(`state ${next.kind}${next.step ? ` (${next.step})` : ""}${next.error ? `: ${next.error}` : ""}`);
   win?.webContents.send("onboarding:state", state);
 }
@@ -119,6 +134,16 @@ function useSetupSize(): void {
   if (!win) return;
   win.setMinimumSize(SETUP_SIZE.width, SETUP_SIZE.height);
   win.setContentSize(SETUP_SIZE.width, setupHeight);
+  win.setResizable(false);
+  win.setMaximizable(false);
+  win.setFullScreenable(false);
+  win.center();
+}
+
+function useSignInSize(): void {
+  if (!win) return;
+  win.setContentSize(SIGN_IN_SIZE.width, SIGN_IN_SIZE.height);
+  win.setMinimumSize(SIGN_IN_SIZE.width, SIGN_IN_SIZE.height);
   win.setResizable(false);
   win.setMaximizable(false);
   win.setFullScreenable(false);
@@ -459,8 +484,9 @@ async function applyLinkCheck(result: LinkCheck): Promise<void> {
   if (quitting || state.kind !== "sign_in") return;
   if (result === "linked") return openApp();
   if (result === "signed_out") {
-    setState({ ...state, signIn: "waiting", error: undefined });
-    return signIn();
+    // As in the Claude app, a signed-out window shows only the sign-in step.
+    // The browser opens when the user asks for it, not on its own.
+    return setState({ ...state, signIn: "signed_out", error: undefined });
   }
   if (result === "failed") {
     // Hosted answered but did not confirm the link: "Try again" starts a new
@@ -538,6 +564,8 @@ async function openApp(): Promise<void> {
 async function linkLost(result: Exclude<LinkCheck, "linked">): Promise<void> {
   if (quitting || state.kind !== "ready") return;
   linkEpoch += 1;
+  // A sign-out from the web app comes while the watcher still runs.
+  stopLinkWatch?.();
   stopLinkWatch = null;
   if (result === "signed_out") log("the account link is gone; asking for a sign-in again");
   showOnboarding({ ...state, kind: "sign_in", url: undefined, signIn: "waiting", error: undefined });
@@ -550,18 +578,18 @@ async function linkLost(result: Exclude<LinkCheck, "linked">): Promise<void> {
  * back to handleAppUrl. Without a hosted link (or on an error) the onboarding
  * card offers a retry.
  */
-async function signIn(): Promise<void> {
+async function signIn(provider?: SignInProvider): Promise<void> {
   if (state.kind !== "sign_in" || !hostedLink) return;
   // "Try again" on the unreachable step first asks hosted again; a Mac that is
   // still linked then opens without a new sign-in.
-  if (state.signIn === "unreachable") return recheckLink();
+  if (state.signIn === "unreachable" && !provider) return recheckLink();
   // A new sign-in replaces the timed check and drops a check that still runs;
   // a second start() would open a second browser tab.
   stopReconnect();
   linkEpoch += 1;
   let result;
   try {
-    result = await hostedLink.start();
+    result = await hostedLink.start(provider);
   } catch (err) {
     result = { ok: false as const, reason: "failed" as const, detail: err instanceof Error ? err.message : String(err) };
   }
@@ -787,7 +815,7 @@ ipcMain.handle("onboarding:fit", (_event, height: unknown) => {
   if (typeof height !== "number" || !Number.isFinite(height)) return;
   // openApp sends "ready" to this page before loadURL replaces it; a fit from that
   // last render would shrink the app window back to the setup size.
-  if (state.kind === "ready" || !win?.webContents.getURL().startsWith("file:")) return;
+  if (state.kind === "ready" || onSignInScreen() || !win?.webContents.getURL().startsWith("file:")) return;
   const before = win.getBounds();
   // A programmatic move or resize skips the macOS on-screen constrain, so keep the
   // window inside the work area (below the menu bar, above the Dock). The page
@@ -819,8 +847,29 @@ ipcMain.handle("onboarding:copy-logs", () => {
     }),
   );
 });
-ipcMain.handle("onboarding:sign-in", () => {
-  void signIn();
+ipcMain.handle("onboarding:sign-in", (_event, provider: unknown) => {
+  void signIn(provider === "google" || provider === "github" ? provider : undefined);
+});
+ipcMain.handle("onboarding:email-start", async (event, email: unknown): Promise<EmailResult> => {
+  if (!fromOnboardingPage(event) || state.kind !== "sign_in" || !hostedLink) return { ok: false, code: "desktop.not_ready" };
+  if (typeof email !== "string" || email.length > 320) return { ok: false, code: "accounts.invalid_email" };
+  return hostedLink.emailStart(email);
+});
+ipcMain.handle("onboarding:email-verify", async (event, input: unknown): Promise<EmailResult> => {
+  if (!fromOnboardingPage(event) || state.kind !== "sign_in" || !hostedLink || finishingSignIn) {
+    return { ok: false, code: "desktop.not_ready" };
+  }
+  const verify = parseEmailVerify(input);
+  if (!verify) return { ok: false, code: "desktop.invalid_code" };
+  // The same guard as the skynet:// finish: one sign-in ends at a time.
+  finishingSignIn = true;
+  try {
+    const result = await hostedLink.emailVerify(verify);
+    if (result.ok) await openApp();
+    return result;
+  } finally {
+    finishingSignIn = false;
+  }
 });
 ipcMain.on("theme:changed", (event, value: unknown) => {
   const theme = parseTheme(value);
@@ -830,6 +879,12 @@ ipcMain.on("theme:changed", (event, value: unknown) => {
 });
 
 /** True when a folder call comes from the local web app page in the app window. */
+/** True when a call comes from the bundled onboarding page in the main frame of the app window. */
+function fromOnboardingPage(event: IpcMainInvokeEvent): boolean {
+  const frame = event.senderFrame;
+  return win !== null && event.sender === win.webContents && frame === event.sender.mainFrame && frame.url.startsWith("file:");
+}
+
 function fromAppPage(event: IpcMainInvokeEvent): boolean {
   const frame = event.senderFrame;
   return isAppPageSender(
@@ -842,6 +897,13 @@ function fromAppPage(event: IpcMainInvokeEvent): boolean {
   );
 }
 
+// The web app's "Log out" removes the link. Block the window at once instead
+// of after the next link check, so the app is not usable while signed out.
+ipcMain.handle("account:signed-out", async (event) => {
+  if (!fromAppPage(event) || !hostedLink) return;
+  const linked = await hostedLink.linked().catch(() => true);
+  if (!linked) await linkLost("signed_out");
+});
 ipcMain.handle("folders:pick", async (event) => {
   if (!win || !fromAppPage(event)) return null;
   const result = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] });

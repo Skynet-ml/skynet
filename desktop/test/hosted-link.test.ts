@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HostedLinkClient, type LinkCheck, LOCAL_USER_EMAIL, mintSessionToken, watchLink } from "../src/main/hosted-link";
+import { HostedLinkClient, type LinkCheck, LOCAL_USER_EMAIL, mintSessionToken, parseEmailVerify, watchLink } from "../src/main/hosted-link";
 
 const decode = (part: string) => JSON.parse(Buffer.from(part, "base64url").toString("utf8"));
 
@@ -71,7 +71,7 @@ describe("HostedLinkClient start and finish requests", () => {
 
     const [startUrl, startInit] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(startUrl).toBe("http://127.0.0.1:1/local/hosted-link/start");
-    expect(JSON.parse(startInit.body as string)).toEqual({ app_callback: true });
+    expect(JSON.parse(startInit.body as string)).toEqual({ app_callback: true, provider: null });
     const [finishUrl, finishInit] = fetchMock.mock.calls[1] as [string, RequestInit];
     expect(finishUrl).toBe("http://127.0.0.1:1/local/hosted-link/finish");
     expect(finishInit.method).toBe("POST");
@@ -194,5 +194,51 @@ describe("watchLink stop", () => {
     answer("signed_out");
     await vi.advanceTimersByTimeAsync(0);
     expect(onLost).not.toHaveBeenCalled();
+  });
+});
+
+describe("HostedLinkClient email sign-in", () => {
+  it("posts the email and the code, with empty second factors by default", async () => {
+    const fetchMock = vi.fn(async (..._args: unknown[]) => new Response(JSON.stringify({ linked: true }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new HostedLinkClient("http://127.0.0.1:1", "s");
+
+    expect(await client.emailStart("dana@example.test")).toEqual({ ok: true });
+    expect(await client.emailVerify({ email: "dana@example.test", code: "424242" })).toEqual({ ok: true });
+
+    const [startUrl, startInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(startUrl).toBe("http://127.0.0.1:1/local/hosted-link/email/start");
+    expect(JSON.parse(startInit.body as string)).toEqual({ email: "dana@example.test" });
+    const [verifyUrl, verifyInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(verifyUrl).toBe("http://127.0.0.1:1/local/hosted-link/email/verify");
+    expect(JSON.parse(verifyInit.body as string)).toEqual({ email: "dana@example.test", code: "424242", totp_code: "", recovery_code: "" });
+  });
+
+  it("returns the error code the page maps to its text", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ code: "desktop.two_factor_required" }), { status: 400 })));
+    expect(await new HostedLinkClient("http://127.0.0.1:1", "s").emailVerify({ email: "a@b.c", code: "1" })).toEqual({
+      ok: false,
+      code: "desktop.two_factor_required",
+    });
+  });
+
+  it("reports a network error as unreachable", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("fetch failed"); }));
+    expect(await new HostedLinkClient("http://127.0.0.1:1", "s").emailStart("a@b.c")).toEqual({ ok: false, code: "hosted_link.unreachable" });
+  });
+});
+
+describe("parseEmailVerify", () => {
+  it("keeps well-formed values and refuses the wrong types or sizes", () => {
+    expect(parseEmailVerify({ email: "a@b.c", code: "424242", totpCode: "123456" })).toEqual({
+      email: "a@b.c",
+      code: "424242",
+      totpCode: "123456",
+      recoveryCode: undefined,
+    });
+    expect(parseEmailVerify({ email: "a@b.c", code: 424242 })).toBeNull();
+    expect(parseEmailVerify({ email: "a@b.c", code: "1".repeat(13) })).toBeNull();
+    expect(parseEmailVerify({ email: "a@b.c", code: "1", recoveryCode: 5 })).toBeNull();
+    expect(parseEmailVerify(null)).toBeNull();
   });
 });

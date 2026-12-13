@@ -115,16 +115,15 @@ L'impostazione **Esegui il proponente sulla mia CLI** controlla dove viene esegu
 
 ## Collegare l'app al tuo account Skynet
 
-Puoi usare l'app senza un account. Per farlo, fai clic su **Use without signing in**. Per sincronizzare con il tuo account ospitato, collega l'app.
+Per usare l'app ti serve un account Skynet. Quando accedi, l'app collega questo Mac al tuo account.
 
-### Collegare questo Mac
+### Accedere su questo Mac
 
-1. Al passaggio **Sign in to Skynet**, l'app apre la pagina **Link a Mac** nel tuo browser predefinito.
-2. Accedi a Skynet nel browser, se te lo chiede.
-3. Controlla l'elenco sotto **Una volta collegato, questo Mac potrà:**.
-4. Fai clic su **Collega questo Mac**. La pagina mostra «Ritorno all’app Mac…».
+1. Fai clic su **Get started**.
+2. Al passaggio **Sign in to Skynet**, fai clic su **Continue with Google** o **Continue with GitHub**. Si apre il tuo browser predefinito. Accedi lì e il browser ti riporta all'app.
+3. Oppure digita il tuo indirizzo email e fai clic su **Continue with email**. Digita il codice che Skynet ti invia e fai clic su **Verify code**. Se il tuo account usa un'app di autenticazione, digita anche il suo codice.
 
-Se l'accesso non riesce o lo annulli, l'app mostra **Try again** e **Use without signing in**.
+Se l'accesso non riesce, l'app mostra l'errore. Riprova.
 
 Una volta collegato, il Mac può:
 
@@ -150,7 +149,7 @@ Dopo il timeout di inattività o la durata massima, collega di nuovo il Mac.
 
 ### Stato del collegamento
 
-L'app mostra uno di questi stati: **Modalità locale**, **Collegato a questo Mac**, **Accedi per sincronizzare** o **Collegato (offline)**.
+L'app mostra uno di questi stati: **Modalità locale**, **Accesso effettuato su questo Mac**, **Accedi per sincronizzare** o **Accesso effettuato (offline)**.
 
 ## Servizi e dati locali
 

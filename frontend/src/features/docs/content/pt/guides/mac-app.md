@@ -115,16 +115,15 @@ A configuração **Executar o proponente na minha CLI** controla onde o agente p
 
 ## Vincular à sua conta Skynet
 
-Você pode usar o app sem uma conta. Para isso, clique em **Use without signing in**. Para sincronizar com a sua conta hospedada, vincule o app.
+Você precisa de uma conta Skynet para usar o app. Quando você entra, o app vincula este Mac à sua conta.
 
-### Vincular este Mac
+### Entrar neste Mac
 
-1. Na etapa **Sign in to Skynet**, o app abre a página **Link a Mac** no seu navegador padrão.
-2. Entre no Skynet pelo navegador, se ele pedir.
-3. Confira a lista em **Depois de vinculado, este Mac poderá:**.
-4. Clique em **Vincular este Mac**. A página mostra "Voltando ao app do Mac…".
+1. Clique em **Get started**.
+2. Na etapa **Sign in to Skynet**, clique em **Continue with Google** ou **Continue with GitHub**. Seu navegador padrão abre. Entre por lá, e o navegador leva você de volta ao app.
+3. Ou digite seu endereço de e-mail e clique em **Continue with email**. Digite o código que o Skynet envia para você e clique em **Verify code**. Se a sua conta usa um app autenticador, digite o código dele também.
 
-Se o login falhar ou você cancelar, o app mostra **Try again** e **Use without signing in**.
+Se o login falhar, o app mostra o erro. Tente de novo.
 
 Quando vinculado, o Mac pode:
 
@@ -150,7 +149,7 @@ Depois do tempo limite de inatividade ou da idade máxima, vincule o Mac de novo
 
 ### Status do vínculo
 
-O app mostra um destes estados: **Modo local**, **Vinculado a este Mac**, **Entre para sincronizar** ou **Vinculado (offline)**.
+O app mostra um destes estados: **Modo local**, **Sessão iniciada neste Mac**, **Entre para sincronizar** ou **Sessão iniciada (offline)**.
 
 ## Serviços e dados locais
 

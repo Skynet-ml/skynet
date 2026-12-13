@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 import json
 from types import SimpleNamespace
 
@@ -18,7 +17,6 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.pool import StaticPool
 
 from ...config import settings
-from ...i18n_en import t_en
 from ...local import hosted_link, hosted_proxy
 from ...local.tests.fake_hosted import API_ORIGIN, APP_ORIGIN, FakeHosted
 from ...storage.models import UserConnectorModel
@@ -148,7 +146,7 @@ def client(engine: Engine) -> TestClient:
 
 
 def _link(client: TestClient, hosted: FakeHosted) -> None:
-    """Run start, consent and callback through the routes.
+    """Run start, the hosted sign-in and finish through the routes.
 
     Args:
         client: The test client.
@@ -156,9 +154,8 @@ def _link(client: TestClient, hosted: FakeHosted) -> None:
     """
     url = client.post("/local/hosted-link/start", json={"device_name": "Test Mac"}).json()["authorize_url"]
     _redirect, code, state = hosted.authorize(url)
-    response = client.get("/local/hosted-link/callback", params={"code": code, "state": state})
+    response = client.post("/local/hosted-link/finish", json={"code": code, "state": state})
     assert response.status_code == 200
-    assert html.escape(t_en("hosted_link.page_linked_title")) in response.text
 
 
 def test_proxy_is_hidden_outside_local_mode(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

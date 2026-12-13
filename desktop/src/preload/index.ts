@@ -12,7 +12,10 @@ if (window.location.protocol === "file:") {
     fit: (height: number) => ipcRenderer.invoke("onboarding:fit", height),
     openLogs: () => ipcRenderer.invoke("onboarding:open-logs"),
     copyLogs: () => ipcRenderer.invoke("onboarding:copy-logs"),
-    signIn: () => ipcRenderer.invoke("onboarding:sign-in"),
+    signIn: (provider?: "google" | "github") => ipcRenderer.invoke("onboarding:sign-in", provider),
+    emailStart: (email: string) => ipcRenderer.invoke("onboarding:email-start", email),
+    emailVerify: (input: { email: string; code: string; totpCode?: string; recoveryCode?: string }) =>
+      ipcRenderer.invoke("onboarding:email-verify", input),
     onState: (listener: (state: unknown) => void) => {
       const handler = (_event: IpcRendererEvent, state: unknown) => listener(state);
       ipcRenderer.on("onboarding:state", handler);
@@ -26,6 +29,7 @@ if (window.location.protocol === "file:") {
     contextBridge.exposeInMainWorld("skynetDesktop", {
       pickFolder: (): Promise<string | null> => ipcRenderer.invoke("folders:pick"),
       createFolder: (name: string): Promise<string | null> => ipcRenderer.invoke("folders:create", name),
+      signedOut: (): Promise<void> => ipcRenderer.invoke("account:signed-out"),
     });
   }
   // The web app marks its dark theme with a "dark" class on <html>. The main
