@@ -231,6 +231,7 @@ export function ChatTranscript({
               editable={!streaming}
               onEdit={() => pair.user && startEdit(pair.user.index, pair.user.msg.content)}
               onFork={onFork && (() => pair.user && onFork(pair.user.index))}
+              createdAt={pair.user.msg.createdAt}
             />
           ) : (
             <UserBubble

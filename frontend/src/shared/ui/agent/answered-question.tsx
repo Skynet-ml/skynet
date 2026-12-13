@@ -4,7 +4,9 @@ import { PencilSimple } from "@/shared/ui/icons";
 import { cn } from "@/shared/lib/utils";
 import { msg } from "@/shared/lib/messages";
 import { Button } from "@/shared/ui/primitives/button";
+import { CopyButton } from "@/shared/ui/copy-button";
 import { ForkButton } from "./fork-button";
+import { MessageTime } from "./message-actions";
 
 /**
  * Show the confirmed choice in place of the user's bubble in the transcript.
@@ -15,6 +17,7 @@ import { ForkButton } from "./fork-button";
  *   onEdit: Edit and resend the answer, as on the user's bubble.
  *   editable: False while the agent streams.
  *   onFork: Start a new chat from before this answer; no button without it.
+ *   createdAt: When the user sent the answer, shown on hover.
  */
 export function AnsweredQuestion({
   question,
@@ -22,12 +25,14 @@ export function AnsweredQuestion({
   onEdit,
   editable = true,
   onFork,
+  createdAt,
 }: {
   question: string;
   answer: string;
   onEdit?: () => void;
   editable?: boolean;
   onFork?: () => void;
+  createdAt?: number;
 }) {
   return (
     <div className="flex flex-col items-end gap-1.5 group/user">
@@ -56,27 +61,32 @@ export function AnsweredQuestion({
           </span>
         </dd>
       </dl>
-      {((editable && onEdit) || onFork) && (
-        <div
-          className={cn(
-            "flex items-center gap-0.5 -me-1",
-            "opacity-0 group-hover/user:opacity-100 has-[:focus-visible]:opacity-100 transition-opacity",
-            "any-pointer-coarse:opacity-100",
-          )}
-        >
-          {editable && onEdit && (
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              onClick={onEdit}
-              aria-label={msg("shared.agent.edit_and_resend")}
-            >
-              <PencilSimple className="size-3.5" />
-            </Button>
-          )}
-          {onFork && <ForkButton onFork={onFork} />}
-        </div>
-      )}
+      <div
+        className={cn(
+          "flex items-center gap-0.5 -me-1",
+          "opacity-0 group-hover/user:opacity-100 has-[:focus-visible]:opacity-100 transition-opacity",
+          "any-pointer-coarse:opacity-100",
+        )}
+      >
+        <CopyButton
+          text={answer}
+          ariaLabel={msg("shared.agent.copy")}
+          copiedAriaLabel={msg("shared.agent.copied")}
+          autoTooltip
+        />
+        {editable && onEdit && (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            onClick={onEdit}
+            aria-label={msg("shared.agent.edit_and_resend")}
+          >
+            <PencilSimple className="size-3.5" />
+          </Button>
+        )}
+        {onFork && <ForkButton onFork={onFork} />}
+        <MessageTime createdAt={createdAt} />
+      </div>
     </div>
   );
 }
