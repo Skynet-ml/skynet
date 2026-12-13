@@ -94,6 +94,32 @@ void describe("BlackboxConfigCard proposer rows", () => {
   });
 });
 
+void describe("BlackboxConfigCard split row", () => {
+  // As for the proposer rows: start SummaryTabs on the Data tab.
+  function renderDataTab(payload: Record<string, unknown>): string {
+    const react = require("react") as { useState: typeof React.useState };
+    const useState = react.useState;
+    react.useState = ((initial: unknown) =>
+      useState(initial === "general" ? "data" : initial)) as typeof React.useState;
+    try {
+      return render(payload);
+    } finally {
+      react.useState = useState;
+    }
+  }
+
+  void it("shows the split a new run stores as split, and an old run's split_fractions (SKY-1196)", () => {
+    const fromSplit = renderDataTab({ split: { train: 0.5, val: 0.3, test: 0.2 } });
+    assert.match(fromSplit, /width:50%/);
+    assert.match(fromSplit, /width:30%/);
+    const fromOld = renderDataTab({ split_fractions: { train: 0.6, val: 0.2, test: 0.2 } });
+    assert.match(fromOld, /width:60%/);
+    const trainOnly = renderDataTab({ split: { train: 1, val: 0, test: 0 } });
+    assert.match(trainOnly, /optimization\.blackbox\.config\.split_all/);
+    assert.doesNotMatch(renderDataTab({}), /optimization\.blackbox\.config\.split/);
+  });
+});
+
 void describe("runProposerHarness", () => {
   const staged = {
     kind: "repo",

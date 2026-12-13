@@ -8,6 +8,7 @@ constants live in :mod:`core.models.constants`.
 
 from __future__ import annotations
 
+import math
 from enum import StrEnum
 from typing import Any, Literal, get_args
 
@@ -133,16 +134,19 @@ class SplitFractions(BaseModel):
 
     @model_validator(mode="after")
     def _validate(self) -> SplitFractions:
-        """Reject negative fractions or fractions that do not sum to 1.0.
+        """Reject negative or non-finite fractions, or fractions that do not sum to 1.0.
 
         Returns:
             The validated fractions instance.
 
         Raises:
-            ValueError: When any fraction is negative, or when ``train``,
-                ``val`` and ``test`` do not sum to 1.0.
+            ValueError: When any fraction is negative, NaN or infinite, or
+                when ``train``, ``val`` and ``test`` do not sum to 1.0.
         """
         parts = [self.train, self.val, self.test]
+        # NaN fails every comparison, so the sum check alone would let it through (SKY-1196).
+        if any(not math.isfinite(part) for part in parts):
+            raise ValueError("Split fractions must be finite numbers.")
         if any(part < 0 for part in parts):
             raise ValueError("Split fractions must be non-negative.")
         total = sum(parts)

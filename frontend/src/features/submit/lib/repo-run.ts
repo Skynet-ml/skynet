@@ -12,6 +12,7 @@ import type { MessageKey } from "@/shared/lib/generated/ui-catalog";
 import { secretHostMatches } from "@/shared/lib/secret-hosts";
 import type { BlackboxEngineId, BlackboxRunRequest, BlackboxScorer, ModelConfig } from "@/shared/types/api";
 import type { HardeningJob, HardeningStatus } from "@/shared/types/hardening";
+import { normalizedSplit } from "./inputs-mode";
 import { prepareModelConfig } from "./model-config";
 import { runModels, scanMetricDeclarations, scanMetricModel, storedMetricModel } from "./run-floor";
 import {
@@ -569,6 +570,9 @@ export function repoRunRequest(
         input_fields: inputs.inputFields,
         expected_field: inputs.expectedField,
       }),
+    // The split the user or the setup agent chose; without it the server splits 70/15/15.
+    // Only pairs mode shows and checks the split, so single mode never sends it.
+    ...(task.needsData && inputs.mode === "pairs" && { split: normalizedSplit(inputs.split) }),
     budget,
     // A local folder never leaves this computer. It names no provider, so the
     // local server runs it in the box it is set to use (SKY-878).

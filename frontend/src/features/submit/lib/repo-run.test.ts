@@ -1043,3 +1043,25 @@ test("a clash that the .env got after the preview stops the run with its name (S
     (err: unknown) => err instanceof UndecidedEnvClashesError && err.names.join() === "LATE",
   );
 });
+
+test("a repository run sends the chosen split only when it needs data (SKY-1196)", () => {
+  const state = repoState();
+  state.inputs.cases = [{ input: { url: "/" } }];
+  state.inputs.mode = "pairs";
+  state.inputs.split = { train: 1, val: 0, test: 0 };
+  assert.equal(repoRunRequest(state, options)?.split, undefined);
+  state.task.needsData = true;
+  assert.deepEqual(repoRunRequest(state, options)?.split, { train: 1, val: 0, test: 0 });
+  state.inputs.split = { train: 0.7, val: 0.15, test: 0.149 };
+  const sent = repoRunRequest(state, options)?.split;
+  assert.ok(sent && Math.abs(sent.train + sent.val + sent.test - 1) < 1e-12);
+});
+
+test("single mode sends no split, as it neither shows nor checks one (SKY-1196)", () => {
+  const state = repoState();
+  state.task.needsData = true;
+  state.inputs.cases = [{ input: { url: "/" } }];
+  state.inputs.split = { train: 0, val: 0, test: 0 };
+  assert.equal(state.inputs.mode, "single");
+  assert.equal(repoRunRequest(state, options)?.split, undefined);
+});

@@ -8,6 +8,7 @@ import type {
   TaskSlice,
   WorkspaceSlice,
 } from "./wizard-v2";
+import { normalizedSplit } from "./inputs-mode";
 import { scanMetricDeclarations, scanMetricModel, storedMetricModel } from "./run-floor";
 
 /**
@@ -191,9 +192,18 @@ function cloneLegacyBlackbox(payload: ClonePayload): Omit<CloneSlices, "meta"> {
       ? text(payload.target.repo.draft_base)
       : undefined;
   if (base) workspace.filesBase = base;
+  const split = isRecord(payload.split) ? payload.split : null;
   return {
     task,
-    inputs: { mode: "single" },
+    inputs: {
+      mode: "single",
+      ...(split &&
+        typeof split.train === "number" &&
+        typeof split.val === "number" &&
+        typeof split.test === "number" && {
+          split: normalizedSplit({ train: split.train, val: split.val, test: split.test }),
+        }),
+    },
     // Stored payloads may be dumped by alias or by field name.
     optimizer: {
       taskModel: modelConfig(payload.task_model_config ?? payload.task_model_settings),

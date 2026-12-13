@@ -2538,3 +2538,15 @@ def test_a_judge_session_runs_setup_in_the_image_with_the_setup_packages(
         assert gateway.runtime.charges == []
         assert [(staged.box_sources, staged.box_user_images) for staged in bound] == [({}, {})] * 2
         assert runtime.checks == []
+
+
+def test_a_train_only_split_searches_and_scores_every_case() -> None:
+    """A session with a train-only split holds nothing out; the default split holds cases out (SKY-1196)."""
+    cases = [{"i": i} for i in range(10)]
+    train_only = {"train": 1.0, "val": 0.0, "test": 0.0}
+
+    assert [case for _, case in repo_judge._search_cases(cases, 3, train_only)] == cases
+    assert repo_judge._final_cases(cases, 3, train_only) == (cases, False)
+    held_out, is_held_out = repo_judge._final_cases(cases, 3, None)
+    assert is_held_out is True
+    assert len(held_out) == 1

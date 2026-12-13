@@ -16,6 +16,7 @@ from sqlalchemy.pool import StaticPool
 from core.exceptions import AppError
 from core.i18n_en import t_en
 from core.i18n_keys import I18nKey
+from core.models.common import SplitFractions
 
 from ...storage.models import Base
 from ...storage.remote import RemoteDBJobStore
@@ -324,6 +325,49 @@ def test_validate_warns_when_too_few_cases_are_held_out(datasets_client: TestCli
     assert enough["warnings"] == []
 
 
+def test_validate_accepts_a_train_only_split_with_a_warning(datasets_client: TestClient) -> None:
+    """A train-only split sums to 1.0, so it is valid; it only warns that nothing is held out (SKY-1196)."""
+    fractions = {"train": 1.0, "val": 0.0, "test": 0.0}
+    body = datasets_client.post("/datasets/validate", json={"row_count": 100, "fractions": fractions}).json()
+    assert body["valid"] is True
+    assert body["errors"] == []
+    assert len(body["warnings"]) == 1
+    assert "0 validation and 0 test rows" in body["warnings"][0]
+
+
+@pytest.mark.parametrize(
+    ("row_count", "fractions", "warning"),
+    [
+        (6, {"train": 0.7, "val": 0.15, "test": 0.15}, None),
+        (5, {"train": 0.7, "val": 0.15, "test": 0.15}, None),
+        (3, {"train": 0.7, "val": 0.15, "test": 0.15}, "Fewer than 5 cases"),
+        (3, {"train": 1.0, "val": 0.0, "test": 0.0}, "Fewer than 5 cases"),
+        (20, {"train": 1.0, "val": 0.0, "test": 0.0}, "0 validation and 0 test rows"),
+        (20, {"train": 0.0, "val": 1.0, "test": 0.0}, "0 validation and 0 test rows"),
+        (20, {"train": 0.0, "val": 0.0, "test": 1.0}, "0 validation and 0 test rows"),
+        (20, {"train": 0.0, "val": 0.5, "test": 0.5}, None),
+    ],
+)
+def test_validate_warns_from_the_runs_own_counts(
+    datasets_client: TestClient, row_count: int, fractions: dict[str, float], warning: str | None
+) -> None:
+    """The held-out warning follows the run's split counts, which give each non-zero fraction a row.
+
+    Args:
+        datasets_client: Client for the datasets router.
+        row_count: Rows the request names.
+        fractions: The train/val/test fractions the request names.
+        warning: Text of the one expected warning, or None for no warning.
+    """
+    body = datasets_client.post("/datasets/validate", json={"row_count": row_count, "fractions": fractions}).json()
+    assert body["valid"] is True
+    if warning is None:
+        assert body["warnings"] == []
+    else:
+        assert len(body["warnings"]) == 1
+        assert warning in body["warnings"][0]
+
+
 def test_rows_for_agent_returns_three_cut_rows_of_the_staged_dataset(
     staged_client: tuple[TestClient, FakeJobStore],
 ) -> None:
@@ -519,3 +563,27 @@ def test_rows_for_agent_never_reads_the_library_when_a_staged_id_is_set(
     no_rows = alice.get("/datasets/rows-for-agent", params={"source_dataset_id": dataset_id})
     assert no_rows.status_code == 404
     assert no_rows.json()["detail"] == t_en("dataset.library.not_found")
+
+
+def test_validate_rejects_a_row_count_above_the_cap(datasets_client: TestClient) -> None:
+    """A huge row count is refused before the split arithmetic runs (SKY-1196).
+
+    Args:
+        datasets_client: Client for the datasets router.
+    """
+    fractions = {"train": 0.7, "val": 0.15, "test": 0.15}
+    resp = datasets_client.post("/datasets/validate", json={"row_count": 10**300, "fractions": fractions})
+    assert resp.status_code == 422
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_split_fractions_reject_a_non_finite_part(bad: float) -> None:
+    """NaN fails every comparison, so the validator refuses non-finite parts by name (SKY-1196).
+
+    Args:
+        bad: The non-finite value put in each fraction in turn.
+    """
+    for part in ("train", "val", "test"):
+        fractions = {"train": 0.0, "val": 0.0, "test": 0.0} | {part: bad}
+        with pytest.raises(ValueError, match="finite"):
+            SplitFractions(**fractions)

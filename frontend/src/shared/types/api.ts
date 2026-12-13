@@ -512,6 +512,8 @@ export interface BlackboxRunRequest {
   input_fields?: string[];
   expected_field?: string | null;
   seed?: number | null;
+  // Train/validation/test fractions summing to 1; train only is valid. Unset keeps 70/15/15.
+  split?: SplitFractions | null;
   budget: BlackboxBudget;
   strategy: BlackboxStrategy;
   proposer_runtime?: BlackboxProposerRuntime;

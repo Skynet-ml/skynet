@@ -220,6 +220,54 @@ def test_invalid_values_rejected(wizard_client: TestClient, body: dict) -> None:
 
 
 @pytest.mark.parametrize(
+    ("split", "expected"),
+    [
+        ({"train": 1.0}, {"train": 1.0, "val": 0.0, "test": 0.0}),
+        ({"val": 1.0}, {"train": 0.0, "val": 1.0, "test": 0.0}),
+        ({"train": 0.8, "test": 0.2}, {"train": 0.8, "val": 0.0, "test": 0.2}),
+    ],
+)
+def test_partial_split_counts_missing_keys_as_zero(wizard_client: TestClient, split: dict, expected: dict) -> None:
+    """A partial split takes 0 for each missing key, not the 70/15/15 default (SKY-1196).
+
+    Args:
+        wizard_client: The wizard test client.
+        split: The partial split the caller sends.
+        expected: The full split the patch echoes.
+    """
+    resp = wizard_client.post("/wizard/update", json={"split_fractions": split})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["wizard_state"]["split_fractions"] == expected
+
+
+@pytest.mark.parametrize("value", ["NaN", "inf", "-inf"])
+@pytest.mark.parametrize("part", ["train", "val", "test"])
+def test_non_finite_split_fraction_is_rejected(wizard_client: TestClient, part: str, value: str) -> None:
+    """A NaN or infinite split part is 422, not a stored split (SKY-1196).
+
+    Args:
+        wizard_client: The wizard test client.
+        part: The split part that gets the non-finite value.
+        value: A string that ``float()`` turns into NaN or infinity.
+    """
+    split: dict[str, object] = {"train": 1.0, "val": 0, "test": 0}
+    split[part] = value
+
+    resp = wizard_client.post("/wizard/update", json={"split_fractions": split})
+
+    assert resp.status_code == 422, resp.text
+    assert "split_fractions" in resp.text
+
+
+def test_partial_split_that_does_not_sum_to_one_is_rejected(wizard_client: TestClient) -> None:
+    """A partial split whose given keys sum to less than 1.0 is 422: nothing fills the gap."""
+    resp = wizard_client.post("/wizard/update", json={"split_fractions": {"train": 0.7}})
+
+    assert resp.status_code == 422
+
+
+@pytest.mark.parametrize(
     "legacy_key",
     ["job_type", "module_name", "column_roles", "blackbox_objective", "signature_code", "generation_models"],
 )
