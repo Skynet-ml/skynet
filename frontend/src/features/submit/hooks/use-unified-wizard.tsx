@@ -1411,10 +1411,13 @@ export function WizardV2Provider({
   // One turn's tool results can land in one render: every write since the
   // last applied pulse counts, not only the latest.
   const appliedPulseRef = useRef(agentPulseTick);
+  // State, not the ref: the agent's move waits for the render that holds the write.
+  const [appliedPulse, setAppliedPulse] = useState(agentPulseTick);
   useAgentPulse(agentPulseTick, () => {
     const shared = wizardCtx?.state;
     const keys = pulseKeysAfter(wizardCtx?.agentPulseLog ?? [], appliedPulseRef.current);
     appliedPulseRef.current = agentPulseTick;
+    setAppliedPulse(agentPulseTick);
     if (!shared || keys.length === 0) return;
     editedRef.current = true;
     noteAgentWrite();
@@ -1696,6 +1699,7 @@ export function WizardV2Provider({
     optimizerCatalog: exposedCatalog,
     optimizerCatalogLoading,
     runBlockedReason,
+    appliedPulse,
     repoCheck,
     metricCommand,
     proposerCommand,

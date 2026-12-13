@@ -15,6 +15,7 @@ pick). Users can point it at an internal gateway via
 from __future__ import annotations
 
 import logging
+import re
 
 import dspy
 import jiter
@@ -97,7 +98,16 @@ def _format_agent_error(exc: BaseException) -> str:
         return text
     if "Cannot connect to host" in text or "nodename nor servname" in text:
         return "Can't reach the model provider. Check your network and try again."
+    provider_text = _PROVIDER_ERROR_PREFIX.sub("", text, count=1).strip()
+    if provider_text and provider_text != text:
+        return provider_text
     return f"{name}: {text}" if name not in text else text
+
+
+# dspy and litellm wrap a provider refusal as "[model] litellm.X: X:
+# Litellm_proxyException - <provider text>". Only the provider text helps the
+# user, for example a subscription's "You've hit your weekly limit".
+_PROVIDER_ERROR_PREFIX = re.compile(r"^(?:\[[^\]]*\]\s*)?(?:litellm\.\w+:\s*)?(?:\w+:\s*)?\w+Exception\s+-\s+")
 
 
 # Provider phrasings for a prompt that overflowed the model's context window;

@@ -546,8 +546,9 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
       forward: agentForward,
       goToScreen,
       goForwardTo,
+      pulse: w.appliedPulse,
     });
-  }, [visibleScreen, agentForward, goToScreen, goForwardTo, setScreenNavigator]);
+  }, [visibleScreen, agentForward, goToScreen, goForwardTo, w.appliedPulse, setScreenNavigator]);
   // A layout cleanup: a new frame (an account switch remounts it) registers in
   // layout effects, and this old frame's nulls must land before them.
   useLayoutEffect(
