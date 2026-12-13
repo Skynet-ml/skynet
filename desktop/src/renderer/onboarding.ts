@@ -447,6 +447,8 @@ async function sendCode(email: string, resend = false): Promise<void> {
 }
 
 async function verifyCode(email: string, code: string, second?: { value: string; recovery: boolean }): Promise<void> {
+  // The local route refuses a code under 6 characters with a bare 422, which would show the general error.
+  if (code.length < 6) return emailFailed("desktop.invalid_code");
   emailBusy = true;
   emailError = null;
   emailNote = "";
@@ -613,7 +615,7 @@ function signInCard(state: State): Node[] {
         emailForm(
           step.recovery
             ? { type: "text", placeholder: t("signin.recovery_placeholder"), autocomplete: "off", value: "", maxLength: 64 }
-            : { type: "text", placeholder: t("signin.totp_placeholder"), autocomplete: "one-time-code", value: "", inputMode: "numeric", maxLength: 16 },
+            : { type: "text", placeholder: t("signin.totp_placeholder"), autocomplete: "one-time-code", value: "", inputMode: "numeric", maxLength: 12 },
           t("signin.code_verify"),
           (value) => void verifyCode(step.email, step.code, { value, recovery: step.recovery }),
         ),

@@ -238,6 +238,7 @@ describe("parseEmailVerify", () => {
     });
     expect(parseEmailVerify({ email: "a@b.c", code: 424242 })).toBeNull();
     expect(parseEmailVerify({ email: "a@b.c", code: "1".repeat(13) })).toBeNull();
+    expect(parseEmailVerify({ email: "a@b.c", code: "424242", totpCode: "1".repeat(13) })).toBeNull();
     expect(parseEmailVerify({ email: "a@b.c", code: "1", recoveryCode: 5 })).toBeNull();
     expect(parseEmailVerify(null)).toBeNull();
   });

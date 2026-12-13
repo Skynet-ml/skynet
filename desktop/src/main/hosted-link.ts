@@ -34,7 +34,7 @@ export function parseEmailVerify(input: unknown): EmailVerify | null {
   if (typeof input !== "object" || input === null) return null;
   const { email, code, totpCode, recoveryCode } = input as Record<string, unknown>;
   const text = (value: unknown, max: number) => typeof value === "string" && value.length <= max;
-  if (!text(email, 320) || !text(code, 12) || (totpCode !== undefined && !text(totpCode, 16))) return null;
+  if (!text(email, 320) || !text(code, 12) || (totpCode !== undefined && !text(totpCode, 12))) return null;
   if (recoveryCode !== undefined && !text(recoveryCode, 64)) return null;
   return {
     email: email as string,
