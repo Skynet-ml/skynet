@@ -707,8 +707,8 @@ class EmailVerificationCodeModel(Base):
     per-email ceiling the code locks until ``expires_at`` (SKY-1195).
     ``sent_at`` backs a per-account resend cooldown, since the resend route is
     unauthenticated and would otherwise be a mail-bomb oracle. Kept separate
-    from the sign-in and reset code tables so a pending confirmation never
-    collides with either.
+    from the two-factor and reset code tables so a pending code never collides
+    with either.
     """
 
     __tablename__ = "email_verification_codes"
