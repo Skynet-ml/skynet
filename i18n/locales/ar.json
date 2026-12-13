@@ -437,6 +437,7 @@
     "hosted_link.page_open_app": "فتح {term.appName}",
     "hosted_link.page_failed_title": "جهاز Mac هذا غير مرتبط",
     "hosted_link.linked_unknown_account": "حسابك",
+    "local.disk_full": "القرص ممتلئ. أفرِغ بعض المساحة على جهاز Mac وحاول مرة أخرى.",
     "local.not_available": "هذه الميزة متاحة فقط في تطبيق {term.appName} لنظام Mac.",
     "local.folder_not_picked": "لا يقرأ {term.appName} إلا مجلدًا اخترته في التطبيق. اختر المجلد مرة أخرى.",
     "models.subscription_local_only": "نماذج الاشتراك ومقترحات CLI على الجهاز تعمل فقط في تطبيق {term.appName} لنظام Mac.",

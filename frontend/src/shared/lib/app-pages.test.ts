@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
-import { APP_PAGES } from "./app-pages.ts";
+import { APP_PAGES, searchablePages } from "./app-pages.ts";
 
 const appRoot = path.join(process.cwd(), "src", "app");
 const enCatalog = JSON.parse(
@@ -61,4 +61,16 @@ test("downloads follows Storage before the legal pages in global search", () => 
   const storage = ids.indexOf("storage");
   assert.ok(storage >= 0);
   assert.deepEqual(ids.slice(storage, storage + 4), ["storage", "download", "terms", "privacy"]);
+});
+
+test("the Mac app search hides Storage only for the Mac's own data, hosted search lists every page", () => {
+  const localIds = searchablePages(true, false).map((page) => page.id);
+  assert.ok(!localIds.includes("download"));
+  assert.ok(!localIds.includes("storage"));
+  assert.equal(localIds.length, APP_PAGES.length - 2);
+  const webIds = searchablePages(true, true).map((page) => page.id);
+  assert.ok(!webIds.includes("download"));
+  assert.ok(webIds.includes("storage"));
+  assert.equal(webIds.length, APP_PAGES.length - 1);
+  assert.deepEqual(searchablePages(false, false), APP_PAGES);
 });
