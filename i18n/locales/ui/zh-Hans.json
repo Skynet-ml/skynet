@@ -40,6 +40,8 @@
   "submit.v2.inputs.issue.split_sum": "划分比例之和必须为 1。",
   "submit.v2.inputs.single.preview_label": "输入",
   "submit.v2.inputs.source.clear": "清除",
+  "submit.v2.inputs.preview.first_rows": "{count, plural, other {前 # 行}}",
+  "submit.v2.inputs.staged_error": "助手准备的数据集未能加载。请重新上传，或从库中选择一个。",
   "submit.v2.inputs.source.library": "从库中选择",
   "submit.v2.inputs.source.loaded": "{rows} 行 · {cols} 列",
   "submit.v2.inputs.source.title": "数据",

@@ -112,3 +112,17 @@ test("a contract that names a metric command passes the Metric step with no wiza
     "submit.v2.metric.issue.metric_code",
   );
 });
+
+test("a library reference with rows counts as data for the Inputs step (SKY-1197)", () => {
+  const ready = readyState("standard");
+  const reference = {
+    ...ready,
+    task: { ...ready.task, needsData: true },
+    inputs: { ...ready.inputs, cases: [], sourceDatasetId: "ds-1", columns: ["q", "answer"], rowCount: 40 },
+  };
+  assert.equal(computeStepIssue(reference, "inputs", null), null);
+  const empty = { ...reference, inputs: { ...reference.inputs, rowCount: 0 } };
+  assert.notEqual(computeStepIssue(empty, "inputs", null), null);
+  const pair = { ...reference, inputs: { ...reference.inputs, rowCount: 1 } };
+  assert.equal(computeStepIssue(pair, "inputs", null), "submit.v2.inputs.issue.pairs_need_two");
+});

@@ -40,6 +40,8 @@
   "submit.v2.inputs.issue.split_sum": "جمع تقسیم باید ۱ باشد.",
   "submit.v2.inputs.single.preview_label": "ورودی",
   "submit.v2.inputs.source.clear": "پاک کردن",
+  "submit.v2.inputs.preview.first_rows": "{count, plural, one {ردیف نخست} other {# ردیف نخست}}",
+  "submit.v2.inputs.staged_error": "مجموعه‌دادهٔ آماده‌شده توسط دستیار بارگذاری نشد. آن را دوباره بارگذاری کنید یا یکی را از کتابخانه انتخاب کنید.",
   "submit.v2.inputs.source.library": "انتخاب از کتابخانه",
   "submit.v2.inputs.source.loaded": "{rows} ردیف · {cols} ستون",
   "submit.v2.inputs.source.title": "داده",

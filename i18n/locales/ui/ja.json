@@ -40,6 +40,8 @@
   "submit.v2.inputs.issue.split_sum": "分割の合計は 1 にする必要があります。",
   "submit.v2.inputs.single.preview_label": "入力",
   "submit.v2.inputs.source.clear": "クリア",
+  "submit.v2.inputs.preview.first_rows": "{count, plural, other {最初の # 行}}",
+  "submit.v2.inputs.staged_error": "アシスタントが用意したデータセットを読み込めませんでした。もう一度アップロードするか、ライブラリから選んでください。",
   "submit.v2.inputs.source.library": "ライブラリから選択",
   "submit.v2.inputs.source.loaded": "{rows} 行 · {cols} 列",
   "submit.v2.inputs.source.title": "データ",

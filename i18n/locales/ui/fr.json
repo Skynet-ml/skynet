@@ -40,6 +40,8 @@
   "submit.v2.inputs.issue.split_sum": "La répartition doit totaliser 1.",
   "submit.v2.inputs.single.preview_label": "L'entrée",
   "submit.v2.inputs.source.clear": "Effacer",
+  "submit.v2.inputs.preview.first_rows": "{count, plural, one {Première ligne} many {# premières lignes} other {# premières lignes}}",
+  "submit.v2.inputs.staged_error": "Le jeu de données préparé par l’assistant ne s’est pas chargé. Importez-le de nouveau ou choisissez-en un dans la bibliothèque.",
   "submit.v2.inputs.source.library": "Choisir dans la bibliothèque",
   "submit.v2.inputs.source.loaded": "{rows} lignes · {cols} colonnes",
   "submit.v2.inputs.source.title": "Données",

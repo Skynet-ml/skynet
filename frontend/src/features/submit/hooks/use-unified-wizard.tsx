@@ -32,7 +32,6 @@ import {
   getOptimizationPayload,
   getOptimizerCatalog,
   getLatestHardeningJob,
-  getStagedDataset,
   checkAscentToml,
   hostedRunsAvailable,
   webPicked,
@@ -123,6 +122,7 @@ import {
   defaultModels,
   deleteWorkspaceFile,
   initialWizardV2State,
+  inputsRowCount,
   isLocalRepo,
   presetEngine,
   repoCheckRefused,
@@ -148,7 +148,7 @@ import {
 } from "../lib/wizard-v2";
 import { useAgentPulse, useChatDraft } from "./use-chat-draft";
 import { useExecutionBudget } from "./use-execution-budget";
-import { tableRows } from "./use-inputs-data";
+import { loadStagedRows, tableRows } from "./use-inputs-data";
 import {
   useModelCallHolds,
   useModelCatalog,
@@ -1530,20 +1530,15 @@ export function WizardV2Provider({
         case "staged_dataset_id": {
           const stagedId = shared.staged_dataset_id;
           if (typeof stagedId !== "string" || stagedId === state.inputs.stagedDatasetId) break;
-          getStagedDataset(stagedId)
-            .then((res) => {
-              if (!mountedRef.current || res.rows.length === 0) return;
-              const columns = res.columns.length > 0 ? res.columns : Object.keys(res.rows[0] ?? {});
-              const roles = rolesFromFields(
-                columns,
-                shared.input_fields,
-                typeof shared.expected_field === "string" ? shared.expected_field : null,
-              );
-              patchInputs(inputsFromRows(res.rows, columns, "dataset.json", stagedId, roles));
-            })
-            .catch(() => {
-              /* best effort: a failed fetch leaves the wizard's own inputs */
-            });
+          void loadStagedRows(stagedId, () => mountedRef.current).then((loaded) => {
+            if (!loaded) return;
+            const roles = rolesFromFields(
+              loaded.columns,
+              shared.input_fields,
+              typeof shared.expected_field === "string" ? shared.expected_field : null,
+            );
+            patchInputs(inputsFromRows(loaded.rows, loaded.columns, "dataset.json", stagedId, roles));
+          });
           break;
         }
       }
@@ -1597,7 +1592,7 @@ export function WizardV2Provider({
           : undefined,
       dataset_columns: inputs.columns.length > 0 ? inputs.columns : undefined,
       dataset_case_count:
-        inputs.mode === "pairs" && inputs.cases.length > 0 ? inputs.cases.length : undefined,
+        inputs.mode === "pairs" && inputsRowCount(inputs) > 0 ? inputsRowCount(inputs) : undefined,
       input_fields: inputs.inputFields.length > 0 ? inputs.inputFields : undefined,
       expected_field: inputs.expectedField ?? undefined,
       spending_floor_cents: runFloor?.floorCents,

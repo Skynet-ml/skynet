@@ -40,6 +40,8 @@
   "submit.v2.inputs.issue.split_sum": "La división debe sumar 1.",
   "submit.v2.inputs.single.preview_label": "La entrada",
   "submit.v2.inputs.source.clear": "Borrar",
+  "submit.v2.inputs.preview.first_rows": "{count, plural, one {Primera fila} many {Primeras # filas} other {Primeras # filas}}",
+  "submit.v2.inputs.staged_error": "El conjunto de datos que preparó el asistente no se cargó. Súbelo de nuevo o elige uno de la biblioteca.",
   "submit.v2.inputs.source.library": "Elegir de la biblioteca",
   "submit.v2.inputs.source.loaded": "{rows} filas · {cols} columnas",
   "submit.v2.inputs.source.title": "Datos",

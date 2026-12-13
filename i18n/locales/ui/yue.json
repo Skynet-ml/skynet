@@ -40,6 +40,8 @@
   "submit.v2.inputs.issue.split_sum": "劃分比例加埋要等於 1。",
   "submit.v2.inputs.single.preview_label": "輸入",
   "submit.v2.inputs.source.clear": "清除",
+  "submit.v2.inputs.preview.first_rows": "{count, plural, other {頭 # 行}}",
+  "submit.v2.inputs.staged_error": "助手準備嘅資料集載入唔到。請再上載一次，或者喺資料庫揀一個。",
   "submit.v2.inputs.source.library": "由資料庫揀",
   "submit.v2.inputs.source.loaded": "{rows} 行 · {cols} 欄",
   "submit.v2.inputs.source.title": "資料",

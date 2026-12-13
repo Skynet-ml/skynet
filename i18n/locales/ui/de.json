@@ -40,6 +40,8 @@
   "submit.v2.inputs.issue.split_sum": "Die Aufteilung muss insgesamt 1 ergeben.",
   "submit.v2.inputs.single.preview_label": "Die Eingabe",
   "submit.v2.inputs.source.clear": "Leeren",
+  "submit.v2.inputs.preview.first_rows": "{count, plural, one {Erste Zeile} other {Erste # Zeilen}}",
+  "submit.v2.inputs.staged_error": "Der vom Assistenten vorbereitete Datensatz wurde nicht geladen. Laden Sie ihn erneut hoch oder wählen Sie einen aus der Bibliothek.",
   "submit.v2.inputs.source.library": "Aus der Bibliothek wählen",
   "submit.v2.inputs.source.loaded": "{rows} Zeilen · {cols} Spalten",
   "submit.v2.inputs.source.title": "Daten",
