@@ -1,12 +1,16 @@
 "use client";
 
 import { Skeleton } from "@/shared/ui/skeleton";
+import DOMPurify from "dompurify";
 import * as React from "react";
 import { useReducedMotion } from "motion/react";
 
+import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import { Check } from "@/shared/ui/icons";
-import type { QuestionChoice } from "./types";
+import { Check, Warning } from "@/shared/ui/icons";
+import { Button } from "@/shared/ui/primitives/button";
+import type { AskAnswer, AskedQuestion, QuestionChoice } from "./types";
+import { answerValues, arrowStep, moveStep, pickOption, typeOther, unansweredCount } from "./types";
 
 interface QuestionChoicesProps {
   options: QuestionChoice[];
@@ -295,6 +299,368 @@ export function QuestionChoicesSkeleton({ className }: { className?: string }) {
             </span>
           </div>
         ))}
+      </div>
+    </div>
+  );
+}
+
+/** An option card's resting look, the same as a `QuestionChoices` card. */
+const CARD = cn(
+  "group flex w-full items-start gap-2.5 rounded-lg border px-3 py-2.5 text-start",
+  "transition-colors duration-100 motion-reduce:transition-none",
+  "cursor-pointer hover:border-primary-fill/50 hover:bg-primary-fill/5",
+  "focus-visible:border-primary-fill/60 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+);
+/** The number badge at a card's start. */
+const BADGE = cn(
+  "mt-px flex size-5 shrink-0 items-center justify-center rounded-md text-[11px] font-medium tabular-nums",
+  "transition-colors duration-100 motion-reduce:transition-none",
+);
+const BADGE_IDLE = "border border-border/70 bg-muted text-muted-foreground";
+
+// No tag or attribute that loads a file, runs code, styles the page or links
+// away: a preview only shows the option, inside the chat's own layout.
+const PREVIEW_FORBID_TAGS = [
+  "style", "link", "meta", "base", "img", "picture", "source", "video", "audio", "track",
+  "iframe", "object", "embed", "form", "input", "button", "textarea", "select",
+];
+const PREVIEW_FORBID_ATTR = [
+  "style", "class", "id", "src", "srcset", "href", "action", "formaction", "poster", "background", "ping",
+];
+
+/**
+ * Clean an option preview for the panel. DOMPurify already drops scripts and
+ * event handlers; this also drops styles, remote resources and links.
+ */
+function sanitizePreview(html: string): string {
+  if (!DOMPurify.isSupported) return "";
+  return DOMPurify.sanitize(html, {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: PREVIEW_FORBID_TAGS,
+    FORBID_ATTR: PREVIEW_FORBID_ATTR,
+  });
+}
+
+interface AskQuestionsProps {
+  /** Short title over the questions; may be empty. */
+  title?: string;
+  questions: AskedQuestion[];
+  /** One answer per question, owned by the caller so a typed message can carry them. */
+  answers: AskAnswer[];
+  onAnswersChange: (answers: AskAnswer[]) => void;
+  /** Send the answers; unanswered questions are empty. */
+  onSubmit: (answers: AskAnswer[]) => void;
+  /** Escape or Cancel: the user does not answer. */
+  onDecline: () => void;
+  /** Muted line under a single question. */
+  hint?: string;
+  className?: string;
+}
+
+/**
+ * The `ask_user` picker, as Claude Code's AskUserQuestion: each question's
+ * options in `QuestionChoices`'s cards, plus an "Other" row to type in.
+ * Several questions get a tab bar of their headers and a review step; a pick
+ * on a single-select question records it and moves on. One single-select
+ * question sends at the first pick, as `QuestionChoices` does.
+ */
+export function AskQuestions({
+  title,
+  questions,
+  answers,
+  onAnswersChange,
+  onSubmit,
+  onDecline,
+  hint,
+  className,
+}: AskQuestionsProps) {
+  const id = React.useId();
+  const rootRef = React.useRef<HTMLDivElement>(null);
+  const [step, setStep] = React.useState(0);
+  const [focusedOption, setFocusedOption] = React.useState<number | null>(null);
+  /** Move focus to the new step only when the user moved there from inside the picker. */
+  const focusStep = React.useRef(false);
+  const several = questions.length > 1;
+  const reviewing = several && step === questions.length;
+  const question = reviewing ? undefined : questions[step];
+  const answer = answers[step] ?? { picks: [], other: "" };
+
+  React.useEffect(() => {
+    if (!focusStep.current) return;
+    focusStep.current = false;
+    rootRef.current?.querySelector<HTMLElement>("[data-step-start]")?.focus();
+  }, [step]);
+
+  const goTo = (next: number) => {
+    focusStep.current = true;
+    setFocusedOption(null);
+    setStep(next);
+  };
+  const withAnswer = (next: AskAnswer) => answers.map((a, i) => (i === step ? next : a));
+  /** Multi-select Next, or Enter in the Other row: on to the next step, or send a lone question. */
+  const advance = (all: AskAnswer[]) => {
+    if (several) goTo(step + 1);
+    else onSubmit(all);
+  };
+  const pick = (label: string) => {
+    if (!question) return;
+    const all = withAnswer(pickOption(question, answer, label));
+    onAnswersChange(all);
+    if (!question.multiSelect) advance(all);
+  };
+
+  const optionEls = () =>
+    Array.from(rootRef.current?.querySelectorAll<HTMLElement>("[data-ask-option]") ?? []);
+  const moveOption = (from: HTMLElement, delta: number) => {
+    const els = optionEls();
+    const at = els.indexOf(from);
+    els[(at + delta + els.length) % els.length]?.focus();
+  };
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      onDecline();
+      return;
+    }
+    const target = event.target as HTMLElement;
+    const typing = target instanceof HTMLInputElement;
+    if (several && !typing) {
+      const rtl = getComputedStyle(event.currentTarget).direction === "rtl";
+      const delta = arrowStep(event.key, rtl);
+      if (delta) {
+        event.preventDefault();
+        goTo(moveStep(step, delta, questions.length));
+        return;
+      }
+    }
+    // Tab moves between questions from an option, as in Claude Code; at the
+    // first or last step it leaves the picker as usual.
+    if (several && event.key === "Tab" && target.closest("[data-ask-options]")) {
+      const next = moveStep(step, event.shiftKey ? -1 : 1, questions.length);
+      if (next !== step) {
+        event.preventDefault();
+        goTo(next);
+      }
+      return;
+    }
+    if (!question || !target.closest("[data-ask-options]")) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      moveOption(target, event.key === "ArrowDown" ? 1 : -1);
+    } else if (!typing && /^[1-9]$/.test(event.key)) {
+      const index = Number(event.key) - 1;
+      const choice = question.options[index];
+      if (choice) {
+        event.preventDefault();
+        pick(choice.label);
+      } else if (index === question.options.length) {
+        event.preventDefault();
+        optionEls()[index]?.focus();
+      }
+    }
+  };
+
+  const preview = question && focusedOption !== null ? question.options[focusedOption]?.preview : undefined;
+  const panelId = `${id}-panel`;
+  const unanswered = unansweredCount(questions, answers);
+
+  return (
+    <div
+      ref={rootRef}
+      role="group"
+      aria-label={title || msg("agent.choices.label")}
+      onKeyDown={handleKeyDown}
+      className={cn(
+        "@container flex flex-col gap-1.5 border-t border-border/40 px-4 pb-1 pt-3",
+        "motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1",
+        className,
+      )}
+    >
+      {title && (
+        <p dir="auto" className="px-0.5 text-xs font-medium text-muted-foreground">
+          {title}
+        </p>
+      )}
+      {several && (
+        <div role="tablist" aria-label={msg("agent.choices.steps")} className="flex flex-wrap gap-1">
+          {[...questions.map((q) => q.header || q.question), msg("agent.choices.submit")].map(
+            (label, index) => {
+              const current = index === step;
+              const done = index < questions.length && answerValues(questions[index]!, answers[index]).length > 0;
+              return (
+                <button
+                  key={index}
+                  type="button"
+                  role="tab"
+                  id={`${id}-tab-${index}`}
+                  aria-selected={current}
+                  aria-controls={panelId}
+                  tabIndex={current ? 0 : -1}
+                  onClick={() => goTo(index)}
+                  className={cn(
+                    "flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium",
+                    "transition-colors duration-100 motion-reduce:transition-none",
+                    "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+                    current ? "border on-primary" : cn(BADGE_IDLE, "hover:border-primary-fill/40"),
+                  )}
+                >
+                  {done && <Check aria-hidden className="size-3" />}
+                  <span dir="auto">{label}</span>
+                </button>
+              );
+            },
+          )}
+        </div>
+      )}
+      <div
+        id={panelId}
+        role={several ? "tabpanel" : undefined}
+        aria-labelledby={several ? `${id}-tab-${step}` : undefined}
+        className="flex flex-col gap-1.5"
+      >
+        {question ? (
+          <>
+            {several && (
+              <p dir="auto" className="px-0.5 text-sm leading-snug text-foreground">
+                {question.question}
+              </p>
+            )}
+            <div
+              data-ask-options
+              role="group"
+              aria-label={question.question || undefined}
+              className="grid grid-cols-1 gap-1.5 @md:grid-cols-2"
+            >
+              {question.options.map((option, index) => {
+                const checked = answer.picks.includes(option.label);
+                return (
+                  <button
+                    key={`${step}-${index}-${option.label}`}
+                    type="button"
+                    data-ask-option
+                    data-step-start={index === 0 ? "" : undefined}
+                    {...(question.multiSelect
+                      ? { role: "checkbox", "aria-checked": checked }
+                      : { "aria-pressed": checked })}
+                    onFocus={() => setFocusedOption(index)}
+                    onPointerEnter={() => option.preview && setFocusedOption(index)}
+                    onClick={() => pick(option.label)}
+                    className={cn(CARD, checked ? "on-primary" : "border-border bg-background")}
+                  >
+                    <span
+                      aria-hidden
+                      className={cn(
+                        BADGE,
+                        checked ? "border on-primary" : BADGE_IDLE,
+                        "group-hover:border-primary-fill/40 group-hover:bg-primary-fill/10 group-hover:text-primary",
+                      )}
+                    >
+                      {question.multiSelect && checked ? <Check className="size-3" /> : index + 1}
+                    </span>
+                    <span className="flex min-w-0 flex-col gap-0.5">
+                      <span className="text-sm font-medium leading-snug text-foreground" dir="auto">
+                        {option.label}
+                      </span>
+                      {option.description && (
+                        <span className="text-xs leading-snug text-muted-foreground" dir="auto">
+                          {option.description}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+              <label
+                className={cn(
+                  CARD,
+                  "cursor-text border-border bg-background",
+                  "focus-within:border-primary-fill/60 focus-within:ring-[3px] focus-within:ring-ring/40",
+                )}
+              >
+                <span aria-hidden className={cn(BADGE, BADGE_IDLE)}>
+                  {question.multiSelect && answer.other.trim() ? (
+                    <Check className="size-3" />
+                  ) : (
+                    question.options.length + 1
+                  )}
+                </span>
+                <input
+                  data-ask-option
+                  dir="auto"
+                  value={answer.other}
+                  aria-label={msg("agent.choices.other")}
+                  placeholder={msg("agent.choices.other_placeholder")}
+                  onFocus={() => setFocusedOption(null)}
+                  onChange={(event) => onAnswersChange(withAnswer(typeOther(question, answer, event.target.value)))}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                    event.preventDefault();
+                    if (answer.other.trim()) advance(answers);
+                  }}
+                  className="min-w-0 flex-1 bg-transparent text-sm font-medium leading-snug text-foreground outline-none placeholder:font-normal placeholder:text-muted-foreground"
+                />
+              </label>
+            </div>
+            {preview && (
+              <div
+                role="region"
+                aria-label={msg("agent.choices.preview")}
+                dir="auto"
+                className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2.5 text-sm leading-snug text-foreground wrap-anywhere"
+                // Sanitized above: no scripts, handlers, styles or remote resources.
+                dangerouslySetInnerHTML={{ __html: sanitizePreview(preview) }}
+              />
+            )}
+            {question.multiSelect && (
+              <div className="flex justify-end">
+                <Button size="sm" onClick={() => advance(answers)} disabled={!several && unanswered > 0}>
+                  {step === questions.length - 1 ? msg("agent.choices.submit") : msg("agent.choices.next")}
+                </Button>
+              </div>
+            )}
+            {!several && hint && <p className="px-0.5 pt-0.5 text-xs text-muted-foreground/70">{hint}</p>}
+          </>
+        ) : (
+          <>
+            <p className="px-0.5 text-sm font-medium text-foreground">{msg("agent.choices.review")}</p>
+            <dl className="flex flex-col gap-1.5 rounded-lg border border-border bg-background px-3 py-2.5 wrap-anywhere">
+              {questions.map((q, index) => {
+                const values = answerValues(q, answers[index]);
+                return (
+                  <div key={index} className="flex flex-col gap-0.5">
+                    <dt dir="auto" className="text-xs leading-snug text-muted-foreground">
+                      {q.question}
+                    </dt>
+                    <dd
+                      dir="auto"
+                      className={cn(
+                        "text-sm leading-snug",
+                        values.length ? "font-medium text-foreground" : "text-muted-foreground/70",
+                      )}
+                    >
+                      {values.length ? values.join(", ") : msg("agent.choices.not_answered")}
+                    </dd>
+                  </div>
+                );
+              })}
+            </dl>
+            {unanswered > 0 && (
+              <p className="flex items-center gap-1.5 px-0.5 text-xs text-muted-foreground">
+                <Warning aria-hidden className="size-3.5 shrink-0" />
+                {msg("agent.choices.unanswered")}
+              </p>
+            )}
+            <div className="flex justify-end gap-1.5">
+              <Button size="sm" variant="ghost" onClick={onDecline}>
+                {msg("agent.choices.cancel")}
+              </Button>
+              <Button size="sm" data-step-start onClick={() => onSubmit(answers)}>
+                {msg("agent.choices.submit_answers")}
+              </Button>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

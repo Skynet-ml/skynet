@@ -1,9 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { AgentMessage } from "@/shared/ui/agent/types";
+import type { AgentMessage, AskedQuestion } from "@/shared/ui/agent/types";
 
-import { answeredQuestion, askedChoices } from "./ask-user.ts";
+import {
+  DECLINED_ANSWER,
+  answerValues,
+  answeredQuestion,
+  answersMessage,
+  arrowStep,
+  askedQuestions,
+  emptyAnswers,
+  moveStep,
+  pickOption,
+  stepCount,
+  typeOther,
+  unansweredCount,
+  withAnswersSoFar,
+} from "./ask-user.ts";
 
 const options = [
   { label: "Exact match", description: "Score 1 only for the same text." },
@@ -24,31 +38,54 @@ const asked = (status: "done" | "running" | "error", result: unknown): AgentMess
     },
   ],
 });
+const measure: AskedQuestion = { question: "Which measure?", header: "Measure", options, multiSelect: false };
+const files: AskedQuestion = {
+  question: "Which files?",
+  header: "Files",
+  options: [
+    { label: "train.csv", description: "" },
+    { label: "test.csv", description: "" },
+    { label: "notes.md", description: "" },
+  ],
+  multiSelect: true,
+};
+const both = { questions: [measure, files] };
 
-test("askedChoices returns the options of the question that ends the chat", () => {
+test("askedQuestions reads the stored one-question shape from before SKY-1198", () => {
   assert.deepEqual(
-    askedChoices([{ role: "user", content: "hi" }, asked("done", { question: "Which?", options })]),
-    options,
+    askedQuestions([{ role: "user", content: "hi" }, asked("done", { question: "Which?", options })]),
+    { title: "", questions: [{ question: "Which?", header: "", options, multiSelect: false }] },
   );
 });
 
-test("askedChoices hides once the user replied or while the call runs", () => {
-  assert.equal(
-    askedChoices([asked("done", { options }), { role: "user", content: "Exact match" }]),
-    null,
-  );
-  assert.equal(askedChoices([asked("running", { options })]), null);
-  assert.equal(askedChoices([]), null);
+test("askedQuestions reads the questions list with its title and previews", () => {
+  const preview = { label: "B", description: "", preview: " <p>b</p> " };
+  const result = {
+    title: "Setup",
+    questions: [measure, { ...files, options: [{ label: "A" }, preview] }, { question: "Bad?", options: [] }],
+  };
+  assert.deepEqual(askedQuestions([asked("done", result)]), {
+    title: "Setup",
+    questions: [
+      measure,
+      { ...files, options: [{ label: "A", description: "" }, { label: "B", description: "", preview: "<p>b</p>" }] },
+    ],
+  });
 });
 
-test("askedChoices ignores a refused call and malformed options", () => {
-  assert.equal(askedChoices([asked("done", "Not shown: send one question")]), null);
-  assert.equal(
-    askedChoices([asked("done", { options: [{ label: "Only one" }, { label: " " }, 3] })]),
-    null,
-  );
+test("askedQuestions hides once the user replied or while the call runs", () => {
+  assert.equal(askedQuestions([asked("done", { options }), { role: "user", content: "Exact match" }]), null);
+  assert.equal(askedQuestions([asked("running", both)]), null);
+  assert.equal(askedQuestions([]), null);
+});
+
+test("askedQuestions ignores a refused call and malformed options", () => {
+  assert.equal(askedQuestions([asked("done", "Not shown: send 1-8 questions")]), null);
+  assert.equal(askedQuestions([asked("done", { options: [{ label: "Only one" }, { label: " " }, 3] })]), null);
+  assert.equal(askedQuestions([asked("done", { questions: [{ question: "A?", options: [{ label: "x" }] }] })]), null);
   assert.deepEqual(
-    askedChoices([asked("done", { options: [{ label: " A " }, { label: "B", description: 4 }] })]),
+    askedQuestions([asked("done", { options: [{ label: " A " }, { label: "B", description: 4 }] })])?.questions[0]
+      ?.options,
     [
       { label: "A", description: "" },
       { label: "B", description: "" },
@@ -56,22 +93,108 @@ test("askedChoices ignores a refused call and malformed options", () => {
   );
 });
 
-test("answeredQuestion pairs a picked answer with its question", () => {
+test("pickOption replaces a single pick and toggles a multi pick; Other replaces a single pick", () => {
+  const empty = emptyAnswers(1)[0]!;
+  assert.deepEqual(pickOption(measure, { picks: ["Exact match"], other: "x" }, "Judge model"), {
+    picks: ["Judge model"],
+    other: "",
+  });
+  const one = pickOption(files, empty, "test.csv");
+  const two = pickOption(files, one, "train.csv");
+  assert.deepEqual(two.picks, ["test.csv", "train.csv"]);
+  assert.deepEqual(pickOption(files, two, "test.csv").picks, ["train.csv"]);
+  assert.deepEqual(typeOther(measure, { picks: ["Judge model"], other: "" }, "BLEU"), { picks: [], other: "BLEU" });
+  assert.deepEqual(typeOther(files, two, "data.json"), { picks: two.picks, other: "data.json" });
+  assert.deepEqual(answerValues(files, { picks: ["test.csv", "train.csv"], other: " data.json " }), [
+    "train.csv",
+    "test.csv",
+    "data.json",
+  ]);
+});
+
+test("answersMessage uses Claude Code's format and leaves out unanswered questions", () => {
+  const answers = [
+    { picks: ["Judge model"], other: "" },
+    { picks: ["notes.md", "train.csv"], other: "" },
+  ];
+  assert.equal(
+    answersMessage(both.questions, answers),
+    'User has answered your questions: "Which measure?"="Judge model", "Which files?"="train.csv, notes.md". ' +
+      "You can now continue with the user's answers in mind.",
+  );
+  assert.equal(
+    answersMessage(both.questions, [emptyAnswers(1)[0]!, { picks: [], other: "all of them" }]),
+    'User has answered your questions: "Which files?"="all of them". You can now continue with the user\'s answers in mind.',
+  );
+  assert.equal(answersMessage(both.questions, emptyAnswers(2)), DECLINED_ANSWER);
+  assert.equal(unansweredCount(both.questions, [answers[0]!, emptyAnswers(1)[0]!]), 1);
+});
+
+test("withAnswersSoFar puts the answers before the typed text, and sends the text alone with none", () => {
+  assert.equal(withAnswersSoFar(both.questions, emptyAnswers(2), "Wait, why?"), "Wait, why?");
+  const answers = [{ picks: ["Exact match"], other: "" }, emptyAnswers(1)[0]!];
+  assert.equal(
+    withAnswersSoFar(both.questions, answers, "Wait, why?"),
+    `${answersMessage(both.questions, answers)}\n\nWait, why?`,
+  );
+});
+
+test("the steps add a review step for several questions and the arrows swap in RTL", () => {
+  assert.equal(stepCount(1), 1);
+  assert.equal(stepCount(3), 4);
+  assert.equal(moveStep(0, -1, 3), 0);
+  assert.equal(moveStep(2, 1, 3), 3);
+  assert.equal(moveStep(3, 1, 3), 3);
+  assert.equal(moveStep(0, 1, 1), 0);
+  assert.deepEqual(
+    ["ArrowRight", "ArrowLeft", "ArrowUp"].map((key) => [arrowStep(key, false), arrowStep(key, true)]),
+    [
+      [1, -1],
+      [-1, 1],
+      [0, 0],
+    ],
+  );
+});
+
+test("answeredQuestion pairs a picked answer with its question in the old shape", () => {
   const chat: AgentMessage[] = [
     asked("done", { question: "Which measure?", options }),
     { role: "user", content: "Judge model" },
   ];
-  assert.deepEqual(answeredQuestion(chat, 1), { question: "Which measure?", answer: "Judge model" });
+  assert.deepEqual(answeredQuestion(chat, 1), {
+    answers: [{ question: "Which measure?", answer: "Judge model" }],
+    note: "",
+  });
 });
 
-test("answeredQuestion skips hidden messages and ignores a typed reply", () => {
+test("answeredQuestion reads several answers and the typed text after them", () => {
+  const answers = [{ picks: ["Exact match"], other: "" }, { picks: ["test.csv"], other: "a, b" }];
+  const chat: AgentMessage[] = [
+    asked("done", both),
+    { role: "user", content: withAnswersSoFar(both.questions, answers, "Also, hurry.") },
+  ];
+  assert.deepEqual(answeredQuestion(chat, 1), {
+    answers: [
+      { question: "Which measure?", answer: "Exact match" },
+      { question: "Which files?", answer: "test.csv, a, b" },
+    ],
+    note: "Also, hurry.",
+  });
+  const second: AgentMessage[] = [
+    asked("done", both),
+    { role: "user", content: answersMessage(both.questions, [emptyAnswers(1)[0]!, answers[1]!]) },
+  ];
+  assert.deepEqual(answeredQuestion(second, 1)?.answers, [{ question: "Which files?", answer: "test.csv, a, b" }]);
+});
+
+test("answeredQuestion skips hidden messages and ignores a typed or declined reply", () => {
   const hidden: AgentMessage = { role: "user", content: "note", hidden: true };
   const shown = asked("done", { question: "Which measure?", options });
-  assert.deepEqual(answeredQuestion([shown, hidden, { role: "user", content: "Exact match" }], 2), {
-    question: "Which measure?",
-    answer: "Exact match",
-  });
+  assert.deepEqual(answeredQuestion([shown, hidden, { role: "user", content: "Exact match" }], 2)?.answers, [
+    { question: "Which measure?", answer: "Exact match" },
+  ]);
   assert.equal(answeredQuestion([shown, { role: "user", content: "Something else" }], 1), null);
+  assert.equal(answeredQuestion([asked("done", both), { role: "user", content: DECLINED_ANSWER }], 1), null);
   assert.equal(answeredQuestion([{ role: "user", content: "Exact match" }], 0), null);
 });
 

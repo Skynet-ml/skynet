@@ -1,4 +1,4 @@
-/** Answered ask_user question: the question, then the chosen answer with a check. */
+/** Answered ask_user questions: each question, then its answer with a check. */
 
 import { PencilSimple } from "@/shared/ui/icons";
 import { cn } from "@/shared/lib/utils";
@@ -9,26 +9,29 @@ import { ForkButton } from "./fork-button";
 import { MessageTime } from "./message-actions";
 
 /**
- * Show the confirmed choice in place of the user's bubble in the transcript.
+ * Show the confirmed answers in place of the user's bubble in the transcript.
  *
  * Args:
- *   question: The question the agent asked.
- *   answer: The option the user picked.
+ *   answers: Each answered question with its answer; unanswered ones are left out.
+ *   note: Text the user typed after the answers; may be empty.
+ *   text: The message as sent, for the copy button.
  *   onEdit: Edit and resend the answer, as on the user's bubble.
  *   editable: False while the agent streams.
  *   onFork: Start a new chat from before this answer; no button without it.
  *   createdAt: When the user sent the answer, shown on hover.
  */
 export function AnsweredQuestion({
-  question,
-  answer,
+  answers,
+  note,
+  text,
   onEdit,
   editable = true,
   onFork,
   createdAt,
 }: {
-  question: string;
-  answer: string;
+  answers: Array<{ question: string; answer: string }>;
+  note?: string;
+  text: string;
   onEdit?: () => void;
   editable?: boolean;
   onFork?: () => void;
@@ -39,27 +42,36 @@ export function AnsweredQuestion({
       {/* The rail's jump glow looks for this attribute. */}
       <dl
         data-user-message-bubble
-        className="w-full rounded-lg border border-border bg-card px-3 py-2.5 text-start wrap-anywhere"
+        className="flex w-full flex-col gap-3 rounded-lg border border-border bg-card px-3 py-2.5 text-start wrap-anywhere"
       >
-        <dt dir="auto" className="text-xs leading-snug text-balance text-muted-foreground">
-          {question}
-        </dt>
-        <dd className="mt-2 flex items-start gap-2.5 text-sm font-medium leading-snug text-foreground">
-          {/* The Feather check, shared with the Mac app's startup timeline. */}
-          <svg
-            viewBox="0 0 24 24"
-            aria-hidden
-            className="size-5 shrink-0 fill-none stroke-current text-primary"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M3 11.4Q6.6 12.4 9.1 18.3C12.2 12.8 16.2 7.7 21 5.3" strokeWidth={2.65} />
-            <path d="M14.8 17.8Q17 14.1 20.4 12" strokeWidth={2} opacity={0.72} />
-          </svg>
-          <span dir="auto" className="min-w-0 text-pretty">
-            {answer}
-          </span>
-        </dd>
+        {answers.map(({ question, answer }, index) => (
+          <div key={index}>
+            <dt dir="auto" className="text-xs leading-snug text-balance text-muted-foreground">
+              {question}
+            </dt>
+            <dd className="mt-2 flex items-start gap-2.5 text-sm font-medium leading-snug text-foreground">
+              {/* The Feather check, shared with the Mac app's startup timeline. */}
+              <svg
+                viewBox="0 0 24 24"
+                aria-hidden
+                className="size-5 shrink-0 fill-none stroke-current text-primary"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M3 11.4Q6.6 12.4 9.1 18.3C12.2 12.8 16.2 7.7 21 5.3" strokeWidth={2.65} />
+                <path d="M14.8 17.8Q17 14.1 20.4 12" strokeWidth={2} opacity={0.72} />
+              </svg>
+              <span dir="auto" className="min-w-0 text-pretty">
+                {answer}
+              </span>
+            </dd>
+          </div>
+        ))}
+        {note && (
+          <p dir="auto" className="whitespace-pre-wrap text-sm leading-snug text-foreground">
+            {note}
+          </p>
+        )}
       </dl>
       <div
         className={cn(
@@ -69,7 +81,7 @@ export function AnsweredQuestion({
         )}
       >
         <CopyButton
-          text={answer}
+          text={text}
           ariaLabel={msg("shared.agent.copy")}
           copiedAriaLabel={msg("shared.agent.copied")}
           autoTooltip

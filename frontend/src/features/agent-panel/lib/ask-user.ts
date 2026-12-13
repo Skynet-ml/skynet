@@ -1,57 +1,171 @@
-import type { AgentMessage, QuestionChoice } from "@/shared/ui/agent/types";
+import type {
+  AgentMessage,
+  AskAnswer,
+  AskedQuestion,
+  QuestionChoice,
+} from "@/shared/ui/agent/types";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { answerValues, unansweredCount } from "../../../shared/ui/agent/types.ts";
+
+// The picker's own rules live beside its types, where the shared picker reads them.
+export {
+  answerValues,
+  arrowStep,
+  emptyAnswers,
+  moveStep,
+  pickOption,
+  stepCount,
+  typeOther,
+  unansweredCount,
+  // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+} from "../../../shared/ui/agent/types.ts";
 
 export const ASK_USER_TOOL = "ask_user";
 
-/** The question and answers an assistant message showed, or null when it asked none. */
-function shownQuestion(
-  message: AgentMessage | undefined,
-): { question: string; options: QuestionChoice[] } | null {
+/** What the agent gets when the user cancels the questions (Claude Code's wording). */
+export const DECLINED_ANSWER = "User declined to answer questions";
+const ANSWERS_HEAD = "User has answered your questions: ";
+const ANSWERS_TAIL = ". You can now continue with the user's answers in mind.";
+
+/** The questions one `ask_user` call showed, with its optional title. */
+export interface AskedSet {
+  title: string;
+  questions: AskedQuestion[];
+}
+
+/** One answered question, as the transcript shows it. */
+export interface AnsweredItem {
+  question: string;
+  answer: string;
+}
+
+/** Read the labelled options of one question; a label is required, the rest is optional. */
+function readOptions(raw: unknown): QuestionChoice[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item): QuestionChoice[] => {
+    if (!item || typeof item !== "object") return [];
+    const { label, description, preview } = item as Record<string, unknown>;
+    if (typeof label !== "string" || !label.trim()) return [];
+    const option: QuestionChoice = {
+      label: label.trim(),
+      description: typeof description === "string" ? description.trim() : "",
+    };
+    if (typeof preview === "string" && preview.trim()) option.preview = preview.trim();
+    return [option];
+  });
+}
+
+/** Read one question; null when it offers fewer than two answers. */
+function readQuestion(raw: unknown): AskedQuestion | null {
+  if (!raw || typeof raw !== "object") return null;
+  const { question, header, options, multiSelect } = raw as Record<string, unknown>;
+  const read = readOptions(options);
+  if (read.length < 2) return null;
+  return {
+    question: typeof question === "string" ? question.trim() : "",
+    header: typeof header === "string" ? header.trim() : "",
+    options: read,
+    multiSelect: multiSelect === true,
+  };
+}
+
+/** The questions an assistant message showed, or null when it asked none. */
+function shownQuestions(message: AgentMessage | undefined): AskedSet | null {
   if (message?.role !== "assistant") return null;
   const call = [...(message.toolCalls ?? [])]
     .reverse()
     .find((c) => c.tool === ASK_USER_TOOL && c.status === "done");
   const result = call?.payload?.result;
   if (!result || typeof result !== "object") return null;
-  const { question, options: raw } = result as Record<string, unknown>;
-  if (!Array.isArray(raw)) return null;
-  const options = raw.flatMap((item): QuestionChoice[] => {
-    if (!item || typeof item !== "object") return [];
-    const { label, description } = item as Record<string, unknown>;
-    if (typeof label !== "string" || !label.trim()) return [];
-    return [
-      {
-        label: label.trim(),
-        description: typeof description === "string" ? description.trim() : "",
-      },
-    ];
-  });
-  if (options.length < 2) return null;
-  return { question: typeof question === "string" ? question.trim() : "", options };
+  const { questions, title } = result as Record<string, unknown>;
+  // A result stored before SKY-1198 is one `{question, options}`.
+  const raw = Array.isArray(questions) ? questions : [result];
+  const read = raw.flatMap((item) => readQuestion(item) ?? []);
+  if (!read.length) return null;
+  return { title: typeof title === "string" ? title.trim() : "", questions: read };
 }
 
 /**
- * The answers the agent offered with the question that ended the chat, or
- * null once the user replied, the turn still runs, or the turn asked nothing.
+ * The questions that ended the chat, or null once the user replied, the turn
+ * still runs, or the turn asked nothing.
  */
-export function askedChoices(messages: readonly AgentMessage[]): QuestionChoice[] | null {
-  return shownQuestion(messages[messages.length - 1])?.options ?? null;
+export function askedQuestions(messages: readonly AgentMessage[]): AskedSet | null {
+  return shownQuestions(messages[messages.length - 1]);
 }
 
 /**
- * The question a user message answers by one of its offered answers, as
- * Claude Code shows it after a pick; null for a typed reply, or a reply with
+ * The message the agent gets, in Claude Code's format. Unanswered questions
+ * are left out; with no answer at all the user declined.
+ */
+export function answersMessage(questions: readonly AskedQuestion[], answers: readonly AskAnswer[]): string {
+  const pairs = questions.flatMap((q, i) => {
+    const values = answerValues(q, answers[i]);
+    return values.length ? [`"${q.question}"="${values.join(", ")}"`] : [];
+  });
+  return pairs.length ? `${ANSWERS_HEAD}${pairs.join(", ")}${ANSWERS_TAIL}` : DECLINED_ANSWER;
+}
+
+/** A message typed in the composer while questions show: the answers so far, then the text. */
+export function withAnswersSoFar(
+  questions: readonly AskedQuestion[],
+  answers: readonly AskAnswer[],
+  typed: string,
+): string {
+  if (unansweredCount(questions, answers) === questions.length) return typed;
+  return `${answersMessage(questions, answers)}\n\n${typed}`;
+}
+
+/** Read the answers out of a message built by `answersMessage`, or null when it is not one. */
+function parseAnswers(
+  text: string,
+  questions: readonly AskedQuestion[],
+): { answers: AnsweredItem[]; note: string } | null {
+  if (!text.startsWith(ANSWERS_HEAD)) return null;
+  let rest = text.slice(ANSWERS_HEAD.length);
+  const answers: AnsweredItem[] = [];
+  let from = 0;
+  for (;;) {
+    const index = questions.findIndex((q, k) => k >= from && rest.startsWith(`"${q.question}"="`));
+    if (index < 0) return null;
+    rest = rest.slice(questions[index]!.question.length + 4);
+    // An answer ends where the next answered question or the closing sentence starts.
+    const ends = [
+      ...questions.slice(index + 1).map((q) => ({ at: rest.indexOf(`", "${q.question}"="`), skip: 3 })),
+      { at: rest.indexOf(`"${ANSWERS_TAIL}`), skip: 1 + ANSWERS_TAIL.length },
+    ].filter((end) => end.at >= 0);
+    if (!ends.length) return null;
+    const end = ends.reduce((a, b) => (b.at < a.at ? b : a));
+    answers.push({ question: questions[index]!.question, answer: rest.slice(0, end.at) });
+    const last = end.skip !== 3;
+    rest = rest.slice(end.at + end.skip);
+    if (last) break;
+    from = index + 1;
+  }
+  if (rest && !rest.startsWith("\n\n")) return null;
+  return { answers, note: rest.slice(2) };
+}
+
+/**
+ * The questions a user message answers through the picker, as Claude Code
+ * shows them after the answers; null for a typed reply, or a reply with
  * attachments, because the card cannot show them.
  */
 export function answeredQuestion(
   messages: readonly AgentMessage[],
   userIndex: number,
-): { question: string; answer: string } | null {
+): { answers: AnsweredItem[]; note: string } | null {
   const reply = messages[userIndex];
   if (reply?.role !== "user" || reply.media?.length) return null;
   let before = userIndex - 1;
   while (before >= 0 && messages[before]?.hidden) before--;
-  const shown = shownQuestion(messages[before]);
-  const answer = reply.content.trim();
-  if (!shown?.question || !shown.options.some((o) => o.label === answer)) return null;
-  return { question: shown.question, answer };
+  const shown = shownQuestions(messages[before]);
+  if (!shown) return null;
+  const text = reply.content.trim();
+  const parsed = parseAnswers(text, shown.questions);
+  if (parsed) return parsed;
+  // Before SKY-1198 a pick sent the bare label of the one question.
+  const [only] = shown.questions;
+  if (shown.questions.length !== 1 || !only?.question) return null;
+  if (!only.options.some((o) => o.label === text)) return null;
+  return { answers: [{ question: only.question, answer: text }], note: "" };
 }

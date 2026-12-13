@@ -105,4 +105,75 @@ export interface QuestionChoice {
   label: string;
   /** One-line elaboration of what picking this answer means; may be empty. */
   description: string;
+  /** An HTML fragment that shows the option; drawn sanitized while the option has focus. */
+  preview?: string;
+}
+
+/** One question of an `ask_user` call: a short header, the question, and its answers. */
+export interface AskedQuestion {
+  question: string;
+  /** Short chip label for the question's tab; empty for a result stored before SKY-1198. */
+  header: string;
+  options: QuestionChoice[];
+  /** The user may pick several options. */
+  multiSelect: boolean;
+}
+
+/** The user's answer to one asked question so far. */
+export interface AskAnswer {
+  /** Picked option labels. */
+  picks: string[];
+  /** Text typed in the question's "Other" row; empty when unused. */
+  other: string;
+}
+
+// The answer picker's rules: pure, so ask-user.test.ts covers them without a DOM.
+
+/** One empty answer for each question. */
+export function emptyAnswers(count: number): AskAnswer[] {
+  return Array.from({ length: count }, () => ({ picks: [], other: "" }));
+}
+
+/** The answer's values in the options' order, then the typed "Other" text. */
+export function answerValues(question: AskedQuestion, answer: AskAnswer | undefined): string[] {
+  if (!answer) return [];
+  const picks = question.options.map((o) => o.label).filter((l) => answer.picks.includes(l));
+  const other = answer.other.trim();
+  return other ? [...picks, other] : picks;
+}
+
+/** Pick an option: a single-select question takes only it, a multi-select question toggles it. */
+export function pickOption(question: AskedQuestion, answer: AskAnswer, label: string): AskAnswer {
+  if (!question.multiSelect) return { picks: [label], other: "" };
+  const picks = answer.picks.includes(label)
+    ? answer.picks.filter((l) => l !== label)
+    : [...answer.picks, label];
+  return { ...answer, picks };
+}
+
+/** Type in the "Other" row: on a single-select question the text replaces any pick. */
+export function typeOther(question: AskedQuestion, answer: AskAnswer, text: string): AskAnswer {
+  return question.multiSelect ? { ...answer, other: text } : { picks: [], other: text };
+}
+
+/** How many questions have no answer yet. */
+export function unansweredCount(questions: readonly AskedQuestion[], answers: readonly AskAnswer[]): number {
+  return questions.filter((q, i) => answerValues(q, answers[i]).length === 0).length;
+}
+
+/** The picker's steps: each question, then a review step when there are several. */
+export function stepCount(questionCount: number): number {
+  return questionCount > 1 ? questionCount + 1 : questionCount;
+}
+
+/** Move `delta` steps, held inside the picker's steps. */
+export function moveStep(step: number, delta: number, questionCount: number): number {
+  return Math.min(Math.max(step + delta, 0), stepCount(questionCount) - 1);
+}
+
+/** The step move of a Left or Right arrow key; the arrows swap in a right-to-left layout. */
+export function arrowStep(key: string, rtl: boolean): number {
+  const forward = rtl ? "ArrowLeft" : "ArrowRight";
+  const back = rtl ? "ArrowRight" : "ArrowLeft";
+  return key === forward ? 1 : key === back ? -1 : 0;
 }
