@@ -98,23 +98,22 @@ def test_empty_val_selects_on_train() -> None:
 
 @pytest.mark.parametrize("n", [3, 20])
 @pytest.mark.parametrize(
-    ("fractions", "expected"),
+    "fractions",
     [
-        (SplitFractions(train=1.0, val=0.0, test=0.0), "train"),
-        (SplitFractions(train=0.0, val=1.0, test=0.0), "val"),
-        (SplitFractions(train=0.0, val=0.0, test=1.0), "test"),
+        SplitFractions(train=1.0, val=0.0, test=0.0),
+        SplitFractions(train=0.0, val=1.0, test=0.0),
+        SplitFractions(train=0.0, val=0.0, test=1.0),
     ],
 )
-def test_one_split_fraction_searches_on_every_case(n: int, fractions: SplitFractions, expected: str) -> None:
+def test_one_split_fraction_searches_on_every_case(n: int, fractions: SplitFractions) -> None:
     """A split that puts every case in one part is valid, and train is never empty (SKY-1196).
 
     Args:
         n: Case count, below and above the held-out minimum.
         fractions: A split with one part at 1.0.
-        expected: The part that holds every case.
     """
     splits = split_cases(_cases(n), "pairs", fractions, shuffle=True, seed=1)
-    assert sorted(_ids(splits.train)) == list(range(n)), expected
+    assert sorted(_ids(splits.train)) == list(range(n))
     assert splits.val == []
     assert splits.test == []
     assert splits.counts.held_out is False

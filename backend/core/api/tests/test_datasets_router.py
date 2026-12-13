@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 
 import pytest
@@ -613,3 +614,56 @@ def test_split_counts_of_normal_totals_keep_their_largest_remainder_result(total
     expected = {20: (14, 3, 3), 10: (7, 2, 1), 5: (3, 1, 1), 3: (1, 1, 1), 2: (1, 1, 0), 1: (1, 0, 0)}
     if total in expected:
         assert (counts.train, counts.val, counts.test) == expected[total]
+
+
+def _unbounded_allocate(total: int, shares: tuple[float, ...]) -> list[int]:
+    """Run the split count loops as they were before the bulk steps, as a reference.
+
+    Args:
+        total: Number of examples to hand out.
+        shares: Fractions summing to 1.0, in split order.
+
+    Returns:
+        One count per share, adding up to ``total``.
+    """
+    exact = [total * share for share in shares]
+    counts = [max(math.floor(value), 1) if share > 0 else 0 for value, share in zip(exact, shares, strict=True)]
+    held = [index for index, share in enumerate(shares) if share > 0]
+    shortfall = total - sum(counts)
+    while shortfall > 0:
+        counts[max(held, key=lambda index: exact[index] - counts[index])] += 1
+        shortfall -= 1
+    while shortfall < 0:
+        above_floor = [index for index, count in enumerate(counts) if count > 1]
+        if above_floor:
+            counts[max(above_floor, key=lambda index: counts[index])] -= 1
+        else:
+            holding = [index for index in reversed(range(len(counts))) if counts[index] > 0]
+            counts[max(holding, key=lambda index: -shares[index])] -= 1
+        shortfall += 1
+    return counts
+
+
+@pytest.mark.parametrize("total", [9_999_999, 10_000_000])
+@pytest.mark.parametrize(
+    "shares",
+    [
+        (0.5000004, 0.5000004, 0.0),
+        (0.4999996, 0.4999996, 0.0),
+        (0.3333336, 0.3333336, 0.3333336),
+        (0.3333331, 0.3333331, 0.3333331),
+        (0.7000009, 0.15, 0.15),
+        (0.6999991, 0.15, 0.15),
+    ],
+)
+def test_split_counts_near_the_row_cap_match_the_unbounded_loops(
+    total: int, shares: tuple[float, float, float]
+) -> None:
+    """Inside the row cap, a split near the sum tolerance gets the unbounded loops' counts (SKY-1196).
+
+    Args:
+        total: Rows in the dataset, at or near the validate row cap.
+        shares: Train/val/test fractions whose sum is near the 1e-6 tolerance.
+    """
+    counts = split_counts(total, SplitFractions(train=shares[0], val=shares[1], test=shares[2]))
+    assert [counts.train, counts.val, counts.test] == _unbounded_allocate(total, shares)

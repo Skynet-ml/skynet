@@ -241,6 +241,25 @@ def test_partial_split_counts_missing_keys_as_zero(wizard_client: TestClient, sp
     assert resp.json()["wizard_state"]["split_fractions"] == expected
 
 
+@pytest.mark.parametrize("value", ["NaN", "inf", "-inf"])
+@pytest.mark.parametrize("part", ["train", "val", "test"])
+def test_non_finite_split_fraction_is_rejected(wizard_client: TestClient, part: str, value: str) -> None:
+    """A NaN or infinite split part is 422, not a stored split (SKY-1196).
+
+    Args:
+        wizard_client: The wizard test client.
+        part: The split part that gets the non-finite value.
+        value: A string that ``float()`` turns into NaN or infinity.
+    """
+    split: dict[str, object] = {"train": 1.0, "val": 0, "test": 0}
+    split[part] = value
+
+    resp = wizard_client.post("/wizard/update", json={"split_fractions": split})
+
+    assert resp.status_code == 422, resp.text
+    assert "split_fractions" in resp.text
+
+
 def test_partial_split_that_does_not_sum_to_one_is_rejected(wizard_client: TestClient) -> None:
     """A partial split whose given keys sum to less than 1.0 is 422: nothing fills the gap."""
     resp = wizard_client.post("/wizard/update", json={"split_fractions": {"train": 0.7}})

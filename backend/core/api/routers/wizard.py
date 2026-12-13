@@ -19,6 +19,7 @@ Hidden from the public Scalar reference (not in ``_SCALAR_PUBLIC_PATHS``).
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from typing import Any, Literal, get_args
 
@@ -440,6 +441,9 @@ def create_wizard_router() -> APIRouter:
                 test = float(sf.get("test", 0))
             except (TypeError, ValueError) as exc:
                 raise DomainError("wizard.split_fractions_not_number", status=422, error=str(exc)) from exc
+            # float() accepts "NaN" and "inf", and NaN passes every comparison below (SKY-1196).
+            if not all(math.isfinite(v) for v in (train, val, test)):
+                raise DomainError("wizard.split_fractions_not_number", status=422, error="not a finite number")
             if any(v < 0 for v in (train, val, test)):
                 raise DomainError("wizard.split_fractions_negative", status=422)
             total = train + val + test
