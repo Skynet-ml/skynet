@@ -67,7 +67,7 @@ The run stops when it reaches its spending limit. Read [Billing](/docs/concepts/
 
 ## Security
 
-- Each client gets its own grant. The client never sees your password.
+- Each client gets its own grant. The client never sees your sign-in codes.
 - Sign-in uses PKCE (S256). The client registers itself with dynamic client registration or a client ID metadata document.
 - Access tokens expire after 1 hour. The client renews them with a refresh token.
 - A refresh token expires after 30 days without use. A grant lasts at most 90 days. Then you approve the connection again.

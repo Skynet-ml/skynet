@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { signIn, getProviders, getSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
-import { motion, AnimatePresence, useReducedMotion } from "motion/react";
+import { motion, AnimatePresence } from "motion/react";
 import { CircleNotch, GithubLogo, Fingerprint } from "@/shared/ui/icons";
 import { GoogleMark } from "@/shared/ui/google-mark";
 import {
@@ -26,6 +26,11 @@ import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { callbackPath } from "@/shared/lib/oauth-return";
 import {
+  appSignInParams,
+  appSignInProviderOfPath,
+  appSignInReturnPath,
+} from "@/features/desktop-link";
+import {
   getPasskeyRegistrationOptions,
   getSecurityStatus,
   registerPasskey,
@@ -37,30 +42,6 @@ import { track, TelemetryEvent } from "@/shared/lib/telemetry";
 import { LoginHalo } from "./LoginHalo";
 
 const ENTER_EASE = [0.16, 1, 0.3, 1] as const;
-
-// Mirrors the backend's password_policy (the accounts.* 422s); the
-// common-password blocklist stays server-side and surfaces through
-// describeRegisterError like any other accounts.* code.
-const MIN_PASSWORD_LENGTH = 8;
-const MAX_PASSWORD_LENGTH = 128;
-const MIN_EMAIL_LOCAL_PART = 4;
-
-type PasswordRuleKey =
-  | "auth.login.password_hint"
-  | "auth.login.password_rule_max"
-  | "auth.login.password_rule_email";
-
-/** The policy rules the typed password does not yet satisfy, for live feedback. */
-function unmetPasswordRules(password: string, email: string): PasswordRuleKey[] {
-  const rules: PasswordRuleKey[] = [];
-  if (password.length < MIN_PASSWORD_LENGTH) rules.push("auth.login.password_hint");
-  if (password.length > MAX_PASSWORD_LENGTH) rules.push("auth.login.password_rule_max");
-  const localPart = email.trim().toLowerCase().split("@", 1)[0] ?? "";
-  if (localPart.length >= MIN_EMAIL_LOCAL_PART && password.toLowerCase().includes(localPart)) {
-    rules.push("auth.login.password_rule_email");
-  }
-  return rules;
-}
 
 const TWOFA_LINK_CLASS =
   "inline-flex min-h-[44px] cursor-pointer items-center text-xs font-medium text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline lg:min-h-0";
@@ -81,7 +62,7 @@ function postLoginTarget(): string {
 
 /**
  * OAuth round-trips leave this page entirely, so there is no moment to pause
- * on the enrollment offer the way password sign-ins do. Route the provider's
+ * on the enrollment offer the way email-code sign-ins do. Route the provider's
  * success redirect back through /login with a marker; the mount effect spots
  * it, runs the same one-time offer, and then continues to the real target
  * (still carried in ``callbackUrl``).
@@ -106,55 +87,28 @@ function LoginHeader() {
   );
 }
 
-type AuthMode = "signin" | "signup";
-
-type TwoFactorMethod = "totp" | "email" | "recovery";
-
-interface TwoFactorState {
-  /** Methods the backend reported as usable ("totp" / "email"). */
-  methods: string[];
-  /** The entry mode the code input currently targets. */
-  mode: TwoFactorMethod;
-  /** Whether an emailed code was already requested this attempt. */
-  emailSent: boolean;
-}
-
-interface ResetState {
-  /** Which step of the two-step forgot-password flow is showing. */
-  step: "request" | "confirm";
-}
+/**
+ * Which card the form shows: the email field, the emailed-code field, or the
+ * authenticator step for an account with two-step verification.
+ */
+type Step = "email" | "code" | "totp" | "recovery";
 
 export function LoginView() {
   const router = useRouter();
-  const prefersReduced = useReducedMotion();
   const [mode, setMode] = useState<"loading" | "ready">("loading");
-  const [authMode, setAuthMode] = useState<AuthMode>("signin");
   const [oauth, setOauth] = useState<{ google: boolean; github: boolean }>({
     google: false,
     github: false,
   });
+  const [step, setStep] = useState<Step>("email");
   const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [twoFactorCode, setTwoFactorCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  // Reveal "Forgot password?" only after a password was rejected — a wrong
-  // password is the one moment the link is actually useful, so it stays hidden
-  // otherwise instead of nudging every visitor toward a reset.
-  const [badCredentials, setBadCredentials] = useState(false);
-  const [twoFactor, setTwoFactor] = useState<TwoFactorState | null>(null);
-  const [twoFactorCode, setTwoFactorCode] = useState("");
-  const [sendingCode, setSendingCode] = useState(false);
   const [passkeyLoading, setPasskeyLoading] = useState(false);
   const [passkeySupported, setPasskeySupported] = useState(false);
   const [passkeyOffer, setPasskeyOffer] = useState<"offer" | "saving" | null>(null);
-  const [reset, setReset] = useState<ResetState | null>(null);
-  const [resetEmail, setResetEmail] = useState("");
-  const [resetCode, setResetCode] = useState("");
-  const [resetNewPassword, setResetNewPassword] = useState("");
-  const [resetLoading, setResetLoading] = useState(false);
-  const [verify, setVerify] = useState<{ email: string } | null>(null);
-  const [verifyCode, setVerifyCode] = useState("");
-  const [verifyLoading, setVerifyLoading] = useState(false);
   const [localSignIn, setLocalSignIn] = useState(false);
 
   useEffect(() => {
@@ -162,8 +116,8 @@ export function LoginView() {
   }, []);
 
   useEffect(() => {
-    if (mode !== "ready" || authMode !== "signin" || !passkeySupported) return;
-    if (twoFactor || passkeyOffer || reset || verify) return;
+    if (mode !== "ready" || step !== "email" || !passkeySupported) return;
+    if (passkeyOffer) return;
     let cancelled = false;
     void (async () => {
       try {
@@ -193,7 +147,7 @@ export function LoginView() {
       cancelled = true;
       WebAuthnAbortService.cancelCeremony();
     };
-  }, [mode, authMode, passkeySupported, twoFactor, passkeyOffer, reset, verify]);
+  }, [mode, step, passkeySupported, passkeyOffer]);
 
   useEffect(() => {
     // If the providers endpoint errors (network blip, mis-deployed [...nextauth]
@@ -213,6 +167,19 @@ export function LoginView() {
             setLocalSignIn(false);
             setError(msg("local_auth.failed"));
           }
+          // The Mac app's "Continue with Google" or "Continue with GitHub" goes
+          // straight to that provider. After a failed or cancelled round-trip
+          // (?error=) the normal form shows.
+          const query = new URLSearchParams(window.location.search);
+          const appProvider = appSignInProviderOfPath(postLoginTarget());
+          if (appProvider && providers?.[appProvider] && !query.get("error")) {
+            void signIn(
+              appProvider,
+              { callbackUrl: appSignInReturnPath(postLoginTarget()) },
+              appSignInParams(appProvider),
+            );
+            return;
+          }
           setOauth({ google: !!providers?.google, github: !!providers?.github });
           setMode("ready");
         })
@@ -221,7 +188,7 @@ export function LoginView() {
           setMode("ready");
         });
     // Back from the OAuth round-trip (?passkey_offer=1): keep the spinner up
-    // and run the same enrollment offer password sign-ins get. Arriving here
+    // and run the same enrollment offer email-code sign-ins get. Arriving here
     // without a session (cancelled consent, provider error) falls through to
     // the normal form.
     const returning = new URLSearchParams(window.location.search).get("passkey_offer") === "1";
@@ -236,243 +203,117 @@ export function LoginView() {
   }, []);
 
   /**
-   * Localize an error returned by /api/register. Backend semantic codes
-   * (``accounts.*``, ``auth.not_configured``) resolve through the shared backend
-   * catalog; anything else collapses to a generic "couldn't create the account".
+   * Localize an error code from the sign-in proxies. Backend semantic codes
+   * (``accounts.*``, ``auth.not_configured``) resolve through the shared
+   * backend catalog; anything else collapses to a generic "sign-in failed".
    */
-  function describeRegisterError(code: string): string {
-    if (code.startsWith("accounts.") || code === "auth.not_configured") return tI18n(code);
-    return msg("auth.login.register_failed");
+  function describeError(errorCode: string): string {
+    if (errorCode.startsWith("accounts.") || errorCode === "auth.not_configured") {
+      return tI18n(errorCode);
+    }
+    return msg("auth.login.error");
   }
 
   /**
-   * Localize an error returned by the password-reset proxies. Backend semantic
-   * codes (``accounts.*``, ``auth.not_configured``) resolve through the shared
-   * catalog; anything else collapses to a generic "couldn't reset your password".
+   * Ask the backend to email a sign-in code, then show the code step. The
+   * backend answers the same for known and unknown addresses, so a new
+   * address gets an account when its code is confirmed. Also the "resend"
+   * action on the code step.
    */
-  function describeResetError(code: string): string {
-    if (code.startsWith("accounts.") || code === "auth.not_configured") return tI18n(code);
-    return msg("auth.login.reset_failed");
-  }
-
-  /**
-   * Localize an error from the email-verification proxies. Backend semantic
-   * codes (``accounts.*``, ``auth.not_configured``) resolve through the shared
-   * catalog; anything else collapses to a generic "couldn't verify your email".
-   */
-  function describeVerifyError(code: string): string {
-    if (code.startsWith("accounts.") || code === "auth.not_configured") return tI18n(code);
-    return msg("auth.login.verify_failed");
-  }
-
-  /** Open the forgot-password flow, seeding it with any email already typed. */
-  function enterReset() {
-    setReset({ step: "request" });
-    setResetEmail(email.trim().toLowerCase());
-    setResetCode("");
-    setResetNewPassword("");
-    setError("");
-  }
-
-  function leaveReset() {
-    setReset(null);
-    setError("");
-  }
-
-  /**
-   * Ask the backend to email a reset code. An unknown address comes back as an
-   * error, so the card stays on the email step instead of asking for a code that
-   * will never arrive. Doubles as the "resend" action on the code step.
-   */
-  async function requestResetCode(): Promise<void> {
-    const cleanEmail = resetEmail.trim().toLowerCase();
+  async function requestCode(): Promise<void> {
+    const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail) return;
     setError("");
-    setResetLoading(true);
+    setLoading(true);
     try {
-      const res = await fetch("/api/password-reset/request", {
+      const res = await fetch("/api/email-signin/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: cleanEmail }),
       });
       if (!res.ok) {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(describeResetError(data.error ?? "auth.login.reset_failed"));
+        setError(describeError(data.error ?? ""));
         return;
       }
-      setReset({ step: "confirm" });
-      setResetCode("");
-    } catch {
-      setError(msg("auth.login.error"));
-    } finally {
-      setResetLoading(false);
-    }
-  }
-
-  function handleResetRequest(e: React.FormEvent) {
-    e.preventDefault();
-    void requestResetCode();
-  }
-
-  /**
-   * Verify the emailed code, set the new password, then sign in with it. A
-   * 2FA-protected account still answers the fresh password with a "code required"
-   * signal, so the same second-factor step the normal sign-in uses is reused
-   * here rather than letting a reset slip past 2FA.
-   */
-  async function handleResetConfirm(e: React.FormEvent) {
-    e.preventDefault();
-    const cleanEmail = resetEmail.trim().toLowerCase();
-    const code = resetCode.trim();
-    if (!cleanEmail || !code || !resetNewPassword) return;
-    setError("");
-    setResetLoading(true);
-    try {
-      const res = await fetch("/api/password-reset/confirm", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: cleanEmail, code, new_password: resetNewPassword }),
-      });
-      if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(describeResetError(data.error ?? "auth.login.reset_failed"));
-        setResetLoading(false);
-        return;
-      }
-      // Password updated — mint a session from the new credentials the same way a
-      // fresh signup does, pivoting to the 2FA step if the account has one.
       setEmail(cleanEmail);
-      setPassword(resetNewPassword);
-      const result = await signIn("credentials", {
-        email: cleanEmail,
-        password: resetNewPassword,
-        redirect: false,
-      });
-      if (result?.error) {
-        const signal = result.code ?? "";
-        if (signal.startsWith("2fa_required:")) {
-          const methods = signal.slice("2fa_required:".length).split(" ").filter(Boolean);
-          setReset(null);
-          setTwoFactor({
-            methods,
-            mode: methods.includes("totp") ? "totp" : "email",
-            emailSent: false,
-          });
-          setTwoFactorCode("");
-          setResetLoading(false);
-          return;
-        }
-        setReset(null);
-        setError(msg("auth.login.invalid_credentials"));
-        setResetLoading(false);
-        return;
-      }
-      setReset(null);
-      track(TelemetryEvent.LoginSucceeded, { method: "password_reset" });
-      await offerPasskeyOrFinish();
-    } catch {
-      setError(msg("auth.login.error"));
-      setResetLoading(false);
-    }
-  }
-
-  function leaveVerify() {
-    setVerify(null);
-    setVerifyCode("");
-    setError("");
-  }
-
-  /**
-   * Confirm the emailed code, then sign in with the password still held in
-   * state. A 2FA-protected account answers the now-verified credentials with a
-   * "code required" signal, so the same second-factor step the normal sign-in
-   * uses is reused here rather than letting verification slip past 2FA.
-   */
-  async function handleVerifyConfirm(e: React.FormEvent) {
-    e.preventDefault();
-    if (!verify) return;
-    const cleanEmail = verify.email;
-    const code = verifyCode.trim();
-    if (!cleanEmail || !code) return;
-    setError("");
-    setVerifyLoading(true);
-    try {
-      const res = await fetch("/api/email-verify/confirm", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: cleanEmail, code }),
-      });
-      if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(describeVerifyError(data.error ?? "auth.login.verify_failed"));
-        setVerifyLoading(false);
-        return;
-      }
-      const result = await signIn("credentials", {
-        email: cleanEmail,
-        password,
-        redirect: false,
-      });
-      if (result?.error) {
-        const signal = result.code ?? "";
-        if (signal.startsWith("2fa_required:")) {
-          const methods = signal.slice("2fa_required:".length).split(" ").filter(Boolean);
-          setVerify(null);
-          setTwoFactor({
-            methods,
-            mode: methods.includes("totp") ? "totp" : "email",
-            emailSent: false,
-          });
-          setTwoFactorCode("");
-          setVerifyLoading(false);
-          return;
-        }
-        setVerify(null);
-        setError(msg("auth.login.invalid_credentials"));
-        setVerifyLoading(false);
-        return;
-      }
-      setVerify(null);
-      track(TelemetryEvent.LoginSucceeded, { method: "email_verified" });
-      await offerPasskeyOrFinish();
-    } catch {
-      setError(msg("auth.login.error"));
-      setVerifyLoading(false);
-    }
-  }
-
-  /**
-   * Re-send the confirmation code. The backend acknowledges identically for
-   * unknown, already-verified, and on-cooldown addresses, so a success only
-   * clears any error; it never reveals the account's verification state.
-   */
-  async function resendVerifyCode(): Promise<void> {
-    if (!verify) return;
-    setError("");
-    setVerifyLoading(true);
-    try {
-      const res = await fetch("/api/email-verify/request", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: verify.email }),
-      });
-      if (!res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(describeVerifyError(data.error ?? "auth.login.verify_failed"));
-        return;
-      }
-      setVerifyCode("");
+      setCode("");
+      setStep("code");
     } catch {
       setError(msg("auth.login.error"));
     } finally {
-      setVerifyLoading(false);
+      setLoading(false);
     }
   }
 
-  function switchMode(next: AuthMode) {
-    setAuthMode(next);
+  function handleEmailSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    void requestCode();
+  }
+
+  /**
+   * Sign in with the emailed code, plus the authenticator or recovery code
+   * when the account asked for one. The provider reports the outcome in
+   * ``result.code``, so the card moves to the step that can fix it.
+   */
+  async function submitCode(factor: { totpCode?: string; recoveryCode?: string }) {
     setError("");
-    setBadCredentials(false);
+    setLoading(true);
+    try {
+      const result = await signIn("email-code", {
+        email,
+        code: code.trim(),
+        ...factor,
+        redirect: false,
+      });
+      if (result?.error) {
+        const signal = result.code ?? "";
+        setLoading(false);
+        if (signal === "2fa_required") {
+          setTwoFactorCode("");
+          setStep("totp");
+          return;
+        }
+        track(TelemetryEvent.LoginFailed, { method: "email_code" });
+        if (signal === "2fa_invalid") {
+          setError(msg("auth.login.twofa_invalid"));
+          return;
+        }
+        // A wrong, expired or spent email code: the second factor can't help,
+        // so go back to the code step.
+        if (signal === "code_invalid") {
+          setStep("code");
+          setError(msg("auth.login.twofa_invalid"));
+          return;
+        }
+        setError(describeError(signal));
+        return;
+      }
+      track(TelemetryEvent.LoginSucceeded, { method: "email_code" });
+      await offerPasskeyOrFinish();
+    } catch {
+      setError(msg("auth.login.error"));
+      setLoading(false);
+    }
+  }
+
+  function handleCodeSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!code.trim()) return;
+    void submitCode({});
+  }
+
+  function handleTwoFactorSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const value = twoFactorCode.trim();
+    if (!value) return;
+    void submitCode(step === "totp" ? { totpCode: value } : { recoveryCode: value });
+  }
+
+  function goToStep(next: Step) {
+    setStep(next);
+    setTwoFactorCode("");
+    setError("");
   }
 
   function handleOAuth(provider: "google" | "github") {
@@ -491,7 +332,7 @@ export function LoginView() {
   }
 
   /**
-   * After a password sign-in on hardware with Face ID / Touch ID, pause once to
+   * After an email-code sign-in on hardware with Face ID / Touch ID, pause once to
    * offer creating a passkey here. WebAuthn can only enroll an authenticated
    * user, so the "sign in with a passkey" button alone can never reach the
    * platform authenticator on a device with nothing stored — the browser falls
@@ -558,165 +399,8 @@ export function LoginView() {
     }
   }
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail || !password) return;
-    setError("");
-    setBadCredentials(false);
-    setLoading(true);
-    try {
-      if (authMode === "signup") {
-        track(TelemetryEvent.SignupStarted);
-        const res = await fetch("/api/register", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email: cleanEmail, password }),
-        });
-        if (!res.ok) {
-          const data = (await res.json().catch(() => ({}))) as { error?: string };
-          track(TelemetryEvent.LoginFailed, { method: "signup" });
-          setError(describeRegisterError(data.error ?? "auth.login.register_failed"));
-          setLoading(false);
-          return;
-        }
-      }
-      // Both paths finish by minting a session from the same credentials — signup
-      // logs the new account straight in rather than bouncing back to the form.
-      const result = await signIn("credentials", {
-        email: cleanEmail,
-        password,
-        redirect: false,
-      });
-      if (result?.error) {
-        // A 2FA-protected account answers the correct password with a typed
-        // "code required" signal carrying its usable methods — pivot the card
-        // to the verification step instead of surfacing an error.
-        const code = result.code ?? "";
-        if (code.startsWith("2fa_required:")) {
-          const methods = code.slice("2fa_required:".length).split(" ").filter(Boolean);
-          setTwoFactor({
-            methods,
-            mode: methods.includes("totp") ? "totp" : "email",
-            emailSent: false,
-          });
-          setTwoFactorCode("");
-          setLoading(false);
-          return;
-        }
-        // An unverified account (email delivery is configured, the address is
-        // not yet confirmed) answers the correct password with this signal —
-        // pivot the card to the email-confirmation step, seeded with the
-        // address just entered, instead of showing a dead-end error.
-        if (code === "email_unverified") {
-          setVerify({ email: cleanEmail });
-          setVerifyCode("");
-          setLoading(false);
-          return;
-        }
-        track(TelemetryEvent.LoginFailed, {
-          method: authMode === "signup" ? "signup" : "credentials",
-        });
-        setError(msg("auth.login.invalid_credentials"));
-        // A wrong password is the one case where offering a reset helps, so this
-        // is where "Forgot password?" earns its place on the card.
-        if (authMode === "signin") {
-          setBadCredentials(true);
-        }
-        setLoading(false);
-        return;
-      }
-      if (authMode === "signup") {
-        track(TelemetryEvent.SignupSucceeded);
-      } else {
-        track(TelemetryEvent.LoginSucceeded, { method: "credentials" });
-      }
-      await offerPasskeyOrFinish();
-    } catch {
-      setError(msg("auth.login.error"));
-      setLoading(false);
-    }
-  }
-
-  async function handleTwoFactorSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    const code = twoFactorCode.trim();
-    if (!twoFactor || !code) return;
-    setError("");
-    setLoading(true);
-    try {
-      const codeField =
-        twoFactor.mode === "totp"
-          ? { totpCode: code }
-          : twoFactor.mode === "email"
-            ? { emailCode: code }
-            : { recoveryCode: code };
-      const result = await signIn("credentials", {
-        email: email.trim().toLowerCase(),
-        password,
-        ...codeField,
-        redirect: false,
-      });
-      if (result?.error) {
-        track(TelemetryEvent.LoginFailed, { method: "credentials_2fa" });
-        setError(
-          (result.code ?? "").startsWith("2fa")
-            ? msg("auth.login.twofa_invalid")
-            : msg("auth.login.invalid_credentials"),
-        );
-        setLoading(false);
-        return;
-      }
-      track(TelemetryEvent.LoginSucceeded, { method: "credentials_2fa" });
-      await offerPasskeyOrFinish();
-    } catch {
-      setError(msg("auth.login.error"));
-      setLoading(false);
-    }
-  }
-
-  async function sendEmailCode() {
-    if (!twoFactor) return;
-    setError("");
-    setSendingCode(true);
-    try {
-      const res = await fetch("/api/2fa/email", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
-      });
-      if (!res.ok) {
-        setError(msg("auth.login.twofa_send_failed"));
-        return;
-      }
-      setTwoFactor({ ...twoFactor, mode: "email", emailSent: true });
-      setTwoFactorCode("");
-    } catch {
-      setError(msg("auth.login.twofa_send_failed"));
-    } finally {
-      setSendingCode(false);
-    }
-  }
-
-  function switchTwoFactorMode(nextMode: TwoFactorMethod) {
-    if (!twoFactor) return;
-    setTwoFactor({ ...twoFactor, mode: nextMode });
-    setTwoFactorCode("");
-    setError("");
-  }
-
-  function leaveTwoFactor() {
-    setTwoFactor(null);
-    setTwoFactorCode("");
-    setError("");
-  }
-
   async function handlePasskey() {
     setError("");
-    // A passkey attempt is a separate flow from the password form; drop any
-    // "wrong password" state so its "Forgot password?" link and error never
-    // linger under a passkey message like "No passkey found on this device".
-    setBadCredentials(false);
     setPasskeyLoading(true);
     WebAuthnAbortService.cancelCeremony();
     try {
@@ -761,25 +445,15 @@ export function LoginView() {
   }
 
   const isWorking = mode === "loading";
-  // OAuth and passkeys are sign-IN affordances only: "continue with Google"
-  // or "sign in with a passkey" make no sense under the "create an account"
-  // tab, so both show on the signin tab exclusively.
-  const showOAuth = (oauth.google || oauth.github) && authMode === "signin";
-  const showPasskey = passkeySupported && authMode === "signin";
-  const canSubmit = !loading && !!email.trim() && password.length > 0;
-  const passwordRules =
-    authMode === "signup" && password.length > 0 ? unmetPasswordRules(password, email) : [];
-  const resetPasswordRules =
-    reset?.step === "confirm" && resetNewPassword.length > 0
-      ? unmetPasswordRules(resetNewPassword, resetEmail)
-      : [];
+  const showOAuth = oauth.google || oauth.github;
+  const showPasskey = passkeySupported;
 
   return (
     <div className="relative flex min-h-dvh w-full items-center justify-center px-3 pb-8 pt-20 sm:px-4 sm:py-10">
       <LanguageSwitcher className="absolute end-4 top-4 z-20 bg-background/70 backdrop-blur-sm" />
       <LoginHalo />
       {/* Clear the full-height centre column so the wordmark and the (taller)
-          sign-up form never collide with a halo chip. A centered radial can't
+          form never collide with a halo chip. A centered radial can't
           keep both the top logo and a long form clean at once, so this is a
           vertical band: opaque only across the form's column (30–70%), going
           fully clear by ~24%/76% so the wing chips that hug the form on either
@@ -865,43 +539,22 @@ export function LoginView() {
                       {msg("auth.login.passkey_offer_skip")}
                     </Button>
                   </div>
-                ) : twoFactor ? (
+                ) : step === "totp" || step === "recovery" ? (
                   <div>
                     <div className="mb-4">
-                      <BackLink onClick={leaveTwoFactor} label={msg("auth.login.twofa_back")} />
+                      <BackLink
+                        onClick={() => goToStep("code")}
+                        label={msg("auth.login.twofa_back")}
+                      />
                     </div>
                     <p className="text-sm font-semibold text-foreground">
                       {msg("auth.login.twofa_heading")}
                     </p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      {twoFactor.mode === "totp"
+                      {step === "totp"
                         ? msg("auth.login.twofa_totp_hint")
-                        : twoFactor.mode === "email"
-                          ? twoFactor.emailSent
-                            ? msg("auth.login.twofa_email_sent")
-                            : msg("auth.login.twofa_email_hint")
-                          : msg("auth.login.twofa_recovery_hint")}
+                        : msg("auth.login.twofa_recovery_hint")}
                     </p>
-                    {twoFactor.mode === "email" && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={sendingCode}
-                        onClick={() => void sendEmailCode()}
-                        className="mt-3 gap-2"
-                      >
-                        {sendingCode && (
-                          <CircleNotch
-                            className="animate-spin motion-reduce:animate-none"
-                            aria-hidden="true"
-                          />
-                        )}
-                        {msg(
-                          twoFactor.emailSent ? "auth.login.twofa_resend" : "auth.login.twofa_send",
-                        )}
-                      </Button>
-                    )}
                     <form onSubmit={handleTwoFactorSubmit} className="mt-4 space-y-3.5">
                       <div>
                         <Label
@@ -914,10 +567,10 @@ export function LoginView() {
                           id="twofa-code"
                           value={twoFactorCode}
                           onChange={(e) => setTwoFactorCode(e.target.value)}
-                          placeholder={twoFactor.mode === "recovery" ? "XXXX-XXXX" : "123456"}
+                          placeholder={step === "recovery" ? "XXXX-XXXX" : "123456"}
                           autoFocus
                           autoComplete="one-time-code"
-                          inputMode={twoFactor.mode === "recovery" ? "text" : "numeric"}
+                          inputMode={step === "recovery" ? "text" : "numeric"}
                           dir="ltr"
                           className="h-[44px] text-left"
                         />
@@ -951,214 +604,46 @@ export function LoginView() {
                         {msg("auth.login.twofa_verify")}
                       </Button>
                     </form>
-                    <div className="mt-4 space-y-1.5">
-                      {twoFactor.mode !== "totp" && twoFactor.methods.includes("totp") && (
-                        <button
-                          type="button"
-                          onClick={() => switchTwoFactorMode("totp")}
-                          className={TWOFA_LINK_CLASS}
-                        >
-                          {msg("auth.login.twofa_use_totp")}
-                        </button>
-                      )}
-                      {twoFactor.mode !== "email" && twoFactor.methods.includes("email") && (
-                        <button
-                          type="button"
-                          onClick={() => switchTwoFactorMode("email")}
-                          className={TWOFA_LINK_CLASS}
-                        >
-                          {msg("auth.login.twofa_use_email")}
-                        </button>
-                      )}
-                      {twoFactor.mode !== "recovery" && (
-                        <button
-                          type="button"
-                          onClick={() => switchTwoFactorMode("recovery")}
-                          className={TWOFA_LINK_CLASS}
-                        >
-                          {msg("auth.login.twofa_use_recovery")}
-                        </button>
-                      )}
+                    <div className="mt-4">
+                      <button
+                        type="button"
+                        onClick={() => goToStep(step === "totp" ? "recovery" : "totp")}
+                        className={TWOFA_LINK_CLASS}
+                      >
+                        {msg(
+                          step === "totp"
+                            ? "auth.login.twofa_use_recovery"
+                            : "auth.login.twofa_use_totp",
+                        )}
+                      </button>
                     </div>
                   </div>
-                ) : reset ? (
+                ) : step === "code" ? (
                   <div>
                     <div className="mb-4">
-                      <BackLink onClick={leaveReset} label={msg("auth.login.twofa_back")} />
+                      <BackLink
+                        onClick={() => goToStep("email")}
+                        label={msg("auth.login.twofa_back")}
+                      />
                     </div>
                     <p className="text-sm font-semibold text-foreground">
-                      {msg("auth.login.reset_heading")}
+                      {msg("auth.login.code_heading")}
                     </p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      {reset.step === "request"
-                        ? msg("auth.login.reset_request_hint")
-                        : msg("auth.login.reset_confirm_hint")}
+                      {msg("auth.login.code_hint", { email })}
                     </p>
-                    {reset.step === "request" ? (
-                      <form onSubmit={handleResetRequest} className="mt-4 space-y-3.5">
-                        <div>
-                          <Label
-                            htmlFor="reset-email"
-                            className="mb-1.5 block text-xs font-medium text-muted-foreground"
-                          >
-                            {msg("auth.login.email")}
-                          </Label>
-                          <Input
-                            id="reset-email"
-                            type="email"
-                            value={resetEmail}
-                            onChange={(e) => setResetEmail(e.target.value)}
-                            placeholder={msg("auth.login.email_placeholder")}
-                            autoFocus
-                            autoComplete="username"
-                            dir="ltr"
-                            className="h-[44px] text-left"
-                          />
-                        </div>
-                        <AnimatePresence>
-                          {error && (
-                            <motion.p
-                              initial={{ opacity: 0, height: 0 }}
-                              animate={{ opacity: 1, height: "auto" }}
-                              exit={{ opacity: 0, height: 0 }}
-                              transition={{ duration: 0.2 }}
-                              className="text-xs leading-snug text-destructive"
-                              role="alert"
-                            >
-                              {error}
-                            </motion.p>
-                          )}
-                        </AnimatePresence>
-                        <Button
-                          type="submit"
-                          size="lg"
-                          disabled={resetLoading || !resetEmail.trim()}
-                          className="h-[44px] w-full gap-2 text-[0.9375rem] font-medium"
-                        >
-                          {resetLoading && (
-                            <CircleNotch
-                              className="animate-spin motion-reduce:animate-none"
-                              aria-hidden="true"
-                            />
-                          )}
-                          {msg("auth.login.reset_send")}
-                        </Button>
-                      </form>
-                    ) : (
-                      <form onSubmit={handleResetConfirm} className="mt-4 space-y-3.5">
-                        <div>
-                          <Label
-                            htmlFor="reset-code"
-                            className="mb-1.5 block text-xs font-medium text-muted-foreground"
-                          >
-                            {msg("auth.login.reset_code_label")}
-                          </Label>
-                          <Input
-                            id="reset-code"
-                            value={resetCode}
-                            onChange={(e) => setResetCode(e.target.value)}
-                            placeholder="123456"
-                            autoFocus
-                            autoComplete="one-time-code"
-                            inputMode="numeric"
-                            dir="ltr"
-                            className="h-[44px] text-left"
-                          />
-                        </div>
-                        <div>
-                          <Label
-                            htmlFor="reset-password"
-                            className="mb-1.5 block text-xs font-medium text-muted-foreground"
-                          >
-                            {msg("auth.login.reset_new_password")}
-                          </Label>
-                          <Input
-                            id="reset-password"
-                            type="password"
-                            value={resetNewPassword}
-                            onChange={(e) => setResetNewPassword(e.target.value)}
-                            placeholder={msg("auth.login.password_placeholder")}
-                            autoComplete="new-password"
-                            dir="ltr"
-                            className="h-[44px] text-left"
-                          />
-                          <AnimatePresence initial={false}>
-                            {resetPasswordRules.map((rule) => (
-                              <motion.p
-                                key={rule}
-                                initial={{ opacity: 0, height: 0 }}
-                                animate={{ opacity: 1, height: "auto" }}
-                                exit={{ opacity: 0, height: 0 }}
-                                transition={{ duration: 0.2 }}
-                                className="mt-1.5 text-xs text-muted-foreground"
-                              >
-                                {msg(rule)}
-                              </motion.p>
-                            ))}
-                          </AnimatePresence>
-                        </div>
-                        <AnimatePresence>
-                          {error && (
-                            <motion.p
-                              initial={{ opacity: 0, height: 0 }}
-                              animate={{ opacity: 1, height: "auto" }}
-                              exit={{ opacity: 0, height: 0 }}
-                              transition={{ duration: 0.2 }}
-                              className="text-xs leading-snug text-destructive"
-                              role="alert"
-                            >
-                              {error}
-                            </motion.p>
-                          )}
-                        </AnimatePresence>
-                        <Button
-                          type="submit"
-                          size="lg"
-                          disabled={resetLoading || !resetCode.trim() || !resetNewPassword}
-                          className="h-[44px] w-full gap-2 text-[0.9375rem] font-medium"
-                        >
-                          {resetLoading && (
-                            <CircleNotch
-                              className="animate-spin motion-reduce:animate-none"
-                              aria-hidden="true"
-                            />
-                          )}
-                          {msg("auth.login.reset_submit")}
-                        </Button>
-                        <button
-                          type="button"
-                          onClick={() => void requestResetCode()}
-                          disabled={resetLoading}
-                          className={TWOFA_LINK_CLASS}
-                        >
-                          {msg("auth.login.twofa_resend")}
-                        </button>
-                      </form>
-                    )}
-                  </div>
-                ) : verify ? (
-                  <div>
-                    <div className="mb-4">
-                      <BackLink onClick={leaveVerify} label={msg("auth.login.twofa_back")} />
-                    </div>
-                    <p className="text-sm font-semibold text-foreground">
-                      {msg("auth.login.verify_heading")}
-                    </p>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {msg("auth.login.verify_hint")}
-                    </p>
-                    <form onSubmit={handleVerifyConfirm} className="mt-4 space-y-3.5">
+                    <form onSubmit={handleCodeSubmit} className="mt-4 space-y-3.5">
                       <div>
                         <Label
-                          htmlFor="verify-code"
+                          htmlFor="login-code"
                           className="mb-1.5 block text-xs font-medium text-muted-foreground"
                         >
-                          {msg("auth.login.verify_code_label")}
+                          {msg("auth.login.code_label")}
                         </Label>
                         <Input
-                          id="verify-code"
-                          value={verifyCode}
-                          onChange={(e) => setVerifyCode(e.target.value)}
+                          id="login-code"
+                          value={code}
+                          onChange={(e) => setCode(e.target.value)}
                           placeholder="123456"
                           autoFocus
                           autoComplete="one-time-code"
@@ -1184,21 +669,21 @@ export function LoginView() {
                       <Button
                         type="submit"
                         size="lg"
-                        disabled={verifyLoading || !verifyCode.trim()}
+                        disabled={loading || !code.trim()}
                         className="h-[44px] w-full gap-2 text-[0.9375rem] font-medium"
                       >
-                        {verifyLoading && (
+                        {loading && (
                           <CircleNotch
                             className="animate-spin motion-reduce:animate-none"
                             aria-hidden="true"
                           />
                         )}
-                        {msg("auth.login.verify_submit")}
+                        {msg("auth.login.signin_submit")}
                       </Button>
                       <button
                         type="button"
-                        onClick={() => void resendVerifyCode()}
-                        disabled={verifyLoading}
+                        onClick={() => void requestCode()}
+                        disabled={loading}
                         className={TWOFA_LINK_CLASS}
                       >
                         {msg("auth.login.twofa_resend")}
@@ -1207,48 +692,6 @@ export function LoginView() {
                   </div>
                 ) : (
                   <>
-                    <div
-                      role="tablist"
-                      aria-label={msg("auth.login.form_aria")}
-                      className="mb-5 flex gap-1 rounded-lg bg-muted p-1"
-                    >
-                      {(["signin", "signup"] as const).map((tab) => (
-                        <button
-                          key={tab}
-                          type="button"
-                          role="tab"
-                          aria-selected={authMode === tab}
-                          onClick={() => switchMode(tab)}
-                          className={cn(
-                            "relative flex-1 cursor-pointer rounded-md px-2 py-2 text-sm font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 sm:px-3",
-                            authMode === tab
-                              ? "text-foreground"
-                              : "text-foreground/60 hover:text-foreground",
-                          )}
-                        >
-                          {/* Shared-layoutId pill: the same id on whichever tab is
-                              active lets Framer SLIDE the highlight between the two
-                              instead of snapping, mirroring the settings rail. */}
-                          {authMode === tab && (
-                            <motion.div
-                              layoutId="login-tab-active"
-                              className="absolute inset-0 rounded-md bg-background"
-                              transition={
-                                prefersReduced
-                                  ? { duration: 0 }
-                                  : { type: "spring", stiffness: 400, damping: 32 }
-                              }
-                            />
-                          )}
-                          <span className="relative z-10">
-                            {msg(
-                              tab === "signin" ? "auth.login.tab_signin" : "auth.login.tab_signup",
-                            )}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-
                     {(showOAuth || showPasskey) && (
                       <>
                         <div className="space-y-2.5">
@@ -1299,7 +742,7 @@ export function LoginView() {
                         </div>
                         <div className="my-5 flex items-center gap-3" aria-hidden="true">
                           <Separator className="flex-1" />
-                          <span className="text-xs text-muted-foreground">
+                          <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
                             {msg("auth.login.divider")}
                           </span>
                           <Separator className="flex-1" />
@@ -1307,7 +750,7 @@ export function LoginView() {
                       </>
                     )}
 
-                    <form onSubmit={handleSubmit} className="space-y-3.5">
+                    <form onSubmit={handleEmailSubmit} className="space-y-3.5">
                       <div>
                         <Label
                           htmlFor="login-email"
@@ -1327,50 +770,6 @@ export function LoginView() {
                           className="h-[44px] text-left"
                         />
                       </div>
-
-                      <div>
-                        <Label
-                          htmlFor="login-password"
-                          className="mb-1.5 block text-xs font-medium text-muted-foreground"
-                        >
-                          {msg("auth.login.password")}
-                        </Label>
-                        <Input
-                          id="login-password"
-                          type="password"
-                          value={password}
-                          onChange={(e) => setPassword(e.target.value)}
-                          placeholder={msg("auth.login.password_placeholder")}
-                          autoComplete={authMode === "signup" ? "new-password" : "current-password"}
-                          dir="ltr"
-                          className="h-[44px] text-left"
-                        />
-                        <AnimatePresence initial={false}>
-                          {passwordRules.map((rule) => (
-                            <motion.p
-                              key={rule}
-                              initial={{ opacity: 0, height: 0 }}
-                              animate={{ opacity: 1, height: "auto" }}
-                              exit={{ opacity: 0, height: 0 }}
-                              transition={{ duration: 0.2 }}
-                              className="mt-1.5 text-xs text-muted-foreground"
-                            >
-                              {msg(rule)}
-                            </motion.p>
-                          ))}
-                        </AnimatePresence>
-                      </div>
-
-                      {authMode === "signin" && badCredentials && (
-                        <button
-                          type="button"
-                          onClick={enterReset}
-                          className="block w-full cursor-pointer text-end text-xs font-medium text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline"
-                        >
-                          {msg("auth.login.forgot")}
-                        </button>
-                      )}
-
                       <AnimatePresence>
                         {error && (
                           <motion.p
@@ -1385,11 +784,10 @@ export function LoginView() {
                           </motion.p>
                         )}
                       </AnimatePresence>
-
                       <Button
                         type="submit"
                         size="lg"
-                        disabled={!canSubmit}
+                        disabled={loading || !email.trim()}
                         className="h-[44px] w-full gap-2 text-[0.9375rem] font-medium"
                       >
                         {loading && (
@@ -1398,11 +796,7 @@ export function LoginView() {
                             aria-hidden="true"
                           />
                         )}
-                        {msg(
-                          authMode === "signin"
-                            ? "auth.login.signin_submit"
-                            : "auth.login.signup_submit",
-                        )}
+                        {msg("auth.login.continue_email")}
                       </Button>
                     </form>
                   </>

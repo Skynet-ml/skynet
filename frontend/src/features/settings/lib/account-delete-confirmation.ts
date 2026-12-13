@@ -1,10 +1,4 @@
-/** Require an explicit confirmation after the account's password requirement is known. */
-export function accountDeletionConfirmed(
-  confirmation: string,
-  hasPassword: boolean | null,
-  password: string,
-): boolean {
-  return confirmation === "DELETE" &&
-    hasPassword !== null &&
-    (!hasPassword || password.length > 0);
+/** Require the exact typed confirmation before the account is deleted. */
+export function accountDeletionConfirmed(confirmation: string): boolean {
+  return confirmation === "DELETE";
 }

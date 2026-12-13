@@ -6,7 +6,6 @@ import {
   Check,
   CircleNotch,
   DeviceMobile,
-  Envelope,
   Fingerprint,
   PencilSimple,
   Plus,
@@ -27,7 +26,6 @@ import {
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
-import { Switch } from "@/shared/ui/primitives/switch";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -42,7 +40,6 @@ import {
   getSecurityStatus,
   registerPasskey,
   renamePasskey,
-  setEmailCodes,
   setupTotp,
   type SecurityStatus,
   type TotpSetup,
@@ -66,10 +63,8 @@ function formatDate(iso: string): string {
 }
 
 /**
- * Settings → Security: two-factor enrollment (authenticator app + emailed
- * codes) and passkey management. 2FA only guards password sign-ins, so the
- * toggles collapse to a provider-managed note for OAuth-only identities —
- * passkeys stay available to everyone.
+ * Settings → Security: authenticator-app two-factor enrollment and passkey
+ * management.
  */
 export function SecurityTab() {
   const [status, setStatus] = React.useState<SecurityStatus | null>(null);
@@ -138,25 +133,6 @@ export function SecurityTab() {
       toast.error(describeError(err));
     } finally {
       setBusy(false);
-    }
-  }
-
-  async function toggleEmailCodes(enabled: boolean) {
-    // Optimistic flip; a failure (e.g. no SMTP relay) rolls back via refresh.
-    setStatus((s) => (s ? { ...s, email_2fa_enabled: enabled } : s));
-    try {
-      await setEmailCodes(enabled);
-      toast.success(
-        msg(
-          enabled
-            ? "settings.security.email_enabled_toast"
-            : "settings.security.email_disabled_toast",
-        ),
-      );
-    } catch (err) {
-      toast.error(describeError(err));
-    } finally {
-      refresh();
     }
   }
 
@@ -237,68 +213,40 @@ export function SecurityTab() {
 
   return (
     <div className="space-y-1">
-      {status.has_password ? (
-        <>
-          <SettingsRow
-            icon={DeviceMobile}
-            label={msg("settings.security.totp.label")}
-            description={msg("settings.security.totp.description")}
-          >
-            {status.totp_enabled ? (
-              <TooltipButton tooltip={msg("settings.security.disable")}>
-                <Button
-                  variant="outline"
-                  size="icon-sm"
-                  onClick={() => {
-                    setDisableCode("");
-                    setDisableOpen(true);
-                  }}
-                  className="text-destructive hover:text-destructive"
-                  aria-label={msg("settings.security.disable")}
-                >
-                  <Shield className="size-3.5" aria-hidden="true" />
-                </Button>
-              </TooltipButton>
-            ) : (
-              <TooltipButton tooltip={msg("settings.security.enable")}>
-                <Button
-                  variant="outline"
-                  size="icon-sm"
-                  disabled={busy}
-                  onClick={() => void beginTotpSetup()}
-                  aria-label={msg("settings.security.enable")}
-                >
-                  <ShieldCheck className="size-3.5" aria-hidden="true" />
-                </Button>
-              </TooltipButton>
-            )}
-          </SettingsRow>
-
-          <SettingsRow
-            icon={Envelope}
-            label={msg("settings.security.email.label")}
-            description={
-              status.email_2fa_available
-                ? msg("settings.security.email.description")
-                : msg("settings.security.email.unavailable")
-            }
-          >
-            <Switch
-              checked={status.email_2fa_enabled}
-              disabled={!status.email_2fa_available && !status.email_2fa_enabled}
-              onCheckedChange={(v) => void toggleEmailCodes(v)}
-            />
-          </SettingsRow>
-        </>
-      ) : (
-        <SettingsRow
-          icon={DeviceMobile}
-          label={msg("settings.security.provider_managed.label")}
-          description={msg("settings.security.provider_managed.description")}
-        >
-          <span />
-        </SettingsRow>
-      )}
+      <SettingsRow
+        icon={DeviceMobile}
+        label={msg("settings.security.totp.label")}
+        description={msg("settings.security.totp.description")}
+      >
+        {status.totp_enabled ? (
+          <TooltipButton tooltip={msg("settings.security.disable")}>
+            <Button
+              variant="outline"
+              size="icon-sm"
+              onClick={() => {
+                setDisableCode("");
+                setDisableOpen(true);
+              }}
+              className="text-destructive hover:text-destructive"
+              aria-label={msg("settings.security.disable")}
+            >
+              <Shield className="size-3.5" aria-hidden="true" />
+            </Button>
+          </TooltipButton>
+        ) : (
+          <TooltipButton tooltip={msg("settings.security.enable")}>
+            <Button
+              variant="outline"
+              size="icon-sm"
+              disabled={busy}
+              onClick={() => void beginTotpSetup()}
+              aria-label={msg("settings.security.enable")}
+            >
+              <ShieldCheck className="size-3.5" aria-hidden="true" />
+            </Button>
+          </TooltipButton>
+        )}
+      </SettingsRow>
 
       <SettingsRow
         icon={Fingerprint}

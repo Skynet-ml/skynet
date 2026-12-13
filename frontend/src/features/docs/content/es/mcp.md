@@ -67,7 +67,7 @@ La ejecución se detiene cuando alcanza su límite de gasto. Lee [Facturación](
 
 ## Seguridad
 
-- Cada cliente recibe su propia autorización. El cliente nunca ve tu contraseña.
+- Cada cliente recibe su propia autorización. El cliente nunca ve tus códigos de inicio de sesión.
 - El inicio de sesión usa PKCE (S256). El cliente se registra mediante el registro dinámico de clientes o un documento de metadatos de ID de cliente.
 - Los tokens de acceso caducan al cabo de 1 hora. El cliente los renueva con un token de actualización.
 - Un token de actualización caduca tras 30 días sin uso. Una autorización dura como máximo 90 días. Después vuelves a aprobar la conexión.

@@ -61,14 +61,14 @@ Connectors that import records include database tables, LLM traces and Notion da
 
 ## Request rates
 
-| Limit                                                           | Value                                       |
-| --------------------------------------------------------------- | ------------------------------------------- |
-| Run submissions                                                 | 30 for each account in a rolling minute     |
-| Dictation clips                                                 | 120 for each account in an hour             |
-| Files read for agent chats                                      | 300 for each account in an hour             |
-| Account requests (register, password reset, email verification) | 20 for each email address in a rolling hour |
-| Wizard assistant turns                                          | 50 for each account in a UTC day            |
-| Search and indexing tokens                                      | 2,000,000 for each account in a month       |
+| Limit                                             | Value                                       |
+| ------------------------------------------------- | ------------------------------------------- |
+| Run submissions                                   | 30 for each account in a rolling minute     |
+| Dictation clips                                   | 120 for each account in an hour             |
+| Files read for agent chats                        | 300 for each account in an hour             |
+| Sign-in code requests (send a code, check a code) | 20 for each email address in a rolling hour |
+| Wizard assistant turns                            | 50 for each account in a UTC day            |
+| Search and indexing tokens                        | 2,000,000 for each account in a month       |
 
 When you go over a rate limit, the API returns HTTP status `429`. Wait, then send the request again.
 
