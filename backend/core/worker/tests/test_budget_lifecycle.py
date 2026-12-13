@@ -128,7 +128,7 @@ def test_evaluated_incumbent_accepts_only_finite_completed_candidate_events() ->
 
 
 def test_evaluated_incumbent_reads_the_repository_runs_top_level_split() -> None:
-    """A train-only repository run records its incumbent as selected on training (SKY-1196)."""
+    """A repository run with no train or no val fraction records its incumbent on training (SKY-1196)."""
     metrics = {
         "candidate_id": "1",
         "score": 0.8,
@@ -136,8 +136,11 @@ def test_evaluated_incumbent_reads_the_repository_runs_top_level_split() -> None
         "per_example": [{"id": "0", "score": 0.8}],
     }
     train_only = {"split": {"train": 1.0, "val": 0.0, "test": 0.0}}
+    val_only = {"split": {"train": 0.0, "val": 1.0, "test": 0.0}}
+    test_only = {"split": {"train": 0.0, "val": 0.0, "test": 1.0}}
     held_out = {"split": {"train": 0.7, "val": 0.15, "test": 0.15}}
-    for payload, scope in [(train_only, "training"), (held_out, "validation")]:
+    cases = [(train_only, "training"), (val_only, "training"), (test_only, "training"), (held_out, "validation")]
+    for payload, scope in cases:
         incumbent = evaluated_incumbent_from_progress(PROGRESS_CANDIDATE, metrics, payload)
         assert incumbent is not None
         assert incumbent["selection_scope"] == scope

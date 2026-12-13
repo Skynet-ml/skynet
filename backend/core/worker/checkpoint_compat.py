@@ -346,9 +346,13 @@ def evaluated_incumbent_from_progress(
         split = data.get("split")
     selection_scope = "validation"
     if isinstance(split, dict):
-        val_fraction = split.get("val")
-        if isinstance(val_fraction, int | float) and not isinstance(val_fraction, bool) and float(val_fraction) <= 0:
-            selection_scope = "training"
+        # Mirrors split_cases: with no train fraction the validation (or test)
+        # cases become train and validation is left empty, so the run selects on
+        # training whenever train or val is zero (SKY-1196).
+        for part in ("train", "val"):
+            fraction = split.get(part)
+            if isinstance(fraction, int | float) and not isinstance(fraction, bool) and float(fraction) <= 0:
+                selection_scope = "training"
     incumbent = {
         "candidate_id": str(candidate_id),
         "candidate_origin": "seed" if str(candidate_id) == "0" else "optimized",
