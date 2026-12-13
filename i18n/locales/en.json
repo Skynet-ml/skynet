@@ -85,7 +85,7 @@
     "accounts.password_common": "That password is too common and easy to guess. Pick a different one.",
     "accounts.password_contains_email": "The password can't contain your email address.",
     "accounts.password_too_long": "The password can be at most 128 characters.",
-    "accounts.session_required": "Delete your account from a signed-in browser. A personal API token cannot delete it.",
+    "accounts.session_required": "Delete your account from a signed-in browser. An API token cannot delete it.",
     "accounts.signups_closed": "New sign-ups are paused right now. Please check back soon.",
     "accounts.too_many_attempts": "Too many failed sign-in attempts. Try again later.",
     "accounts.totp_setup_required": "Start authenticator setup before verifying a code.",
