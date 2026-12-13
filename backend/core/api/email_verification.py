@@ -129,7 +129,9 @@ def record_failed_guess(session: Session, code_row: EmailVerificationCodeModel, 
         now: Current UTC time.
     """
     code_row.attempts = int(code_row.attempts) + 1
-    row = session.get(EmailVerificationAttemptModel, (code_row.email, source))
+    # The lock keeps another guess's sweep from deleting an expired row
+    # before this update writes it.
+    row = session.get(EmailVerificationAttemptModel, (code_row.email, source), with_for_update=True)
     if row is None:
         row = EmailVerificationAttemptModel(email=code_row.email, source=source, attempts=0)
         session.add(row)

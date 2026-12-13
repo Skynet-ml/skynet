@@ -702,12 +702,13 @@ class EmailVerificationCodeModel(Base):
     """The active email-confirmation code for a freshly registered account.
 
     One row per email, holding only the scrypt hash of the emailed 6-digit
-    code. A resend replaces the hash and keeps the count while the code lives. ``attempts`` counts failed verifies from every
-    client address; at the per-email ceiling the code locks until
-    ``expires_at`` (SKY-1195). ``sent_at`` backs a
-    per-account resend cooldown, since the resend route is unauthenticated and
-    would otherwise be a mail-bomb oracle. Kept separate from the sign-in and
-    reset code tables so a pending confirmation never collides with either.
+    code. A resend replaces the hash and keeps the count while the code lives.
+    ``attempts`` counts failed verifies from every client address; at the
+    per-email ceiling the code locks until ``expires_at`` (SKY-1195).
+    ``sent_at`` backs a per-account resend cooldown, since the resend route is
+    unauthenticated and would otherwise be a mail-bomb oracle. Kept separate
+    from the sign-in and reset code tables so a pending confirmation never
+    collides with either.
     """
 
     __tablename__ = "email_verification_codes"
