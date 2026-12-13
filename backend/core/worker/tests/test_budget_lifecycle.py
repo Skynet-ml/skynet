@@ -127,6 +127,22 @@ def test_evaluated_incumbent_accepts_only_finite_completed_candidate_events() ->
     assert evaluated_incumbent_from_progress(PROGRESS_CANDIDATE, {**metrics, "per_example": []}, payload) is None
 
 
+def test_evaluated_incumbent_reads_the_repository_runs_top_level_split() -> None:
+    """A train-only repository run records its incumbent as selected on training (SKY-1196)."""
+    metrics = {
+        "candidate_id": "1",
+        "score": 0.8,
+        "prompt": {"predict": "improved"},
+        "per_example": [{"id": "0", "score": 0.8}],
+    }
+    train_only = {"split": {"train": 1.0, "val": 0.0, "test": 0.0}}
+    held_out = {"split": {"train": 0.7, "val": 0.15, "test": 0.15}}
+    for payload, scope in [(train_only, "training"), (held_out, "validation")]:
+        incumbent = evaluated_incumbent_from_progress(PROGRESS_CANDIDATE, metrics, payload)
+        assert incumbent is not None
+        assert incumbent["selection_scope"] == scope
+
+
 def test_orphaned_run_stays_failed() -> None:
     """Fail an interrupted run and leave any restart to the user."""
     store = SQLiteJobStore()

@@ -337,7 +337,10 @@ def evaluated_incumbent_from_progress(
     iteration = metrics.get("iteration")
     if not isinstance(iteration, int) or isinstance(iteration, bool):
         iteration = None
-    split = payload.get("split_fractions")
+    # A repository run carries its split at the top level (SKY-1196).
+    split = payload.get("split")
+    if split is None:
+        split = payload.get("split_fractions")
     data = payload.get("data")
     if split is None and isinstance(data, dict):
         split = data.get("split")

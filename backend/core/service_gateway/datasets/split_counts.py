@@ -17,8 +17,6 @@ import math
 
 from ...models.common import SplitCounts, SplitFractions
 
-_BULK_MARGIN = 1000
-
 
 def split_counts(total: int, fractions: SplitFractions) -> SplitCounts:
     """Allocate ``total`` examples across train, val and test.
@@ -50,19 +48,6 @@ def _allocate(total: int, shares: tuple[float, ...]) -> list[int]:
     counts = [max(math.floor(value), 1) if share > 0 else 0 for value, share in zip(exact, shares, strict=True)]
     held = [index for index, share in enumerate(shares) if share > 0]
     shortfall = total - sum(counts)
-    # Float error on a huge total can leave a shortfall far above the number of
-    # splits. Settle all but the last _BULK_MARGIN rows of it in one step, so the
-    # loops below stay short. Under the validate row cap the shortfall stays far
-    # below the margin, so the loops run unchanged and match the frontend mirror.
-    if held and shortfall > _BULK_MARGIN:
-        rounds = (shortfall - _BULK_MARGIN) // len(held)
-        for index in held:
-            counts[index] += rounds
-        shortfall -= rounds * len(held)
-    if shortfall < -_BULK_MARGIN:
-        excess = -shortfall - _BULK_MARGIN
-        counts[max(range(len(counts)), key=lambda index: counts[index])] -= excess
-        shortfall += excess
     while shortfall > 0:
         counts[max(held, key=lambda index: exact[index] - counts[index])] += 1
         shortfall -= 1

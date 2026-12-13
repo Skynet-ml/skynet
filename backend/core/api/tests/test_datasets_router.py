@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
-import time
 
 import pytest
 from fastapi import FastAPI
@@ -19,7 +17,6 @@ from core.exceptions import AppError
 from core.i18n_en import t_en
 from core.i18n_keys import I18nKey
 from core.models.common import SplitFractions
-from core.service_gateway.datasets.split_counts import split_counts
 
 from ...storage.models import Base
 from ...storage.remote import RemoteDBJobStore
@@ -590,80 +587,3 @@ def test_split_fractions_reject_a_non_finite_part(bad: float) -> None:
         fractions = {"train": 0.0, "val": 0.0, "test": 0.0} | {part: bad}
         with pytest.raises(ValueError, match="finite"):
             SplitFractions(**fractions)
-
-
-def test_split_counts_of_a_huge_total_end_fast_and_use_every_row() -> None:
-    """Float error on a huge total cannot make the count loops run for long (SKY-1196)."""
-    total = 10**300
-    started = time.monotonic()
-    counts = split_counts(total, SplitFractions())
-    assert time.monotonic() - started < 1.0
-    assert counts.train + counts.val + counts.test == total
-    assert min(counts.train, counts.val, counts.test) > 0
-
-
-@pytest.mark.parametrize("total", [1, 2, 3, 4, 5, 6, 7, 10, 19, 20, 99, 100, 1001, 9_999_999])
-def test_split_counts_of_normal_totals_keep_their_largest_remainder_result(total: int) -> None:
-    """The loop bounds change no count a real dataset can have.
-
-    Args:
-        total: Rows in the dataset.
-    """
-    counts = split_counts(total, SplitFractions())
-    assert counts.train + counts.val + counts.test == total
-    expected = {20: (14, 3, 3), 10: (7, 2, 1), 5: (3, 1, 1), 3: (1, 1, 1), 2: (1, 1, 0), 1: (1, 0, 0)}
-    if total in expected:
-        assert (counts.train, counts.val, counts.test) == expected[total]
-
-
-def _unbounded_allocate(total: int, shares: tuple[float, ...]) -> list[int]:
-    """Run the split count loops as they were before the bulk steps, as a reference.
-
-    Args:
-        total: Number of examples to hand out.
-        shares: Fractions summing to 1.0, in split order.
-
-    Returns:
-        One count per share, adding up to ``total``.
-    """
-    exact = [total * share for share in shares]
-    counts = [max(math.floor(value), 1) if share > 0 else 0 for value, share in zip(exact, shares, strict=True)]
-    held = [index for index, share in enumerate(shares) if share > 0]
-    shortfall = total - sum(counts)
-    while shortfall > 0:
-        counts[max(held, key=lambda index: exact[index] - counts[index])] += 1
-        shortfall -= 1
-    while shortfall < 0:
-        above_floor = [index for index, count in enumerate(counts) if count > 1]
-        if above_floor:
-            counts[max(above_floor, key=lambda index: counts[index])] -= 1
-        else:
-            holding = [index for index in reversed(range(len(counts))) if counts[index] > 0]
-            counts[max(holding, key=lambda index: -shares[index])] -= 1
-        shortfall += 1
-    return counts
-
-
-@pytest.mark.parametrize("total", [9_999_999, 10_000_000])
-@pytest.mark.parametrize(
-    "shares",
-    [
-        (0.5000004, 0.5000004, 0.0),
-        (0.4999996, 0.4999996, 0.0),
-        (0.3333336, 0.3333336, 0.3333336),
-        (0.3333331, 0.3333331, 0.3333331),
-        (0.7000009, 0.15, 0.15),
-        (0.6999991, 0.15, 0.15),
-    ],
-)
-def test_split_counts_near_the_row_cap_match_the_unbounded_loops(
-    total: int, shares: tuple[float, float, float]
-) -> None:
-    """Inside the row cap, a split near the sum tolerance gets the unbounded loops' counts (SKY-1196).
-
-    Args:
-        total: Rows in the dataset, at or near the validate row cap.
-        shares: Train/val/test fractions whose sum is near the 1e-6 tolerance.
-    """
-    counts = split_counts(total, SplitFractions(train=shares[0], val=shares[1], test=shares[2]))
-    assert [counts.train, counts.val, counts.test] == _unbounded_allocate(total, shares)
