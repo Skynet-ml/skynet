@@ -8854,7 +8854,7 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "submit.v2.inputs.source.loaded": "{rows} שורות · {cols} עמודות",
   "submit.v2.inputs.source.title": "נתונים",
   "submit.v2.inputs.source.upload": "העלו קובץ CSV,‏ JSON או Excel",
-  "submit.v2.inputs.staged_error": "הנתונים שהעוזר הכין לא נטענו. העלו אותם שוב או בחרו מהספרייה.",
+  "submit.v2.inputs.staged_error": "הדאטאסט שהעוזר הכין לא נטען. העלו אותו שוב או בחרו אחד מהספרייה.",
   "submit.v2.inputs.title": "קלטים",
   "submit.v2.inputs.title.guided": "דוגמאות לניסוי",
   "submit.v2.metric.agent.writing_metric": "כותב את המדד…",
