@@ -42,8 +42,6 @@ logger = logging.getLogger(__name__)
 # to the balance.
 CENT_USD_VALUE = 0.01
 
-# Retain the prior fraction for historical snapshots and the frontend transition.
-PLATFORM_FEE_FRACTION = 0.05
 BYOK_FEE_FRACTION = 0.0
 
 # Rates for a model neither OpenRouter nor LiteLLM prices, set at a frontier

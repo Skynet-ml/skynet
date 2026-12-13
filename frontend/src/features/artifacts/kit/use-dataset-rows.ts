@@ -29,7 +29,7 @@ export const ARTIFACT_DATA_EVENT = "skynet:artifact-data-changed";
 
 // The bridge reads at most 500 rows in one call. A larger dataset shows its first rows only.
 const PAGE_ROWS = 500;
-export const MAX_ROWS = 5_000;
+const MAX_ROWS = 5_000;
 // The dataset lock refuses a second writer at once (NOWAIT, SKY-1072); another tab or a job can hold it.
 const BUSY_RETRY_MS = [250, 500, 1_000];
 

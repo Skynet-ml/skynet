@@ -8,12 +8,12 @@ import { runCommand } from "./supervisor";
  * plugins (scripts/bundle-resources.mjs), so the user installs nothing and
  * needs no admin password.
  */
-export const MIN_MACOS_MAJOR = 26;
+const MIN_MACOS_MAJOR = 26;
 
 /** The backend's sandbox labels (backend/core/sandbox/providers/apple_container.py). */
-export const JOB_LABEL = "skynet.job";
-export const SANDBOX_LABEL = "skynet";
-export const SANDBOX_LABEL_VALUE = "sandbox";
+const JOB_LABEL = "skynet.job";
+const SANDBOX_LABEL = "skynet";
+const SANDBOX_LABEL_VALUE = "sandbox";
 
 export interface RuntimeCtx {
   bin: string;
@@ -144,7 +144,7 @@ export async function stopContainer(ctx: RuntimeCtx, name: string): Promise<void
   await runCommand(ctx.bin, ["stop", name], { env: ctx.env, timeoutMs: 60_000 });
 }
 
-export async function deleteContainers(ctx: RuntimeCtx, ids: string[]): Promise<void> {
+async function deleteContainers(ctx: RuntimeCtx, ids: string[]): Promise<void> {
   if (ids.length) await runCommand(ctx.bin, ["delete", "--force", ...ids], { env: ctx.env, timeoutMs: 120_000 });
 }
 

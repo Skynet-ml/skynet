@@ -47,11 +47,11 @@ export const ALLOWED_ENV_KEYS = [
 export const ALLOWED_ENV_PREFIXES = ["LC_", "XDG_"] as const;
 
 /** Whether a child may inherit this variable from the app's environment. */
-export function isAllowedEnvKey(key: string): boolean {
+function isAllowedEnvKey(key: string): boolean {
   return (ALLOWED_ENV_KEYS as readonly string[]).includes(key) || ALLOWED_ENV_PREFIXES.some((prefix) => key.startsWith(prefix));
 }
 
-export const LOGIN_SHELL_TIMEOUT_MS = 10_000;
+const LOGIN_SHELL_TIMEOUT_MS = 10_000;
 
 /** The PATH used when the login shell cannot be read. */
 export function fallbackPath(home: string = os.homedir()): string {

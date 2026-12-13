@@ -1709,8 +1709,6 @@
   "workflow.inspector.flex_tools_hint": "أسماء الأدوات مفصولة بفواصل من مصدر أدوات التشغيل. تركه فارغًا يعني أن العقدة ستعمل بدون أدوات.",
   "workflow.inspector.flex_tools_placeholder": "search, fetch",
   "agent.approval.confirm_failed": "لم تُسجَّل الموافقة — حاول مرة أخرى",
-  "agent.kickoff.oversized_data": "البيانات التي أضفتها كبيرة جدًا بحيث لا يمكنني فحصها. ماذا تريد أن تفعل؟",
-  "agent.kickoff.oversized_repo": "المستودع {name} كبير، لذا لم أتمكن من فحصه. ماذا تريد أن تفعل؟",
   "agent.composer.attach": "إرفاق ملف",
   "agent.composer.attach_one_dataset": "لم يتم إرفاق {name}: أرفق مجموعة بيانات واحدة في كل مرة.",
   "agent.composer.attach_too_large": "{name} أكبر من {max_mb} ميغابايت.",

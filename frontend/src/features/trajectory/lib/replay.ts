@@ -306,7 +306,7 @@ export function stepSpans(ends: readonly string[], start: string): StepSpan[] {
 }
 
 /** How fast a replayed model message streams in, in characters each second at 1×. */
-export const STREAM_CHARS_PER_SECOND = 250;
+const STREAM_CHARS_PER_SECOND = 250;
 
 /**
  * The part of a model step spent before its text streams: the model thinks

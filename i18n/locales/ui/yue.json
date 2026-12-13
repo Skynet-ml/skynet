@@ -984,8 +984,6 @@
   "agent.greeting.welcome": "好高興見到你。下一步做咩？",
   "agent.greeting.welcome_name": "{name}，好高興見到你。下一步做咩？",
   "agent.approval.confirm_failed": "審批未能完成 — 請再試一次",
-  "agent.kickoff.oversized_data": "你加入嘅資料太大，我冇辦法掃描。你想做咩？",
-  "agent.kickoff.oversized_repo": "{name} 係個大型儲存庫，所以我冇辦法掃描。你想做咩？",
   "agent.composer.attach": "附加檔案",
   "agent.composer.attach_one_dataset": "{name} 冇附加到：每次只可以附加一個數據集。",
   "agent.composer.attach_too_large": "{name} 大過 {max_mb} MB。",

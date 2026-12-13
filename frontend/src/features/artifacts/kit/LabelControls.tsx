@@ -93,7 +93,7 @@ function unsavedText(values: Readonly<Record<string, unknown>>, kit: KitState): 
  * Returns:
  *   One sentence for the row.
  */
-export function saveErrorText(code: BridgeErrorCode | undefined): string {
+function saveErrorText(code: BridgeErrorCode | undefined): string {
   if (code === "conflict") return msg("artifacts.kit.save.conflict");
   if (code === "rate_limited") return msg("artifacts.kit.save.busy");
   if (code === "not_found") return msg("artifacts.kit.save.gone");

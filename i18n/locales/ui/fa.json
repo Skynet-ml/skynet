@@ -1709,8 +1709,6 @@
   "workflow.inspector.flex_tools_hint": "نام ابزارهای منبع ابزارِ این اجرا که با کاما از هم جدا شده‌اند. خالی بودن یعنی گره بدون ابزار اجرا می‌شود.",
   "workflow.inspector.flex_tools_placeholder": "search, fetch",
   "agent.approval.confirm_failed": "تأیید ثبت نشد — دوباره تلاش کنید",
-  "agent.kickoff.oversized_data": "داده‌هایی که افزودید برای بررسی من بیش از حد بزرگ است. می‌خواهید چه کار کنید؟",
-  "agent.kickoff.oversized_repo": "مخزن {name} بزرگ است، بنابراین نتوانستم آن را بررسی کنم. می‌خواهید چه کار کنید؟",
   "agent.composer.attach": "پیوست کردن فایل",
   "agent.composer.attach_one_dataset": "{name} پیوست نشد: هر بار فقط یک مجموعه داده پیوست کنید.",
   "agent.composer.attach_too_large": "{name} بزرگ‌تر از {max_mb} مگابایت است.",
