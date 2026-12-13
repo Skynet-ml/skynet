@@ -300,7 +300,10 @@ class SkynetCi:
             # Block known-vulnerable locked versions (SKY-1087). PYSEC-2026-2447
             # is the diskcache pickle advisory with no fixed release; the worker
             # disables the DSPy disk cache, so diskcache never loads untrusted
-            # data. --ignore-until-fixed ends the ignore once a fix ships.
+            # data. PYSEC-2026-4403, -4405 and -4406 are orjson advisories that
+            # every release through 3.13.0 carries (SKY-1189); orjson comes in
+            # only through dspy and langsmith. --ignore-until-fixed ends each
+            # ignore once a fix ships.
             .with_exec(
                 [
                     "uv",
@@ -308,6 +311,12 @@ class SkynetCi:
                     "--frozen",
                     "--ignore-until-fixed",
                     "PYSEC-2026-2447",
+                    "--ignore-until-fixed",
+                    "PYSEC-2026-4403",
+                    "--ignore-until-fixed",
+                    "PYSEC-2026-4405",
+                    "--ignore-until-fixed",
+                    "PYSEC-2026-4406",
                 ]
             )
             .with_service_binding("postgres", postgres)
