@@ -108,6 +108,9 @@ CLI_LIMITS_FILENAME = "cli_limits.json"
 
 _PROBE_TIMEOUT_SECONDS = 15.0
 _PROBE_CACHE_SECONDS = 30.0
+# agy fetches its model list over the network, so a failed read is tried
+# again after a while, not on every probe.
+_LISTED_RETRY_SECONDS = 300.0
 _VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
 _LOGIN_HINTS: dict[CliProvider, str] = {
@@ -122,8 +125,8 @@ _LOGIN_HINTS: dict[CliProvider, str] = {
 _cache_lock = threading.Lock()
 _cache: dict[tuple[str, ...], tuple[float, list[CliStatus]]] = {}
 # Keyed by CLI, binary path and version: a CLI lists the same models until it
-# updates, and an update changes the version.
-_listed_cache: dict[tuple[str, str, str], dict[str, ListedModel]] = {}
+# updates, and an update changes the version. Each entry keeps its read time.
+_listed_cache: dict[tuple[str, str, str], tuple[float, dict[str, ListedModel]]] = {}
 _limits_lock = threading.Lock()
 
 
@@ -391,7 +394,7 @@ def _active_limit(limits: dict[str, dict[str, str]], cli: CliProvider, now: date
     return reset_at if parsed > now else None
 
 
-def _read_listed_models(cli: CliProvider, path: str, version: str) -> dict[str, ListedModel] | None:
+def _read_listed_models(cli: CliProvider, path: str, version: str) -> dict[str, ListedModel]:
     """Ask a CLI which models it offers, once for each installed version.
 
     Args:
@@ -400,14 +403,17 @@ def _read_listed_models(cli: CliProvider, path: str, version: str) -> dict[str, 
         version: Its installed version.
 
     Returns:
-        The models by catalog slug; ``None`` when the CLI has no list
-        command (Claude Code) or the command failed.
+        The models by catalog slug; empty when the CLI has no list command
+        (Claude Code) or the command failed, so only ``CLI_MODELS`` runs.
     """
+    if cli == "claude":
+        return {}
     key = (cli, path, version)
+    now = time.monotonic()
     with _cache_lock:
         cached = _listed_cache.get(key)
-    if cached is not None:
-        return cached
+    if cached is not None and (cached[1] or now - cached[0] < _LISTED_RETRY_SECONDS):
+        return cached[1]
     if cli == "codex":
         result = _run([path, "debug", "models"])
         listed = parse_codex_models(result.stdout) if result is not None and result.returncode == 0 else {}
@@ -415,12 +421,8 @@ def _read_listed_models(cli: CliProvider, path: str, version: str) -> dict[str, 
         with antigravity_home(os.environ) as env:
             result = _run([path, "models"], env=env, cwd=env["HOME"])
         listed = parse_agy_models(result.stdout) if result is not None and result.returncode == 0 else {}
-    else:
-        return None
-    if not listed:
-        return None
     with _cache_lock:
-        _listed_cache[key] = listed
+        _listed_cache[key] = (now, listed)
     return listed
 
 
@@ -439,6 +441,7 @@ def probe_cli(cli: CliProvider, settings: Settings) -> CliStatus:
     rate_limited_until = _active_limit(read_cli_limits(settings), cli, datetime.now(UTC))
     path = shutil.which(cli_binary(cli, settings))
     if path is None:
+        set_listed_models(cli, {}, settings.local_state_dir)
         return CliStatus(
             id=cli,
             path=None,
@@ -454,10 +457,8 @@ def probe_cli(cli: CliProvider, settings: Settings) -> CliStatus:
     found = _version_tuple(result.stdout + result.stderr) if result is not None else None
     required = _version_tuple(min_version)
     version_ok = found is not None and required is not None and found >= required
-    if found is not None and version_ok:
-        listed = _read_listed_models(cli, path, ".".join(str(part) for part in found))
-        if listed is not None:
-            set_listed_models(cli, listed)
+    listed = _read_listed_models(cli, path, ".".join(map(str, found))) if found is not None and version_ok else {}
+    set_listed_models(cli, listed, settings.local_state_dir)
     return CliStatus(
         id=cli,
         path=path,

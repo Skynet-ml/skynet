@@ -716,7 +716,8 @@ def priced_host_slug(cli: CliProvider, model: str) -> str:
         model: ``subscription/<cli>/<slug>``, a plain catalog slug, or empty.
 
     Returns:
-        A slug from :data:`~core.local.cli_catalog.CLI_MODELS`.
+        A slug from :data:`~core.local.cli_catalog.CLI_MODELS`, or one the
+        CLI lists itself.
     """
     slug = _catalog_slug(cli, model)
     return (current_cli_slug(cli, slug) if slug else None) or next(iter(CLI_MODELS[cli]))

@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
+from core import config
+from core.local import cli_catalog
 from core.local.cli_catalog import (
     CLI_EFFORTS,
     CLI_FAST,
@@ -53,8 +59,13 @@ AGY_MODELS_TEXT = (
 
 
 @pytest.fixture(autouse=True)
-def _no_listed_models() -> Iterator[None]:
-    """Run every test with no listed models, and leave none behind."""
+def _no_listed_models(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Run every test with no listed models, and leave none behind.
+
+    Args:
+        monkeypatch: Pytest fixture that keeps the saved lists of this machine out.
+    """
+    monkeypatch.setattr(cli_catalog, "_listed_loaded", True)
     for cli in ("codex", "claude", "antigravity"):
         set_listed_models(cli, {})
     yield
@@ -281,3 +292,73 @@ def test_antigravity_runs_the_gemini_model_without_an_effort_suffix(slug: str, m
         model_arg: The ``--model`` value agy takes.
     """
     assert cli_model_arg("antigravity", slug) == model_arg
+
+
+def test_saved_lists_load_in_a_process_that_never_probed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run's spawned child, or a restarted backend, runs the models the last probe saved."""
+    set_listed_models("codex", parse_codex_models(CODEX_MODELS_JSON), str(tmp_path))
+    assert (tmp_path / cli_catalog.LISTED_MODELS_FILENAME).exists()
+
+    monkeypatch.setattr(cli_catalog, "_LISTED", {})
+    monkeypatch.setattr(cli_catalog, "_listed_loaded", False)
+    monkeypatch.setattr(config.settings, "local_state_dir", str(tmp_path))
+
+    assert cli_model_arg("codex", "openai/gpt-6.3-astra") == "gpt-6.3-astra"
+    assert cli_efforts("codex", "openai/gpt-6.3-astra") == ("low", "xhigh")
+    assert cli_fast("codex", "openai/gpt-6.3-astra") is True
+
+
+def test_a_fresh_interpreter_reads_the_saved_lists(tmp_path: Path) -> None:
+    """A new Python process, like the run child that ``spawn`` starts, sees the saved models."""
+    set_listed_models("codex", parse_codex_models(CODEX_MODELS_JSON), str(tmp_path))
+    env = {**os.environ, "SKYNET_LOCAL_STATE_DIR": str(tmp_path), "APP_LOCAL_STATE_DIR": str(tmp_path)}
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from core.local.cli_catalog import cli_model_arg; print(cli_model_arg('codex', 'openai/gpt-6.3-astra'))",
+        ],
+        cwd=Path(cli_catalog.__file__).parents[2],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "gpt-6.3-astra"
+
+
+def test_saved_lists_drop_malformed_entries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A saved entry with an unsafe name, a bad field or a static slug does not run."""
+    (tmp_path / cli_catalog.LISTED_MODELS_FILENAME).write_text(
+        json.dumps(
+            {
+                "codex": {
+                    "openai/gpt-ok": {"arg": "gpt-ok", "efforts": ["high", "turbo"], "fast": False},
+                    "openai/gpt-bad": {"arg": "gpt bad; rm", "efforts": [], "fast": False},
+                    "openai/gpt-nofast": {"arg": "gpt-nofast", "efforts": [], "fast": "yes"},
+                    "openai/gpt-6-sol": {"arg": "other", "efforts": [], "fast": False},
+                },
+                "unknown-cli": {"x/y": {"arg": "y", "efforts": [], "fast": False}},
+            }
+        )
+    )
+    monkeypatch.setattr(cli_catalog, "_LISTED", {})
+    monkeypatch.setattr(cli_catalog, "_listed_loaded", False)
+    monkeypatch.setattr(config.settings, "local_state_dir", str(tmp_path))
+
+    assert listed_models("codex") == {"openai/gpt-ok": ListedModel(arg="gpt-ok", efforts=("high",), fast=False)}
+    assert cli_model_arg("codex", "openai/gpt-6-sol") == CLI_MODELS["codex"]["openai/gpt-6-sol"]
+    assert listed_models("unknown-cli") == {}
+
+
+def test_a_malformed_saved_file_loads_no_lists(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A broken file gives only the static models, with no error."""
+    (tmp_path / cli_catalog.LISTED_MODELS_FILENAME).write_text("{not json")
+    monkeypatch.setattr(cli_catalog, "_LISTED", {})
+    monkeypatch.setattr(cli_catalog, "_listed_loaded", False)
+    monkeypatch.setattr(config.settings, "local_state_dir", str(tmp_path))
+
+    assert listed_models("codex") == {}
+    assert current_cli_slug("codex", "openai/gpt-6.3-astra") is None

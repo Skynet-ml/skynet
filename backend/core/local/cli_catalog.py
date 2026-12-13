@@ -5,16 +5,25 @@ where ``<slug>`` is the OpenRouter catalog slug the wizard already shows (for
 example ``subscription/claude/anthropic/claude-sonnet-4.6``). ``CLI_MODELS``
 maps each slug to the ``--model`` argument that CLI accepts. A CLI update can
 add a model before ``CLI_MODELS`` names it, so the probe also records the
-models the CLI lists itself (:func:`set_listed_models`).
+models the CLI lists itself (:func:`set_listed_models`) and saves them in the
+local state directory for the other processes.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import re
+import tempfile
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal, get_args
+
+from .. import config
+
+logger = logging.getLogger(__name__)
 
 CliProvider = Literal["codex", "claude", "antigravity"]
 
@@ -139,18 +148,134 @@ class ListedModel:
     fast: bool
 
 
+LISTED_MODELS_FILENAME = "cli_models.json"
+
 _LISTED: dict[str, dict[str, ListedModel]] = {}
+# A run's spawned child and a restarted backend start with no lists and may
+# never probe, so the first lookup in a process loads the lists the last probe
+# saved. A writer replaces a CLI's whole dict, so a reader that holds one dict
+# never sees half of an update.
+_listed_lock = threading.Lock()
+_listed_loaded = False
 
 
-def set_listed_models(cli: CliProvider, models: Mapping[str, ListedModel]) -> None:
+def listed_models_path(state_dir: str) -> Path | None:
+    """Return the file that holds the saved model lists.
+
+    Args:
+        state_dir: The local state directory, or empty.
+
+    Returns:
+        ``<state_dir>/cli_models.json``, or ``None`` without a state directory.
+    """
+    return Path(state_dir) / LISTED_MODELS_FILENAME if state_dir else None
+
+
+def _saved_model(row: object) -> ListedModel | None:
+    """Read one saved model, checked like a model the CLI lists.
+
+    Args:
+        row: One entry of the saved file.
+
+    Returns:
+        The model, or ``None`` for a malformed entry or an unsafe name.
+    """
+    if not isinstance(row, dict):
+        return None
+    arg, efforts, fast = row.get("arg"), row.get("efforts"), row.get("fast")
+    if not isinstance(arg, str) or not _MODEL_NAME_RE.fullmatch(arg):
+        return None
+    if not isinstance(efforts, list) or not isinstance(fast, bool):
+        return None
+    return ListedModel(arg=arg, efforts=tuple(level for level in _FULL_EFFORTS if level in efforts), fast=fast)
+
+
+def _read_saved_lists(path: Path) -> dict[str, dict[str, ListedModel]]:
+    """Read the saved model lists.
+
+    Args:
+        path: The saved file.
+
+    Returns:
+        The models of each CLI by catalog slug; empty for a missing or
+        malformed file. Malformed entries are dropped.
+    """
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(document, dict):
+        return {}
+    lists: dict[str, dict[str, ListedModel]] = {}
+    for cli in _CLI_PROVIDERS:
+        rows = document.get(cli)
+        if not isinstance(rows, dict):
+            continue
+        found = {slug: _saved_model(row) for slug, row in rows.items() if slug not in CLI_MODELS.get(cli, {})}  # type: ignore[call-overload]
+        lists[cli] = {slug: model for slug, model in found.items() if model is not None}
+    return lists
+
+
+def _save_lists(path: Path, lists: Mapping[str, Mapping[str, ListedModel]]) -> None:
+    """Replace the saved model lists in one step, so a reader never sees half a file.
+
+    Args:
+        path: The saved file.
+        lists: The models of each CLI by catalog slug.
+    """
+    document = {
+        cli: {slug: {"arg": m.arg, "efforts": list(m.efforts), "fast": m.fast} for slug, m in models.items()}
+        for cli, models in lists.items()
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+            json.dump(document, handle)
+        Path(handle.name).replace(path)
+    except OSError:
+        # Without the file, other processes run only the CLI_MODELS slugs.
+        logger.warning("Could not save the CLI model lists to %s", path, exc_info=True)
+
+
+def _lists() -> dict[str, dict[str, ListedModel]]:
+    """Return the listed models of every CLI, loading the saved copy once per process.
+
+    Returns:
+        The live registry, by CLI and then by catalog slug.
+    """
+    global _listed_loaded
+    if not _listed_loaded:
+        with _listed_lock:
+            if not _listed_loaded:
+                path = listed_models_path(config.settings.local_state_dir)
+                if path is not None:
+                    for cli, found in _read_saved_lists(path).items():
+                        _LISTED.setdefault(cli, found)
+                _listed_loaded = True
+    return _LISTED
+
+
+def set_listed_models(cli: CliProvider, models: Mapping[str, ListedModel], state_dir: str = "") -> None:
     """Record the models a CLI lists itself, so they show and run like ``CLI_MODELS``.
 
     Args:
         cli: The CLI that listed the models.
-        models: The listed models by catalog slug. ``CLI_MODELS`` keeps its
-            own entry for a slug it names.
+        models: The listed models by catalog slug; empty when the CLI is
+            missing or its list is unknown. ``CLI_MODELS`` keeps its own
+            entry for a slug it names.
+        state_dir: The local state directory. When set, a changed list is
+            saved there for the other processes.
     """
-    _LISTED[cli] = {slug: model for slug, model in models.items() if slug not in CLI_MODELS[cli]}
+    kept = {slug: model for slug, model in models.items() if slug not in CLI_MODELS[cli]}
+    lists = _lists()
+    with _listed_lock:
+        if lists.get(cli) == kept:
+            return
+        lists[cli] = kept
+        snapshot = {name: dict(found) for name, found in lists.items()}
+    path = listed_models_path(state_dir)
+    if path is not None:
+        _save_lists(path, snapshot)
 
 
 def listed_models(cli: str) -> dict[str, ListedModel]:
@@ -162,7 +287,7 @@ def listed_models(cli: str) -> dict[str, ListedModel]:
     Returns:
         The models by catalog slug; empty before the first probe.
     """
-    return dict(_LISTED.get(cli, {}))
+    return dict(_lists().get(cli, {}))
 
 
 def parse_codex_models(text: str) -> dict[str, ListedModel]:
@@ -250,7 +375,7 @@ def cli_efforts(cli: str, slug: str) -> tuple[str, ...]:
     known = CLI_EFFORTS.get(cli, {}).get(slug)  # type: ignore[call-overload]
     if known is not None:
         return known
-    listed = _LISTED.get(cli, {}).get(slug)
+    listed = _lists().get(cli, {}).get(slug)
     return listed.efforts if listed is not None else ()
 
 
@@ -266,7 +391,7 @@ def cli_fast(cli: str, slug: str) -> bool:
     """
     if slug in CLI_FAST.get(cli, frozenset()):  # type: ignore[call-overload]
         return True
-    listed = _LISTED.get(cli, {}).get(slug)
+    listed = _lists().get(cli, {}).get(slug)
     return listed is not None and listed.fast
 
 
@@ -301,8 +426,22 @@ def current_cli_slug(cli: CliProvider, slug: str) -> str | None:
         listed); the CLI's default (first) model when the slug was removed
         from ``CLI_MODELS``; ``None`` for any other slug.
     """
+    return _current_slug(cli, slug, _lists().get(cli, {}))
+
+
+def _current_slug(cli: CliProvider, slug: str, listed: Mapping[str, ListedModel]) -> str | None:
+    """Return the slug ``cli`` runs for a stored slug, against one read of its listed models.
+
+    Args:
+        cli: The CLI that runs the call.
+        slug: OpenRouter catalog slug from a request or a stored config.
+        listed: The CLI's listed models, read once by the caller.
+
+    Returns:
+        The same result as :func:`current_cli_slug`.
+    """
     models = CLI_MODELS.get(cli, {})
-    if slug in models or slug in _LISTED.get(cli, {}):
+    if slug in models or slug in listed:
         return slug
     if slug in REMOVED_CLI_MODELS.get(cli, frozenset()):
         return next(iter(models))
@@ -328,7 +467,9 @@ def cli_model_arg(cli: CliProvider, slug: str, *, internal: bool = False) -> str
         raise ValueError(f"Unknown CLI {cli!r}")
     if internal and cli == "claude" and slug == "anthropic/claude-haiku-4.5":
         return "claude-haiku-4-5"
-    current = current_cli_slug(cli, slug)
+    # One read: a probe may replace the list between two reads.
+    listed = _lists().get(cli, {})
+    current = _current_slug(cli, slug, listed)
     if current is None:
         raise ValueError(f"{cli} has no model for {slug!r}")
-    return models[current] if current in models else _LISTED[cli][current].arg
+    return models[current] if current in models else listed[current].arg

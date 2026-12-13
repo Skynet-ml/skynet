@@ -28,6 +28,8 @@ const STATUS_MAX_AGE_MS = 15_000;
 
 let cached: { status: LocalStatus; at: number } | null = null;
 let inflight: Promise<LocalStatus> | null = null;
+// Counts started requests, so an older answer never replaces a newer one.
+let requests = 0;
 const listeners = new Set<() => void>();
 
 async function fetchLocalStatus(): Promise<LocalStatus> {
@@ -38,16 +40,23 @@ async function fetchLocalStatus(): Promise<LocalStatus> {
   return (await res.json()) as LocalStatus;
 }
 
-/** Load `/local/status`, sharing one request between every caller. */
+/**
+ * Load `/local/status`, sharing one request between every caller. `force`
+ * starts a new request even when one is in flight: that one may have left
+ * before a CLI update ended.
+ */
 function loadLocalStatus(force = false): Promise<LocalStatus> {
   if (!force && cached && Date.now() - cached.at < STATUS_MAX_AGE_MS) {
     return Promise.resolve(cached.status);
   }
-  if (inflight) return inflight;
+  if (inflight && !force) return inflight;
+  const request = ++requests;
   const promise = fetchLocalStatus()
     .then((status) => {
-      cached = { status, at: Date.now() };
-      listeners.forEach((notify) => notify());
+      if (request === requests) {
+        cached = { status, at: Date.now() };
+        listeners.forEach((notify) => notify());
+      }
       return status;
     })
     .finally(() => {

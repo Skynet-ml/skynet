@@ -295,3 +295,29 @@ def test_the_byte_counter_reads_nettop_lines_and_the_process_tree() -> None:
     finally:
         child.kill()
         child.wait()
+
+
+def test_a_timed_out_update_kills_its_process_group(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An updater that runs too long is killed with its whole group, and the update is an error."""
+    codex = tmp_path / "codex"
+    codex.write_text(
+        f"#!{sys.executable}\nimport sys, time\nif sys.argv[1:] == ['--version']:\n    print('codex-cli 0.1.0'); sys.exit(0)\ntime.sleep(30)\n",
+        encoding="utf-8",
+    )
+    codex.chmod(codex.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setattr(cli_update, "_UPDATE_SECONDS", 0.5)
+    killed: list[int] = []
+    real_killpg = os.killpg
+
+    def killpg(pgid: int, sig: int) -> None:
+        """Record the group, then kill it."""
+        killed.append(pgid)
+        real_killpg(pgid, sig)
+
+    monkeypatch.setattr(cli_update.os, "killpg", killpg)
+    cli_update.start_update("codex", _settings(tmp_path, codex_bin=str(codex)))
+
+    assert _finish("codex")["status"] == "error"
+    assert len(killed) == 1
+    with pytest.raises(ProcessLookupError):
+        real_killpg(killed[0], 0)

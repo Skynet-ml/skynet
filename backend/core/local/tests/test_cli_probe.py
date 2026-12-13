@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 
 from core.config import Settings
-from core.local import cli_probe
-from core.local.cli_catalog import cli_model_arg, set_listed_models
+from core.local import cli_catalog, cli_probe
+from core.local.cli_catalog import cli_model_arg, listed_models, set_listed_models
 from core.local.cli_probe import (
     clear_probe_cache,
     cli_env,
@@ -108,8 +108,13 @@ AGY_USAGE = "Gemini Models\tFive Hour Limit Remaining\t98%\t2026-12-06T01:37:58Z
 
 
 @pytest.fixture(autouse=True)
-def _fresh_cache() -> Iterator[None]:
-    """Start every test without cached probe results or listed models."""
+def _fresh_cache(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Start every test without cached probe results or listed models.
+
+    Args:
+        monkeypatch: Pytest fixture that keeps the saved lists of this machine out.
+    """
+    monkeypatch.setattr(cli_catalog, "_listed_loaded", True)
     clear_probe_cache()
     yield
     for cli in ("codex", "claude", "antigravity"):
@@ -373,6 +378,80 @@ def test_codex_status_adds_the_models_codex_lists(tmp_path: Path) -> None:
     assert status.efforts["openai/gpt-6.3-astra"] == ["medium", "high"]
     assert "openai/gpt-6.3-astra" in status.fast
     assert cli_model_arg("codex", "openai/gpt-6.3-astra") == "gpt-6.3-astra"
+
+
+def _listing_cli(directory: Path, name: str, version: str, list_args: str, listing: str) -> Path:
+    """Write a signed-in fake CLI that prints ``listing`` for its model list command.
+
+    Args:
+        directory: Where to write the script and its call log.
+        name: File name of the script.
+        version: Text printed for ``--version``.
+        list_args: The arguments of the list command, such as ``debug models``.
+        listing: The list output, or empty to make the command fail.
+
+    Returns:
+        The script path. Each list call adds a line to ``<name>.lists``.
+    """
+    path = directory / name
+    answer = f"cat <<'EOF'\n{listing}\nEOF\nexit 0" if listing else "exit 1"
+    path.write_text(
+        "#!/bin/sh\n"
+        f'if [ "$1" = "--version" ]; then echo "{version}"; exit 0; fi\n'
+        f'if [ "$*" = "{list_args}" ]; then echo x >> {directory / (name + ".lists")}; {answer}; fi\n'
+        "echo 'Logged in using ChatGPT'\n",
+        encoding="utf-8",
+    )
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
+
+
+def test_antigravity_status_adds_the_models_agy_lists(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A family ``agy models`` lists, but the static table lacks, shows and runs after the probe.
+
+    Args:
+        tmp_path: Directory for the fake binary.
+        monkeypatch: Pytest fixture used to set the real HOME.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path / "real-home"))
+    listing = "gemini-4-xenon-low\tGemini 4 Xenon (Low)\ngemini-4-xenon-high\tGemini 4 Xenon (High)"
+    agy = _listing_cli(tmp_path, "agy", "1.5.25", "models", listing)
+
+    status = probe_cli("antigravity", _settings(tmp_path, antigravity_bin=str(agy)))
+
+    assert "google/gemini-4-xenon" in status.models
+    assert status.efforts["google/gemini-4-xenon"] == ["low", "high"]
+    assert cli_model_arg("antigravity", "google/gemini-4-xenon") == "gemini-4-xenon"
+
+
+def test_a_failed_listing_waits_before_it_runs_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed list command runs once per retry window, and leaves no listed models."""
+    set_listed_models("codex", {"openai/gpt-old": cli_catalog.ListedModel("gpt-old", (), False)})
+    codex = _listing_cli(tmp_path, "codex", "codex-cli 0.177.4", "debug models", "")
+    settings = _settings(tmp_path, codex_bin=str(codex))
+    lists = tmp_path / "codex.lists"
+
+    probe_cli("codex", settings)
+    probe_cli("codex", settings)
+    assert len(lists.read_text().splitlines()) == 1
+    assert listed_models("codex") == {}
+
+    monkeypatch.setattr(cli_probe, "_LISTED_RETRY_SECONDS", 0.0)
+    probe_cli("codex", settings)
+    assert len(lists.read_text().splitlines()) == 2
+
+
+def test_a_removed_cli_drops_its_listed_models(tmp_path: Path) -> None:
+    """When the binary goes away, its listed models stop running, here and in the saved file."""
+    settings = _settings(tmp_path)
+    set_listed_models(
+        "codex", {"openai/gpt-old": cli_catalog.ListedModel("gpt-old", (), False)}, settings.local_state_dir
+    )
+
+    assert probe_cli("codex", settings).path is None
+    assert listed_models("codex") == {}
+    saved = json.loads((Path(settings.local_state_dir) / cli_catalog.LISTED_MODELS_FILENAME).read_text())
+    assert saved["codex"] == {}
 
 
 def test_missing_antigravity_names_the_agy_command(tmp_path: Path) -> None:
