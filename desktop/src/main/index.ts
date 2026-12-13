@@ -619,7 +619,8 @@ async function openSignInPage(): Promise<void> {
 async function handleAppUrl(raw: string): Promise<void> {
   const callback = parseLinkCallback(raw);
   if (!callback) {
-    // The local link callback page opens skynet://open to bring the app back.
+    // skynet://open only asks to show the window. No Skynet page sends it
+    // since the local callback page went away (SKY-1193); a typed URL still works.
     if (isOpenAppUrl(raw)) {
       if (win?.isMinimized()) win.restore();
       win?.focus();
