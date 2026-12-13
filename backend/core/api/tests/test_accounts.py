@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...config import settings
-from ...storage.models import EmailVerificationCodeModel, UserIdentityModel, UserModel
+from ...storage.models import EmailVerificationAttemptModel, EmailVerificationCodeModel, UserIdentityModel, UserModel
 from .. import rate_limit
 from ..errors import DomainError
 from ..passwords import hash_password, verify_password
@@ -99,6 +99,7 @@ def accounts_client(monkeypatch: pytest.MonkeyPatch, mailbox: Mailbox) -> TestCl
     UserModel.__table__.create(engine)
     UserIdentityModel.__table__.create(engine)
     cast(Table, EmailVerificationCodeModel.__table__).create(engine)
+    cast(Table, EmailVerificationAttemptModel.__table__).create(engine)
     store = _Store(engine)
     app = FastAPI()
     app.state.job_store = store
@@ -144,19 +145,24 @@ def _start(client: TestClient, mailbox: Mailbox, email: str) -> str:
     return match.group(1)
 
 
-def _verify(client: TestClient, email: str, code: str, **extra: str) -> Any:
+def _verify(client: TestClient, email: str, code: str, source: str = "203.0.113.7", **extra: str) -> Any:
     """Send an email sign-in code (and any second factor) for checking.
 
     Args:
         client: Test client.
         email: Address the code went to.
         code: The emailed code.
+        source: Browser address that the frontend forwards.
         **extra: ``totp_code`` or ``recovery_code``.
 
     Returns:
         The response.
     """
-    return client.post("/auth/email/verify", json={"email": email, "code": code, **extra}, headers=_AUTH_HEADER)
+    return client.post(
+        "/auth/email/verify",
+        json={"email": email, "code": code, **extra},
+        headers={**_AUTH_HEADER, "X-Client-Address": source},
+    )
 
 
 def _wrong(code: str) -> str:
@@ -342,27 +348,65 @@ def test_a_verify_on_a_locked_code_keeps_the_lock(accounts_client: TestClient, m
     assert (response.status_code, response.json()["code"]) == (400, "accounts.invalid_verification_code")
 
 
-def test_a_locked_email_signs_in_again_after_the_lifetime(accounts_client: TestClient, mailbox: Mailbox) -> None:
-    """A resend does not extend a locked code; once its lifetime ends, a new code works."""
+def test_a_locked_address_guesses_again_after_its_lifetime(accounts_client: TestClient, mailbox: Mailbox) -> None:
+    """A resend does not extend an address's lock; once its lifetime ends, the address signs in."""
     code = _start(accounts_client, mailbox, "ned@example.com")
     for _ in range(5):
         _verify(accounts_client, "ned@example.com", _wrong(code))
     with Session(cast(FastAPI, accounts_client.app).state.job_store.engine) as session:
-        row = session.get(EmailVerificationCodeModel, "ned@example.com")
+        row = session.get(EmailVerificationAttemptModel, ("ned@example.com", "203.0.113.7"))
         assert row is not None
         locked_until = row.expires_at
     _end_cooldown(accounts_client, "ned@example.com")
-    _start(accounts_client, mailbox, "ned@example.com")
+    code = _start(accounts_client, mailbox, "ned@example.com")
     with Session(cast(FastAPI, accounts_client.app).state.job_store.engine) as session:
-        row = session.get(EmailVerificationCodeModel, "ned@example.com")
+        row = session.get(EmailVerificationAttemptModel, ("ned@example.com", "203.0.113.7"))
+        assert row is not None
+        assert row.expires_at == locked_until
+        row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        session.commit()
+
+    assert _verify(accounts_client, "ned@example.com", code).status_code == 200
+    with Session(cast(FastAPI, accounts_client.app).state.job_store.engine) as session:
+        assert session.query(EmailVerificationAttemptModel).count() == 0
+
+
+def test_a_locked_address_does_not_lock_the_owner(accounts_client: TestClient, mailbox: Mailbox) -> None:
+    """Five wrong guesses from one address leave the code usable from another address (SKY-1195)."""
+    code = _start(accounts_client, mailbox, "own@example.com")
+    for _ in range(5):
+        _verify(accounts_client, "own@example.com", _wrong(code), source="198.51.100.9")
+    refused = _verify(accounts_client, "own@example.com", code, source="198.51.100.9")
+    assert (refused.status_code, refused.json()["code"]) == (400, "accounts.invalid_verification_code")
+
+    assert _verify(accounts_client, "own@example.com", code).status_code == 200
+
+
+def test_the_email_ceiling_stops_guesses_from_many_addresses(accounts_client: TestClient, mailbox: Mailbox) -> None:
+    """25 wrong guesses over 5 addresses lock the email for all addresses until the code lifetime ends."""
+    code = _start(accounts_client, mailbox, "max@example.com")
+    for host in range(5):
+        for _ in range(5):
+            _verify(accounts_client, "max@example.com", _wrong(code), source=f"198.51.100.{host}")
+    refused = _verify(accounts_client, "max@example.com", code)
+    assert (refused.status_code, refused.json()["code"]) == (400, "accounts.invalid_verification_code")
+    with Session(cast(FastAPI, accounts_client.app).state.job_store.engine) as session:
+        row = session.get(EmailVerificationCodeModel, "max@example.com")
+        assert row is not None
+        assert row.attempts == 25
+        locked_until = row.expires_at
+    _end_cooldown(accounts_client, "max@example.com")
+    _start(accounts_client, mailbox, "max@example.com")
+    with Session(cast(FastAPI, accounts_client.app).state.job_store.engine) as session:
+        row = session.get(EmailVerificationCodeModel, "max@example.com")
         assert row is not None
         assert row.expires_at == locked_until
         row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
         row.sent_at = datetime.now(UTC) - timedelta(minutes=2)
         session.commit()
 
-    code = _start(accounts_client, mailbox, "ned@example.com")
-    assert _verify(accounts_client, "ned@example.com", code).status_code == 200
+    code = _start(accounts_client, mailbox, "max@example.com")
+    assert _verify(accounts_client, "max@example.com", code).status_code == 200
 
 
 def test_expired_email_code_is_refused(accounts_client: TestClient, mailbox: Mailbox) -> None:

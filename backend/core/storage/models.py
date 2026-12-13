@@ -720,6 +720,22 @@ class EmailVerificationCodeModel(Base):
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
+class EmailVerificationAttemptModel(Base):
+    """Failed sign-in code guesses for one email from one client address.
+
+    The per-address count stops one client from locking an address for all
+    other clients (SKY-1195). The code row's ``attempts`` stays the per-email
+    ceiling. A count ends at ``expires_at``.
+    """
+
+    __tablename__ = "email_verification_attempts"
+
+    email: Mapped[str] = mapped_column(String(255), primary_key=True)
+    source: Mapped[str] = mapped_column(String(64), primary_key=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class BillingCustomerModel(Base):
     """Per-user billing state synced from Stripe (one row per paying identity).
 

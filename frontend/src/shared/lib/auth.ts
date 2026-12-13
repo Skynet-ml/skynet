@@ -69,17 +69,24 @@ type EmailCodeOutcome =
  * against the backend's internal /auth/email/verify. Tells apart a wrong
  * email code, a missing second factor and a wrong second factor, so the login
  * form can show the right step. Other failures keep the backend's code.
+ * The backend counts failed guesses per browser address, so one browser
+ * cannot lock the email for everyone (SKY-1195).
  */
 async function verifyBackendEmailCode(
   email: string,
   code: string,
   factors: { totpCode: string; recoveryCode: string },
+  clientAddress: string,
 ): Promise<EmailCodeOutcome> {
   if (!backendAuthSecret) return { kind: "failed", code: "auth.not_configured" };
   try {
     const res = await fetch(`${backendBaseUrl}/auth/email/verify`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Internal-Auth": backendAuthSecret },
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Auth": backendAuthSecret,
+        "X-Client-Address": clientAddress,
+      },
       body: JSON.stringify({
         email,
         code,
@@ -371,15 +378,22 @@ providers.push(
       totpCode: { label: "Authenticator code", type: "text" },
       recoveryCode: { label: "Recovery code", type: "text" },
     },
-    async authorize(credentials) {
+    async authorize(credentials, request) {
       const str = (v: unknown): string => (typeof v === "string" ? v : "");
       const email = str(credentials?.email).trim().toLowerCase();
       const code = str(credentials?.code).trim();
       if (!email || !code) return null;
-      const result = await verifyBackendEmailCode(email, code, {
-        totpCode: str(credentials?.totpCode),
-        recoveryCode: str(credentials?.recoveryCode),
-      });
+      // The hosting proxy appends the last hop, so the browser cannot pick it.
+      const hops = (request.headers.get("x-forwarded-for") ?? "")
+        .split(",")
+        .map((hop) => hop.trim())
+        .filter(Boolean);
+      const result = await verifyBackendEmailCode(
+        email,
+        code,
+        { totpCode: str(credentials?.totpCode), recoveryCode: str(credentials?.recoveryCode) },
+        hops.at(-1) ?? "unknown",
+      );
       // The outcome rides the CredentialsSignin ``code`` so the login form
       // can move to (or stay on) the right step.
       if (result.kind === "failed") throw credentialsError(result.code || "failed");

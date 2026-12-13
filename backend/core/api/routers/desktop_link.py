@@ -827,6 +827,7 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
                 code=body.code,
                 totp_code=body.totp_code,
                 recovery_code=body.recovery_code,
+                source=_client_address(request),
                 now=now,
                 invalid_code="desktop.invalid_code",
                 two_factor_required="desktop.two_factor_required",

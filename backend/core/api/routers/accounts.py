@@ -32,9 +32,12 @@ from ...storage.models import EmailVerificationCodeModel, UserIdentityModel, Use
 from ..desktop_auth import as_utc
 from ..email_sender import email_configured, send_email
 from ..email_verification import (
-    VERIFY_CODE_MAX_ATTEMPTS,
+    VERIFY_CODE_MAX_EMAIL_ATTEMPTS,
     VERIFY_CODE_TTL,
+    clear_failed_guesses,
     issue_verification_code,
+    record_failed_guess,
+    source_locked,
     verification_code_on_cooldown,
 )
 from ..errors import DomainError
@@ -236,6 +239,7 @@ def complete_email_sign_in(
     code: str,
     totp_code: str,
     recovery_code: str,
+    source: str,
     now: datetime,
     invalid_code: str,
     two_factor_required: str,
@@ -246,8 +250,8 @@ def complete_email_sign_in(
     control of the address, so a missing account is created verified and
     without a password, the way a provider sign-in creates it. The code is
     used up only when the whole sign-in succeeds, so the second-factor step can
-    retry with the same code. Every failed code or second factor counts against
-    the code's attempt limit.
+    retry with the same code. Every failed code or second factor counts
+    against the client address's guess limit and the email's ceiling.
 
     Args:
         session: Open ORM session. The caller commits on success.
@@ -256,6 +260,7 @@ def complete_email_sign_in(
         code: The emailed one-time code.
         totp_code: Authenticator code ("" when absent).
         recovery_code: Recovery code ("" when absent).
+        source: Client address of the sign-in request.
         now: Current UTC time.
         invalid_code: Error code for a missing, wrong, expired or spent code.
         two_factor_required: Error code when the account needs a second factor.
@@ -274,14 +279,16 @@ def complete_email_sign_in(
         raise DomainError(invalid_code, status=400)
     if as_utc(pending.expires_at) < now:
         session.delete(pending)
+        clear_failed_guesses(session, email)
         session.commit()
         raise DomainError(invalid_code, status=400)
+    source = source[:64]
     # A locked row stays until it expires: deleting it would let a resend
     # start a fresh count (SKY-1195).
-    if int(pending.attempts) >= VERIFY_CODE_MAX_ATTEMPTS:
+    if int(pending.attempts) >= VERIFY_CODE_MAX_EMAIL_ATTEMPTS or source_locked(session, email, source, now):
         raise DomainError(invalid_code, status=400)
     if not verify_password(code.strip(), str(pending.code_hash)):
-        pending.attempts = int(pending.attempts) + 1
+        record_failed_guess(session, pending, source, now)
         session.commit()
         raise DomainError(invalid_code, status=400)
     account = session.get(UserModel, email, with_for_update=True)
@@ -294,7 +301,7 @@ def complete_email_sign_in(
         else:
             passed = consume_recovery_code(account, recovery_code)
         if not passed:
-            pending.attempts = int(pending.attempts) + 1
+            record_failed_guess(session, pending, source, now)
             session.commit()
             raise DomainError("accounts.invalid_second_factor", status=401)
     if account is None:
@@ -317,6 +324,7 @@ def complete_email_sign_in(
     first_login = account.last_login_at is None
     account.last_login_at = now
     session.delete(pending)
+    clear_failed_guesses(session, email)
     return account, first_login
 
 
@@ -386,12 +394,15 @@ def create_accounts_router(*, job_store) -> APIRouter:
     def verify_email_sign_in(
         body: EmailSignInVerifyRequest,
         x_internal_auth: Annotated[str | None, Header()] = None,
+        x_client_address: Annotated[str | None, Header()] = None,
     ) -> AccountInfo:
         """Check the emailed code and any second factor, then return the account.
 
         Args:
             body: The email, its code and any authenticator or recovery code.
             x_internal_auth: Shared-secret header proving the trusted frontend.
+            x_client_address: The browser's address, as the frontend saw it.
+                The internal secret makes it trusted.
 
         Returns:
             The account (email, display name, role) and whether this is its
@@ -415,6 +426,7 @@ def create_accounts_router(*, job_store) -> APIRouter:
                 code=body.code,
                 totp_code=body.totp_code,
                 recovery_code=body.recovery_code,
+                source=x_client_address or "unknown",
                 now=datetime.now(UTC),
                 invalid_code="accounts.invalid_verification_code",
                 two_factor_required="accounts.two_factor_required",
