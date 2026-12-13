@@ -40,6 +40,8 @@
   "submit.v2.inputs.issue.split_sum": "يجب أن يكون مجموع التقسيم 1.",
   "submit.v2.inputs.single.preview_label": "المُدخل",
   "submit.v2.inputs.source.clear": "مسح",
+  "submit.v2.inputs.preview.first_rows": "أول {count} صفوف",
+  "submit.v2.inputs.staged_error": "لم يتم تحميل مجموعة البيانات التي أعدها المساعد. ارفعها مرة أخرى أو اختر واحدة من المكتبة.",
   "submit.v2.inputs.source.library": "اختيار من المكتبة",
   "submit.v2.inputs.source.loaded": "{rows} صف · {cols} عمود",
   "submit.v2.inputs.source.title": "البيانات",

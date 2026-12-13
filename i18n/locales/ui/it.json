@@ -40,6 +40,8 @@
   "submit.v2.inputs.issue.split_sum": "La suddivisione deve sommare a 1.",
   "submit.v2.inputs.single.preview_label": "L'input",
   "submit.v2.inputs.source.clear": "Cancella",
+  "submit.v2.inputs.preview.first_rows": "Prime {count} righe",
+  "submit.v2.inputs.staged_error": "Il dataset preparato dall’assistente non è stato caricato. Caricalo di nuovo o scegline uno dalla libreria.",
   "submit.v2.inputs.source.library": "Scegli dalla libreria",
   "submit.v2.inputs.source.loaded": "{rows} righe · {cols} colonne",
   "submit.v2.inputs.source.title": "Dati",

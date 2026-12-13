@@ -40,6 +40,8 @@
   "submit.v2.inputs.issue.split_sum": "विभाजन का योग 1 होना चाहिए।",
   "submit.v2.inputs.single.preview_label": "इनपुट",
   "submit.v2.inputs.source.clear": "साफ़ करें",
+  "submit.v2.inputs.preview.first_rows": "पहली {count} पंक्तियाँ",
+  "submit.v2.inputs.staged_error": "सहायक द्वारा तैयार किया गया डेटासेट लोड नहीं हुआ। उसे फिर से अपलोड करें या लाइब्रेरी से कोई चुनें।",
   "submit.v2.inputs.source.library": "लाइब्रेरी से चुनें",
   "submit.v2.inputs.source.loaded": "{rows} पंक्तियाँ · {cols} कॉलम",
   "submit.v2.inputs.source.title": "डेटा",

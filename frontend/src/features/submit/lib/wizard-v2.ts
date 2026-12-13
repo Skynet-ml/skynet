@@ -160,6 +160,17 @@ export interface InputsSlice {
   rationale: string;
 }
 
+/**
+ * How many rows the inputs hold. A staged or library dataset is a reference:
+ * it can have no cases in the wizard, so its row count stands in for them.
+ */
+export function inputsRowCount(
+  inputs: Pick<InputsSlice, "cases" | "stagedDatasetId" | "sourceDatasetId" | "rowCount">,
+): number {
+  if (inputs.cases.length > 0) return inputs.cases.length;
+  return inputs.stagedDatasetId || inputs.sourceDatasetId ? inputs.rowCount : 0;
+}
+
 export type ModelRole = "taskModel" | "reflectionModel";
 const MODEL_ROLES: readonly ModelRole[] = ["taskModel", "reflectionModel"];
 const NOT_FOLLOWING: Record<ModelRole, boolean> = { taskModel: false, reflectionModel: false };

@@ -18,7 +18,7 @@ import {
   type HeldOutCounts,
   type Row,
 } from "../lib/inputs-mode";
-import type { InputsSlice, WizardV2Context } from "../lib/wizard-v2";
+import { inputsRowCount, type InputsSlice, type WizardV2Context } from "../lib/wizard-v2";
 
 const SAMPLE_ROWS = 5;
 
@@ -180,10 +180,29 @@ export function useInputsData(ctx: WizardV2Context): InputsDataState {
     });
   }, [patchInputs]);
 
+  const total = inputsRowCount(inputs);
   const heldOut = React.useMemo(
-    () => heldOutCounts(inputs.cases.length, inputs.split, inputs.mode),
-    [inputs.cases.length, inputs.split, inputs.mode],
+    () => heldOutCounts(total, inputs.split, inputs.mode),
+    [total, inputs.split, inputs.mode],
   );
+
+  // A library pick lands as a reference with no rows; fetch its first rows
+  // once so the step can preview them. A failed fetch leaves the columns only.
+  const { sourceDatasetId, sampleRows } = inputs;
+  const needsPreview = !!sourceDatasetId && sampleRows.length === 0;
+  React.useEffect(() => {
+    if (!needsPreview || !sourceDatasetId) return;
+    let live = true;
+    getDatasetRows(sourceDatasetId)
+      .then((res) => {
+        if (live && res.rows.length > 0)
+          patchInputs({ sampleRows: (res.rows as Row[]).slice(0, SAMPLE_ROWS) });
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [needsPreview, sourceDatasetId, patchInputs]);
 
   return {
     rows,

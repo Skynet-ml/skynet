@@ -123,6 +123,7 @@ import {
   defaultModels,
   deleteWorkspaceFile,
   initialWizardV2State,
+  inputsRowCount,
   isLocalRepo,
   presetEngine,
   repoCheckRefused,
@@ -1532,7 +1533,11 @@ export function WizardV2Provider({
           if (typeof stagedId !== "string" || stagedId === state.inputs.stagedDatasetId) break;
           getStagedDataset(stagedId)
             .then((res) => {
-              if (!mountedRef.current || res.rows.length === 0) return;
+              if (!mountedRef.current) return;
+              if (res.rows.length === 0) {
+                toast.error(msg("submit.v2.inputs.staged_error"));
+                return;
+              }
               const columns = res.columns.length > 0 ? res.columns : Object.keys(res.rows[0] ?? {});
               const roles = rolesFromFields(
                 columns,
@@ -1542,7 +1547,8 @@ export function WizardV2Provider({
               patchInputs(inputsFromRows(res.rows, columns, "dataset.json", stagedId, roles));
             })
             .catch(() => {
-              /* best effort: a failed fetch leaves the wizard's own inputs */
+              // The wizard keeps its own inputs; say so, so the step does not just look empty.
+              if (mountedRef.current) toast.error(msg("submit.v2.inputs.staged_error"));
             });
           break;
         }
@@ -1597,7 +1603,7 @@ export function WizardV2Provider({
           : undefined,
       dataset_columns: inputs.columns.length > 0 ? inputs.columns : undefined,
       dataset_case_count:
-        inputs.mode === "pairs" && inputs.cases.length > 0 ? inputs.cases.length : undefined,
+        inputs.mode === "pairs" && inputsRowCount(inputs) > 0 ? inputsRowCount(inputs) : undefined,
       input_fields: inputs.inputFields.length > 0 ? inputs.inputFields : undefined,
       expected_field: inputs.expectedField ?? undefined,
       spending_floor_cents: runFloor?.floorCents,

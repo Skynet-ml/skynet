@@ -40,6 +40,8 @@
   "submit.v2.inputs.issue.split_sum": "Сума часток розподілу має дорівнювати 1.",
   "submit.v2.inputs.single.preview_label": "Вхід",
   "submit.v2.inputs.source.clear": "Очистити",
+  "submit.v2.inputs.preview.first_rows": "Перші рядки: {count}",
+  "submit.v2.inputs.staged_error": "Набір даних, який підготував асистент, не завантажився. Завантажте його знову або виберіть набір із бібліотеки.",
   "submit.v2.inputs.source.library": "Вибрати з бібліотеки",
   "submit.v2.inputs.source.loaded": "Рядків: {rows} · стовпців: {cols}",
   "submit.v2.inputs.source.title": "Дані",
