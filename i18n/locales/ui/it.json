@@ -3764,6 +3764,8 @@
   "usage_tab.subscription_api_rates_note_local": "Il tuo abbonamento ha coperto questa esecuzione, quindi non è stato addebitato nulla.",
   "usage_tab.api_rate": "Alle tariffe API",
   "desktop_link.page_title": "Accedi all’app per Mac",
+  "desktop_link.account_label": "Accesso eseguito come",
+  "desktop_link.continue": "Continua nell’app per Mac",
   "desktop_link.returning": "Ritorno all’app Mac…",
   "desktop_link.error_title": "Impossibile accedere all’app per Mac",
   "desktop_link.error.invalid_request": "Questa richiesta di accesso è incompleta. Accedi di nuovo dall’app per Mac.",

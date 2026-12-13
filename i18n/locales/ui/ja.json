@@ -3764,6 +3764,8 @@
   "usage_tab.subscription_api_rates_note_local": "この実行はサブスクリプションでまかなわれたため、請求はありません。",
   "usage_tab.api_rate": "API 料金換算",
   "desktop_link.page_title": "Mac アプリにサインイン",
+  "desktop_link.account_label": "サインイン中のアカウント",
+  "desktop_link.continue": "Mac アプリに進む",
   "desktop_link.returning": "Mac アプリに戻っています…",
   "desktop_link.error_title": "Mac アプリにサインインできません",
   "desktop_link.error.invalid_request": "このサインイン要求は不完全です。Mac アプリでもう一度サインインしてください。",

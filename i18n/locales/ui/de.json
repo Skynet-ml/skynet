@@ -3764,6 +3764,8 @@
   "usage_tab.subscription_api_rates_note_local": "Dein Abo hat diesen Lauf abgedeckt, daher wurde nichts berechnet.",
   "usage_tab.api_rate": "Zu API-Preisen",
   "desktop_link.page_title": "Bei der Mac-App anmelden",
+  "desktop_link.account_label": "Angemeldet als",
+  "desktop_link.continue": "Weiter zur Mac-App",
   "desktop_link.returning": "Zurück zur Mac-App …",
   "desktop_link.error_title": "Anmeldung bei der Mac-App nicht möglich",
   "desktop_link.error.invalid_request": "Diese Anmeldeanfrage ist unvollständig. Melde dich in der Mac-App erneut an.",

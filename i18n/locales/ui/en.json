@@ -3909,6 +3909,8 @@
   "usage_tab.subscription_api_rates_note_local": "Your subscription covered this run, so nothing was billed.",
   "usage_tab.api_rate": "At API rates",
   "desktop_link.page_title": "Sign in to the Mac app",
+  "desktop_link.account_label": "Signed in as",
+  "desktop_link.continue": "Continue to the Mac app",
   "desktop_link.returning": "Returning to the Mac app…",
   "desktop_link.error_title": "Can't sign in to the Mac app",
   "desktop_link.error.invalid_request": "This sign-in request is not complete. Sign in again in the Mac app.",

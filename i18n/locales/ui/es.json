@@ -3764,6 +3764,8 @@
   "usage_tab.subscription_api_rates_note_local": "Tu suscripción cubrió esta ejecución, así que no se facturó nada.",
   "usage_tab.api_rate": "A tarifas de API",
   "desktop_link.page_title": "Iniciar sesión en la app para Mac",
+  "desktop_link.account_label": "Sesión iniciada como",
+  "desktop_link.continue": "Continuar a la app de Mac",
   "desktop_link.returning": "Volviendo a la app de Mac…",
   "desktop_link.error_title": "No se puede iniciar sesión en la app para Mac",
   "desktop_link.error.invalid_request": "Esta solicitud de inicio de sesión está incompleta. Vuelve a iniciar sesión en la app para Mac.",
