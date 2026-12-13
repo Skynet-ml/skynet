@@ -148,12 +148,13 @@ function parseAnswers(
 /**
  * The questions a user message answers through the picker, as Claude Code
  * shows them after the answers; null for a typed reply, or a reply with
- * attachments, because the card cannot show them.
+ * attachments, because the card cannot show them. A decline has no answers
+ * and `declined` set, so the transcript shows it in the user's language.
  */
 export function answeredQuestion(
   messages: readonly AgentMessage[],
   userIndex: number,
-): { answers: AnsweredItem[]; note: string } | null {
+): { answers: AnsweredItem[]; note: string; declined?: boolean } | null {
   const reply = messages[userIndex];
   if (reply?.role !== "user" || reply.media?.length) return null;
   let before = userIndex - 1;
@@ -161,6 +162,7 @@ export function answeredQuestion(
   const shown = shownQuestions(messages[before]);
   if (!shown) return null;
   const text = reply.content.trim();
+  if (text === DECLINED_ANSWER) return { answers: [], note: "", declined: true };
   const parsed = parseAnswers(text, shown.questions);
   if (parsed) return parsed;
   // Before SKY-1198 a pick sent the bare label of the one question.

@@ -53,7 +53,7 @@ interface ChatTranscriptProps {
   /** The questions a user message answers through the picker; that message then shows as the answered card. */
   answeredQuestion?: (
     userIndex: number,
-  ) => { answers: Array<{ question: string; answer: string }>; note: string } | null;
+  ) => { answers: Array<{ question: string; answer: string }>; note: string; declined?: boolean } | null;
 }
 
 // The server and the hydrating client both see a time of 0, so no
@@ -228,6 +228,7 @@ export function ChatTranscript({
             <AnsweredQuestion
               answers={answered.answers}
               note={answered.note}
+              declined={answered.declined}
               text={pair.user.msg.content}
               editable={!streaming}
               onEdit={() => pair.user && startEdit(pair.user.index, pair.user.msg.content)}

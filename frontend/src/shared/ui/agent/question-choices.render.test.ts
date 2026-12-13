@@ -16,7 +16,10 @@ if (process.env.QUESTION_CHOICES_RENDER !== "1") {
   // fileURLToPath decodes %20 and the like, so a path with spaces still resolves.
   const frontend = path.resolve(path.dirname(here), "../../../..");
   // The picker's module imports the skeleton's CSS, which node cannot load.
-  const stub = path.join(frontend, "src/features/optimizations/components/__fixtures__/style-stub.ts");
+  const stub = path.join(
+    frontend,
+    "src/features/optimizations/components/__fixtures__/style-stub.ts",
+  );
   void it("AskQuestions render tests pass", () => {
     const result = spawnSync(path.join(frontend, "node_modules/.bin/jiti"), [here], {
       cwd: frontend,
@@ -78,10 +81,14 @@ async function renderTests() {
     cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
     IS_REACT_ACT_ENVIRONMENT: true,
   });
-  Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: dom.window.navigator,
+  });
   dom.window.matchMedia = (query: string) =>
     ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as never;
-  (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ = buildActiveCatalog("en");
+  (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
+    buildActiveCatalog("en");
 
   const { createRoot } = await import("react-dom/client");
   // DOMPurify binds to the window it finds at import, so the picker loads after jsdom.
@@ -109,7 +116,9 @@ async function renderTests() {
     host.style.direction = dir;
     document.body.append(host);
     function Harness() {
-      const [answers, setAnswers] = React.useState<Answers>(questions.map(() => ({ picks: [], other: "" })));
+      const [answers, setAnswers] = React.useState<Answers>(
+        questions.map(() => ({ picks: [], other: "" })),
+      );
       return h(AskQuestions, {
         title,
         questions,
@@ -137,11 +146,16 @@ async function renderTests() {
       click: (el: HTMLElement) => React.act(async () => el.click()),
       key: (el: HTMLElement, key: string) =>
         React.act(async () => {
-          el.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+          el.dispatchEvent(
+            new dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+          );
         }),
       type: (input: HTMLInputElement, value: string) =>
         React.act(async () => {
-          const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!;
+          const setter = Object.getOwnPropertyDescriptor(
+            dom.window.HTMLInputElement.prototype,
+            "value",
+          )!.set!;
           setter.call(input, value);
           input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
         }),
@@ -227,14 +241,124 @@ async function renderTests() {
     const preview =
       '<p>Plan <b>B</b></p><script>window.hit = 1</script><img src="https://x.test/a.png" onerror="window.hit = 2">' +
       '<a href="https://x.test" onclick="window.hit = 3">link</a><style>p{}</style>';
-    const view = await mount([question("Which?", { options: [{ label: "A", preview }, { label: "B" }] })]);
+    const view = await mount([
+      question("Which?", { options: [{ label: "A", preview }, { label: "B" }] }),
+    ]);
     await React.act(async () => view.byText("button[aria-pressed]", "A").focus());
     const region = view.host.querySelector("[role=region]");
     assert.ok(region, "the preview shows when its option has focus");
     const html = region.innerHTML;
     assert.match(html, /<b>B<\/b>/);
-    assert.doesNotMatch(html, /<script|<img|<style|onerror|onclick|href=|src=/i);
+    assert.doesNotMatch(html, /<script|<img|<style|<a\b|onerror|onclick|href=|src=/i);
+    assert.equal(region.querySelector("a, button, input, [tabindex]"), null);
     assert.equal((dom.window as unknown as { hit?: number }).hit, undefined);
+    await view.unmount();
+  });
+
+  test("the question text shows for a lone question; multi-select hints and shows empty boxes", async () => {
+    const lone = await mount([question("Which one?")]);
+    assert.match(lone.host.textContent!, /Which one\?/);
+    assert.match(lone.host.textContent!, /hint/);
+    await lone.unmount();
+    const multi = await mount([question("Which ones?", { multiSelect: true })]);
+    assert.match(multi.host.textContent!, /Which ones\?/);
+    assert.match(multi.host.textContent!, /Select all that apply/);
+    assert.doesNotMatch(multi.host.textContent!, /hint/);
+    // Every unchecked option still shows an empty checkbox badge.
+    for (const box of multi.all("[role=checkbox]"))
+      assert.ok(box.querySelector("span[aria-hidden]"));
+    await multi.unmount();
+  });
+
+  test("Up and Down reach Other and Next; Tab moves questions; Shift+Tab leaves the review", async () => {
+    const view = await mount([question("First?", { multiSelect: true }), question("Second?")]);
+    const focused = () => document.activeElement as HTMLElement;
+    const rows = view.all("[data-ask-option]");
+    assert.equal(rows.length, 4);
+    assert.deepEqual(
+      rows.map((row) => row.tabIndex),
+      [0, -1, -1, -1],
+    );
+    await React.act(async () => rows[0]!.focus());
+    await view.key(focused(), "ArrowDown");
+    await view.key(focused(), "ArrowDown");
+    assert.equal(focused().tagName, "INPUT");
+    assert.equal(focused().tabIndex, 0);
+    await view.key(focused(), "ArrowDown");
+    assert.match(focused().textContent!, /Next/);
+    await view.key(focused(), "ArrowDown");
+    assert.equal(focused(), view.all("[data-ask-option]")[0]);
+    await view.key(focused(), "Tab");
+    assert.equal(view.all("[role=tab]")[1]!.getAttribute("aria-selected"), "true");
+    assert.equal(focused(), view.all("[data-ask-option]")[0]);
+    await view.key(focused(), "Tab");
+    assert.match(focused().textContent!, /Submit answers/);
+    await React.act(async () => {
+      focused().dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", {
+          key: "Tab",
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    assert.equal(view.all("[role=tab]")[1]!.getAttribute("aria-selected"), "true");
+    await view.unmount();
+  });
+
+  test("the review focuses Submit and ties it to an announced warning", async () => {
+    const view = await mount([question("First?"), question("Second?")]);
+    await view.click(view.all("[role=tab]")[2]!);
+    const submit = view.byText("button", "Submit answers");
+    assert.equal(document.activeElement, submit);
+    const warning = view.host.querySelector("[role=status]");
+    assert.ok(warning);
+    assert.match(warning.textContent!, /You have not answered all questions/);
+    assert.equal(submit.getAttribute("aria-describedby"), warning.id);
+    await view.unmount();
+  });
+
+  test("the preview follows focus, hover overrides it until the pointer leaves", async () => {
+    const view = await mount([
+      question("Which?", {
+        options: [
+          { label: "A", preview: "<p>Plan A</p>" },
+          { label: "B" },
+          { label: "C", preview: "<p>Plan C</p>" },
+        ],
+      }),
+    ]);
+    const option = (label: string) => view.byText("button[aria-pressed]", label);
+    const region = () => view.host.querySelector("[role=region]");
+    const pointer = (el: HTMLElement, type: string) =>
+      React.act(async () => {
+        el.dispatchEvent(
+          new dom.window.MouseEvent(type, {
+            bubbles: true,
+            relatedTarget: type === "pointerout" ? view.host : null,
+          }),
+        );
+      });
+    await React.act(async () => option("A").focus());
+    assert.match(region()!.textContent!, /Plan A/);
+    assert.equal(option("A").getAttribute("aria-describedby"), region()!.id);
+    await pointer(option("C"), "pointerover");
+    assert.match(region()!.textContent!, /Plan C/);
+    assert.equal(option("A").getAttribute("aria-describedby"), null);
+    await pointer(option("C"), "pointerout");
+    assert.match(region()!.textContent!, /Plan A/);
+    await React.act(async () => option("B").focus());
+    assert.equal(region(), null, "an option with no preview shows none");
+    await view.unmount();
+  });
+
+  test("the Other row looks selected when it has text", async () => {
+    const view = await mount([question("Which?")]);
+    const input = view.all("input")[0] as HTMLInputElement;
+    assert.doesNotMatch(input.closest("label")!.className, /on-primary/);
+    await view.type(input, "Mine");
+    assert.match(input.closest("label")!.className, /on-primary/);
     await view.unmount();
   });
 

@@ -187,14 +187,20 @@ test("answeredQuestion reads several answers and the typed text after them", () 
   assert.deepEqual(answeredQuestion(second, 1)?.answers, [{ question: "Which files?", answer: "test.csv, a, b" }]);
 });
 
-test("answeredQuestion skips hidden messages and ignores a typed or declined reply", () => {
+test("answeredQuestion skips hidden messages, ignores a typed reply and marks a decline", () => {
   const hidden: AgentMessage = { role: "user", content: "note", hidden: true };
   const shown = asked("done", { question: "Which measure?", options });
   assert.deepEqual(answeredQuestion([shown, hidden, { role: "user", content: "Exact match" }], 2)?.answers, [
     { question: "Which measure?", answer: "Exact match" },
   ]);
   assert.equal(answeredQuestion([shown, { role: "user", content: "Something else" }], 1), null);
-  assert.equal(answeredQuestion([asked("done", both), { role: "user", content: DECLINED_ANSWER }], 1), null);
+  assert.deepEqual(answeredQuestion([asked("done", both), { role: "user", content: DECLINED_ANSWER }], 1), {
+    answers: [],
+    note: "",
+    declined: true,
+  });
+  // The same words with no questions before them are an ordinary message.
+  assert.equal(answeredQuestion([{ role: "user", content: DECLINED_ANSWER }], 0), null);
   assert.equal(answeredQuestion([{ role: "user", content: "Exact match" }], 0), null);
 });
 
