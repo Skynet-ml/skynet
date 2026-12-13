@@ -161,6 +161,7 @@
     "accounts.password_common": "Essa palavra-passe é demasiado comum e fácil de adivinhar. Escolha uma diferente.",
     "accounts.password_contains_email": "A palavra-passe não pode conter o seu endereço de email.",
     "accounts.password_too_long": "A palavra-passe pode ter no máximo 128 caracteres.",
+    "accounts.session_required": "Exclua sua conta em um navegador conectado. Um token de API não pode excluí-la.",
     "accounts.signups_closed": "Os novos registos estão temporariamente suspensos. Volte a verificar em breve.",
     "accounts.too_many_attempts": "Demasiadas tentativas falhadas de início de sessão. Tente novamente mais tarde.",
     "accounts.totp_setup_required": "Inicie a configuração do autenticador antes de verificar um código.",

@@ -161,6 +161,7 @@
     "accounts.password_common": "そのパスワードは一般的すぎて推測が容易です。別のパスワードを選択してください。",
     "accounts.password_contains_email": "パスワードにメールアドレスを含めることはできません。",
     "accounts.password_too_long": "パスワードは最大128文字まで設定できます。",
+    "accounts.session_required": "サインイン済みのブラウザからアカウントを削除してください。API トークンでは削除できません。",
     "accounts.signups_closed": "現在、新規登録を一時停止しています。しばらくしてから再度ご確認ください。",
     "accounts.too_many_attempts": "サインイン試行の失敗回数が多すぎます。後でもう一度お試しください。",
     "accounts.totp_setup_required": "コードを検証する前に、認証アプリの設定を開始してください。",

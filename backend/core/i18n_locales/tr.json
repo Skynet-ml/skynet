@@ -161,6 +161,7 @@
     "accounts.password_common": "Bu parola çok yaygın ve tahmin edilmesi kolay. Farklı bir parola seçin.",
     "accounts.password_contains_email": "Parola e-posta adresinizi içeremez.",
     "accounts.password_too_long": "Parola en fazla 128 karakter olabilir.",
+    "accounts.session_required": "Hesabınızı oturum açılmış bir tarayıcıdan silin. API belirteci hesabı silemez.",
     "accounts.signups_closed": "Yeni kayıtlar şu anda duraklatıldı. Lütfen daha sonra tekrar kontrol edin.",
     "accounts.too_many_attempts": "Çok fazla başarısız giriş denemesi. Daha sonra tekrar deneyin.",
     "accounts.totp_setup_required": "Bir kodu doğrulamadan önce kimlik doğrulayıcı kurulumunu başlatın.",
