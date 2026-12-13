@@ -284,8 +284,8 @@ def complete_email_sign_in(
         session.commit()
         raise DomainError(invalid_code, status=400)
     source = source[:64]
-    # A locked row stays until it expires: deleting it would let a resend
-    # start a fresh count (SKY-1195).
+    # A lock keeps the code row until it expires: deleting the row would let
+    # a resend start a fresh count (SKY-1195).
     if int(pending.attempts) >= VERIFY_CODE_MAX_EMAIL_ATTEMPTS or source_locked(session, email, source, now):
         raise DomainError(invalid_code, status=400)
     if not verify_password(code.strip(), str(pending.code_hash)):

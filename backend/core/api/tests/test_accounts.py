@@ -273,7 +273,7 @@ def test_email_code_accepts_a_recovery_code_once(accounts_client: TestClient, ma
     assert (reused.status_code, reused.json()["code"]) == (401, "accounts.invalid_second_factor")
 
 
-def test_wrong_email_codes_use_up_the_code(accounts_client: TestClient, mailbox: Mailbox) -> None:
+def test_wrong_email_codes_lock_the_client_address(accounts_client: TestClient, mailbox: Mailbox) -> None:
     """Five wrong codes lock the client address, so the right code no longer works from it."""
     code = _start(accounts_client, mailbox, "amy@example.com")
     for _ in range(5):
@@ -286,8 +286,8 @@ def test_wrong_email_codes_use_up_the_code(accounts_client: TestClient, mailbox:
         assert session.get(UserModel, "amy@example.com") is None
 
 
-def test_wrong_authenticator_codes_use_up_the_email_code(accounts_client: TestClient, mailbox: Mailbox) -> None:
-    """Wrong second factors count against the same attempt limit as wrong email codes."""
+def test_wrong_authenticator_codes_lock_the_client_address(accounts_client: TestClient, mailbox: Mailbox) -> None:
+    """Wrong second factors count against the same address limit as wrong email codes."""
     secret = pyotp.random_base32()
     _add_account(accounts_client, "tom@example.com", email_verified=True, totp_secret=secret)
     code = _start(accounts_client, mailbox, "tom@example.com")
@@ -330,8 +330,8 @@ def test_a_new_code_keeps_the_failed_guesses(accounts_client: TestClient, mailbo
         assert session.get(UserModel, "eve@example.com") is None
 
 
-def test_a_verify_on_a_locked_code_keeps_the_lock(accounts_client: TestClient, mailbox: Mailbox) -> None:
-    """A sixth guess leaves the locked row in place, so the next resend still gives no guesses."""
+def test_a_verify_from_a_locked_address_keeps_the_lock(accounts_client: TestClient, mailbox: Mailbox) -> None:
+    """A sixth guess keeps the code row and its count, so the next resend gives the address no guesses."""
     code = _start(accounts_client, mailbox, "liz@example.com")
     for _ in range(5):
         _verify(accounts_client, "liz@example.com", _wrong(code))
