@@ -225,7 +225,6 @@
   "core/service_gateway/tests/test_generalist_agent.py": 1.1876073440653272,
   "core/service_gateway/tests/test_generalist_tool_coverage.py": 3.8742895840550773,
   "core/service_gateway/tests/test_intake_interview.py": 0.01430673198774457,
-  "core/service_gateway/tests/test_kickoff.py": 0.001693276863079518,
   "core/service_gateway/tests/test_language_models.py": 0.06528100621653721,
   "core/service_gateway/tests/test_language_models_subscription.py": 0.4408198781311512,
   "core/service_gateway/tests/test_llm_error.py": 0.008076004276517779,

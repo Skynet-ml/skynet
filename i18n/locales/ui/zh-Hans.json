@@ -1709,8 +1709,6 @@
   "workflow.inspector.flex_tools_hint": "来自运行工具源的工具名称（用逗号分隔）。留空表示该节点在不使用工具的情况下运行。",
   "workflow.inspector.flex_tools_placeholder": "search, fetch",
   "agent.approval.confirm_failed": "审批未生效——请重试",
-  "agent.kickoff.oversized_data": "你添加的数据太大，我无法扫描。你想做什么？",
-  "agent.kickoff.oversized_repo": "{name} 是一个大型仓库，所以我无法扫描它。你想做什么？",
   "agent.composer.attach": "附加文件",
   "agent.composer.attach_one_dataset": "{name} 未附加：每次只能附加一个数据集。",
   "agent.composer.attach_too_large": "{name} 超过 {max_mb} MB。",
