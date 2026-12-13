@@ -291,3 +291,9 @@ test("the field counts follow the run: train never empty and the split scaled to
   });
   assert.equal(heldOutCounts(1000, { train: 0.7, val: 0.15, test: 0.149 }, "pairs").train, 701);
 });
+
+test("a zero part stays zero when the split is scaled (SKY-1196)", () => {
+  const split = { train: 0.795, val: 0.2, test: 0 };
+  assert.equal(normalizedSplit(split).test, 0);
+  assert.equal(heldOutCounts(100, split, "pairs").test, 0);
+});

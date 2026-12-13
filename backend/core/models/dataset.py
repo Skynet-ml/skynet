@@ -15,6 +15,10 @@ from pydantic import BaseModel, Field
 
 from .common import ColumnMapping, SplitCounts, SplitFractions
 
+# The largest row count ``POST /datasets/validate`` accepts. Far above any
+# dataset a run can load, and it keeps the split arithmetic small (SKY-1196).
+MAX_VALIDATE_ROW_COUNT = 10_000_000
+
 
 class TargetColumnProfile(BaseModel):
     """Summary of the output column chosen as the primary target."""
@@ -121,7 +125,7 @@ class ValidateDatasetRequest(BaseModel):
     enqueue a job whose chosen split is unrunnable.
     """
 
-    row_count: int = Field(ge=0)
+    row_count: int = Field(ge=0, le=MAX_VALIDATE_ROW_COUNT)
     fractions: SplitFractions
 
 

@@ -48,6 +48,18 @@ def _allocate(total: int, shares: tuple[float, ...]) -> list[int]:
     counts = [max(math.floor(value), 1) if share > 0 else 0 for value, share in zip(exact, shares, strict=True)]
     held = [index for index, share in enumerate(shares) if share > 0]
     shortfall = total - sum(counts)
+    # Float error on a huge total can leave a shortfall far above the number of
+    # splits. Hand that excess out evenly first, so each loop below runs at most
+    # about twice per split. A normal total never reaches this, so its counts stay the same.
+    if held and shortfall > 2 * len(held):
+        rounds = (shortfall - len(held)) // len(held)
+        for index in held:
+            counts[index] += rounds
+        shortfall -= rounds * len(held)
+    if shortfall < -2 * len(counts):
+        excess = -shortfall - len(counts)
+        counts[max(range(len(counts)), key=lambda index: counts[index])] -= excess
+        shortfall += excess
     while shortfall > 0:
         counts[max(held, key=lambda index: exact[index] - counts[index])] += 1
         shortfall -= 1

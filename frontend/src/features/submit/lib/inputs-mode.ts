@@ -192,9 +192,9 @@ export function splitSum(split: SplitFractions): number {
 export function normalizedSplit(split: SplitFractions): SplitFractions {
   const sum = split.train + split.val + split.test;
   if (sum <= 0 || Math.abs(sum - 1) < 1e-9) return split;
-  const train = split.train / sum;
-  const val = split.val / sum;
-  return { train, val, test: Math.max(0, 1 - train - val) };
+  // Each part on its own, so a zero part stays exactly zero: 1 - train - val
+  // can leave a tiny test share that the server turns into a whole row.
+  return { train: split.train / sum, val: split.val / sum, test: split.test / sum };
 }
 
 export interface InputsCheck {

@@ -354,9 +354,12 @@ def create_datasets_router(*, job_store) -> APIRouter:
             )
         else:
             # The run's own counts give every non-zero fraction at least one row,
-            # so a small dataset at 70/15/15 still holds cases out.
+            # so a small dataset at 70/15/15 still holds cases out. With no train
+            # rows the run searches on validation, else on test (``split_cases``),
+            # so 0/1/0 and 0/0/1 hold nothing out either.
             counts = split_counts(total, payload.fractions)
-            if counts.val + counts.test == 0:
+            held_out = counts.val + counts.test if counts.train else counts.test if counts.val else 0
+            if held_out == 0:
                 warnings.append(
                     "The split has 0 validation and 0 test rows. The optimizer selects and the final scores "
                     "use the train cases, so they are not a held-out result."
