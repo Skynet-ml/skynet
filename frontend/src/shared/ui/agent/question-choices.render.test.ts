@@ -307,6 +307,18 @@ async function renderTests() {
     await view.unmount();
   });
 
+  test("Down from Other skips a disabled Submit and wraps to the first option", async () => {
+    const view = await mount([question("Which ones?", { multiSelect: true })]);
+    // A lone question's Next button reads Submit.
+    const next = view.byText("button", "Submit") as HTMLButtonElement;
+    assert.equal(next.disabled, true);
+    const input = view.all("input")[0]!;
+    await React.act(async () => input.focus());
+    await view.key(input, "ArrowDown");
+    assert.equal(document.activeElement, view.all("[role=checkbox]")[0]);
+    await view.unmount();
+  });
+
   test("the review focuses Submit and ties it to an announced warning", async () => {
     const view = await mount([question("First?"), question("Second?")]);
     await view.click(view.all("[role=tab]")[2]!);

@@ -460,7 +460,9 @@ export function AskQuestions({
   };
 
   const rows = () =>
-    Array.from(rootRef.current?.querySelectorAll<HTMLElement>("[data-ask-option]") ?? []);
+    Array.from(
+      rootRef.current?.querySelectorAll<HTMLElement>("[data-ask-option]:not(:disabled)") ?? [],
+    );
   const moveRow = (from: HTMLElement, delta: number) => {
     const els = rows();
     const at = els.indexOf(from);

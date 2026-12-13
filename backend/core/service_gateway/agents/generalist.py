@@ -2643,8 +2643,9 @@ def _ask_option(raw: Any, where: str) -> dict[str, str] | str:
     label = raw.get("label")
     if not isinstance(label, str) or not label.strip():
         return f"{where} has no label"
-    description = raw.get("description", "")
-    preview = raw.get("preview", "")
+    # Models often send JSON null for an empty optional field.
+    description = raw.get("description") or ""
+    preview = raw.get("preview") or ""
     if not isinstance(description, str) or not isinstance(preview, str):
         return f"{where} has a description or preview that is not text"
     if _PREVIEW_PAGE_TAG.search(preview):
