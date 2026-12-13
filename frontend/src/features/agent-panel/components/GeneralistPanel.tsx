@@ -174,7 +174,7 @@ import {
   mergedPatch,
   writingFields,
 } from "../lib/wizard-write";
-import { ASK_USER_TOOL, askedChoices } from "../lib/ask-user";
+import { ASK_USER_TOOL, answeredQuestion, askedChoices } from "../lib/ask-user";
 import type { ToolEndPayload, WizardState } from "../lib/types";
 import { stageDatasetForAgent } from "@/shared/lib/api";
 import { DATASET_UPLOAD_EXTENSIONS } from "@/shared/lib/parse-dataset";
@@ -1754,6 +1754,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                         )
                       );
                     }}
+                    answeredQuestion={(index) => answeredQuestion(agent.messages, index)}
                     renderToolCall={renderToolCall}
                     isStepCall={isStepCall}
                     stepKind={stepKind}

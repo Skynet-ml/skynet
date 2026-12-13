@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import type { AgentMessage } from "@/shared/ui/agent/types";
 
-import { askedChoices } from "./ask-user.ts";
+import { answeredQuestion, askedChoices } from "./ask-user.ts";
 
 const options = [
   { label: "Exact match", description: "Score 1 only for the same text." },
@@ -54,4 +54,23 @@ test("askedChoices ignores a refused call and malformed options", () => {
       { label: "B", description: "" },
     ],
   );
+});
+
+test("answeredQuestion pairs a picked answer with its question", () => {
+  const chat: AgentMessage[] = [
+    asked("done", { question: "Which measure?", options }),
+    { role: "user", content: "Judge model" },
+  ];
+  assert.deepEqual(answeredQuestion(chat, 1), { question: "Which measure?", answer: "Judge model" });
+});
+
+test("answeredQuestion skips hidden messages and ignores a typed reply", () => {
+  const hidden: AgentMessage = { role: "user", content: "note", hidden: true };
+  const shown = asked("done", { question: "Which measure?", options });
+  assert.deepEqual(answeredQuestion([shown, hidden, { role: "user", content: "Exact match" }], 2), {
+    question: "Which measure?",
+    answer: "Exact match",
+  });
+  assert.equal(answeredQuestion([shown, { role: "user", content: "Something else" }], 1), null);
+  assert.equal(answeredQuestion([{ role: "user", content: "Exact match" }], 0), null);
 });
