@@ -14,6 +14,7 @@ import { pairMessages, type Pair as TranscriptPair } from "./transcript-pairs";
 import { TimestampSeparator } from "./timestamp-separator";
 import { TtftIndicator } from "./ttft-indicator";
 import { UserBubble, UserBubbleEditor } from "./user-bubble";
+import { AnsweredQuestion } from "./answered-question";
 import type { AgentMessage, AgentThinking, AgentToolCall, ChatCompaction } from "./types";
 
 type Pair = TranscriptPair<AgentMessage>;
@@ -50,6 +51,8 @@ interface ChatTranscriptProps {
   compacting?: React.ReactNode;
   /** A line drawn before a turn's user message, such as a model change; given the message's index. */
   renderBeforeUser?: (userIndex: number) => React.ReactNode;
+  /** The question a user message answers by a picked answer; that message then shows as the answered card. */
+  answeredQuestion?: (userIndex: number) => { question: string; answer: string } | null;
 }
 
 // The server and the hydrating client both see a time of 0, so no
@@ -79,6 +82,7 @@ export function ChatTranscript({
   renderCompaction,
   compacting,
   renderBeforeUser,
+  answeredQuestion,
 }: ChatTranscriptProps) {
   const [editingIndex, setEditingIndex] = React.useState<number | null>(null);
   const [editDraft, setEditDraft] = React.useState("");
@@ -204,6 +208,7 @@ export function ChatTranscript({
           <React.Fragment key={slot.anchor}>{renderCompaction(slot.entry)}</React.Fragment>
         ));
 
+    const answered = pair.user && !isEditing ? answeredQuestion?.(pair.user.index) : null;
     const separatorAt = separators.get(pair.key) ?? null;
     return (
       <>
@@ -218,6 +223,15 @@ export function ChatTranscript({
               onSubmit={submitEdit}
               onCancel={cancelEdit}
               disabled={streaming}
+            />
+          ) : answered ? (
+            <AnsweredQuestion
+              question={answered.question}
+              answer={answered.answer}
+              editable={!streaming}
+              onEdit={() => pair.user && startEdit(pair.user.index, pair.user.msg.content)}
+              onFork={onFork && (() => pair.user && onFork(pair.user.index))}
+              createdAt={pair.user.msg.createdAt}
             />
           ) : (
             <UserBubble
