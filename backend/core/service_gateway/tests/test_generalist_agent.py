@@ -3998,9 +3998,10 @@ async def test_chat_without_a_screen_asks_with_choices(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
     options = [{"label": "Tag a dataset", "description": "Open the tagger."}, {"label": "Start a run"}]
+    asked = {"questions": [{"question": "What next?", "header": "Next", "options": options}]}
     lm = _ScriptedLM(
         [
-            ("ask_user", {"question": "What next?", "options_json": json.dumps(options)}),
+            ("ask_user", {"questions_json": json.dumps(asked)}),
             ("submit", {"assistant_message": "What next?"}),
         ]
     )
@@ -4024,11 +4025,17 @@ async def test_chat_without_a_screen_asks_with_choices(monkeypatch: pytest.Monke
     ends = [e["data"] for e in events if e["event"] == "tool_end"]
     assert [(e["tool"], e["status"]) for e in ends] == [("ask_user", "ok")]
     assert ends[0]["result"] == {
-        "question": "What next?",
-        "options": [
-            {"label": "Tag a dataset", "description": "Open the tagger."},
-            {"label": "Start a run", "description": ""},
-        ],
+        "questions": [
+            {
+                "question": "What next?",
+                "header": "Next",
+                "options": [
+                    {"label": "Tag a dataset", "description": "Open the tagger."},
+                    {"label": "Start a run", "description": ""},
+                ],
+                "multiSelect": False,
+            }
+        ]
     }
 
 
@@ -4504,22 +4511,57 @@ async def test_screen_moves_mark_the_turn() -> None:
     assert back.screen_moved
 
 
+def _question(text: str = "Which measure?", **extra: Any) -> dict[str, Any]:
+    """Build one valid ``ask_user`` question.
+
+    Args:
+        text: The question text.
+        **extra: Fields to set or replace.
+
+    Returns:
+        The question as the model sends it.
+    """
+    options = [{"label": "Exact match (Recommended)", "description": "Same text scores 1."}, {"label": "Judge"}]
+    return {"question": text, "header": "Measure", "options": options, **extra}
+
+
+async def _ask(turn: _TurnAuthoringFlag, body: Any) -> Any:
+    """Call ``ask_user`` with this body as its ``questions_json``.
+
+    Args:
+        turn: The turn's shared flag.
+        body: The JSON value to send, or a raw string.
+
+    Returns:
+        The tool result.
+    """
+    ask = _nav_tools({"wizard_screen": "brief"}, turn)["ask_user"]
+    return await ask.acall(questions_json=body if isinstance(body, str) else json.dumps(body))
+
+
 @pytest.mark.asyncio
 async def test_ask_user_shows_one_question_with_choices() -> None:
-    """A question with 2-4 options goes to the panel once a turn and lets the turn end."""
+    """One question with 2-4 options goes to the panel once a turn and lets the turn end."""
     turn = _TurnAuthoringFlag()
-    ask = _nav_tools({"wizard_screen": "brief"}, turn)["ask_user"]
-    options = '[{"label": "Exact match", "description": "Same text scores 1."}, "Judge model", {"label": " "}]'
-    result = await ask.acall(question=" Which measure? ", options_json=options)
+    question = _question(" Which measure? ", header=" Measure ")
+    question["options"][1]["preview"] = " <p><b>Judge</b> scores 0-1.</p> "
+    result = await _ask(turn, {"title": " Scoring ", "questions": [question]})
     assert result == {
-        "question": "Which measure?",
-        "options": [
-            {"label": "Exact match", "description": "Same text scores 1."},
-            {"label": "Judge model", "description": ""},
+        "questions": [
+            {
+                "question": "Which measure?",
+                "header": "Measure",
+                "options": [
+                    {"label": "Exact match (Recommended)", "description": "Same text scores 1."},
+                    {"label": "Judge", "description": "", "preview": "<p><b>Judge</b> scores 0-1.</p>"},
+                ],
+                "multiSelect": False,
+            }
         ],
+        "title": "Scoring",
     }
     assert turn.asked
-    assert "already shown" in await ask.acall(question="Again?", options_json=options)
+    assert "already shown" in await _ask(turn, [_question("Again?")])
     # An unfinished screen, so only the asked question lets the statement end the turn.
     guard, guard_turn, _ = _turn_guard({"wizard_screen": "brief"})
     guard_turn.asked = True
@@ -4527,14 +4569,64 @@ async def test_ask_user_shows_one_question_with_choices() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("options_json", ["not json", "[]", '["Only one"]', '{"label": "x"}'])
-async def test_ask_user_refuses_too_few_options(options_json: str) -> None:
-    """Bad JSON or fewer than two options shows nothing and leaves the turn open."""
-    turn = _TurnAuthoringFlag()
-    result = await _nav_tools({"wizard_screen": "brief"}, turn)["ask_user"].acall(
-        question="Which?", options_json=options_json
+async def test_ask_user_treats_null_optional_fields_as_absent() -> None:
+    """A JSON null ``title``, ``multiSelect``, ``description`` or ``preview`` takes its default."""
+    question = _question(
+        options=[{"label": "A", "description": None}, {"label": "B", "preview": None}],
+        multiSelect=None,
     )
+    result = await _ask(_TurnAuthoringFlag(), {"title": None, "questions": [question]})
+    assert "title" not in result
+    assert result["questions"][0]["multiSelect"] is False
+    assert result["questions"][0]["options"] == [
+        {"label": "A", "description": ""},
+        {"label": "B", "description": ""},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_ask_user_takes_up_to_eight_questions_and_multi_select() -> None:
+    """Eight questions in a bare list show, and ``multiSelect`` passes through."""
+    turn = _TurnAuthoringFlag()
+    questions = [_question(f"Question {n}?", multiSelect=n == 8) for n in range(1, 9)]
+    result = await _ask(turn, questions)
+    assert [q["question"] for q in result["questions"]] == [f"Question {n}?" for n in range(1, 9)]
+    assert [q["multiSelect"] for q in result["questions"]] == [False] * 7 + [True]
+    assert "title" not in result
+    assert turn.asked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "problem"),
+    [
+        ("not json", "not valid JSON"),
+        ('"text"', "object"),
+        ({"questions": []}, "1-8 questions"),
+        ([_question(f"Q{n}?") for n in range(9)], "1-8 questions"),
+        ([_question("Same?"), _question("Same?")], "same text"),
+        ([_question(header=" ")], "no header"),
+        ([_question(question="")], "no question text"),
+        ([_question(multiSelect="yes")], "multiSelect"),
+        ([_question(options=[{"label": "Only one"}])], "2-4 options"),
+        ([_question(options=[{"label": str(n)} for n in range(5)])], "2-4 options"),
+        ([_question(options=[{"label": "A"}, {"label": "A "}])], "repeats an option label"),
+        ([_question(options=[{"label": "A"}, {"label": " "}])], "option 2 has no label"),
+        ([_question(options=[{"label": "A"}, "B"])], "option 2 is not an object"),
+        ([_question(options=[{"label": "A"}, {"label": "B", "preview": "<html><p>x</p></html>"}])], "full page"),
+        ([_question(options=[{"label": "A"}, {"label": "B", "preview": "<!DOCTYPE html><p>x</p>"}])], "full page"),
+        ([_question(options=[{"label": "A"}, {"label": "B", "preview": "<p>x</p><script>1</script>"}])], "<script>"),
+        ([_question(options=[{"label": "A"}, {"label": "B", "preview": "<STYLE>p{}</STYLE>"}])], "<script>"),
+        ({"title": 3, "questions": [_question()]}, "title"),
+    ],
+)
+async def test_ask_user_refuses_invalid_questions(body: Any, problem: str) -> None:
+    """Invalid input shows nothing, says what is wrong, and leaves the turn open."""
+    turn = _TurnAuthoringFlag()
+    result = await _ask(turn, body)
     assert isinstance(result, str)
+    assert result.startswith("Not shown:")
+    assert problem in result
     assert not turn.asked
 
 

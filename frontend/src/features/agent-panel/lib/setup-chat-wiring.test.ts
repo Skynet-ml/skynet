@@ -1032,6 +1032,10 @@ function datasetSubmit(options: {
     agent: { send: (...args: unknown[]) => (calls.push(["send", ...args]), !options.sendFails) },
     setDraft: (text: string) => calls.push(["setDraft", text]),
     clearLineComments: () => {},
+    asked: null,
+    askAnswers: [],
+    streaming: false,
+    withAnswersSoFar: (_questions: unknown, _answers: unknown, typed: string) => typed,
   });
   submit();
   return calls;

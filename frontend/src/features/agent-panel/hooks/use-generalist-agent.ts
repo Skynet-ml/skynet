@@ -60,7 +60,7 @@ import {
   stopToolCalls,
 } from "../lib/pending-tool-calls";
 import { editMode, retryMode } from "../lib/edit-turn";
-import { askedChoices } from "../lib/ask-user";
+import { askedQuestions } from "../lib/ask-user";
 import type {
   ApprovalChoice,
   ChatTurn,
@@ -1779,7 +1779,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     const out = new Set<string>();
     for (const session of sessions.values()) {
       const waits =
-        !!session.pendingApproval || (!isBusy(session) && askedChoices(session.messages) !== null);
+        !!session.pendingApproval || (!isBusy(session) && askedQuestions(session.messages) !== null);
       if (waits && session.conversationId) out.add(session.conversationId);
     }
     return out;
