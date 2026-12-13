@@ -10,20 +10,20 @@ Usage (AWS profile ``skynet`` must be signed in):
 
 ``create`` writes the Secrets Manager secret
 ``skynet/staging/check-account/<id>`` with status ``pending`` first. Then it
-signs up through the normal register -> email code -> confirm path, with the
-code from the Resend receiving inbox, and sets the status to ``ready``. So a
-failed or killed ``create`` still leaves a secret that ``list`` shows.
-``delete`` signs in, calls ``POST /account/delete`` and then removes the
-secret. If sign-in fails for a ``pending`` account, it first finishes the
-email confirmation and marks the secret ``ready``. ``forget`` removes
-only the secret, for an account that does not exist: register never
-succeeded, or an earlier ``delete`` printed ``account delete: HTTP 200``.
-Only ``env`` prints the password; run it only inside ``eval``. No command
-prints a token or an email code.
+signs in through the normal email-code sign-in, with the code from the Resend
+receiving inbox. The first sign-in creates the account. Then it sets the
+status to ``ready``. So a failed or killed ``create`` still leaves a secret
+that ``list`` shows. ``delete`` signs in the same way, calls
+``POST /account/delete`` and then removes the secret. ``forget`` removes only
+the secret, for an account that does not exist: the sign-in in ``create``
+never succeeded, or an earlier ``delete`` printed ``account delete: HTTP 200``.
+No account has a password. Only ``token`` prints a token, and only ``login.sh``
+runs it, inside command substitution. No command prints an email code.
 """
 
 import argparse
 import json
+import os
 import re
 import secrets
 import subprocess
@@ -165,10 +165,10 @@ def mail_ids(email, auth):
 
 
 def email_code(email, seen=()):
-    """Wait for the confirmation code sent to ``email`` in the Resend inbox.
+    """Wait for the sign-in code sent to ``email`` in the Resend inbox.
 
     Args:
-        email: Address that the sign-up sent the code to.
+        email: Address that the sign-in sent the code to.
         seen: Email ids to skip, so that an old code is not used again.
 
     Returns:
@@ -240,7 +240,9 @@ def write_secret(ident, value, *, new=False):
 
 
 def create(target, label):
-    """Store a pending account secret, sign up and verify, then mark it ready and print its id.
+    """Store a pending account secret, sign in with an emailed code, then mark it ready and print its id.
+
+    The first sign-in with an email creates the account.
 
     Args:
         target: ``staging`` or ``pr-<n>``.
@@ -249,23 +251,14 @@ def create(target, label):
     app, api = targets(target)
     ident = f"{target}-{re.sub(r'[^a-z0-9]+', '-', label.lower()).strip('-')}-{secrets.token_hex(3)}"
     email = f"{ident}@{INBOX}"
-    password = secrets.token_urlsafe(18) + "A1!"
-    value = {"email": email, "password": password, "target": target, "app": app, "api": api, "label": label}
+    value = {"email": email, "target": target, "app": app, "api": api, "label": label}
     # The secret exists before the account does, so no failure or kill can leave an account that list cannot see.
     write_secret(ident, {**value, "status": "pending"}, new=True)
     print(f"id={ident} status=pending")
-    stop = f"account: create stopped; the secret stays pending. Run: python3 account.py delete {ident}"
-    status, _ = curl(f"{app}/api/register", body={"email": email, "password": password})
-    print("register: HTTP", status)
-    if status >= 300:
-        sys.exit(stop)
-    code = email_code(email)
-    if not code:
-        sys.exit(stop)
-    status, _ = curl(f"{app}/api/email-verify/confirm", body={"email": email, "code": code})
-    print("confirm: HTTP", status)
-    if status >= 300:
-        sys.exit(stop)
+    with tempfile.TemporaryDirectory() as tmp:
+        token = sign_in(value, tmp)
+    if not token:
+        sys.exit(f"account: create stopped; the secret stays pending. Run: python3 account.py delete {ident}")
     write_secret(ident, {**value, "status": "ready"})
     print(f"id={ident} status=ready")
 
@@ -279,7 +272,6 @@ def env(ident):
     value = read_secret(PREFIX + ident)
     exports = {
         "SKYNET_TEST_EMAIL": value["email"],
-        "SKYNET_TEST_PASSWORD": value["password"],
         "PREFIX": "SKYNET_TEST",
         "APP": value["app"],
         "API": value["api"],
@@ -287,68 +279,52 @@ def env(ident):
     print("export " + " ".join(f"{k}={json.dumps(v)}" for k, v in exports.items()))
 
 
-def verify_pending(ident, value):
-    """Finish the email confirmation of an unverified account, then mark its secret ready.
-
-    An unverified account cannot sign in, and so cannot delete itself.
-
-    Args:
-        ident: Account id.
-        value: Secret value of the account.
-    """
-    email, app = value["email"], value["app"]
-    seen = set(mail_ids(email, inbox_auth()))
-    status = None
-    if seen:
-        status, _ = curl(f"{app}/api/email-verify/confirm", body={"email": email, "code": email_code(email)})
-        print("confirm with the sign-up code: HTTP", status)
-    if status is None or status >= 300:
-        # The resend route answers 200 but sends nothing within 60 s of the last code.
-        time.sleep(61)
-        # Read the inbox again: a late sign-up email can arrive during the wait, and its code is not the new one.
-        seen = set(mail_ids(email, inbox_auth()))
-        status, _ = curl(f"{app}/api/email-verify/request", body={"email": email})
-        print("code request: HTTP", status)
-        code = email_code(email, seen)
-        if not code:
-            # A verified account and an unknown address also get no code, so this alone never proves the account is gone.
-            sys.exit(
-                "account: sign-in failed and no new email code arrived; the secret stays."
-                " A verified account gets no new code, so the account may still exist."
-                " Use forget only if create printed no 'register: HTTP 2xx' line,"
-                " or an earlier delete printed 'account delete: HTTP 200'."
-                f" Otherwise report the id {ident}."
-            )
-        status, _ = curl(f"{app}/api/email-verify/confirm", body={"email": email, "code": code})
-        print("confirm: HTTP", status)
-        if status >= 300:
-            sys.exit("account: confirm failed; the secret stays, report the id " + ident)
-    write_secret(ident, {**value, "status": "ready"})
-
-
 def sign_in(value, tmp):
-    """Sign in through the app and return the backend access token.
+    """Sign in through the app with a code emailed to the account, and return the backend access token.
 
     Args:
-        value: Secret value of the account.
+        value: Secret value of the account (``email`` and ``app``).
         tmp: Private temporary directory for the cookie jar.
 
     Returns:
         The token, or an empty string when the sign-in fails.
     """
-    app = value["app"]
+    app, email = value["app"], value["email"]
+    seen = set(mail_ids(email, inbox_auth()))
+    status, _ = curl(f"{app}/api/email-signin/start", body={"email": email})
+    print("sign-in code request: HTTP", status, file=sys.stderr)
+    if status >= 300:
+        return ""
+    code = email_code(email, seen)
+    if not code:
+        print("account: no sign-in code arrived", file=sys.stderr)
+        return ""
     jar = str(Path(tmp) / "jar")
     Path(jar).unlink(missing_ok=True)
     _, text = curl(f"{app}/api/auth/csrf", jar=jar)
     csrf = json.loads(text)["csrfToken"]
     curl(
-        f"{app}/api/auth/callback/credentials",
+        f"{app}/api/auth/callback/email-code",
         jar=jar,
         form=True,
-        body={"email": value["email"], "password": value["password"], "csrfToken": csrf, "callbackUrl": app},
+        body={"email": email, "code": code, "csrfToken": csrf, "callbackUrl": app},
     )
     _, text = curl(f"{app}/api/auth/session", jar=jar)
     return (json.loads(text) or {}).get("backendAccessToken", "")
+
+
+def token():
+    """Sign in the account in ``<PREFIX>_EMAIL`` on ``APP`` and print its token, for ``login.sh`` only.
+
+    ``login.sh`` reads the output with command substitution, so the token never
+    reaches the terminal. Never run this command bare.
+    """
+    prefix = os.environ.get("PREFIX", "")
+    value = {"email": os.environ.get(f"{prefix}_EMAIL", ""), "app": os.environ.get("APP", "")}
+    if not prefix or not value["email"] or not value["app"]:
+        sys.exit("account: set PREFIX, <PREFIX>_EMAIL and APP first")
+    with tempfile.TemporaryDirectory() as tmp:
+        print(sign_in(value, tmp))
 
 
 def delete(ident):
@@ -366,12 +342,9 @@ def delete(ident):
         return
     api = value["api"]
     with tempfile.TemporaryDirectory() as tmp:
-        # Sign in first: the secret can say pending for a verified account (create or delete died after confirm).
-        token = sign_in(value, tmp)
-        if not token and value.get("status") != "ready":
-            verify_pending(ident, value)
-            token = sign_in(value, tmp)
-        if not token:
+        # A pending secret can belong to an account that does not exist yet; this sign-in then creates it, and the delete removes it.
+        token_value = sign_in(value, tmp)
+        if not token_value:
             sys.exit(
                 "account: sign-in failed; the secret stays. If an earlier delete printed"
                 " 'account delete: HTTP 200', the account is gone:"
@@ -379,8 +352,8 @@ def delete(ident):
             )
         header = Path(tmp) / "auth"
         header.touch(mode=0o600)
-        header.write_text(f"authorization: Bearer {token}\n")
-        status, _ = curl(f"{api}/account/delete", header_file=header, body={"password": value["password"]})
+        header.write_text(f"authorization: Bearer {token_value}\n")
+        status, _ = curl(f"{api}/account/delete", header_file=header, body={})
     print("account delete: HTTP", status)
     if status != 200:
         sys.exit("account: delete failed; the secret stays, report the id " + ident)
@@ -435,16 +408,17 @@ def main():
     make.add_argument("--target", required=True, help="staging or pr-<n>")
     make.add_argument("--label", required=True, help="your issue or PR, for example SKY-123")
     helps = {
-        "env": "print the login.sh exports (password included); run it only inside eval",
+        "env": "print the login.sh exports; run it only inside eval",
         "delete": "delete the account in the app, then its secret; cancel its runs first; run it after every check",
         "forget": (
-            "remove only the secret; use it only when register never succeeded,"
+            "remove only the secret; use it only when the sign-in in create never succeeded,"
             " or an earlier delete printed 'account delete: HTTP 200'"
         ),
     }
     for name, text in helps.items():
         sub.add_parser(name, help=text, description=text).add_argument("id")
     sub.add_parser("list", help="print every check account that still has a secret")
+    sub.add_parser("token", help="sign in and print the token; only login.sh runs it, inside $(...)")
     args = parser.parse_args()
     if args.cmd == "create":
         create(args.target, args.label)
@@ -454,6 +428,8 @@ def main():
         delete(args.id)
     elif args.cmd == "forget":
         forget(args.id)
+    elif args.cmd == "token":
+        token()
     else:
         list_left()
 
