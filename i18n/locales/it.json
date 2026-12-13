@@ -161,6 +161,7 @@
     "accounts.password_common": "La password è troppo comune e facile da indovinare. Scegline una diversa.",
     "accounts.password_contains_email": "La password non può contenere il tuo indirizzo email.",
     "accounts.password_too_long": "La password può contenere al massimo 128 caratteri.",
+    "accounts.session_required": "Elimina il tuo account da un browser con accesso effettuato. Un token API non può eliminarlo.",
     "accounts.signups_closed": "Le nuove registrazioni sono attualmente sospese. Ricontrolla a breve.",
     "accounts.too_many_attempts": "Troppi tentativi di accesso non riusciti. Riprova più tardi.",
     "accounts.totp_setup_required": "Avvia la configurazione dell'autenticatore prima di verificare un codice.",

@@ -161,6 +161,7 @@
     "accounts.password_common": "Ce mot de passe est trop courant et facile à deviner. Choisissez-en un autre.",
     "accounts.password_contains_email": "Le mot de passe ne peut pas contenir votre adresse e-mail.",
     "accounts.password_too_long": "Le mot de passe peut comporter au maximum 128 caractères.",
+    "accounts.session_required": "Supprimez votre compte depuis un navigateur connecté. Un jeton d'API ne peut pas le supprimer.",
     "accounts.signups_closed": "Les nouvelles inscriptions sont actuellement suspendues. Veuillez réessayer bientôt.",
     "accounts.too_many_attempts": "Trop de tentatives de connexion échouées. Réessayez plus tard.",
     "accounts.totp_setup_required": "Lancez la configuration de l'application d'authentification avant de vérifier un code.",

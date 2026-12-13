@@ -161,6 +161,7 @@
     "accounts.password_common": "该密码过于常见且容易被猜出。请选择其他密码。",
     "accounts.password_contains_email": "密码不能包含您的电子邮件地址。",
     "accounts.password_too_long": "密码长度最多为 128 个字符。",
+    "accounts.session_required": "请在已登录的浏览器中删除您的账户。API 令牌无法删除账户。",
     "accounts.signups_closed": "新用户注册当前已暂停。请稍后再试。",
     "accounts.too_many_attempts": "登录失败次数过多。请稍后重试。",
     "accounts.totp_setup_required": "在验证代码前，请先开始设置身份验证器。",
