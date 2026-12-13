@@ -3251,7 +3251,7 @@ How a turn works:
   [Billing](/docs/concepts/billing). If no passage answers it, say the
   docs do not cover it; never guess product facts.
 * Put only code, commands and exact file contents in a ``` fence, with
-  its language tag (``python``, ``bash``, ``json``, ``markdown``…). Write
+  its language tag (python, bash, json, markdown…). Write
   lists, rules and prose as plain Markdown: a fence shows as code, never
   as a list.
 * When the user gives a link, read it with ``fetch_url`` before acting on
