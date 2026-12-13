@@ -377,10 +377,10 @@ function ProductIcon({ name }: { name: string }) {
 function ShareRow({ share, locale }: { share: CliProductShare; locale: string }) {
   return (
     <div className="grid grid-cols-[minmax(0,10rem)_1fr_auto] items-center gap-x-4">
-      <p className="flex min-w-0 items-center gap-1.5 text-sm">
+      <div className="flex min-w-0 items-center gap-1.5 text-sm">
         <ProductIcon name={share.name} />
         <span className="truncate">{share.name}</span>
-      </p>
+      </div>
       <ProgressBar value={share.percent} aria-label={share.name} />
       <span className="text-sm tabular-nums text-muted-foreground">{formatPercent(share.percent, locale)}</span>
     </div>
