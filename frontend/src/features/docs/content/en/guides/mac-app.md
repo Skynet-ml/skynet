@@ -115,16 +115,15 @@ The setting **Run the proposer on my CLI** controls where the proposer agent run
 
 ## Link to your Skynet account
 
-You can use the app without an account. Click **Use without signing in** for that. To sync with your hosted account, link the app.
+You need a Skynet account to use the app. When you sign in, the app links this Mac to your account.
 
-### Link this Mac
+### Sign in on this Mac
 
-1. At the **Sign in to Skynet** step, the app opens the page **Link a Mac** in your default browser.
-2. Sign in to Skynet in the browser if it asks.
-3. Check the list under **When linked, this Mac can:**.
-4. Click **Link this Mac**. The page shows "Returning to the Mac app…".
+1. Click **Get started**.
+2. At the **Sign in to Skynet** step, click **Continue with Google** or **Continue with GitHub**. Your default browser opens. Sign in there, then click **Continue to the Mac app**. The browser returns you to the app.
+3. Or type your email address and click **Continue with email**. Type the code that Skynet sends you, and click **Verify code**. If your account uses an authenticator app, type its code too.
 
-If the sign-in fails or you cancel, the app shows **Try again** and **Use without signing in**.
+If the sign-in fails, the app shows the error. Try again.
 
 When linked, the Mac can:
 
@@ -150,7 +149,7 @@ After the idle timeout or the maximum age, link the Mac again.
 
 ### Link status
 
-The app shows one of these states: **Local mode**, **Sign in to sync**, your account email when the Mac is linked, or **Linked (offline)**.
+The app shows one of these states: **Local mode**, **Sign in to sync**, your account email when the Mac is linked, or **Signed in (offline)**.
 
 ## Local services and data
 

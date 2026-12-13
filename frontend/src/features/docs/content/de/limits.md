@@ -66,7 +66,7 @@ Zu den Connectors, die Datensätze importieren, gehören Datenbanktabellen, LLM-
 | Einreichungen von Durchläufen                                            | 30 pro Konto in einer gleitenden Minute            |
 | Diktierclips                                                             | 120 pro Konto pro Stunde                           |
 | Für Agenten-Chats gelesene Dateien                                       | 300 pro Konto pro Stunde                           |
-| Kontoanfragen (Registrierung, Passwort zurücksetzen, E-Mail-Bestätigung) | 20 pro E-Mail-Adresse in einer gleitenden Stunde   |
+| Anfragen für Anmeldecodes (Code senden, Code prüfen)                     | 20 pro E-Mail-Adresse in einer gleitenden Stunde   |
 | Runden des KI-Assistenten im Einreichungsassistenten                     | 50 pro Konto pro UTC-Tag                           |
 | Tokens für Suche und Indexierung                                         | 2.000.000 pro Konto pro Monat                      |
 

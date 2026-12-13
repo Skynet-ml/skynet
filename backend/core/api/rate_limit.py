@@ -1,16 +1,15 @@
-"""Cross-replica request-rate limiting and login lockout, backed by Redis.
+"""Cross-replica request-rate limiting, backed by Redis.
 
 Skynet's backend never sees a real client IP: every form request arrives from
 the one trusted frontend server, and the public dev API authenticates by
-``skyd_`` key rather than address (see :mod:`core.api.login_throttle` for the
-same reasoning applied to sign-in). A per-IP limiter would therefore see a
+``skyd_`` key rather than address. A per-IP limiter would therefore see a
 single source for the whole world. The meaningful key is the *account* —
 username for the cost-driving ``/run`` and ``/grid-search`` submissions, email
 for the account-action endpoints — which is what the helpers here throttle.
 
-State lives in Redis so the counters are shared across replicas: the in-memory
-:class:`core.api.login_throttle.LoginThrottle` is trivially reset by
-load-balancing across processes, whereas a Redis counter is not. Every limiter
+State lives in Redis so the counters are shared across replicas: an in-memory
+counter is trivially reset by load-balancing across processes, whereas a Redis
+counter is not. Every limiter
 **fails open**: when ``REDIS_URL`` is unset or Redis is unreachable the request
 is allowed rather than rejected, so a limiter outage degrades to today's
 unlimited behaviour instead of a hard outage. That is the right trade for a
@@ -31,7 +30,6 @@ from redis.exceptions import RedisError
 
 from ..config import settings
 from .errors import DomainError
-from .login_throttle import _DEFAULT_MAX_FAILURES, _DEFAULT_WINDOW_SECONDS
 
 logger = logging.getLogger(__name__)
 
@@ -171,97 +169,6 @@ class RateLimiter:
             )
 
 
-class RedisLoginThrottle:
-    """Redis-backed drop-in for :class:`core.api.login_throttle.LoginThrottle`.
-
-    Same ``check`` / ``record_failure`` / ``reset`` contract and the same
-    ``accounts.too_many_attempts`` rejection, but the failure counter lives in
-    Redis so a lockout holds across replicas rather than resetting whenever the
-    load balancer picks a different process. Fails open (no lockout) on any Redis
-    error, matching :class:`RateLimiter`.
-
-    Uses the same fixed-window counter as the request limiter: ``check`` peeks
-    without incrementing (so a locked-out caller cannot extend their own lockout
-    by hammering) and ``record_failure`` increments. The trade versus the
-    in-memory rolling window is that a boundary crossing can allow up to twice
-    the threshold across two adjacent windows — still ample brute-force cover.
-    """
-
-    def __init__(
-        self,
-        client: Redis,
-        *,
-        max_failures: int = _DEFAULT_MAX_FAILURES,
-        window_seconds: int = int(_DEFAULT_WINDOW_SECONDS),
-    ) -> None:
-        """Configure the failure threshold and lockout window.
-
-        Args:
-            client: Redis client backing the shared counter.
-            max_failures: Failures within the window that trip the lock.
-            window_seconds: Length of the lockout window, in whole seconds.
-        """
-        self._client = client
-        self._max_failures = max_failures
-        self._window = window_seconds
-
-    def check(self, key: str) -> None:
-        """Reject the sign-in attempt when ``key`` is currently locked out.
-
-        Peeks the counter without incrementing, so calling this never extends a
-        lockout. Fails open (returns) on any Redis error.
-
-        Args:
-            key: The account email being signed in to.
-
-        Raises:
-            DomainError: 429 ``accounts.too_many_attempts`` while locked, carrying
-                a ``retry_after`` param (whole seconds until the window reopens).
-        """
-        redis_key = _KEY_PREFIX + "login:" + key
-        try:
-            pipe = self._client.pipeline()
-            pipe.get(redis_key)
-            pipe.ttl(redis_key)
-            value, ttl = pipe.execute()
-        except RedisError:
-            logger.warning("login throttle unavailable; failing open for %s", key, exc_info=True)
-            return
-        if int(value or 0) < self._max_failures:
-            return
-        raise DomainError(
-            "accounts.too_many_attempts",
-            status=429,
-            params={"retry_after": _retry_after(int(ttl), self._window)},
-        )
-
-    def record_failure(self, key: str) -> None:
-        """Record one failed attempt for ``key`` at the current time.
-
-        Fails open (no-op) on any Redis error.
-
-        Args:
-            key: The account email the failed attempt targeted.
-        """
-        try:
-            _hit_fixed_window(self._client, _KEY_PREFIX + "login:" + key, self._window)
-        except RedisError:
-            logger.warning("login throttle unavailable; failure not recorded for %s", key, exc_info=True)
-
-    def reset(self, key: str) -> None:
-        """Clear a key's failure count after a successful sign-in.
-
-        Fails open (no-op) on any Redis error.
-
-        Args:
-            key: The account email that just authenticated.
-        """
-        try:
-            self._client.delete(_KEY_PREFIX + "login:" + key)
-        except RedisError:
-            logger.warning("login throttle unavailable; reset skipped for %s", key, exc_info=True)
-
-
 def enforce_submission_rate(username: str) -> None:
     """Throttle a user's run/grid-search submissions to the configured rate.
 
@@ -287,8 +194,8 @@ def enforce_account_rate(email: str, action: str) -> None:
 
     Args:
         email: Target account email.
-        action: Short action tag (e.g. ``"register"``) keeping the register,
-            password-reset, and email-verify counters independent.
+        action: Short action tag (e.g. ``"sign-in"``) that keeps the counter
+            of each account action independent.
 
     Raises:
         DomainError: 429 ``rate_limit.exceeded`` when over the per-hour cap.
@@ -298,15 +205,3 @@ def enforce_account_rate(email: str, action: str) -> None:
         limit=settings.rate_limit_account_requests_per_hour,
         window_seconds=3600,
     )
-
-
-def build_login_throttle() -> RedisLoginThrottle | None:
-    """Return a Redis-backed login throttle, or ``None`` to fall back in-memory.
-
-    Returns:
-        A :class:`RedisLoginThrottle` when ``REDIS_URL`` is configured, else
-        ``None`` so the accounts router keeps its per-process
-        :class:`core.api.login_throttle.LoginThrottle`.
-    """
-    client = shared_redis_client()
-    return RedisLoginThrottle(client) if client is not None else None

@@ -17,7 +17,7 @@ import { setServerMessages } from "@/shared/lib/runtime-messages";
 (globalThis as { React?: typeof React }).React = React;
 const { SettingsModalProvider } = await import("@/features/settings");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
-const { AccountMenu, localIdentity, startHostedSignIn } = await import("./account-menu");
+const { AccountMenu, localIdentity } = await import("./account-menu");
 const { linkedUsername, loadLinkedAccount, onLinkChange, unlinkHostedAccount } = await import(
   "@/shared/hooks/use-linked-account"
 );
@@ -89,7 +89,7 @@ void describe("localIdentity", () => {
     setServerMessages(buildActiveCatalog("en"), "en");
     assert.deepEqual(
       localIdentity({ linked: true, name: "Ada", email: "ada@example.com", offline: true }),
-      { name: "Ada", detail: "Linked (offline)" },
+      { name: "Ada", detail: "Signed in (offline)" },
     );
   });
 
@@ -100,33 +100,6 @@ void describe("localIdentity", () => {
       detail: "Not signed in",
     });
     assert.deepEqual(localIdentity(undefined), { name: "Local mode", detail: null });
-  });
-});
-
-void describe("startHostedSignIn", () => {
-  void it("starts the link, then opens the consent page", async () => {
-    const calls: string[] = [];
-    await startHostedSignIn(
-      async () => {
-        calls.push("start");
-        return { authorize_url: "https://example.com/consent" };
-      },
-      (url) => calls.push(`open ${url}`),
-      () => calls.push("fail"),
-    );
-    assert.deepEqual(calls, ["start", "open https://example.com/consent"]);
-  });
-
-  void it("reports a failed start and opens nothing", async () => {
-    const calls: string[] = [];
-    await startHostedSignIn(
-      async () => {
-        throw new ApiError("down", { status: 503 });
-      },
-      (url) => calls.push(`open ${url}`),
-      () => calls.push("fail"),
-    );
-    assert.deepEqual(calls, ["fail"]);
   });
 });
 
@@ -306,6 +279,21 @@ void describe("loadLinkedAccount", () => {
     await unlinkHostedAccount(async () => ({ hosted_revoked: true }));
     assert.deepEqual(events, [HOSTED_LINK_CHANGED_EVENT]);
     assert.equal(store.size, 0);
+  });
+
+  void it("tells the Mac app about a log out after the unlink", async () => {
+    const w = (globalThis as unknown as { window: { skynetDesktop?: unknown } }).window;
+    const calls: string[] = [];
+    w.skynetDesktop = { signedOut: async () => void calls.push("signed-out") };
+    try {
+      await unlinkHostedAccount(async () => {
+        calls.push("unlink");
+        return { hosted_revoked: true };
+      });
+      assert.deepEqual(calls, ["unlink", "signed-out"]);
+    } finally {
+      delete w.skynetDesktop;
+    }
   });
 
   void it("reloads a listener on a log out without a reload loop", async () => {

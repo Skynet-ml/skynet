@@ -1,8 +1,7 @@
-"""Unit tests for the Redis-backed rate limiter and login lockout.
+"""Unit tests for the Redis-backed rate limiter.
 
-Exercises the fixed-window request limiter (:class:`RateLimiter`), the
-cross-replica login throttle (:class:`RedisLoginThrottle`), and the module
-helpers that wire them to settings — all against an in-memory ``fakeredis``
+Exercises the fixed-window request limiter (:class:`RateLimiter`) and the
+module helpers that wire it to settings — all against an in-memory ``fakeredis``
 double so no real Redis is required. The fail-open contract (allow on a missing
 or erroring client) is covered explicitly, since it is the behaviour a
 production outage depends on.
@@ -19,8 +18,6 @@ from core.api import rate_limit
 from core.api.errors import DomainError
 from core.api.rate_limit import (
     RateLimiter,
-    RedisLoginThrottle,
-    build_login_throttle,
     build_redis_client,
     enforce_account_rate,
     enforce_submission_rate,
@@ -120,53 +117,6 @@ def test_enforce_fails_open_on_redis_error() -> None:
     limiter.enforce("submit:alice", limit=1, window_seconds=60)
 
 
-def test_login_throttle_trips_after_threshold(fake_redis: fakeredis.FakeStrictRedis) -> None:
-    """After ``max_failures`` recorded failures ``check`` locks the email out."""
-    throttle = RedisLoginThrottle(fake_redis, max_failures=3, window_seconds=900)
-
-    throttle.check("user@example.com")
-    for _ in range(3):
-        throttle.record_failure("user@example.com")
-
-    with pytest.raises(DomainError) as exc:
-        throttle.check("user@example.com")
-
-    assert exc.value.code == "accounts.too_many_attempts"
-    assert exc.value.status_code == 429
-    assert exc.value.params["retry_after"] >= 1
-
-
-def test_login_throttle_check_does_not_increment(fake_redis: fakeredis.FakeStrictRedis) -> None:
-    """Repeated ``check`` calls never lock an account on their own."""
-    throttle = RedisLoginThrottle(fake_redis, max_failures=2, window_seconds=900)
-
-    for _ in range(50):
-        throttle.check("user@example.com")
-
-
-def test_login_throttle_reset_clears_failures(fake_redis: fakeredis.FakeStrictRedis) -> None:
-    """A reset after a successful sign-in reopens the account immediately."""
-    throttle = RedisLoginThrottle(fake_redis, max_failures=2, window_seconds=900)
-
-    for _ in range(2):
-        throttle.record_failure("user@example.com")
-    with pytest.raises(DomainError):
-        throttle.check("user@example.com")
-
-    throttle.reset("user@example.com")
-
-    throttle.check("user@example.com")
-
-
-def test_login_throttle_fails_open_on_redis_error() -> None:
-    """All three throttle operations swallow Redis errors and never lock out."""
-    throttle = RedisLoginThrottle(_RaisingRedis(), max_failures=1, window_seconds=900)
-
-    throttle.record_failure("user@example.com")
-    throttle.reset("user@example.com")
-    throttle.check("user@example.com")
-
-
 def test_build_redis_client_returns_none_when_unset() -> None:
     """A falsy URL disables the limiter by yielding no client."""
     assert build_redis_client(None) is None
@@ -202,19 +152,8 @@ def test_enforce_account_rate_separates_actions(
     monkeypatch.setattr(rate_limit, "shared_redis_client", lambda: fake_redis)
     monkeypatch.setattr(settings, "rate_limit_account_requests_per_hour", 1)
 
-    enforce_account_rate("user@example.com", "register")
+    enforce_account_rate("user@example.com", "sign-in")
     with pytest.raises(DomainError):
-        enforce_account_rate("user@example.com", "register")
+        enforce_account_rate("user@example.com", "sign-in")
 
-    enforce_account_rate("user@example.com", "pwreset")
-
-
-def test_build_login_throttle_follows_client_availability(
-    monkeypatch: pytest.MonkeyPatch, fake_redis: fakeredis.FakeStrictRedis
-) -> None:
-    """The factory returns a Redis throttle only when a client is configured."""
-    monkeypatch.setattr(rate_limit, "shared_redis_client", lambda: None)
-    assert build_login_throttle() is None
-
-    monkeypatch.setattr(rate_limit, "shared_redis_client", lambda: fake_redis)
-    assert isinstance(build_login_throttle(), RedisLoginThrottle)
+    enforce_account_rate("user@example.com", "export")

@@ -66,7 +66,7 @@ I connettori che importano record includono tabelle di database, tracce LLM e da
 | Invii di esecuzioni                                                        | 30 per ogni account in un minuto mobile             |
 | Clip di dettatura                                                          | 120 per ogni account in un'ora                      |
 | File letti per le chat con l'agente                                        | 300 per ogni account in un'ora                      |
-| Richieste sull'account (registrazione, reimpostazione password, verifica email) | 20 per ogni indirizzo email in un'ora mobile   |
+| Richieste di codici di accesso (invio di un codice, verifica di un codice) | 20 per ogni indirizzo email in un'ora mobile        |
 | Turni dell'assistente della procedura guidata                              | 50 per ogni account in un giorno UTC                |
 | Token di ricerca e indicizzazione                                          | 2.000.000 per ogni account in un mese               |
 

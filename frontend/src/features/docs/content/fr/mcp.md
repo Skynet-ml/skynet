@@ -67,7 +67,7 @@ L'exécution s'arrête quand elle atteint son plafond de dépenses. Lisez [Factu
 
 ## Sécurité
 
-- Chaque client reçoit sa propre autorisation. Le client ne voit jamais votre mot de passe.
+- Chaque client reçoit sa propre autorisation. Le client ne voit jamais vos codes de connexion.
 - La connexion utilise PKCE (S256). Le client s'enregistre par enregistrement dynamique de client ou par un document de métadonnées d'identifiant client.
 - Les jetons d'accès expirent au bout d'une heure. Le client les renouvelle avec un jeton d'actualisation.
 - Un jeton d'actualisation expire après 30 jours sans utilisation. Une autorisation dure au maximum 90 jours. Vous devez ensuite approuver à nouveau la connexion.

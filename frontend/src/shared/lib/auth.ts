@@ -13,8 +13,8 @@ import { saveSessionPicture, savablePicture } from "./session-picture";
  *
  *   Social sign-in — Google (AUTH_GOOGLE_ID/SECRET) and GitHub
  *   (AUTH_GITHUB_ID/SECRET), each shown only when its credentials are present —
- *   plus email/password accounts ("create an account in Skynet"), verified by
- *   the backend /auth endpoints over the shared BACKEND_AUTH_SECRET.
+ *   plus emailed one-time codes and passkeys, verified by the backend /auth
+ *   endpoints over the shared BACKEND_AUTH_SECRET.
  *
  * Identity is the email across every provider, so one person maps to one backend
  * identity however they sign in (see signBackendToken).
@@ -22,7 +22,7 @@ import { saveSessionPicture, savablePicture } from "./session-picture";
  * Optional env vars:
  *   AUTH_ADMINS           — comma-separated admin emails/usernames
  *   BACKEND_AUTH_SECRET   — shared secret for backend bearer tokens and the
- *                           internal /auth/register|login calls
+ *                           internal /auth/email|webauthn calls
  *   API_URL               — backend base URL the credentials provider calls
  *   AUTH_COOKIE_PREFIX    — renames every Auth.js cookie (local dev only; see
  *                           authCookies)
@@ -57,51 +57,44 @@ const githubConfigured = !!process.env.AUTH_GITHUB_ID && !!process.env.AUTH_GITH
 
 type BackendAccount = { email: string; name: string; role: string; first_login?: boolean };
 
-type CredentialsOutcome =
+type EmailCodeOutcome =
   | { kind: "ok"; account: BackendAccount }
-  | { kind: "2fa_required"; methods: string }
+  | { kind: "2fa_required" }
   | { kind: "2fa_invalid" }
-  | { kind: "email_unverified" }
-  | { kind: "failed" };
+  | { kind: "code_invalid" }
+  | { kind: "failed"; code: string };
 
 /**
- * Verify email/password (+ optional second-factor code) against the backend's
- * internal /auth/login. Distinguishes the two 2FA outcomes — code missing
- * (with the account's usable methods) vs code wrong — plus an unverified email,
- * so the login form can pivot to its code or verify step; every other failure
- * collapses into a generic "failed" that never leaks which case occurred.
+ * Verify an emailed sign-in code (+ optional authenticator or recovery code)
+ * against the backend's internal /auth/email/verify. Tells apart a wrong
+ * email code, a missing second factor and a wrong second factor, so the login
+ * form can show the right step. Other failures keep the backend's code.
  */
-async function verifyBackendCredentials(
+async function verifyBackendEmailCode(
   email: string,
-  password: string,
-  codes: { totpCode: string; emailCode: string; recoveryCode: string },
-): Promise<CredentialsOutcome> {
-  if (!backendAuthSecret) return { kind: "failed" };
+  code: string,
+  factors: { totpCode: string; recoveryCode: string },
+): Promise<EmailCodeOutcome> {
+  if (!backendAuthSecret) return { kind: "failed", code: "auth.not_configured" };
   try {
-    const res = await fetch(`${backendBaseUrl}/auth/login`, {
+    const res = await fetch(`${backendBaseUrl}/auth/email/verify`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Internal-Auth": backendAuthSecret },
       body: JSON.stringify({
         email,
-        password,
-        totp_code: codes.totpCode,
-        email_code: codes.emailCode,
-        recovery_code: codes.recoveryCode,
+        code,
+        totp_code: factors.totpCode,
+        recovery_code: factors.recoveryCode,
       }),
     });
     if (res.ok) return { kind: "ok", account: (await res.json()) as BackendAccount };
-    const body = (await res.json().catch(() => ({}))) as {
-      code?: unknown;
-      params?: { methods?: unknown };
-    };
-    if (body.code === "accounts.two_factor_required") {
-      return { kind: "2fa_required", methods: String(body.params?.methods ?? "totp") };
-    }
+    const body = (await res.json().catch(() => ({}))) as { code?: unknown };
+    if (body.code === "accounts.two_factor_required") return { kind: "2fa_required" };
     if (body.code === "accounts.invalid_second_factor") return { kind: "2fa_invalid" };
-    if (body.code === "accounts.email_not_verified") return { kind: "email_unverified" };
-    return { kind: "failed" };
+    if (body.code === "accounts.invalid_verification_code") return { kind: "code_invalid" };
+    return { kind: "failed", code: typeof body.code === "string" ? body.code : "" };
   } catch {
-    return { kind: "failed" };
+    return { kind: "failed", code: "" };
   }
 }
 
@@ -370,36 +363,27 @@ if (githubConfigured) {
 }
 providers.push(
   Credentials({
-    id: "credentials",
-    name: "Email and password",
+    id: "email-code",
+    name: "Email code",
     credentials: {
       email: { label: "Email", type: "email" },
-      password: { label: "Password", type: "password" },
+      code: { label: "Email code", type: "text" },
       totpCode: { label: "Authenticator code", type: "text" },
-      emailCode: { label: "Email code", type: "text" },
       recoveryCode: { label: "Recovery code", type: "text" },
     },
     async authorize(credentials) {
-      const email = (credentials?.email as string)?.trim().toLowerCase();
-      const password = credentials?.password as string;
-      if (!email || !password) return null;
       const str = (v: unknown): string => (typeof v === "string" ? v : "");
-      const result = await verifyBackendCredentials(email, password, {
+      const email = str(credentials?.email).trim().toLowerCase();
+      const code = str(credentials?.code).trim();
+      if (!email || !code) return null;
+      const result = await verifyBackendEmailCode(email, code, {
         totpCode: str(credentials?.totpCode),
-        emailCode: str(credentials?.emailCode),
         recoveryCode: str(credentials?.recoveryCode),
       });
-      // The 2FA outcomes ride the CredentialsSignin ``code`` so the login
-      // form can pivot to (or stay on) its verification-code step; the
-      // methods list travels inside the code string.
-      if (result.kind === "2fa_required") {
-        throw credentialsError(`2fa_required:${result.methods}`);
-      }
-      if (result.kind === "2fa_invalid") throw credentialsError("2fa_invalid");
-      // Surfaced so the login form can pivot to its email-confirmation step
-      // instead of showing a dead-end "sign-in failed".
-      if (result.kind === "email_unverified") throw credentialsError("email_unverified");
-      if (result.kind !== "ok") return null;
+      // The outcome rides the CredentialsSignin ``code`` so the login form
+      // can move to (or stay on) the right step.
+      if (result.kind === "failed") throw credentialsError(result.code || "failed");
+      if (result.kind !== "ok") throw credentialsError(result.kind);
       return {
         id: result.account.email,
         name: result.account.name,
@@ -525,10 +509,10 @@ export const { handlers, auth } = NextAuth({
         token.groups = normalizeStringList(user.groups);
         // OAuth providers carry no role; derive admin from the email
         // allowlist so AUTH_ADMINS grants admin for Google/GitHub exactly as
-        // it does for email/password accounts.
+        // it does for email-code accounts.
         const identity = String(user.email ?? user.name ?? "").toLowerCase();
         token.role = user.role ?? (isAdmin(identity) ? "admin" : "user");
-        // The backend-verified providers (credentials, passkey) already report
+        // The backend-verified providers (email code, passkey) already report
         // whether this is the account's first sign-in. Every other provider
         // authenticates at the IdP, so its identity is mirrored to the backend
         // here to get the same signal.

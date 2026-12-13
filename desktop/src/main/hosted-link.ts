@@ -22,6 +22,27 @@ export function mintSessionToken(secret: string, email: string, now = Date.now()
 export type StartResult = { ok: true; url: string } | { ok: false; reason: "unavailable" | "failed"; detail: string };
 export type LinkCheck = "linked" | "signed_out" | "unreachable" | "failed";
 export type FinishResult = { ok: true } | { ok: false; reason: "unreachable" | "failed"; detail: string };
+/** The answer to an email sign-in call. `code` is the error code the page maps to its own text. */
+export type EmailResult = { ok: true } | { ok: false; code: string };
+export type EmailVerify = { email: string; code: string; totpCode?: string; recoveryCode?: string };
+
+/** The sign-in providers the hosted login page can go to directly. */
+export type SignInProvider = "google" | "github";
+
+/** Check the email sign-in values the page sent; null when one has the wrong type or size. */
+export function parseEmailVerify(input: unknown): EmailVerify | null {
+  if (typeof input !== "object" || input === null) return null;
+  const { email, code, totpCode, recoveryCode } = input as Record<string, unknown>;
+  const text = (value: unknown, max: number) => typeof value === "string" && value.length <= max;
+  if (!text(email, 320) || !text(code, 12) || (totpCode !== undefined && !text(totpCode, 12))) return null;
+  if (recoveryCode !== undefined && !text(recoveryCode, 64)) return null;
+  return {
+    email: email as string,
+    code: code as string,
+    totpCode: totpCode as string | undefined,
+    recoveryCode: recoveryCode as string | undefined,
+  };
+}
 
 /** Talks to the local backend's /local/hosted-link routes as the local user. */
 export class HostedLinkClient {
@@ -79,9 +100,9 @@ export class HostedLinkClient {
     return res.status === 503 ? "unreachable" : "failed";
   }
 
-  async start(): Promise<StartResult> {
+  async start(provider?: SignInProvider): Promise<StartResult> {
     // The consent page opens in the default browser and hands the result back through skynet://.
-    const res = await this.call("POST", "/local/hosted-link/start", { app_callback: true });
+    const res = await this.call("POST", "/local/hosted-link/start", { provider: provider ?? null });
     const body = (await res.json().catch(() => ({}))) as { authorize_url?: string; code?: string; detail?: string };
     if (res.ok && body.authorize_url?.startsWith("https://")) return { ok: true, url: body.authorize_url };
     if (res.status === 503 || body.code === "hosted_link.not_configured") {
@@ -103,6 +124,33 @@ export class HostedLinkClient {
     if (res.ok) return { ok: true };
     const body = (await res.json().catch(() => ({}))) as { detail?: string };
     return { ok: false, reason: res.status === 503 ? "unreachable" : "failed", detail: body.detail ?? `HTTP ${res.status}` };
+  }
+
+  /** Ask hosted to email a one-time sign-in code. */
+  async emailStart(email: string): Promise<EmailResult> {
+    return this.emailCall("/local/hosted-link/email/start", { email });
+  }
+
+  /** Sign the Mac in with the emailed code (and the second factor when hosted asks for one). */
+  async emailVerify(input: EmailVerify): Promise<EmailResult> {
+    return this.emailCall("/local/hosted-link/email/verify", {
+      email: input.email,
+      code: input.code,
+      totp_code: input.totpCode ?? "",
+      recovery_code: input.recoveryCode ?? "",
+    });
+  }
+
+  private async emailCall(route: string, body: unknown): Promise<EmailResult> {
+    let res: Response;
+    try {
+      res = await this.call("POST", route, body);
+    } catch {
+      return { ok: false, code: "hosted_link.unreachable" };
+    }
+    if (res.ok) return { ok: true };
+    const answer = (await res.json().catch(() => ({}))) as { code?: unknown };
+    return { ok: false, code: typeof answer.code === "string" ? answer.code : `http.${res.status}` };
   }
 }
 

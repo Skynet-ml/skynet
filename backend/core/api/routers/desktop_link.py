@@ -15,7 +15,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import logging
-import re
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -32,8 +31,13 @@ from ...connectors import oauth as generic_oauth
 from ...connectors import registry
 from ...connectors.transport import label
 from ...connectors.vault import STATUS_CONNECTED, ConnectorVault
-from ...notifications.email_render import EmailContent, absolute_url, render_email_html
-from ...storage.models import DesktopLinkCodeModel, DesktopLinkModel, DesktopTokenModel, UserModel
+from ...notifications.email_render import EmailContent, absolute_url, render_account_email, render_email_html
+from ...storage.models import (
+    DesktopLinkCodeModel,
+    DesktopLinkModel,
+    DesktopTokenModel,
+    UserModel,
+)
 from ..auth import AuthenticatedUser, get_authenticated_user, hash_api_token
 from ..desktop_auth import (
     ACCESS_TOKEN_TTL,
@@ -50,8 +54,10 @@ from ..desktop_auth import (
     link_is_live,
 )
 from ..email_sender import email_configured, send_email
+from ..email_verification import VERIFY_CODE_TTL, issue_verification_code, verification_code_on_cooldown
 from ..errors import DomainError
 from ..rate_limit import RateLimiter, shared_redis_client
+from .accounts import _EMAIL_RE, SIGN_IN_CODE_MINUTES, _normalise_email, complete_email_sign_in
 from .connectors import RELAY_PROVIDERS
 
 logger = logging.getLogger(__name__)
@@ -68,8 +74,6 @@ MAX_LIVE_LINKS = 10
 # Matches LOW_BALANCE_USD in frontend/src/features/billing/lib/wallet.ts.
 LOW_BALANCE_CENTS = 50
 
-# Mac app builds before SKY-228 still send the loopback form; newer builds use the app URL.
-_LOOPBACK_REDIRECT = re.compile(r"^http://(?:127\.0\.0\.1|\[::1\]):([1-9][0-9]{3,4})/local/hosted-link/callback$")
 APP_REDIRECT = "skynet://link/callback"
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
@@ -80,7 +84,7 @@ ConnectorsDep = Annotated[DesktopPrincipal, Depends(get_desktop_principal("conne
 
 # Consent-page request; sent with the browser session JWT.
 class LinkAuthorizeRequest(BaseModel):
-    redirect_uri: str = Field(max_length=255, description="Exact loopback callback of the Mac app.")
+    redirect_uri: str = Field(max_length=255, description="The Mac app's skynet:// callback.")
     code_challenge: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$", description="PKCE S256 challenge.")
     code_challenge_method: Literal["S256"] = Field(description="Only S256 is accepted.")
     scope: str = Field(max_length=255, description="Space-separated desktop scopes.")
@@ -91,6 +95,27 @@ class LinkAuthorizeRequest(BaseModel):
 class LinkAuthorizeResponse(BaseModel):
     code: str = Field(description="Single-use link code.")
     expires_in: int = Field(description="Code lifetime in seconds.")
+
+
+class EmailCodeStartRequest(BaseModel):
+    email: str = Field(max_length=320, description="Account email the Mac app signs in with.")
+
+
+class EmailCodeStartResponse(BaseModel):
+    expires_in: int = Field(description="Lifetime of the emailed code in seconds.")
+
+
+class EmailCodeVerifyRequest(BaseModel):
+    email: str = Field(max_length=320, description="Account email the code was sent to.")
+    code: str = Field(min_length=6, max_length=12, description="The emailed one-time code.")
+    totp_code: str = Field(default="", max_length=12, description="Authenticator code, when the account has one.")
+    recovery_code: str = Field(
+        default="", max_length=64, description="Recovery code instead of the authenticator code."
+    )
+    code_challenge: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$", description="PKCE S256 challenge.")
+    code_challenge_method: Literal["S256"] = Field(description="Only S256 is accepted.")
+    scope: str = Field(max_length=255, description="Space-separated desktop scopes.")
+    device_name: str = Field(min_length=1, max_length=128, description="Mac name shown in Linked Macs.")
 
 
 class CodeGrantRequest(BaseModel):
@@ -179,7 +204,7 @@ def _canonical_scopes(raw: str) -> str:
 
 
 def _check_redirect(redirect_uri: str) -> None:
-    """Accept only the Mac app's callback: its app URL or the RFC 8252 loopback form.
+    """Accept only the Mac app's ``skynet://`` callback.
 
     Args:
         redirect_uri: Redirect URI from the request.
@@ -187,10 +212,7 @@ def _check_redirect(redirect_uri: str) -> None:
     Raises:
         DomainError: 400 ``desktop.invalid_redirect`` for any other value.
     """
-    if redirect_uri == APP_REDIRECT:
-        return
-    match = _LOOPBACK_REDIRECT.match(redirect_uri)
-    if match is None or not 1024 <= int(match.group(1)) <= 65535:
+    if redirect_uri != APP_REDIRECT:
         raise DomainError("desktop.invalid_redirect", status=400)
 
 
@@ -465,6 +487,51 @@ def _link_info(link: DesktopLinkModel) -> DesktopLinkInfo:
     )
 
 
+def _add_link_code(
+    session: Session,
+    username: str,
+    *,
+    code_challenge: str,
+    redirect_uri: str,
+    scopes: str,
+    device_name: str,
+    now: datetime,
+) -> str:
+    """Add a single-use link code for ``username`` and return it.
+
+    Args:
+        session: Open ORM session (caller commits).
+        username: Account that the link will belong to.
+        code_challenge: PKCE S256 challenge of the Mac.
+        redirect_uri: Checked callback of the Mac app.
+        scopes: Canonical scope string.
+        device_name: Mac name shown in Linked Macs.
+        now: Current UTC time.
+
+    Returns:
+        The plaintext link code; only its hash is stored.
+
+    Raises:
+        DomainError: 409 ``desktop.too_many_links`` at the live-link limit.
+    """
+    if _live_link_count(session, username, now) >= MAX_LIVE_LINKS:
+        raise DomainError("desktop.too_many_links", status=409, limit=MAX_LIVE_LINKS)
+    code = secrets.token_urlsafe(32)
+    session.add(
+        DesktopLinkCodeModel(
+            code_hash=hash_api_token(code),
+            username=username,
+            code_challenge=code_challenge,
+            redirect_uri=redirect_uri,
+            scopes=scopes,
+            device_name=device_name,
+            created_at=now,
+            expires_at=now + LINK_CODE_TTL,
+        )
+    )
+    return code
+
+
 def create_desktop_link_router(*, job_store) -> APIRouter:
     """Build the hosted desktop link router.
 
@@ -650,7 +717,6 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
         if not device_name:
             raise DomainError("desktop.invalid_device_name", status=400)
         now = datetime.now(UTC)
-        code = secrets.token_urlsafe(32)
         with Session(job_store.engine) as session:
             # A session JWT outlives an account deletion until it expires. The
             # lock waits for an open deletion, so no code outlives it (R782E-1).
@@ -662,19 +728,117 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
             # rule as /auth/oauth/provision; anything else is ignored, not rejected.
             if body.image.startswith("https://") and len(body.image) <= _IMAGE_URL_MAX_LENGTH:
                 account.image_url = body.image
-            if _live_link_count(session, user.username, now) >= MAX_LIVE_LINKS:
-                raise DomainError("desktop.too_many_links", status=409, limit=MAX_LIVE_LINKS)
-            session.add(
-                DesktopLinkCodeModel(
-                    code_hash=hash_api_token(code),
-                    username=user.username,
-                    code_challenge=body.code_challenge,
-                    redirect_uri=body.redirect_uri,
-                    scopes=scopes,
-                    device_name=device_name,
-                    created_at=now,
-                    expires_at=now + LINK_CODE_TTL,
-                )
+            code = _add_link_code(
+                session,
+                user.username,
+                code_challenge=body.code_challenge,
+                redirect_uri=body.redirect_uri,
+                scopes=scopes,
+                device_name=device_name,
+                now=now,
+            )
+            session.commit()
+        return LinkAuthorizeResponse(code=code, expires_in=int(LINK_CODE_TTL.total_seconds()))
+
+    @router.post(
+        "/desktop/link/email/start",
+        response_model=EmailCodeStartResponse,
+        summary="Email a one-time sign-in code to the Mac app user",
+    )
+    def start_email_sign_in(body: EmailCodeStartRequest, request: Request) -> EmailCodeStartResponse:
+        """Email a 6-digit code that signs the Mac app in to this address.
+
+        The answer is the same whether or not an account exists, so the route
+        does not reveal which emails have accounts. A repeat request inside the
+        resend cooldown sends nothing.
+
+        Args:
+            body: The email to sign in with.
+            request: Incoming request, for the per-address limit.
+
+        Returns:
+            The code lifetime.
+
+        Raises:
+            DomainError: 422 ``accounts.invalid_email``, 503
+                ``desktop.email_unavailable`` without a mail relay, 502
+                ``accounts.email_send_failed`` when the send fails, or 429.
+        """
+        _limit(f"desktop-email-start:{_client_address(request)}", limit=20, window_seconds=3600)
+        email = _normalise_email(body.email)
+        if not _EMAIL_RE.match(email):
+            raise DomainError("accounts.invalid_email", status=422)
+        if not email_configured():
+            raise DomainError("desktop.email_unavailable", status=503)
+        _limit(f"desktop-email-start:{email}", limit=5, window_seconds=3600)
+        with Session(job_store.engine) as session:
+            if verification_code_on_cooldown(session, email):
+                return EmailCodeStartResponse(expires_in=int(VERIFY_CODE_TTL.total_seconds()))
+            code = issue_verification_code(session, email)
+            session.commit()
+        subject, html, text = render_account_email("sign_in", code, minutes=SIGN_IN_CODE_MINUTES)
+        try:
+            send_email(email, subject, text, html_body=html)
+        except (OSError, RuntimeError) as exc:
+            raise DomainError("accounts.email_send_failed", status=502) from exc
+        return EmailCodeStartResponse(expires_in=int(VERIFY_CODE_TTL.total_seconds()))
+
+    @router.post(
+        "/desktop/link/email/verify",
+        response_model=LinkAuthorizeResponse,
+        summary="Trade an emailed code for a single-use Mac link code",
+    )
+    def verify_email_sign_in(body: EmailCodeVerifyRequest, request: Request) -> LinkAuthorizeResponse:
+        """Check the emailed code and the second factor, then issue a link code.
+
+        The web email sign-in shares the code and account logic through
+        :func:`complete_email_sign_in`, so a missing account is created
+        verified and without a password, and the code is used up only when the
+        whole sign-in succeeds.
+
+        Args:
+            body: The email, its code, any second factor and the PKCE request.
+            request: Incoming request, for the per-address limit.
+
+        Returns:
+            A single-use link code for ``/desktop/link/token`` with the
+            ``skynet://`` redirect.
+
+        Raises:
+            DomainError: 400 ``desktop.invalid_code``, ``desktop.invalid_scope``
+                or ``desktop.invalid_device_name``; 401
+                ``desktop.two_factor_required`` or
+                ``accounts.invalid_second_factor``; 409 ``desktop.too_many_links``;
+                429; 503 when sign-ups or monthly users are at their cap.
+        """
+        _limit(f"desktop-email-verify:{_client_address(request)}", limit=30, window_seconds=3600)
+        email = _normalise_email(body.email)
+        _limit(f"desktop-email-verify:{email}", limit=10, window_seconds=3600)
+        scopes = _canonical_scopes(body.scope)
+        device_name = body.device_name.strip()
+        if not device_name:
+            raise DomainError("desktop.invalid_device_name", status=400)
+        now = datetime.now(UTC)
+        with Session(job_store.engine) as session:
+            complete_email_sign_in(
+                session,
+                job_store,
+                email=email,
+                code=body.code,
+                totp_code=body.totp_code,
+                recovery_code=body.recovery_code,
+                now=now,
+                invalid_code="desktop.invalid_code",
+                two_factor_required="desktop.two_factor_required",
+            )
+            code = _add_link_code(
+                session,
+                email,
+                code_challenge=body.code_challenge,
+                redirect_uri=APP_REDIRECT,
+                scopes=scopes,
+                device_name=device_name,
+                now=now,
             )
             session.commit()
         return LinkAuthorizeResponse(code=code, expires_in=int(LINK_CODE_TTL.total_seconds()))

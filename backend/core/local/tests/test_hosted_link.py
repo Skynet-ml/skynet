@@ -80,7 +80,7 @@ def _link(engine: Engine, hosted: FakeHosted) -> None:
 
 
 def test_start_builds_a_pkce_authorize_url(hosted: FakeHosted) -> None:
-    """The URL opens the hosted consent page with S256 PKCE and the loopback callback.
+    """The URL opens the hosted link page with S256 PKCE and the Mac app's callback.
 
     Args:
         hosted: The fake hosted server.
@@ -92,7 +92,7 @@ def test_start_builds_a_pkce_authorize_url(hosted: FakeHosted) -> None:
     assert f"{parts.scheme}://{parts.netloc}{parts.path}" == f"{APP_ORIGIN}/desktop/link"
     assert query["response_type"] == "code"
     assert query["client_id"] == "skynet-desktop"
-    assert query["redirect_uri"] == "http://127.0.0.1:8110/local/hosted-link/callback"
+    assert query["redirect_uri"] == "skynet://link/callback"
     assert query["code_challenge_method"] == "S256"
     assert len(query["code_challenge"]) == 43
     assert query["scope"] == "identity balance:read sync models connectors web"
@@ -101,14 +101,14 @@ def test_start_builds_a_pkce_authorize_url(hosted: FakeHosted) -> None:
     assert len(query["state"]) > 40
 
 
-def test_start_with_app_callback_uses_the_app_url(engine: Engine, hosted: FakeHosted) -> None:
+def test_link_returns_to_the_app_url(engine: Engine, hosted: FakeHosted) -> None:
     """The Mac app's flow sends the result to ``skynet://link/callback`` and the exchange repeats it.
 
     Args:
         engine: Local database.
         hosted: The fake hosted server.
     """
-    url = hosted_link.start_link(_USER, device_name="Test Mac", app_callback=True)
+    url = hosted_link.start_link(_USER, device_name="Test Mac")
 
     redirect, code, state = hosted.authorize(url)
     assert redirect == "skynet://link/callback"
@@ -116,16 +116,62 @@ def test_start_with_app_callback_uses_the_app_url(engine: Engine, hosted: FakeHo
     assert view.account_label == "dana@example.test"
 
 
-def test_ipv6_loopback_uses_the_bracket_form(hosted: FakeHosted, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An API bound on ``::1`` gets the ``[::1]`` callback the hosted rule accepts.
+def test_start_with_a_provider_asks_the_hosted_pages_for_it(hosted: FakeHosted) -> None:
+    """A provider button adds ``provider=<name>``; the plain sign-in does not.
 
     Args:
         hosted: The fake hosted server.
-        monkeypatch: Pytest fixture used to change the bind host.
     """
-    monkeypatch.setattr(settings, "api_host", "::1")
+    github = parse_qs(urlsplit(hosted_link.start_link(_USER, device_name="M", provider="github")).query)
+    plain = parse_qs(urlsplit(hosted_link.start_link(_USER, device_name="M")).query)
+    assert github["provider"] == ["github"]
+    assert "provider" not in plain
 
-    assert hosted_link.callback_uri() == "http://[::1]:8110/local/hosted-link/callback"
+
+def test_email_code_signs_the_mac_in(engine: Engine, hosted: FakeHosted) -> None:
+    """The emailed code becomes a saved link without a browser.
+
+    Args:
+        engine: Local database.
+        hosted: The fake hosted server.
+    """
+    assert hosted_link.start_email_sign_in("dana@example.test") == 1800
+    assert hosted.email_requests == ["dana@example.test"]
+
+    view = hosted_link.verify_email_sign_in(
+        engine, _USER, email="dana@example.test", code="424242", device_name="Test Mac"
+    )
+
+    assert view.account_label == "dana@example.test"
+    assert hosted_link.link_status(engine, _USER) is not None
+
+
+def test_email_sign_in_passes_the_step_through(engine: Engine, hosted: FakeHosted) -> None:
+    """Hosted refusals reach the Mac app with their code, and never as a 401.
+
+    Args:
+        engine: Local database.
+        hosted: The fake hosted server.
+    """
+    hosted.totp_code = "123456"
+
+    def verify(**extra: str) -> DomainError:
+        with pytest.raises(DomainError) as exc:
+            hosted_link.verify_email_sign_in(engine, _USER, email="dana@example.test", device_name="Test Mac", **extra)
+        return exc.value
+
+    wrong = verify(code="000000")
+    missing = verify(code="424242")
+    bad_factor = verify(code="424242", totp_code="999999")
+
+    assert (wrong.code, wrong.status_code) == ("desktop.invalid_code", 400)
+    assert (missing.code, missing.status_code) == ("desktop.two_factor_required", 400)
+    assert (bad_factor.code, bad_factor.status_code) == ("accounts.invalid_second_factor", 400)
+    assert hosted_link.link_status(engine, _USER) is None
+    view = hosted_link.verify_email_sign_in(
+        engine, _USER, email="dana@example.test", code="424242", device_name="Test Mac", totp_code="123456"
+    )
+    assert view.account_label == "dana@example.test"
 
 
 def test_link_saves_the_pair_encrypted(engine: Engine, hosted: FakeHosted) -> None:

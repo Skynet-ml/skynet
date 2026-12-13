@@ -1481,7 +1481,7 @@ class Settings(BaseSettings):
         default=20,
         ge=0,
         description=(
-            "Per-email cap on account-action requests (register, password-reset, email-verify) "
+            "Per-email cap on email sign-in requests (code send and code check) "
             "per rolling hour, enforced across replicas via Redis. 0 disables the cap."
         ),
     )

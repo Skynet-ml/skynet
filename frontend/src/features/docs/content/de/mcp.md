@@ -67,7 +67,7 @@ Der Durchlauf stoppt, wenn er sein Ausgabenlimit erreicht. Wie Skynet einen Durc
 
 ## Sicherheit
 
-- Jeder Client erhält seine eigene Berechtigung. Der Client sieht Ihr Passwort nie.
+- Jeder Client erhält seine eigene Berechtigung. Der Client sieht Ihre Anmeldecodes nie.
 - Die Anmeldung verwendet PKCE (S256). Der Client registriert sich selbst über die dynamische Client-Registrierung oder ein Client-ID-Metadatendokument.
 - Zugriffstokens laufen nach 1 Stunde ab. Der Client erneuert sie mit einem Refresh-Token.
 - Ein Refresh-Token läuft nach 30 Tagen ohne Nutzung ab. Eine Berechtigung gilt höchstens 90 Tage. Danach genehmigen Sie die Verbindung erneut.

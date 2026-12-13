@@ -3,7 +3,7 @@
 Session JWTs are stateless, so a second browser that signed in before an
 account deletion keeps getting valid tokens from the frontend. These tests
 run the real ``get_authenticated_user`` dependency (no auth override) over a
-shared in-memory SQLite engine: they register an account, delete it through
+shared in-memory SQLite engine: they create an account, delete it through
 ``POST /account/delete``, and then replay the old JWT on several routes.
 """
 
@@ -39,7 +39,6 @@ from ..routers.notification_preferences import create_notification_preferences_r
 
 _SECRET = "test-shared-secret"
 _EMAIL = "owner@example.com"
-_PASSWORD = "correct horse battery"
 
 # Routes that only need an authenticated caller; each must refuse a deleted account.
 _SESSION_ROUTES = [
@@ -162,12 +161,8 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     app.include_router(create_model_privacy_router(job_store=store))
     app.include_router(create_notification_preferences_router(job_store=store))
     client = TestClient(app)
-    registered = client.post(
-        "/auth/register",
-        json={"email": _EMAIL, "password": _PASSWORD},
-        headers={"X-Internal-Auth": _SECRET},
-    )
-    assert registered.status_code == 201
+    registered = client.post("/auth/oauth/provision", json={"email": _EMAIL}, headers={"X-Internal-Auth": _SECRET})
+    assert registered.status_code == 200
     return SimpleNamespace(client=client, engine=engine)
 
 
@@ -183,7 +178,7 @@ def test_live_account_jwt_is_accepted(harness: SimpleNamespace, method: str, pat
 def test_deleted_account_jwt_is_refused(harness: SimpleNamespace, method: str, path: str) -> None:
     """After ``POST /account/delete``, the old still-valid JWT gets 401 on every route."""
     token = _session_jwt()
-    deleted = harness.client.post("/account/delete", headers=_bearer(token), json={"password": _PASSWORD})
+    deleted = harness.client.post("/account/delete", headers=_bearer(token))
     assert deleted.status_code == 200
 
     response = _call(harness.client, method, path, token)
@@ -196,10 +191,7 @@ def test_deleted_account_cannot_mint_a_permanent_api_token(harness: SimpleNamesp
     """The issue's exact path: a second browser's JWT cannot create a PAT after deletion."""
     browser_a = _session_jwt()
     browser_b = _session_jwt()
-    assert (
-        harness.client.post("/account/delete", headers=_bearer(browser_a), json={"password": _PASSWORD}).status_code
-        == 200
-    )
+    assert harness.client.post("/account/delete", headers=_bearer(browser_a)).status_code == 200
 
     created = harness.client.post("/settings/api-token", headers=_bearer(browser_b))
 
@@ -213,9 +205,7 @@ def test_api_token_made_before_deletion_stops_working(harness: SimpleNamespace) 
     token = _session_jwt()
     pat = harness.client.post("/settings/api-token", headers=_bearer(token)).json()["token"]
     assert _call(harness.client, "GET", "/account/model-privacy", pat).status_code == 200
-    assert (
-        harness.client.post("/account/delete", headers=_bearer(token), json={"password": _PASSWORD}).status_code == 200
-    )
+    assert harness.client.post("/account/delete", headers=_bearer(token)).status_code == 200
 
     assert _call(harness.client, "GET", "/account/model-privacy", pat).status_code == 401
 
@@ -237,15 +227,9 @@ def test_orphan_api_token_is_refused(harness: SimpleNamespace) -> None:
 def test_new_account_under_the_same_email_gets_access_again(harness: SimpleNamespace) -> None:
     """The check follows the account row: signing up again restores access for a fresh JWT."""
     token = _session_jwt()
-    assert (
-        harness.client.post("/account/delete", headers=_bearer(token), json={"password": _PASSWORD}).status_code == 200
-    )
-    again = harness.client.post(
-        "/auth/register",
-        json={"email": _EMAIL, "password": _PASSWORD},
-        headers={"X-Internal-Auth": _SECRET},
-    )
-    assert again.status_code == 201
+    assert harness.client.post("/account/delete", headers=_bearer(token)).status_code == 200
+    again = harness.client.post("/auth/oauth/provision", json={"email": _EMAIL}, headers={"X-Internal-Auth": _SECRET})
+    assert again.status_code == 200
 
     assert _call(harness.client, "GET", "/account/model-privacy", _session_jwt()).status_code == 200
 
@@ -253,16 +237,12 @@ def test_new_account_under_the_same_email_gets_access_again(harness: SimpleNames
 def test_api_token_made_after_a_new_sign_up_works(harness: SimpleNamespace) -> None:
     """Control: the re-created account can mint a fresh PAT that authenticates."""
     token = _session_jwt()
-    assert (
-        harness.client.post("/account/delete", headers=_bearer(token), json={"password": _PASSWORD}).status_code == 200
-    )
+    assert harness.client.post("/account/delete", headers=_bearer(token)).status_code == 200
     assert (
         harness.client.post(
-            "/auth/register",
-            json={"email": _EMAIL, "password": _PASSWORD},
-            headers={"X-Internal-Auth": _SECRET},
+            "/auth/oauth/provision", json={"email": _EMAIL}, headers={"X-Internal-Auth": _SECRET}
         ).status_code
-        == 201
+        == 200
     )
     pat = harness.client.post("/settings/api-token", headers=_bearer(_session_jwt())).json()["token"]
 

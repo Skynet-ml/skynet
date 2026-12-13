@@ -66,7 +66,7 @@ Los conectores que importan registros incluyen tablas de bases de datos, trazas 
 | Envíos de ejecuciones                                                               | 30 por cuenta en un minuto móvil                       |
 | Clips de dictado                                                                    | 120 por cuenta en una hora                             |
 | Archivos leídos para chats con el agente                                            | 300 por cuenta en una hora                             |
-| Solicitudes de cuenta (registro, restablecimiento de contraseña, verificación de correo) | 20 por dirección de correo en una hora móvil       |
+| Solicitudes de código de inicio de sesión (enviar un código, comprobar un código)   | 20 por dirección de correo en una hora móvil           |
 | Turnos del asistente de IA durante el envío                                         | 50 por cuenta en un día UTC                            |
 | Tokens de búsqueda e indexación                                                     | 2.000.000 por cuenta en un mes                         |
 

@@ -897,10 +897,7 @@ export interface PasskeyInfo {
 }
 
 export interface SecurityStatus {
-  has_password: boolean;
   totp_enabled: boolean;
-  email_2fa_enabled: boolean;
-  email_2fa_available: boolean;
   passkeys: PasskeyInfo[];
   identities: LinkedIdentity[];
 }
@@ -940,14 +937,6 @@ export function disableTotp(code: string) {
   return request<{ ok: boolean }>("/auth/security/totp/disable", {
     method: "POST",
     body: JSON.stringify({ code }),
-  });
-}
-
-/** Toggle emailed one-time sign-in codes for the caller's local account. */
-export function setEmailCodes(enabled: boolean) {
-  return request<{ ok: boolean }>("/auth/security/email-codes", {
-    method: "PUT",
-    body: JSON.stringify({ enabled }),
   });
 }
 
@@ -1223,17 +1212,6 @@ export function unlinkLocalHostedLink() {
 export function connectLocalRelay(provider: ConnectorProvider) {
   return request<{ connected: boolean }>(`/local/hosted-link/connectors/${provider}`, {
     method: "POST",
-  });
-}
-
-/**
- * Start linking the Mac app to a hosted account. The returned consent URL
- * redirects back to this API's loopback callback, which finishes the link.
- */
-export function startLocalHostedLink() {
-  return request<{ authorize_url: string }>("/local/hosted-link/start", {
-    method: "POST",
-    body: JSON.stringify({}),
   });
 }
 
@@ -1557,15 +1535,9 @@ export async function exportAccountData(format: AccountExportFormat): Promise<vo
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-/**
- * Irreversibly delete the caller's account and all its data. Local accounts
- * must pass their current password; OAuth accounts leave it empty.
- */
-export function deleteAccount(password: string) {
-  return request<AccountDeletionResult>("/account/delete", {
-    method: "POST",
-    body: JSON.stringify({ password }),
-  });
+/** Irreversibly delete the caller's account and all its data. */
+export function deleteAccount() {
+  return request<AccountDeletionResult>("/account/delete", { method: "POST" });
 }
 
 export interface BillingUsageEntry {

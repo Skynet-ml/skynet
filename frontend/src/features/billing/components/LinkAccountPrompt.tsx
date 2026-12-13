@@ -6,8 +6,8 @@ import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 
 /**
- * The Mac app's balance state when no account is linked: a short note and the
- * same browser sign-in the account menu starts. It shows no number, because
+ * The Mac app's balance state when no account is linked: a short note and a
+ * button that shows the Mac app's sign-in step. It shows no number, because
  * the local credit is not money.
  */
 export function LinkAccountPrompt({ className }: { className?: string }) {

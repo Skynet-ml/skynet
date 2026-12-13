@@ -17,6 +17,30 @@
         <div class="intro" id="intro"></div>
         <div class="panel" id="panel"></div>
       </section>
+      <!-- Signed out, the window shows only these two steps, built like the Claude
+           app's: a welcome step with "Get started", then the sign-in step. -->
+      <section class="signin" id="signin" lang="en" dir="ltr" aria-live="polite" hidden>
+        <div class="welcome" id="welcome">
+          <div class="welcome-main">
+            <picture>
+              <source srcset="../icons/dock-dark.png" media="(prefers-color-scheme: dark)" />
+              <img class="welcome-icon" src="../icons/dock-light.png" alt="" />
+            </picture>
+            <h1 class="welcome-title" aria-label="Skynet for Mac"><span class="welcome-wordmark" id="welcome-wordmark"></span><span aria-hidden="true">for Mac</span></h1>
+            <p class="welcome-sub" data-i18n="welcome.description"></p>
+          </div>
+          <button class="btn btn-primary btn-full welcome-start" id="welcome-start" type="button">
+            <span data-i18n="welcome.start"></span>
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor">
+              <path d="M2 8h12m-5-5 5 5-5 5" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        </div>
+        <div class="signin-main" id="signin-step">
+          <h1 class="signin-title" aria-label="Sign in to Skynet"><span class="welcome-wordmark" id="signin-wordmark"></span></h1>
+          <div class="signin-card" id="signin-card"></div>
+        </div>
+      </section>
     </main>
     <script src="onboarding.js"></script>
   </body>
