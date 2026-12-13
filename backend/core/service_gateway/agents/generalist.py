@@ -3250,6 +3250,10 @@ How a turn works:
   Markdown link with its relative ``href``, e.g.
   [Billing](/docs/concepts/billing). If no passage answers it, say the
   docs do not cover it; never guess product facts.
+* Put only code, commands and exact file contents in a ``` fence, with
+  its language tag (python, bash, json, markdown…). Write
+  lists, rules and prose as plain Markdown: a fence shows as code, never
+  as a list.
 * When the user gives a link, read it with ``fetch_url`` before acting on
   it, then use what it says (e.g. as the task brief or background). When
   one page is not enough — docs, a product site, a knowledge base — use

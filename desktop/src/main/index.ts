@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, screen, shell, type IpcMainInvokeEvent } from "electron";
 import { APP_SCHEME, appUrlFromArgv, appWindowUrl, HOSTED_APP_ORIGINS, hostedAppOrigin, parseLinkCallback, appDocsUrl } from "./app-url";
-import { createFolderIn, isAppPageSender, rememberPickedFolder } from "./folders";
+import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder } from "./folders";
 import { type EmailResult, HostedLinkClient, type SignInProvider, type LinkCheck, parseEmailVerify, watchLink } from "./hosted-link";
 import { isOpenAppUrl, parseTheme, pickTheme, type Theme } from "./theme";
 import { childPath, containerBin, probeClis, probeDocker, readCliLimits, searchDirs, type DockerStatus } from "./cli-detect";
@@ -61,8 +61,8 @@ if (process.env.SKYNET_DESKTOP_THEME === "light" || process.env.SKYNET_DESKTOP_T
 }
 
 // The web app picks its language from Accept-Language, which Chromium takes
-// from its own locale (the system language). A forced onboarding language must
-// change that locale too, or the web app stays in the system language.
+// from its own locale (the system language). A forced language must change that
+// locale, or the web app stays in the system language.
 if (process.env.SKYNET_DESKTOP_LANG === "en" || process.env.SKYNET_DESKTOP_LANG === "he") {
   app.commandLine.appendSwitch("lang", process.env.SKYNET_DESKTOP_LANG);
 }
@@ -122,12 +122,6 @@ function setState(next: OnboardingState): void {
   else if (wasSignIn && !onSignInScreen() && next.kind !== "ready") useSetupSize();
   log(`state ${next.kind}${next.step ? ` (${next.step})` : ""}${next.error ? `: ${next.error}` : ""}`);
   win?.webContents.send("onboarding:state", state);
-}
-
-function locale(): "en" | "he" {
-  const forced = process.env.SKYNET_DESKTOP_LANG;
-  if (forced === "en" || forced === "he") return forced;
-  return app.getLocale().toLowerCase().startsWith("he") ? "he" : "en";
 }
 
 function useSetupSize(): void {
@@ -219,7 +213,7 @@ function showOnboarding(next?: OnboardingState): void {
   reportedTheme = null;
   applyTheme();
   useSetupSize();
-  void win?.loadFile(path.join(__dirname, "..", "renderer", "index.html"), { query: { lang: locale() } });
+  void win?.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
 }
 
 /**
@@ -913,6 +907,11 @@ ipcMain.handle("folders:pick", async (event) => {
 ipcMain.handle("folders:create", (event, name: unknown) => {
   if (!fromAppPage(event)) return null;
   return rememberPickedFolder(localStateDir, createFolderIn(path.join(app.getPath("documents"), "Skynet"), name));
+});
+// A file link in a chat bound to a picked folder. A runnable file only shows in Finder.
+ipcMain.handle("files:open", (event, folder: unknown, file: unknown, reveal: unknown) => {
+  if (!fromAppPage(event)) return false;
+  return openPickedFile(localStateDir, folder, file, reveal, shell);
 });
 
 /**

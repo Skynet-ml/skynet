@@ -1,6 +1,5 @@
 import en from "./locales/en.json";
-import he from "./locales/he.json";
-import { formatClock, runningView, stepPhase, stepTime as formatStepTime, totalElapsed, type Timeline } from "./timeline";
+import { runningView, stepPhase, stepTime as formatStepTime, type Timeline } from "./timeline";
 import { mountWordmark, mountWordmarkPhrase } from "./wordmark";
 
 type Kind =
@@ -68,23 +67,18 @@ declare global {
   }
 }
 
-const lang = new URLSearchParams(window.location.search).get("lang") === "he" ? "he" : "en";
-const messages: Record<string, string> = lang === "he" ? he : en;
-document.documentElement.lang = lang;
-document.documentElement.dir = lang === "he" ? "rtl" : "ltr";
-
 const CLI_NAMES: Record<Cli["id"], string> = { claude: "Claude Code", codex: "Codex CLI" };
 const INSTALL_COMMANDS: Record<Cli["id"], string> = {
   claude: "npm install -g @anthropic-ai/claude-code",
   codex: "npm install -g @openai/codex",
 };
 
-// The welcome and sign-in screens stay in English in every language.
+// The whole startup window is English in every system language, like the Claude
+// app. The web app inside the window still follows the user's language.
 const PRIVACY_URL = "https://skynetml.com/privacy";
-const ENGLISH_ONLY = /^(welcome|signin|sign_in)\./;
 
 function t(key: string, vars: Record<string, string> = {}): string {
-  const text = (ENGLISH_ONLY.test(key) ? undefined : messages[key]) ?? en[key as keyof typeof en] ?? key;
+  const text = en[key as keyof typeof en] ?? key;
   return text.replace(/\{(\w+)\}/g, (_, name: string) => vars[name] ?? "");
 }
 
@@ -236,41 +230,60 @@ function renderChecklist(state: State): void {
 let tick: (() => void) | null = null;
 setInterval(() => tick?.(), 250);
 
+// Startup opens on a centered "Starting Skynet" with a spinner. After
+// BOOT_HOLD_MS it gives way to the step table, once per window.
+const BOOT_HOLD_MS = 1400;
+let bootPhase: "pending" | "intro" | "done" = "pending";
+let revealAt = 0;
+
+// One title for the window's life: a rebuild moves it, so its morph runs on.
+let bootTitle: HTMLElement | null = null;
+
+function bootIntro(): HTMLElement {
+  if (!bootTitle) {
+    bootTitle = el("h1", { className: "tl-boot-title" });
+    bootTitle.setAttribute("aria-label", t("starting.title"));
+    const mark = el("span", { className: "welcome-wordmark" });
+    bootTitle.append(mark);
+    mountWordmarkPhrase(mark, t("starting.title").toUpperCase());
+  }
+  const intro = el("div", { className: "tl-boot" }, [bootTitle, el("span", { className: "spinner tl-boot-spinner" })]);
+  intro.setAttribute("role", "status");
+  return intro;
+}
+
 function timelinePanel(timeline: Timeline): HTMLElement {
-  const elapsedNode = el("span", { className: "tl-elapsed", dir: "ltr" });
-  const head = el("div", { className: "tl-head" }, [
-    el("span", { className: "tl-title", text: t("starting.title") }),
-    el("span", { className: "tl-totals" }, [elapsedNode]),
-  ]);
   const updates: ((now: number) => void)[] = [];
 
-  const rows = timeline.steps.map((step) => {
+  // Every step has a bar, like a stack of tqdm lines: full when done, empty
+  // while it waits, and filling with the clock while it runs.
+  const rows = timeline.steps.map((step, index) => {
     const phase = stepPhase(step);
     const time = el("span", { className: "tl-time", dir: "ltr" });
+    const fill = el("div", { className: "tl-fill" });
     const row = el("li", { className: `tl-step tl-${phase}` }, [
       stepIcon(phase, "tl-icon"),
       el("span", { className: "tl-label", text: t(`step.${step.name}`) }),
+      el("div", { className: "tl-bar" }, [fill]),
       time,
     ]);
+    row.style.setProperty("--i", String(index));
     const estimate = step.estimateMs;
-    if (phase === "done") time.textContent = stepTime(step.durationMs as number);
+    if (phase === "done") {
+      time.textContent = stepTime(step.durationMs as number);
+      fill.style.inlineSize = "100%";
+    }
     if (phase === "pending" && estimate !== undefined) time.textContent = `~${stepTime(estimate)}`;
     if (phase !== "active") return row;
 
     row.setAttribute("aria-current", "step");
     const startedAt = step.startedAt as number;
-    if (estimate !== undefined) {
-      const bar = el("div", { className: "tl-bar" });
-      const hasFill = runningView(0, estimate, seconds).fill;
-      if (hasFill) {
-        const fill = el("div", { className: "tl-fill" });
-        updates.push((now) => {
-          fill.style.inlineSize = `${Math.min(100, Math.max(0, ((now - startedAt) / estimate) * 100))}%`;
-        });
-        bar.append(fill);
-      }
-      // Without a fill, the bar stays hidden until the step passes its estimate.
-      row.append(el("div", { className: hasFill ? "tl-extra" : "tl-extra tl-late" }, [bar]));
+    // A step too short or without an estimate keeps an empty bar; past its
+    // estimate the bar turns to a broken line (onboarding.css).
+    if (estimate !== undefined && runningView(0, estimate, seconds).fill) {
+      updates.push((now) => {
+        fill.style.inlineSize = `${Math.min(100, Math.max(0, ((now - startedAt) / estimate) * 100))}%`;
+      });
     }
     updates.push((now) => {
       const view = runningView(now - startedAt, estimate, seconds);
@@ -280,26 +293,41 @@ function timelinePanel(timeline: Timeline): HTMLElement {
     return row;
   });
 
-  updates.push((now) => {
-    elapsedNode.textContent = formatClock(totalElapsed(timeline, now));
-  });
   tick = () => {
     const now = Date.now();
     for (const update of updates) update(now);
   };
   tick();
 
-  const card = el("div", { className: "timeline" }, [head]);
+  const card = el("div", { className: "timeline" });
   // The clock changes every second; screen readers hear the checklist, not every tick.
   card.setAttribute("aria-live", "off");
   card.append(el("ol", { className: "tl-steps" }, rows));
+  if (bootPhase === "intro") {
+    card.classList.add("tl-booting");
+    card.append(bootIntro());
+  } else {
+    // The arrival ends when the last row's bar is drawn (onboarding.css delays);
+    // a rebuild before then continues it.
+    const revealMs = 260 + Math.max(0, rows.length - 1) * 50 + 480;
+    const since = Date.now() - revealAt;
+    if (since < revealMs) {
+      // A rebuild mid-arrival picks the animation up where it is.
+      card.classList.add("tl-reveal");
+      card.style.setProperty("--reveal-offset", `-${since}ms`);
+      const leaving = bootIntro();
+      leaving.removeAttribute("role");
+      leaving.setAttribute("aria-hidden", "true");
+      card.append(leaving);
+    }
+  }
   return card;
 }
 
 function formatReset(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return new Intl.DateTimeFormat(lang === "he" ? "he-IL" : "en-US", { dateStyle: "medium", timeStyle: "short" }).format(date);
+  return new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short" }).format(date);
 }
 
 function panelBody(state: State): Node[] {
@@ -682,7 +710,17 @@ function render(state: State): void {
     return;
   }
   signInCardKey = "";
+  if (bootPhase === "pending" && state.kind === "starting" && state.timeline) {
+    bootPhase = "intro";
+    setTimeout(() => {
+      bootPhase = "done";
+      revealAt = Date.now();
+      if (lastState?.kind === "starting") render(lastState);
+    }, BOOT_HOLD_MS);
+  }
   document.body.toggleAttribute("data-progress", isProgress(state));
+  // The startup timeline fills the whole window, edge to edge.
+  document.body.toggleAttribute("data-starting", state.kind === "starting" && state.timeline !== undefined);
   renderChecklist(state);
   // The startup timeline already lists every step, so the checklist would repeat it.
   (document.getElementById("checklist") as HTMLOListElement).hidden = state.kind === "starting";
@@ -692,7 +730,7 @@ function render(state: State): void {
   intro.hidden = isProgress(state);
   intro.replaceChildren(
     el("h1", { text: t(`${state.kind}.title`) }),
-    ...(lead in messages || lead in en ? [el("p", { className: "lead", text: t(lead) })] : []),
+    ...(lead in en ? [el("p", { className: "lead", text: t(lead) })] : []),
   );
   const body = panelBody(state);
   const panel = document.getElementById("panel") as HTMLDivElement;

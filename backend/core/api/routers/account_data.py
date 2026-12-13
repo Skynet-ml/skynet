@@ -15,7 +15,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -98,21 +98,26 @@ def create_account_data_router(*, job_store) -> APIRouter:
         response_model=AccountDeletionResult,
         summary="Irreversibly delete the caller's account and all its data",
     )
-    def delete_my_account(user: AuthenticatedUserDep) -> AccountDeletionResult:
+    def delete_my_account(request: Request, user: AuthenticatedUserDep) -> AccountDeletionResult:
         """Permanently delete the caller's account and everything it owns.
 
-        The bearer token alone authorizes the deletion: sign-in uses no
-        password, so there is no password to confirm. Financial and audit rows
-        are anonymized rather than deleted, to satisfy record-retention
-        obligations.
+        A browser session authorizes the deletion: sign-in uses no password,
+        so there is no password to confirm. A personal access token cannot
+        delete, so a leaked token cannot erase the account (SKY-1195). Mac
+        link tokens never reach this route (``desktop_auth`` refuses them).
+        Financial and audit rows are anonymized rather than deleted, to satisfy
+        record-retention obligations.
 
         Args:
+            request: Incoming request, after ``get_authenticated_user`` ran.
             user: Authenticated caller whose account is deleted.
 
         Returns:
             Counts of hard-deleted and anonymized rows.
 
         Raises:
+            DomainError: 403 (``accounts.session_required``) for a personal
+                access token caller. Nothing is deleted.
             DomainError: 409 (``accounts.deletion_runs_active``) when the
                 deployment has a user image registry and one of the account's
                 runs is not finished, or a worker still holds a live lease on
@@ -135,6 +140,8 @@ def create_account_data_router(*, job_store) -> APIRouter:
                 account's image builds fails (SKY-896). The main database rows
                 stay, so the account is not deleted.
         """
+        if getattr(request.state, "auth_channel", None) == "api_token":
+            raise DomainError("accounts.session_required", status=403)
         with Session(job_store.engine) as session:
             chats = session.scalars(
                 select(AgentConversationModel.id).where(AgentConversationModel.username == user.username)

@@ -6,6 +6,7 @@ import GitHub from "next-auth/providers/github";
 import { createHmac, randomUUID } from "crypto";
 import { cookies } from "next/headers";
 import { ACCOUNT_LINK_COOKIE, LEGACY_ACCOUNT_LINK_COOKIE, decodeAccountLink } from "./account-link";
+import { clientAddress } from "./client-address";
 import { saveSessionPicture, savablePicture } from "./session-picture";
 
 /**
@@ -69,17 +70,24 @@ type EmailCodeOutcome =
  * against the backend's internal /auth/email/verify. Tells apart a wrong
  * email code, a missing second factor and a wrong second factor, so the login
  * form can show the right step. Other failures keep the backend's code.
+ * The backend counts failed guesses per browser address, so one browser
+ * cannot lock the email for everyone (SKY-1195).
  */
 async function verifyBackendEmailCode(
   email: string,
   code: string,
   factors: { totpCode: string; recoveryCode: string },
+  source: string,
 ): Promise<EmailCodeOutcome> {
   if (!backendAuthSecret) return { kind: "failed", code: "auth.not_configured" };
   try {
     const res = await fetch(`${backendBaseUrl}/auth/email/verify`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-Internal-Auth": backendAuthSecret },
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Auth": backendAuthSecret,
+        "X-Client-Address": source,
+      },
       body: JSON.stringify({
         email,
         code,
@@ -371,15 +379,17 @@ providers.push(
       totpCode: { label: "Authenticator code", type: "text" },
       recoveryCode: { label: "Recovery code", type: "text" },
     },
-    async authorize(credentials) {
+    async authorize(credentials, request) {
       const str = (v: unknown): string => (typeof v === "string" ? v : "");
       const email = str(credentials?.email).trim().toLowerCase();
       const code = str(credentials?.code).trim();
       if (!email || !code) return null;
-      const result = await verifyBackendEmailCode(email, code, {
-        totpCode: str(credentials?.totpCode),
-        recoveryCode: str(credentials?.recoveryCode),
-      });
+      const result = await verifyBackendEmailCode(
+        email,
+        code,
+        { totpCode: str(credentials?.totpCode), recoveryCode: str(credentials?.recoveryCode) },
+        clientAddress(request.headers.get("x-forwarded-for")),
+      );
       // The outcome rides the CredentialsSignin ``code`` so the login form
       // can move to (or stay on) the right step.
       if (result.kind === "failed") throw credentialsError(result.code || "failed");

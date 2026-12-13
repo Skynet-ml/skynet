@@ -36,7 +36,6 @@ interface ChatTranscriptProps {
   /** The running step's line for its group's header, as Codex shows "Running npm test". */
   stepLabel?: (call: AgentToolCall) => string | null;
   toolCallsBeforeContent?: boolean;
-  onRunCode?: (code: string, language: string) => void;
   /** Which links in agent answers stay links; the rest render as plain text. */
   allowLink?: (href: string) => boolean;
   /** What an agent message shows after its text once its turn ends, such as the files it edited. */
@@ -73,7 +72,6 @@ export function ChatTranscript({
   stepKind,
   stepLabel,
   toolCallsBeforeContent,
-  onRunCode,
   allowLink,
   renderAfterContent,
   animatePairs,
@@ -260,7 +258,6 @@ export function ChatTranscript({
                 stepKind={stepKind}
                 stepLabel={stepLabel}
                 toolCallsBeforeContent={toolCallsBeforeContent}
-                onRunCode={onRunCode}
                 allowLink={allowLink}
                 afterContent={isStreamingThisPair ? undefined : renderAfterContent?.(agentMsg)}
                 className="max-w-full"

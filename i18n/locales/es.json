@@ -161,6 +161,7 @@
     "accounts.password_common": "Esa contraseña es demasiado común y fácil de adivinar. Elige una diferente.",
     "accounts.password_contains_email": "La contraseña no puede contener tu dirección de correo electrónico.",
     "accounts.password_too_long": "La contraseña puede tener como máximo 128 caracteres.",
+    "accounts.session_required": "Elimina tu cuenta desde un navegador con la sesión iniciada. Un token de API no puede eliminarla.",
     "accounts.signups_closed": "Los nuevos registros están pausados en este momento. Vuelve a consultar pronto.",
     "accounts.too_many_attempts": "Demasiados intentos fallidos de inicio de sesión. Inténtalo de nuevo más tarde.",
     "accounts.totp_setup_required": "Inicia la configuración del autenticador antes de verificar un código.",

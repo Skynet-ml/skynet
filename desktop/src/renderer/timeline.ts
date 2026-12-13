@@ -28,15 +28,6 @@ export function formatClock(ms: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
 }
 
-/** Elapsed time of the whole startup so far. */
-export function totalElapsed(timeline: Timeline, now: number): number {
-  return timeline.steps.reduce((sum, step) => {
-    if (step.durationMs !== undefined) return sum + step.durationMs;
-    if (step.startedAt !== undefined) return sum + Math.max(0, now - step.startedAt);
-    return sum;
-  }, 0);
-}
-
 /** Seconds with one decimal for a step under 10s ("0.8"), so short steps do not all read 0:00. Null when it would round to "10.0". */
 export function shortSeconds(ms: number): string | null {
   const tenths = Math.round(Math.max(0, ms) / 100);

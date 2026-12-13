@@ -161,6 +161,7 @@
     "accounts.password_common": "비밀번호가 너무 일반적이어서 추측하기 쉽습니다. 다른 비밀번호를 선택해 주세요.",
     "accounts.password_contains_email": "비밀번호에는 이메일 주소를 포함할 수 없습니다.",
     "accounts.password_too_long": "비밀번호는 최대 128자까지 설정할 수 있습니다.",
+    "accounts.session_required": "로그인된 브라우저에서 계정을 삭제하세요. API 토큰으로는 삭제할 수 없습니다.",
     "accounts.signups_closed": "현재 신규 가입이 일시 중단되었습니다. 나중에 다시 확인해 주세요.",
     "accounts.too_many_attempts": "로그인 실패 횟수가 너무 많습니다. 나중에 다시 시도해 주세요.",
     "accounts.totp_setup_required": "코드를 확인하기 전에 인증 앱 설정을 시작해 주세요.",

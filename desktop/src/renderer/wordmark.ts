@@ -1,5 +1,5 @@
 /**
- * The Skynet wordmark for the welcome and sign-in titles; it morphs on the welcome step.
+ * The Skynet wordmark for the welcome, sign-in and startup titles; it morphs on the welcome step.
  * The letter shapes are a copy of frontend/src/shared/ui/animated-wordmark.tsx;
  * the renderer has no React, so this file draws the same SVG by hand.
  */
@@ -157,6 +157,37 @@ const EXTRA_LETTERS: Record<string, PhraseLetter> = {
       default: "M 0 2.1 H 62 L 51.3 22.1 H 22 V 36 H 54 L 44.4 54 H 22 V 70 H 53.3 L 64 90 H 0 Z",
     },
   },
+  // A and R are drawn for "STARTING SKYNET": the stems are 22 wide like K and N,
+  // and the A legs lean at the angle of the Y arms.
+  A: {
+    width: 80,
+    variants: {
+      default: "M 0 90 L 29 2.1 H 51 L 22 90 Z M 29 2.1 H 51 L 80 90 H 58 Z M 14 72 L 20 54 H 60 L 66 72 Z",
+      glyph: [
+        { x: 28.7, y: 2.1, w: 22.6, h: 22.6 },
+        { x: 6, y: 67.4, w: 22.6, h: 22.6 },
+        { x: 51.4, y: 67.4, w: 22.6, h: 22.6 },
+      ],
+      serif:
+        "M 0 90 V 86.2 H 5 L 35 2.1 H 41 L 73 86.2 H 80 V 90 H 55 V 86.2 H 61 L 53 64 H 25 L 17 86.2 H 24 V 90 Z M 27 58 H 51 L 39 25 Z",
+      sans: "M 0 90 L 34 2.1 H 46 L 80 90 H 68 L 59 66 H 21 L 12 90 Z M 25 56 H 55 L 40 15 Z",
+    },
+  },
+  R: {
+    width: 76,
+    variants: {
+      default:
+        "M 0 2.1 H 44 C 62 2.1 72 12 72 30 C 72 45 64 54 50 57 L 72 90 H 48 L 30 58 H 22 V 90 H 0 Z M 22 20 V 41 H 42 C 48 41 51 37 51 30.5 C 51 24 48 20 42 20 Z",
+      glyph: [
+        { x: 0, y: 2.1, w: 22.6, h: 22.6 },
+        { x: 46, y: 26, w: 22.6, h: 22.6 },
+        { x: 46, y: 67.4, w: 22.6, h: 22.6 },
+      ],
+      serif:
+        "M 0 2.1 H 40 C 58 2.1 68 11 68 26 C 68 39 59 47 46 49 L 66 82 C 69 86.2 71 86.2 76 86.2 V 90 H 58 L 34 50 H 21 V 86.2 H 27 V 90 H 0 V 86.2 H 8 V 5.9 H 0 Z M 21 5.9 V 46.2 H 37 C 48 46.2 54 38 54 26 C 54 13 48 5.9 37 5.9 Z",
+      sans: "M 2 2.1 H 42 C 58 2.1 68 11 68 27 C 68 41 59 49 46 51 L 70 90 H 57 L 34 51.8 H 13 V 90 H 2 Z M 13 12.3 V 41.6 H 41 C 51 41.6 56.5 36 56.5 27 C 56.5 18 51 12.3 41 12.3 Z",
+    },
+  },
   T: {
     width: 74.5,
     variants: {
@@ -213,6 +244,8 @@ function morphLetters(host: HTMLElement, letters: MorphLetter[]): void {
   let ticks = 0;
   const timer = window.setInterval(() => {
     // Count only the ticks while the host shows; its step can open later.
+    // A host taken out of the page for good (the startup title) stops here.
+    if (!host.isConnected) return settle();
     if (host.offsetParent === null) return;
     if (++ticks > MORPH_FOR_MS / MORPH_MS) return settle();
     const pool = letters.slice();

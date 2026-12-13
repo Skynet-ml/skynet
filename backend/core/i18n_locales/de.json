@@ -161,6 +161,7 @@
     "accounts.password_common": "Dieses Passwort ist zu gebräuchlich und leicht zu erraten. Bitte wählen Sie ein anderes.",
     "accounts.password_contains_email": "Das Passwort darf Ihre E-Mail-Adresse nicht enthalten.",
     "accounts.password_too_long": "Das Passwort darf höchstens 128 Zeichen lang sein.",
+    "accounts.session_required": "Löschen Sie Ihr Konto in einem angemeldeten Browser. Ein API-Token kann es nicht löschen.",
     "accounts.signups_closed": "Registrierungen sind derzeit pausiert. Bitte versuchen Sie es bald wieder.",
     "accounts.too_many_attempts": "Zu viele fehlgeschlagene Anmeldeversuche. Bitte versuchen Sie es später erneut.",
     "accounts.totp_setup_required": "Starten Sie die Authenticator-Einrichtung, bevor Sie einen Code überprüfen.",

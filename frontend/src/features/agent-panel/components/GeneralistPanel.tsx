@@ -42,6 +42,7 @@ import { splitPastes, withFilePaths } from "@/shared/ui/agent/pasted-text";
 import { LineCommentLinkContext } from "@/shared/ui/agent/user-bubble";
 import { MediaUrlContext } from "@/shared/ui/agent/media-attachments";
 import { SkillsContext } from "@/shared/ui/agent/skill-names";
+import { ChatFileLinks } from "./chat-file-links";
 import {
   joinLineComments,
   lineCommentId,
@@ -1264,18 +1265,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     return () => window.removeEventListener(FOLDER_PICKED_EVENT, onPicked);
   }, [agentConversationId, agentSend, setChatWorkspace]);
 
-  const handleRunCode = React.useCallback(
-    (code: string, language: string) => {
-      if (streaming) return;
-      const prompt = formatMsg("shared.agent.run_code_prompt", {
-        language: language || "code",
-        code,
-      });
-      agent.send(prompt);
-    },
-    [agent, streaming],
-  );
-
   const pendingApprovalId = agent.pendingApproval?.id;
   const replacedArtifacts = React.useMemo(
     () => replacedArtifactCalls(agent.messages, isArtifactTool),
@@ -1738,124 +1727,131 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
             <MediaUrlContext.Provider value={resolveChatMediaUrl}>
               <LineCommentLinkContext.Provider value={wizardCtx?.viewChanges ?? null}>
                 <SkillsContext.Provider value={shownSkills}>
-                  <ChatTranscript
-                    key={chatView.key}
-                    messages={agent.messages}
-                    streaming={streaming}
-                    editAndResend={(index, content) => agent.editAndResend(index, content)}
-                    renderBeforeUser={(index) => {
-                      const change = changedModels.get(index);
-                      return (
-                        change && (
-                          <ModelChangedNotice
-                            fromModel={modelDisplayName(change.from, catalogAll)}
-                            toModel={modelDisplayName(change.to, catalogAll)}
-                          />
-                        )
-                      );
-                    }}
-                    answeredQuestion={(index) => answeredQuestion(agent.messages, index)}
-                    renderToolCall={renderToolCall}
-                    isStepCall={isStepCall}
-                    stepKind={stepKind}
-                    stepLabel={stepLabel}
-                    onRunCode={handleRunCode}
-                    renderAfterContent={inSetup ? renderEditedFiles : undefined}
-                    animatePairs
-                    onFork={canFork ? (index) => void handleFork(index) : undefined}
-                    renderCompaction={(entry) => <CompactionMarker entry={entry} />}
-                    compacting={
-                      agent.compacting?.reason === "threshold" ? (
-                        <CompactionHold
-                          history={agent.messages}
-                          summarizedTurns={agent.compacting.summarizedTurns}
-                          startedAt={agent.compacting.startedAt}
-                        />
-                      ) : undefined
+                  <ChatFileLinks
+                    folder={
+                      !webChat && shownWorkspace?.provider === "local" ? shownWorkspace.path : null
                     }
-                    trailing={({ isEditingAny }) => (
-                      <>
-                        <CompactionStatus
-                          active={Boolean(agent.compacting)}
-                          latest={
-                            agent.messages[latestCompactionIndex(agent.messages)]?.compaction
-                              ?.createdAt ?? null
-                          }
-                        />
-                        <AnimatePresence>
-                          {agent.compacting?.reason === "manual" && (
-                            <CompactionHold
-                              key="compacting"
-                              history={agent.messages}
-                              summarizedTurns={agent.compacting.summarizedTurns}
-                              startedAt={agent.compacting.startedAt}
-                              header
+                    messages={agent.messages}
+                  >
+                    <ChatTranscript
+                      key={chatView.key}
+                      messages={agent.messages}
+                      streaming={streaming}
+                      editAndResend={(index, content) => agent.editAndResend(index, content)}
+                      renderBeforeUser={(index) => {
+                        const change = changedModels.get(index);
+                        return (
+                          change && (
+                            <ModelChangedNotice
+                              fromModel={modelDisplayName(change.from, catalogAll)}
+                              toModel={modelDisplayName(change.to, catalogAll)}
                             />
-                          )}
-                        </AnimatePresence>
-                        {sessionCardOpen && (
-                          <SessionStatsCard
-                            stats={sessionStats(agent.messages, contextWindow)}
-                            onClose={closeSessionCard}
+                          )
+                        );
+                      }}
+                      answeredQuestion={(index) => answeredQuestion(agent.messages, index)}
+                      renderToolCall={renderToolCall}
+                      isStepCall={isStepCall}
+                      stepKind={stepKind}
+                      stepLabel={stepLabel}
+                      renderAfterContent={inSetup ? renderEditedFiles : undefined}
+                      animatePairs
+                      onFork={canFork ? (index) => void handleFork(index) : undefined}
+                      renderCompaction={(entry) => <CompactionMarker entry={entry} />}
+                      compacting={
+                        agent.compacting?.reason === "threshold" ? (
+                          <CompactionHold
+                            history={agent.messages}
+                            summarizedTurns={agent.compacting.summarizedTurns}
+                            startedAt={agent.compacting.startedAt}
                           />
-                        )}
-                        {choices &&
-                          !isEditingAny &&
-                          !streaming &&
-                          !agent.pendingApproval &&
-                          !agent.error && (
-                            <QuestionChoices
-                              options={choices}
-                              onSelect={(label) => agent.send(label)}
-                              hint={msg("agent.choices.hint")}
-                              ariaLabel={msg("agent.choices.label")}
-                            />
-                          )}
-                        {agent.pendingApproval && (
-                          <ApprovalCard
-                            payload={agent.pendingApproval}
-                            onResolve={agent.confirmApproval}
-                          />
-                        )}
-                        {agent.reconnect && (
-                          <ReconnectingNotice
-                            attempt={agent.reconnect.attempt}
-                            maxAttempts={agent.reconnect.maxAttempts}
-                          />
-                        )}
-                        {agent.error && (
-                          <ChatErrorBanner
-                            // A new key for each capacity failure starts its countdown again.
-                            key={agent.capacityFailures}
-                            message={agent.error}
-                            retryInSeconds={
-                              agent.errorCode === CAPACITY_ERROR_CODE && agent.capacityFailures > 0
-                                ? capacityRetryDelay(agent.capacityFailures - 1)
-                                : undefined
+                        ) : undefined
+                      }
+                      trailing={({ isEditingAny }) => (
+                        <>
+                          <CompactionStatus
+                            active={Boolean(agent.compacting)}
+                            latest={
+                              agent.messages[latestCompactionIndex(agent.messages)]?.compaction
+                                ?.createdAt ?? null
                             }
-                            retryLabel={msg(
-                              "auto.features.agent.panel.components.generalistpanel.error_retry",
+                          />
+                          <AnimatePresence>
+                            {agent.compacting?.reason === "manual" && (
+                              <CompactionHold
+                                key="compacting"
+                                history={agent.messages}
+                                summarizedTurns={agent.compacting.summarizedTurns}
+                                startedAt={agent.compacting.startedAt}
+                                header
+                              />
                             )}
-                            onRetry={
-                              agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS
-                                ? undefined
-                                : agent.retry
-                            }
-                            action={
-                              agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS ? (
-                                <RetryIconButton
-                                  label={msg("billing.action.add_funds")}
-                                  icon={Wallet}
-                                  onClick={() => openSettingsTo("billing")}
-                                  className={CHAT_ERROR_ICON_BUTTON_CLASS}
-                                />
-                              ) : undefined
-                            }
-                          />
-                        )}
-                      </>
-                    )}
-                  />
+                          </AnimatePresence>
+                          {sessionCardOpen && (
+                            <SessionStatsCard
+                              stats={sessionStats(agent.messages, contextWindow)}
+                              onClose={closeSessionCard}
+                            />
+                          )}
+                          {choices &&
+                            !isEditingAny &&
+                            !streaming &&
+                            !agent.pendingApproval &&
+                            !agent.error && (
+                              <QuestionChoices
+                                options={choices}
+                                onSelect={(label) => agent.send(label)}
+                                hint={msg("agent.choices.hint")}
+                                ariaLabel={msg("agent.choices.label")}
+                              />
+                            )}
+                          {agent.pendingApproval && (
+                            <ApprovalCard
+                              payload={agent.pendingApproval}
+                              onResolve={agent.confirmApproval}
+                            />
+                          )}
+                          {agent.reconnect && (
+                            <ReconnectingNotice
+                              attempt={agent.reconnect.attempt}
+                              maxAttempts={agent.reconnect.maxAttempts}
+                            />
+                          )}
+                          {agent.error && (
+                            <ChatErrorBanner
+                              // A new key for each capacity failure starts its countdown again.
+                              key={agent.capacityFailures}
+                              message={agent.error}
+                              retryInSeconds={
+                                agent.errorCode === CAPACITY_ERROR_CODE &&
+                                agent.capacityFailures > 0
+                                  ? capacityRetryDelay(agent.capacityFailures - 1)
+                                  : undefined
+                              }
+                              retryLabel={msg(
+                                "auto.features.agent.panel.components.generalistpanel.error_retry",
+                              )}
+                              onRetry={
+                                agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS
+                                  ? undefined
+                                  : agent.retry
+                              }
+                              action={
+                                agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS ? (
+                                  <RetryIconButton
+                                    label={msg("billing.action.add_funds")}
+                                    icon={Wallet}
+                                    onClick={() => openSettingsTo("billing")}
+                                    className={CHAT_ERROR_ICON_BUTTON_CLASS}
+                                  />
+                                ) : undefined
+                              }
+                            />
+                          )}
+                        </>
+                      )}
+                    />
+                  </ChatFileLinks>
                 </SkillsContext.Provider>
               </LineCommentLinkContext.Provider>
             </MediaUrlContext.Provider>

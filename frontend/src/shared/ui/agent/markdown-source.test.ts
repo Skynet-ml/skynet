@@ -13,6 +13,10 @@ import {
   prepareMath,
   repairStreamingMarkdown,
   svgDataUrl,
+  HEX_COLOR,
+  isHexColor,
+  parseFilePath,
+  remoteImageHost,
 } from "./markdown-source.ts";
 
 const inline = (tex: string) => "`` " + INLINE_MATH_MARK + tex + " ``";
@@ -88,6 +92,35 @@ test("isInlineImageSrc allows only inline raster images", () => {
   assert.equal(isInlineImageSrc("data:image/svg+xml;base64,AAAA"), false);
   assert.equal(isInlineImageSrc("http://a.b/c.png"), false);
   assert.equal(isInlineImageSrc("javascript:alert(1)"), false);
+});
+
+test("remoteImageHost names the host of an https image only", () => {
+  assert.equal(remoteImageHost("https://img.example.com/a.png"), "img.example.com");
+  assert.equal(remoteImageHost("http://a.b/c.png"), null);
+  assert.equal(remoteImageHost("data:image/png;base64,AAAA"), null);
+  assert.equal(remoteImageHost("javascript:alert(1)"), null);
+  assert.equal(remoteImageHost("not a url"), null);
+});
+
+test("HEX_COLOR and isHexColor find six-digit colors only", () => {
+  const found = (s: string) => [...s.matchAll(HEX_COLOR)].map((m) => m[2]);
+  assert.deepEqual(found("Use #1A2b3C or #fff, not a#123456 or #1234567"), ["#1A2b3C"]);
+  assert.deepEqual(found("#00ff00 first"), ["#00ff00"]);
+  assert.equal(isHexColor("#00ff00"), true);
+  assert.equal(isHexColor("#0f0"), false);
+  assert.equal(isHexColor(" #00ff00"), false);
+});
+
+test("parseFilePath reads paths with a slash and an extension", () => {
+  assert.deepEqual(parseFilePath("src/app.ts"), { path: "src/app.ts", line: null });
+  assert.deepEqual(parseFilePath("src/app.ts:42"), { path: "src/app.ts", line: 42 });
+  assert.deepEqual(parseFilePath("src/app.ts:4-9"), { path: "src/app.ts", line: 4 });
+  assert.deepEqual(parseFilePath("/Users/me/a.py:3:7"), { path: "/Users/me/a.py", line: 3 });
+  assert.deepEqual(parseFilePath("~/notes/todo.md"), { path: "~/notes/todo.md", line: null });
+  assert.equal(parseFilePath("app.ts"), null);
+  assert.equal(parseFilePath("src/app"), null);
+  assert.equal(parseFilePath("https://a.b/c.ts"), null);
+  assert.equal(parseFilePath("npm run build"), null);
 });
 
 test("repairStreamingMarkdown looks only at prose after the last code fence", () => {

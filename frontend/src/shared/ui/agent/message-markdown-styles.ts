@@ -147,6 +147,19 @@ export const MARKDOWN_CSS = `
     text-decoration-color: currentColor;
   }
 
+  /* GFM footnotes: a small reference number, and the notes under a rule at the end. */
+  .md-root sup a {
+    text-decoration: none;
+    font-size: 0.75em;
+  }
+  .md-root .footnotes {
+    margin-top: calc(var(--md-s) * 6);
+    padding-top: calc(var(--md-s) * 3);
+    border-top: 1px solid var(--md-border);
+    font-size: 0.875em;
+    color: var(--muted-foreground);
+  }
+
   .md-root :not(pre) > code {
     font-family: var(--md-code-font, var(--font-mono));
     font-size: 0.92em;
@@ -246,6 +259,50 @@ export const MARKDOWN_CSS = `
   .md-root img {
     max-width: 100%;
     border-radius: 0.5rem;
+  }
+  /* As in Codex: a paragraph of images only wraps as a grid; each image opens the viewer. */
+  .md-root .md-image-grid {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 12px;
+    margin-block: calc(var(--md-s) * 2);
+  }
+  .md-root .md-image-grid img {
+    max-height: 16rem;
+  }
+  .md-root .md-image-button {
+    display: inline-block;
+    max-width: 100%;
+    cursor: zoom-in;
+    border-radius: 0.5rem;
+  }
+  /* A remote image before its click, or an image that did not load. */
+  /* Not under .md-root: the image viewer shows these notes in a portal. */
+  .md-image-note {
+    display: inline-flex;
+    max-width: 100%;
+    align-items: center;
+    gap: 0.5rem;
+    border: 1px solid var(--border-subtle);
+    border-radius: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    color: var(--muted-foreground);
+    font-size: 0.875em;
+  }
+  button.md-image-note:hover {
+    color: var(--foreground);
+    background: color-mix(in oklab, currentColor 6%, transparent);
+  }
+  /* As in Claude: a file path in inline code is underlined, with a background on hover. */
+  .md-root .md-file-link button {
+    text-decoration: underline 1px;
+    text-decoration-color: var(--muted-foreground);
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+  .md-root code.md-file-link:hover {
+    background: color-mix(in oklab, var(--primary) 14%, transparent);
   }
 
   .md-user > p {
