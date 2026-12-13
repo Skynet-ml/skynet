@@ -3,7 +3,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { getDatasetRows } from "@/shared/lib/api";
+import { getDatasetRows, getStagedDataset } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { parseDatasetFile } from "@/shared/lib/parse-dataset";
 import type { DatasetSummary } from "@/shared/lib/api";
@@ -45,6 +45,35 @@ function cacheKey(inputs: Pick<InputsSlice, "datasetLabel" | "rowCount" | "colum
 export function tableRows(inputs: InputsSlice): Row[] {
   if (inputs.sourceDatasetId) return [];
   return rowsCache && rowsCache.key === cacheKey(inputs) ? rowsCache.rows : casesToRows(inputs.cases);
+}
+
+/**
+ * The rows and columns of a dataset the setup agent staged. An empty or failed
+ * load shows an error toast, so the Data step does not just look empty.
+ *
+ * Args:
+ *   stagedId: The staged dataset id.
+ *   mounted: Whether the wizard is still on screen; no toast once it is gone.
+ *
+ * Returns:
+ *   The rows and columns, or null when there are none.
+ */
+export async function loadStagedRows(
+  stagedId: string,
+  mounted: () => boolean,
+): Promise<{ rows: Row[]; columns: string[] } | null> {
+  try {
+    const res = await getStagedDataset(stagedId);
+    if (!mounted()) return null;
+    if (res.rows.length > 0) {
+      const rows = res.rows as Row[];
+      return { rows, columns: res.columns.length > 0 ? res.columns : Object.keys(rows[0] ?? {}) };
+    }
+  } catch {
+    // Falls through to the toast: the wizard keeps its own inputs.
+  }
+  if (mounted()) toast.error(msg("submit.v2.inputs.staged_error"));
+  return null;
 }
 
 export interface InputsDataState {

@@ -3640,7 +3640,7 @@
   "submit.v2.inputs.source.loaded": "{rows} שורות · {cols} עמודות",
   "submit.v2.inputs.source.library": "בחירה מהספרייה",
   "submit.v2.inputs.source.clear": "ניקוי",
-  "submit.v2.inputs.preview.first_rows": "{count} השורות הראשונות",
+  "submit.v2.inputs.preview.first_rows": "{count, plural, one {השורה הראשונה} other {# השורות הראשונות}}",
   "submit.v2.inputs.staged_error": "הנתונים שהעוזר הכין לא נטענו. העלו אותם שוב או בחרו מהספרייה.",
   "submit.v2.inputs.confirm.title": "איך לקרוא את הנתונים",
   "submit.v2.inputs.roles.hint": "סמנו כל עמודה כקלט, כפלט הצפוי, או התעלמו ממנה. בלי עמודת פלט, השורה הראשונה משמשת כקלט יחיד.",

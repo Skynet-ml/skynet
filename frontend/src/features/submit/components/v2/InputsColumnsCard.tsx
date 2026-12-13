@@ -136,12 +136,8 @@ export function InputsColumnsCard({
                     {preview.map((row, i) => (
                       <tr key={i} className="border-t border-border/40">
                         {inputs.columns.map((col) => (
-                          <td
-                            key={col}
-                            dir="auto"
-                            className="max-w-48 truncate px-2 py-1 font-mono text-start"
-                          >
-                            {cellText(row[col])}
+                          <td key={col} dir="auto" className="px-2 py-1 font-mono text-start">
+                            <div className="max-w-48 truncate">{cellText(row[col])}</div>
                           </td>
                         ))}
                       </tr>

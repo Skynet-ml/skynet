@@ -40,7 +40,7 @@
   "submit.v2.inputs.issue.split_sum": "Bölme oranlarının toplamı 1 olmalıdır.",
   "submit.v2.inputs.single.preview_label": "Girdi",
   "submit.v2.inputs.source.clear": "Temizle",
-  "submit.v2.inputs.preview.first_rows": "İlk {count} satır",
+  "submit.v2.inputs.preview.first_rows": "{count, plural, one {İlk satır} other {İlk # satır}}",
   "submit.v2.inputs.staged_error": "Asistanın hazırladığı veri kümesi yüklenmedi. Yeniden yükleyin veya kitaplıktan bir tane seçin.",
   "submit.v2.inputs.source.library": "Kitaplıktan seç",
   "submit.v2.inputs.source.loaded": "{rows} satır · {cols} sütun",

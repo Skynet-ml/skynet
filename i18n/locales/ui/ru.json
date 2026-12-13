@@ -40,7 +40,7 @@
   "submit.v2.inputs.issue.split_sum": "Сумма долей разбиения должна быть равна 1.",
   "submit.v2.inputs.single.preview_label": "Вход",
   "submit.v2.inputs.source.clear": "Очистить",
-  "submit.v2.inputs.preview.first_rows": "Первые строки: {count}",
+  "submit.v2.inputs.preview.first_rows": "{count, plural, one {Первая строка} few {Первые # строки} many {Первые # строк} other {Первые # строки}}",
   "submit.v2.inputs.staged_error": "Набор данных, подготовленный ассистентом, не загрузился. Загрузите его снова или выберите набор из библиотеки.",
   "submit.v2.inputs.source.library": "Выбрать из библиотеки",
   "submit.v2.inputs.source.loaded": "Строк: {rows} · столбцов: {cols}",

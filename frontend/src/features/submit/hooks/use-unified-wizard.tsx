@@ -32,7 +32,6 @@ import {
   getOptimizationPayload,
   getOptimizerCatalog,
   getLatestHardeningJob,
-  getStagedDataset,
   checkAscentToml,
   hostedRunsAvailable,
   webPicked,
@@ -149,7 +148,7 @@ import {
 } from "../lib/wizard-v2";
 import { useAgentPulse, useChatDraft } from "./use-chat-draft";
 import { useExecutionBudget } from "./use-execution-budget";
-import { tableRows } from "./use-inputs-data";
+import { loadStagedRows, tableRows } from "./use-inputs-data";
 import {
   useModelCallHolds,
   useModelCatalog,
@@ -1531,25 +1530,15 @@ export function WizardV2Provider({
         case "staged_dataset_id": {
           const stagedId = shared.staged_dataset_id;
           if (typeof stagedId !== "string" || stagedId === state.inputs.stagedDatasetId) break;
-          getStagedDataset(stagedId)
-            .then((res) => {
-              if (!mountedRef.current) return;
-              if (res.rows.length === 0) {
-                toast.error(msg("submit.v2.inputs.staged_error"));
-                return;
-              }
-              const columns = res.columns.length > 0 ? res.columns : Object.keys(res.rows[0] ?? {});
-              const roles = rolesFromFields(
-                columns,
-                shared.input_fields,
-                typeof shared.expected_field === "string" ? shared.expected_field : null,
-              );
-              patchInputs(inputsFromRows(res.rows, columns, "dataset.json", stagedId, roles));
-            })
-            .catch(() => {
-              // The wizard keeps its own inputs; say so, so the step does not just look empty.
-              if (mountedRef.current) toast.error(msg("submit.v2.inputs.staged_error"));
-            });
+          void loadStagedRows(stagedId, () => mountedRef.current).then((loaded) => {
+            if (!loaded) return;
+            const roles = rolesFromFields(
+              loaded.columns,
+              shared.input_fields,
+              typeof shared.expected_field === "string" ? shared.expected_field : null,
+            );
+            patchInputs(inputsFromRows(loaded.rows, loaded.columns, "dataset.json", stagedId, roles));
+          });
           break;
         }
       }
