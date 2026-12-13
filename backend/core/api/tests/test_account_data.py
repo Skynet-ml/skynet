@@ -491,6 +491,27 @@ def test_delete_answers_503_and_keeps_the_account_when_the_tree_purge_fails(harn
         assert session.get(JobModel, f"job-{_EMAIL}") is not None
 
 
+def test_delete_refuses_a_personal_access_token_and_keeps_the_account(harness: SimpleNamespace) -> None:
+    """A personal access token cannot delete the account; nothing is removed (SKY-1195).
+
+    Args:
+        harness: The test client and its engine.
+    """
+
+    def token_user(request: Request) -> AuthenticatedUser:
+        """Act as a caller that signed in with a personal access token."""
+        request.state.auth_channel = "api_token"
+        return AuthenticatedUser(username=_EMAIL, role="user", groups=())
+
+    harness.app.dependency_overrides[get_authenticated_user] = token_user
+    resp = harness.client.post("/account/delete")
+    assert resp.status_code == 403
+    assert resp.json()["code"] == "accounts.session_required"
+    with Session(harness.engine) as session:
+        assert session.get(UserModel, _EMAIL) is not None
+        assert session.get(JobModel, f"job-{_EMAIL}") is not None
+
+
 def test_delete_purges_owned_data_and_anonymizes_records(harness: SimpleNamespace) -> None:
     """Deletion removes owned rows, anonymizes financial/telemetry rows, spares others.
 

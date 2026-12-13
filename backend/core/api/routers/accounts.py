@@ -272,9 +272,13 @@ def complete_email_sign_in(
     pending = session.get(EmailVerificationCodeModel, email, with_for_update=True)
     if pending is None:
         raise DomainError(invalid_code, status=400)
-    if as_utc(pending.expires_at) < now or int(pending.attempts) >= VERIFY_CODE_MAX_ATTEMPTS:
+    if as_utc(pending.expires_at) < now:
         session.delete(pending)
         session.commit()
+        raise DomainError(invalid_code, status=400)
+    # A locked row stays until it expires: deleting it would let a resend
+    # start a fresh count (SKY-1195).
+    if int(pending.attempts) >= VERIFY_CODE_MAX_ATTEMPTS:
         raise DomainError(invalid_code, status=400)
     if not verify_password(code.strip(), str(pending.code_hash)):
         pending.attempts = int(pending.attempts) + 1

@@ -292,6 +292,79 @@ def test_wrong_authenticator_codes_use_up_the_email_code(accounts_client: TestCl
     assert (response.status_code, response.json()["code"]) == (400, "accounts.invalid_verification_code")
 
 
+def _end_cooldown(client: TestClient, email: str) -> None:
+    """Move the last send back past the resend cooldown, so a new code goes out.
+
+    Args:
+        client: Test client.
+        email: Address the code went to.
+    """
+    with Session(cast(FastAPI, client.app).state.job_store.engine) as session:
+        row = session.get(EmailVerificationCodeModel, email)
+        assert row is not None
+        row.sent_at = datetime.now(UTC) - timedelta(minutes=2)
+        session.commit()
+
+
+def test_a_new_code_keeps_the_failed_guesses(accounts_client: TestClient, mailbox: Mailbox) -> None:
+    """A resend inside the code lifetime gives no new guesses, so 5 in total lock the email (SKY-1195)."""
+    code = _start(accounts_client, mailbox, "eve@example.com")
+    for _ in range(3):
+        _verify(accounts_client, "eve@example.com", _wrong(code))
+    _end_cooldown(accounts_client, "eve@example.com")
+    code = _start(accounts_client, mailbox, "eve@example.com")
+    for _ in range(2):
+        _verify(accounts_client, "eve@example.com", _wrong(code))
+    _end_cooldown(accounts_client, "eve@example.com")
+    code = _start(accounts_client, mailbox, "eve@example.com")
+
+    response = _verify(accounts_client, "eve@example.com", code)
+    assert (response.status_code, response.json()["code"]) == (400, "accounts.invalid_verification_code")
+    with Session(cast(FastAPI, accounts_client.app).state.job_store.engine) as session:
+        assert session.get(UserModel, "eve@example.com") is None
+
+
+def test_a_verify_on_a_locked_code_keeps_the_lock(accounts_client: TestClient, mailbox: Mailbox) -> None:
+    """A sixth guess leaves the locked row in place, so the next resend still gives no guesses."""
+    code = _start(accounts_client, mailbox, "liz@example.com")
+    for _ in range(5):
+        _verify(accounts_client, "liz@example.com", _wrong(code))
+    sixth = _verify(accounts_client, "liz@example.com", code)
+    assert (sixth.status_code, sixth.json()["code"]) == (400, "accounts.invalid_verification_code")
+    with Session(cast(FastAPI, accounts_client.app).state.job_store.engine) as session:
+        row = session.get(EmailVerificationCodeModel, "liz@example.com")
+        assert row is not None
+        assert row.attempts == 5
+    _end_cooldown(accounts_client, "liz@example.com")
+    code = _start(accounts_client, mailbox, "liz@example.com")
+
+    response = _verify(accounts_client, "liz@example.com", code)
+    assert (response.status_code, response.json()["code"]) == (400, "accounts.invalid_verification_code")
+
+
+def test_a_locked_email_signs_in_again_after_the_lifetime(accounts_client: TestClient, mailbox: Mailbox) -> None:
+    """A resend does not extend a locked code; once its lifetime ends, a new code works."""
+    code = _start(accounts_client, mailbox, "ned@example.com")
+    for _ in range(5):
+        _verify(accounts_client, "ned@example.com", _wrong(code))
+    with Session(cast(FastAPI, accounts_client.app).state.job_store.engine) as session:
+        row = session.get(EmailVerificationCodeModel, "ned@example.com")
+        assert row is not None
+        locked_until = row.expires_at
+    _end_cooldown(accounts_client, "ned@example.com")
+    _start(accounts_client, mailbox, "ned@example.com")
+    with Session(cast(FastAPI, accounts_client.app).state.job_store.engine) as session:
+        row = session.get(EmailVerificationCodeModel, "ned@example.com")
+        assert row is not None
+        assert row.expires_at == locked_until
+        row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        row.sent_at = datetime.now(UTC) - timedelta(minutes=2)
+        session.commit()
+
+    code = _start(accounts_client, mailbox, "ned@example.com")
+    assert _verify(accounts_client, "ned@example.com", code).status_code == 200
+
+
 def test_expired_email_code_is_refused(accounts_client: TestClient, mailbox: Mailbox) -> None:
     """A code past its lifetime no longer signs in."""
     code = _start(accounts_client, mailbox, "old@example.com")

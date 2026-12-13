@@ -59,6 +59,10 @@ def verification_code_on_cooldown(session: Session, email: str) -> bool:
 def issue_verification_code(session: Session, email: str) -> str:
     """Create (or replace) the active sign-in code for an email address.
 
+    A new code for an unexpired row keeps its failed-attempt count, so a resend
+    every cooldown does not give 5 new guesses each time (SKY-1195). A row at
+    the attempt cap also keeps its expiry, so the lock lasts until it ends.
+
     Args:
         session: Open ORM session (caller commits).
         email: Normalized account email.
@@ -70,10 +74,12 @@ def issue_verification_code(session: Session, email: str) -> str:
     now = datetime.now(UTC)
     row = session.get(EmailVerificationCodeModel, email)
     if row is None:
-        row = EmailVerificationCodeModel(email=email)
+        row = EmailVerificationCodeModel(email=email, attempts=0)
         session.add(row)
+    elif _aware(row.expires_at) <= now:
+        row.attempts = 0
     row.code_hash = hash_password(code)
-    row.expires_at = now + VERIFY_CODE_TTL
+    if int(row.attempts) < VERIFY_CODE_MAX_ATTEMPTS:
+        row.expires_at = now + VERIFY_CODE_TTL
     row.sent_at = now
-    row.attempts = 0
     return code
