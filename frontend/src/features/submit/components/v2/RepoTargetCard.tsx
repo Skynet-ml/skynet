@@ -77,6 +77,8 @@ declare global {
       createFolder?: (name: string) => Promise<string | null>;
       /** Tell the Mac app that the user signed out, so it shows its sign-in step at once. */
       signedOut?: () => Promise<void>;
+      /** Open a file inside a picked folder; `reveal` shows it in Finder. False when refused. */
+      openFile?: (folder: string, file: string, reveal: boolean) => Promise<boolean>;
     };
   }
 }

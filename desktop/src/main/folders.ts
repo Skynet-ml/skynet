@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 /**
@@ -100,4 +101,78 @@ export function rememberPickedFolder(
     log("Could not record the picked folder", error);
   }
   return folder;
+}
+
+// A plain click opens a file in its default app. Only these document types
+// open; any other type (a script, an app, a page, a share link) could run code
+// or reach out through its handler, so it is shown in Finder instead.
+const DOCUMENT_EXTS = new Set([
+  "txt", "md", "markdown", "rst", "log", "csv", "tsv", "json", "jsonl", "yaml", "yml", "toml",
+  "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "tif", "tiff", "bmp",
+  "mp3", "wav", "m4a", "mp4", "mov",
+]);
+
+/**
+ * Resolve `file` inside `folder` for the chat's file links. Return its real
+ * path, or null when `folder` is not on the picked-folder list (or below an
+ * entry), the file is missing or not a regular file, or its real path leaves
+ * the folder (through ".." or a link).
+ */
+export function resolvePickedFile(stateDir: string, folder: unknown, file: unknown): string | null {
+  if (typeof folder !== "string" || typeof file !== "string" || !path.isAbsolute(folder) || !file) return null;
+  if (file.includes("\0") || folder.includes("\0")) return null;
+  let picked: string[] = [];
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(path.join(stateDir, PICKED_FOLDERS_FILE), "utf8"));
+    if (Array.isArray(parsed)) picked = parsed.filter((entry): entry is string => typeof entry === "string");
+  } catch {
+    return null;
+  }
+  const inside = (child: string, parent: string) => child === parent || child.startsWith(parent + path.sep);
+  try {
+    const root = fs.realpathSync(folder);
+    if (!picked.some((entry) => inside(root, entry))) return null;
+    const target = fs.realpathSync(file.startsWith("~/") ? path.join(os.homedir(), file.slice(2)) : path.resolve(root, file));
+    return inside(target, root) && fs.statSync(target).isFile() ? target : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a resolved file may open in its default app: a document type, not executable. */
+export function isSafeToOpen(file: string): boolean {
+  const ext = path.extname(file).slice(1).toLowerCase();
+  if (!DOCUMENT_EXTS.has(ext)) return false;
+  try {
+    return (fs.statSync(file).mode & 0o111) === 0;
+  } catch {
+    return false;
+  }
+}
+
+/** The two shell calls that `openPickedFile` makes; Electron's `shell` in the app. */
+export interface FileShell {
+  showItemInFolder(file: string): void;
+  openPath(file: string): Promise<string>;
+}
+
+/**
+ * Open a chat file link in a picked folder. A file that is not safe to open,
+ * or a `reveal` request, only shows in Finder. Return true when it opened or
+ * showed, false when the link is refused or the open fails.
+ */
+export async function openPickedFile(
+  stateDir: string,
+  folder: unknown,
+  file: unknown,
+  reveal: unknown,
+  shell: FileShell,
+): Promise<boolean> {
+  const target = resolvePickedFile(stateDir, folder, file);
+  if (!target) return false;
+  if (reveal === true || !isSafeToOpen(target)) {
+    shell.showItemInFolder(target);
+    return true;
+  }
+  return (await shell.openPath(target)) === "";
 }

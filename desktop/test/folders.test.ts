@@ -5,11 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createFolderIn,
   isAppPageSender,
+  isSafeToOpen,
   isValidFolderName,
   MAX_PICKED_FOLDERS,
+  openPickedFile,
   PICKED_FOLDERS_FILE,
   recordPickedFolder,
   rememberPickedFolder,
+  resolvePickedFile,
   type FolderSender,
 } from "../src/main/folders";
 
@@ -188,5 +191,124 @@ describe("rememberPickedFolder", () => {
     const log = vi.fn();
     expect(rememberPickedFolder(stateDir, created, log)).toBe(created);
     expect(log).toHaveBeenCalledOnce();
+  });
+});
+
+describe("resolvePickedFile", () => {
+  let state: string;
+  let root: string;
+  beforeEach(() => {
+    state = fs.mkdtempSync(path.join(os.tmpdir(), "state-"));
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "repo-")));
+    fs.mkdirSync(path.join(root, "src"));
+    fs.writeFileSync(path.join(root, "src", "app.ts"), "x");
+    fs.writeFileSync(path.join(path.dirname(root), "outside.txt"), "x");
+    recordPickedFolder(state, root);
+  });
+  afterEach(() => {
+    fs.rmSync(state, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(path.join(path.dirname(root), "outside.txt"), { force: true });
+  });
+
+  it("resolves a relative or absolute file in a picked folder", () => {
+    const file = path.join(root, "src", "app.ts");
+    expect(resolvePickedFile(state, root, "src/app.ts")).toBe(file);
+    expect(resolvePickedFile(state, root, file)).toBe(file);
+    expect(resolvePickedFile(state, path.join(root, "src"), "app.ts")).toBe(file);
+  });
+
+  it("refuses a folder the user did not pick, an escape, a link out, a folder and a missing file", () => {
+    fs.symlinkSync(path.join(path.dirname(root), "outside.txt"), path.join(root, "link.txt"));
+    expect(resolvePickedFile(state, path.dirname(root), "outside.txt")).toBeNull();
+    expect(resolvePickedFile(state, root, "../outside.txt")).toBeNull();
+    expect(resolvePickedFile(state, root, "link.txt")).toBeNull();
+    expect(resolvePickedFile(state, root, "src")).toBeNull();
+    expect(resolvePickedFile(state, root, "src/none.ts")).toBeNull();
+    expect(resolvePickedFile(state, "src", "app.ts")).toBeNull();
+    expect(resolvePickedFile(state, root, 1)).toBeNull();
+  });
+
+  it("reads a ~/ path from the home folder and still keeps it inside the picked folder", () => {
+    const home = vi.spyOn(os, "homedir").mockReturnValue(path.dirname(root));
+    try {
+      expect(resolvePickedFile(state, root, `~/${path.basename(root)}/src/app.ts`)).toBe(
+        fs.realpathSync(path.join(root, "src", "app.ts")),
+      );
+      expect(resolvePickedFile(state, root, "~/outside.txt")).toBeNull();
+    } finally {
+      home.mockRestore();
+    }
+  });
+
+  it("refuses an absolute file outside the folder, and a folder that links out", () => {
+    expect(resolvePickedFile(state, root, path.join(path.dirname(root), "outside.txt"))).toBeNull();
+    expect(resolvePickedFile(state, root, "/etc/hosts")).toBeNull();
+    fs.symlinkSync(path.dirname(root), path.join(root, "up"));
+    expect(resolvePickedFile(state, path.join(root, "up"), "outside.txt")).toBeNull();
+  });
+});
+
+describe("isSafeToOpen", () => {
+  it("opens only document types that are not executable", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "open-"));
+    const write = (name: string, mode = 0o644) => {
+      const file = path.join(dir, name);
+      fs.writeFileSync(file, "x", { mode });
+      fs.chmodSync(file, mode);
+      return file;
+    };
+    expect(isSafeToOpen(write("notes.md"))).toBe(true);
+    expect(isSafeToOpen(write("run.command"))).toBe(false);
+    expect(isSafeToOpen(write("Run.SH"))).toBe(false);
+    expect(isSafeToOpen(write("tool", 0o755))).toBe(false);
+    expect(isSafeToOpen(write("chart.PNG"))).toBe(true);
+    expect(isSafeToOpen(write("run.py"))).toBe(false);
+    expect(isSafeToOpen(write("page.html"))).toBe(false);
+    expect(isSafeToOpen(write("share.smbloc"))).toBe(false);
+    expect(isSafeToOpen(write("Makefile"))).toBe(false);
+    expect(isSafeToOpen(write("data.csv", 0o755))).toBe(false);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("openPickedFile", () => {
+  let state: string;
+  let root: string;
+  const calls: string[] = [];
+  const shell = {
+    showItemInFolder: (file: string) => void calls.push(`reveal ${path.basename(file)}`),
+    openPath: async (file: string) => {
+      calls.push(`open ${path.basename(file)}`);
+      return path.basename(file) === "broken.md" ? "no app" : "";
+    },
+  };
+  beforeEach(() => {
+    calls.length = 0;
+    state = fs.mkdtempSync(path.join(os.tmpdir(), "state-"));
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "repo-")));
+    for (const name of ["notes.md", "run.command", "broken.md"]) fs.writeFileSync(path.join(root, name), "x");
+    recordPickedFolder(state, root);
+  });
+  afterEach(() => {
+    fs.rmSync(state, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("opens a document, and only shows it in Finder when asked to", async () => {
+    expect(await openPickedFile(state, root, "notes.md", false, shell)).toBe(true);
+    expect(await openPickedFile(state, root, "notes.md", true, shell)).toBe(true);
+    expect(calls).toEqual(["open notes.md", "reveal notes.md"]);
+  });
+
+  it("only shows a runnable file in Finder, and never opens it", async () => {
+    expect(await openPickedFile(state, root, "run.command", false, shell)).toBe(true);
+    expect(calls).toEqual(["reveal run.command"]);
+  });
+
+  it("refuses a file outside the picked folder and reports a failed open", async () => {
+    expect(await openPickedFile(state, path.dirname(root), "notes.md", false, shell)).toBe(false);
+    expect(calls).toEqual([]);
+    expect(await openPickedFile(state, root, "broken.md", false, shell)).toBe(false);
   });
 });

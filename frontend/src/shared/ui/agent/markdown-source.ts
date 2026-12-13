@@ -390,3 +390,33 @@ export function guessLanguage(code: string): string {
   if (!text) return "";
   return GUESSES.find(([, test]) => test(text))?.[0] ?? "";
 }
+
+/** The host of a remote image the reader may choose to load: https only. Null for anything else. */
+export function remoteImageHost(src: string): string | null {
+  try {
+    const url = new URL(src);
+    return url.protocol === "https:" && url.hostname ? url.hostname : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A six-digit hex color in prose, as Codex marks it: at the start or after a space, then a word end. */
+export const HEX_COLOR = /(^|\s)(#[\da-fA-F]{6})(?!\w)/g;
+
+/** Whether inline code holds only a six-digit hex color, which gets a swatch. */
+export function isHexColor(text: string): boolean {
+  return /^#[\da-fA-F]{6}$/.test(text);
+}
+
+// As in Claude: path segments with at least one "/", a file name with an extension, then an optional
+// ":line", ":line-end" or ":line:column". A leading "/" or "~/" is allowed; a URL has ":" and fails.
+const FILE_PATH =
+  /^((?:~?\/)?(?:[\w@~+%.()[\]-]+\/)+[\w@~+%.()[\]-]*\.\w[\w.-]*)(?::(\d+)(?:-\d+|:\d+)?)?$/;
+
+/** Read inline code as a file path with an optional line, or null when it is not one. */
+export function parseFilePath(text: string): { path: string; line: number | null } | null {
+  const m = FILE_PATH.exec(text);
+  if (!m?.[1]) return null;
+  return { path: m[1], line: m[2] ? Number(m[2]) : null };
+}
