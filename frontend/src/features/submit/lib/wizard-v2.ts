@@ -817,6 +817,8 @@ export interface WizardV2Context {
   optimizerCatalogLoading: boolean;
   /** An i18n key or the exact error text. */
   runBlockedReason: string | null;
+  /** The last agent write tick the form holds (`ScreenNavigator.pulse`). */
+  appliedPulse: number;
   /** The app's last finished check that Skynet can reach the hosted repository (`repoCheckIssue`). */
   repoCheck: RepoCheck | null;
   /**

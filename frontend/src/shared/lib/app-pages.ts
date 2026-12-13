@@ -104,6 +104,16 @@ export const APP_PAGES: readonly AppPage[] = [
   },
 ];
 
+/**
+ * Return the pages that global search lists. The Mac app is the download
+ * target, and its own data has no storage budget (SKY-1187), so Storage shows
+ * there only while a linked Mac works on the web account.
+ */
+export function searchablePages(localMode: boolean, webData: boolean): readonly AppPage[] {
+  if (!localMode) return APP_PAGES;
+  return APP_PAGES.filter((page) => page.id !== "download" && (webData || page.id !== "storage"));
+}
+
 /** Split a localized keyword string into search terms. */
 export function splitKeywords(value: string): string[] {
   return value.split(/[\s,،、，]+/).filter(Boolean);

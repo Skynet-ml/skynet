@@ -437,6 +437,7 @@
     "hosted_link.page_open_app": "{term.appName} uygulamasını aç",
     "hosted_link.page_failed_title": "Bu Mac bağlı değil",
     "hosted_link.linked_unknown_account": "hesabınız",
+    "local.disk_full": "Disk dolu. Mac'inizde yer açın ve tekrar deneyin.",
     "local.not_available": "Bu özellik yalnızca {term.appName} Mac uygulamasında kullanılabilir.",
     "local.folder_not_picked": "{term.appName} yalnızca uygulamada seçtiğiniz bir klasörü okur. Klasörü yeniden seçin.",
     "models.subscription_local_only": "Abonelik modelleri ve yerel CLI önericileri yalnızca {term.appName} Mac uygulamasında çalışır.",

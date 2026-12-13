@@ -437,6 +437,7 @@
     "hosted_link.page_open_app": "{term.appName} öffnen",
     "hosted_link.page_failed_title": "Dieser Mac ist nicht verknüpft",
     "hosted_link.linked_unknown_account": "Ihr Konto",
+    "local.disk_full": "Der Speicher ist voll. Gib Speicherplatz auf deinem Mac frei und versuche es erneut.",
     "local.not_available": "Diese Funktion gibt es nur in der {term.appName}-App für Mac.",
     "local.folder_not_picked": "{term.appName} liest nur einen Ordner, den Sie in der App ausgewählt haben. Wählen Sie den Ordner erneut aus.",
     "models.subscription_local_only": "Abo-Modelle und lokale CLI-Proposer laufen nur in der {term.appName}-App für Mac.",

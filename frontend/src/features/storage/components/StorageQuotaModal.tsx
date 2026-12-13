@@ -9,6 +9,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { formatStorageSize } from "@/shared/lib/formatters";
 import type { StorageUsageResponse } from "@/shared/lib/api";
 import { cn } from "@/shared/lib/utils";
+import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { categoryLabel, categoryMeta } from "../lib/categories";
 import { StackedUsageBar } from "./StackedUsageBar";
 
@@ -26,6 +27,7 @@ interface StorageQuotaModalProps {
  * it. Presentational — the host owns the open state and the usage fetch.
  */
 export function StorageQuotaModal({ open, usage, loading, onClose }: StorageQuotaModalProps) {
+  const { setMode, switchable } = useResourceMode();
   const usedBytes = usage?.used_bytes ?? 0;
   const quotaBytes = usage?.quota_bytes ?? 0;
 
@@ -86,7 +88,16 @@ export function StorageQuotaModal({ open, usage, loading, onClose }: StorageQuot
           </div>
         )}
 
-        <Button asChild onClick={onClose} className="w-full">
+        <Button
+          asChild
+          onClick={() => {
+            // In the Mac app only the web account sends this 409, and /storage
+            // opens there only under the Web pick (SKY-1187).
+            if (switchable) setMode("hosted");
+            onClose();
+          }}
+          className="w-full"
+        >
           <Link href="/storage">{msg("storage.quota.cta.manage")}</Link>
         </Button>
       </DialogContent>

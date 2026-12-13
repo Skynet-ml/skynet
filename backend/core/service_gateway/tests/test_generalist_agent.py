@@ -3009,6 +3009,17 @@ def test_agent_error_payload_plain_error_has_no_code() -> None:
     assert payload == {"error": "RuntimeError: boom"}
 
 
+def test_agent_error_payload_keeps_only_the_provider_text() -> None:
+    """A subscription limit shows the provider's words, not the litellm wrapper."""
+    limit = "You've hit your weekly limit · resets 11pm (America/New_York) · out of usage credits"
+    exc = dspy.utils.exceptions.LMServerError(
+        f"[litellm_proxy/anthropic/claude-opus-5.5] litellm.BadGatewayError: BadGatewayError: "
+        f"Litellm_proxyException - {limit}"
+    )
+    payload = _agent_error_payload(BaseExceptionGroup("unhandled errors in a TaskGroup", [exc]))
+    assert payload == {"error": limit}
+
+
 def test_always_on_catalog_and_lifecycle_tools_are_reachable() -> None:
     """Sample datasets, the engine and optimizer catalogs, and pause/resume/restart need no wizard progress."""
     allowed = tools_for(cast(WizardState, {}))

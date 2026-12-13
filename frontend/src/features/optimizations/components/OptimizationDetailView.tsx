@@ -53,6 +53,7 @@ import { userErrorMessage } from "@/shared/lib/user-error";
 import { formatBytes } from "@/shared/lib/formatters";
 import { TERMS } from "@/shared/lib/terms";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
 import { ACTIVE_STATUSES, TERMINAL_STATUSES } from "@/shared/constants/job-status";
 import { useRunLogStream } from "../hooks/use-run-log-stream";
@@ -985,17 +986,29 @@ export function OptimizationDetailView({
                   completedAt={completedAt}
                   elapsedSeconds={elapsedSeconds}
                 />
-                {showStorageLink && !isPhone && (
-                  <Link
-                    href="/storage"
-                    title={msg("optimization.storage_label")}
-                    dir="ltr"
-                    className="flex items-center gap-1.5 tabular-nums transition-colors hover:text-foreground"
-                  >
-                    <HardDrive className="size-3.5" />
-                    {formatBytes(job.stored_bytes ?? 0)}
-                  </Link>
-                )}
+                {showStorageLink &&
+                  !isPhone &&
+                  // The Mac's own data has no /storage page (SKY-1187), so the size is plain text.
+                  (isLocalMode() ? (
+                    <span
+                      title={msg("optimization.storage_label")}
+                      dir="ltr"
+                      className="flex items-center gap-1.5 tabular-nums"
+                    >
+                      <HardDrive className="size-3.5" />
+                      {formatBytes(job.stored_bytes ?? 0)}
+                    </span>
+                  ) : (
+                    <Link
+                      href="/storage"
+                      title={msg("optimization.storage_label")}
+                      dir="ltr"
+                      className="flex items-center gap-1.5 tabular-nums transition-colors hover:text-foreground"
+                    >
+                      <HardDrive className="size-3.5" />
+                      {formatBytes(job.stored_bytes ?? 0)}
+                    </Link>
+                  ))}
                 <RunCostChip
                   details={job.blackbox_result?.details}
                   budget={job.execution_budget ?? job.terminal_evidence?.execution_budget}

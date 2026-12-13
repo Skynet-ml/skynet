@@ -437,6 +437,7 @@
     "hosted_link.page_open_app": "{term.appName} खोलें",
     "hosted_link.page_failed_title": "यह Mac लिंक नहीं है",
     "hosted_link.linked_unknown_account": "आपका खाता",
+    "local.disk_full": "डिस्क भर गई है। अपने Mac पर जगह खाली करें और फिर से कोशिश करें।",
     "local.not_available": "यह सुविधा केवल {term.appName} Mac ऐप में उपलब्ध है।",
     "local.folder_not_picked": "{term.appName} केवल वही फ़ोल्डर पढ़ता है जिसे आपने ऐप में चुना है। फ़ोल्डर फिर से चुनें।",
     "models.subscription_local_only": "सदस्यता मॉडल और होस्ट CLI प्रस्तावक केवल {term.appName} Mac ऐप में चलते हैं।",

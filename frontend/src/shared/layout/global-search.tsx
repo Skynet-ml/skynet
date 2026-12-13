@@ -21,7 +21,7 @@ import {
   useGeneralistPanelStateOptional,
 } from "@/features/agent-panel";
 import { SETTINGS_TABS, useSettingsModal, visibleSettingsTabs } from "@/features/settings";
-import { APP_PAGES, splitKeywords } from "@/shared/lib/app-pages";
+import { searchablePages, splitKeywords } from "@/shared/lib/app-pages";
 import { fuzzyScoreEntry } from "@/shared/lib/fuzzy-score";
 import { APP_PAGE_ICONS, appPageDescription, appPageKeywords, appPageLabel } from "@/shared/lib/app-pages-ui";
 import { useLocale } from "@/shared/providers";
@@ -31,6 +31,7 @@ import { isLocalMode } from "@/shared/lib/runtime-env";
 import { unlinkHostedAccount, useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { startHostedSignIn } from "@/shared/layout/account-menu";
 import { cn } from "@/shared/lib/utils";
+import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { Spinner } from "@/shared/ui/spinner";
 import {
   Dialog,
@@ -99,13 +100,12 @@ export function GlobalSearch() {
   // Read the Mac app's link again each time the palette opens.
   const account = useLinkedAccount(open);
   const linkState = account === undefined ? undefined : account.linked;
+  const { web } = useResourceMode();
 
   // Built from the same registries the sidebar and Settings rail render from,
   // so new pages and settings tabs become searchable without touching this file.
   const items = React.useMemo<SearchItem[]>(() => {
-    const pages: SearchItem[] = APP_PAGES.filter(
-      (page) => !(isLocalMode() && page.id === "download"),
-    ).map((page) => ({
+    const pages: SearchItem[] = searchablePages(isLocalMode(), web).map((page) => ({
       id: `page-${page.id}`,
       group: "pages",
       label: appPageLabel(page),
@@ -184,7 +184,7 @@ export function GlobalSearch() {
         run: () => router.push(`/chat?chat=${encodeURIComponent(chat.id)}`),
       }));
     return [...chatItems, ...pages, ...actions, ...settings];
-  }, [agentPanel, isAdmin, openTo, router, locale, linkState, chats, serverChats]);
+  }, [agentPanel, isAdmin, openTo, router, locale, linkState, web, chats, serverChats]);
 
   const filteredItems = React.useMemo(() => {
     const trimmed = query.trim();
