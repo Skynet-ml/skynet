@@ -262,7 +262,8 @@ def complete_email_sign_in(
         recovery_code: Recovery code ("" when absent).
         source: Client address of the sign-in request.
         now: Current UTC time.
-        invalid_code: Error code for a missing, wrong, expired or spent code.
+        invalid_code: Error code for a missing, wrong, expired or spent code, or
+            when the address or the email used up its guesses.
         two_factor_required: Error code when the account needs a second factor.
 
     Returns:

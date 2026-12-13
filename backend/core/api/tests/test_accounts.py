@@ -274,7 +274,7 @@ def test_email_code_accepts_a_recovery_code_once(accounts_client: TestClient, ma
 
 
 def test_wrong_email_codes_use_up_the_code(accounts_client: TestClient, mailbox: Mailbox) -> None:
-    """Five wrong codes end the code, so the right code no longer works."""
+    """Five wrong codes lock the client address, so the right code no longer works from it."""
     code = _start(accounts_client, mailbox, "amy@example.com")
     for _ in range(5):
         response = _verify(accounts_client, "amy@example.com", _wrong(code))
