@@ -879,13 +879,13 @@ ipcMain.on("theme:changed", (event, value: unknown) => {
   applyTheme();
 });
 
-/** True when a folder call comes from the local web app page in the app window. */
 /** True when a call comes from the bundled onboarding page in the main frame of the app window. */
 function fromOnboardingPage(event: IpcMainInvokeEvent): boolean {
   const frame = event.senderFrame;
   return win !== null && event.sender === win.webContents && frame === event.sender.mainFrame && frame.url.startsWith("file:");
 }
 
+/** True when a folder call comes from the local web app page in the app window. */
 function fromAppPage(event: IpcMainInvokeEvent): boolean {
   const frame = event.senderFrame;
   return isAppPageSender(
