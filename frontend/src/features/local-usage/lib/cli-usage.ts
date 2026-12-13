@@ -1,5 +1,6 @@
 import type { CliProvider } from "@/features/billing";
 import type { ApiSource } from "@/shared/lib/api-route";
+import type { MessageKey } from "@/shared/lib/messages";
 
 /** One window's totals, as `GET /local/cli-usage` sends them. */
 export interface CliUsageTotals {
@@ -102,8 +103,18 @@ export function usageTabExpands(mode: ApiSource): boolean {
   return mode !== "local";
 }
 
-/** What Codex answered when the user used a limit reset; `error` means no clear answer. */
-export type CodexResetOutcome =
+/**
+ * A CLI account's own limit resets. `can_use` is false while a reset cannot
+ * clear a limit now, for example before Claude reaches a limit.
+ */
+export interface CliResets {
+  left: number;
+  expires_at: string | null;
+  can_use: boolean;
+}
+
+/** What the CLI answered when the user used a limit reset; `error` means no clear answer. */
+export type CliResetOutcome =
   | "reset"
   | "nothingToReset"
   | "noCredit"
@@ -118,6 +129,41 @@ interface CliQuota {
   models?: CliModelLimit[];
   products?: CliProductShare[];
   credits?: CliCredits | null;
+  resets?: CliResets | null;
+}
+
+/** A newer version of the CLI than the installed one. */
+export interface CliUpdate {
+  current: string;
+  latest: string;
+}
+
+/** `idle` means no update ran since the app started. */
+export type CliUpdateStatus = "idle" | "running" | "updated" | "error";
+
+/** The progress of a CLI's update. */
+export interface CliUpdateProgress {
+  status: CliUpdateStatus;
+  /** Bytes the updater downloaded so far; null when the app cannot count them. */
+  bytes: number | null;
+  /** The size of the release download; null when no release file gives it. */
+  total: number | null;
+}
+
+// The backend counts the download once a second.
+export const UPDATE_POLL_MS = 1_000;
+
+/** The downloaded part of an update in 0 to 1, or null when the size or the count is unknown. */
+export function updateFraction(progress: CliUpdateProgress | null): number | null {
+  if (!progress || progress.bytes === null || !progress.total || progress.total <= 0) return null;
+  return Math.max(0, Math.min(1, progress.bytes / progress.total));
+}
+
+/** Format a download size in megabytes, like the Finder does (1 MB = 1,000,000 bytes). */
+export function formatMegabytes(bytes: number, locale: string): string {
+  return new Intl.NumberFormat(locale, { style: "unit", unit: "megabyte", maximumFractionDigits: 0 }).format(
+    bytes / 1_000_000,
+  );
 }
 
 export interface CliUsageEntry {
@@ -126,6 +172,23 @@ export interface CliUsageEntry {
   cap: { reset_at: string; message: string } | null;
   windows: Record<CliUsageWindow, CliUsageTotals>;
   quota: CliQuota;
+  /** Null when the installed CLI is the newest, or the check failed. */
+  update?: CliUpdate | null;
+}
+
+/** The message for each reset outcome; each one takes the CLI's name as `cli`. */
+export const RESET_RESULT_KEYS: Record<CliResetOutcome, MessageKey> = {
+  reset: "localUsage.reset.done",
+  alreadyRedeemed: "localUsage.reset.done",
+  nothingToReset: "localUsage.reset.nothing",
+  noCredit: "localUsage.reset.none",
+  error: "localUsage.reset.failed",
+};
+
+/** The CLI's usable limit resets in the report, or null when it has none to use now. */
+export function usableResets(report: CliUsageReport | null, cli: CliProvider): CliResets | null {
+  const resets = report?.clis.find((item) => item.cli === cli)?.quota.resets;
+  return resets && resets.left > 0 && resets.can_use ? resets : null;
 }
 
 /** The read-only report of the CLI calls the user's Skynet runs made. */

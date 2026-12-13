@@ -347,6 +347,8 @@ def test_route_answers_in_local_mode(engine, state_dir, monkeypatch: pytest.Monk
         "antigravity": {"status": "unavailable", "windows": []},
     }
     monkeypatch.setattr(local_cli_usage_router, "read_cli_quotas", lambda _settings: quotas)
+    updates = {"claude": {"current": "2.1.0", "latest": "2.1.5"}, "codex": None, "antigravity": None}
+    monkeypatch.setattr(local_cli_usage_router, "read_cli_updates", lambda _settings: updates)
     with Session(engine) as session:
         # The route reads the real clock, so this call settles five minutes before now.
         age = _NOW - datetime.now(UTC) + timedelta(minutes=5)
@@ -358,12 +360,14 @@ def test_route_answers_in_local_mode(engine, state_dir, monkeypatch: pytest.Monk
     assert codex["windows"]["5h"]["input_tokens"] == 4
     assert codex["quota"] == quotas["codex"]
     assert _by_cli(response.json())["claude"]["quota"]["status"] == "reconnect"
+    assert codex["update"] is None
+    assert _by_cli(response.json())["claude"]["update"] == {"current": "2.1.0", "latest": "2.1.5"}
 
 
 def test_codex_reset_route_is_404_outside_local_mode(engine, monkeypatch: pytest.MonkeyPatch) -> None:
     """Hosted deployments answer 404 and never start codex."""
     monkeypatch.setattr(settings, "local_mode", False)
-    monkeypatch.setattr(local_cli_usage_router, "use_codex_reset", lambda _settings: pytest.fail("codex ran"))
+    monkeypatch.setattr(local_cli_usage_router, "use_cli_reset", lambda *_a: pytest.fail("codex ran"))
     client = _client(engine)
     assert client.post("/local/cli-usage/codex/reset").status_code == 404
     assert "/local/cli-usage/codex/reset" not in client.app.openapi()["paths"]
@@ -373,11 +377,11 @@ def test_codex_reset_route_gives_the_outcome(engine, monkeypatch: pytest.MonkeyP
     """In local mode the route uses one reset and returns Codex's outcome."""
     monkeypatch.setattr(settings, "local_mode", True)
     calls: list[object] = []
-    monkeypatch.setattr(local_cli_usage_router, "use_codex_reset", lambda s: calls.append(s) or "reset")
+    monkeypatch.setattr(local_cli_usage_router, "use_cli_reset", lambda *args: calls.append(args) or "reset")
     response = _client(engine).post("/local/cli-usage/codex/reset")
     assert response.status_code == 200
     assert response.json() == {"outcome": "reset"}
-    assert len(calls) == 1
+    assert calls == [("codex", settings)]
 
 
 def test_login_route_is_404_outside_local_mode(engine, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -461,3 +465,49 @@ def test_logout_route_needs_a_signed_in_user(engine, monkeypatch: pytest.MonkeyP
     app = FastAPI()
     app.include_router(create_local_cli_usage_router(job_store=SimpleNamespace(engine=engine)))
     assert TestClient(app).post("/local/cli-usage/claude/logout").status_code == 401
+
+
+def test_update_route_is_404_outside_local_mode(engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hosted deployments answer 404 and never update a CLI or report an update."""
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(local_cli_usage_router, "start_update", lambda *_a: pytest.fail("update ran"))
+    monkeypatch.setattr(local_cli_usage_router, "read_update", lambda *_a: pytest.fail("progress read"))
+    client = _client(engine)
+    assert client.post("/local/cli-usage/claude/update").status_code == 404
+    assert client.get("/local/cli-usage/claude/update").status_code == 404
+
+
+def test_update_route_updates_the_named_cli_only(engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In local mode the route updates the named CLI, takes no command, and refuses a CLI it does not know."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    calls: list[tuple[Any, ...]] = []
+    running = {"status": "running", "bytes": None, "total": None}
+    monkeypatch.setattr(local_cli_usage_router, "start_update", lambda *args: calls.append(args) or running)
+    client = _client(engine)
+    response = client.post("/local/cli-usage/codex/update?args=--force", json={"args": ["rm"]})
+    assert response.status_code == 200
+    assert response.json() == running
+    assert client.post("/local/cli-usage/gemini/update").status_code == 422
+    assert calls == [("codex", settings)]
+
+
+def test_update_progress_route_reports_the_named_cli(engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The progress route returns the named CLI's progress and refuses a CLI it does not know."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    progress = {"status": "running", "bytes": 1200, "total": 4800}
+    monkeypatch.setattr(local_cli_usage_router, "read_update", lambda cli: progress if cli == "claude" else None)
+    client = _client(engine)
+    assert client.get("/local/cli-usage/claude/update").json() == progress
+    assert client.get("/local/cli-usage/gemini/update").status_code == 422
+
+
+def test_update_route_needs_a_signed_in_user(engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request with no sign-in is refused, updates no CLI and reads no progress."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(local_cli_usage_router, "start_update", lambda *_a: pytest.fail("update ran"))
+    monkeypatch.setattr(local_cli_usage_router, "read_update", lambda *_a: pytest.fail("progress read"))
+    app = FastAPI()
+    app.include_router(create_local_cli_usage_router(job_store=SimpleNamespace(engine=engine)))
+    client = TestClient(app)
+    assert client.post("/local/cli-usage/claude/update").status_code == 401
+    assert client.get("/local/cli-usage/claude/update").status_code == 401

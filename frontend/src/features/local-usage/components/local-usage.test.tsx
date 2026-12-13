@@ -21,6 +21,7 @@ import {
   signInFrom,
   signInPollActive,
   usageTabExpands,
+  type CliUpdateProgress,
   type CliUsageReport,
   type CliUsageTotals,
 } from "../lib/cli-usage";
@@ -270,7 +271,10 @@ void describe("LocalCliUsageView", () => {
       report: withQuota("claude", {
         status: "ok",
         windows: [{ window: "7d", used_percent: 100, resets_at: "2026-11-12T15:00:00+00:00" }],
-        models: [{ name: "Opus", used_percent: 12, resets_at: null }],
+        models: [
+          { name: "Opus", used_percent: 12, resets_at: null },
+          { name: "Claude and GPT models", used_percent: 0, resets_at: null },
+        ],
         products: [{ name: "Claude Code", percent: 99 }],
         credits: { ...credits, balance: 3 },
       }),
@@ -279,6 +283,12 @@ void describe("LocalCliUsageView", () => {
     assert.match(claude, /Opus/);
     assert.match(claude, /localUsage\.products/);
     assert.match(claude, /Claude Code/);
+    // A product row starts with a mark; a model row of one lab has none.
+    assert.match(claude, /<\/svg>(<\/(span|div)>)*<span class="truncate">Claude Code</);
+    assert.match(claude, /<p class="[^"]*"><span class="truncate">Opus</);
+    // The Claude and GPT group reads "Other models", under a mark split between the two labs.
+    assert.doesNotMatch(claude, /Claude and GPT models/);
+    assert.match(claude, /<title>Claude<\/title>.*<title>OpenAI<\/title>.*<span class="truncate">localUsage\.otherModels</);
     assert.doesNotMatch(claude, /localUsage\.(extras|creditsLeft|reset\.)/);
     const codex = render({
       defaultCli: "codex",
@@ -286,6 +296,7 @@ void describe("LocalCliUsageView", () => {
         status: "ok",
         windows: [{ window: "7d", used_percent: 40, resets_at: null }],
         credits: { balance: 12.5, resets_available: 2, resets_expire_at: "2026-12-01T00:00:00+00:00" },
+        resets: { left: 2, expires_at: "2026-12-01T00:00:00+00:00", can_use: true },
       }),
     });
     assert.doesNotMatch(codex, /localUsage\.products/);
@@ -293,35 +304,58 @@ void describe("LocalCliUsageView", () => {
     assert.match(codex, /localUsage\.creditsLeft/);
     assert.match(codex, />13</);
     assert.match(codex, /localUsage\.reset\.count/);
-    // The note never names an expiry date, even when the CLI reports one.
-    assert.match(codex, /localUsage\.reset\.note/);
+    // The rows carry no hint lines under their labels.
+    assert.doesNotMatch(codex, /localUsage\.(creditsNote|reset\.note)/);
     // Without a reset action, for example in a test or a read-only view, no button shows.
     assert.doesNotMatch(codex, /localUsage\.reset\.use/);
   });
 
   void it("offers the Codex reset as an icon button named for screen readers", () => {
-    const onCodexReset = async () => "reset" as const;
+    const onReset = async () => "reset" as const;
     const html = render({
       defaultCli: "codex",
       report: withQuota("codex", {
         status: "ok",
         windows: [{ window: "7d", used_percent: 100, resets_at: null }],
         credits: { balance: null, resets_available: 1, resets_expire_at: null },
+        resets: { left: 1, expires_at: null, can_use: true },
       }),
-      onCodexReset,
+      onReset,
     });
     assert.match(html, /data-size="icon-sm"[^>]*aria-label="localUsage\.reset\.use"|aria-label="localUsage\.reset\.use"[^>]*data-size="icon-sm"/);
-    assert.match(html, /localUsage\.reset\.note/);
     const none = render({
       defaultCli: "codex",
       report: withQuota("codex", {
         status: "ok",
         windows: [],
         credits: { balance: 4, resets_available: 0, resets_expire_at: null },
+        resets: null,
       }),
-      onCodexReset,
+      onReset,
     });
     assert.doesNotMatch(none, /localUsage\.reset\./);
+  });
+
+  void it("shows Claude's limit resets, with the button only when a reset can clear a limit now", () => {
+    const onReset = async () => "reset" as const;
+    const claude = (can_use: boolean) =>
+      render({
+        report: withQuota("claude", {
+          status: "ok",
+          windows: [{ window: "5h", used_percent: 100, resets_at: null }],
+          resets: { left: 3, expires_at: null, can_use },
+        }),
+        onReset,
+      });
+    const usable = claude(true);
+    assert.match(usable, /localUsage\.extras/);
+    assert.match(usable, /localUsage\.reset\.count/);
+    assert.match(usable, /aria-label="localUsage\.reset\.use"/);
+    // Credits are Codex's own, so Claude shows no balance row.
+    assert.doesNotMatch(usable, /localUsage\.creditsLeft/);
+    const waiting = claude(false);
+    assert.match(waiting, /localUsage\.reset\.count/);
+    assert.doesNotMatch(waiting, /aria-label="localUsage\.reset\.use"/);
   });
 
   void it("shows loading before the first report", () => {
@@ -946,6 +980,68 @@ void describe("LocalCliUsagePanel sign-out", () => {
       assert.match(container.innerHTML, /localUsage\.signedOut/);
       await click("subscription.cli.claude");
       assert.doesNotMatch(container.innerHTML, /localUsage\.signedOut/);
+    });
+  });
+});
+
+void describe("CLI update", () => {
+  const withUpdate: CliUsageReport = {
+    ...report,
+    clis: report.clis.map((entry) =>
+      entry.cli === "claude" ? { ...entry, update: { current: "2.1.0", latest: "2.1.5" } } : entry,
+    ),
+  };
+  const onUpdate = () => Promise.resolve("updated" as const);
+
+  void it("shows the download button only when a newer version exists", () => {
+    assert.match(render({ report: withUpdate, onUpdate }), /aria-label="localUsage\.update"/);
+    assert.doesNotMatch(render({ report, onUpdate }), /aria-label="localUsage\.update"/);
+    assert.doesNotMatch(render({ report: withUpdate }), /aria-label="localUsage\.update"/, "not wired");
+    assert.doesNotMatch(
+      render({ report: withUpdate, onUpdate, defaultCli: "codex" }),
+      /aria-label="localUsage\.update"/,
+      "only the CLI with the update",
+    );
+  });
+
+  void it("updates the shown CLI, and notes a failed update", async () => {
+    const calls: string[] = [];
+    let status: "updated" | "error" = "error";
+    const update = (cli: string) => {
+      calls.push(cli);
+      return Promise.resolve(status);
+    };
+    await inDom(async ({ show, click, container }) => {
+      await show({ report: withUpdate, onUpdate: update });
+      await click("localUsage.update");
+      assert.deepEqual(calls, ["claude"]);
+      assert.match(container.innerHTML, /localUsage\.updateFailed/);
+      status = "updated";
+      await click("localUsage.update");
+      assert.doesNotMatch(container.innerHTML, /localUsage\.updateFailed/);
+    });
+  });
+
+  void it("fills a ring with the download while the update runs", async () => {
+    let finish: (status: "updated") => void = () => {};
+    let report: (progress: CliUpdateProgress) => void = () => {};
+    const update = (_cli: string, onProgress: (progress: CliUpdateProgress) => void) => {
+      report = onProgress;
+      return new Promise<"updated">((resolve) => {
+        finish = resolve;
+      });
+    };
+    const { act } = await import("react");
+    await inDom(async ({ show, click, container }) => {
+      await show({ report: withUpdate, onUpdate: update });
+      await click("localUsage.update");
+      assert.match(container.innerHTML, /aria-label="localUsage\.updating"/, "size not known yet");
+      assert.match(container.innerHTML, /animate-spin/);
+      await act(async () => report({ status: "running", bytes: 120_000_000, total: 300_000_000 }));
+      assert.match(container.innerHTML, /aria-label="localUsage\.updateProgress"/);
+      assert.doesNotMatch(container.innerHTML, /animate-spin/, "a known size fills the ring instead");
+      await act(async () => finish("updated"));
+      assert.doesNotMatch(container.innerHTML, /localUsage\.updat(ing|eProgress)/);
     });
   });
 });

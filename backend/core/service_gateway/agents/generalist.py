@@ -61,7 +61,7 @@ from ...api.model_catalog import agent_model_id, catalog_snapshot
 from ...api.suggest_model import byok_suggest_model, cli_suggest_model
 from ...billing.byok_bridge import BYOK_ALLOWED_MODELS_KEY
 from ...billing.byok_vault import serves_model
-from ...billing.cli_dispatch import NEXT_PROMPT_ROLE, THINKING_LABEL_ROLE
+from ...billing.cli_dispatch import NEXT_PROMPT_ROLE, THINKING_LABEL_ROLE, SubscriptionRateLimitedError
 from ...billing.model_dispatch import BYOK_FUNDS_EXHAUSTED
 from ...brand import APP_NAME
 from ...config import settings
@@ -70,6 +70,7 @@ from ...connectors.saved_secrets import SavedSecretStore
 from ...constants import TOKEN_SOURCE_BYOK
 from ...exceptions import ServiceError
 from ...local.cli_catalog import CliProvider
+from ...local.cli_quota import CLI_BUY_URLS
 from ...local.managed_models import HOSTED_INFERENCE_KEY
 from ...local.picked_folders import folder_refusal, is_picked, record_picked
 from ...models import ModelConfig
@@ -5582,20 +5583,74 @@ _SPENT_FUNDS_PATTERNS = (*_QUOTA_PATTERNS, BYOK_FUNDS_EXHAUSTED, "insufficient c
 PROVIDER_QUOTA_CODE = "provider_quota"
 
 
-def _turn_error_payload(exc: BaseException) -> dict[str, str]:
-    """Build the ``error`` event data for a failed turn.
+USAGE_LIMIT_CODE = "usage_limit"
+# The CLI dispatcher answers a capped subscription CLI with a 429 whose body
+# names this code. The model client keeps that body only as text: JSON, or a
+# Python dict repr with single quotes.
+_RATE_LIMITED_CODE = "subscription.rate_limited"
+_LIMIT_FIELD = r"""['"]{name}['"]\s*:\s*['"]([^'"]+)['"]"""
+_LIMIT_PROVIDER = re.compile(_LIMIT_FIELD.format(name="provider"))
+_LIMIT_RESET_AT = re.compile(_LIMIT_FIELD.format(name="reset_at"))
+
+
+def _usage_limit(exc: BaseException) -> dict[str, str] | None:
+    """Find a subscription CLI's usage limit in the chain that ended a turn.
 
     Args:
         exc: The exception that ended the turn.
 
     Returns:
-        The agent error payload. A spent provider quota or credit gets
-        ``code="provider_quota"``. A capacity failure without
-        another code gets ``code="capacity"``, so the chat counts down and
-        retries.
+        ``{provider, buy_url}`` plus ``reset_at`` when the cap names its
+        reset time, or ``None`` when no CLI cap ended the turn.
+    """
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        leaf = stack.pop()
+        if id(leaf) in seen:
+            continue
+        seen.add(id(leaf))
+        if isinstance(leaf, SubscriptionRateLimitedError):
+            found = {"provider": leaf.provider, "buy_url": CLI_BUY_URLS.get(leaf.provider, "")}
+            if leaf.reset_at is not None:
+                found["reset_at"] = leaf.reset_at.isoformat()
+            return found
+        text = str(leaf)
+        provider = _LIMIT_PROVIDER.search(text) if _RATE_LIMITED_CODE in text else None
+        if provider is not None:
+            found = {"provider": provider.group(1), "buy_url": CLI_BUY_URLS.get(provider.group(1), "")}
+            reset_at = _LIMIT_RESET_AT.search(text)
+            if reset_at is not None:
+                found["reset_at"] = reset_at.group(1)
+            return found
+        if isinstance(leaf, BaseExceptionGroup):
+            stack.extend(leaf.exceptions)
+        stack.extend(linked for linked in (leaf.__cause__, leaf.__context__) if linked is not None)
+    return None
+
+
+def _turn_error_payload(exc: BaseException, model: str | None = None) -> dict[str, str]:
+    """Build the ``error`` event data for a failed turn.
+
+    Args:
+        exc: The exception that ended the turn.
+        model: The turn's model id, which a usage-limit card names.
+
+    Returns:
+        The agent error payload. A subscription CLI's usage limit gets
+        ``code="usage_limit"`` with ``provider``, the page that sells more
+        use (``buy_url``), ``reset_at`` when known, and ``model``. It is checked first: the cap is a 429, but a
+        countdown retry cannot clear it. A spent provider quota or credit
+        gets ``code="provider_quota"``. A capacity failure without another
+        code gets ``code="capacity"``, so the chat counts down and retries.
     """
     payload = _agent_error_payload(exc)
-    if "code" not in payload and _is_spent_quota(exc):
+    limit = _usage_limit(exc) if "code" not in payload else None
+    if limit is not None:
+        payload.update(limit, code=USAGE_LIMIT_CODE)
+        if model:
+            payload["model"] = model
+    elif "code" not in payload and _is_spent_quota(exc):
         payload["code"] = PROVIDER_QUOTA_CODE
     elif "code" not in payload and _is_capacity_error(exc):
         payload["code"] = "capacity"
@@ -5819,7 +5874,7 @@ async def run_generalist_agent(
         yield {"event": "error", "data": {"error": str(exc)}}
     except Exception as exc:
         logger.exception("generalist agent failed")
-        yield {"event": "error", "data": _turn_error_payload(exc)}
+        yield {"event": "error", "data": _turn_error_payload(exc, model_name)}
     finally:
         # A closed stream arrives as GeneratorExit, a cancelled request as
         # CancelledError; either way the loop must not outlive the stream.

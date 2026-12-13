@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ import pytest
 
 from ...config import Settings
 from .. import cli_quota
+from ..cli_probe import read_cli_limits, write_cli_limit
 
 # Shapes from real reads (codex-cli 0.163.0 and Claude's usage endpoint), with synthetic values.
 CODEX_LIMITS = {
@@ -23,7 +25,7 @@ CODEX_LIMITS = {
     "secondary": {"usedPercent": 7.5, "windowDurationMins": 10080, "resetsAt": None},
     "planType": "plus",
 }
-EMPTY = {"models": [], "products": [], "credits": None}
+EMPTY = {"models": [], "products": [], "credits": None, "resets": None}
 CLAUDE_USAGE = {
     "five_hour": {"utilization": 22.0, "resets_at": "2030-01-01T05:00:00+00:00"},
     "seven_day": {"utilization": 130.0, "resets_at": "2030-01-07T00:00:00+00:00"},
@@ -413,6 +415,81 @@ def test_an_unavailable_read_keeps_a_fresh_good_quota(monkeypatch: pytest.Monkey
     assert cli_quota._cached_quota("claude", lambda: {"status": "unavailable", "windows": []}) == good
 
 
+def _restart() -> None:
+    """Empty the memory caches only, as a backend restart does, and keep the disk copy."""
+    cli_quota._cache.clear()
+    cli_quota._last_good.clear()
+
+
+def test_a_restart_keeps_the_last_good_quota_on_disk(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """After a restart, a rate-limited read shows the good quota from the disk copy, with its age."""
+    monkeypatch.setattr(cli_quota, "_last_good_path", tmp_path / cli_quota.LAST_GOOD_FILENAME)
+    wall = [5_000.0]
+    monkeypatch.setattr(cli_quota.time, "time", lambda: wall[0])
+    good = _good_quota("2030-01-01T00:00:00+00:00")
+    cli_quota._cached_quota("claude", lambda: good)
+
+    _restart()
+    wall[0] += 60
+    served = cli_quota._cached_quota("claude", lambda: {"status": "unavailable", "windows": []})
+
+    assert served == good
+    age = cli_quota.quota_age("claude", served)
+    assert age is not None
+    assert 59 < age < 61
+    # The reuse does not write the quota again with a new read time.
+    stored = json.loads((tmp_path / cli_quota.LAST_GOOD_FILENAME).read_text(encoding="utf-8"))
+    assert stored["claude"]["read_at"] == 5_000.0
+
+
+def test_an_old_disk_copy_is_not_shown(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A disk copy older than the age limit gives ``unavailable`` after a restart."""
+    monkeypatch.setattr(cli_quota, "_last_good_path", tmp_path / cli_quota.LAST_GOOD_FILENAME)
+    wall = [5_000.0]
+    monkeypatch.setattr(cli_quota.time, "time", lambda: wall[0])
+    cli_quota._cached_quota("claude", lambda: _good_quota("2030-01-01T00:00:00+00:00"))
+
+    _restart()
+    wall[0] += cli_quota._GOOD_QUOTA_SECONDS + 1
+
+    assert (
+        cli_quota._cached_quota("claude", lambda: {"status": "unavailable", "windows": []})["status"] == "unavailable"
+    )
+
+
+def test_a_reconnect_or_a_clear_drops_the_disk_copy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A ``reconnect`` read drops that CLI's disk entry, and a clear, as on sign-out, deletes the file."""
+    path = tmp_path / cli_quota.LAST_GOOD_FILENAME
+    monkeypatch.setattr(cli_quota, "_last_good_path", path)
+    monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
+    cli_quota._cached_quota("claude", lambda: _good_quota("2030-01-01T00:00:00+00:00"))
+    cli_quota._cached_quota("codex", lambda: _good_quota("2030-01-01T00:00:00+00:00"))
+
+    cli_quota._cached_quota("claude", lambda: {"status": "reconnect", "windows": []})
+    assert set(json.loads(path.read_text(encoding="utf-8"))) == {"codex"}
+
+    cli_quota.clear_quota_cache()
+    assert not path.exists()
+    _restart()
+    assert cli_quota._cached_quota("codex", lambda: {"status": "unavailable", "windows": []})["status"] == "unavailable"
+
+
+def test_read_cli_quotas_keeps_the_disk_copy_in_the_state_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``read_cli_quotas`` puts the disk copy in ``local_state_dir``."""
+    good = _good_quota("2030-01-01T00:00:00+00:00")
+    monkeypatch.setattr(cli_quota, "read_claude_quota", lambda refresh=None: good)
+    monkeypatch.setattr(cli_quota, "read_codex_quota", lambda settings: {"status": "unavailable", "windows": []})
+    monkeypatch.setattr(cli_quota, "read_antigravity_quota", lambda settings: {"status": "unavailable", "windows": []})
+
+    cli_quota.read_cli_quotas(Settings(local_state_dir=str(tmp_path)))
+
+    stored = json.loads((tmp_path / cli_quota.LAST_GOOD_FILENAME).read_text(encoding="utf-8"))
+    assert stored["claude"]["quota"] == good
+    assert set(stored) == {"claude"}
+
+
 def test_a_reset_time_with_no_time_zone_does_not_break_the_check() -> None:
     """A reset time with no time zone counts as not passed, so it does not raise."""
     quota = {"status": "ok", "windows": [{"window": "5h", "used_percent": 1.0, "resets_at": "2020-01-01T00:00:00"}]}
@@ -619,6 +696,7 @@ def test_codex_reads_model_limits_and_credits(tmp_path: Path) -> None:
     assert quota["models"] == [{"name": "GPT Mini", "used_percent": 60.0, "resets_at": "2030-01-01T00:00:00+00:00"}]
     assert quota["credits"] == {"balance": 12.5, "resets_available": 2, "resets_expire_at": "2030-01-01T00:00:00+00:00"}
     assert quota["products"] == []
+    assert quota["resets"] == {"left": 2, "expires_at": "2030-01-01T00:00:00+00:00", "can_use": True}
 
 
 def _fake_codex_reset(directory: Path, answer: dict[str, Any] | None) -> tuple[Settings, Path]:
@@ -685,6 +763,199 @@ def test_codex_reset_drops_the_cached_codex_quota(tmp_path: Path) -> None:
     cli_quota.use_codex_reset(settings)
     assert "codex" not in cli_quota._cache
     assert "claude" in cli_quota._cache
+
+
+# The ``cedar_ember`` block of Claude's usage answer, in the shape Claude Code 2.1.332 reads, with synthetic values.
+CLAUDE_GRANT = {
+    "id": "grant_1",
+    "resets_left": 2,
+    "ends_at": "2030-02-01T00:00:00+00:00",
+    "usable_now": True,
+    "paused": False,
+}
+
+
+def _cedar(**grant: Any) -> dict[str, Any]:
+    """Build a Claude usage answer with one reset grant.
+
+    Args:
+        **grant: Fields that replace those of ``CLAUDE_GRANT``.
+
+    Returns:
+        The usage body.
+    """
+    return {
+        **CLAUDE_USAGE,
+        "cedar_ember": {"eligible": True, "grants": [{**CLAUDE_GRANT, **grant}], "next_grant_id": "grant_1"},
+    }
+
+
+def _claude_org(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sign Claude in with a token and an organization in a temp config dir.
+
+    Args:
+        tmp_path: The test folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    _credentials(tmp_path, monkeypatch, {"accessToken": "tok", "expiresAt": None})
+    (tmp_path / ".claude.json").write_text(
+        json.dumps({"oauthAccount": {"organizationUuid": "org-1", "emailAddress": "a@example.com"}}),
+        encoding="utf-8",
+    )
+
+
+def _post(status: int, body: Any, seen: list[dict[str, Any]]):
+    """Build a fake ``httpx.post`` that answers ``status`` and ``body``.
+
+    Args:
+        status: The HTTP status.
+        body: The JSON body.
+        seen: A list that collects each call's arguments.
+
+    Returns:
+        The fake POST function.
+    """
+
+    def post(url: str, **kwargs: Any) -> httpx.Response:
+        """Record the call and answer."""
+        seen.append({"url": url, **kwargs})
+        return httpx.Response(status, json=body, request=httpx.Request("POST", url))
+
+    return post
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (_cedar(), {"left": 2, "expires_at": "2030-02-01T00:00:00+00:00", "can_use": True}),
+        (_cedar(usable_now=False), {"left": 2, "expires_at": "2030-02-01T00:00:00+00:00", "can_use": False}),
+        (_cedar(resets_left=0), None),
+        (_cedar(paused=True), None),
+        (_cedar(ends_at="2020-01-01T00:00:00+00:00"), None),
+        ({**_cedar(), "cedar_ember": {"eligible": False, "grants": [CLAUDE_GRANT]}}, None),
+        (CLAUDE_USAGE, None),
+    ],
+    ids=["usable", "not-usable-now", "none-left", "paused", "ended", "not-eligible", "no-block"],
+)
+def test_claude_reads_its_limit_resets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: dict[str, Any], expected: dict[str, Any] | None
+) -> None:
+    """Claude's resets count only grants with a reset left that are not paused or ended."""
+    _credentials(tmp_path, monkeypatch, {"accessToken": "tok", "expiresAt": None})
+    assert cli_quota.read_claude_quota(http_get=_http(200, body))["resets"] == expected
+
+
+@pytest.mark.parametrize("next_grant_id", [["grant_1"], {"id": "grant_1"}, 7])
+def test_claude_grants_ignore_a_next_grant_id_of_another_type(next_grant_id: object) -> None:
+    """A next grant id that is not a string reads as a missing one, not an error."""
+    body, missing = _cedar(), _cedar()
+    body["cedar_ember"]["next_grant_id"] = next_grant_id
+    del missing["cedar_ember"]["next_grant_id"]
+    assert cli_quota._claude_grants(body)[2] == cli_quota._claude_grants(missing)[2]
+
+
+@pytest.mark.parametrize(
+    ("result", "outcome"),
+    [
+        ("reset", "reset"),
+        ("not_limited", "nothingToReset"),
+        ("already_used", "alreadyRedeemed"),
+        ("cooldown", "error"),
+        (None, "error"),
+    ],
+)
+def test_claude_reset_claims_the_next_grant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result: str | None, outcome: str
+) -> None:
+    """The reset posts the grant Claude names as next, with a new request id, and maps Claude's result."""
+    _claude_org(tmp_path, monkeypatch)
+    seen: list[dict[str, Any]] = []
+    got = cli_quota.use_claude_reset(http_get=_http(200, _cedar()), http_post=_post(200, {"result": result}, seen))
+    assert got == outcome
+    assert len(seen) == 1
+    assert seen[0]["url"] == "https://api.anthropic.com/api/organizations/org-1/reset_rate_limits"
+    assert seen[0]["headers"]["Authorization"] == "Bearer tok"
+    assert seen[0]["headers"]["anthropic-beta"] == "oauth-2025-04-20"
+    assert seen[0]["json"]["program"] == "cedar_ember"
+    assert seen[0]["json"]["grant_id"] == "grant_1"
+    assert len(seen[0]["json"]["request_id"]) == 36
+
+
+@pytest.mark.parametrize(
+    "body",
+    [_cedar(resets_left=0), {"cedar_ember": {"eligible": True, "grants": [{**CLAUDE_GRANT, "usable_now": False}]}}],
+    ids=["none-left", "none-usable"],
+)
+def test_claude_reset_without_a_usable_grant_sends_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: dict[str, Any]
+) -> None:
+    """With no grant to claim the reset gives ``noCredit`` and posts nothing."""
+    _claude_org(tmp_path, monkeypatch)
+    seen: list[dict[str, Any]] = []
+    assert cli_quota.use_claude_reset(http_get=_http(200, body), http_post=_post(200, {}, seen)) == "noCredit"
+    assert seen == []
+
+
+@pytest.mark.parametrize("grant_id", ["Bad/ID", "x" * 41])
+def test_claude_reset_refuses_a_grant_id_of_another_shape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grant_id: str
+) -> None:
+    """A grant id outside Claude Code's own shape never goes into the claim."""
+    _claude_org(tmp_path, monkeypatch)
+    body = {"cedar_ember": {"eligible": True, "grants": [{**CLAUDE_GRANT, "id": grant_id}], "next_grant_id": grant_id}}
+    seen: list[dict[str, Any]] = []
+    assert cli_quota.use_claude_reset(http_get=_http(200, body), http_post=_post(200, {}, seen)) == "error"
+    assert seen == []
+
+
+def test_claude_reset_without_an_organization_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the account's organization the claim has no address, so nothing is sent."""
+    _credentials(tmp_path, monkeypatch, {"accessToken": "tok", "expiresAt": None})
+    seen: list[dict[str, Any]] = []
+    assert cli_quota.use_claude_reset(http_get=_http(200, _cedar()), http_post=_post(200, {}, seen)) == "error"
+    assert seen == []
+
+
+@pytest.mark.parametrize("status", [401, 429, 500])
+def test_claude_reset_refused_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    """A refused claim gives ``error``."""
+    _claude_org(tmp_path, monkeypatch)
+    post = _post(status, {"result": "reset"}, [])
+    assert cli_quota.use_claude_reset(http_get=_http(200, _cedar()), http_post=post) == "error"
+
+
+def test_claude_reset_drops_the_cached_claude_quota(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """After a claim the next read asks Claude again."""
+    _claude_org(tmp_path, monkeypatch)
+    cli_quota._cache["claude"] = (time.monotonic(), {"status": "ok"})
+    cli_quota._cache["codex"] = (time.monotonic(), {"status": "ok"})
+    cli_quota.use_claude_reset(http_get=_http(200, _cedar()), http_post=_post(200, {"result": "reset"}, []))
+    assert "claude" not in cli_quota._cache
+    assert "codex" in cli_quota._cache
+
+
+def test_cli_reset_sends_each_cli_to_its_own_reset(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claude and Codex use their own resets; Antigravity has none this module can use."""
+    monkeypatch.setattr(cli_quota, "use_claude_reset", lambda: "reset")
+    monkeypatch.setattr(cli_quota, "use_codex_reset", lambda settings: "noCredit")
+    assert cli_quota.use_cli_reset("claude", Settings()) == "reset"
+    assert cli_quota.use_cli_reset("codex", Settings()) == "noCredit"
+    assert cli_quota.use_cli_reset("antigravity", Settings()) == "error"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "cleared"), [("reset", True), ("alreadyRedeemed", True), ("nothingToReset", False)]
+)
+def test_cli_reset_ends_the_saved_cap_only_after_a_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str, cleared: bool
+) -> None:
+    """A used or already used reset ends the saved cap, so the retried turn runs on that CLI."""
+    settings = Settings(local_state_dir=str(tmp_path))
+    write_cli_limit(settings, "claude", datetime(2030, 1, 1, tzinfo=UTC), "capped")
+    monkeypatch.setattr(cli_quota, "use_claude_reset", lambda: outcome)
+    assert cli_quota.use_cli_reset("claude", settings) == outcome
+    reset_at = datetime.fromisoformat(read_cli_limits(settings)["claude"]["reset_at"])
+    assert (reset_at <= datetime.now(UTC)) is cleared
 
 
 # The real ``agy usage`` output (agy 1.5.25): group, window, percent left, reset.

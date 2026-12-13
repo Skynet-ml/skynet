@@ -39,8 +39,9 @@ from core.billing.tests.test_cli_runners import (
     requests,
     waiting_for,
 )
-from core.local.cli_catalog import CLI_MODELS
-from core.local.cli_probe import read_cli_limits
+from core.local import cli_quota
+from core.local.cli_catalog import CLI_MODELS, CliProvider
+from core.local.cli_probe import read_cli_limits, write_cli_limit
 from core.storage.models import Base, BillingCustomerModel
 
 MODEL = "anthropic/claude-haiku-5.5"
@@ -1304,3 +1305,17 @@ def test_a_call_above_the_room_runs_when_the_runtime_keeps_cents(database: Engin
     assert value == "hi"
     assert ran == [True]
     assert service.get(budget.id, "alice").limit_spent_cents == 70
+
+
+@pytest.mark.parametrize("cli", ["claude", "codex"])
+def test_a_used_reset_lets_the_dispatcher_run_the_capped_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cli: CliProvider
+) -> None:
+    """The limit card's Reset ends the saved cap, so its retried turn runs on that CLI (SKY-1190)."""
+    settings = config.Settings(local_state_dir=str(tmp_path))
+    write_cli_limit(settings, cli, datetime(2030, 1, 1, tzinfo=UTC), "capped")
+    assert cli_dispatch._future_reset(settings, cli) is not None
+    monkeypatch.setattr(cli_quota, "use_claude_reset", lambda: "reset")
+    monkeypatch.setattr(cli_quota, "use_codex_reset", lambda _settings: "reset")
+    assert cli_quota.use_cli_reset(cli, settings) == "reset"
+    assert cli_dispatch._future_reset(settings, cli) is None

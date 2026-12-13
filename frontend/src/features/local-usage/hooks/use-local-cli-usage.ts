@@ -8,8 +8,11 @@ import type {
   CliLoginResult,
   CliLogoutStatus,
   CliUsageReport,
-  CodexResetOutcome,
+  CliResetOutcome,
+  CliUpdateProgress,
+  CliUpdateStatus,
 } from "../lib/cli-usage";
+import { UPDATE_POLL_MS } from "../lib/cli-usage";
 
 // The backend caches each CLI read for 30 s, so a faster poll only reads the cache.
 const CLI_USAGE_POLL_MS = 30_000;
@@ -26,13 +29,13 @@ async function fetchCliUsage(): Promise<CliUsageReport> {
   return (await res.json()) as CliUsageReport;
 }
 
-/** Use one of the user's free Codex limit resets. */
-export async function postCodexReset(): Promise<CodexResetOutcome> {
-  const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage/codex/reset`, {
+/** Use one of the user's free limit resets of `cli`. */
+export async function postCliReset(cli: CliProvider): Promise<CliResetOutcome> {
+  const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage/${cli}/reset`, {
     method: "POST",
   });
   if (!res.ok) return "error";
-  const body = (await res.json()) as { outcome?: CodexResetOutcome };
+  const body = (await res.json()) as { outcome?: CliResetOutcome };
   return body.outcome ?? "error";
 }
 
@@ -53,6 +56,33 @@ export async function postCliLogout(cli: CliProvider): Promise<CliLogoutStatus> 
   if (!res.ok) return "error";
   const body = (await res.json()) as { status?: CliLogoutStatus };
   return body.status ?? "error";
+}
+
+const UPDATE_FAILED: CliUpdateProgress = { status: "error", bytes: null, total: null };
+
+async function sendCliUpdate(cli: CliProvider, method: "POST" | "GET"): Promise<CliUpdateProgress> {
+  const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage/${cli}/update`, { method });
+  if (!res.ok) return UPDATE_FAILED;
+  const body = (await res.json()) as Partial<CliUpdateProgress>;
+  return { status: body.status ?? "error", bytes: body.bytes ?? null, total: body.total ?? null };
+}
+
+/**
+ * Install the newest version of the CLI with its own updater, and report its
+ * download as it runs. The backend runs the update; this polls its progress
+ * once a second until it ends.
+ */
+export async function runCliUpdate(
+  cli: CliProvider,
+  onProgress: (progress: CliUpdateProgress) => void,
+): Promise<CliUpdateStatus> {
+  let progress = await sendCliUpdate(cli, "POST");
+  while (progress.status === "running") {
+    onProgress(progress);
+    await new Promise((resolve) => window.setTimeout(resolve, UPDATE_POLL_MS));
+    progress = await sendCliUpdate(cli, "GET").catch(() => UPDATE_FAILED);
+  }
+  return progress.status;
 }
 
 /**

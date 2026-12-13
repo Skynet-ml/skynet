@@ -7,7 +7,11 @@ windows, and Antigravity for each of its model groups. This is the whole account
   ``~/.claude/.credentials.json`` or, on macOS, the Keychain item for the
   user's account (another item with the same service can hold only MCP
   sign-ins), and asks Claude's usage endpoint, the same source that
-  Claude's ``/usage`` reads.
+  Claude's ``/usage`` reads. With ``cedar_ember=1`` the same answer also
+  carries the account's limit resets (``cedar_ember``), the block Claude
+  Code reads for its own reset offer. :func:`use_claude_reset` claims one
+  with ``POST /api/organizations/{org}/reset_rate_limits``, only when the
+  user asks for it.
   An expired sign-in makes the module run ``claude -p /cost`` once. That
   local command starts no model turn, and Claude Code refreshes and stores
   its own token. Skynet never sends or writes the refresh token. When the
@@ -19,7 +23,9 @@ windows, and Antigravity for each of its model groups. This is the whole account
   :func:`.cli_probe.antigravity_home`). It prints one tab-separated row for
   each model group and window: group, window label, percent remaining, reset
   time. The first group gives the windows; each other group shows as a model
-  limit with its tightest window, like Codex's per-model limits.
+  limit with its tightest window, like Codex's per-model limits. Antigravity
+  has limit resets too, but ``agy usage`` does not show them and only its
+  interactive screen claims one, so this module reads and uses none.
 
 No read starts a model turn, so no read uses the subscription. The
 token never leaves this module and never goes into a log or an answer.
@@ -29,6 +35,7 @@ sees which subscription the bars belong to.
 
 from __future__ import annotations
 
+import contextlib
 import getpass
 import json
 import os
@@ -48,10 +55,37 @@ from typing import Any
 import httpx
 
 from ..config import Settings
-from .cli_probe import CLI_IDS, antigravity_home, antigravity_signed_out, cli_binary, cli_env
+from .cli_probe import (
+    CLI_IDS,
+    antigravity_home,
+    antigravity_signed_out,
+    cli_binary,
+    cli_env,
+    read_cli_limits,
+    write_cli_limit,
+)
 
-CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+# ``cedar_ember=1`` adds the limit-reset block; Claude Code 2.1.332 reads it the same way.
+CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1"
+CLAUDE_RESET_URL = "https://api.anthropic.com/api/organizations/{org}/reset_rate_limits"
+_CLAUDE_OAUTH_BETA = "oauth-2025-04-20"
+_CLAUDE_RESET_PROGRAM = "cedar_ember"
+# Claude Code refuses to send a grant id outside this shape, and so does this module.
+_CLAUDE_GRANT_ID = re.compile(r"[a-z0-9_-]{1,40}")
+_CLAUDE_RESET_TIMEOUT_SECONDS = 25.0
+_CLAUDE_RESET_OUTCOMES = {"reset": "reset", "not_limited": "nothingToReset", "already_used": "alreadyRedeemed"}
 _CLAUDE_KEYCHAIN_SERVICE = "Claude Code-credentials"
+# The page where each CLI's own limit message sends the user to buy more use:
+# Claude Code 2.1.332 links ``settings/usage?from=cc_cli_limit_message``; Codex
+# 0.177.3 says "Visit https://chatgpt.com/settings/usage to purchase more
+# credits"; agy 1.5.25 says "Upgrade to a Google AI plan for higher usage limits"
+# and keeps ``https://one.google.com/ai`` next to it. agy's quota answer has an
+# ``upgrade_subscription_uri``, but ``agy usage`` does not print it.
+CLI_BUY_URLS = {
+    "claude": "https://claude.ai/settings/usage?from=cc_cli_limit_message",
+    "codex": "https://chatgpt.com/settings/usage",
+    "antigravity": "https://one.google.com/ai",
+}
 _CLAUDE_WINDOWS = (("5h", "five_hour"), ("7d", "seven_day"))
 _CODEX_WINDOWS = {300: "5h", 10080: "7d"}
 _ANTIGRAVITY_WINDOWS = {"Five Hour Limit Remaining": "5h", "Weekly Limit Remaining": "7d"}
@@ -80,6 +114,15 @@ _cache_generation = 0
 # takes its cached answer instead of starting another CLI process.
 _read_locks: dict[str, threading.Lock] = {cli: threading.Lock() for cli in CLI_IDS}
 _last_refresh: dict[str, float] = {}
+# A copy of ``_last_good`` on disk, with wall-clock read times. A backend
+# restart (an app relaunch, or a ``--reload`` in development) empties the
+# memory copy, and Claude's usage endpoint often answers 429 right after,
+# so without this file the panel shows an error instead of the last numbers.
+LAST_GOOD_FILENAME = "cli_quota_last_good.json"
+# Set from ``local_state_dir`` on each :func:`read_cli_quotas` call, so the
+# clear helpers, which take no settings, drop the disk copy too.
+_last_good_path: Path | None = None
+_last_good_file_lock = threading.Lock()
 
 
 def _quota(
@@ -90,8 +133,9 @@ def _quota(
     models: list[dict[str, Any]] | None = None,
     products: list[dict[str, Any]] | None = None,
     credits: dict[str, Any] | None = None,
+    resets: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build one CLI's quota document. Both CLIs fill the same shape.
+    """Build one CLI's quota document. Every CLI fills the same shape.
 
     Args:
         status: ``ok``, ``reconnect`` (run the CLI to refresh its sign-in) or
@@ -102,9 +146,11 @@ def _quota(
             only some models.
         products: ``{name, percent}``: the share of this week's use in each product.
         credits: Codex's credit balance and limit resets (see :func:`_credits`), or ``None``.
+        resets: The CLI's own limit resets (see :func:`_resets`), or ``None``
+            when the CLI has none or this module cannot read them.
 
     Returns:
-        ``{status, windows, account, models, products, credits}``.
+        ``{status, windows, account, models, products, credits, resets}``.
     """
     return {
         "status": status,
@@ -113,7 +159,25 @@ def _quota(
         "models": models or [],
         "products": products or [],
         "credits": credits,
+        "resets": resets,
     }
+
+
+def _resets(left: int, expires_at: str | None, can_use: bool) -> dict[str, Any] | None:
+    """Build a limit-resets entry, or ``None`` when the account has no reset left.
+
+    Args:
+        left: How many resets the account can still use.
+        expires_at: The ISO UTC time the next reset expires, or ``None``.
+        can_use: Whether a reset can clear a limit now. A reset can be
+            unusable while no limit is reached, or in a cool-down.
+
+    Returns:
+        ``{left, expires_at, can_use}`` or ``None``.
+    """
+    if left <= 0:
+        return None
+    return {"left": left, "expires_at": expires_at, "can_use": can_use}
 
 
 def _number(value: Any) -> float | None:
@@ -203,11 +267,11 @@ def _account(email: Any, plan: Any) -> dict[str, str | None] | None:
     return {"email": email, "plan": plan if isinstance(plan, str) and plan else None}
 
 
-def claude_account() -> dict[str, str | None] | None:
-    """Read the account that Claude Code is signed in as, from its config file.
+def _claude_oauth_account() -> dict[str, Any] | None:
+    """Read Claude Code's ``oauthAccount`` object from its config file.
 
     Returns:
-        ``{email, plan}``, or ``None`` when the file has no account.
+        The object, or ``None`` when the file has no account.
     """
     config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
     path = Path(config_dir) / ".claude.json" if config_dir else Path.home() / ".claude.json"
@@ -215,7 +279,17 @@ def claude_account() -> dict[str, str | None] | None:
         account = json.loads(path.read_text(encoding="utf-8")).get("oauthAccount")
     except (OSError, ValueError, AttributeError):
         return None
-    if not isinstance(account, dict):
+    return account if isinstance(account, dict) else None
+
+
+def claude_account() -> dict[str, str | None] | None:
+    """Read the account that Claude Code is signed in as, from its config file.
+
+    Returns:
+        ``{email, plan}``, or ``None`` when the file has no account.
+    """
+    account = _claude_oauth_account()
+    if account is None:
         return None
     return _account(account.get("emailAddress"), account.get("planDisplayName"))
 
@@ -361,6 +435,61 @@ def read_claude_quota(
     return quota
 
 
+def _claude_token() -> str | None:
+    """Return Claude Code's stored access token while it is still valid.
+
+    Returns:
+        The token, or ``None`` when there is no sign-in or it expired.
+    """
+    oauth = _claude_credentials()
+    if oauth is None:
+        return None
+    expires_at = oauth.get("expiresAt")
+    if isinstance(expires_at, int | float) and expires_at / 1000 <= time.time():
+        return None
+    return oauth["accessToken"]
+
+
+def _claude_headers(token: str) -> dict[str, str]:
+    """Build the headers for Claude's OAuth endpoints.
+
+    Args:
+        token: The access token.
+
+    Returns:
+        The headers.
+    """
+    return {"Authorization": f"Bearer {token}", "anthropic-beta": _CLAUDE_OAUTH_BETA}
+
+
+def _claude_usage_body(http_get: Callable[..., httpx.Response]) -> tuple[str, Any, dict[str, Any] | None]:
+    """Ask Claude's usage endpoint once, with the stored sign-in.
+
+    Args:
+        http_get: The HTTP GET function.
+
+    Returns:
+        The status (``ok``, ``reconnect`` or ``unavailable``), the JSON body
+        (``None`` unless ``ok``), and the stored ``claudeAiOauth`` object.
+    """
+    oauth = _claude_credentials()
+    token = _claude_token() if oauth is not None else None
+    if oauth is None or token is None:
+        return "reconnect", None, oauth
+    try:
+        response = http_get(CLAUDE_USAGE_URL, headers=_claude_headers(token), timeout=_TIMEOUT_SECONDS)
+    except httpx.HTTPError:
+        return "unavailable", None, oauth
+    if response.status_code in (401, 403):
+        return "reconnect", None, oauth
+    if response.status_code != 200:
+        return "unavailable", None, oauth
+    try:
+        return "ok", response.json(), oauth
+    except ValueError:
+        return "unavailable", None, oauth
+
+
 def _read_claude_once(http_get: Callable[..., httpx.Response]) -> dict[str, Any]:
     """Read Claude Code's used percent once, with the stored sign-in.
 
@@ -370,28 +499,9 @@ def _read_claude_once(http_get: Callable[..., httpx.Response]) -> dict[str, Any]
     Returns:
         The quota document.
     """
-    oauth = _claude_credentials()
-    if oauth is None:
-        return _quota("reconnect")
-    expires_at = oauth.get("expiresAt")
-    if isinstance(expires_at, int | float) and expires_at / 1000 <= time.time():
-        return _quota("reconnect")
-    try:
-        response = http_get(
-            CLAUDE_USAGE_URL,
-            headers={"Authorization": f"Bearer {oauth['accessToken']}", "anthropic-beta": "oauth-2025-04-20"},
-            timeout=_TIMEOUT_SECONDS,
-        )
-    except httpx.HTTPError:
-        return _quota("unavailable")
-    if response.status_code in (401, 403):
-        return _quota("reconnect")
-    if response.status_code != 200:
-        return _quota("unavailable")
-    try:
-        body = response.json()
-    except ValueError:
-        return _quota("unavailable")
+    status, body, oauth = _claude_usage_body(http_get)
+    if status != "ok" or oauth is None:
+        return _quota(status)
     windows = []
     for window, key in _CLAUDE_WINDOWS:
         entry = body.get(key) if isinstance(body, dict) else None
@@ -401,8 +511,159 @@ def _read_claude_once(http_get: Callable[..., httpx.Response]) -> dict[str, Any]
             if item is not None:
                 windows.append(item)
     quota = _quota("ok", windows, **(_claude_extras(body) if isinstance(body, dict) else {}))
+    quota["resets"] = _claude_resets(body)
     quota["tier"] = oauth.get("rateLimitTier")
     return quota
+
+
+def _claude_grants(body: Any) -> tuple[dict[str, Any] | None, list[dict[str, Any]], str | None]:
+    """Read the reset grants from Claude's usage answer.
+
+    Args:
+        body: The usage endpoint's JSON body.
+
+    Returns:
+        The ``cedar_ember`` block (``None`` when the account is not
+        eligible), the grants that still hold a reset, and the id of the
+        grant to claim next. Claude Code counts a grant only when it has a
+        reset left, is not paused and has not ended.
+    """
+    block = body.get(_CLAUDE_RESET_PROGRAM) if isinstance(body, dict) else None
+    if not isinstance(block, dict) or block.get("eligible") is not True:
+        return None, [], None
+    now = datetime.now(UTC)
+    grants = []
+    for grant in block.get("grants") or []:
+        if not isinstance(grant, dict) or not isinstance(grant.get("id"), str):
+            continue
+        left = grant.get("resets_left")
+        if not isinstance(left, int) or isinstance(left, bool) or left <= 0 or grant.get("paused") is True:
+            continue
+        ends_at = grant.get("ends_at")
+        try:
+            if isinstance(ends_at, str) and datetime.fromisoformat(ends_at) <= now:
+                continue
+        except (ValueError, TypeError):
+            pass
+        grants.append(grant)
+    ids = {grant["id"] for grant in grants}
+    # Claude refuses a claim on any grant but the next one (reason ``not_next_grant``).
+    next_id = block.get("next_grant_id")
+    next_id = next_id if isinstance(next_id, str) and next_id in ids else None
+    if next_id is None:
+        next_id = next((grant["id"] for grant in grants if grant.get("usable_now") is True), None)
+    return block, grants, next_id
+
+
+def _claude_resets(body: Any) -> dict[str, Any] | None:
+    """Build Claude's limit-resets entry from its usage answer.
+
+    Args:
+        body: The usage endpoint's JSON body.
+
+    Returns:
+        The entry from :func:`_resets`, or ``None``.
+    """
+    _, grants, next_id = _claude_grants(body)
+    grant = next((grant for grant in grants if grant["id"] == next_id), grants[0] if grants else None)
+    if grant is None:
+        return None
+    ends_at = grant.get("ends_at")
+    return _resets(
+        sum(grant["resets_left"] for grant in grants),
+        ends_at if isinstance(ends_at, str) else None,
+        next_id is not None and grant.get("usable_now") is True,
+    )
+
+
+def use_claude_reset(
+    *,
+    http_get: Callable[..., httpx.Response] = httpx.get,
+    http_post: Callable[..., httpx.Response] = httpx.post,
+) -> str:
+    """Use one of the Claude account's limit resets.
+
+    The module reads the grants again first, so it claims the grant that
+    Claude names as the next one now, and never a stale one.
+
+    Args:
+        http_get: The HTTP GET function; tests replace it.
+        http_post: The HTTP POST function; tests replace it.
+
+    Returns:
+        ``reset``, ``nothingToReset`` (no limit needs a reset; the reset is
+        kept), ``noCredit`` (no usable reset), ``alreadyRedeemed``, or
+        ``error`` when Claude gave no clear answer.
+    """
+    status, body, _ = _claude_usage_body(http_get)
+    if status != "ok":
+        return "error"
+    _, _, grant_id = _claude_grants(body)
+    account = _claude_oauth_account()
+    org = account.get("organizationUuid") if account else None
+    token = _claude_token()
+    if grant_id is None:
+        return "noCredit"
+    if not isinstance(org, str) or not org or token is None or not _CLAUDE_GRANT_ID.fullmatch(grant_id):
+        return "error"
+    try:
+        response = http_post(
+            CLAUDE_RESET_URL.format(org=org),
+            headers={**_claude_headers(token), "Content-Type": "application/json"},
+            json={"program": _CLAUDE_RESET_PROGRAM, "grant_id": grant_id, "request_id": str(uuid.uuid4())},
+            timeout=_CLAUDE_RESET_TIMEOUT_SECONDS,
+        )
+    except httpx.HTTPError:
+        return "error"
+    finally:
+        _forget_quota("claude")
+    if response.status_code != 200:
+        return "error"
+    try:
+        result = response.json().get("result")
+    except (ValueError, AttributeError):
+        return "error"
+    return _CLAUDE_RESET_OUTCOMES.get(result, "error") if isinstance(result, str) else "error"
+
+
+def use_cli_reset(cli: str, settings: Settings) -> str:
+    """Use one of a CLI account's own limit resets.
+
+    Args:
+        cli: The CLI id.
+        settings: Application settings.
+
+    Returns:
+        The outcome from :func:`use_claude_reset` or :func:`use_codex_reset`,
+        or ``error`` for a CLI whose resets this module cannot use.
+    """
+    if cli == "claude":
+        outcome = use_claude_reset()
+    elif cli == "codex":
+        outcome = use_codex_reset(settings)
+    else:
+        return "error"
+    if outcome in ("reset", "alreadyRedeemed") and cli in read_cli_limits(settings):
+        # The dispatcher skips a CLI until its saved cap ends; a cap that ends
+        # now lets the retried turn run on the refilled limits. An
+        # ``alreadyRedeemed`` reset also refilled them, so the card retries.
+        with contextlib.suppress(OSError, ValueError):
+            write_cli_limit(settings, cli, datetime.now(UTC), "")  # type: ignore[arg-type]
+    return outcome
+
+
+def _forget_quota(cli: str) -> None:
+    """Drop one CLI's cached quota, so the next read shows the refilled limits.
+
+    Args:
+        cli: The CLI id.
+    """
+    global _cache_generation
+    with _cache_lock:
+        _cache_generation += 1
+        _cache.pop(cli, None)
+        _last_good.pop(cli, None)
+    _store_last_good(cli, None)
 
 
 def _claude_extras(body: dict[str, Any]) -> dict[str, Any]:
@@ -557,7 +818,6 @@ def use_codex_reset(settings: Settings) -> str:
         kept), ``noCredit``, ``alreadyRedeemed``, or ``error`` when Codex
         gave no clear answer.
     """
-    global _cache_generation
     answers = _codex_requests(
         settings,
         [
@@ -568,10 +828,7 @@ def use_codex_reset(settings: Settings) -> str:
             }
         ],
     )
-    with _cache_lock:
-        _cache_generation += 1
-        _cache.pop("codex", None)
-        _last_good.pop("codex", None)
+    _forget_quota("codex")
     result = answers.get(2, {}).get("result")
     outcome = result.get("outcome") if isinstance(result, dict) else None
     return outcome if outcome in _CODEX_RESET_OUTCOMES else "error"
@@ -613,18 +870,23 @@ def read_codex_quota(settings: Settings) -> dict[str, Any]:
                 {"name": str(name), "used_percent": tightest["used_percent"], "resets_at": tightest["resets_at"]}
             )
     balance = limits.get("credits") if isinstance(limits.get("credits"), dict) else {}
-    resets = result.get("rateLimitResetCredits") if isinstance(result.get("rateLimitResetCredits"), dict) else {}
+    raw_resets = result.get("rateLimitResetCredits") if result else None
+    resets: dict[str, Any] = raw_resets if isinstance(raw_resets, dict) else {}
     expiries = [
         credit["expiresAt"]
         for credit in resets.get("credits") or []
         if isinstance(credit, dict) and credit.get("status") == "available" and _iso(credit.get("expiresAt"))
     ]
+    expire_at = _iso(min(expiries)) if expiries else None
+    count = resets.get("availableCount")
     credits = _credits(
         balance=None if balance.get("unlimited") else balance.get("balance"),
-        resets_available=resets.get("availableCount"),
-        resets_expire_at=_iso(min(expiries)) if expiries else None,
+        resets_available=count,
+        resets_expire_at=expire_at,
     )
-    return _quota("ok", windows, account, models=models, credits=credits)
+    # Codex reports no usable flag; a consume with no limit reached keeps the reset (``nothingToReset``).
+    left = count if isinstance(count, int) and not isinstance(count, bool) else 0
+    return _quota("ok", windows, account, models=models, credits=credits, resets=_resets(left, expire_at, True))
 
 
 def _codex_window(entry: Any) -> dict[str, Any] | None:
@@ -734,7 +996,8 @@ def _cached_quota(cli: str, reader: Callable[[], dict[str, Any]]) -> dict[str, A
             generation = _cache_generation
         if cached is not None and time.monotonic() - cached[0] < _CACHE_SECONDS:
             return cached[1]
-        quota = reader()
+        read = quota = reader()
+        stored = _load_last_good(cli) if quota["status"] == "unavailable" and cli not in _last_good else None
         now = time.monotonic()
         with _cache_lock:
             if generation != _cache_generation:
@@ -744,11 +1007,83 @@ def _cached_quota(cli: str, reader: Callable[[], dict[str, Any]]) -> dict[str, A
             elif quota["status"] == "reconnect":
                 _last_good.pop(cli, None)
             else:
-                good = _last_good.get(cli)
+                good = _last_good.get(cli) or stored
                 if good is not None and now - good[0] < _GOOD_QUOTA_SECONDS and not _reset_passed(good[1]):
+                    _last_good[cli] = good
                     quota = good[1]
             _cache[cli] = (now, quota)
+            # Inside the lock, so a clear that bumps the generation cannot
+            # run between the check above and this write.
+            if read["status"] in ("ok", "reconnect"):
+                _store_last_good(cli, read if read["status"] == "ok" else None)
         return quota
+
+
+def _load_last_good(cli: str) -> tuple[float, dict[str, Any]] | None:
+    """Read one CLI's last good quota from the disk copy.
+
+    Args:
+        cli: The CLI id.
+
+    Returns:
+        ``(monotonic read time, quota)``, with the read time moved back by
+        the quota's wall-clock age, or ``None`` when the file has no usable
+        entry for ``cli``.
+    """
+    path = _last_good_path
+    if path is None:
+        return None
+    try:
+        entry = json.loads(path.read_text(encoding="utf-8")).get(cli)
+        read_at, quota = entry["read_at"], entry["quota"]
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return None
+    if not isinstance(read_at, (int, float)) or not isinstance(quota, dict) or quota.get("status") != "ok":
+        return None
+    age = time.time() - read_at
+    if age < 0:
+        return None
+    return time.monotonic() - age, quota
+
+
+def _store_last_good(cli: str, quota: dict[str, Any] | None) -> None:
+    """Write or drop one CLI's last good quota in the disk copy.
+
+    The file is replaced atomically. A failed write only loses the copy, so
+    it never fails the read.
+
+    Args:
+        cli: The CLI id.
+        quota: The good quota, or ``None`` to drop the entry.
+    """
+    path = _last_good_path
+    if path is None:
+        return
+    with _last_good_file_lock:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        if quota is None:
+            if cli not in payload:
+                return
+            payload.pop(cli)
+        else:
+            payload[cli] = {"read_at": time.time(), "quota": quota}
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".cli_quota.", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(payload, handle)
+                Path(tmp_name).replace(path)
+            except BaseException:
+                Path(tmp_name).unlink(missing_ok=True)
+                raise
+        except OSError:
+            return
 
 
 def _reset_passed(quota: dict[str, Any]) -> bool:
@@ -785,6 +1120,8 @@ def read_cli_quotas(settings: Settings) -> dict[str, dict[str, Any]]:
     Returns:
         ``{cli: {status, windows}}`` for each CLI in :data:`CLI_IDS`.
     """
+    global _last_good_path
+    _last_good_path = Path(settings.local_state_dir) / LAST_GOOD_FILENAME if settings.local_state_dir else None
     readers: dict[str, Callable[[], dict[str, Any]]] = {
         "claude": lambda: read_claude_quota(refresh=lambda: refresh_claude_sign_in(settings)),
         "codex": lambda: read_codex_quota(settings),
@@ -816,10 +1153,14 @@ def quota_age(cli: str, quota: dict[str, Any]) -> float | None:
 
 
 def clear_quota_cache() -> None:
-    """Forget the cached quotas and refresh tries, so the next read asks the CLIs again."""
+    """Forget the cached quotas, their disk copy and the refresh tries, so the next read asks the CLIs again."""
     global _cache_generation
     with _cache_lock:
         _cache_generation += 1
         _cache.clear()
         _last_good.clear()
         _last_refresh.clear()
+    path = _last_good_path
+    if path is not None:
+        with _last_good_file_lock, contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)

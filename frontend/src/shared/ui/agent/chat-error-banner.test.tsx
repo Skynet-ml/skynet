@@ -57,6 +57,29 @@ void describe("ChatErrorBanner", () => {
     assert.doesNotMatch(p, /title=/);
   });
 
+  void it("puts the exact error behind an info icon, and shows no icon without one", () => {
+    const html = renderToStaticMarkup(
+      <ChatErrorBanner
+        message="Opus 5.5 did not answer."
+        detail="Upstream 502: bad gateway"
+        retryLabel="Retry"
+        onRetry={() => {}}
+      />,
+    );
+    assert.match(html, /<button type="button" aria-label="agent\.error\.details"/);
+    // The tooltip opens on hover, so the exact error is not in the row itself.
+    assert.doesNotMatch(html, /Upstream 502/);
+    assert.match(html, /Opus 5\.5 did not answer\./);
+    assert.match(html, /aria-label="Retry"/);
+    const plain = renderToStaticMarkup(<ChatErrorBanner message="Busy" />);
+    assert.doesNotMatch(plain, /agent\.error\.details/);
+  });
+
+  void it("uses the compact row padding", () => {
+    const html = renderToStaticMarkup(<ChatErrorBanner message="Busy" />);
+    assert.match(html, /^<div role="alert" class="[^"]*\bpy-\[3px\] ps-\[10px\] pe-1\b/);
+  });
+
   void it("shows the countdown for a capacity error, not the plain retry button", () => {
     const html = renderToStaticMarkup(
       <ChatErrorBanner message="Busy" retryLabel="Retry" onRetry={() => {}} retryInSeconds={30} />,
