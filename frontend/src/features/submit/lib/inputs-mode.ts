@@ -147,7 +147,8 @@ export function inputsWithRoles(
 /**
  * How the server will split the cases (`unified/split.py`): single mode scores
  * its one case everywhere, and pairs below MIN_PAIRS_FOR_HELD_OUT keep no test
- * cases, sharing train and validation in their own proportion.
+ * cases, sharing train and validation in their own proportion. Train is never
+ * empty: with no train cases the validation cases, else the test cases, search.
  */
 export function heldOutCounts(
   total: number,
@@ -157,13 +158,17 @@ export function heldOutCounts(
   if (mode !== "pairs" || total <= 0) {
     return { train: total, val: 0, test: 0, heldOut: false };
   }
-  if (total < MIN_PAIRS_FOR_HELD_OUT) {
-    const kept = split.train + split.val;
-    const train = kept > 0 ? split.train / kept : 1;
-    const counts = splitExampleCounts(total, { train, val: 1 - train, test: 0 });
-    return { ...counts, test: 0, heldOut: false };
+  const kept = split.train + split.val;
+  const train = kept > 0 ? split.train / kept : 1;
+  const counts =
+    total < MIN_PAIRS_FOR_HELD_OUT
+      ? splitExampleCounts(total, { train, val: 1 - train, test: 0 })
+      : splitExampleCounts(total, split);
+  if (counts.train === 0) {
+    return counts.val > 0
+      ? { train: counts.val, val: 0, test: counts.test, heldOut: counts.test > 0 }
+      : { train: counts.test, val: 0, test: 0, heldOut: false };
   }
-  const counts = splitExampleCounts(total, split);
   return { ...counts, heldOut: counts.test > 0 };
 }
 

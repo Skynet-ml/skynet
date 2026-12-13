@@ -51,6 +51,7 @@ from core.models.blackbox import (
     BlackboxShinkaSettings,
     BlackboxTarget,
 )
+from core.models.common import SplitFractions
 from core.models.results import ModelTokenUsage
 from core.models.tests.test_blackbox import _repo_request
 
@@ -332,7 +333,7 @@ def _run_native(
     """
     validate_blackbox_payload(payload, verify_scorer=payload.execution_budget_id is None)
     cases = list(payload.cases or [])
-    splits = service_mod.legacy_case_splits(cases, payload.seed)
+    splits = service_mod.legacy_case_splits(cases, payload.seed, payload.split)
     case_split = (
         {service_mod.CASE_SPLIT_KEY: service_mod.case_split_positions(cases, splits, payload.seed)} if cases else {}
     )
@@ -553,6 +554,52 @@ def test_a_metric_without_feedback_completes_and_warns_once(
     assert response.best_score == pytest.approx(0.8)
     assert response.total_scorer_runs > 1
     assert [record.getMessage() for record in caplog.records].count(NO_FEEDBACK_WARNING) == 1
+
+
+_TRAIN_ONLY = {"train": 1.0, "val": 0.0, "test": 0.0}
+_BEST_OF_N = {"mode": "single", "engine": "best_of_n"}
+
+
+# Every engine runs train only; the other splits run on one engine, as the split is made before any engine starts.
+@pytest.mark.parametrize(
+    ("strategy", "split", "counts"),
+    [
+        ({"mode": "auto"}, _TRAIN_ONLY, (10, 0, 0)),
+        ({"mode": "single", "engine": "gepa"}, _TRAIN_ONLY, (10, 0, 0)),
+        (_BEST_OF_N, _TRAIN_ONLY, (10, 0, 0)),
+        ({"mode": "single", "engine": "autoresearch"}, _TRAIN_ONLY, (10, 0, 0)),
+        ({"mode": "single", "engine": "shinka_evolve"}, _TRAIN_ONLY, (10, 0, 0)),
+        (_BEST_OF_N, {"train": 0.0, "val": 1.0, "test": 0.0}, (10, 0, 0)),
+        (_BEST_OF_N, {"train": 0.0, "val": 0.0, "test": 1.0}, (10, 0, 0)),
+        (_BEST_OF_N, {"train": 0.5, "val": 0.3, "test": 0.2}, (5, 3, 2)),
+    ],
+)
+def test_every_engine_runs_the_requests_split(
+    fake_lm: FakeReflectionLM,
+    tmp_path: Path,
+    fake_native_proposers: list[tuple[str, EngineContext]],
+    strategy: dict[str, str],
+    split: dict[str, float],
+    counts: tuple[int, int, int],
+) -> None:
+    """Every engine runs the request's split; a split with no held-out cases runs on train alone (SKY-1196).
+
+    Args:
+        fake_lm: Metered model fake used by the in-process engines.
+        tmp_path: Per-test artifact directory.
+        fake_native_proposers: Native engines without paid model calls.
+        strategy: The engine or recipe that runs.
+        split: The request's train, validation and test fractions.
+        counts: The train, validation and test case counts the run reports.
+    """
+    payload = _payload(strategy=strategy, budget={"max_scorer_runs": 24}, max_cost_cents=100, split=split)
+
+    response = _run(payload, artifact_id="job-split", gepa_log_dir_path=str(tmp_path))
+
+    assert response.split_counts is not None
+    assert (response.split_counts.train, response.split_counts.val, response.split_counts.test) == counts
+    assert response.split_counts.held_out is (counts[2] > 0)
+    assert response.case_count == (counts[2] or counts[0])
 
 
 def test_auto_run_hands_off_between_engines(
@@ -3698,3 +3745,15 @@ def test_progress_with_a_scorer_run_cap_sends_the_total_and_percent() -> None:
         server.evaluate("x")
 
     assert (sink[-1][TQDM_N_KEY], sink[-1][TQDM_TOTAL_KEY], sink[-1][TQDM_PERCENT_KEY]) == (4, 4, 100.0)
+
+
+def test_a_stored_split_dict_splits_like_the_request_and_none_keeps_the_default() -> None:
+    """The judge and continuous paths pass the stored ``split`` dict; unset keeps 70/15/15 (SKY-1196)."""
+    cases = list(_CASES)
+    stored = service_mod.legacy_case_splits(cases, 1, {"train": 1.0, "val": 0.0, "test": 0.0})
+    typed = service_mod.legacy_case_splits(cases, 1, SplitFractions(train=1.0, val=0.0, test=0.0))
+    default = service_mod.legacy_case_splits(cases, 1, None)
+
+    assert (len(stored.train), len(stored.val), len(stored.test)) == (10, 0, 0)
+    assert stored.counts == typed.counts
+    assert (len(default.train), len(default.val), len(default.test)) == (7, 2, 1)

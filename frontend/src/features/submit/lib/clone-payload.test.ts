@@ -344,3 +344,9 @@ test("a clone keeps the source run's \"No limit\" apart from a payload that stor
   const { max_cost_cents: _limit, ...noLimitStored } = LEGACY_REPO_RUN;
   assert.equal("limit" in cloneToSlices(noLimitStored), false);
 });
+
+test("a clone keeps the source run's split (SKY-1196)", () => {
+  const slices = cloneToSlices({ split: { train: 1, val: 0, test: 0 } });
+  assert.deepEqual(slices.inputs.split, { train: 1, val: 0, test: 0 });
+  assert.equal(cloneToSlices({}).inputs.split, undefined);
+});

@@ -289,17 +289,22 @@ def job_spec_from_payload(payload: BlackboxRunRequest) -> JobSpec:
     )
 
 
-def legacy_case_splits(cases: list[Any], seed: int | None) -> CaseSplits:
-    """Split a legacy black-box job's cases with the default fractions.
+def legacy_case_splits(
+    cases: list[Any], seed: int | None, split: SplitFractions | dict[str, Any] | None = None
+) -> CaseSplits:
+    """Split a black-box job's cases with the request's fractions.
 
     Args:
         cases: The job's cases, in submitted order.
         seed: The job's seed; 0 when unset.
+        split: The request's ``split``, as a model or as its stored dict;
+            unset keeps the default 70/15/15.
 
     Returns:
         Train, validation and held-out test cases.
     """
-    return split_cases(cases, "pairs" if len(cases) > 1 else "single", SplitFractions(), shuffle=True, seed=seed or 0)
+    fractions = SplitFractions.model_validate(split) if split else SplitFractions()
+    return split_cases(cases, "pairs" if len(cases) > 1 else "single", fractions, shuffle=True, seed=seed or 0)
 
 
 def case_split_positions(cases: list[Any], splits: CaseSplits, seed: int | None) -> dict[str, Any]:
@@ -1223,7 +1228,7 @@ def run_blackbox_optimization(
         trusted_reply=True,
     )
     cases = list(payload.cases or [])
-    splits = legacy_case_splits(cases, payload.seed)
+    splits = legacy_case_splits(cases, payload.seed, payload.split)
     # The parent's run record (SKY-694) reads these positions; a run with no cases has no split.
     case_split = {CASE_SPLIT_KEY: case_split_positions(cases, splits, payload.seed)} if cases else {}
     try:

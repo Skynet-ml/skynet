@@ -36,7 +36,7 @@ from pydantic import (
 )
 
 from ..config import settings
-from .common import ModelConfig, refuse_removed_cli
+from .common import ModelConfig, SplitFractions, refuse_removed_cli
 from .results import LMActivity, ModelTokenUsage
 from .scorer_dependencies import ScorerDependencyLock
 
@@ -907,6 +907,9 @@ class BlackboxRunRequest(BaseModel):
     input_fields: list[str] = Field(default_factory=list)
     expected_field: str | None = None
     seed: int | None = None
+    # The train/validation/test fractions for ``cases`` (SKY-1196). Unset keeps
+    # 70/15/15. Any split that sums to 1.0 is valid, also train only.
+    split: SplitFractions | None = None
     budget: BlackboxBudget = Field(default_factory=BlackboxBudget)
     strategy: BlackboxStrategy = Field(default_factory=BlackboxStrategy)
     target: BlackboxTarget = Field(default_factory=BlackboxTarget)

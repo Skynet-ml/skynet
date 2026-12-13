@@ -324,6 +324,16 @@ def test_validate_warns_when_too_few_cases_are_held_out(datasets_client: TestCli
     assert enough["warnings"] == []
 
 
+def test_validate_accepts_a_train_only_split_with_a_warning(datasets_client: TestClient) -> None:
+    """A train-only split sums to 1.0, so it is valid; it only warns that nothing is held out (SKY-1196)."""
+    fractions = {"train": 1.0, "val": 0.0, "test": 0.0}
+    body = datasets_client.post("/datasets/validate", json={"row_count": 100, "fractions": fractions}).json()
+    assert body["valid"] is True
+    assert body["errors"] == []
+    assert len(body["warnings"]) == 1
+    assert "0 validation and 0 test rows" in body["warnings"][0]
+
+
 def test_rows_for_agent_returns_three_cut_rows_of_the_staged_dataset(
     staged_client: tuple[TestClient, FakeJobStore],
 ) -> None:

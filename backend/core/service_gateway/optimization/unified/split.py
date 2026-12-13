@@ -41,7 +41,9 @@ def split_cases(
     Single mode (one case) uses that case everywhere and holds nothing out.
     In pairs mode the counts follow ``fractions`` (largest remainder, as the
     wizard shows them); below :data:`MIN_PAIRS_FOR_HELD_OUT` cases there is no
-    test split and the train and validation fractions share every case.
+    test split and the train and validation fractions share every case. Any
+    fractions that sum to 1.0 are valid, also train only; the train split is
+    never empty.
 
     Args:
         cases: The run's cases, in submitted order.
@@ -80,10 +82,11 @@ def split_cases(
     counts = split_counts(len(ordered), fractions)
     val_end = counts.train + counts.val
     train, val, test = ordered[: counts.train], ordered[counts.train : val_end], ordered[val_end:]
-    # Engines search on train; a split with no train fraction searches on
-    # its validation cases and then selects on them too.
+    # Engines search on train, so a train split is never empty (SKY-1196): a
+    # split with no train fraction searches on its validation cases and then
+    # selects on them too, and a test-only split searches on its test cases.
     if not train:
-        train, val = val, []
+        train, val, test = (val, [], test) if val else (test, [], [])
     return CaseSplits(
         train=train,
         val=val,

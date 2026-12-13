@@ -75,6 +75,8 @@ REQUEST_SHAPES: dict[int, dict[str, str]] = {
     # is_private defaults to True. The re: entries in allowed_hosts (SKY-1174) change
     # only a validator, so they do not move this hash.
     35: {"blackbox": "cfb27310f8d5e580"},
+    # split: the run's train, validation and test fractions (SKY-1196).
+    36: {"blackbox": "98b09f9449b5c250"},
 }
 
 

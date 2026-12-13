@@ -569,6 +569,8 @@ export function repoRunRequest(
         input_fields: inputs.inputFields,
         expected_field: inputs.expectedField,
       }),
+    // The split the user or the setup agent chose; without it the server splits 70/15/15.
+    ...(task.needsData && { split: inputs.split }),
     budget,
     // A local folder never leaves this computer. It names no provider, so the
     // local server runs it in the box it is set to use (SKY-878).

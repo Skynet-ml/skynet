@@ -101,6 +101,27 @@ test("a zero test fraction holds nothing out", () => {
   assert.equal(counts.heldOut, false);
 });
 
+test("a split that sums to one never leaves train empty (SKY-1196)", () => {
+  for (const total of [3, 20]) {
+    const all = { train: total, val: 0, test: 0, heldOut: false };
+    assert.deepEqual(heldOutCounts(total, { train: 1, val: 0, test: 0 }, "pairs"), all);
+    assert.deepEqual(heldOutCounts(total, { train: 0, val: 1, test: 0 }, "pairs"), all);
+    assert.deepEqual(heldOutCounts(total, { train: 0, val: 0, test: 1 }, "pairs"), all);
+  }
+  assert.deepEqual(heldOutCounts(20, { train: 0, val: 0.5, test: 0.5 }, "pairs"), {
+    train: 10,
+    val: 0,
+    test: 10,
+    heldOut: true,
+  });
+  assert.deepEqual(heldOutCounts(20, { train: 0.5, val: 0.3, test: 0.2 }, "pairs"), {
+    train: 10,
+    val: 6,
+    test: 4,
+    heldOut: true,
+  });
+});
+
 test("the inputs gate names what is missing", () => {
   const base = { mode: "pairs", caseCount: 10, inputFields: ["q"], expectedField: "a", split };
   assert.equal(inputsIssue(base), null);

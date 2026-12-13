@@ -325,13 +325,13 @@ def create_datasets_router(*, job_store) -> APIRouter:
         tags=["agent"],
     )
     def validate(payload: ValidateDatasetRequest) -> ValidateDatasetResponse:
-        """Block submissions whose split leaves zero held-out examples.
+        """Check that a dataset and its split can run, and warn when nothing is held out.
 
         Mirrors ``POST /validate-code``: a small synchronous preflight the
         submit wizard runs before letting the user advance past the
-        dataset step. A split with ``val=0`` and ``test=0`` produces no
-        held-out data for evaluation, so the optimization can't measure
-        improvement and must be rejected here rather than failing later.
+        dataset step. Any split that sums to 1.0 is valid, also train
+        only (SKY-1196). A split with no validation and no test rows only
+        gets a warning: the final scores then use cases the optimizer saw.
 
         Args:
             payload: Request containing the dataset row count and the
@@ -350,10 +350,11 @@ def create_datasets_router(*, job_store) -> APIRouter:
             val_count = int(total * payload.fractions.val)
             test_count = int(total * payload.fractions.test)
             if val_count + test_count == 0:
-                errors.append(
-                    "Dataset is too small to run optimization: chosen split has 0 validation and 0 test rows."
+                warnings.append(
+                    "The split has 0 validation and 0 test rows. The optimizer selects and the final scores "
+                    "use the train cases, so they are not a held-out result."
                 )
-            if total < MIN_PAIRS_FOR_HELD_OUT:
+            elif total < MIN_PAIRS_FOR_HELD_OUT:
                 warnings.append(
                     f"Fewer than {MIN_PAIRS_FOR_HELD_OUT} cases: none is held out. The final scores will use "
                     "cases the optimizer saw, so they are not a held-out result."
