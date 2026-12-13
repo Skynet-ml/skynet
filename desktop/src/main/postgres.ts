@@ -7,8 +7,8 @@ import { deleteVolume, lastLine, stopContainer, volumeExists, type RuntimeCtx } 
 import { LEGACY_SECRETS_FILE, SECRETS_FILE } from "./secrets";
 import { runCommand, waitFor } from "./supervisor";
 
-export const PG_CONTAINER = "skynet-local-postgres";
-export const PG_IMAGE = "pgvector/pgvector:pg16";
+const PG_CONTAINER = "skynet-local-postgres";
+const PG_IMAGE = "pgvector/pgvector:pg16";
 export const PG_VOLUME = "skynet-local-pgdata";
 /** A new ext4 volume holds lost+found, and initdb refuses a non-empty directory, so the data lives one level down. */
 export const PGDATA = "/var/lib/postgresql/data/pgdata";
@@ -23,11 +23,11 @@ export function pgVolume(env: NodeJS.ProcessEnv = process.env): string {
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name)) throw new Error(`SKYNET_DESKTOP_PG_VOLUME is not a Docker volume name: ${name}`);
   return name;
 }
-export const PG_DB = "skynet";
-export const PG_USER = "skynet";
+const PG_DB = "skynet";
+const PG_USER = "skynet";
 
 /** The Postgres socket that `--publish-socket` makes on the host, in socketDir. */
-export const PG_SOCKET = ".s.PGSQL.5432";
+const PG_SOCKET = ".s.PGSQL.5432";
 /** The image's socket. /var/run is a symlink to /run, and the socket relay does not follow it. */
 const PG_VM_SOCKET = `/run/postgresql/${PG_SOCKET}`;
 
@@ -314,7 +314,7 @@ export function settleFirstInstall(dataDir: string): void {
  * "no such volume" answer means no old data; any other failure (a daemon
  * that still starts, a wrong context, a timeout) throws, so the copy stays open.
  */
-export async function dockerHasOldData(docker: DockerCtx): Promise<boolean> {
+async function dockerHasOldData(docker: DockerCtx): Promise<boolean> {
   const res = await runCommand(docker.docker, ["volume", "inspect", PG_VOLUME], { env: docker.env, timeoutMs: 30_000 });
   if (res.code === 0) return true;
   const out = res.stderr || res.stdout;
@@ -327,7 +327,7 @@ export async function dockerHasOldData(docker: DockerCtx): Promise<boolean> {
  * return the path. The caller checks first that the volume exists. The old
  * app's Postgres container is stopped first, so two servers never share the data.
  */
-export async function dumpFromDocker(docker: DockerCtx, dumpDir: string): Promise<string> {
+async function dumpFromDocker(docker: DockerCtx, dumpDir: string): Promise<string> {
   await runCommand(docker.docker, ["stop", PG_CONTAINER], { env: docker.env, timeoutMs: 60_000 });
   await runCommand(docker.docker, ["rm", "-f", MIGRATE_CONTAINER], { env: docker.env, timeoutMs: 30_000 });
   const run = await runCommand(
@@ -369,7 +369,7 @@ export async function dumpFromDocker(docker: DockerCtx, dumpDir: string): Promis
 }
 
 /** Restore a dump into the running Postgres VM. */
-export async function restoreDump(ctx: RuntimeCtx, dumpFile: string): Promise<void> {
+async function restoreDump(ctx: RuntimeCtx, dumpFile: string): Promise<void> {
   const copy = await runCommand(ctx.bin, ["copy", dumpFile, `${PG_CONTAINER}:/tmp/${DUMP_NAME}`], {
     env: ctx.env,
     timeoutMs: 30 * 60_000,

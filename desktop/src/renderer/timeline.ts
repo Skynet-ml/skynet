@@ -35,7 +35,7 @@ export function shortSeconds(ms: number): string | null {
 }
 
 /** Steps shorter than this show no fill bar: it would fill before anyone sees it. */
-export const MIN_BAR_MS = 1500;
+const MIN_BAR_MS = 1500;
 
 /** A step time: "0.8s" under 10s, else m:ss. `seconds` adds the locale's unit to the number. */
 export function stepTime(ms: number, seconds: (n: string) => string): string {

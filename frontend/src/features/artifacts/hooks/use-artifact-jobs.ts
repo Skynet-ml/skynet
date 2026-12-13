@@ -12,7 +12,7 @@ import { listChatJobs, listChatRuns, type ArtifactJob, type ChatRun } from "../l
  * as the artifact tabs do.
  */
 
-export const ARTIFACT_JOB_OPEN_EVENT = "skynet:artifact-job-open";
+const ARTIFACT_JOB_OPEN_EVENT = "skynet:artifact-job-open";
 export const ARTIFACT_JOBS_CHANGED_EVENT = "skynet:artifact-jobs-changed";
 
 // A job or a run changes over minutes; a read every few seconds keeps the tab current.
@@ -36,7 +36,7 @@ export function isJobCostFinal(job: Pick<ArtifactJob, "status" | "cost_final">):
 }
 
 /** True while the tab must read a job again: it can still run, or billing can still change its cost. */
-export function jobCanChange(job: Pick<ArtifactJob, "status" | "cost_final">): boolean {
+function jobCanChange(job: Pick<ArtifactJob, "status" | "cost_final">): boolean {
   return isActiveJob(job) || !isJobCostFinal(job);
 }
 

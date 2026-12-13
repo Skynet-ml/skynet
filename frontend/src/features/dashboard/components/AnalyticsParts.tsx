@@ -103,7 +103,7 @@ export function pointsValue(value: number | null): ReactNode {
   );
 }
 
-export function pointsText(value: number | null | undefined): string {
+function pointsText(value: number | null | undefined): string {
   if (value == null) return "—";
   return `${value > 0 ? "+" : ""}${value.toFixed(1)}%`;
 }

@@ -977,7 +977,6 @@ MAX_LIBRARY_ENTRIES = 200
 MAX_SHARES_PER_HOUR = 20
 SETUP_PENDING = "pending"
 SETUP_CONFIRMED = "confirmed"
-ShareStatus = Literal["pending", "accepted", "declined", "stopped"]
 
 
 class ArtifactLibraryFullError(Exception):
@@ -1883,7 +1882,6 @@ class ArtifactLibraryStore:
         return self.setup(username, artifact_id)
 
 
-JobKind = Literal["script", "agent"]
 JobStatus = Literal["queued", "running", "completed", "failed", "stopped"]
 ACTIVE_JOB_STATES = ("queued", "running")
 TERMINAL_JOB_STATES = frozenset({"completed", "failed", "stopped"})

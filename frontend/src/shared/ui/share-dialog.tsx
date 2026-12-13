@@ -38,15 +38,15 @@ import { shareDialogPlan, type ShareDialogKind } from "@/shared/lib/share-dialog
 import { LocalShareNotice, LocalVisibilityStatus } from "@/shared/ui/local-share-notice";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 
-export const ROLE_OPTIONS: MemberRole[] = ["viewer", "editor"];
+const ROLE_OPTIONS: MemberRole[] = ["viewer", "editor"];
 const LINK_ROLE_OPTIONS: LinkRole[] = ["viewer", "editor"];
 
 // Sentinel value for the per-member role dropdown's "transfer ownership" item
 // (not a real role — selecting it opens the transfer confirmation instead).
-export const TRANSFER_VALUE = "__transfer__";
+const TRANSFER_VALUE = "__transfer__";
 
 /** Localised label for a member tier role. */
-export function roleLabel(role: ShareRole): string {
+function roleLabel(role: ShareRole): string {
   if (role === "editor") return msg("share.role.editor");
   if (role === "owner") return msg("share.role.owner");
   return msg("share.role.viewer");
@@ -533,7 +533,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
 }
 
 /** Username autocomplete + role picker to add a new member grant. */
-export function InvitePeople({
+function InvitePeople({
   ownerName,
   onInvite,
   canTransfer,

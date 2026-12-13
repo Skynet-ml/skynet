@@ -39,7 +39,7 @@ function asJson(value: unknown): string {
  * Returns:
  *   The https URL, or null.
  */
-export function imageSource(value: unknown): string | null {
+function imageSource(value: unknown): string | null {
   if (typeof value !== "string") return null;
   try {
     const url = new URL(value.trim());

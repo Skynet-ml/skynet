@@ -21,7 +21,7 @@ const DatasetEditorView = React.lazy(() =>
 );
 
 /** The `/chat` query parameter that opens one dataset's Data tab. */
-export const DATASET_PARAM = "dataset";
+const DATASET_PARAM = "dataset";
 
 /**
  * Give the link that opens a dataset's Data tab, or the dataset list, in the chat.
