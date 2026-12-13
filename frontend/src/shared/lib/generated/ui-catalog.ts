@@ -80813,7 +80813,7 @@ const ui_yue: Partial<Record<MessageKey, string>> = {
   "submit.v2.inputs.source.loaded": "{rows} 行 · {cols} 欄",
   "submit.v2.inputs.source.title": "資料",
   "submit.v2.inputs.source.upload": "上載 CSV、JSON 或 Excel 檔案",
-  "submit.v2.inputs.staged_error": "助手準備嘅數據集載入唔到。請再上載一次，或者喺資料庫揀一個。",
+  "submit.v2.inputs.staged_error": "助手準備嘅資料集載入唔到。請再上載一次，或者喺資料庫揀一個。",
   "submit.v2.inputs.title": "輸入",
   "submit.v2.inputs.title.guided": "用嚟試嘅示例",
   "submit.v2.metric.agent.writing_metric": "寫緊指標…",
