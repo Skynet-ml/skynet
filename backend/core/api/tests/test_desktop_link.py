@@ -1505,8 +1505,8 @@ def test_email_code_clears_the_password_of_an_unverified_account(harness: Any, m
         assert (row.email_verified, row.password_hash) == (True, "")
 
 
-def test_wrong_email_codes_use_up_the_code(harness: Any, mailbox: Mailbox) -> None:
-    """Five wrong codes end the code, so the right code no longer works."""
+def test_wrong_email_codes_lock_the_client_address(harness: Any, mailbox: Mailbox) -> None:
+    """Five wrong codes lock the client address, so the right code no longer works from it."""
     client, _, _ = harness
     code = _start_email(client, mailbox, "alice@example.test")
     wrong = "000000" if code != "000000" else "111111"
