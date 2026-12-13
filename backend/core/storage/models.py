@@ -699,7 +699,7 @@ class PasswordResetCodeModel(Base):
 
 
 class EmailVerificationCodeModel(Base):
-    """The active email-confirmation code for a freshly registered account.
+    """The active emailed sign-in code for an email, new account or not.
 
     One row per email, holding only the scrypt hash of the emailed 6-digit
     code. A resend replaces the hash and keeps the count while the code lives.
