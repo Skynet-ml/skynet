@@ -21,7 +21,7 @@ from core.billing.usage_tags import box_tag, current_tags, usage_scope
 from core.billing.vercel_usage import PACKAGE_REGISTRY_HOSTS, PROPOSER_REGISTRY_HOSTS
 from core.config import Settings
 from core.exceptions import InfrastructureInterruptionError, ServiceError
-from core.local.cli_login_folders import GUEST_HOME, VENDORS
+from core.local.cli_login_folders import GUEST_HOME, VENDORS, RunLogin
 from core.sandbox.resources import HostMount
 from core.sandbox.snapshots import BuiltSnapshot, SnapshotCache
 
@@ -636,7 +636,10 @@ def test_after_the_run_deadline_a_failed_snapshot_delete_runs_once_until_the_run
 
 
 class _FakeCopies:
-    """Stand in for ``run_copy``: hand out one folder per box and record each delete."""
+    """Stand in for ``run_copy``: hand out one folder per box and record each delete.
+
+    Like the real one, it gives a Claude login a token env and other CLIs none.
+    """
 
     def __init__(self) -> None:
         """Start with no copies."""
@@ -645,7 +648,7 @@ class _FakeCopies:
 
     @contextlib.asynccontextmanager
     async def __call__(self, cli: str, settings: Settings, *, lifetime_seconds: float = 0.0) -> Any:
-        """Yield the mount of a new copy and record its delete.
+        """Yield the login of a new copy and record its delete.
 
         Args:
             cli: The vendor CLI.
@@ -653,12 +656,13 @@ class _FakeCopies:
             lifetime_seconds: The box lifetime.
 
         Yields:
-            The copy's mount at the guest home.
+            The copy's mount at the guest home, and its login env.
         """
         folder = f"/copies/{cli}-{len(self.made)}-{int(lifetime_seconds)}"
         self.made.append(folder)
+        env = {"CLAUDE_CODE_OAUTH_TOKEN": f"fake-token-{len(self.made)}"} if cli == "claude" else {}
         try:
-            yield HostMount(folder, GUEST_HOME)
+            yield RunLogin(HostMount(folder, GUEST_HOME), env)
         finally:
             self.deleted.append(folder)
 
@@ -700,6 +704,26 @@ def test_a_login_box_gets_a_private_copy_the_login_hosts_and_home(copies: _FakeC
     assert copies.deleted == ["/copies/antigravity-0-60"]
     broker.close()
     assert copies.deleted == ["/copies/antigravity-0-60", "/copies/antigravity-1-60"]
+
+
+def test_proposer_and_candidate_boxes_get_the_login_env_and_a_metric_box_gets_none(copies: _FakeCopies) -> None:
+    """Pass the login env of each copy into its own box; the metric box gets no copy and no env."""
+    runtime = FakeRuntime()
+    broker = SandboxBroker(runtime, image=IMAGE, max_lifetime_seconds=120)
+    broker.allow_login("claude", Settings())
+    broker.handle("open", _open_payload(login=True, env={"CLAUDE_CODE_OAUTH_TOKEN": "from-guest"}))
+    parent = broker.parent_runtime(())
+    parent.open(SandboxSpec(lifetime_seconds=60, operation_key="candidate", login=True))
+    parent.open(SandboxSpec(lifetime_seconds=60, operation_key="metric", private=True))
+    proposer, candidate, metric = runtime.specs
+    assert proposer.env["CLAUDE_CODE_OAUTH_TOKEN"] == "fake-token-1"
+    assert proposer.mounts == (HostMount("/copies/claude-0-60", GUEST_HOME),)
+    assert candidate.env["CLAUDE_CODE_OAUTH_TOKEN"] == "fake-token-2"
+    assert candidate.mounts == (HostMount("/copies/claude-1-60", GUEST_HOME),)
+    assert metric.mounts == ()
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in metric.env
+    assert copies.made == ["/copies/claude-0-60", "/copies/claude-1-60"]
+    broker.close()
 
 
 def test_a_box_with_no_login_gets_no_mount_and_no_login_hosts(copies: _FakeCopies) -> None:
