@@ -14,6 +14,7 @@ from core.sandbox.capabilities import EnvironmentCapabilities
 from core.sandbox.environment import SandboxSpec as AsyncSandboxSpec
 from core.sandbox.errors import SandboxFatalError
 from core.sandbox.factory import ProviderEntry
+from core.sandbox.resources import HostMount
 from core.sandbox.services import ComposeService
 from core.sandbox.snapshots import BuiltSnapshot, SnapshotCache
 from core.sandbox.sync_bridge import run as bridge_run
@@ -21,6 +22,7 @@ from core.sandbox.tests.fake_provider import FAKE_CAPABILITIES, InMemorySandbox
 
 from ..sandbox import AsyncBridgeRuntime, SandboxSpec
 from ..sandbox_broker import SandboxBroker
+from ..sandbox_runtime import ContainedSubprocessRuntime, LocalSubprocessRuntime
 from .test_sandbox_broker import IMAGE, FakeRuntime, FakeSession
 
 _DB = ComposeService(name="db", command="postgres -D /data")
@@ -69,6 +71,15 @@ class PlainSandbox(InMemorySandbox):
     """Act as a provider with no snapshots and no compose services."""
 
     capabilities: ClassVar[EnvironmentCapabilities] = replace(FAKE_CAPABILITIES, snapshots=False)
+
+
+class MountSandbox(InMemorySandbox):
+    """Act as a provider that can mount host folders."""
+
+    capabilities: ClassVar[EnvironmentCapabilities] = replace(FAKE_CAPABILITIES, host_mounts=True)
+
+
+_MOUNT = HostMount("/Users/me/login-copy", "/home/user")
 
 
 def _runtime(monkeypatch: pytest.MonkeyPatch, cls: str) -> AsyncBridgeRuntime:
@@ -288,3 +299,25 @@ def test_the_broker_release_deletes_a_snapshot_named_after_the_provider_box() ->
     assert runtime.order == ["snap-p"]
     broker.close()
     assert runtime.order == ["snap-p", "close"]
+
+
+def test_the_bridge_passes_host_mounts_to_a_provider_that_mounts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hand the spec's host mounts to a provider with host_mounts (SKY-1215)."""
+    session: Any = _runtime(monkeypatch, "MountSandbox").open(SandboxSpec(lifetime_seconds=60, mounts=(_MOUNT,)))
+    try:
+        assert session._session.environment.spec.mounts == (_MOUNT,)
+    finally:
+        session.close()
+
+
+def test_a_provider_without_host_mounts_refuses_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse host mounts on a provider that cannot mount host folders."""
+    with pytest.raises((ServiceError, SandboxFatalError), match="cannot mount host folders"):
+        _runtime(monkeypatch, "PlainSandbox").open(SandboxSpec(lifetime_seconds=60, mounts=(_MOUNT,)))
+
+
+@pytest.mark.parametrize("runtime", [LocalSubprocessRuntime(), ContainedSubprocessRuntime()])
+def test_subprocess_runtimes_refuse_host_mounts(runtime: Any) -> None:
+    """Refuse host mounts on the runtimes with no VM to mount them into."""
+    with pytest.raises(ServiceError, match="cannot mount host folders"):
+        runtime.open(SandboxSpec(lifetime_seconds=60, mounts=(_MOUNT,)))

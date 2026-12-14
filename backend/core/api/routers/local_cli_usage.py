@@ -8,17 +8,24 @@ used percent from :func:`read_cli_quotas`.
 ``POST /local/cli-usage/{cli}/reset`` uses one of the user's own free limit
 resets of that CLI when the user asks for it. Only Codex has one; the other
 CLIs answer ``unsupported``. It changes nothing in Skynet.
+
+``GET /local/cli-usage/{cli}/login-folder`` reports whether the CLI is
+installed in its Mac login folder and signed in there.
+``POST /local/cli-usage/{cli}/install`` installs it into that folder, and
+``POST /local/cli-usage/{cli}/login/code`` sends the code from the vendor's
+sign-in page to the running sign-in. All three use a helper VM (SKY-1215).
 """
 
 from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Body, Depends
 
 from ...config import settings
 from ...local.cli_catalog import CliProvider
 from ...local.cli_login import sign_out_cli, start_cli_login
+from ...local.cli_login_folders import install_cli, login_state, submit_login_code
 from ...local.cli_quota import read_cli_quotas, use_cli_reset
 from ...local.cli_usage import local_cli_usage
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -79,7 +86,8 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             user: The signed-in local user.
 
         Returns:
-            ``{status, url, seconds_left}`` from :func:`start_cli_login`.
+            ``{status, url, seconds_left}`` from :func:`start_cli_login`, and
+            ``user_code`` in helper VM mode.
         """
         del user
         return start_cli_login(cli, settings)
@@ -97,5 +105,54 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         """
         del user
         return sign_out_cli(cli, settings)
+
+    @router.get(
+        "/local/cli-usage/{cli}/login-folder", include_in_schema=False, dependencies=[Depends(require_local_mode)]
+    )
+    def cli_login_folder(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:
+        """Report the CLI's state in its Mac login folder.
+
+        Args:
+            cli: The CLI to check.
+            user: The signed-in local user.
+
+        Returns:
+            ``{status}`` from :func:`login_state`.
+        """
+        del user
+        return login_state(cli, settings)
+
+    @router.post("/local/cli-usage/{cli}/install", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    def cli_install(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:
+        """Install the CLI into its Mac login folder.
+
+        Args:
+            cli: The CLI to install.
+            user: The signed-in local user.
+
+        Returns:
+            ``{status}`` from :func:`install_cli`.
+        """
+        del user
+        return install_cli(cli, settings)
+
+    @router.post(
+        "/local/cli-usage/{cli}/login/code", include_in_schema=False, dependencies=[Depends(require_local_mode)]
+    )
+    def cli_login_code(
+        cli: CliProvider, user: AuthenticatedUserDep, code: Annotated[str, Body(embed=True)]
+    ) -> dict[str, str]:
+        """Send the code from the vendor's sign-in page to the running sign-in.
+
+        Args:
+            cli: The CLI that signs in.
+            user: The signed-in local user.
+            code: The code that the user copied.
+
+        Returns:
+            ``{status}`` from :func:`submit_login_code`.
+        """
+        del user
+        return submit_login_code(cli, code)
 
     return router
