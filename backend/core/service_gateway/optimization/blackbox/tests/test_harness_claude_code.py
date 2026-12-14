@@ -103,7 +103,7 @@ def test_launch_holds_no_gateway_key_and_no_token() -> None:
 
 def test_entry_script_has_no_gateway_key() -> None:
     """Keep the gateway key out of the step script, which the step log keeps."""
-    assert "secret-key" not in harness_entry(SPEC, "sonnet", _GATEWAY, None)
+    assert "secret-key" not in harness_entry(SPEC, "sonnet", _GATEWAY, None, "claude")
 
 
 @pytest.mark.parametrize("guarded", [False, True], ids=["open", "guarded"])

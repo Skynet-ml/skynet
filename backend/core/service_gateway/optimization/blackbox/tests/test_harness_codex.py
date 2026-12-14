@@ -12,7 +12,7 @@ import pytest
 from core.exceptions import ServiceError
 from core.local import cli_login_folders
 
-from ..harness import GatewayConfig, harness_entry
+from ..harness import GatewayConfig, build_launch, harness_entry
 from ..harnesses import REGISTRY
 from ..harnesses.base import ENV_HARNESS_DIR
 from ..harnesses.codex import CODEX_EFFORTS, CODEX_LOGIN_HOME, CODEX_VERSION, GUEST_HOME, SPEC
@@ -263,6 +263,31 @@ def test_subscription_entry_script_has_no_gateway_key() -> None:
 
     assert "secret-key" not in launch.run_command
     assert "secret-key" not in (launch.install_command or "")
+
+
+def test_build_launch_uses_the_subscription_for_a_codex_subscription_proposer() -> None:
+    """Build the ChatGPT-login launch when the proposer names the codex subscription, and the routed one otherwise."""
+    subscription = build_launch(SPEC, "gpt-5-codex", _GATEWAY, "low", "codex")
+    routed = build_launch(SPEC, "gpt-5-codex", _GATEWAY, "low")
+
+    assert f"CODEX_HOME={CODEX_LOGIN_HOME} codex exec" in subscription.run_command
+    assert "ASCENT_MODEL_KEY" not in subscription.env
+    assert f"CODEX_HOME={CODEX_LOGIN_HOME}" not in routed.run_command
+
+
+def test_subscription_entry_never_reads_the_gateway_key() -> None:
+    """Keep the codex subscription step from exporting or reading ``ASCENT_MODEL_KEY`` (SKY-1218)."""
+    script = harness_entry(SPEC, "gpt-5-codex", _GATEWAY, None, "codex")
+
+    assert "secret-key" not in script
+    assert "ASCENT_MODEL_KEY" not in script
+    assert "OPENAI_API_KEY=" not in script
+
+
+def test_build_launch_refuses_the_codex_subscription_on_another_harness() -> None:
+    """Refuse the codex subscription for a harness that cannot use the ChatGPT login."""
+    with pytest.raises(ValueError, match="needs the codex harness, not pi"):
+        build_launch(REGISTRY["pi"], "m", _GATEWAY, None, "codex")
 
 
 @pytest.mark.parametrize("guarded", [False, True], ids=["open", "guarded"])

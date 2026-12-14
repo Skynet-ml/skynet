@@ -19,6 +19,8 @@ from .constants import REMOVED_CLI_PROVIDER, REMOVED_CLI_PROVIDER_MESSAGE
 OptimizationType = Literal["blackbox"]
 Composition = Literal["single"]
 ProviderSort = Literal["price", "throughput", "latency"]
+# The CLIs whose subscription login a Mac app box can mount (SKY-1217, SKY-1218).
+SubscriptionCli = Literal["antigravity", "claude", "codex"]
 PROVIDER_SORTS: tuple[str, ...] = get_args(ProviderSort)
 
 
@@ -114,7 +116,7 @@ class ModelConfig(BaseModel):
     provider_routing: ProviderRouting | None = None
     # A CLI subscription on the user's Mac that runs this model in each candidate box, instead of a key (SKY-1217).
     # Local mode only; ``name`` then only labels the choice.
-    subscription_cli: Literal["antigravity"] | None = None
+    subscription_cli: SubscriptionCli | None = None
 
     @field_validator("name")
     @classmethod
