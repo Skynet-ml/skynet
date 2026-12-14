@@ -508,7 +508,7 @@ def test_unknown_model_config_key_steers_to_extra(wizard_client: TestClient, fie
     assert resp.status_code == 422
     detail = resp.json()["detail"]
     assert "reasoning_effort" in detail
-    assert "name, token_source, byok_provider, cli_provider, base_url, temperature, max_tokens, extra" in detail
+    assert "name, token_source, byok_provider, base_url, temperature, max_tokens, extra" in detail
     assert f"{field}.extra.reasoning_effort" in detail
 
 
@@ -578,7 +578,6 @@ def test_ui_model_config_keys_are_kept(wizard_client: TestClient) -> None:
         "name": "openai/gpt-4o-mini",
         "token_source": "byok",
         "byok_provider": "openai",
-        "cli_provider": None,
         "base_url": None,
         "temperature": 0.2,
         "max_tokens": 100,
@@ -593,7 +592,7 @@ def test_ui_model_config_keys_are_kept(wizard_client: TestClient) -> None:
     assert echoed["byok_provider"] == "openai"
 
 
-@pytest.mark.parametrize("key", ["token_source", "byok_provider", "cli_provider"])
+@pytest.mark.parametrize("key", ["token_source", "byok_provider"])
 def test_non_string_ui_model_config_key_rejected(wizard_client: TestClient, key: str) -> None:
     """A UI key with a non-string value fails with 422."""
     resp = wizard_client.post("/wizard/update", json={"model_config": {"name": _OPUS, key: 5}})
@@ -602,46 +601,25 @@ def test_non_string_ui_model_config_key_rejected(wizard_client: TestClient, key:
     assert key in resp.json()["detail"]
 
 
-@pytest.mark.parametrize(("key", "value"), [("token_source", "paid"), ("cli_provider", "gemini")])
-def test_ui_model_config_key_outside_its_values_rejected(wizard_client: TestClient, key: str, value: str) -> None:
-    """A token_source or cli_provider that ModelConfig does not allow fails with the allowed values."""
-    resp = wizard_client.post("/wizard/update", json={"model_config": {"name": _OPUS, key: value}})
+@pytest.mark.parametrize("value", ["paid", "subscription"])
+def test_ui_model_config_key_outside_its_values_rejected(wizard_client: TestClient, value: str) -> None:
+    """A token_source that ModelConfig does not allow fails with the allowed values."""
+    resp = wizard_client.post("/wizard/update", json={"model_config": {"name": _OPUS, "token_source": value}})
 
     assert resp.status_code == 422
     detail = resp.json()["detail"]
     assert f"'{value}'" in detail
-    assert ("managed, byok, subscription" if key == "token_source" else "codex, claude") in detail
+    assert "Allowed values: managed, byok." in detail
 
 
-def test_subscription_without_cli_provider_rejected(wizard_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A subscription model with no cli_provider fails now, not later at submit."""
-    monkeypatch.setattr(settings, "local_mode", True)
+@pytest.mark.parametrize("local_mode", [True, False], ids=["local_mode", "hosted"])
+def test_removed_cli_provider_key_rejected(
+    wizard_client: TestClient, monkeypatch: pytest.MonkeyPatch, local_mode: bool
+) -> None:
+    """The removed cli_provider key fails in every build (SKY-1208)."""
+    monkeypatch.setattr(settings, "local_mode", local_mode)
 
-    resp = wizard_client.post("/wizard/update", json={"model_config": {"name": _OPUS, "token_source": "subscription"}})
+    resp = wizard_client.post("/wizard/update", json={"model_config": {"name": _OPUS, "cli_provider": "codex"}})
 
     assert resp.status_code == 422
     assert "cli_provider" in resp.json()["detail"]
-
-
-def test_subscription_with_cli_provider_kept_in_local_mode(
-    wizard_client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A local build keeps a subscription model that names its CLI."""
-    monkeypatch.setattr(settings, "local_mode", True)
-    config = {"name": _OPUS, "token_source": "subscription", "cli_provider": "codex"}
-
-    resp = wizard_client.post("/wizard/update", json={"model_config": config})
-
-    assert resp.status_code == 200
-    assert resp.json()["wizard_state"]["model_config"]["cli_provider"] == "codex"
-
-
-def test_subscription_rejected_on_hosted_build(wizard_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A hosted build refuses a subscription model, as submit does."""
-    monkeypatch.setattr(settings, "local_mode", False)
-    config = {"name": _OPUS, "token_source": "subscription", "cli_provider": "codex"}
-
-    resp = wizard_client.post("/wizard/update", json={"model_config": config})
-
-    assert resp.status_code == 422
-    assert "subscription" in resp.json()["detail"]

@@ -1340,7 +1340,6 @@ class GatewayClient:
         timeout_seconds: float = 120.0,
         protected: bool = False,
         declared_model: str | None = None,
-        subscription: bool = False,
         gateway_reasoning: bool = False,
     ) -> None:
         """Bind the helper to one endpoint and model.
@@ -1356,7 +1355,6 @@ class GatewayClient:
             timeout_seconds: Per-request timeout.
             protected: Whether the trusted parent owns dispatch and retry coverage.
             declared_model: Original model identifier resolved by the protected gateway.
-            subscription: Whether the route dispatches to a local CLI.
             gateway_reasoning: Whether the route fronts OpenRouter.
         """
         relay = env_value(ENV_BUDGET_RELAY_URL)
@@ -1365,7 +1363,6 @@ class GatewayClient:
         self.control: dict[str, str] | None = None
         self._model = model
         self._declared_model = declared_model
-        self._subscription = subscription
         self._gateway_reasoning = gateway_reasoning or urllib.parse.urlsplit(url).hostname == "openrouter.ai"
         self._api_key = api_key
         self._temperature = temperature
@@ -1475,8 +1472,6 @@ class GatewayClient:
             body["reasoning_effort"] = chosen_effort
             if self._gateway_reasoning:
                 body["reasoning"] = {"effort": chosen_effort, "summary": "auto"}
-        if self._subscription and reasoning_effort is not None:
-            body["skynet_cli_effort"] = reasoning_effort
         payload = self._post(json.dumps(body).encode("utf-8"))
         usage = payload.get("usage") if isinstance(payload, dict) else None
         if isinstance(usage, dict):
@@ -1573,7 +1568,6 @@ def _gateway_client(gateway: Any) -> GatewayClient | None:
         timeout_seconds=float(gateway.get("timeout_seconds") or 120.0),
         protected=bool(gateway.get("protected")),
         declared_model=gateway.get("declared_model"),
-        subscription=bool(gateway.get("subscription")),
         gateway_reasoning=bool(gateway.get("gateway_reasoning")),
     )
 

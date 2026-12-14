@@ -48,7 +48,6 @@ from ..connectors import github, repo_hosts
 from ..connectors.transport import label
 from ..connectors.vault import ConnectorVault
 from ..exceptions import ServiceError
-from ..local.cli_catalog import parse_subscription_model_id
 from ..models.blackbox import (
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
     BLACKBOX_ITERATION_LIMIT_ENGINES,
@@ -107,7 +106,6 @@ from .routers.submissions import (
     run_budget_uncapped,
     staged_repo_cases,
     submit_repo_payload,
-    takes_no_lease,
 )
 from .routers.wizard_preflight import checked_preflight, localize_preflight
 from .submission_idempotency import resolve_submission_replay_keys
@@ -154,7 +152,7 @@ _IN_FLIGHT_LOCK = Lock()
 # thread, and the judge's stored claim keeps that from scoring twice.
 _RUNNING: dict[tuple[Any, ...], Future[dict[str, Any]]] = {}
 
-TokenSource = Literal["managed", "byok", "subscription"]
+TokenSource = Literal["managed", "byok"]
 StepCheck = Callable[[dict[str, Any], str], tuple[list[str], list[str], dict[str, Any]]]
 
 
@@ -632,47 +630,36 @@ def _own_nodes(function: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[ast
         pending.extend(ast.iter_child_nodes(node))
 
 
-def _model_entries(models: dict[str, Any]) -> list[tuple[str, str, str | None]]:
-    """List the ``(name, token_source, cli_provider)`` of every model of the draft's models part.
-
-    Like ``normalize_model_token_sources``, the Mac app reads a
-    ``subscription/<cli>/<slug>`` name as a subscription model on that CLI,
-    whatever source the step names.
+def _model_entries(models: dict[str, Any]) -> list[tuple[str, str]]:
+    """List the ``(name, token_source)`` of every model of the draft's models part.
 
     Args:
         models: The draft's models part.
 
     Returns:
-        One entry for each model; ``cli_provider`` is ``None`` unless the
-        name is a subscription model id.
+        One entry for each model.
     """
     names = [models["reflection_model"], *models.get("extra_models", [])]
     if models.get("scorer_model"):
         names.append(models["scorer_model"])
-    entries: list[tuple[str, str, str | None]] = []
-    for name in names:
-        parsed = parse_subscription_model_id(name.strip("/"))
-        source = "subscription" if parsed is not None and settings.local_mode else models["token_source"]
-        entries.append((name, source, parsed[0] if parsed is not None and source == "subscription" else None))
-    return entries
+    return [(name, models["token_source"]) for name in names]
 
 
-def _model_config(entry: tuple[str, str, str | None], models: dict[str, Any]) -> dict[str, Any]:
+def _model_config(entry: tuple[str, str], models: dict[str, Any]) -> dict[str, Any]:
     """Build the request model config of one ``_model_entries`` entry.
 
     Args:
-        entry: The model's name, token source and CLI.
+        entry: The model's name and token source.
         models: The draft's models part, read for the model's provider routing.
 
     Returns:
         The model config of the run request.
     """
-    name, source, cli = entry
+    name, source = entry
     routing = (models.get("provider_routing") or {}).get(name)
     return {
         "name": name,
         "token_source": source,
-        **({"cli_provider": cli} if cli else {}),
         **({"provider_routing": routing} if routing else {}),
     }
 
@@ -717,7 +704,7 @@ def routing_issues(models: dict[str, Any]) -> list[str]:
         models: The draft's models part.
 
     Returns:
-        One issue for each routed model on a subscription or a non-OpenRouter key.
+        One issue for each routed model on a non-OpenRouter key.
     """
     return [
         f"provider_routing applies only to managed models or an OpenRouter key. Remove it from '{entry[0]}'."
@@ -736,10 +723,8 @@ def _reaches_openrouter(config: dict[str, Any]) -> bool:
         config: A ``_model_config`` result.
 
     Returns:
-        False for a subscription model or a config that does not validate.
+        False for a config that does not validate.
     """
-    if config["token_source"] == "subscription":
-        return False
     try:
         return routes_through_openrouter(ModelConfig.model_validate(config))
     except ValidationError:
@@ -760,20 +745,17 @@ def model_issues(models: dict[str, Any], http_client: Callable[[], httpx.Client]
         The issues and the notes.
     """
     entries = _model_entries(models)
-    sources = {source for _, source, _ in entries}
+    sources = {source for _, source in entries}
+    # A draft saved before SKY-1208 can still name the removed CLI subscription source.
+    if sources - {"managed", "byok"}:
+        return ["CLI subscription models are no longer supported. Use token_source 'managed' or 'byok'."], []
     if settings.local_mode and "managed" in sources:
-        return ["The Mac app cannot use managed models. Use token_source 'subscription' or 'byok'."], []
-    if not settings.local_mode and "subscription" in sources:
-        return ["A subscription model runs only in the Mac app. Use token_source 'managed' or 'byok'."], []
-    issues = [
-        f"Name the subscription model '{name}' as subscription/<codex|claude|antigravity>/<model>, so Skynet knows the CLI."
-        for name, source, cli in entries
-        if source == "subscription" and cli is None
-    ]
+        return ["The Mac app cannot use managed models. Use token_source 'byok'."], []
     if "managed" not in sources:
-        return issues, ["Skynet cannot check a model on your own key or subscription before the run starts."]
+        return [], ["Skynet cannot check a model on your own key before the run starts."]
+    issues: list[str] = []
     with http_client() as client:
-        for name, source, _cli in entries:
+        for name, source in entries:
             if call_hold_cents(name, source, client=client) is None:
                 issues.append(f"Skynet has no verified price for model '{name}'. Choose another model.")
     return issues, []
@@ -887,7 +869,7 @@ def repo_floor_cents(spec: dict[str, Any], http_client: Callable[[], httpx.Clien
     """Estimate the smallest spending limit a repository draft can start with.
 
     It mirrors the wizard and ``check_run``: the boxes' hold plus one call of
-    the dearest model. A run on the user's subscription needs only the boxes.
+    the dearest model.
 
     Args:
         spec: The whole draft.
@@ -899,11 +881,9 @@ def repo_floor_cents(spec: dict[str, Any], http_client: Callable[[], httpx.Clien
     entries = _model_entries(spec["models"])
     boxes = math.ceil(box_hold_cents())
     unpriced: list[str] = []
-    if all(source == "subscription" for _, source, _cli in entries):
-        return boxes, unpriced
     holds: list[Decimal] = []
     with http_client() as client:
-        for name, source, _cli in entries:
+        for name, source in entries:
             hold = call_hold_cents(name, source, client=client)
             if hold is None:
                 unpriced.append(name)
@@ -1018,10 +998,9 @@ def review_draft(
     # A capped run takes its budget in leases, so the limit needs at least one lease. A setup check
     # that bills the balance takes none of the limit; one that bills the limit spends up to the floor
     # and must keep one lease for the run, as submit requires (SKY-925). A local BYOK run with a limit
-    # takes leases too, so submit asks it for one lease. A local subscription run settles each call on
-    # the limit with no lease (SKY-1144), and a judge session charges each scored call directly and
-    # takes no lease (SKY-923).
-    if judge_session or takes_no_lease(request.reflection_model_settings.token_source, request.token_source):
+    # takes leases too, so submit asks it for one lease. A judge session charges each scored call
+    # directly and takes no lease (SKY-923).
+    if judge_session:
         minimum = floor
     elif settings.local_mode or bills_setup_from_wallet(job_store.engine, user.username):
         minimum = max(floor, CHUNK_CENTS)
@@ -1739,7 +1718,7 @@ def register_repo_tools(mcp: FastMCP, http_client: Callable[[], httpx.Client], *
         ],
         token_source: Annotated[
             TokenSource,
-            Field(description="managed: Skynet pays and charges you; byok: your key; subscription: your CLI."),
+            Field(description="managed: Skynet pays and charges you; byok: your key."),
         ] = "managed",
         extra_models: Annotated[
             list[str],

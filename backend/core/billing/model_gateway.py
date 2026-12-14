@@ -18,11 +18,9 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 
-from .. import config as app_config
 from ..config import VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS, app_env
 from ..exceptions import DETERMINISTIC_FAILURE, INFRASTRUCTURE_INTERRUPTION, InfrastructureInterruptionError
 from ..i18n_en import t_en
-from ..local.cli_catalog import CliProvider, parse_subscription_model_id
 from ..models.common import ProviderRouting
 from ..storage.run_call_store import call_candidate_key
 from .budgets import BudgetError, BudgetInsufficientError, settled_charges
@@ -35,7 +33,6 @@ from .byok_upstreams import (
     validate_byok_novelty,
     validate_custom_base,
 )
-from .cli_dispatch import CliDispatcher
 from .credential_safety import credential_fragments, scrub_model_config
 from .data_policy import data_policy_for
 from .dependency_lock import verify_dependency_lock
@@ -125,7 +122,7 @@ def _tool_target(server: str, url: str, body: Mapping[str, Any]) -> str:
     return f"{server}@{host}/{body.get('method') or ''}"
 
 
-def _call_cost(route: OpenRouterDispatcher | CliDispatcher | None, charges: Mapping[str, Decimal]) -> float | None:
+def _call_cost(route: OpenRouterDispatcher | None, charges: Mapping[str, Decimal]) -> float | None:
     """Return what one model call cost the run, in dollars, for its run-call record (E28).
 
     Args:
@@ -325,7 +322,7 @@ class ModelGateway:
         self.budget_refusal: BudgetInsufficientError | None = None
         self._client = httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False)
         self._provider_clients: list[httpx.Client] = []
-        self._routes: dict[str, OpenRouterDispatcher | CliDispatcher] = {}
+        self._routes: dict[str, OpenRouterDispatcher] = {}
         self._capabilities: dict[str, Callable[[bytes, dict[str, str]], ModelHTTPResult]] = {}
         self._capability_tokens: dict[str, str] = {}
         self._observers: dict[str, list[Callable[[Mapping[str, Any]], None]]] = {}
@@ -359,7 +356,7 @@ class ModelGateway:
             def log_message(self, format: str, *args: Any) -> None:
                 """Avoid logging guest requests or scoped credentials."""
 
-            def _route(self) -> OpenRouterDispatcher | CliDispatcher | None:
+            def _route(self) -> OpenRouterDispatcher | None:
                 """Resolve a short-lived role token without accepting provider credentials."""
                 token = self.headers.get("Authorization", "").removeprefix("Bearer ")
                 if not token:
@@ -404,7 +401,7 @@ class ModelGateway:
                     )
                 )
 
-            def _unpriced(self, error: Exception, route: OpenRouterDispatcher | CliDispatcher | None = None) -> None:
+            def _unpriced(self, error: Exception, route: OpenRouterDispatcher | None = None) -> None:
                 """Map known route refusals to stable localized error keys.
 
                 Args:
@@ -814,24 +811,6 @@ class ModelGateway:
             provider_routing=provider_routing,
         )
 
-    def register_subscription(self, model: str, cli: CliProvider, role: str) -> dict[str, str]:
-        """Register one fixed role answered by a local CLI subscription.
-
-        Args:
-            model: OpenRouter catalog slug the guest names.
-            cli: The CLI that serves the role first.
-            role: Task, judge, or optimization usage attribution.
-
-        Returns:
-            Scoped guest route containing no credential.
-
-        Raises:
-            UnpricedOperationError: Outside local mode, or when ``cli`` cannot run ``model``.
-        """
-        token = secrets.token_urlsafe(32)
-        self._routes[token] = CliDispatcher(self.runtime, cli, model, role, app_config.settings)
-        return {"url": self.url, "token": token, "model": model, "role": role}
-
     def bind_capability(
         self,
         path: str,
@@ -1186,9 +1165,7 @@ class ModelGateway:
         """
         self._observers.setdefault(role, []).append(observer)
 
-    def _observe(
-        self, route: OpenRouterDispatcher | CliDispatcher, body: Mapping[str, Any], response: ModelHTTPResult
-    ) -> None:
+    def _observe(self, route: OpenRouterDispatcher, body: Mapping[str, Any], response: ModelHTTPResult) -> None:
         """Pass one answered model call to its role's observers.
 
         Args:
@@ -1223,7 +1200,7 @@ class ModelGateway:
     def _recorded(
         self,
         token: str,
-        route: OpenRouterDispatcher | CliDispatcher | None,
+        route: OpenRouterDispatcher | None,
         body: Mapping[str, Any],
         dispatch: Callable[[], ModelHTTPResult],
         *,
@@ -1554,19 +1531,9 @@ class ModelGateway:
             routing = config.get("provider_routing")
             # The route forces the routing onto every call; guest bodies never carry it (SKY-961).
             provider = provider_body(ProviderRouting.model_validate(routing)) if isinstance(routing, dict) else {}
-            if source == "subscription":
-                if provider:
-                    raise UnpricedOperationError(
-                        "Provider routing works only on OpenRouter chat routes.",
-                        code="submission.byok_route_unsupported",
-                    )
-                route = self._register_subscription_config(config, role)
-                cleaned = scrub_model_config(config)
-                config.clear()
-                config.update(cleaned)
-                config["extra"] = {**dict(config.get("extra") or {}), ROUTE_KEY: route}
-                config.pop("base_url", None)
-                continue
+            if source not in ("managed", "byok"):
+                # A run saved before SKY-1208 can still name the removed CLI subscription source.
+                raise UnpricedOperationError(f"Unknown token source {source!r}.")
             endpoint = extra.get("api_base") or extra.get("base_url") or config.get("base_url")
             upstream = resolve_upstream(config) if source == "byok" else OPENROUTER
             if source == "managed" and endpoint and urlsplit(str(endpoint)).hostname != "openrouter.ai":
@@ -1658,28 +1625,6 @@ class ModelGateway:
                 continue
             candidates.append(RouteCandidate(model, str(entry["api_key"]), ChargePolicy("byok_model"), upstream))
         return candidates
-
-    def _register_subscription_config(self, config: Mapping[str, Any], role: str) -> dict[str, str]:
-        """Register the subscription route a ``token_source: subscription`` model config names.
-
-        Args:
-            config: The model config; its name is a catalog slug or ``subscription/<cli>/<slug>``.
-            role: Usage attribution.
-
-        Returns:
-            The scoped route.
-
-        Raises:
-            UnpricedOperationError: Outside local mode, or without a CLI that can run the model.
-        """
-        if not app_config.settings.local_mode:
-            raise UnpricedOperationError("Subscription models run only in local mode.")
-        name = str(config.get("name") or "").removeprefix("openrouter/")
-        parsed = parse_subscription_model_id(name)
-        cli, model = parsed if parsed is not None else (config.get("cli_provider"), name)
-        if cli not in ("codex", "claude", "antigravity") or not model:
-            raise UnpricedOperationError("A subscription model needs a CLI that can run it.")
-        return self.register_subscription(model, cli, role)
 
     def close(self) -> None:
         """Finish covered requests before releasing the trusted transport and route tokens."""

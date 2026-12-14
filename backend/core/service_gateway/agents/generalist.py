@@ -58,10 +58,9 @@ from sqlalchemy.orm import Session
 
 from ...api.interview_model import interview_model_id
 from ...api.model_catalog import agent_model_id, catalog_snapshot
-from ...api.suggest_model import byok_suggest_model, cli_suggest_model
+from ...api.suggest_model import byok_suggest_model
 from ...billing.byok_bridge import BYOK_ALLOWED_MODELS_KEY
 from ...billing.byok_vault import serves_model
-from ...billing.cli_dispatch import NEXT_PROMPT_ROLE, THINKING_LABEL_ROLE
 from ...billing.model_dispatch import BYOK_FUNDS_EXHAUSTED
 from ...brand import APP_NAME
 from ...config import settings
@@ -69,7 +68,6 @@ from ...connectors.github import PROVIDER as GITHUB_PROVIDER
 from ...connectors.saved_secrets import SavedSecretStore
 from ...constants import TOKEN_SOURCE_BYOK
 from ...exceptions import ServiceError
-from ...local.cli_catalog import CliProvider
 from ...local.managed_models import HOSTED_INFERENCE_KEY
 from ...local.picked_folders import folder_refusal, is_picked, record_picked
 from ...models import ModelConfig
@@ -79,7 +77,6 @@ from ...storage.artifacts import ArtifactJobStore, ArtifactStore
 from ...storage.models import AgentApprovalModel
 from ...storage.scratch_files import ScratchFiles
 from ..language_models import (
-    SUBSCRIPTION_ROLE_KEY,
     apply_model_reasoning_config,
     build_language_model,
     served_model_from,
@@ -4434,13 +4431,6 @@ _SUMMARY_PROMPT = (
     "answer column the expected output.' Never write 'I', 'me' or 'we'. Never name tools, functions, fields, "
     "model ids or code. Say only what the reasoning says; never guess. No quotes, lists or preamble."
 )
-# The Mac app labels thinking on the turn's CLI with its smallest fast model,
-# so labels spend little of the user's subscription.
-_LOCAL_SUMMARY_MODELS: dict[CliProvider, str] = {
-    "codex": "openai/gpt-5.6-luna",
-    "claude": "anthropic/claude-haiku-4.5",
-    "antigravity": "google/gemini-4-hydrogen",
-}
 _SUGGEST_MAX_TOKENS = 60
 _SENTENCE_END = re.compile(r"(?<=[.!?。！？])\s+")
 # Stored labels put the heading on its own first line, which the row shows bold.
@@ -4535,8 +4525,7 @@ def _build_local_summary_lm(turn_config: ModelConfig | None) -> Any | None:
     """Build the Mac app's summary model on the engine the turn runs on.
 
     The Mac app has no managed key, so a label runs where the turn runs: a
-    saved OpenRouter key labels with the small interview pick on that key, and
-    a CLI subscription labels with a small model on the same CLI.
+    saved OpenRouter key labels with the small interview pick on that key.
 
     Args:
         turn_config: The turn's resolved model config, or ``None``.
@@ -4555,14 +4544,6 @@ def _build_local_summary_lm(turn_config: ModelConfig | None) -> Any | None:
             return None
         config = apply_model_reasoning_config(
             turn_config.model_copy(update={"name": model, "extra": _byok_side_extra(turn_config, model)})
-        )
-    elif turn_config.token_source == "subscription" and turn_config.cli_provider is not None:
-        cli = turn_config.cli_provider
-        config = ModelConfig(
-            name=_LOCAL_SUMMARY_MODELS[cli],
-            token_source="subscription",
-            cli_provider=cli,
-            extra={SUBSCRIPTION_ROLE_KEY: THINKING_LABEL_ROLE},
         )
     else:
         return None
@@ -4639,22 +4620,19 @@ def build_hosted_suggest_lm(model: str, timeout: float) -> Any:
     return _summary_lm_from(config, timeout)
 
 
-def build_local_suggest_lm(turn_config: ModelConfig | None, timeout: float, role: str = NEXT_PROMPT_ROLE) -> Any | None:
+def build_local_suggest_lm(turn_config: ModelConfig | None, timeout: float) -> Any | None:
     """Build the Mac app's suggestion model on the turn's engine.
 
     A hosted route stays on its scoped model. A saved OpenRouter key writes
-    on the best-scored catalog model; a CLI uses its best-scored model.
+    on the best-scored catalog model.
 
     Args:
         turn_config: The turn's resolved model config, or ``None``.
         timeout: Seconds before the call gives up.
-        role: The CLI side-call role, which picks the call's slot pool. The
-            chat title passes :data:`CHAT_TITLE_ROLE`, so a newer suggestion
-            does not stop it.
 
     Returns:
-        The suggestion LM, or ``None`` when the turn has no BYOK key and no
-        CLI, the route has no suggestion model, or the key does not allow it.
+        The suggestion LM, or ``None`` when the turn has no BYOK key, the
+        route has no suggestion model, or the key does not allow it.
     """
     if turn_config is None:
         return None
@@ -4675,19 +4653,6 @@ def build_local_suggest_lm(turn_config: ModelConfig | None, timeout: float, role
                 "max_tokens": _suggest_max_tokens(model),
                 "extra": _byok_side_extra(turn_config, model),
             }
-        )
-    elif turn_config.token_source == "subscription" and turn_config.cli_provider is not None:
-        cli = turn_config.cli_provider
-        slug = cli_suggest_model(cli)
-        if slug is None:
-            return None
-        # The CLIs take no output cap, so the prompt alone keeps the reply to
-        # one line here.
-        config = ModelConfig(
-            name=slug,
-            token_source="subscription",
-            cli_provider=cli,
-            extra={SUBSCRIPTION_ROLE_KEY: role},
         )
     else:
         return None

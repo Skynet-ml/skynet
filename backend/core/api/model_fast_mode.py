@@ -12,7 +12,6 @@ from urllib.parse import quote
 
 import httpx
 
-from ..billing.cli_dispatch import CLI_FAST_KEY
 from ..billing.provider_routing import narrow_provider, provider_body
 from ..models import ModelConfig
 
@@ -99,7 +98,7 @@ def with_fast_mode(config: ModelConfig, enabled: bool) -> ModelConfig:
     """Apply fast mode while preserving credentials and existing routing restrictions.
 
     Args:
-        config: The resolved managed, BYOK, or local CLI model config.
+        config: The resolved managed or BYOK model config.
         enabled: Whether the user enabled fast mode.
 
     Returns:
@@ -111,14 +110,11 @@ def with_fast_mode(config: ModelConfig, enabled: bool) -> ModelConfig:
     """
     if not enabled:
         return config
+    tags = fast_providers(config.name)
+    if not tags:
+        return config
     body = dict(config.extra.get("extra_body") or {})
-    if config.token_source == "subscription":
-        body[CLI_FAST_KEY] = True
-    else:
-        tags = fast_providers(config.name)
-        if not tags:
-            return config
-        provider = {**(body.get("provider") or {}), **provider_body(config.provider_routing)}
-        # Explicit tier tags let the existing billing quote reserve their actual prices.
-        body["provider"] = narrow_provider(provider, tags, label="fast mode")
+    provider = {**(body.get("provider") or {}), **provider_body(config.provider_routing)}
+    # Explicit tier tags let the existing billing quote reserve their actual prices.
+    body["provider"] = narrow_provider(provider, tags, label="fast mode")
     return config.model_copy(update={"extra": {**config.extra, "extra_body": body}})

@@ -229,7 +229,6 @@ def test_managed_model_preserves_proxy_and_native_tools(monkeypatch: pytest.Monk
     )
     lm = language_models.build_language_model(config)
     assert lm.hosted_inference is True
-    assert lm.subscription is False
     assert lm.model == "litellm_proxy/fixture/text"
     assert lm.kwargs["max_tokens"] > 0
     assert lm.kwargs["base_url"] == config.base_url

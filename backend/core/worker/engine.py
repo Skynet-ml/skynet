@@ -1277,7 +1277,7 @@ class BackgroundWorker:
                         )
                     host_failure = host_agent_failure(closing_gateway)
                     if host_failure is not None:
-                        # A capped subscription stops every later turn, so the run
+                        # A capped host CLI stops every later turn, so the run
                         # ends with the cap and its reset time, not a proposer error.
                         raise OptimizerProcessError(failure_message(host_failure), "HostAgentRateLimited")
                     if settlement_error is not None and subprocess_error is None:

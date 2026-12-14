@@ -31,7 +31,7 @@ from sqlalchemy.pool import StaticPool
 
 from ... import config
 from ...billing import byok_vault
-from ...billing.tests.test_cli_runners import local_settings
+from ...billing.tests.test_host_agent import local_settings
 from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...exceptions import ServiceError
 from ...local.cli_catalog import CLI_MODELS
@@ -273,8 +273,11 @@ def test_save_route_and_clear_the_key(local: list[object]) -> None:
         assert routed.extra["api_key"] == _FAKE_KEY
         assert not routed.base_url
         assert model_router.metering_token_source(routed) == TOKEN_SOURCE_BYOK
-    subscription = f"subscription/codex/{next(iter(CLI_MODELS['codex']))}"
-    assert model_router.route_local_byok_model(subscription, job_store=store, username=_USER) is None
+    with pytest.raises(DomainError) as caught:
+        model_router.route_local_byok_model(
+            f"subscription/codex/{next(iter(CLI_MODELS['codex']))}", job_store=store, username=_USER
+        )
+    assert caught.value.status_code == 422
     with pytest.raises(DomainError) as caught:
         model_router.route_local_byok_model("anthropic/not-an-openrouter-id", job_store=store, username=_USER)
     assert caught.value.status_code == 422
@@ -319,8 +322,8 @@ def test_empty_pick_with_no_ready_cli_runs_on_the_saved_key(local: list[object],
     assert model_router.route_local_byok_model(None, job_store=store, username=_USER) is None
 
 
-def test_engine_prefers_a_ready_cli_over_the_saved_key(local: list[object], monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the first ready CLI as the default when a verified key is also saved.
+def test_a_ready_cli_leaves_the_turn_on_the_saved_key(local: list[object], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the turn on the saved key when a CLI is ready, because turns no longer run on a CLI (SKY-1208).
 
     Args:
         local: The blocked remote addresses.
@@ -332,9 +335,11 @@ def test_engine_prefers_a_ready_cli_over_the_saved_key(local: list[object], monk
     client = _client(store)
     _save(client)
     assert agent_engine.effective_agent_engine(store, _USER) == "codex"
-    assert (
-        agent_engine.engine_agent_model(store, _USER, None) == f"subscription/codex/{next(iter(CLI_MODELS['codex']))}"
-    )
+    picked = agent_engine.engine_agent_model(store, _USER, None)
+    assert picked is None
+    routed = model_router.route_local_byok_model(picked, job_store=store, username=_USER)
+    assert routed is not None
+    assert (routed.token_source, routed.byok_provider) == (TOKEN_SOURCE_BYOK, "openrouter")
 
 
 def test_explicit_pick_routes_on_the_saved_key_with_the_real_empty_catalog(

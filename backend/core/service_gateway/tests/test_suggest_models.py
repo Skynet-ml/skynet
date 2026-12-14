@@ -4,15 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from core.api import suggest_model
 from core.api.model_catalog import CatalogModel, ModelCatalogResponse
-from core.billing import cli_dispatch
 from core.billing.byok_bridge import BYOK_ALLOWED_MODELS_KEY
 from core.constants import TOKEN_SOURCE_BYOK
-from core.local.cli_catalog import cli_model_arg
 from core.models import ModelConfig
 from core.service_gateway.agents import generalist
-from core.service_gateway.language_models import SUBSCRIPTION_ROLE_KEY
 
 INTERVIEW_MODEL = "openrouter/google/gemini-3.5-flash"
 AGENT_MODEL = "openrouter/anthropic/claude-opus-5.5"
@@ -159,47 +155,8 @@ def test_byok_suggestion_runs_only_on_a_model_the_key_allows(
     assert [config.name for config in built] == (["openrouter/acme/tiny"] if suggests else [])
 
 
-@pytest.mark.parametrize(
-    ("cli", "model"),
-    [("claude", "anthropic/claude-haiku-5.5"), ("codex", "openai/gpt-6-luna")],
-)
-def test_cli_suggestion_runs_on_the_scored_pick_of_the_cli(
-    built: list[ModelConfig], monkeypatch: pytest.MonkeyPatch, cli: str, model: str
-) -> None:
-    """A CLI subscription writes on that CLI's scored pick, in the suggestion pool."""
-    monkeypatch.setattr(
-        generalist, "cli_suggest_model", {"claude": "anthropic/claude-haiku-5.5", "codex": "openai/gpt-6-luna"}.get
-    )
-    turn = ModelConfig(name="anthropic/claude-opus-5.5", token_source="subscription", cli_provider=cli)
-    generalist.build_local_suggest_lm(turn, 12.0)
-
-    config = built[0]
-    assert config.name == model
-    assert cli_model_arg(cli, model)
-    assert config.cli_provider == cli
-    assert config.token_source == "subscription"
-    assert config.extra[SUBSCRIPTION_ROLE_KEY] == cli_dispatch.NEXT_PROMPT_ROLE
-
-
-@pytest.mark.parametrize(
-    ("cli", "model"),
-    [("claude", "anthropic/claude-haiku-5.5"), ("codex", "openai/gpt-6-luna")],
-)
-def test_mac_app_empty_catalog_still_builds_a_cli_suggestion_model(
-    built: list[ModelConfig], monkeypatch: pytest.MonkeyPatch, cli: str, model: str
-) -> None:
-    """The Mac app's catalog has no models (no platform key), and a signed-in CLI still suggests."""
-    monkeypatch.setattr(suggest_model, "_picks", {})
-    monkeypatch.setattr(suggest_model, "catalog_snapshot", lambda: ModelCatalogResponse(providers=[], models=[]))
-    monkeypatch.setattr(suggest_model, "measured_speeds", dict)
-    turn = ModelConfig(name="anthropic/claude-opus-5.5", token_source="subscription", cli_provider=cli)
-    assert generalist.build_local_suggest_lm(turn, 12.0) is not None
-    assert built[0].name == model
-    assert built[0].cli_provider == cli
-
-
 def test_no_engine_gives_no_suggestion_model(built: list[ModelConfig]) -> None:
-    """A turn with no saved key and no CLI gets no suggestion model, never a managed one."""
+    """A turn with no saved key gets no suggestion model, never a managed one."""
     assert generalist.build_local_suggest_lm(None, 12.0) is None
     assert generalist.build_local_suggest_lm(ModelConfig(name=AGENT_MODEL), 12.0) is None
     assert built == []
@@ -208,9 +165,6 @@ def test_no_engine_gives_no_suggestion_model(built: list[ModelConfig]) -> None:
 def test_no_pick_gives_no_suggestion_model(built: list[ModelConfig], monkeypatch: pytest.MonkeyPatch) -> None:
     """When a route has no pick, the Mac app shows no suggestion."""
     monkeypatch.setattr(generalist, "byok_suggest_model", lambda: None)
-    monkeypatch.setattr(generalist, "cli_suggest_model", lambda cli: None)
     byok = ModelConfig(name=AGENT_MODEL, token_source=TOKEN_SOURCE_BYOK, extra={"api_key": "sk-or-fake"})
-    cli = ModelConfig(name=AGENT_MODEL, token_source="subscription", cli_provider="claude")
     assert generalist.build_local_suggest_lm(byok, 12.0) is None
-    assert generalist.build_local_suggest_lm(cli, 12.0) is None
     assert built == []

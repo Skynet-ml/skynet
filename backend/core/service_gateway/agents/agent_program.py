@@ -116,7 +116,7 @@ class AppendOnlyChatAdapter(ChatAdapter):
     def parse(self, signature: type[dspy.Signature], completion: str) -> dict[str, Any]:
         """Parse a text-protocol reply, accepting tool calls sent without their field header.
 
-        On the text protocol (a subscription CLI route has no native tools) the
+        On the text protocol (for a model with no native tools) the
         tool calls are often the only output field, and their value is itself
         ``{"tool_calls": [...]}``. Claude then sometimes writes that JSON
         object and the closing marker but drops the ``[[ ## tool_calls ## ]]``

@@ -6,7 +6,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.billing.model_gateway import ROUTE_KEY
 from core.exceptions import ServiceError
 from core.models.common import ModelConfig
 
@@ -88,20 +87,6 @@ def test_scorer_gateway_for_managed_models_needs_a_gateway(monkeypatch: pytest.M
 
     with pytest.raises(ServiceError, match="LITELLM_PROXY_URL"):
         scorer_gateway(ModelConfig(name="openrouter/openai/gpt-4o"), SimpleNamespace(lm_request_timeout_seconds=33.0))
-
-
-def test_subscription_gateway_passes_cli_route_to_runner() -> None:
-    """Keep the source and billing name when the protected route changes the model name."""
-    config = ModelConfig(
-        name="subscription/claude/anthropic/claude-opus-5.5",
-        token_source="subscription",
-        cli_provider="claude",
-        extra={ROUTE_KEY: {"url": "http://gw/v1", "model": "anthropic/claude-opus-5.5", "token": "key"}},
-    )
-    payload = scorer_gateway(config, SimpleNamespace(lm_request_timeout_seconds=33.0)).runner_payload()
-    assert payload["subscription"] is True
-    assert payload["model"] == "anthropic/claude-opus-5.5"
-    assert payload["declared_model"] == config.name
 
 
 @pytest.mark.parametrize(

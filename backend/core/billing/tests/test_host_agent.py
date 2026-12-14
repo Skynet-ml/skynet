@@ -31,7 +31,7 @@ import pytest
 from sqlalchemy import Engine, create_engine, select
 from sqlalchemy.orm import Session
 
-from core.billing import cli_dispatch, host_agent, run_usage
+from core.billing import host_agent, run_usage
 from core.billing.budgets import BudgetService
 from core.billing.codex_auth_proxy import PLACEHOLDER_ACCOUNT
 from core.billing.host_agent import (
@@ -198,6 +198,28 @@ def _members(result_b64: str) -> dict[str, str]:
         }
 
 
+def local_settings(tmp_path: Path, **overrides: Any) -> Settings:
+    """Return local-mode settings whose CLIs are paths in ``tmp_path``.
+
+    Args:
+        tmp_path: The test's directory.
+        **overrides: More settings fields.
+
+    Returns:
+        A settings copy.
+    """
+    return settings.model_copy(
+        update={
+            "local_mode": True,
+            "local_state_dir": str(tmp_path / "state"),
+            "claude_bin": str(tmp_path / "claude"),
+            "codex_bin": str(tmp_path / "codex"),
+            "antigravity_bin": str(tmp_path / "agy"),
+            **overrides,
+        }
+    )
+
+
 @pytest.fixture
 def local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
     """Local-mode settings whose CLIs are the fake, with provider keys in the parent env."""
@@ -312,17 +334,17 @@ def test_argv_passes_the_effort_the_way_each_cli_reads_it(cli: str, flags: list[
 @pytest.mark.parametrize(
     ("cli", "model", "effort", "expected"),
     [
-        ("codex", "subscription/codex/openai/gpt-6.1-sol", "xhigh", "xhigh"),
-        ("claude", "subscription/claude/anthropic/claude-opus-5.5", "max", "max"),
+        ("codex", "openai/gpt-6.1-sol", "xhigh", "xhigh"),
+        ("claude", "anthropic/claude-opus-5.5", "max", "max"),
         # Opus 4.5 tops out at high, so Max runs there.
         ("claude", "anthropic/claude-opus-4.5", "max", "high"),
         ("claude", "anthropic/claude-opus-4.5", "xhigh", None),
         # Sonnet 4.5 takes no effort at all.
         ("claude", "anthropic/claude-sonnet-4.5", "high", None),
-        ("codex", "subscription/codex/openai/gpt-6.1-sol", "minimal", None),
+        ("codex", "openai/gpt-6.1-sol", "minimal", None),
         # The CLI's own default model has no known levels.
         ("codex", "", "high", None),
-        ("codex", "subscription/codex/openai/gpt-6.1-sol", None, None),
+        ("codex", "openai/gpt-6.1-sol", None, None),
     ],
 )
 def test_effort_keeps_only_levels_the_cli_takes_for_the_model(
@@ -362,11 +384,11 @@ def test_capability_runs_the_cli_at_the_stored_effort(
     """
     monkeypatch.setenv("FAKE_CLI_NAME", cli)
     # The built-in table lacks the agy Gemini slugs, and a capped turn needs a price (SKY-1144).
-    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: TokenPrices(prompt=1e-6, completion=1e-6))
+    monkeypatch.setattr(host_agent, "_list_prices", lambda model: TokenPrices(prompt=1e-6, completion=1e-6))
     model = {
-        "codex": "subscription/codex/openai/gpt-6.1-sol",
+        "codex": "openai/gpt-6.1-sol",
         "claude": "anthropic/claude-opus-5.5",
-        "antigravity": "subscription/antigravity/google/gemini-4-neon",
+        "antigravity": "google/gemini-4-neon",
     }[cli]
     body = {"model": model, "reasoning_effort": "low", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
 
@@ -579,7 +601,7 @@ def test_claude_turn_prices_1h_cache_writes_at_the_1h_rate(creation: dict | None
 
     turn_usage = host_agent.parse_cli_output("claude", stdout)[1]
 
-    cost = cli_dispatch.usage_list_usd("anthropic/claude-sonnet-4.5", turn_usage, prices)
+    cost = host_agent.usage_list_usd("anthropic/claude-sonnet-4.5", turn_usage, prices)
     assert float(cost) == pytest.approx(expected_usd)
 
 
@@ -876,7 +898,7 @@ def test_capability_records_a_zero_cost_turn(
     monkeypatch.setenv("FAKE_CLI_NAME", "codex")
     asked: list[str] = []
     monkeypatch.setattr(
-        cli_dispatch, "_list_prices", lambda model: asked.append(model) or TokenPrices(prompt=0, completion=0)
+        host_agent, "_list_prices", lambda model: asked.append(model) or TokenPrices(prompt=0, completion=0)
     )
     token = bind_host_agent(gateway, local, cli="codex", permission="workspace_only")
     body = {"model": "", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
@@ -903,7 +925,7 @@ def test_capped_run_refuses_a_turn_it_cannot_price(
 ) -> None:
     """A capped run with no list price for the turn answers 502, records the failure and runs no CLI."""
     monkeypatch.setenv("FAKE_CLI_NAME", "claude")
-    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: None)
+    monkeypatch.setattr(host_agent, "_list_prices", lambda model: None)
     token = bind_host_agent(gateway, local, cli="claude", permission="workspace_only")
     body = {"model": "", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
 
@@ -919,10 +941,10 @@ def test_capped_run_refuses_a_turn_it_cannot_price(
 @pytest.mark.parametrize(
     ("requested", "ran"),
     [
-        ("subscription/codex/openai/gpt-5.6-sol", "openai/gpt-5.6-sol"),
-        ("openrouter/subscription/codex/openai/gpt-5.6-sol", "openai/gpt-5.6-sol"),
+        ("openai/gpt-5.6-sol", "openai/gpt-5.6-sol"),
+        ("openrouter/openai/gpt-5.6-sol", "openai/gpt-5.6-sol"),
         # No codex model for this slug, so the CLI runs its own default.
-        ("subscription/codex/gpt-5.5", None),
+        ("gpt-5.5", None),
     ],
 )
 def test_host_turn_shows_its_model_tokens_and_latency_in_the_usage(
@@ -956,7 +978,7 @@ def test_capped_turn_fails_the_run_with_its_reset_time(
 ) -> None:
     """A usage cap answers 429 and leaves the run's failure: blackbox.host_agent_rate_limited with reset_at."""
     monkeypatch.setenv("FAKE_CLI_NAME", "claude")
-    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: TokenPrices(prompt=1e-6, completion=1e-6))
+    monkeypatch.setattr(host_agent, "_list_prices", lambda model: TokenPrices(prompt=1e-6, completion=1e-6))
     monkeypatch.setenv("FAKE_CLI_MODE", "limit")
     token = bind_host_agent(gateway, local, cli="claude", permission="workspace_only")
     body = {"model": "", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
@@ -979,10 +1001,10 @@ def test_host_turn_settles_its_list_price_and_leaves_the_wallet_alone(
 ) -> None:
     """A priced turn moves the budget's settled total by its list price; the subscription pays, not the wallet."""
     monkeypatch.setenv("FAKE_CLI_NAME", "codex")
-    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: TokenPrices(prompt=1e-4, completion=1e-3))
+    monkeypatch.setattr(host_agent, "_list_prices", lambda model: TokenPrices(prompt=1e-4, completion=1e-3))
     runtime = gateway.runtime
     token = bind_host_agent(gateway, local, cli="codex", permission="workspace_only")
-    body = {"model": "subscription/codex/openai/gpt-5.6-sol", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
+    body = {"model": "openai/gpt-5.6-sol", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
 
     assert _post(gateway, token, body).status_code == 200
 
@@ -998,7 +1020,7 @@ def test_turn_that_no_cli_started_is_marked_for_the_usage_panel(
 ) -> None:
     """A turn that a saved cap stops before the CLI starts records ``dispatched: false``; the guest never sees the marker."""
     monkeypatch.setenv("FAKE_CLI_NAME", "claude")
-    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: TokenPrices(prompt=1e-6, completion=1e-6))
+    monkeypatch.setattr(host_agent, "_list_prices", lambda model: TokenPrices(prompt=1e-6, completion=1e-6))
     monkeypatch.setenv("FAKE_CLI_MODE", "limit")
     token = bind_host_agent(gateway, local, cli="claude", permission="workspace_only")
     body = {"model": "", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
@@ -1069,7 +1091,7 @@ def test_guest_cannot_choose_the_cli_or_its_permission(
 ) -> None:
     """A guest that asks for another CLI or full_access still gets the stored CLI in workspace_only."""
     monkeypatch.setenv("FAKE_CLI_NAME", "claude")
-    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: TokenPrices(prompt=1e-6, completion=1e-6))
+    monkeypatch.setattr(host_agent, "_list_prices", lambda model: TokenPrices(prompt=1e-6, completion=1e-6))
     token = bind_host_agent(gateway, local, cli="claude", permission="workspace_only")
     body = {"cli": "codex", "permission": "full_access", "prompt": "x", "workspace_tar_b64": _workspace_tar(guest)}
 

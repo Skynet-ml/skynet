@@ -15,7 +15,6 @@ from fastapi.testclient import TestClient
 
 from ...billing.operation_pricing import ChargePolicy
 from ...billing.vercel_usage import sandbox_hold_cents
-from ...local.cli_catalog import CLI_MODELS
 from ...local.cli_probe import clear_probe_cache
 from ...local.tests.test_cli_probe import CLAUDE_SUBSCRIPTION, _fake_cli
 from ...local.tests.test_cli_probe import _settings as _probe_settings
@@ -335,25 +334,15 @@ def _local_agent_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Test
     return TestClient(app, raise_server_exceptions=False)
 
 
-def test_agent_models_in_local_mode_are_the_signed_in_subscriptions(
+def test_agent_models_in_local_mode_list_no_cli_subscription_ids(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """List only the signed-in CLIs' subscription ids in local mode, never the managed catalog."""
+    """List the catalog in local mode too, never a ``subscription/<cli>/`` id of a signed-in CLI (SKY-1208)."""
     client = _local_agent_client(tmp_path, monkeypatch)
-    managed = _make_catalog("openai/gpt-4o-mini")
-    with patch("core.api.routers.models.get_catalog_cached", return_value=managed):
+    catalog = _make_catalog("openai/gpt-4o-mini")
+    with patch("core.api.routers.models.get_catalog_cached", return_value=catalog):
         body = client.get("/models/for-agent").json()
-    names = [row["name"] for row in body["models"]]
-    assert names == [f"subscription/claude/{slug}" for slug in sorted(CLI_MODELS["claude"])]
-    assert body["models"][0]["provider"] == "anthropic"
-    assert all(model_router.route_menu_model(name) == name for name in names)
-
-
-def test_agent_models_in_local_mode_filter_by_query(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Apply the name filter to the subscription ids."""
-    client = _local_agent_client(tmp_path, monkeypatch)
-    body = client.get("/models/for-agent", params={"query": "HAIKU-5.5"}).json()
-    assert [row["name"] for row in body["models"]] == ["subscription/claude/anthropic/claude-haiku-5.5"]
+    assert [row["name"] for row in body["models"]] == ["openai/gpt-4o-mini"]
 
 
 def test_agent_models_in_hosted_mode_are_the_catalog(models_client: TestClient) -> None:
@@ -418,44 +407,20 @@ def test_agent_models_keep_the_recommended_rows_under_a_query(models_client: Tes
     ]
 
 
-@pytest.mark.parametrize("sent_source", [{}, {"token_source": "managed"}])
-def test_listed_agent_model_submits_as_a_subscription_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sent_source: dict[str, str]
-) -> None:
-    """Accept a local agent model id from ``/models/for-agent`` as a subscription model on ``/blackbox/run``.
+@pytest.mark.parametrize("local_mode", [False, True])
+def test_submit_refuses_a_subscription_model_id(monkeypatch: pytest.MonkeyPatch, local_mode: bool) -> None:
+    """Refuse a ``subscription/<cli>/`` model id with 422 in every deployment (SKY-1208).
 
-    The agent wizard copies only the listed ``name`` into the run; the web
-    form adds ``token_source: managed``. Neither sends a ``cli_provider``.
+    Args:
+        monkeypatch: Pytest fixture used to switch local mode.
+        local_mode: Whether the deployment runs in local mode.
     """
-    name = _local_agent_client(tmp_path, monkeypatch).get("/models/for-agent").json()["models"][0]["name"]
-    client, store = _local_submit_client(monkeypatch, local_mode=True)
-
-    resp = client.post("/blackbox/run", json=_run_payload(reflection_model_config={"name": name, **sent_source}))
-
-    assert resp.status_code == 201, resp.text
-    payload = store._jobs[resp.json()["optimization_id"]]["payload"]
-    assert payload["token_source"] == "subscription"
-    reflection = payload["reflection_model_config"]
-    assert (reflection["name"], reflection["token_source"], reflection["cli_provider"]) == (
-        name,
-        "subscription",
-        "claude",
-    )
-
-
-def test_hosted_submit_ignores_the_subscription_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep a hosted ``/blackbox/run`` blind to a ``subscription/<cli>/`` name.
-
-    The name stays a managed model, so the empty wallet refuses it with 402,
-    as before; it never becomes a subscription run.
-    """
-    client, store = _local_submit_client(monkeypatch, local_mode=False)
+    client, store = _local_submit_client(monkeypatch, local_mode=local_mode)
 
     resp = client.post(
         "/blackbox/run",
         json=_run_payload(reflection_model_config={"name": "subscription/claude/anthropic/claude-haiku-4.5"}),
     )
 
-    assert resp.status_code == 402
-    assert resp.json()["code"] == "billing.insufficient_funds"
+    assert resp.status_code == 422
     assert store.created_ids() == []

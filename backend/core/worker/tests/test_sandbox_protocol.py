@@ -77,6 +77,8 @@ REQUEST_SHAPES: dict[int, dict[str, str]] = {
     35: {"blackbox": "cfb27310f8d5e580"},
     # split: the run's train, validation and test fractions (SKY-1196).
     36: {"blackbox": "98b09f9449b5c250"},
+    # The subscription token source and model cli_provider left the request (SKY-1208).
+    37: {"blackbox": "d1f6d3ca2ccb3a44"},
 }
 
 

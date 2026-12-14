@@ -12,7 +12,6 @@ from core.api.model_catalog import CatalogModel, ModelCatalogResponse
 from core.api.routers import models as models_router
 from core.api.routers.models import create_models_router
 from core.api.tests.conftest import bypass_auth
-from core.billing.cli_dispatch import CLI_FAST_KEY
 from core.billing.openrouter_quotes import price_text_request
 from core.billing.provider_routing import ProviderRoutingError
 from core.billing.tests.test_openrouter_quotes import FAST_CATALOG, POLICY, REQUEST
@@ -117,7 +116,7 @@ def test_priority_preserves_credentials_and_reserves_priority_prices(
     assert original.extra["extra_body"] == {"provider": {"zdr": True}}
     body = result.extra["extra_body"]
     assert body["provider"] == {"only": ["anthropic/fast"], "allow_fallbacks": False, "zdr": True}
-    assert CLI_FAST_KEY not in body
+    assert set(body) == {"provider"}
     priced = price_text_request({**REQUEST, **body}, FAST_CATALOG, POLICY)
     assert priced.body["provider"]["only"] == ["anthropic/fast"]
     assert priced.body["provider"]["max_price"]["prompt"] == 8
@@ -155,8 +154,8 @@ def test_fast_mode_takes_the_intersection_with_provider_routing(monkeypatch: pyt
         fast.with_fast_mode(ModelConfig(name=MODEL, provider_routing=ProviderRouting(only=["together"])), True)
 
 
-def test_off_unsupported_and_cli_modes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Leave unsupported routes unchanged and preserve local CLI fast mode.
+def test_off_and_unsupported_modes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leave the config unchanged when fast mode is off or the model has no priority endpoint.
 
     Args:
         monkeypatch: Make OpenRouter metadata unavailable.
@@ -165,8 +164,6 @@ def test_off_unsupported_and_cli_modes(monkeypatch: pytest.MonkeyPatch) -> None:
     config = ModelConfig(name=MODEL)
     assert fast.with_fast_mode(config, False) is config
     assert fast.with_fast_mode(config, True) is config
-    cli = ModelConfig(name="anthropic/claude-opus-5.5", token_source="subscription", cli_provider="claude")
-    assert fast.with_fast_mode(cli, True).extra["extra_body"][CLI_FAST_KEY] is True
 
 
 def test_capability_route(monkeypatch: pytest.MonkeyPatch) -> None:

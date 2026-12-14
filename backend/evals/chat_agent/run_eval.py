@@ -1,9 +1,9 @@
 """Run the chat-agent eval: fixed setup-chat tasks on the real agent loop (SKY-1166).
 
 Each task is one user message on one wizard screen. The real
-``run_generalist_agent`` answers it on a coding CLI that the user is signed
-in to, so no task makes a paid API call. The agent's API tools come from an
-in-process MCP server over the real wizard, code-validation and model routes,
+``run_generalist_agent`` answers it on an OpenRouter model, with the key in
+``OPENROUTER_API_KEY``, so each model call is paid on that key. The agent's
+API tools come from an in-process MCP server over the real wizard, code-validation and model routes,
 so no task needs a server, a Postgres database or an account. A task with a
 folder also gets the desktop app's shell tools, which run in a copy of the
 folder.
@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -40,7 +41,6 @@ from core.api.routers.models import create_models_router
 from core.api.routers.wizard import create_wizard_router
 from core.api.static_code_validation import StaticCodeError, inspect_metric
 from core.config import settings
-from core.local.cli_catalog import parse_subscription_model_id
 from core.local.picked_folders import PICKED_FOLDERS_FILE
 from core.models.common import ModelConfig
 from core.service_gateway.agents import generalist
@@ -53,7 +53,7 @@ from core.storage.models import Base
 
 TASKS_FILE = Path(__file__).with_name("tasks.json")
 FOLDERS_DIR = "chat-agent-eval-folders"
-DEFAULT_MODEL = "subscription/claude/anthropic/claude-opus-5.5"
+DEFAULT_MODEL = "openrouter/anthropic/claude-opus-5.5"
 TASK_TIMEOUT_SECONDS = 600
 METRIC_TIMEOUT_SECONDS = 30
 EVAL_USER = "chat-agent-eval"
@@ -109,8 +109,7 @@ def build_tool_server() -> FastMCP:
 
     Returns:
         The server, with the product's wizard, code-validation and model
-        tools. In local mode the model list holds the models of the coding
-        CLIs that this machine is signed in to.
+        tools. The model list is the shared model catalog.
     """
     app = FastAPI()
     app.include_router(create_wizard_router())
@@ -443,11 +442,11 @@ def main() -> int:
     """
     parser = argparse.ArgumentParser(description=__doc__.split("\n", maxsplit=1)[0])
     parser.add_argument("--tasks", help="Comma-separated task ids; all tasks by default.")
-    parser.add_argument("--model", default=DEFAULT_MODEL, help="A subscription/<cli>/<slug> model id.")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help="An openrouter/<slug> model id.")
     args = parser.parse_args()
-    subscription = parse_subscription_model_id(args.model)
-    if subscription is None:
-        print("The model must be a subscription/<cli>/<slug> id: the eval makes no paid call.", file=sys.stderr)
+    api_key = os.environ.get("OPENROUTER_API_KEY", "")
+    if not args.model.startswith("openrouter/") or not api_key:
+        print("Set OPENROUTER_API_KEY and pass an openrouter/<slug> model id. See README.md.", file=sys.stderr)
         return 2
     if not settings.local_mode or not settings.local_state_dir:
         print("Set APP_LOCAL_MODE=1 and APP_LOCAL_STATE_DIR to an eval folder. See README.md.", file=sys.stderr)
@@ -461,8 +460,7 @@ def main() -> int:
             print(f"Unknown task ids: {', '.join(sorted(unknown))}", file=sys.stderr)
             return 2
         tasks = [task for task in tasks if task["id"] in wanted]
-    cli, slug = subscription
-    config = ModelConfig(name=slug, token_source="subscription", cli_provider=cli)
+    config = ModelConfig(name=args.model, token_source="byok", extra={"api_key": api_key})
     rows = asyncio.run(run_tasks(tasks, config))
     summary = {
         "summary": True,

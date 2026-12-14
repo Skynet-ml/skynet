@@ -11,8 +11,6 @@ from typing import Any
 
 from ....billing.byok_bridge import byok_prefix_routable, provider_slug_for_model
 from ....billing.byok_vault import byok_provider_for_litellm
-from ....config import settings
-from ....local.cli_catalog import parse_subscription_model_id
 from ....models.common import ModelConfig
 from ....models.unified import UnifiedModels
 
@@ -309,12 +307,9 @@ def resolve_metric_model(models: UnifiedModels, metric_code: str) -> str | None:
             return None
     kwargs: dict[str, Any] = {
         "name": name,
-        "token_source": "managed" if reflection.token_source == "subscription" else reflection.token_source,
+        "token_source": reflection.token_source,
     }
-    subscription = parse_subscription_model_id(name.strip("/")) if settings.local_mode else None
-    if subscription is not None:
-        kwargs.update(token_source="subscription", cli_provider=subscription[0])
-    elif reflection.token_source == "byok":
+    if reflection.token_source == "byok":
         prefix = provider_slug_for_model(reflection.name)
         provider = reflection.byok_provider or (byok_provider_for_litellm(prefix) if prefix else None)
         if provider:
