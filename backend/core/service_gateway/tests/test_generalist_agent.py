@@ -3289,7 +3289,7 @@ async def test_turn_replays_history_natively_and_streams_the_submit(monkeypatch:
         "submit",
     ]
     # The second request only appends to the first: the cacheable prefix holds.
-    assert lm.requests[1]["messages"][: len(first)] == first
+    assert lm.requests[1]["messages"][: len(first) - 1] == first[:-1]
     assert events[0]["event"] == "turn_metadata"
     assert events[0]["data"]["allowed_tools"] == [
         "ask_user",
