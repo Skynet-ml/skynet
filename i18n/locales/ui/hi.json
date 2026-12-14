@@ -86,7 +86,7 @@
   "submit.v2.optimizer.models.reflection.label.guided": "सुधार सुझाने वाला मॉडल",
   "submit.v2.optimizer.models.reflection.required": "रन के लिए रिफ़्लेक्शन मॉडल चुनें।",
   "submit.v2.optimizer.models.reflection.required.guided": "आगे बढ़ने के लिए एक मॉडल चुनें।",
-  "submit.v2.optimizer.models.task.desc": "वह मॉडल जिसे आपके रन कोड में `from openascent import llm` कॉल करता है। अगर रन कोड कोई मॉडल कॉल नहीं करता तो खाली छोड़ दें।",
+  "submit.v2.optimizer.models.task.desc": "वह मॉडल जिसे आपके रन कोड में `from openascent import llm` कॉल करता है। अगर रन कोड कोई मॉडल कॉल नहीं करता तो “कोई नहीं” चुनें।",
   "submit.v2.optimizer.models.task.desc.guided": "हर उदाहरण का उत्तर देने वाला मॉडल। केवल तभी चाहिए जब आपका टास्क AI मॉडल उपयोग करता हो।",
   "submit.v2.optimizer.models.task.label": "टास्क मॉडल",
   "submit.v2.optimizer.models.task.label.guided": "टास्क करने वाला मॉडल",
@@ -4745,5 +4745,7 @@
   "shared.agent.download_diagram": "छवि डाउनलोड करें",
   "shared.agent.expand_diagram": "आरेख बड़ा करें",
   "shared.agent.diagram_zoom_in": "ज़ूम इन",
-  "shared.agent.diagram_zoom_out": "ज़ूम आउट"
+  "shared.agent.diagram_zoom_out": "ज़ूम आउट",
+  "submit.v2.optimizer.models.task.none": "कोई नहीं: मेरा कोड कोई मॉडल कॉल नहीं करता",
+  "submit.modelpicker.group_byok": "मेरी कुंजियाँ"
 }

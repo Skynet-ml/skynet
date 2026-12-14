@@ -86,7 +86,7 @@
   "submit.v2.optimizer.models.reflection.label.guided": "Modelo que sugere melhorias",
   "submit.v2.optimizer.models.reflection.required": "Escolha um modelo de reflexão para executar.",
   "submit.v2.optimizer.models.reflection.required.guided": "Escolha um modelo para continuar.",
-  "submit.v2.optimizer.models.task.desc": "O modelo que `from openascent import llm` chama dentro do seu código de execução. Deixe vazio se o código de execução não chamar um modelo.",
+  "submit.v2.optimizer.models.task.desc": "O modelo que `from openascent import llm` chama dentro do seu código de execução. Escolha «Nenhum» se o código de execução não chamar um modelo.",
   "submit.v2.optimizer.models.task.desc.guided": "O modelo que responde a cada exemplo. Só é necessário se a sua tarefa usar um modelo de IA.",
   "submit.v2.optimizer.models.task.label": "Modelo da tarefa",
   "submit.v2.optimizer.models.task.label.guided": "Modelo que faz a tarefa",
@@ -4745,5 +4745,7 @@
   "shared.agent.download_diagram": "Baixar imagem",
   "shared.agent.expand_diagram": "Expandir diagrama",
   "shared.agent.diagram_zoom_in": "Ampliar",
-  "shared.agent.diagram_zoom_out": "Reduzir"
+  "shared.agent.diagram_zoom_out": "Reduzir",
+  "submit.v2.optimizer.models.task.none": "Nenhum: o meu código não chama nenhum modelo",
+  "submit.modelpicker.group_byok": "As minhas chaves"
 }

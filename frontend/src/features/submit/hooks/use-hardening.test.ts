@@ -418,14 +418,6 @@ if (!process.env.JITI_ALIAS) {
       assert.deepEqual(createdScorer(sent).model, { name: "anthropic/judge", token_source: "managed" });
     });
 
-    void it("bills a named metric model as managed when the reflection model is a subscription", async () => {
-      const { sent } = await startWith(repo, llmMetric("llm('judge this', model='anthropic/judge')"), {
-        ...optimizer,
-        reflectionModel: { name: "subscription/claude/opus", token_source: "subscription", cli_provider: "claude" },
-      });
-      assert.deepEqual(createdScorer(sent).model, { name: "anthropic/judge", token_source: "managed" });
-    });
-
     void it("bills a model= name that matches the task model like the reflection model, as the run does", async () => {
       // The repository run sends no task model, so the server never matches its name.
       const { sent } = await startWith(repo, llmMetric("llm('judge this', model='openai/task')"), {

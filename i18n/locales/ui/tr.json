@@ -86,7 +86,7 @@
   "submit.v2.optimizer.models.reflection.label.guided": "İyileştirme öneren model",
   "submit.v2.optimizer.models.reflection.required": "Çalıştırmak için bir yansıtma modeli seçin.",
   "submit.v2.optimizer.models.reflection.required.guided": "Devam etmek için bir model seçin.",
-  "submit.v2.optimizer.models.task.desc": "Çalıştırma kodunuzdaki `from openascent import llm` ifadesinin çağırdığı model. Çalıştırma kodu bir model çağırmıyorsa boş bırakın.",
+  "submit.v2.optimizer.models.task.desc": "Çalıştırma kodunuzdaki `from openascent import llm` ifadesinin çağırdığı model. Çalıştırma kodu bir model çağırmıyorsa “Yok” seçeneğini seçin.",
   "submit.v2.optimizer.models.task.desc.guided": "Her örneği yanıtlayan model. Yalnızca göreviniz bir yapay zekâ modeli kullanıyorsa gerekir.",
   "submit.v2.optimizer.models.task.label": "Görev modeli",
   "submit.v2.optimizer.models.task.label.guided": "Görevi yapan model",
@@ -4745,5 +4745,7 @@
   "shared.agent.download_diagram": "Görseli indir",
   "shared.agent.expand_diagram": "Diyagramı genişlet",
   "shared.agent.diagram_zoom_in": "Yakınlaştır",
-  "shared.agent.diagram_zoom_out": "Uzaklaştır"
+  "shared.agent.diagram_zoom_out": "Uzaklaştır",
+  "submit.v2.optimizer.models.task.none": "Yok: kodum hiçbir model çağırmıyor",
+  "submit.modelpicker.group_byok": "Anahtarlarım"
 }

@@ -26,7 +26,7 @@ import {
 
 export interface RepoRunOptions {
   username: string;
-  tokenSource: "managed" | "byok" | "subscription";
+  tokenSource: "managed" | "byok";
   maxCostCents: number | null;
   /** The secrets saved on the account of the run's server, with their approved hosts; never values. */
   savedSecrets?: ReadonlyArray<{ id: string; name: string; allowed_hosts?: string[] }>;

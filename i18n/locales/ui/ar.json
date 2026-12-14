@@ -86,7 +86,7 @@
   "submit.v2.optimizer.models.reflection.label.guided": "النموذج الذي يقترح التحسينات",
   "submit.v2.optimizer.models.reflection.required": "اختر نموذج تأمل للتشغيل.",
   "submit.v2.optimizer.models.reflection.required.guided": "اختر نموذجًا للمتابعة.",
-  "submit.v2.optimizer.models.task.desc": "النموذج الذي يستدعيه `from openascent import llm` داخل كود التشغيل. اتركه فارغًا إذا كان كود التشغيل لا يستدعي نموذجًا.",
+  "submit.v2.optimizer.models.task.desc": "النموذج الذي يستدعيه `from openascent import llm` داخل كود التشغيل. اختر «لا شيء» إذا كان كود التشغيل لا يستدعي نموذجًا.",
   "submit.v2.optimizer.models.task.desc.guided": "النموذج الذي يجيب عن كل مثال. مطلوب فقط إذا كانت مهمتك تستخدم نموذج ذكاء اصطناعي.",
   "submit.v2.optimizer.models.task.label": "نموذج المهمة",
   "submit.v2.optimizer.models.task.label.guided": "النموذج الذي يؤدي المهمة",
@@ -4745,5 +4745,7 @@
   "shared.agent.download_diagram": "تنزيل الصورة",
   "shared.agent.expand_diagram": "توسيع المخطط",
   "shared.agent.diagram_zoom_in": "تكبير",
-  "shared.agent.diagram_zoom_out": "تصغير"
+  "shared.agent.diagram_zoom_out": "تصغير",
+  "submit.v2.optimizer.models.task.none": "لا شيء: الكود الخاص بي لا يستدعي نموذجًا",
+  "submit.modelpicker.group_byok": "مفاتيحي"
 }

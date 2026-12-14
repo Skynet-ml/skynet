@@ -35,7 +35,7 @@ function sources(dir: string): string[] {
 const MAX_SETUP_STOPS = 10;
 
 test("the setup stays short and every stop is unique", () => {
-  for (const billing of ["platform", "byok", "subscription"] as const) {
+  for (const billing of ["platform", "byok"] as const) {
     assert.ok(setupStops(billing).length <= MAX_SETUP_STOPS, `${billing}: too many stops`);
   }
   assert.equal(new Set(SETUP_STOPS.map((s) => s.id)).size, SETUP_STOPS.length);
@@ -114,16 +114,12 @@ test("the model key stop shows only after a bring-your-own-key answer", () => {
   assert.ok(setupStops("byok").length <= MAX_SETUP_STOPS);
 });
 
-test("a CLI subscription answer adds no stop", () => {
-  assert.deepEqual(setupStops("subscription"), setupStops("platform"));
-});
-
 test("the web app asks credits or an own key; the Mac app asks no billing question", () => {
   assert.deepEqual(
     billingChoices().map((c) => c.value),
     ["platform", "byok"],
   );
-  for (const billing of ["platform", "byok", "subscription"] as const) {
+  for (const billing of ["platform", "byok"] as const) {
     const ids = setupStops(billing, true).map((s) => s.id);
     assert.ok(!ids.includes("billing") && !ids.includes("providers"), `${billing}: ${ids}`);
   }

@@ -53,7 +53,8 @@ function reasoningEffortLabel(value: string | null | undefined): string | null {
  * The billing row of a model's details.
  *
  * Args:
- *   tokenSource: Who pays for the model's tokens.
+ *   tokenSource: Who pays for the model's tokens. A string, because a config
+ *     saved by an older build can still carry a retired source.
  *   local: Whether this is the Mac app, which runs models through the user's
  *     CLI, so Skynet never bills them there.
  *
@@ -61,7 +62,7 @@ function reasoningEffortLabel(value: string | null | undefined): string | null {
  *   The label, or null when the config names no token source.
  */
 export function billingLabel(
-  tokenSource: ModelConfig["token_source"],
+  tokenSource: string | null | undefined,
   local: boolean,
 ): string | null {
   if (!tokenSource) return null;

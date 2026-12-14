@@ -86,7 +86,7 @@
   "submit.v2.optimizer.models.reflection.label.guided": "Модель, которая предлагает улучшения",
   "submit.v2.optimizer.models.reflection.required": "Выберите модель рефлексии для запуска.",
   "submit.v2.optimizer.models.reflection.required.guided": "Выберите модель, чтобы продолжить.",
-  "submit.v2.optimizer.models.task.desc": "Модель, которую вызывает `from openascent import llm` в вашем коде запуска. Оставьте пустым, если код запуска не вызывает модель.",
+  "submit.v2.optimizer.models.task.desc": "Модель, которую вызывает `from openascent import llm` в вашем коде запуска. Выберите «Нет», если код запуска не вызывает модель.",
   "submit.v2.optimizer.models.task.desc.guided": "Модель, которая отвечает на каждый пример. Нужна, только если ваша задача использует модель ИИ.",
   "submit.v2.optimizer.models.task.label": "Модель задачи",
   "submit.v2.optimizer.models.task.label.guided": "Модель, которая выполняет задачу",
@@ -4745,5 +4745,7 @@
   "shared.agent.download_diagram": "Скачать изображение",
   "shared.agent.expand_diagram": "Развернуть диаграмму",
   "shared.agent.diagram_zoom_in": "Увеличить",
-  "shared.agent.diagram_zoom_out": "Уменьшить"
+  "shared.agent.diagram_zoom_out": "Уменьшить",
+  "submit.v2.optimizer.models.task.none": "Нет: мой код не вызывает модель",
+  "submit.modelpicker.group_byok": "Мои ключи"
 }

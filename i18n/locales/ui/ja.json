@@ -86,7 +86,7 @@
   "submit.v2.optimizer.models.reflection.label.guided": "改善を提案するモデル",
   "submit.v2.optimizer.models.reflection.required": "実行するにはリフレクションモデルを選んでください。",
   "submit.v2.optimizer.models.reflection.required.guided": "続けるにはモデルを選んでください。",
-  "submit.v2.optimizer.models.task.desc": "実行コード内の `from openascent import llm` が呼び出すモデルです。実行コードがモデルを呼び出さない場合は空欄のままにしてください。",
+  "submit.v2.optimizer.models.task.desc": "実行コード内の `from openascent import llm` が呼び出すモデルです。実行コードがモデルを呼び出さない場合は「なし」を選んでください。",
   "submit.v2.optimizer.models.task.desc.guided": "各例に答えるモデルです。タスクで AI モデルを使う場合にのみ必要です。",
   "submit.v2.optimizer.models.task.label": "タスクモデル",
   "submit.v2.optimizer.models.task.label.guided": "タスクを行うモデル",
@@ -4745,5 +4745,7 @@
   "shared.agent.download_diagram": "画像をダウンロード",
   "shared.agent.expand_diagram": "図を拡大",
   "shared.agent.diagram_zoom_in": "拡大",
-  "shared.agent.diagram_zoom_out": "縮小"
+  "shared.agent.diagram_zoom_out": "縮小",
+  "submit.v2.optimizer.models.task.none": "なし：コードはモデルを呼び出さない",
+  "submit.modelpicker.group_byok": "自分のキー"
 }

@@ -3679,7 +3679,7 @@
   "submit.v2.optimizer.models.title": "באילו מודלים להשתמש?",
   "submit.v2.optimizer.models.task.label": "מודל המשימה",
   "submit.v2.optimizer.models.task.label.guided": "המודל שמבצע את המשימה",
-  "submit.v2.optimizer.models.task.desc": "המודל ש-`from openascent import llm` קורא לו בתוך קוד ההרצה. משאירים ריק אם קוד ההרצה לא קורא למודל.",
+  "submit.v2.optimizer.models.task.desc": "המודל ש-`from openascent import llm` קורא לו בתוך קוד ההרצה. בוחרים „ללא” אם קוד ההרצה לא קורא למודל.",
   "submit.v2.optimizer.models.task.desc.guided": "המודל שעונה על כל דוגמה. נדרש רק אם המשימה משתמשת במודל AI.",
   "submit.v2.optimizer.models.reflection.label": "מודל רפלקציה",
   "submit.v2.optimizer.models.reflection.label.guided": "המודל שמציע שיפורים",
@@ -4745,5 +4745,7 @@
   "shared.agent.download_diagram": "הורדת התמונה",
   "shared.agent.expand_diagram": "הרחבת התרשים",
   "shared.agent.diagram_zoom_in": "הגדלה",
-  "shared.agent.diagram_zoom_out": "הקטנה"
+  "shared.agent.diagram_zoom_out": "הקטנה",
+  "submit.v2.optimizer.models.task.none": "ללא: הקוד שלי לא קורא למודל",
+  "submit.modelpicker.group_byok": "המפתחות שלי"
 }

@@ -1,0 +1,214 @@
+/**
+ * Pure helpers for the Mac app's chat model menu and the local usage labels.
+ * Both chat sides list models from the linked web account: the Web side its
+ * whole catalog, the Local side its OpenRouter rows, which the Mac's own
+ * backend runs.
+ */
+import { effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
+import type { CatalogModel } from "@/shared/types/api";
+import type { RunUsageRow } from "@/shared/types/run-usage";
+
+/**
+ * The effort an agent request sends with `sent`, the model it resolved for the
+ * saved `pick`. When the menu hides or drops the pick, the request runs
+ * another model: the effort goes along only when `sent` takes it, as the chip
+ * shows. Every other request sends the effort as is.
+ */
+export function replacedPickEffort(
+  effort: string | null,
+  pick: string | null,
+  sent: string | null,
+  rows: CatalogModel[] | null,
+): string | null {
+  if (!effort || !pick || pick === RETIRED_AUTO_MODEL || pick === sent) return effort;
+  const row = sent ? rows?.find((model) => model.value === sent) : undefined;
+  return row?.supports_thinking && effortsFor(sent, rows).includes(effort) ? effort : null;
+}
+
+/** The longest wait between retries of a failed catalog load. */
+export const KEY_RETRY_MAX_MS = 30_000;
+
+/** The wait before retry number `attempt` (from 0) of a failed catalog load. */
+export function keyRetryDelayMs(attempt: number): number {
+  return Math.min(2_000 * 2 ** attempt, KEY_RETRY_MAX_MS);
+}
+
+// Caps a side's list when the catalog flags no featured models, as the
+// web app's menu does.
+const WEB_MENU_CAP = 50;
+
+/**
+ * A composer menu's rows on a linked Mac: the web account's catalog (Skynet
+ * credits and the account's own keys). `models` is the shortlist with the
+ * default model first; `allModels` is every row the composer can list, for
+ * search. A `pick` the shortlist leaves out gets its row too, so the menu
+ * never judges a listed pick stale. `openRouterOnly` keeps only OpenRouter
+ * rows, for a turn the Mac's own backend runs through the linked account.
+ */
+export function webMenuModels(
+  catalog: CatalogModel[] | null | undefined,
+  pick: string | null,
+  openRouterOnly = false,
+): { models: CatalogModel[]; allModels: CatalogModel[] } {
+  // The composer drops rows with no effort slider, so the shortlist does too:
+  // otherwise the request could send a row the chip never names.
+  const allModels = (catalog ?? []).filter(
+    (row) =>
+      row.available &&
+      supportsEffortSlider(row) &&
+      (!openRouterOnly || isOpenRouterModelId(row.value)),
+  );
+  const featured = allModels.filter((row) => row.featured || row.is_default);
+  const rows = featured.length ? featured : allModels.slice(0, WEB_MENU_CAP);
+  const kept =
+    pick && !rows.some((row) => row.value === pick)
+      ? allModels.find((row) => row.value === pick)
+      : undefined;
+  const models = [...rows, ...(kept ? [kept] : [])].sort(
+    (a, b) => Number(!!b.is_default) - Number(!!a.is_default),
+  );
+  return { models, allModels };
+}
+
+/**
+ * The model id a request sends, matching what the composer chip shows: the
+ * pick when the catalog lists it, else the menu's first row. With no catalog
+ * yet it sends null, and the backend runs its default model.
+ */
+export function webAgentModel(
+  pick: string | null,
+  catalog: CatalogModel[] | null | undefined,
+  openRouterOnly = false,
+): string | null {
+  const { models, allModels } = webMenuModels(catalog, pick, openRouterOnly);
+  if (pick && allModels.some((row) => row.value === pick)) return pick;
+  return models[0]?.value ?? null;
+}
+
+/** Whether `model` is an `openrouter/<vendor>/<model>` id. */
+export function isOpenRouterModelId(model: string | null | undefined): boolean {
+  return !!model && /^openrouter\/[^/]+\/[^/]/.test(model);
+}
+
+// The retired "Auto · Intelligent" entry; saved prefs and conversations may
+// still carry it. The composer menu and the local request both read it as no pick.
+export const RETIRED_AUTO_MODEL = "auto:intelligent";
+
+/**
+ * The 422 code the local backend returns for a turn with a model it cannot
+ * run: it has no managed models, so it refuses instead of falling back.
+ */
+export const LOCAL_MODEL_REFUSED_CODE = "models.managed_unavailable_local";
+
+/** Whether an error code is the local backend's no-model refusal. */
+export function isLocalModelRefusal(code: string | null | undefined): boolean {
+  return code === LOCAL_MODEL_REFUSED_CODE;
+}
+
+/**
+ * The label of the run detail estimate row, or null to hide the row. The stored
+ * estimate forecasts a Skynet model charge. BYOK and local runs do not pay it.
+ */
+export function runEstimateLabelKey(
+  tokenSource: string | null,
+  localMode: boolean,
+): "submit.summary.estimate_cost" | null {
+  if (localMode || tokenSource === "byok") return null;
+  return "submit.summary.estimate_cost";
+}
+
+/**
+ * The usage tab column that sits next to the provider column. The hosted label
+ * names a Skynet charge; the local build only draws on its free local balance.
+ */
+export function usageChargedKey(
+  localMode: boolean,
+): "usage_tab.charged" | "usage_tab.charged_local" {
+  return localMode ? "usage_tab.charged_local" : "usage_tab.charged";
+}
+
+type UsageNoteRow = Pick<
+  RunUsageRow,
+  "billing" | "charged_cents" | "provider_cents" | "api_rate_cents" | "calls" | "unpriced_calls"
+>;
+
+/**
+ * The note above the local usage table, or null for none. Own-key amounts in
+ * the provider column are at API rates and the provider bills the user's key,
+ * so that column gets an asterisk and this note. A run whose model calls drew
+ * no charge and no provider spend ran on the subscription, so nothing was
+ * billed. That claim is final, so it waits until the run stops and its ledger
+ * settles, and it applies only to the whole-run view. When the backend priced
+ * every call's tokens at API rates, the note also explains the "*" amounts; a
+ * run with an unpriced model keeps the plain note, so no partial sum reads as
+ * the run's amount. Any other run, and hosted mode, gets no note.
+ */
+export function usageCostNoteKey(
+  localMode: boolean,
+  rows: readonly UsageNoteRow[],
+  view: { final: boolean },
+):
+  | "usage_tab.api_rates_note_local"
+  | "usage_tab.subscription_note_local"
+  | "usage_tab.subscription_api_rates_note_local"
+  | null {
+  if (!localMode) return null;
+  if (rows.some((r) => r.provider_cents != null)) return "usage_tab.api_rates_note_local";
+  if (!view.final) return null;
+  // Local mode refuses managed models (models.managed_unavailable_local), so a
+  // local row with no charge and no own-key billing is a host CLI call on the
+  // user's subscription.
+  const billed = rows.some(
+    (r) =>
+      r.charged_cents > 0 || r.unpriced_calls > 0 || r.billing === "byok" || r.billing === "direct",
+  );
+  const calls = rows.reduce((n, r) => n + r.calls, 0);
+  if (calls === 0 || billed) return null;
+  return rows.every((r) => r.calls === 0 || r.api_rate_cents != null)
+    ? "usage_tab.subscription_api_rates_note_local"
+    : "usage_tab.subscription_note_local";
+}
+
+/** A model picker group: Skynet credits or the user's own keys. */
+export type MenuModelGroup = "credits" | "byok";
+
+/** The heading of each model picker group. */
+export const MENU_GROUP_LABELS = {
+  credits: "agent.model_menu.group_credits",
+  byok: "agent.model_menu.group_byok",
+} as const satisfies Record<MenuModelGroup, string>;
+
+/** The model picker group a listed model belongs to. */
+export function menuModelGroup(model: CatalogModel): MenuModelGroup {
+  return model.byok_provider ? "byok" : "credits";
+}
+
+/** Which side of the Mac app's Local/Web pick a composer menu lists. */
+export type MenuSide = "local" | "web";
+
+/**
+ * Whether a saved pick belongs to the other side: a non-OpenRouter model in
+ * the Local menu. Both sides share one saved pick, so the menu hides such a
+ * pick but keeps it for when the user switches back.
+ */
+export function otherSidePick(pick: string | null, side: MenuSide | undefined): boolean {
+  if (!pick || !side || pick === RETIRED_AUTO_MODEL) return false;
+  return side === "local" && !isOpenRouterModelId(pick);
+}
+
+/**
+ * Whether the composer menu lists a saved pick, and whether the pick is stale
+ * (the menu clears it). Only a non-empty list judges a pick, so a list that
+ * still loads or failed never clears one. A pick from the other side is
+ * unlisted but not stale.
+ */
+export function menuPickState(
+  pick: string | null,
+  listed: CatalogModel[] | undefined,
+  side: MenuSide | undefined,
+): { unlisted: boolean; stale: boolean } {
+  const omitted =
+    !!pick && !!listed && listed.length > 0 && !listed.some((model) => model.value === pick);
+  const hidden = otherSidePick(pick, side);
+  return { unlisted: omitted || hidden, stale: omitted && !hidden };
+}

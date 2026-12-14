@@ -86,7 +86,7 @@
   "submit.v2.optimizer.models.reflection.label.guided": "建議改善嘅模型",
   "submit.v2.optimizer.models.reflection.required": "請揀反思模型先可以運行。",
   "submit.v2.optimizer.models.reflection.required.guided": "請揀一個模型繼續。",
-  "submit.v2.optimizer.models.task.desc": "執行程式碼入面 `from openascent import llm` 呼叫嘅模型。如果執行程式碼唔會呼叫模型，留空就得。",
+  "submit.v2.optimizer.models.task.desc": "執行程式碼入面 `from openascent import llm` 呼叫嘅模型。如果執行程式碼唔會呼叫模型，揀「無」就得。",
   "submit.v2.optimizer.models.task.desc.guided": "回答每個示例嘅模型。只係你嘅任務用到 AI 模型先需要。",
   "submit.v2.optimizer.models.task.label": "任務模型",
   "submit.v2.optimizer.models.task.label.guided": "做任務嘅模型",
@@ -4745,5 +4745,7 @@
   "shared.agent.download_diagram": "下載圖片",
   "shared.agent.expand_diagram": "展開圖表",
   "shared.agent.diagram_zoom_in": "放大",
-  "shared.agent.diagram_zoom_out": "縮細"
+  "shared.agent.diagram_zoom_out": "縮細",
+  "submit.v2.optimizer.models.task.none": "無：我嘅程式碼唔會呼叫模型",
+  "submit.modelpicker.group_byok": "我嘅金鑰"
 }

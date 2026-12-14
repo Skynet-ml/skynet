@@ -86,7 +86,7 @@
   "submit.v2.optimizer.models.reflection.label.guided": "Modell, das Verbesserungen vorschlägt",
   "submit.v2.optimizer.models.reflection.required": "Wählen Sie ein Reflexionsmodell, um zu starten.",
   "submit.v2.optimizer.models.reflection.required.guided": "Wählen Sie ein Modell, um fortzufahren.",
-  "submit.v2.optimizer.models.task.desc": "Das Modell, das `from openascent import llm` in Ihrem Ausführungscode aufruft. Leer lassen, wenn der Ausführungscode kein Modell aufruft.",
+  "submit.v2.optimizer.models.task.desc": "Das Modell, das `from openascent import llm` in Ihrem Ausführungscode aufruft. Wählen Sie „Keins“, wenn der Ausführungscode kein Modell aufruft.",
   "submit.v2.optimizer.models.task.desc.guided": "Das Modell, das jedes Beispiel beantwortet. Nur nötig, wenn Ihre Aufgabe ein KI-Modell nutzt.",
   "submit.v2.optimizer.models.task.label": "Aufgabenmodell",
   "submit.v2.optimizer.models.task.label.guided": "Modell, das die Aufgabe erledigt",
@@ -4745,5 +4745,7 @@
   "shared.agent.download_diagram": "Bild herunterladen",
   "shared.agent.expand_diagram": "Diagramm vergrößern",
   "shared.agent.diagram_zoom_in": "Vergrößern",
-  "shared.agent.diagram_zoom_out": "Verkleinern"
+  "shared.agent.diagram_zoom_out": "Verkleinern",
+  "submit.v2.optimizer.models.task.none": "Keins: Mein Code ruft kein Modell auf",
+  "submit.modelpicker.group_byok": "Meine Schlüssel"
 }

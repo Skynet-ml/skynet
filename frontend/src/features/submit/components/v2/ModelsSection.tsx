@@ -78,6 +78,7 @@ type Editing = {
   label: string;
   modelDefaultsOnly?: boolean;
   harnessEfforts?: readonly string[] | null;
+  noneLabel?: string;
 };
 
 /**
@@ -194,6 +195,8 @@ export function ModelsSection({
                   taskModel: next.name.trim() ? keepEconomy(next, taskModel) : null,
                 }),
               label: taskLabel,
+              // Run code may call no model, so the task model may be none.
+              noneLabel: t("submit.v2.optimizer.models.task.none"),
             })
           }
           onRemove={taskModel?.name ? () => patchOptimizer({ taskModel: null }) : undefined}
@@ -443,6 +446,7 @@ export function ModelsSection({
           modelDefaultsOnly={editing.modelDefaultsOnly}
           remote={runSource === "hosted"}
           harnessEfforts={editing.harnessEfforts}
+          noneLabel={editing.noneLabel}
         />
       )}
     </div>

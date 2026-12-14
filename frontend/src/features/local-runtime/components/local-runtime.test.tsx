@@ -13,7 +13,7 @@ import { setClientLocale } from "@/shared/lib/runtime-locale";
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
-const { HostCliChoice, hostCliChoices, hostCliValue } = await import("./SubscriptionSourcePicker");
+const { HostCliChoice, hostCliChoices, hostCliValue } = await import("..");
 const { MagicWand } = await import("@/shared/ui/icons");
 const { CliLogo } = await import("@/shared/ui/cli-logo");
 const { HostAgentPermissionField } = await import("./HostAgentPermissionField");

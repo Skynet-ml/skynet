@@ -3679,7 +3679,7 @@
   "submit.v2.optimizer.models.title": "Which models should it use?",
   "submit.v2.optimizer.models.task.label": "Task model",
   "submit.v2.optimizer.models.task.label.guided": "Model that does the task",
-  "submit.v2.optimizer.models.task.desc": "The model `from openascent import llm` calls inside your run code. Leave it empty if the run code doesn't call a model.",
+  "submit.v2.optimizer.models.task.desc": "The model `from openascent import llm` calls inside your run code. Pick None if the run code calls no model.",
   "submit.v2.optimizer.models.task.desc.guided": "The model that answers each example. Only needed if your task uses an AI model.",
   "submit.v2.optimizer.models.reflection.label": "Reflection model",
   "submit.v2.optimizer.models.reflection.label.guided": "Model that suggests improvements",
@@ -4745,5 +4745,7 @@
   "shared.agent.download_diagram": "Download image",
   "shared.agent.expand_diagram": "Expand diagram",
   "shared.agent.diagram_zoom_in": "Zoom in",
-  "shared.agent.diagram_zoom_out": "Zoom out"
+  "shared.agent.diagram_zoom_out": "Zoom out",
+  "submit.v2.optimizer.models.task.none": "None: my code calls no model",
+  "submit.modelpicker.group_byok": "My keys"
 }

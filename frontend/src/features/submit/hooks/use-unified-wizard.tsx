@@ -79,7 +79,6 @@ import { unlinkedRepoHost } from "../components/v2/RepoTargetCard";
 import {
   aggregateTokenSource,
   callHoldKey,
-  isSubscriptionModel,
   metricModelUnpriced,
   storedMetricModel,
   runFloor as computeRunFloor,
@@ -302,8 +301,8 @@ type HostedCatalogState = "ready" | "loading" | "failed";
 /**
  * Why a setup cannot start on the web from the Mac app, or null when it can.
  * The run is judged on hosted's own catalog, and nothing that lives only on
- * this Mac may go with it. The models, proposer
- * and dataset come from the request itself, so the check matches what is sent.
+ * this Mac may go with it. The proposer and dataset come from the request
+ * itself, so the check matches what is sent.
  */
 export function hostedRunBlock({
   request,
@@ -318,13 +317,6 @@ export function hostedRunBlock({
   if (catalog === "failed") return "submit.v2.run_on.blocked.catalog_failed";
   if (catalog === "loading") return "submit.v2.run_on.blocked.catalog_loading";
   if (!request) return null;
-  const models = [
-    request.task_model_config,
-    request.reflection_model_config,
-    ...(request.extra_reflection_model_configs ?? []),
-    request.scorer.model,
-  ].filter((model): model is ModelConfig => Boolean(model));
-  if (models.some(isSubscriptionModel)) return "submit.v2.run_on.blocked.cli_model";
   if (request.proposer?.host_cli) return "submit.v2.run_on.blocked.host_cli";
   // A library dataset id, like a staged one, names a row on this Mac's server only.
   if (request.staged_dataset_id || request.source_dataset_id)
@@ -919,14 +911,8 @@ export function WizardV2Provider({
     state.workspace.metricCode,
     storedMetricModel(state.workspace.metricModel, state.workspace.metricCode),
   );
-  // A CLI-subscription model bills to the user's own plan, so it has no
-  // server hold to fetch and adds nothing to the floor.
-  const pricedModels = submittedModels.filter(
-    (model): model is ModelConfig & { token_source?: "managed" | "byok" } =>
-      !isSubscriptionModel(model),
-  );
   const { holds: callHolds, boxHoldCents, settled: costSettled } = useModelCallHolds(
-    pricedModels,
+    submittedModels,
     runSource,
   );
   const tokenSource = aggregateTokenSource(submittedModels);
@@ -936,7 +922,7 @@ export function WizardV2Provider({
       ? null
       : computeRunFloor({
           boxHoldCents,
-          callHoldCents: pricedModels.map(
+          callHoldCents: submittedModels.map(
             (model) =>
               callHolds.get(callHoldKey(model.name, model.token_source ?? "managed")) ?? null,
           ),

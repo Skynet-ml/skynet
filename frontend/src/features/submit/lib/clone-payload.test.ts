@@ -16,7 +16,7 @@ registerHooks({
 });
 const { cloneToSlices } = await import("./clone-payload.ts");
 const { hostCliPatch, withSupportedHostCli } = await import(
-  "../../local-runtime/lib/subscription-model.ts"
+  "../../../shared/lib/cli-providers.ts"
 );
 
 test("a metric model equal to reflection is not pinned when cloning", () => {

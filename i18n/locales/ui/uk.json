@@ -86,7 +86,7 @@
   "submit.v2.optimizer.models.reflection.label.guided": "Модель, що пропонує покращення",
   "submit.v2.optimizer.models.reflection.required": "Виберіть модель рефлексії для запуску.",
   "submit.v2.optimizer.models.reflection.required.guided": "Виберіть модель, щоб продовжити.",
-  "submit.v2.optimizer.models.task.desc": "Модель, яку викликає `from openascent import llm` у вашому коді запуску. Залиште порожнім, якщо код запуску не викликає модель.",
+  "submit.v2.optimizer.models.task.desc": "Модель, яку викликає `from openascent import llm` у вашому коді запуску. Виберіть «Немає», якщо код запуску не викликає модель.",
   "submit.v2.optimizer.models.task.desc.guided": "Модель, що відповідає на кожен приклад. Потрібна, лише якщо ваше завдання використовує модель ШІ.",
   "submit.v2.optimizer.models.task.label": "Модель завдання",
   "submit.v2.optimizer.models.task.label.guided": "Модель, що виконує завдання",
@@ -4745,5 +4745,7 @@
   "shared.agent.download_diagram": "Завантажити зображення",
   "shared.agent.expand_diagram": "Розгорнути діаграму",
   "shared.agent.diagram_zoom_in": "Збільшити",
-  "shared.agent.diagram_zoom_out": "Зменшити"
+  "shared.agent.diagram_zoom_out": "Зменшити",
+  "submit.v2.optimizer.models.task.none": "Немає: мій код не викликає модель",
+  "submit.modelpicker.group_byok": "Мої ключі"
 }

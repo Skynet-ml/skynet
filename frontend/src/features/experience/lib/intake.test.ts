@@ -28,8 +28,8 @@ test("parseIntakeAnswers round-trips stored answers and ignores a retired email 
   assert.equal(parseIntakeAnswers([1]), null);
 });
 
-test("a stored CLI subscription answer reads back", () => {
-  assert.equal(parseIntakeAnswers({ billing: "subscription" })?.billing, "subscription");
+test("a stored billing answer other than an own key reads back as platform", () => {
+  assert.equal(parseIntakeAnswers({ billing: "subscription" })?.billing, "platform");
   assert.equal(parseIntakeAnswers({ billing: "other" })?.billing, "platform");
 });
 

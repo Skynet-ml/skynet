@@ -35,8 +35,6 @@ import type { ModelConfig } from "@/shared/types/api";
 import { HARDENING_SURVIVED, hardeningSurvived, type HardeningJob } from "@/shared/types/hardening";
 import { useWizardV2ShellOptional } from "../../hooks/use-unified-wizard";
 import { economyEligible } from "../../lib/model-config";
-import { aggregateTokenSource, runModels, storedMetricModel } from "../../lib/run-floor";
-import { scorerCallsModel } from "../../lib/scorer-dependencies";
 import { isLocalRepo, type WizardV2State } from "../../lib/wizard-v2";
 import { v2Msg } from "./ArtifactConfirmCard";
 import { optimizerLabel } from "./OptimizerPicker";
@@ -83,17 +81,6 @@ export function RunOverview({
     (m): m is NonNullable<typeof m> => m != null,
   );
   const byok = meta.tokenSource === "byok";
-  // Only the local build offers subscription models; a run on nothing else
-  // bills the user's CLI plans, not the balance.
-  const onSubscription =
-    aggregateTokenSource(
-      runModels(
-        optimizer,
-        scorerCallsModel(state.workspace.metricCode),
-        workspace.metricCode,
-        storedMetricModel(workspace.metricModel, workspace.metricCode),
-      ),
-    ) === "subscription";
   const economyRoles = [
     [t("submit.v2.optimizer.models.task.label"), optimizer.taskModel],
     [t("submit.v2.optimizer.models.reflection.label"), optimizer.reflectionModel],
@@ -227,29 +214,19 @@ export function RunOverview({
                       : "submit.basics.privacy.public",
                   )}
                 </Row>
-                {onSubscription ? (
-                  <Row
-                    icon={<Desktop className={ICON} aria-hidden />}
-                    label={msg("submit.budget.billing_source")}
-                    help={msg("subscription.budget_note")}
-                  >
-                    {msg("subscription.mode")}
-                  </Row>
-                ) : (
-                  <Row
-                    icon={
-                      byok ? (
-                        <Key className={ICON} aria-hidden />
-                      ) : (
-                        <Coins className={ICON} aria-hidden />
-                      )
-                    }
-                    label={msg("submit.budget.billing_source")}
-                    help={msg(byok ? "billing.mode.byok_hint" : "billing.mode.managed_hint")}
-                  >
-                    {msg(byok ? "billing.mode.byok" : "billing.mode.managed")}
-                  </Row>
-                )}
+                <Row
+                  icon={
+                    byok ? (
+                      <Key className={ICON} aria-hidden />
+                    ) : (
+                      <Coins className={ICON} aria-hidden />
+                    )
+                  }
+                  label={msg("submit.budget.billing_source")}
+                  help={msg(byok ? "billing.mode.byok_hint" : "billing.mode.managed_hint")}
+                >
+                  {msg(byok ? "billing.mode.byok" : "billing.mode.managed")}
+                </Row>
               </>
             )}
             {current === "models" && (
