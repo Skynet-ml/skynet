@@ -4,7 +4,7 @@ export {
   localAgentEffort,
   localModelRefusalMessage,
   useLocalAgentMenuModels,
-} from "./hooks/use-local-status";
+} from "./hooks/use-local-models";
 export { useLocalSkills } from "./hooks/use-local-skills";
 export {
   MENU_GROUP_LABELS,
@@ -14,18 +14,13 @@ export {
   runEstimateLabelKey,
   usageChargedKey,
   usageCostNoteKey,
-  localCliModels,
-  hostCliPatch,
-  isCliProvider,
   RETIRED_AUTO_MODEL,
-  subscriptionAgentModel,
-  withSupportedHostCli,
-  type LocalStatus,
-} from "./lib/subscription-model";
+} from "./lib/local-models";
 export {
-  cliLabel,
-  HostCliChoice,
-  hostCliChoices,
+  hostCliPatch,
   hostCliValue,
-} from "./components/SubscriptionSourcePicker";
+  isCliProvider,
+  withSupportedHostCli,
+} from "@/shared/lib/cli-providers";
+export { cliLabel, HostCliChoice, hostCliChoices } from "@/shared/ui/cli-logo";
 export { HostAgentPermissionField } from "./components/HostAgentPermissionField";

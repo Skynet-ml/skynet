@@ -20,12 +20,9 @@ type LogLevel = "DEBUG" | "INFO" | "WARNING" | "ERROR" | "CRITICAL";
 export interface ModelConfig {
   name: string;
   /** Billing/auth source for this model only. Older saved configs default to managed. */
-  token_source?: "managed" | "byok" | "subscription";
+  token_source?: "managed" | "byok";
   /** Vault provider slug when a BYOK model comes from a custom connection. */
   byok_provider?: string | null;
-  // The CLI whose subscription runs the model; required when token_source is
-  // "subscription" (local desktop build only).
-  cli_provider?: "codex" | "claude" | "antigravity" | null;
   base_url?: string | null;
   temperature?: number | null;
   max_tokens?: number | null;
@@ -527,7 +524,7 @@ export interface BlackboxRunRequest {
   // improves scores most; every other engine ignores them.
   extra_reflection_model_configs?: ModelConfig[];
   shinka?: BlackboxShinkaSettings | null;
-  token_source?: "managed" | "byok" | "subscription";
+  token_source?: "managed" | "byok";
   is_private?: boolean;
   // Batch managed chat model calls at half price; coding-agent proposer calls
   // and BYOK calls run normally.

@@ -217,7 +217,7 @@ export interface MetaSlice {
   name: string;
   description: string;
   isPrivate: boolean;
-  tokenSource: "managed" | "byok" | "subscription";
+  tokenSource: "managed" | "byok";
 }
 
 export interface WizardV2State {

@@ -16,9 +16,9 @@ import type { CatalogModel } from "@/shared/types/api";
 (globalThis as { React?: typeof React }).React = React;
 const { ComposerModelMenu, hiddenPickEffortStale, modelSections } = await import("./composer-model-menu");
 
-const SUBSCRIPTION: CatalogModel[] = [
+const LISTED: CatalogModel[] = [
   {
-    value: "subscription/claude/anthropic/claude-sonnet-4.5",
+    value: "openrouter/anthropic/claude-sonnet-4.5",
     label: "Claude Sonnet 4.5",
     display_name: "Claude Sonnet 4.5",
     provider: "anthropic",
@@ -27,7 +27,7 @@ const SUBSCRIPTION: CatalogModel[] = [
     available: true,
   },
   {
-    value: "subscription/claude/anthropic/claude-opus-4.1",
+    value: "openrouter/anthropic/claude-opus-4.1",
     label: "claude-opus-4.1",
     provider: "anthropic",
     supports_thinking: false,
@@ -36,9 +36,9 @@ const SUBSCRIPTION: CatalogModel[] = [
   },
 ];
 
-const TWO_CLIS: CatalogModel[] = [
+const TWO_LABS: CatalogModel[] = [
   {
-    value: "subscription/claude/anthropic/claude-sonnet-4.5",
+    value: "openrouter/anthropic/claude-sonnet-4.5",
     label: "Claude Sonnet 4.5",
     display_name: "Claude Sonnet 4.5",
     provider: "anthropic",
@@ -48,7 +48,7 @@ const TWO_CLIS: CatalogModel[] = [
     available: true,
   },
   {
-    value: "subscription/codex/openai/gpt-5",
+    value: "openrouter/openai/gpt-5",
     label: "GPT-5",
     display_name: "GPT-5",
     provider: "openai",
@@ -79,8 +79,8 @@ function render(
 }
 
 void describe("hiddenPickEffortStale", () => {
-  const thinking = SUBSCRIPTION[0]!;
-  const plain = SUBSCRIPTION[1]!;
+  const thinking = LISTED[0]!;
+  const plain = LISTED[1]!;
   void it("sets aside a hidden pick's effort that the shown model does not take", () => {
     assert.equal(hiddenPickEffortStale(true, "max", thinking, ["low", "high"]), true);
     assert.equal(hiddenPickEffortStale(true, "high", plain, ["low", "high"]), true);
@@ -107,13 +107,6 @@ void describe("modelSections", () => {
   });
   const keys = (rows: CatalogModel[]) => modelSections(rows).map(({ key, rows }) => [key, rows.map((m) => m.value)]);
 
-  void it("puts each CLI in its own section, in the order the list gives", () => {
-    assert.deepEqual(keys([TWO_CLIS[1]!, TWO_CLIS[0]!]), [
-      ["cli:codex", ["subscription/codex/openai/gpt-5"]],
-      ["cli:claude", ["subscription/claude/anthropic/claude-sonnet-4.5"]],
-    ]);
-  });
-
   void it("groups Web rows by lab and keeps the first row's lab first", () => {
     const rows = [
       web("openrouter/anthropic/claude-haiku-5.5"),
@@ -129,15 +122,14 @@ void describe("modelSections", () => {
 });
 
 void describe("ComposerModelMenu", () => {
-  void it("names the first listed model when the local build lists subscription models", () => {
-    const html = render(null, SUBSCRIPTION);
+  void it("names the first listed model when the local build lists its models", () => {
+    const html = render(null, LISTED);
     assert.match(html, />Claude Sonnet 4\.5</);
-    // The chip shows the model's brand, not the subscription prefix.
     assert.doesNotMatch(html, /agent\.model_menu\.effort_default/);
   });
 
-  void it("replaces a saved subscription pick without an effort slider", () => {
-    const html = render("subscription/claude/anthropic/claude-opus-4.1", SUBSCRIPTION);
+  void it("replaces a saved pick without an effort slider", () => {
+    const html = render("openrouter/anthropic/claude-opus-4.1", LISTED);
     assert.match(html, />Claude Sonnet 4\.5</);
   });
 
@@ -153,24 +145,17 @@ void describe("ComposerModelMenu", () => {
     assert.match(html, />agent\.model_menu\.effort_high</);
   });
 
-  void it("names a listed pick from the second CLI with its effort on the Local side", () => {
-    const html = render("subscription/codex/openai/gpt-5", TWO_CLIS, "max", "local");
+  void it("names a listed pick from the second lab with its effort on the Local side", () => {
+    const html = render("openrouter/openai/gpt-5", TWO_LABS, "max", "local");
     assert.match(html, />GPT-5</);
     assert.match(html, />agent\.model_menu\.effort_max</);
   });
 
-  void it("hides a Web pick on the Local side and sets aside an effort the shown model does not take", () => {
-    const html = render("openrouter/google/gemini-3-pro", TWO_CLIS, "max", "local");
+  void it("hides a non-OpenRouter pick on the Local side and sets aside an effort the shown model does not take", () => {
+    const html = render("google/gemini-3-pro", TWO_LABS, "max", "local");
     assert.match(html, />Claude Sonnet 4\.5</);
     assert.doesNotMatch(html, /agent\.model_menu\.effort_/);
     // With no side the same pick is stale, so the effort is not set aside.
-    assert.match(render("openrouter/google/gemini-3-pro", TWO_CLIS, "max"), /agent\.model_menu\.effort_high/);
-  });
-
-  void it("hides a CLI pick on the Web side", () => {
-    const web = TWO_CLIS.slice(0, 1);
-    const html = render("subscription/codex/openai/gpt-5", web, "max", "web");
-    assert.match(html, />Claude Sonnet 4\.5</);
-    assert.doesNotMatch(html, /GPT-5|agent\.model_menu\.effort_/);
+    assert.match(render("google/gemini-3-pro", TWO_LABS, "max"), /agent\.model_menu\.effort_max/);
   });
 });

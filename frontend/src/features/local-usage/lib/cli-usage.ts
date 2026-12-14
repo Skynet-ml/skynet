@@ -1,5 +1,6 @@
 import type { CliProvider } from "@/features/billing";
 import type { ApiSource } from "@/shared/lib/api-route";
+import type { MessageKey } from "@/shared/lib/messages";
 
 /** One window's totals, as `GET /local/cli-usage` sends them. */
 export interface CliUsageTotals {
@@ -32,12 +33,6 @@ export interface CliModelLimit {
   name: string;
   used_percent: number;
   resets_at: string | null;
-}
-
-/** The share of this week's use in one product, for example Claude Code. */
-export interface CliProductShare {
-  name: string;
-  percent: number;
 }
 
 /** Codex's credits and limit resets. Each field is null when Codex does not send it. */
@@ -102,21 +97,38 @@ export function usageTabExpands(mode: ApiSource): boolean {
   return mode !== "local";
 }
 
-/** What Codex answered when the user used a limit reset; `error` means no clear answer. */
-export type CodexResetOutcome =
+/**
+ * What the CLI answered when the user used a limit reset; `error` means no
+ * clear answer. `unsupported`: the CLI has no reset Skynet can use. Only
+ * Codex has one (SKY-1209).
+ */
+export type CliResetOutcome =
   | "reset"
   | "nothingToReset"
   | "noCredit"
   | "alreadyRedeemed"
+  | "unsupported"
   | "error";
 
-/** `reconnect`: the CLI sign-in expired or is missing. `unavailable`: the CLI did not answer. */
+/** The message for each reset outcome; each one takes the CLI's name as `cli`. */
+export const RESET_RESULT_KEYS: Record<CliResetOutcome, MessageKey> = {
+  reset: "localUsage.reset.done",
+  alreadyRedeemed: "localUsage.reset.done",
+  nothingToReset: "localUsage.reset.nothing",
+  noCredit: "localUsage.reset.none",
+  unsupported: "localUsage.reset.unsupported",
+  error: "localUsage.reset.failed",
+};
+
+/**
+ * `reconnect`: the CLI sign-in expired or is missing. `unavailable`: the CLI
+ * did not answer. `unknown`: the CLI answered in a format Skynet cannot read.
+ */
 interface CliQuota {
-  status: "ok" | "reconnect" | "unavailable";
+  status: "ok" | "reconnect" | "unavailable" | "unknown";
   windows: CliQuotaWindow[];
   account?: CliAccount | null;
   models?: CliModelLimit[];
-  products?: CliProductShare[];
   credits?: CliCredits | null;
 }
 

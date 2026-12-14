@@ -15,13 +15,10 @@
  * unavailable seed and never contains demo balances or activity.
  */
 
-/**
- * Where a job's tokens are billed: through the Skynet balance, the user's own
- * key, or (local desktop build only) the user's signed-in coding-agent CLI.
- */
-export type TokenSourceMode = "managed" | "byok" | "subscription";
+/** Where a job's tokens are billed: through the Skynet balance or the user's own key. */
+export type TokenSourceMode = "managed" | "byok";
 
-/** A coding-agent CLI whose subscription the local desktop build can run models on. */
+/** A coding-agent CLI the local desktop build can run as the host proposer. */
 export type CliProvider = "codex" | "claude" | "antigravity";
 
 /** Coarse health of the wallet, used to theme the balance chip. */

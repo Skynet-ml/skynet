@@ -35,11 +35,6 @@ export interface RunFloorInput {
   boxHoldCents: number | null;
   /** The server's one-call hold for each selected model; unpriced models are null. */
   callHoldCents: ReadonlyArray<number | null>;
-  /**
-   * The job's billing stamp. A subscription run bills its model calls to the
-   * user's CLI plan, so those calls hold nothing and need no spare.
-   */
-  tokenSource?: TokenSourceMode;
   unknownModel?: boolean;
 }
 
@@ -52,21 +47,9 @@ export interface RunFloor {
 }
 
 /** Add the boxes' opening holds to the spare the first calls need, and keep at least one lease. */
-export function runFloor({
-  boxHoldCents,
-  callHoldCents,
-  tokenSource,
-  unknownModel,
-}: RunFloorInput): RunFloor {
+export function runFloor({ boxHoldCents, callHoldCents, unknownModel }: RunFloorInput): RunFloor {
   const boxes = Math.ceil(Math.max(0, boxHoldCents ?? 0));
   const lease = isLocalMode() ? 0 : RUN_LEASE_CENTS;
-  if (tokenSource === "subscription")
-    return {
-      boxHoldCents: boxes,
-      spareCents: 0,
-      floorCents: Math.max(boxes, lease),
-      unpriced: !!unknownModel,
-    };
   const dearestCall = callHoldCents.reduce<number>(
     (max, hold) => (typeof hold === "number" && hold > max ? hold : max),
     0,
@@ -640,22 +623,12 @@ export function callHoldKey(name: string, tokenSource: TokenSourceMode): string 
 
 /**
  * Collapse per-model sources to the conservative job-level billing stamp:
- * any managed model makes the job managed; with none, a CLI subscription
- * model makes it a subscription job (local desktop build only).
+ * the job is BYOK only when every named model is; else it is managed.
  */
 export function aggregateTokenSource(configs: ModelConfig[]): TokenSourceMode {
   const selected = configs.filter((config) => !PYTHON_WHITESPACE.test(config.name));
   if (selected.length === 0) return "managed";
-  if (selected.every((config) => config.token_source === "byok")) return "byok";
-  const anyManaged = selected.some(
-    (config) => config.token_source !== "byok" && config.token_source !== "subscription",
-  );
-  return anyManaged ? "managed" : "subscription";
-}
-
-/** Whether a model bills to a CLI subscription, so its calls hold no cents. */
-export function isSubscriptionModel(config: ModelConfig): boolean {
-  return config.token_source === "subscription";
+  return selected.every((config) => config.token_source === "byok") ? "byok" : "managed";
 }
 
 /**
@@ -682,26 +655,10 @@ export function runModels(
     optimizer.reflectionModel,
     ...extraReflectionModels,
   ].find((model) => model?.name === name);
-  const cli = isLocalMode()
-    ? name?.replace(/^\/+|\/+$/g, "").match(/^subscription\/(codex|claude|antigravity)\/+[^/]/)?.[1]
-    : undefined;
-  const subscriptionCli = cli === "codex" || cli === "claude" || cli === "antigravity" ? cli : undefined;
   const metric =
     legacyMetricModel ??
     (name
-      ? (matchingRole ?? {
-          name,
-          token_source: subscriptionCli
-            ? "subscription"
-            : optimizer.reflectionModel?.token_source === "subscription"
-              ? "managed"
-              : optimizer.reflectionModel?.token_source,
-          cli_provider:
-            subscriptionCli ??
-            (optimizer.reflectionModel?.token_source === "subscription"
-              ? undefined
-              : optimizer.reflectionModel?.cli_provider),
-        })
+      ? (matchingRole ?? { name, token_source: optimizer.reflectionModel?.token_source })
       : optimizer.reflectionModel);
   return [
     optimizer.taskModel,

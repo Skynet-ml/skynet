@@ -1,5 +1,5 @@
 /*
- * Mounts the model settings dialog in jsdom with a local CLI status.
+ * Mounts the model settings dialog in jsdom.
  * ModelConfigModal.render.test.ts spawns it through jiti inside `npm run test:unit`.
  */
 import assert from "node:assert/strict";
@@ -60,57 +60,20 @@ Object.assign(globalThis, {
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 
-const FULL = ["low", "medium", "high", "xhigh", "max"];
-const cliBase = {
-  path: "/usr/local/bin/cli",
-  version: "9.9.9",
-  min_version: "1.0.0",
-  version_ok: true,
-  logged_in: true,
-  login_hint: null,
-  rate_limited_until: null,
-};
-// The levels come from the backend's CLI table, as `/local/status` sends them.
-const STATUS = {
-  local_mode: true,
-  version: "0",
-  docker: { available: true, error: null },
-  sandbox_image: "x",
-  clis: [
-    {
-      ...cliBase,
-      id: "claude",
-      models: ["anthropic/claude-opus-4.5"],
-      efforts: { "anthropic/claude-opus-4.5": ["low", "medium", "high"] },
-    },
-    {
-      ...cliBase,
-      id: "codex",
-      models: ["openai/gpt-6.1-sol"],
-      efforts: { "openai/gpt-6.1-sol": FULL },
-    },
-  ],
-};
-// A test swaps these to sign the CLIs out or to give the web account BYOK models.
-let status: typeof STATUS = STATUS;
+// A test swaps this to give the web account BYOK models.
 let byokCatalog: { providers: string[]; models: CatalogModel[] } = { providers: [], models: [] };
 const requested: string[] = [];
+// A test sets this to hold the saved-keys request open.
+let keysPending = false;
 globalThis.fetch = (async (input: RequestInfo | URL) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   requested.push(url);
-  if (url.endsWith("/local/status")) return new Response(JSON.stringify(status), { status: 200 });
+  if (keysPending && url.endsWith("/billing/byok/keys")) return new Promise<Response>(() => {});
   if (url.endsWith("/billing/byok/models")) {
     return new Response(JSON.stringify(byokCatalog), { status: 200 });
   }
   return new Response("{}", { status: 404 });
 }) as typeof fetch;
-// The app keeps `/local/status` for 15 seconds; moving the clock on makes the next dialog fetch again.
-const realNow = Date.now;
-let skew = 0;
-Date.now = () => realNow() + skew;
-const expireStatus = () => {
-  skew += 60_000;
-};
 
 const { createRoot } = await import("react-dom/client");
 const { SessionProvider } = await import("next-auth/react");
@@ -118,6 +81,7 @@ const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { ByokKeysProvider } = await import("@/features/billing");
 const { SettingsModalProvider } = await import("@/features/settings");
 const { ModelConfigModal } = await import("./ModelConfigModal");
+const { invalidateByokModelCatalog } = await import("@/shared/lib/model-catalog");
 
 after(() => dom.window.close());
 
@@ -153,6 +117,8 @@ async function settle() {
 async function mount(
   config: ModelConfig,
   props: Partial<React.ComponentProps<typeof ModelConfigModal>> = {},
+  initialKeys: React.ComponentProps<typeof ByokKeysProvider>["initialKeys"] = [],
+  session: React.ComponentProps<typeof SessionProvider>["session"] = null,
 ) {
   const saved: ModelConfig[] = [];
   const container = document.createElement("div");
@@ -160,9 +126,9 @@ async function mount(
   const root = createRoot(container);
   await React.act(async () => {
     root.render(
-      <SessionProvider session={null}>
+      <SessionProvider session={session}>
         <SettingsModalProvider>
-          <ByokKeysProvider>
+          <ByokKeysProvider initialKeys={initialKeys}>
             <TooltipProvider>
               <ModelConfigModal
                 open
@@ -198,94 +164,6 @@ async function click(el: Element) {
   });
   await settle();
 }
-
-void test("a Claude Code model gets the slider over the CLI's levels, with no reset, model line or switch", async () => {
-  setLocal(true);
-  const m = await mount({
-    name: "anthropic/claude-opus-4.5",
-    token_source: "subscription",
-    cli_provider: "claude",
-    extra: { reasoning_effort: "medium" },
-  } as ModelConfig);
-  try {
-    const slider = dialog().querySelector('[role="slider"]')!;
-    assert.ok(slider, "the slider shows");
-    // Default plus Claude Code's three levels, not the catalog's six.
-    assert.equal(slider.getAttribute("aria-valuemax"), "3");
-    assert.match(slider.getAttribute("aria-valuetext") ?? "", /^Medium/);
-    const box = slider.closest(".effort-charge")!;
-    assert.deepEqual(
-      [...box.querySelectorAll("button")].map((b) => b.getAttribute("aria-label")),
-      [],
-    );
-    assert.equal(dialog().querySelector('[role="switch"]'), null);
-  } finally {
-    await m.unmount();
-  }
-});
-
-// The backend runs Max and a retired level at the model's top level.
-for (const stored of ["max", "ultracode"]) {
-  void test(`a saved "${stored}" shows the CLI's top level and Save keeps that level`, async () => {
-    setLocal(true);
-    const m = await mount({
-      name: "anthropic/claude-opus-4.5",
-      token_source: "subscription",
-      cli_provider: "claude",
-      extra: { reasoning_effort: stored },
-    } as ModelConfig);
-    try {
-      const slider = dialog().querySelector('[role="slider"]')!;
-      assert.equal(slider.getAttribute("aria-valuenow"), "3");
-      assert.match(slider.getAttribute("aria-valuetext") ?? "", /^High/);
-      await click(buttonByText("Save")!);
-      assert.equal(m.saved.length, 1);
-      assert.equal(m.saved[0]!.extra?.reasoning_effort, "high");
-    } finally {
-      await m.unmount();
-    }
-  });
-}
-
-void test('a saved "none" the CLI does not take shows Default and Save clears it', async () => {
-  setLocal(true);
-  const m = await mount({
-    name: "anthropic/claude-opus-4.5",
-    token_source: "subscription",
-    cli_provider: "claude",
-    extra: { reasoning_effort: "none" },
-  } as ModelConfig);
-  try {
-    const slider = dialog().querySelector('[role="slider"]')!;
-    assert.equal(slider.getAttribute("aria-valuenow"), "0");
-    assert.match(slider.getAttribute("aria-valuetext") ?? "", /^Default/);
-    await click(buttonByText("Save")!);
-    assert.equal(m.saved.length, 1);
-    assert.equal(m.saved[0]!.extra?.reasoning_effort, undefined);
-    assert.equal(m.saved[0]!.name, "anthropic/claude-opus-4.5");
-  } finally {
-    await m.unmount();
-  }
-});
-
-void test("a Codex model gets its CLI levels and keeps a level it takes", async () => {
-  setLocal(true);
-  const m = await mount({
-    name: "openai/gpt-6.1-sol",
-    token_source: "subscription",
-    cli_provider: "codex",
-    extra: { reasoning_effort: "xhigh" },
-  } as ModelConfig);
-  try {
-    const slider = dialog().querySelector('[role="slider"]')!;
-    assert.equal(slider.getAttribute("aria-valuemax"), String(FULL.length));
-    assert.equal(slider.getAttribute("aria-valuenow"), "4");
-    await click(buttonByText("Save")!);
-    assert.equal(m.saved[0]!.extra?.reasoning_effort, "xhigh");
-  } finally {
-    await m.unmount();
-  }
-});
 
 void test("an OpenRouter model gets the composer slider over the catalog's levels", async () => {
   setLocal(false);
@@ -430,89 +308,25 @@ const pickRow = async (text: string) => {
   await click(row);
 };
 
-void test("in the Mac app, picking a model sets its CLI and Save keeps it", async () => {
+void test("in the Mac app, a saved managed model opens empty and lists no Skynet credits", async () => {
   setLocal(true);
   const m = await mount({
-    name: "",
-    token_source: "subscription",
-    cli_provider: null,
-  } as ModelConfig);
-  try {
-    await pickRow("gpt-6.1");
-    await click(buttonByText("Save")!);
-    assert.equal(m.saved.length, 1);
-    assert.equal(m.saved[0]!.name, "openai/gpt-6.1-sol");
-    assert.equal(m.saved[0]!.token_source, "subscription");
-    assert.equal(m.saved[0]!.cli_provider, "codex");
-  } finally {
-    await m.unmount();
-  }
-});
-
-void test("in the Mac app, a picked thinking CLI model shows the effort control with no Parameters fold", async () => {
-  setLocal(true);
-  const m = await mount({
-    name: "",
-    token_source: "subscription",
-    cli_provider: null,
-  } as ModelConfig);
-  try {
-    assert.equal(dialog().querySelector('[role="slider"]'), null, "no model, no effort control");
-    await pickRow("gpt-6.1");
-    const slider = dialog().querySelector('[role="slider"]');
-    assert.ok(slider, "the effort control shows");
-    assert.equal(slider.getAttribute("aria-valuemax"), String(FULL.length));
-    assert.equal(buttonByText("Parameters"), undefined);
-  } finally {
-    await m.unmount();
-  }
-});
-
-for (const saved of [
-  {
     name: "openrouter/anthropic/claude-opus-4.5",
-    token_source: "byok",
-    byok_provider: "openrouter",
-  },
-  { name: "openrouter/anthropic/claude-opus-4.5", token_source: "managed" },
-] as ModelConfig[]) {
-  void test(`in the Mac app, a saved ${saved.token_source} model opens empty on the CLI plan with no source picker`, async () => {
-    setLocal(true);
-    const m = await mount(saved);
-    try {
-      assert.equal(dialog().querySelector('[data-tutorial="model-billing-source"]'), null);
-      const save = buttonByText("Save")!;
-      assert.ok(save.disabled, "Save waits for a model");
-      await click(save);
-      assert.equal(m.saved.length, 0);
-      await pickRow("Opus 4.5");
-      await click(buttonByText("Save")!);
-      assert.equal(m.saved.length, 1);
-      assert.equal(m.saved[0]!.name, "anthropic/claude-opus-4.5");
-      assert.equal(m.saved[0]!.token_source, "subscription");
-      assert.equal(m.saved[0]!.cli_provider, "claude");
-      assert.equal(m.saved[0]!.byok_provider, undefined);
-    } finally {
-      await m.unmount();
-    }
-  });
-}
-
-void test("in the Mac app with no CLI signed in, the dialog says to sign in", async () => {
-  setLocal(true);
-  status = { ...STATUS, clis: STATUS.clis.map((c) => ({ ...c, logged_in: false })) };
-  expireStatus();
-  const m = await mount({
-    name: "",
-    token_source: "subscription",
-    cli_provider: null,
+    token_source: "managed",
   } as ModelConfig);
   try {
-    assert.match(dialog().textContent ?? "", /No CLI is signed in on this computer/);
+    const save = buttonByText("Save")!;
+    assert.ok(save.disabled, "Save waits for a model");
+    await click(dialog().querySelector('button[aria-haspopup="listbox"]')!);
+    assert.equal(document.querySelector('[role="group"][aria-label="Skynet credits"]'), null);
+    assert.equal(
+      [...document.querySelectorAll('[role="option"]')].some((o) =>
+        o.textContent?.includes("Opus 4.5"),
+      ),
+      false,
+    );
   } finally {
     await m.unmount();
-    status = STATUS;
-    expireStatus();
   }
 });
 
@@ -574,5 +388,231 @@ void test("a Remote BYOK dialog with no web key says to add one on the web", asy
   } finally {
     await m.unmount();
     cleanRemoteByok();
+  }
+});
+
+const KEY_MODEL = {
+  value: "openrouter/openai/web-key-model",
+  label: "Web Key Model",
+  provider: "openai",
+  supports_thinking: true,
+  supports_vision: false,
+  reasoning_efforts: ["low", "high"],
+  available: true,
+  byok_provider: "openrouter",
+} as CatalogModel;
+
+void test("a Remote user with no web key who picks a Skynet credits model sees no key hint", async () => {
+  const m = await mountRemoteByok([]);
+  try {
+    await click(dialog().querySelector('button[aria-haspopup="listbox"]')!);
+    const credit = [
+      ...document.querySelectorAll('[role="group"][aria-label="Skynet credits"] [role="option"]'),
+    ].find((o) => o.textContent?.includes("Model A"));
+    assert.ok(credit, "the credits group lists Model A");
+    await click(credit);
+    assert.doesNotMatch(
+      dialog().textContent ?? "",
+      /Your web account has no verified provider key/,
+    );
+  } finally {
+    await m.unmount();
+    cleanRemoteByok();
+  }
+});
+
+void test("the picker lists Skynet credits and My keys, and a pick sets the billing source", async () => {
+  const m = await mountRemoteByok([KEY_MODEL]);
+  try {
+    await click(dialog().querySelector('button[aria-haspopup="listbox"]')!);
+    const groups = [...document.querySelectorAll('[role="group"]')].map((g) =>
+      g.getAttribute("aria-label"),
+    );
+    assert.deepEqual(groups, ["Skynet credits", "My keys"]);
+    const credit = [
+      ...document.querySelectorAll('[role="group"][aria-label="Skynet credits"] [role="option"]'),
+    ].find((o) => o.textContent?.includes("Model A"));
+    assert.ok(credit, "the credits group lists Model A");
+    await click(credit);
+    await click(buttonByText("Save")!);
+    assert.equal(m.saved.length, 1);
+    assert.equal(m.saved[0]!.name, "openai/model-a");
+    assert.equal(m.saved[0]!.token_source, "managed");
+    assert.equal(m.saved[0]!.byok_provider, undefined);
+  } finally {
+    await m.unmount();
+    cleanRemoteByok();
+  }
+});
+
+void test("a None label adds a first row that saves no model", async () => {
+  setLocal(false);
+  const none = "None: my code calls no model";
+  const m = await mount(
+    { name: "openai/model-a", token_source: "byok", byok_provider: "openrouter" } as ModelConfig,
+    { remote: true, catalogModels: HOSTED, noneLabel: none },
+  );
+  try {
+    await click(dialog().querySelector('button[aria-haspopup="listbox"]')!);
+    const first = document.querySelector('[role="option"]');
+    assert.equal(first?.textContent?.trim(), none);
+    await click(first!);
+    assert.match(
+      dialog().querySelector('button[aria-haspopup="listbox"]')?.textContent ?? "",
+      /None: my code calls no model/,
+    );
+    assert.doesNotMatch(
+      dialog().textContent ?? "",
+      /bills tokens to your key/,
+      "None keeps no billing source",
+    );
+    const save = buttonByText("Save")!;
+    assert.equal(save.disabled, false, "None is a valid pick");
+    await click(save);
+    assert.equal(m.saved.length, 1);
+    assert.equal(m.saved[0]!.name, "");
+    assert.equal(m.saved[0]!.token_source, "managed");
+    assert.equal(m.saved[0]!.byok_provider, undefined);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("with no None label the picker has no None row and Save waits for a model", async () => {
+  setLocal(false);
+  const m = await mount({ name: "", token_source: "managed" } as ModelConfig, {
+    remote: true,
+    catalogModels: HOSTED,
+  });
+  try {
+    assert.ok(buttonByText("Save")!.disabled);
+    await click(dialog().querySelector('button[aria-haspopup="listbox"]')!);
+    assert.equal(
+      [...document.querySelectorAll('[role="option"]')].some((o) =>
+        o.textContent?.startsWith("None"),
+      ),
+      false,
+    );
+  } finally {
+    await m.unmount();
+  }
+});
+
+const VERIFIED_KEY = {
+  id: "key-1",
+  provider: "openrouter",
+  last4: "abcd",
+  status: "verified",
+  addedAt: "2026-01-01T00:00:00Z",
+} as const;
+
+for (const local of [false, true]) {
+  void test(`${local ? "in the Mac app" : "on the web"}, a My keys pick saves the key's billing source`, async () => {
+    setLocal(local);
+    byokCatalog = { providers: ["openrouter"], models: [KEY_MODEL] };
+    invalidateByokModelCatalog();
+    const m = await mount({ name: "", token_source: "managed" } as ModelConfig, {}, [VERIFIED_KEY]);
+    try {
+      await click(dialog().querySelector('button[aria-haspopup="listbox"]')!);
+      const row = [
+        ...document.querySelectorAll('[role="group"][aria-label="My keys"] [role="option"]'),
+      ].find((o) => o.textContent?.includes("Web Key Model"));
+      assert.ok(row, "the My keys group lists the key's model");
+      await click(row);
+      await click(buttonByText("Save")!);
+      assert.equal(m.saved.length, 1);
+      assert.equal(m.saved[0]!.name, "openrouter/openai/web-key-model");
+      assert.equal(m.saved[0]!.token_source, "byok");
+      assert.equal(m.saved[0]!.byok_provider, "openrouter");
+    } finally {
+      await m.unmount();
+      byokCatalog = { providers: [], models: [] };
+      invalidateByokModelCatalog();
+    }
+  });
+}
+
+void test("a model in both groups is selected only in its billing source, and the other row switches it", async () => {
+  setLocal(true);
+  localStorage.setItem(HOSTED_IDENTITY_KEY, JSON.stringify({ name: "Test", email: null }));
+  byokCatalog = {
+    providers: ["openrouter"],
+    models: [{ ...HOSTED[0]!, byok_provider: "openrouter" } as CatalogModel],
+  };
+  const m = await mount(
+    { name: "openai/model-a", token_source: "byok", byok_provider: "openrouter" } as ModelConfig,
+    { remote: true, catalogModels: HOSTED },
+  );
+  try {
+    await click(dialog().querySelector('button[aria-haspopup="listbox"]')!);
+    const rowIn = (group: string) =>
+      [...document.querySelectorAll(`[role="group"][aria-label="${group}"] [role="option"]`)].find(
+        (o) => o.textContent?.includes("Model A"),
+      )!;
+    assert.equal(rowIn("My keys").getAttribute("aria-selected"), "true");
+    assert.equal(rowIn("Skynet credits").getAttribute("aria-selected"), "false");
+    await click(rowIn("Skynet credits"));
+    await click(buttonByText("Save")!);
+    assert.equal(m.saved.length, 1);
+    assert.equal(m.saved[0]!.name, "openai/model-a");
+    assert.equal(m.saved[0]!.token_source, "managed");
+    assert.equal(m.saved[0]!.byok_provider, undefined);
+  } finally {
+    await m.unmount();
+    cleanRemoteByok();
+  }
+});
+
+void test("in the Mac app with no saved key, the dialog shows the Manage keys button", async () => {
+  setLocal(true);
+  invalidateByokModelCatalog();
+  const m = await mount({ name: "", token_source: "managed" } as ModelConfig);
+  try {
+    assert.ok(
+      dialog().querySelector('button[aria-label="Manage keys"]'),
+      "the user can reach the key settings",
+    );
+  } finally {
+    await m.unmount();
+    invalidateByokModelCatalog();
+  }
+});
+
+const manageKeys = () => dialog().querySelector('button[aria-label="Manage keys"]');
+
+void test("in the Mac app with a verified key that lists a model, the dialog shows no Manage keys button", async () => {
+  setLocal(true);
+  byokCatalog = { providers: ["openrouter"], models: [KEY_MODEL] };
+  invalidateByokModelCatalog();
+  const m = await mount({ name: "", token_source: "managed" } as ModelConfig, {}, [VERIFIED_KEY]);
+  try {
+    assert.ok(!manageKeys(), "the dialog shows no Manage keys button");
+  } finally {
+    await m.unmount();
+    byokCatalog = { providers: [], models: [] };
+    invalidateByokModelCatalog();
+  }
+});
+
+void test("in the Mac app, the dialog shows no Manage keys button while the saved keys load", async () => {
+  setLocal(true);
+  byokCatalog = { providers: ["openrouter"], models: [KEY_MODEL] };
+  invalidateByokModelCatalog();
+  keysPending = true;
+  const m = await mount({ name: "", token_source: "managed" } as ModelConfig, {}, [], {
+    user: { name: "Test" },
+    expires: "2999-01-01T00:00:00.000Z",
+  });
+  try {
+    assert.ok(
+      requested.some((u) => u.endsWith("/billing/byok/models")),
+      "the key-model list arrived first",
+    );
+    assert.ok(!manageKeys(), "the dialog shows no Manage keys button");
+  } finally {
+    await m.unmount();
+    keysPending = false;
+    byokCatalog = { providers: [], models: [] };
+    invalidateByokModelCatalog();
   }
 });

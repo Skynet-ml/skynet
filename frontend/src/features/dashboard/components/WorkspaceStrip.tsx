@@ -230,7 +230,7 @@ export function WorkspaceStrip() {
       </WorkspaceSection>,
     );
   }
-  // The local build runs on the user's CLI subscriptions; there is nothing to fund.
+  // The local build runs on the user's own keys and host CLI; there is nothing to fund.
   const showFundHint = !isLocalMode();
   // An unlinked Mac app has no wallet, so the strip leaves the balance tile out.
   if (hostedAvailable && walletLoading) {

@@ -28,8 +28,6 @@ import { TOUCH_FIELD } from "@/shared/ui/touch";
 import {
   getModelCatalog,
   cachedCatalog,
-  getByokModelCatalog,
-  cachedByokCatalog,
   rankMeasure,
   rankModels,
   type ModelRanking,
@@ -40,17 +38,29 @@ import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { modelProviderSlug } from "@/shared/lib/model-provider";
 import { litellmProviderForByok } from "@/features/billing";
-import { cliLabel } from "@/features/local-runtime";
-import type { CliProvider } from "@/shared/lib/cli-providers";
-import { CliLogo } from "@/shared/ui/cli-logo";
 import { getModelPrivacy } from "@/shared/lib/api";
-import type { CatalogModel, CatalogProvider, ModelDataPolicy } from "@/shared/types/api";
+import type {
+  CatalogModel,
+  CatalogProvider,
+  ModelCatalogResponse,
+  ModelDataPolicy,
+} from "@/shared/types/api";
+
+/** A picker group: models paid with Skynet credits, or models the user's own keys serve. */
+export type ModelPickerGroup = "credits" | "byok";
+
+const GROUP_LABEL_KEYS: Record<ModelPickerGroup, MessageKey> = {
+  credits: "agent.model_menu.group_credits",
+  byok: "submit.modelpicker.group_byok",
+};
 
 interface ModelPickerProps {
   value: string;
   onChange: (next: string) => void;
-  onSelect?: (model: CatalogModel) => void;
+  onSelect?: (model: CatalogModel, group: ModelPickerGroup) => void;
   selectedByokProvider?: string | null;
+  /** The group of the saved model, so a model both groups list shows one check. */
+  selectedSource?: "managed" | "byok";
   id?: string;
   placeholder?: string;
   disabled?: boolean;
@@ -58,24 +68,19 @@ interface ModelPickerProps {
   /** Constrain picks to this provider slug (e.g. "openai"). */
   providerFilter?: string;
   /**
-   * In BYOK mode the picker lists the account's BYOK catalog (only models the
-   * user's verified keys can actually serve) instead of the managed catalog,
-   * narrowed to `byokProviders` — the LiteLLM provider slugs the user has saved
-   * a key for.
+   * The Skynet credits group. Undefined loads the managed catalog; an empty
+   * list hides the group (the local backend cannot run managed models).
    */
-  byokMode?: boolean;
+  creditModels?: CatalogModel[];
+  /**
+   * The My keys group: the account's BYOK catalog, narrowed to `byokProviders`,
+   * the LiteLLM provider slugs the user saved a key for. Undefined providers
+   * keep the whole list, for a catalog the server already scopes.
+   */
+  byokCatalog?: ModelCatalogResponse | null;
   byokProviders?: string[];
-  /**
-   * Lists exactly these models instead of a catalog, e.g. the ones a local
-   * subscription CLI can run.
-   */
-  modelsOverride?: CatalogModel[];
-  /**
-   * The CLI that runs each listed model, on the Mac app's Local side. The
-   * picker then lists the models under their CLI, as the chat's model menu
-   * does, with no OpenRouter rankings: those scores do not apply to a CLI.
-   */
-  cliOf?: ReadonlyMap<string, CliProvider>;
+  /** A first row that picks no model; the trigger shows it when the value is empty. */
+  noneLabel?: string;
 }
 
 const RANKINGS: ModelRanking[] = ["best_value", "smartest", "fastest"];
@@ -395,34 +400,31 @@ function RankBadge({ rank }: { rank: number }) {
   );
 }
 
-/** Searchable combobox for managed or account-scoped BYOK model IDs. */
+/** Searchable combobox with one group for Skynet credits and one for the user's own keys. */
 export function ModelPicker({
   value,
   onChange,
   onSelect,
   selectedByokProvider,
+  selectedSource,
   id,
   placeholder = msg("auto.features.submit.components.modelpicker.literal.1"),
   disabled,
   className,
   providerFilter,
-  byokMode = false,
+  creditModels,
+  byokCatalog,
   byokProviders,
-  modelsOverride,
-  cliOf,
+  noneLabel,
 }: ModelPickerProps) {
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
+  const loadsCatalog = creditModels === undefined;
   // Use cached catalog instantly (prefetched on module load); fallback to async
   const [catalog, setCatalog] = React.useState<{
     providers: CatalogProvider[];
     models: CatalogModel[];
   } | null>(cachedCatalog);
-  // BYOK catalog is fetched lazily the first time BYOK mode needs it.
-  const [byokCatalog, setByokCatalog] = React.useState<{
-    providers: CatalogProvider[];
-    models: CatalogModel[];
-  } | null>(cachedByokCatalog());
   const inputRef = React.useRef<HTMLInputElement>(null);
   // The account's data policy only governs platform-paid calls; BYOK runs follow
   // the user's own OpenRouter settings, so it is read only for the managed list.
@@ -430,7 +432,7 @@ export function ModelPicker({
 
   // Re-read on every open so a change made in Settings shows without a reload.
   React.useEffect(() => {
-    if (!open || byokMode || modelsOverride) return;
+    if (!open || !loadsCatalog) return;
     let cancelled = false;
     getModelPrivacy()
       .then((p) => {
@@ -440,12 +442,12 @@ export function ModelPicker({
     return () => {
       cancelled = true;
     };
-  }, [open, byokMode, modelsOverride]);
-  const showRetention = !byokMode && !modelsOverride && dataPolicy !== null;
+  }, [open, loadsCatalog]);
+  const showRetention = loadsCatalog && dataPolicy !== null;
 
   // If cache wasn't ready at mount time, await it once
   React.useEffect(() => {
-    if (catalog) return;
+    if (catalog || !loadsCatalog) return;
     let cancelled = false;
     getModelCatalog()
       .then((c) => {
@@ -455,97 +457,92 @@ export function ModelPicker({
     return () => {
       cancelled = true;
     };
-  }, [catalog]);
+  }, [catalog, loadsCatalog]);
 
-  const byokProviderKey = [...(byokProviders ?? [])].sort().join("\u0000");
+  const byokProviderSet = React.useMemo(
+    () => (byokProviders ? new Set(byokProviders) : null),
+    [byokProviders],
+  );
 
-  // A provider mutation invalidates the shared cache; the provider signature
-  // reruns this effect so a newly-added custom connection appears immediately.
-  React.useEffect(() => {
-    if (!byokMode) return;
-    let cancelled = false;
-    getByokModelCatalog()
-      .then((c) => {
-        if (!cancelled) setByokCatalog(c);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [byokMode, byokProviderKey]);
-
-  const activeCatalog = byokMode ? byokCatalog : catalog;
-  const byokProviderSet = React.useMemo(() => new Set(byokProviders ?? []), [byokProviders]);
-
-  const allModels: CatalogModel[] = React.useMemo(() => {
-    if (modelsOverride) return modelsOverride;
-    let staticModels = activeCatalog?.models ?? [];
-    // In BYOK mode, only surface models the user's saved keys can route to.
-    // The server already scopes the catalog per account; this guards a stale
-    // client cache. Custom-endpoint entries carry the vault slug, so resolve
-    // it to the LiteLLM prefix before matching.
-    if (byokMode) {
-      staticModels = staticModels.filter((m) =>
-        byokProviderSet.has(litellmProviderForByok(m.byok_provider ?? m.provider)),
-      );
-    }
-    return providerFilter
-      ? staticModels.filter((m) => m.provider === providerFilter)
-      : staticModels;
-  }, [activeCatalog, byokMode, byokProviderSet, providerFilter, modelsOverride]);
-
-  const filtered = React.useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return allModels;
-    return allModels.filter(
+  const groups = React.useMemo(() => {
+    const credits = creditModels ?? catalog?.models ?? [];
+    // Only surface models the user's saved keys can route to. The server
+    // already scopes the catalog per account; this guards a stale client
+    // cache. Custom-endpoint entries carry the vault slug, so resolve it to
+    // the LiteLLM prefix before matching.
+    const byok = (byokCatalog?.models ?? []).filter(
       (m) =>
-        m.value.toLowerCase().includes(q) ||
-        m.label.toLowerCase().includes(q) ||
-        !!m.display_name?.toLowerCase().includes(q),
+        !byokProviderSet ||
+        byokProviderSet.has(litellmProviderForByok(m.byok_provider ?? m.provider)),
     );
-  }, [allModels, query]);
+    const scoped = (rows: CatalogModel[]) =>
+      providerFilter ? rows.filter((m) => m.provider === providerFilter) : rows;
+    return [
+      { group: "credits" as const, models: scoped(credits) },
+      { group: "byok" as const, models: scoped(byok) },
+    ];
+  }, [creditModels, catalog, byokCatalog, byokProviderSet, providerFilter]);
 
   const [ranking, setRanking] = React.useState<ModelRanking>("best_value");
   const prefersReduced = useReducedMotion();
-  const ranked = React.useMemo(() => rankModels(filtered, ranking), [filtered, ranking]);
-  // One section per CLI, in the order the CLIs first appear.
-  const cliSections = React.useMemo(() => {
-    if (!cliOf) return null;
-    const sections = new Map<CliProvider, CatalogModel[]>();
-    for (const m of filtered) {
-      const cli = cliOf.get(m.value);
-      if (cli) sections.set(cli, [...(sections.get(cli) ?? []), m]);
-    }
-    return [...sections];
-  }, [cliOf, filtered]);
+  const sections = React.useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return groups
+      .map(({ group, models }) => ({
+        group,
+        rows: rankModels(
+          q
+            ? models.filter(
+                (m) =>
+                  m.value.toLowerCase().includes(q) ||
+                  m.label.toLowerCase().includes(q) ||
+                  !!m.display_name?.toLowerCase().includes(q),
+              )
+            : models,
+          ranking,
+        ),
+      }))
+      .filter((section) => section.rows.length > 0);
+  }, [groups, query, ranking]);
+  const showNone = !!noneLabel && !query.trim();
 
   // A provider can fan out across data centers, so each row names the
-  // endpoint it resolves through.
+  // endpoint it resolves through. A My keys row reads its own catalog first,
+  // which alone names a custom endpoint's connection.
   const providerLabel = React.useCallback(
-    (m: CatalogModel): string => {
-      const base = activeCatalog?.providers.find((p) => p.slug === m.provider)?.label ?? m.provider;
+    (m: CatalogModel, group: ModelPickerGroup): string => {
+      const providers = group === "byok" ? (byokCatalog?.providers ?? []) : [];
+      const base =
+        [...providers, ...(catalog?.providers ?? [])].find((p) => p.slug === m.provider)?.label ??
+        m.provider;
       if (!m.data_center) return base;
       return formatMsg("auto.features.submit.components.modelpicker.template.2", {
         p1: base,
         p2: m.data_center,
       });
     },
-    [activeCatalog],
+    [catalog, byokCatalog],
   );
 
   const isSelected = React.useCallback(
-    (model: CatalogModel) =>
+    (model: CatalogModel, group: ModelPickerGroup) =>
       model.value === value &&
-      (!selectedByokProvider || model.byok_provider === selectedByokProvider),
-    [selectedByokProvider, value],
+      (!selectedSource || (selectedSource === "byok") === (group === "byok")) &&
+      (group !== "byok" || !selectedByokProvider || model.byok_provider === selectedByokProvider),
+    [selectedByokProvider, selectedSource, value],
   );
-  const selectedModel = allModels.find(isSelected);
+  const selectedModel = groups
+    .map(({ group, models }) => models.find((m) => isSelected(m, group)))
+    .find(Boolean);
 
-  const commit = (model: CatalogModel) => {
-    onChange(model.value);
-    onSelect?.(model);
+  const close = () => {
     setOpen(false);
     setQuery("");
+  };
+  const commit = (model: CatalogModel, group: ModelPickerGroup) => {
+    onChange(model.value);
+    onSelect?.(model, group);
+    close();
   };
 
   return (
@@ -575,8 +572,13 @@ export function ModelPicker({
               </span>
             </span>
           ) : (
-            <span className="flex min-w-0 flex-1 items-center gap-2 text-muted-foreground">
-              {placeholder}
+            <span
+              className={cn(
+                "flex min-w-0 flex-1 items-center gap-2",
+                !noneLabel && "text-muted-foreground",
+              )}
+            >
+              {noneLabel ?? placeholder}
             </span>
           )}
           <CaretDown
@@ -609,155 +611,148 @@ export function ModelPicker({
           />
         </div>
 
-        {cliSections ? (
-          <div className="max-h-60 min-h-0 flex-1 overflow-y-auto pb-1">
-            {cliSections.length === 0 && (
-              <div className="px-3 py-8 text-center text-xs text-muted-foreground">
-                {msg("auto.features.submit.components.modelpicker.3")}
+        <div
+          role="tablist"
+          aria-label={msg("submit.modelpicker.tabs.aria")}
+          className="flex shrink-0 gap-1 border-b border-border/50 px-3 py-2"
+        >
+          {RANKINGS.map((r) => (
+            <button
+              key={r}
+              type="button"
+              role="tab"
+              aria-selected={ranking === r}
+              onClick={() => setRanking(r)}
+              className={cn(
+                "relative min-h-[44px] flex-1 cursor-pointer rounded-md px-2 py-1 text-xs font-medium transition-colors duration-150 lg:min-h-0",
+                ranking === r
+                  ? "text-primary-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {ranking === r && (
+                <motion.span
+                  layoutId="model-picker-ranking-active"
+                  className="absolute inset-0 rounded-md bg-primary-fill"
+                  transition={
+                    prefersReduced
+                      ? { duration: 0 }
+                      : { type: "spring", stiffness: 350, damping: 28 }
+                  }
+                />
+              )}
+              <span className="relative">{msg(RANKING_LABEL_KEYS[r])}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* Keyed so a new tab starts at the top: each list is sorted
+            best-first, and a kept scroll offset hid the best models. */}
+        <motion.div
+          key={ranking}
+          initial={prefersReduced ? false : { opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.18, ease: "easeOut" }}
+          className="max-h-60 min-h-0 flex-1 overflow-y-auto pb-1"
+        >
+          {showNone && (
+            <button
+              type="button"
+              onClick={() => {
+                onChange("");
+                close();
+              }}
+              className={cn(
+                "flex min-h-[44px] w-full items-center gap-2 px-3 py-1.5 text-start text-sm transition-colors hover:bg-accent/70 lg:min-h-0",
+                !value && "bg-accent/50",
+              )}
+              role="option"
+              aria-selected={!value}
+            >
+              <span className="w-5 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate text-[0.8125rem]">{noneLabel}</span>
+              <Check className={cn("size-3.5 shrink-0", !value ? "opacity-100" : "opacity-0")} />
+            </button>
+          )}
+          {sections.length === 0 ? (
+            <div className="px-3 py-8 text-center text-xs text-muted-foreground">
+              {msg("auto.features.submit.components.modelpicker.3")}
+            </div>
+          ) : (
+            <ColumnHeader ranking={ranking} />
+          )}
+          {sections.map(({ group, rows }) => (
+            <div key={group} role="group" aria-label={msg(GROUP_LABEL_KEYS[group])}>
+              <div className="px-3 pb-1.5 pt-3 text-sm font-semibold text-foreground">
+                {msg(GROUP_LABEL_KEYS[group])}
               </div>
-            )}
-            {cliSections.map(([cli, rows]) => (
-              <div key={cli} role="group" aria-label={cliLabel(cli)}>
-                <div className="sticky top-0 z-10 flex items-center gap-2 bg-background px-3 pb-1.5 pt-3 text-sm font-semibold text-foreground">
-                  <CliLogo cli={cli} size={16} />
-                  <span dir="ltr">{cliLabel(cli)}</span>
-                </div>
-                {rows.map((m) => (
+              {rows.map((m, i) => (
+                <div
+                  key={`${m.provider}:${m.byok_provider ?? ""}:${m.data_center ?? ""}:${m.value}`}
+                  className={cn(
+                    "flex items-center transition-colors hover:bg-accent/70",
+                    isSelected(m, group) && "bg-accent/50",
+                  )}
+                >
                   <button
-                    key={m.value}
                     type="button"
-                    onClick={() => commit(m)}
+                    onClick={() => commit(m, group)}
+                    title={providerLabel(m, group)}
                     className={cn(
-                      "flex min-h-[44px] w-full items-center gap-2 px-3 py-1.5 text-start text-sm transition-colors hover:bg-accent/70 lg:min-h-0",
-                      isSelected(m) && "bg-accent/50",
+                      "flex min-h-[44px] min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-start text-sm lg:min-h-0",
+                      !m.available && "opacity-60",
                     )}
                     role="option"
-                    aria-selected={isSelected(m)}
+                    aria-selected={isSelected(m, group)}
                   >
+                    {rankMeasure(m, ranking) === null ? (
+                      <span className="w-5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <RankBadge rank={i + 1} />
+                    )}
                     <ProviderLogo slug={modelProviderSlug(m.value)} size={14} />
-                    <span className="min-w-0 flex-1 truncate text-[0.8125rem]" dir="ltr">
-                      {m.display_name || m.label}
-                    </span>
-                    <Check
-                      className={cn("size-3.5 shrink-0", isSelected(m) ? "opacity-100" : "opacity-0")}
-                    />
-                  </button>
-                ))}
-              </div>
-            ))}
-          </div>
-        ) : (
-          <>
-          <div
-            role="tablist"
-            aria-label={msg("submit.modelpicker.tabs.aria")}
-            className="flex shrink-0 gap-1 border-b border-border/50 px-3 py-2"
-          >
-            {RANKINGS.map((r) => (
-              <button
-                key={r}
-                type="button"
-                role="tab"
-                aria-selected={ranking === r}
-                onClick={() => setRanking(r)}
-                className={cn(
-                  "relative min-h-[44px] flex-1 cursor-pointer rounded-md px-2 py-1 text-xs font-medium transition-colors duration-150 lg:min-h-0",
-                  ranking === r
-                    ? "text-primary-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {ranking === r && (
-                  <motion.span
-                    layoutId="model-picker-ranking-active"
-                    className="absolute inset-0 rounded-md bg-primary-fill"
-                    transition={
-                      prefersReduced
-                        ? { duration: 0 }
-                        : { type: "spring", stiffness: 350, damping: 28 }
-                    }
-                  />
-                )}
-                <span className="relative">{msg(RANKING_LABEL_KEYS[r])}</span>
-              </button>
-            ))}
-          </div>
-
-          {/* Keyed so a new tab starts at the top: each list is sorted
-              best-first, and a kept scroll offset hid the best models. */}
-          <motion.div
-            key={ranking}
-            initial={prefersReduced ? false : { opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.18, ease: "easeOut" }}
-            className="max-h-60 min-h-0 flex-1 overflow-y-auto pb-1"
-          >
-            {ranked.length === 0 ? (
-              <div className="px-3 py-8 text-center text-xs text-muted-foreground">
-                {msg("auto.features.submit.components.modelpicker.3")}
-              </div>
-            ) : (
-              <ColumnHeader ranking={ranking} />
-            )}
-            {ranked.map((m, i) => (
-              <div
-                key={`${m.provider}:${m.data_center ?? ""}:${m.value}`}
-                className={cn(
-                  "flex items-center transition-colors hover:bg-accent/70",
-                  isSelected(m) && "bg-accent/50",
-                )}
-              >
-                <button
-                  type="button"
-                  onClick={() => commit(m)}
-                  title={providerLabel(m)}
-                  className={cn(
-                    "flex min-h-[44px] min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-start text-sm lg:min-h-0",
-                    !m.available && "opacity-60",
-                  )}
-                  role="option"
-                  aria-selected={isSelected(m)}
-                >
-                  {rankMeasure(m, ranking) === null ? (
-                    <span className="w-5 shrink-0" aria-hidden="true" />
-                  ) : (
-                    <RankBadge rank={i + 1} />
-                  )}
-                  <ProviderLogo slug={modelProviderSlug(m.value)} size={14} />
-                  <span className="flex min-w-0 flex-1 flex-col" dir="ltr">
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <span className="truncate text-[0.8125rem]">{m.display_name || m.label}</span>
-                      {showRetention && dataPolicy === "zdr" && m.zero_retention === false && (
-                        <MicroPill
-                          className="bg-[var(--warning-dim)] text-[var(--warning)]"
-                          title={msg("submit.modelpicker.zdr_unavailable")}
-                          aria-label={msg("submit.modelpicker.zdr_unavailable")}
-                          role="img"
-                        >
-                          <Warning className="size-2.5" aria-hidden="true" />
-                        </MicroPill>
+                    <span className="flex min-w-0 flex-1 flex-col" dir="ltr">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate text-[0.8125rem]">
+                          {m.display_name || m.label}
+                        </span>
+                        {showRetention &&
+                          group === "credits" &&
+                          dataPolicy === "zdr" &&
+                          m.zero_retention === false && (
+                            <MicroPill
+                              className="bg-[var(--warning-dim)] text-[var(--warning)]"
+                              title={msg("submit.modelpicker.zdr_unavailable")}
+                              aria-label={msg("submit.modelpicker.zdr_unavailable")}
+                              role="img"
+                            >
+                              <Warning className="size-2.5" aria-hidden="true" />
+                            </MicroPill>
+                          )}
+                      </span>
+                      {m.data_center && (
+                        <span className="truncate text-[0.6875rem] text-muted-foreground">
+                          {providerLabel(m, group)}
+                        </span>
                       )}
                     </span>
-                    {m.data_center && (
-                      <span className="truncate text-[0.6875rem] text-muted-foreground">
-                        {providerLabel(m)}
-                      </span>
-                    )}
+                    <RankScore model={m} ranking={ranking} />
+                    <Check
+                      className={cn(
+                        "size-3.5 shrink-0",
+                        isSelected(m, group) ? "opacity-100" : "opacity-0",
+                      )}
+                    />
+                  </button>
+                  <span className={LINKS_COL}>
+                    <ModelDetailsTip model={m} />
+                    <AaLinkTip url={m.artificial_analysis_url} />
                   </span>
-                  <RankScore model={m} ranking={ranking} />
-                  <Check
-                    className={cn("size-3.5 shrink-0", isSelected(m) ? "opacity-100" : "opacity-0")}
-                  />
-                </button>
-                <span className={LINKS_COL}>
-                  <ModelDetailsTip model={m} />
-                  <AaLinkTip url={m.artificial_analysis_url} />
-                </span>
-              </div>
-            ))}
-          </motion.div>
-          </>
-        )}
+                </div>
+              ))}
+            </div>
+          ))}
+        </motion.div>
       </PopoverContent>
     </Popover>
   );

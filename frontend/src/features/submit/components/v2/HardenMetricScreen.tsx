@@ -4,7 +4,6 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import { useWizardStateOptional } from "@/features/agent-panel";
 import { HardeningVerdictBar } from "@/features/artifacts";
-import { useLocalStatus } from "@/features/local-runtime";
 import { getModelCatalog, cachedCatalog } from "@/shared/lib/model-catalog";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -260,8 +259,7 @@ function SettingsForm({
       live = false;
     };
   }, [models.length]);
-  const { status } = useLocalStatus(local);
-  const fallback = hardeningDefaultModel(reflectionModel, models, local, status);
+  const fallback = hardeningDefaultModel(reflectionModel, models);
   const [rounds, setRounds] = React.useState(DEFAULT_ROUNDS);
   const [cap, setCap] = React.useState(DEFAULT_CAP_USD);
   const fieldId = React.useId();
