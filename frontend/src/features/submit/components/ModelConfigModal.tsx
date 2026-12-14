@@ -26,7 +26,7 @@ import { cnGrid } from "./blackbox/shared";
 import { ReasoningEffortControl } from "./ReasoningEffortControl";
 import { startingParams, temperatureMax } from "../lib/model-config";
 import { cn } from "@/shared/lib/utils";
-import type { ModelConfig, CatalogModel } from "@/shared/types/api";
+import type { ModelConfig, CatalogModel, ModelCatalogResponse } from "@/shared/types/api";
 import { HelpTip } from "@/shared/ui/help-tip";
 import { tip } from "@/shared/lib/tooltips";
 import { msg } from "@/shared/lib/messages";
@@ -143,15 +143,16 @@ export function ModelConfigModal({
   // BYOK catalog models also feed reasoning-toggle detection, since a BYOK model
   // won't appear in the managed `catalogModels`.
   // Remote lists the web account's keys, which the hosted catalog already scopes.
-  const [byokModels, setByokModels] = React.useState<CatalogModel[] | null>(
-    (remote ? cachedHostedByokCatalog() : cachedByokCatalog())?.models ?? null,
+  const [byokCatalog, setByokCatalog] = React.useState<ModelCatalogResponse | null>(
+    remote ? cachedHostedByokCatalog() : cachedByokCatalog(),
   );
+  const byokModels = byokCatalog?.models ?? null;
   React.useEffect(() => {
     if (!open || nameOnly) return;
     let cancelled = false;
     (remote ? getHostedByokModelCatalog() : getByokModelCatalog())
       .then((c) => {
-        if (!cancelled) setByokModels(c.models);
+        if (!cancelled) setByokCatalog(c);
       })
       .catch(() => {});
     return () => {
@@ -330,7 +331,7 @@ export function ModelConfigModal({
               // Remote runs on the web account, so it lists the hosted catalogs
               // (SKY-340). The local backend runs no managed models.
               creditModels={remote ? (catalogModels ?? []) : localMode ? [] : undefined}
-              byokModels={nameOnly ? undefined : byokModels}
+              byokCatalog={nameOnly ? undefined : byokCatalog}
               // The hosted catalog already scopes to the web account's keys,
               // which this computer's key list does not hold.
               byokProviders={remote ? undefined : byokProviders}

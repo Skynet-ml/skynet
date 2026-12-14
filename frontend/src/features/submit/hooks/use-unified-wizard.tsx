@@ -926,7 +926,6 @@ export function WizardV2Provider({
             (model) =>
               callHolds.get(callHoldKey(model.name, model.token_source ?? "managed")) ?? null,
           ),
-          tokenSource,
           unknownModel: metricModelUnpriced(state.workspace.metricCode),
         });
 

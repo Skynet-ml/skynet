@@ -39,7 +39,12 @@ import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { modelProviderSlug } from "@/shared/lib/model-provider";
 import { litellmProviderForByok } from "@/features/billing";
 import { getModelPrivacy } from "@/shared/lib/api";
-import type { CatalogModel, CatalogProvider, ModelDataPolicy } from "@/shared/types/api";
+import type {
+  CatalogModel,
+  CatalogProvider,
+  ModelCatalogResponse,
+  ModelDataPolicy,
+} from "@/shared/types/api";
 
 /** A picker group: models paid with Skynet credits, or models the user's own keys serve. */
 export type ModelPickerGroup = "credits" | "byok";
@@ -72,7 +77,7 @@ interface ModelPickerProps {
    * the LiteLLM provider slugs the user saved a key for. Undefined providers
    * keep the whole list, for a catalog the server already scopes.
    */
-  byokModels?: CatalogModel[] | null;
+  byokCatalog?: ModelCatalogResponse | null;
   byokProviders?: string[];
   /** A first row that picks no model; the trigger shows it when the value is empty. */
   noneLabel?: string;
@@ -408,7 +413,7 @@ export function ModelPicker({
   className,
   providerFilter,
   creditModels,
-  byokModels,
+  byokCatalog,
   byokProviders,
   noneLabel,
 }: ModelPickerProps) {
@@ -465,7 +470,7 @@ export function ModelPicker({
     // already scopes the catalog per account; this guards a stale client
     // cache. Custom-endpoint entries carry the vault slug, so resolve it to
     // the LiteLLM prefix before matching.
-    const byok = (byokModels ?? []).filter(
+    const byok = (byokCatalog?.models ?? []).filter(
       (m) =>
         !byokProviderSet ||
         byokProviderSet.has(litellmProviderForByok(m.byok_provider ?? m.provider)),
@@ -476,7 +481,7 @@ export function ModelPicker({
       { group: "credits" as const, models: scoped(credits) },
       { group: "byok" as const, models: scoped(byok) },
     ];
-  }, [creditModels, catalog, byokModels, byokProviderSet, providerFilter]);
+  }, [creditModels, catalog, byokCatalog, byokProviderSet, providerFilter]);
 
   const [ranking, setRanking] = React.useState<ModelRanking>("best_value");
   const prefersReduced = useReducedMotion();
@@ -502,17 +507,21 @@ export function ModelPicker({
   const showNone = !!noneLabel && !query.trim();
 
   // A provider can fan out across data centers, so each row names the
-  // endpoint it resolves through.
+  // endpoint it resolves through. A My keys row reads its own catalog first,
+  // which alone names a custom endpoint's connection.
   const providerLabel = React.useCallback(
-    (m: CatalogModel): string => {
-      const base = catalog?.providers.find((p) => p.slug === m.provider)?.label ?? m.provider;
+    (m: CatalogModel, group: ModelPickerGroup): string => {
+      const providers = group === "byok" ? (byokCatalog?.providers ?? []) : [];
+      const base =
+        [...providers, ...(catalog?.providers ?? [])].find((p) => p.slug === m.provider)?.label ??
+        m.provider;
       if (!m.data_center) return base;
       return formatMsg("auto.features.submit.components.modelpicker.template.2", {
         p1: base,
         p2: m.data_center,
       });
     },
-    [catalog],
+    [catalog, byokCatalog],
   );
 
   const isSelected = React.useCallback(
@@ -688,7 +697,7 @@ export function ModelPicker({
                   <button
                     type="button"
                     onClick={() => commit(m, group)}
-                    title={providerLabel(m)}
+                    title={providerLabel(m, group)}
                     className={cn(
                       "flex min-h-[44px] min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-start text-sm lg:min-h-0",
                       !m.available && "opacity-60",
@@ -723,7 +732,7 @@ export function ModelPicker({
                       </span>
                       {m.data_center && (
                         <span className="truncate text-[0.6875rem] text-muted-foreground">
-                          {providerLabel(m)}
+                          {providerLabel(m, group)}
                         </span>
                       )}
                     </span>

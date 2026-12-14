@@ -35,8 +35,6 @@ export interface RunFloorInput {
   boxHoldCents: number | null;
   /** The server's one-call hold for each selected model; unpriced models are null. */
   callHoldCents: ReadonlyArray<number | null>;
-  /** The job's billing stamp. */
-  tokenSource?: TokenSourceMode;
   unknownModel?: boolean;
 }
 
@@ -49,12 +47,7 @@ export interface RunFloor {
 }
 
 /** Add the boxes' opening holds to the spare the first calls need, and keep at least one lease. */
-export function runFloor({
-  boxHoldCents,
-  callHoldCents,
-  tokenSource,
-  unknownModel,
-}: RunFloorInput): RunFloor {
+export function runFloor({ boxHoldCents, callHoldCents, unknownModel }: RunFloorInput): RunFloor {
   const boxes = Math.ceil(Math.max(0, boxHoldCents ?? 0));
   const lease = isLocalMode() ? 0 : RUN_LEASE_CENTS;
   const dearestCall = callHoldCents.reduce<number>(
