@@ -125,6 +125,8 @@ _GENERATION = re.compile(r"(?:^|/)gen_(\d+)/")
 # model whether or not upstream imports; parent-side tests run without it (SKY-820).
 _LOCAL_MODEL = re.compile(r"^local/(?P<model>[^@]+)@(?P<url>https?://.+)$")
 _FEEDBACK_CHARS = 8000
+# The marker states the limit, so the proposer knows that the feedback goes on past it (SKY-1170).
+_FEEDBACK_CUT = f"\n[feedback cut at its limit of {_FEEDBACK_CHARS} characters]"
 # Mirrors usage_tags in the parent; this file runs without the backend's code.
 _USAGE_TAGS_HEADER = "x-app-usage-tags"
 _CALLER_PROPOSER = "proposer"
@@ -1764,6 +1766,7 @@ class CommandEditor:
         _git(workspace, "add", "--all", "--", ".", f":(exclude){_AGENT_CONFIG_DIR}")
         listed = _git(workspace, "diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=d", "HEAD")
         files: dict[str, str] = {}
+        dropped: list[str] = []
         for path in filter(None, listed.split("\0")):
             problem = bundle.rule_problem(path)
             if problem is not None:
@@ -1773,14 +1776,30 @@ class CommandEditor:
                 continue
             data = (workspace / path).read_bytes()
             if b"\0" in data or len(data) > shinka_bundle.MAX_FILE_BYTES:
+                dropped.append(path)
                 continue
             try:
                 files[path] = data.decode("utf-8")
             except UnicodeDecodeError:
+                dropped.append(path)
                 continue
         files = bundle.normalize(files)
+        dropped_note = (
+            # A dropped path falls back to the starting commit (``RepoBundle.current``), not to the parent.
+            f"The version leaves out the edits to {', '.join(dropped)}: each keeps the starting commit's text, or "
+            "stays out when that commit has no such file. A version holds only UTF-8 text files of at most "
+            f"{shinka_bundle.MAX_FILE_BYTES} bytes with no NUL byte."
+            if dropped
+            else ""
+        )
         if files == bundle.normalize(parent):
-            raise ValueError("The proposer left every file as it was.")
+            raise ValueError(f"The proposer left every file as it was. {dropped_note}".strip())
+        if dropped:
+            # SKY-1170: a dropped edit was silent before, so the run log did not say why the change was lost.
+            self.mailbox.emit(
+                _LOG_PREFIX,
+                {"level": "WARNING", "logger": "app.engine", "message": dropped_note, "source": "engine"},
+            )
         touched = sorted(set(parent) | set(files))
         patch = "".join(
             shinka_bundle.file_diff(path, bundle.current(parent, path), bundle.current(files, path)) for path in touched
@@ -2039,7 +2058,7 @@ def summarize_scores(results: Sequence[tuple[float, Mapping[str, Any]]]) -> dict
             texts.append(f"{label} has no score: the metric failed" + (f":\n{text}" if text else "."))
     feedback = "\n\n".join(texts)
     if len(feedback) > _FEEDBACK_CHARS:
-        feedback = feedback[:_FEEDBACK_CHARS] + "\n[feedback truncated]"
+        feedback = feedback[:_FEEDBACK_CHARS] + _FEEDBACK_CUT
     return {
         "combined_score": sum(scored.values()) / len(scored),
         "public": {name: sum(values) / len(values) for name, values in named.items()},
@@ -2216,7 +2235,7 @@ class ProgramScorer:
                 texts.append(f"{label} has no score" + (f":\n{text}" if text else "."))
             feedback = "\n\n".join(texts)
             if len(feedback) > _FEEDBACK_CHARS:
-                feedback = feedback[:_FEEDBACK_CHARS] + "\n[feedback truncated]"
+                feedback = feedback[:_FEEDBACK_CHARS] + _FEEDBACK_CUT
             with self._lock:
                 self.failed_versions += 1
             return {

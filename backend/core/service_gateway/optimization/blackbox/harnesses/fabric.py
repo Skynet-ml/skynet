@@ -77,7 +77,9 @@ FABRIC_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 # layer as ``codex -c``. The gateway prices only function and custom tools, so
 # web search and multi-agent tools stay off, as in the Codex harness (SKY-529).
 # The retry and websocket settings also match it: a refused request fails at
-# once, and Codex talks to the gateway over plain HTTP.
+# once, and Codex talks to the gateway over plain HTTP. The retries stay 0 for
+# metering, for the reason in ``harnesses/codex.py`` (SKY-1170): a Codex retry
+# is a second paid request that the gateway meters as its own attempt.
 _FABRIC_CODEX_OVERRIDES = {
     "analytics.enabled": False,
     "check_for_update_on_startup": False,

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import litellm
+
 from .....models.blackbox import BLACKBOX_HARNESS_PI
 from ..harness_bridge import parse_pi_output
 from . import HarnessSpec, register
@@ -35,6 +37,41 @@ PI_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 # is the one that ran.
 _PI_PREFIX = '"$HOME/.app/pi"'
 _PI_PATH = 'export PATH="$HOME/.app/pi/bin:$PATH"'
+# The limits a model gets when LiteLLM's model table does not know it (SKY-1170).
+DEFAULT_CONTEXT_WINDOW = 200_000
+DEFAULT_MAX_TOKENS = 32_000
+
+
+def model_limits(model: str) -> tuple[int, int]:
+    """Return the context window and the output limit of ``model`` from LiteLLM's model table.
+
+    The model catalog reads the same table for these fields. The table ships with the image
+    (``LITELLM_LOCAL_MODEL_COST_MAP``), so the values are the same on each resume of a run: the
+    harness step's script holds them, and a replay must send the same script. The live catalog
+    is not used, because the worker does not build it and it changes between resumes. A managed
+    route names an OpenRouter slug, so the OpenRouter entry is read first.
+
+    The output limit never goes above :data:`DEFAULT_MAX_TOKENS`. Pi sends ``maxTokens`` as
+    ``max_tokens`` on every call, and the gateway drops each OpenRouter provider whose own output
+    limit is below the request. A larger value leaves fewer providers, a larger hold, or no
+    provider at all, so the call is refused.
+
+    Args:
+        model: Target model id.
+
+    Returns:
+        The context window and the output limit, or :data:`DEFAULT_CONTEXT_WINDOW` and
+        :data:`DEFAULT_MAX_TOKENS` for a value that the table does not give.
+    """
+    for key in (f"openrouter/{model}", model):
+        meta = litellm.model_cost.get(key)
+        if not isinstance(meta, dict):
+            continue
+        window, output = meta.get("max_input_tokens"), meta.get("max_output_tokens")
+        if isinstance(window, int) and not isinstance(window, bool) and window > 0:
+            valid_output = isinstance(output, int) and not isinstance(output, bool) and output > 0
+            return window, min(output, DEFAULT_MAX_TOKENS) if valid_output else DEFAULT_MAX_TOKENS
+    return DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS
 
 
 def _pi_install() -> str:
@@ -72,6 +109,7 @@ def _pi_models_json(
     # so its gateway accepts the field the default leaves out.
     reasoning = openrouter or bool(reasoning_effort)
     level = _PI_THINKING_LEVELS.get(reasoning_effort, reasoning_effort) if reasoning_effort else PI_THINKING_LEVEL
+    context_window, max_tokens = model_limits(model)
     entry: dict[str, object] = {
         "id": model,
         "name": model,
@@ -80,8 +118,8 @@ def _pi_models_json(
         # makes every request carry an explicit effort instead; other gateways may reject that field.
         "reasoning": reasoning,
         "input": ["text"],
-        "contextWindow": 200_000,
-        "maxTokens": 32_000,
+        "contextWindow": context_window,
+        "maxTokens": max_tokens,
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
     }
     if openrouter:
