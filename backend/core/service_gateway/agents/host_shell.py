@@ -10,7 +10,7 @@ Code's permission prompts do: Ask mode asks before every command,
 Auto-review judges it (and asks when the turn has no review, as in the Mac
 app), and Yolo runs it.
 
-A Mac plain chat with no folder gets no shell when ``SCRATCH_SHELL_ENABLED``
+A Mac plain chat with no folder gets no shell while ``SCRATCH_SHELL_ENABLED``
 is off. The agent asks for the user's folder when the task needs the user's
 files or a command: ``use_folder`` names a path, which the user must approve
 in every trust mode, and ``request_folder`` shows a folder picker when the
@@ -25,11 +25,12 @@ a few tool setup folders and the chat's attached files. It may not connect to
 a service on the Mac's own addresses, a Unix socket other than DNS, or most
 system services, and it may signal and inspect only its own processes. A
 scratch command that names a folder of the user's is also refused early, with
-a message that points to ``use_folder``. The profile cannot stop a command
-from reading the arguments and environment of the user's other processes
-(``KERN_PROCARGS2``). So the Mac app keeps the backend's keys out of that
-environment: they are in the ``APP_SECRETS_FILE`` file, which the profile
-denies (SKY-1182).
+a message that points to ``use_folder``. The switch stays off because the
+profile cannot stop a command from reading the arguments and environment of
+the user's other processes (``KERN_PROCARGS2``). The Mac app keeps the
+backend's keys out of the backend's environment: they are in the
+``APP_SECRETS_FILE`` file, which the profile denies (SKY-1182). Other
+processes of the user can still hold secrets in their environment.
 
 The environment keeps only the variables that the Mac app passes to its own
 children (``desktop/src/main/shell-env.ts``), so no backend key is in a
@@ -59,9 +60,11 @@ EXEC_COMMAND_TOOL = "exec_command"
 WRITE_STDIN_TOOL = "write_stdin"
 REQUEST_FOLDER_TOOL = "request_folder"
 USE_FOLDER_TOOL = "use_folder"
-# A sandboxed command can read the backend's environment (KERN_PROCARGS2). The switch is on
-# because that environment holds no key since SKY-1182; the keys are in a file that the profile denies.
-SCRATCH_SHELL_ENABLED = True
+# On macOS 27.2, Seatbelt does not check numeric KERN_PROCARGS2 reads, even under
+# "(deny default)" with no sysctl-read rule. So a sandboxed command can read the environment of
+# every process of the same user. The shell stays off until scratch commands run as a separate
+# macOS user (SKY-1221). True gives a chat with no folder the scratch shell of scratch_profile.
+SCRATCH_SHELL_ENABLED = False
 
 # The keys of ALLOWED_ENV_KEYS in desktop/src/main/shell-env.ts, without the agent CLI logins.
 _PASSED_ENV = (

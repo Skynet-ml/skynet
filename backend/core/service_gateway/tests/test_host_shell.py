@@ -470,9 +470,9 @@ def test_the_scratch_profile_denies_what_it_does_not_allow() -> None:
     assert "(allow process-info* (target same-sandbox))" in rules
 
 
-def test_a_chat_with_no_folder_gets_the_scratch_shell() -> None:
-    """Check that the scratch shell is on, because the backend's environment holds no key (SKY-1182)."""
-    assert host_shell.SCRATCH_SHELL_ENABLED is True
+def test_a_chat_with_no_folder_gets_no_scratch_shell() -> None:
+    """Check that the scratch shell is off, because a sandboxed command can read other processes' environment."""
+    assert host_shell.SCRATCH_SHELL_ENABLED is False
 
 
 def test_the_scratch_profile_denies_the_secrets_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -487,7 +487,7 @@ def test_the_scratch_profile_denies_the_secrets_file(tmp_path: Path, monkeypatch
 
 @pytest.mark.skipif(not SANDBOX_EXEC.exists() or not Path("/bin/zsh").exists(), reason="needs macOS sandbox-exec")
 def test_a_scratch_command_cannot_read_the_secrets_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Check that a scratch command can read neither the secrets file nor a secret in the backend's environment."""
+    """Check that a scratch command cannot read the Mac app's secrets file."""
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -501,7 +501,7 @@ def test_a_scratch_command_cannot_read_the_secrets_file(tmp_path: Path, monkeypa
     runner = HostCommandRunner(home / "state" / "chat" / "shell", scratch=True)
     runner.workspace.mkdir(parents=True)
     try:
-        out = runner.exec_command(f"cat {secrets}; ps -E -p {os.getpid()} -o command=", None, 10000, None)
+        out = runner.exec_command(f"cat {secrets}", None, 10000, None)
     finally:
         runner.close()
         shutil.rmtree(folder)
