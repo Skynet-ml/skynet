@@ -75,6 +75,7 @@ import {
 } from "../lib/budget-limit";
 import { cloneToSlices } from "../lib/clone-payload";
 import { shortfallToast } from "../components/v2/shortfall-toast";
+import { unlinkedRepoHost } from "../components/v2/RepoTargetCard";
 import {
   aggregateTokenSource,
   callHoldKey,
@@ -886,20 +887,17 @@ export function WizardV2Provider({
       const inputsBlock = stepIssue("inputs");
       const issue = canMoveForward(state.step, inputsBlock) ? stepIssue(state.step) : inputsBlock;
       // No repository yet, because the host has no linked account: say that.
-      const host =
-        issue === "submit.v2.repo.issue.repository" ? (state.task.repo.provider ?? "github") : null;
-      const hostStatus = host && connectors.byProvider(host);
-      const unlinked =
-        host !== null &&
-        !connectors.loading &&
-        !connectors.error &&
-        !(hostStatus?.connected === true && hostStatus.status !== "invalid");
-      if (unlinked) toast.error(msg("submit.v2.repo.issue.connect_host", { host: REPO_HOST_NAMES[host] }));
+      const host = unlinkedRepoHost(issue, state.task.repo, {
+        byProvider: connectors.byProvider,
+        loading: connectors.loading,
+        error: connectors.error,
+      });
+      if (host) toast.error(msg("submit.v2.repo.issue.connect_host", { host: REPO_HOST_NAMES[host] }));
       else if (issue) toast.error(v2Text(issue, guided));
       return;
     }
     goTo(next);
-  }, [steps, state.step, stepIssue, canEnter, goTo, guided, state.task.repo.provider, connectors.byProvider, connectors.loading, connectors.error]);
+  }, [steps, state.step, stepIssue, canEnter, goTo, guided, state.task.repo, connectors.byProvider, connectors.loading, connectors.error]);
   const goPrev = useCallback(() => {
     const prev = steps[steps.indexOf(state.step) - 1];
     if (prev) goTo(prev);

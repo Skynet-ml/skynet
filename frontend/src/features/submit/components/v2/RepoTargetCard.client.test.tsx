@@ -73,7 +73,7 @@ globalThis.fetch = (async (input: RequestInfo | URL) =>
     : new Response("{}", { status: 500 })) as typeof fetch;
 
 const { createRoot } = await import("react-dom/client");
-const { RepoTargetCard } = await import("./RepoTargetCard");
+const { RepoTargetCard, unlinkedRepoHost } = await import("./RepoTargetCard");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 
 after(() => dom.window.close());
@@ -855,4 +855,83 @@ void test("the Mac app copies the hosted GitHub link, and helps the user link it
     globalThis.fetch = linkedFetch;
     dom.window.open = openWindow;
   }
+});
+
+void test("the Continue toast names only a picked host that has no linked account", () => {
+  const issue = "submit.v2.repo.issue.repository";
+  const status = { github: { connected: true, status: "ok" }, gitlab: { connected: false, status: "ok" } };
+  const accounts = {
+    byProvider: (host: string) =>
+      (status[host as keyof typeof status] ?? null) as ReturnType<
+        Parameters<typeof unlinkedRepoHost>[2]["byProvider"]
+      >,
+    loading: false,
+    error: false,
+  };
+  const draft = (next: Partial<RepoDraft>): RepoDraft => ({ ...repo, repository: "", ...next });
+  assert.equal(unlinkedRepoHost(issue, draft({ provider: "gitlab" }), accounts), "gitlab");
+  assert.equal(unlinkedRepoHost(issue, draft({ provider: "bitbucket" }), accounts), "bitbucket");
+  assert.equal(unlinkedRepoHost(issue, draft({ provider: "github" }), accounts), null);
+  // No host picked yet: the toast asks for a repository, and names no host.
+  assert.equal(unlinkedRepoHost(issue, draft({ provider: undefined }), accounts), null);
+  assert.equal(unlinkedRepoHost(issue, { ...draft({}), provider: undefined, localPath: "" }, accounts), null);
+  assert.equal(unlinkedRepoHost("submit.v2.repo.issue.branch", draft({ provider: "gitlab" }), accounts), null);
+  assert.equal(unlinkedRepoHost(null, draft({ provider: "gitlab" }), accounts), null);
+  for (const state of [{ loading: true }, { error: true }])
+    assert.equal(unlinkedRepoHost(issue, draft({ provider: "gitlab" }), { ...accounts, ...state }), null);
+});
+
+void test("a host pick under Create new goes into the draft", async () => {
+  const empty: RepoDraft = { ...repo, provider: undefined, repository: "" };
+  const sent: RepoDraft[] = [];
+  const { container, unmount } = await mount(empty, (next) => sent.push(next));
+  try {
+    await React.act(async () => sourceCards(container)[1]!.click());
+    const hosts = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    await React.act(async () => hosts[1]!.click());
+    assert.equal(sent.at(-1)?.provider, "gitlab");
+    assert.equal(sent.at(-1)?.repository, "");
+  } finally {
+    await unmount();
+  }
+});
+
+void test("a folder card without a picked repository makes the draft a folder draft", async () => {
+  const bridge: Bridge = { pickFolder: async () => null, createFolder: async () => null };
+  await asDesktop(bridge, true, async () => {
+    for (const card of [2, 3]) {
+      const sent: RepoDraft[] = [];
+      const { container, unmount } = await mountControlled(
+        { ...repo, provider: "github", repository: "" },
+        sent,
+      );
+      try {
+        await React.act(async () => sourceCards(container)[card]!.click());
+        assert.equal(sent.at(-1)?.localPath, "", `card ${card}`);
+        assert.equal("provider" in sent.at(-1)!, false, `card ${card}`);
+      } finally {
+        await unmount();
+      }
+    }
+  });
+});
+
+void test("the new folder card keeps the picked folder in view", async () => {
+  const bridge: Bridge = { pickFolder: async () => null, createFolder: async () => null };
+  await asDesktop(bridge, true, async () => {
+    const sent: RepoDraft[] = [];
+    const { container, unmount } = await mountControlled(
+      { ...repo, provider: undefined, repository: "", localPath: "/Users/me/app" },
+      sent,
+    );
+    try {
+      await React.act(async () => sourceCards(container)[3]!.click());
+      assert.equal(sourceCards(container)[3]!.getAttribute("aria-pressed"), "true");
+      assert.ok(container.querySelector("#v2-repo-folder-path")?.textContent?.includes("/Users/me/app"));
+      assert.ok(container.querySelector("#v2-repo-folder-name"), "no new folder field");
+      assert.deepEqual(sent, []);
+    } finally {
+      await unmount();
+    }
+  });
 });

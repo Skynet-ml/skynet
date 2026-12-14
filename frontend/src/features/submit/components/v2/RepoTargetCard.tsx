@@ -92,6 +92,22 @@ export function desktopFolderBridge(): boolean {
   return isLocalMode() && typeof window.skynetDesktop?.pickFolder === "function";
 }
 
+/**
+ * The host to name in the Continue toast: the draft's host, when no repository
+ * is picked yet and that host has no linked account. Null when the toast names
+ * what is missing instead, also while the accounts load or fail to load.
+ */
+export function unlinkedRepoHost(
+  issue: string | null,
+  repo: RepoDraft,
+  accounts: Pick<ReturnType<typeof useConnectors>, "byProvider" | "loading" | "error">,
+): RepoHost | null {
+  if (issue !== "submit.v2.repo.issue.repository" || isLocalRepo(repo) || !repo.provider) return null;
+  if (accounts.loading || accounts.error) return null;
+  const account = accounts.byProvider(repo.provider);
+  return account?.connected === true && account.status !== "invalid" ? null : repo.provider;
+}
+
 /** What a new repository's first commit holds: the task, the scorer and the cases. */
 export interface RepoSeed {
   objective: string;
@@ -454,9 +470,12 @@ export function RepoTargetCard({
           <SourceCard
             selected={shown === "folder"}
             disabled={folderBusy}
-            // The draft changes only when the user picks or creates a folder, so
-            // a look at this card keeps the repository and its draft files.
-            onSelect={() => setSource("folder")}
+            // A look at this card keeps a picked repository and its draft files.
+            // Without one, the draft becomes a folder draft, so Continue asks for a folder.
+            onSelect={() => {
+              if (!isLocalRepo(repo) && !repo.repository.trim()) onChange(withLocalFolder(repo, ""));
+              setSource("folder");
+            }}
             title={t("submit.v2.repo.source.folder")}
             desc={t("submit.v2.repo.source.folder_desc")}
             gesture="open"
@@ -472,7 +491,10 @@ export function RepoTargetCard({
           <SourceCard
             selected={shown === "new-folder"}
             disabled={folderBusy}
-            onSelect={() => setSource("new-folder")}
+            onSelect={() => {
+              if (!isLocalRepo(repo) && !repo.repository.trim()) onChange(withLocalFolder(repo, ""));
+              setSource("new-folder");
+            }}
             title={t("submit.v2.repo.source.new_folder")}
             desc={t("submit.v2.repo.source.new_folder_desc")}
             gesture="add"
@@ -494,7 +516,8 @@ export function RepoTargetCard({
           transition={{ duration: 0.22, ease: [0.2, 0.8, 0.2, 1] }}
           className="flex flex-col gap-5"
         >
-          {shown === "folder" && (
+          {/* The picked folder stays in view: Continue runs on it until a new folder replaces it. */}
+          {(shown === "folder" || folderPath) && (
           <div className="flex flex-col gap-3 rounded-xl border border-border p-4">
             <span className="text-sm font-medium text-foreground">
               {t("submit.v2.repo.folder.label")}
@@ -584,7 +607,8 @@ export function RepoTargetCard({
             value={hostPicked}
             onChange={(next) => {
               setHostPicked(next);
-              if (source === "existing" && next !== repo.provider)
+              // Every host pick goes into the draft, so Continue names the host to link.
+              if (next !== repo.provider)
                 onChange({
                   ...repo,
                   provider: next,
