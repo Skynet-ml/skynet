@@ -103,9 +103,9 @@ test("only the Mac app starts a conversation on the last sent composer pick", ()
     assert.deepEqual(composerSeed(true), { model: null, effort: null });
     rememberComposerPick(false, "openai/gpt-web", "high");
     assert.equal(store.size, 0);
-    rememberComposerPick(true, "subscription/claude/anthropic/claude-opus-4.7", "high");
+    rememberComposerPick(true, "openrouter/anthropic/claude-opus-4.7", "high");
     assert.deepEqual(composerSeed(true), {
-      model: "subscription/claude/anthropic/claude-opus-4.7",
+      model: "openrouter/anthropic/claude-opus-4.7",
       effort: "high",
     });
     assert.deepEqual(composerSeed(false), { model: null, effort: null });

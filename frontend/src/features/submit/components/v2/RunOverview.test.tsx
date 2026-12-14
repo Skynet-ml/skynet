@@ -75,28 +75,6 @@ void describe("RunOverview", () => {
     }
   });
 
-  void it("names the subscription as the billing source when every model runs on one", () => {
-    const state = initialWizardV2State("expert");
-    state.optimizer.taskModel = {
-      name: "anthropic/claude-haiku-4.5",
-      token_source: "subscription",
-      cli_provider: "claude",
-    };
-    state.optimizer.reflectionModel = {
-      name: "openai/gpt-5",
-      token_source: "subscription",
-      cli_provider: "codex",
-    };
-    const html = render(state);
-    assert.match(html, /subscription\.mode</);
-    assert.doesNotMatch(html, /billing\.mode\.managed/);
-    // One managed model puts the run back on the balance.
-    state.optimizer.reflectionModel = { name: "openai/gpt-5" };
-    const mixed = render(state);
-    assert.match(mixed, /billing\.mode\.managed</);
-    assert.doesNotMatch(mixed, /subscription\.mode</);
-  });
-
   void it("shows no Mac or Web choice outside a linked Mac's wizard", () => {
     const state = initialWizardV2State("expert");
     assert.doesNotMatch(render(state), /submit\.v2\.run_on\./);
@@ -116,7 +94,6 @@ void describe("hostedRunBlock", () => {
     }) as unknown as BlackboxRunRequest;
   const block = (over: Partial<Parameters<typeof hostedRunBlock>[0]> = {}) =>
     hostedRunBlock({ request: request(), linked: true, catalog: "ready", ...over });
-  const cliModel = { name: "openai/gpt-5", token_source: "subscription", cli_provider: "codex" };
 
   void it("lets a plain repository run start on the web", () => {
     assert.equal(block(), null);
@@ -129,27 +106,6 @@ void describe("hostedRunBlock", () => {
   void it("keeps a web run waiting for the web catalog", () => {
     assert.equal(block({ catalog: "loading" }), "submit.v2.run_on.blocked.catalog_loading");
     assert.equal(block({ catalog: "failed" }), "submit.v2.run_on.blocked.catalog_failed");
-  });
-
-  void it("judges the models the request sends", () => {
-    assert.equal(
-      block({ request: request({ scorer: { model: cliModel } } as Partial<BlackboxRunRequest>) }),
-      "submit.v2.run_on.blocked.cli_model",
-    );
-    assert.equal(
-      block({
-        request: request({
-          extra_reflection_model_configs: [cliModel],
-        } as Partial<BlackboxRunRequest>),
-      }),
-      "submit.v2.run_on.blocked.cli_model",
-    );
-    assert.equal(
-      block({
-        request: request({ reflection_model_config: cliModel } as Partial<BlackboxRunRequest>),
-      }),
-      "submit.v2.run_on.blocked.cli_model",
-    );
   });
 
   void it("keeps the other Mac-only inputs off the web", () => {
@@ -232,7 +188,6 @@ void describe("RunOverview hardening line", () => {
 
 const { hardeningSurvived } = await import("@/shared/types/hardening");
 const { hardeningDefaultModel } = await import("../../hooks/use-hardening");
-const { subscriptionAgentModel } = await import("@/features/local-runtime");
 
 type Exploit = HardeningJob["rounds_detail"][number]["exploits"][number];
 function claim(
@@ -320,48 +275,25 @@ void describe("hardeningDefaultModel", () => {
   ];
 
   void it("keeps a managed or untagged reflection model", () => {
-    assert.equal(
-      hardeningDefaultModel({ name: "m1", token_source: "managed" }, models, false, null),
-      "m1",
-    );
-    assert.equal(hardeningDefaultModel({ name: "m2" }, models, false, null), "m2");
+    assert.equal(hardeningDefaultModel({ name: "m1", token_source: "managed" }, models), "m1");
+    assert.equal(hardeningDefaultModel({ name: "m2" }, models), "m2");
   });
 
-  void it("maps a local subscription model through its CLI", () => {
-    const want = subscriptionAgentModel("sonnet", "claude", null);
-    assert.ok(want);
+  void it("falls back to the catalog default for BYOK, empty or missing picks", () => {
     assert.equal(
-      hardeningDefaultModel(
-        { name: "sonnet", token_source: "subscription", cli_provider: "claude" },
-        models,
-        true,
-        null,
-      ),
-      want,
-    );
-  });
-
-  void it("falls back to the catalog default for BYOK, hosted subscription, empty or missing picks", () => {
-    const sub = {
-      name: "sonnet",
-      token_source: "subscription" as const,
-      cli_provider: "claude" as const,
-    };
-    assert.equal(
-      hardeningDefaultModel({ name: "k", token_source: "byok" }, models, false, null),
+      hardeningDefaultModel({ name: "k", token_source: "byok" }, models),
       "catalog-default",
     );
-    assert.equal(hardeningDefaultModel(sub, models, false, null), "catalog-default");
     assert.equal(
-      hardeningDefaultModel({ name: "  ", token_source: "managed" }, models, false, null),
+      hardeningDefaultModel({ name: "  ", token_source: "managed" }, models),
       "catalog-default",
     );
-    assert.equal(hardeningDefaultModel(null, models, false, null), "catalog-default");
+    assert.equal(hardeningDefaultModel(null, models), "catalog-default");
   });
 
   void it("uses the first model when the catalog marks no default", () => {
-    assert.equal(hardeningDefaultModel(null, [first], false, null), "first");
-    assert.equal(hardeningDefaultModel(null, [], false, null), "");
+    assert.equal(hardeningDefaultModel(null, [first]), "first");
+    assert.equal(hardeningDefaultModel(null, []), "");
   });
 });
 

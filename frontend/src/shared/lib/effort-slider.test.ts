@@ -55,10 +55,8 @@ test("the track fill follows the level", () => {
   assert.equal(effortFill(["low", "high"], "max"), 0);
 });
 
-test("fast mode reaches CLI, OpenRouter, and the server default", () => {
-  assert.equal(sentFastMode(true, "subscription/claude/anthropic/claude-opus-5.5"), true);
-  assert.equal(sentFastMode(true, "subscription/codex/openai/gpt-6.1-sol"), true);
-  assert.equal(sentFastMode(false, "subscription/claude/anthropic/claude-opus-5.5"), false);
+test("fast mode reaches OpenRouter and the server default", () => {
+  assert.equal(sentFastMode(false, "openrouter/anthropic/claude-opus-5.5"), false);
   assert.equal(sentFastMode(true, "openrouter/anthropic/claude-opus-5.5"), true);
   assert.equal(sentFastMode(true, "anthropic/claude-opus-5.5"), false);
   assert.equal(sentFastMode(true, null), true);

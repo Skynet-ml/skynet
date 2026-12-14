@@ -304,32 +304,6 @@ test("the task step names what a repository still lacks", () => {
   assert.equal(computeStepIssue(state, "task", null), "submit.v2.repo.issue.repository");
 });
 
-// A restored draft or a clone from an older build can still name Droid, which
-// the backend refuses at submit.
-const staleDroid = {
-  name: "openai/gpt-default",
-  token_source: "subscription",
-  cli_provider: "droid",
-} as never;
-
-test("a model config drops a CLI the app no longer offers", () => {
-  assert.equal(prepareModelConfig(staleDroid).cli_provider, null);
-  const kept = { ...model, token_source: "subscription" as const, cli_provider: "codex" as const };
-  assert.equal(prepareModelConfig(kept).cli_provider, "codex");
-  assert.equal("cli_provider" in prepareModelConfig(model), false);
-});
-
-test("a repository run sends no stale CLI for its reflection models", () => {
-  const state = repoState();
-  state.optimizer.choice = "shinka_evolve";
-  state.optimizer.reflectionModel = staleDroid;
-  state.optimizer.extraReflectionModels = [staleDroid];
-  const request = repoRunRequest(state, options);
-  assert.ok(request);
-  assert.equal(request.reflection_model_config?.cli_provider, null);
-  assert.equal(request.extra_reflection_model_configs?.[0]?.cli_provider, null);
-});
-
 test("a repository run sends economy on the models that chose it, not for the run", () => {
   const state = repoState();
   state.optimizer.choice = "shinka_evolve";

@@ -80,7 +80,7 @@ function retainedMetricModel(
     ? [task, reflection, ...extras].find((role) => role?.name === name)
     : reflection;
   if (!derived) return metric;
-  const fields = ["name", "byok_provider", "cli_provider", "base_url", "temperature", "max_tokens", "extra", "economy_mode"] as const;
+  const fields = ["name", "byok_provider", "base_url", "temperature", "max_tokens", "extra", "economy_mode"] as const;
   return (metric.token_source || "managed") === (derived.token_source || "managed") &&
     fields.every((key) => sameValue(metric[key], derived[key])) ? null : metric;
 }

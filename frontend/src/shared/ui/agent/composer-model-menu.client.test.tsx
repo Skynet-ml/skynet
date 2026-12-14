@@ -58,9 +58,9 @@ const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 
 after(() => dom.window.close());
 
-const CLI: CatalogModel[] = [
+const LISTED: CatalogModel[] = [
   {
-    value: "subscription/codex/openai/gpt-5.5",
+    value: "openrouter/openai/gpt-5.5",
     label: "GPT-5.5",
     display_name: "GPT-5.5",
     provider: "openai",
@@ -71,7 +71,7 @@ const CLI: CatalogModel[] = [
     available: true,
   },
   {
-    value: "subscription/codex/openai/gpt-5.4-mini",
+    value: "openrouter/openai/gpt-5.4-mini",
     label: "GPT-5.4 mini",
     display_name: "GPT-5.4 mini",
     provider: "openai",
@@ -82,9 +82,9 @@ const CLI: CatalogModel[] = [
   },
 ];
 
-const WEB: CatalogModel[] = CLI.map((model) => ({
+const WEB: CatalogModel[] = LISTED.map((model) => ({
   ...model,
-  value: model.value.replace("subscription/codex/", ""),
+  value: model.value.replace("openrouter/", ""),
   featured: true,
 }));
 const SEARCHABLE: CatalogModel = {
@@ -107,7 +107,7 @@ globalThis.fetch = async (url) =>
   new Response(
     JSON.stringify(
       String(url).includes("/models/fast-mode")
-        ? { supports_fast: String(url).includes("claude-opus-5.5") }
+        ? { supports_fast: /claude-opus-5\.5|gpt-5\.5/.test(String(url)) }
         : { providers: [], models: WEB_ALL },
     ),
     {
@@ -124,7 +124,7 @@ interface Calls {
 
 async function mount(
   effort: string | null = null,
-  models: CatalogModel[] | null = CLI,
+  models: CatalogModel[] | null = LISTED,
   allModels?: CatalogModel[],
 ) {
   const calls: Calls = { model: [], effort: [], fast: [] };
@@ -193,7 +193,7 @@ async function click(el: Element) {
   });
 }
 
-void test("a CLI model opens the slider first with a visible model selector", async () => {
+void test("a listed model opens the slider first with a visible model selector", async () => {
   const m = await mount();
   try {
     const slider = document.querySelector('[role="slider"]')!;
@@ -215,7 +215,7 @@ void test("a CLI model opens the slider first with a visible model selector", as
   }
 });
 
-for (const models of [CLI, null]) {
+for (const models of [LISTED, null]) {
   void test(`model search filters ${models ? "local" : "web"} rows and supports keyboard selection`, async () => {
     const m = await mount(null, models);
     try {
@@ -352,10 +352,10 @@ void test("a list with no models outside the shortlist shows no tabs", async () 
 });
 
 const TWO_LABS_LOCAL: CatalogModel[] = [
-  ...CLI,
+  ...LISTED,
   {
-    ...CLI[0]!,
-    value: "subscription/claude/anthropic/claude-sonnet-5.5",
+    ...LISTED[0]!,
+    value: "openrouter/anthropic/claude-sonnet-5.5",
     label: "Claude Sonnet 5.5",
     display_name: "Claude Sonnet 5.5",
     provider: "anthropic",
@@ -377,7 +377,7 @@ for (const local of [false, true]) {
         group.getAttribute("aria-label"),
         group.querySelectorAll('[role="menuitem"]').length,
       ]);
-      assert.deepEqual(sections, local ? [["Codex", 1], ["Claude Code", 1]] : [["OpenAI", 2], ["Anthropic", 1]]);
+      assert.deepEqual(sections, local ? [["OpenAI", 1], ["Anthropic", 1]] : [["OpenAI", 2], ["Anthropic", 1]]);
     } finally {
       await m.unmount();
     }
@@ -500,7 +500,7 @@ void test("search has a placeholder, clear recovery, Escape recovery and direct 
     await React.act(async () => {
       input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     });
-    assert.equal(m.calls.model.at(-1), CLI[1]!.value);
+    assert.equal(m.calls.model.at(-1), LISTED[1]!.value);
     assert.ok(document.querySelector('[role="slider"]'));
     assert.deepEqual(menuRows(), []);
   } finally {
@@ -533,7 +533,7 @@ for (const [thinking, levels] of [[false, ["low", "high"]], [true, []], [true, [
 }
 
 void test("an engine without supported models cannot open an empty slider", async () => {
-  const m = await mount(null, [{ ...CLI[0]!, reasoning_efforts: [] }]);
+  const m = await mount(null, [{ ...LISTED[0]!, reasoning_efforts: [] }]);
   try {
     assert.equal(m.trigger.disabled, true);
     assert.deepEqual(m.calls.model, [null]);
@@ -591,7 +591,7 @@ void test("a model row picks that model", async () => {
       el.textContent?.endsWith("GPT-5.4 mini"),
     )!;
     await click(row);
-    assert.deepEqual(m.calls.model, [CLI[1]!.value]);
+    assert.deepEqual(m.calls.model, [LISTED[1]!.value]);
     assert.match(document.querySelector(".effort-charge")?.textContent ?? "", /GPT-5.4 mini/);
     // The model control names the new model while its slider remains available.
     assert.ok(document.querySelector('[role="slider"]'));
@@ -615,25 +615,6 @@ void test("the lightning button toggles fast mode", async () => {
     assert.deepEqual(m.calls.fast, [true]);
   } finally {
     await m.unmount();
-  }
-});
-
-void test("a saved Max on a CLI model whose top is lower shows the level the backend runs", async () => {
-  const m = await mount("max");
-  try {
-    const slider = document.querySelector('[role="slider"]')!;
-    assert.equal(slider.getAttribute("aria-valuenow"), "3");
-    assert.match(slider.getAttribute("aria-valuetext") ?? "", /^High/);
-    assert.match(m.trigger.textContent ?? "", /High$/);
-    assert.deepEqual(m.calls.effort, []);
-  } finally {
-    await m.unmount();
-  }
-  const off = await mount("none");
-  try {
-    assert.equal(document.querySelector('[role="slider"]')!.getAttribute("aria-valuenow"), "0");
-  } finally {
-    await off.unmount();
   }
 });
 
@@ -700,7 +681,7 @@ void test("Enter from model search keeps the shared slider", async () => {
     await React.act(async () => {
       input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     });
-    assert.deepEqual(m.calls.model, [CLI[1]!.value]);
+    assert.deepEqual(m.calls.model, [LISTED[1]!.value]);
     assert.ok(document.querySelector('[role="slider"]'));
     assert.deepEqual(menuRows(), []);
   } finally {

@@ -23,7 +23,6 @@ const {
   metricModelUnpriced,
   scanMetricModel,
   scanMetricDeclarations,
-  isSubscriptionModel,
   runFloor,
   runModels,
   startingLimitCents,
@@ -83,15 +82,6 @@ test("syntax errors make the model estimate unknown and unpriced", () => {
   assert.equal(scan.uses, true);
   assert.equal(scanMetricModel("@decorator\n").unknown, true);
   assert.equal(runFloor({ boxHoldCents: 0, callHoldCents: [], unknownModel: true }).unpriced, true);
-  assert.equal(
-    runFloor({
-      boxHoldCents: 0,
-      callHoldCents: [],
-      unknownModel: true,
-      tokenSource: "subscription",
-    }).unpriced,
-    true,
-  );
 });
 
 test("invalid named Unicode escapes never produce a priced model", () => {
@@ -259,10 +249,6 @@ test("a local run has no lease minimum, so its floor is the boxes and the spare"
   try {
     const floor = runFloor({ boxHoldCents: 18.08, callHoldCents: [4.6] });
     assert.equal(floor.floorCents, 19 + RUN_SPARE_CENTS);
-    assert.equal(
-      runFloor({ boxHoldCents: 18.08, callHoldCents: [], tokenSource: "subscription" }).floorCents,
-      19,
-    );
   } finally {
     globals.window = previous;
   }
@@ -287,53 +273,8 @@ test("the job is BYOK only when every named model is", () => {
   assert.equal(aggregateTokenSource([]), "managed");
 });
 
-test("a subscription run holds nothing for its model calls, so its floor is one lease", () => {
-  const floor = runFloor({ boxHoldCents: 0, callHoldCents: [134.15], tokenSource: "subscription" });
-  assert.deepEqual(floor, {
-    boxHoldCents: 0,
-    spareCents: 0,
-    floorCents: RUN_LEASE_CENTS,
-    unpriced: false,
-  });
-  // A box hold below one lease keeps the lease as the floor; a larger hold is the floor.
-  assert.equal(
-    runFloor({ boxHoldCents: 18.08, callHoldCents: [], tokenSource: "subscription" }).floorCents,
-    RUN_LEASE_CENTS,
-  );
-  assert.equal(
-    runFloor({ boxHoldCents: 150.2, callHoldCents: [], tokenSource: "subscription" }).floorCents,
-    151,
-  );
-});
-
-test("the job is a subscription job when no named model is managed and one runs on a CLI", () => {
-  type Source = "managed" | "byok" | "subscription" | undefined;
-  const model = (name: string, token_source: Source) =>
-    ({
-      name,
-      token_source,
-      cli_provider: token_source === "subscription" ? "claude" : undefined,
-    }) as Parameters<typeof aggregateTokenSource>[0][number];
-  assert.equal(aggregateTokenSource([model("a", "subscription")]), "subscription");
-  assert.equal(
-    aggregateTokenSource([model("a", "subscription"), model("b", "byok")]),
-    "subscription",
-  );
-  assert.equal(
-    aggregateTokenSource([model("a", "subscription"), model("b", "managed")]),
-    "managed",
-  );
-  // A config saved before token sources existed counts as managed.
-  assert.equal(
-    aggregateTokenSource([model("a", "subscription"), model("b", undefined)]),
-    "managed",
-  );
-  assert.equal(isSubscriptionModel(model("a", "subscription")), true);
-  assert.equal(isSubscriptionModel(model("a", "byok")), false);
-});
-
 test("a calling metric uses the reflection model for the run floor", () => {
-  const task = { name: "subscription/claude/anthropic/claude-haiku-4.5" };
+  const task = { name: "anthropic/claude-haiku-4.5" };
   const reflection = { name: "openai/gpt-5" };
   const extra = { name: "openai/gpt-5-mini" };
   const optimizer = {
@@ -525,112 +466,24 @@ test("unrelated llm names do not hide a declared helper model", () => {
   }
 });
 
-test("an unmatched metric model does not inherit a subscription", () => {
-  const optimizer = {
-    choice: "gepa" as const,
-    taskModel: null,
-    reflectionModel: {
-      name: "subscription/codex/model",
-      token_source: "subscription" as const,
-      cli_provider: "codex" as const,
-    },
-    extraReflectionModels: [],
-  };
-  assert.deepEqual(
-    runModels(optimizer, true, "from openascent import llm\nllm(model='openai/judge')").at(-1),
-    {
-      name: "openai/judge",
-      token_source: "managed",
-      cli_provider: undefined,
-    },
-  );
-  const globals = globalThis as { window?: unknown };
-  const previous = globals.window;
-  globals.window = { __APP_ENV__: { localMode: true } };
-  try {
-    assert.deepEqual(
-      runModels(
-        optimizer,
-        true,
-        "from openascent import llm\nllm(model='subscription/claude/anthropic/a')",
-      ).at(-1),
-      {
-        name: "subscription/claude/anthropic/a",
-        token_source: "subscription",
-        cli_provider: "claude",
-      },
-    );
-  } finally {
-    globals.window = previous;
-  }
-});
-
-test("a local subscription metric does not inherit a BYOK reflection source", () => {
-  const globals = globalThis as { window?: unknown };
-  const previous = globals.window;
-  globals.window = { __APP_ENV__: { localMode: true } };
-  try {
-    const optimizer = {
-      choice: "gepa" as const,
-      taskModel: null,
-      reflectionModel: { name: "openai/reflection", token_source: "byok" as const },
-      extraReflectionModels: [],
-    };
-    const metric = runModels(
-      optimizer,
-      true,
-      "from openascent import llm\nllm(model='subscription/codex/gpt-5')",
-    ).at(-1);
-    assert.equal(metric?.token_source, "subscription");
-    assert.equal(metric?.cli_provider, "codex");
-    const managed = {
-      ...optimizer,
-      reflectionModel: { name: "openai/reflection", token_source: "managed" as const },
-    };
-    assert.equal(
-      runModels(
-        managed,
-        true,
-        "from openascent import llm\nllm(model='subscription/claude/model')",
-      ).at(-1)?.token_source,
-      "subscription",
-    );
-    const invalid = runModels(
-      optimizer,
-      true,
-      "from openascent import llm\nllm(model='subscription/codex///')",
-    ).at(-1);
-    assert.equal(invalid?.token_source, "byok");
-    const matched = {
-      name: "subscription/codex/gpt-5",
-      token_source: "byok" as const,
-      byok_provider: "custom",
-    };
-    assert.equal(
-      runModels(
-        { ...optimizer, taskModel: matched },
-        true,
-        "from openascent import llm\nllm(model='subscription/codex/gpt-5')",
-      ).at(-1),
-      matched,
-    );
-  } finally {
-    globals.window = previous;
-  }
-});
-
-test("a hosted subscription declaration keeps the reflection source", () => {
+test("an unmatched metric model takes the reflection source, and a matched one is the role", () => {
   const optimizer = {
     choice: "gepa" as const,
     taskModel: null,
     reflectionModel: { name: "openai/reflection", token_source: "byok" as const },
     extraReflectionModels: [],
   };
-  const metric = runModels(
-    optimizer,
-    true,
-    "from openascent import llm\nllm(model='subscription/codex/gpt-5')",
-  ).at(-1);
-  assert.equal(metric?.token_source, "byok");
-  assert.equal(metric?.cli_provider, undefined);
+  assert.deepEqual(
+    runModels(optimizer, true, "from openascent import llm\nllm(model='openai/judge')").at(-1),
+    { name: "openai/judge", token_source: "byok" },
+  );
+  const matched = { name: "openai/gpt-5", token_source: "byok" as const, byok_provider: "custom" };
+  assert.equal(
+    runModels(
+      { ...optimizer, taskModel: matched },
+      true,
+      "from openascent import llm\nllm(model='openai/gpt-5')",
+    ).at(-1),
+    matched,
+  );
 });

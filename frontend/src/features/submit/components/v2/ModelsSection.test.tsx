@@ -32,6 +32,29 @@ fakeHook.exports = {
   useWizardV2Shell: () => (globalThis as { __modelsWizard?: unknown }).__modelsWizard,
 };
 createRequire(import.meta.url).cache[wizardHook] = fakeHook;
+// The same cache swap stands in for the model chip and the model dialog: a chip is a plain
+// button, and the dialog records the props a chip click opens it with.
+const modalProps: Array<Record<string, unknown>> = [];
+function fakeModule(relative: string, exports: Record<string, unknown>) {
+  const file = fileURLToPath(new URL(relative, import.meta.url));
+  const fake = new Module(file);
+  fake.filename = file;
+  fake.loaded = true;
+  fake.exports = exports;
+  createRequire(import.meta.url).cache[file] = fake;
+}
+fakeModule("../../../../shared/ui/model-chip.tsx", {
+  ModelChip: ({ roleLabel, onClick }: { roleLabel: string; onClick?: () => void }) => (
+    <button type="button" data-chip={roleLabel} onClick={onClick} />
+  ),
+  AddModelButton: () => null,
+});
+fakeModule("../ModelConfigModal.tsx", {
+  ModelConfigModal: (props: Record<string, unknown>) => {
+    modalProps.push(props);
+    return null;
+  },
+});
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
 const { ModelsSection, SandboxProviderField, harnessPick } = await import("./ModelsSection");
@@ -142,5 +165,69 @@ void describe("ModelsSection", () => {
     );
     assert.match(taskRow, /submit\.v2\.optimizer\.models\.task\.label/);
     assert.doesNotMatch(taskRow, /optional/i);
+  });
+});
+
+void describe("ModelsSection model dialogs", () => {
+  void it("offers None on the task row only, and a None save clears the task model", async () => {
+    const { JSDOM } = await import("jsdom");
+    const { createRoot } = await import("react-dom/client");
+    const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+      url: "https://example.test/",
+    });
+    const saved = { window: globalThis.window, document: globalThis.document };
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    const patches: unknown[] = [];
+    const state = initialWizardV2State();
+    (globalThis as { __modelsWizard?: unknown }).__modelsWizard = {
+      state: {
+        ...state,
+        optimizer: {
+          ...state.optimizer,
+          taskModel: { name: "openrouter/openai/gpt-5.5", token_source: "managed" },
+        },
+      },
+      patchOptimizer: (patch: unknown) => patches.push(patch),
+      guided: false,
+      runSource: "local",
+      sandboxProviders: { status: "ready", catalog: null },
+      proposerCommand: null,
+    };
+    try {
+      setClientLocale("en");
+      const container = dom.window.document.createElement("div");
+      dom.window.document.body.append(container);
+      const root = createRoot(container);
+      await React.act(async () => {
+        root.render(
+          <TooltipProvider>
+            <ModelsSection choice="gepa" />
+          </TooltipProvider>,
+        );
+      });
+      const chips = [...container.querySelectorAll<HTMLButtonElement>("button[data-chip]")];
+      const open = async (label: RegExp) => {
+        const chip = chips.find((c) => label.test(c.dataset.chip ?? ""));
+        assert.ok(chip, `no chip for ${label}`);
+        await React.act(async () => chip.click());
+        return modalProps.at(-1)!;
+      };
+
+      const task = await open(/task\.label/);
+      assert.equal(task.noneLabel, "submit.v2.optimizer.models.task.none");
+      await React.act(async () => (task.onSave as (c: unknown) => void)({ name: "" }));
+      assert.deepEqual(patches.at(-1), { taskModel: null });
+
+      const reflection = await open(/reflection\.label/);
+      assert.equal(reflection.noneLabel, undefined);
+      await React.act(async () => root.unmount());
+    } finally {
+      Object.assign(globalThis, saved);
+      dom.window.close();
+    }
   });
 });
