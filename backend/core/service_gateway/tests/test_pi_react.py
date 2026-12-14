@@ -1666,12 +1666,13 @@ async def test_cli_thought_with_brackets_at_the_limit_is_the_whole_reply() -> No
     assert handlers._translator.text_reply == text
 
 
-async def _cli_turn(lm: _TextLM, monkeypatch: pytest.MonkeyPatch) -> str:
+async def _cli_turn(lm: _TextLM, monkeypatch: pytest.MonkeyPatch, events: list[dict] | None = None) -> str:
     """Run one text-protocol chat turn with a step limit of 1.
 
     Args:
         lm: The turn's LM.
         monkeypatch: Replaces the Pi run with the simulated one.
+        events: Gets the turn's stream events, when given.
 
     Returns:
         The turn's reply.
@@ -1681,7 +1682,7 @@ async def _cli_turn(lm: _TextLM, monkeypatch: pytest.MonkeyPatch) -> str:
         _program(max_iters=1),
         {"user_message": "hi"},
         cast(dspy.LM, lm),
-        emit=lambda _event: None,
+        emit=(events if events is not None else []).append,
         output_field=_REPLY,
         input_field="user_message",
         binary="pi",
@@ -1751,11 +1752,20 @@ async def test_cli_protocol_text_at_the_limit_is_resampled(broken: str, monkeypa
     assert len(lm.requests) == 3
 
 
-@pytest.mark.parametrize("broken", ["   \n  ", _UNPARSEABLE_CALLS], ids=["whitespace", "header-only"])
+@pytest.mark.parametrize(
+    "broken",
+    [
+        _UNPARSEABLE_CALLS,
+        "I have the answer. Submitting now.\n\n" + _UNPARSEABLE_CALLS,
+        "I found a.\n[[ ## tool_calls",
+        'Done. [[ ## tool_calls ## ]] {"tool_calls": [{"name": "submit", "args": {"' + _REPLY + '": "x"}}]}',
+    ],
+    ids=["header-only", "prose-then-unparseable-calls", "cut-off-header", "mid-line-header"],
+)
 async def test_cli_unparseable_reply_at_the_limit_gets_a_forced_submit(
     broken: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """At the limit, the last failed attempt ends the turn with no error, and the one forced submit answers."""
+    """At the limit, the last failed attempt ends the turn with no error and no protocol text; a forced submit answers."""
     attempts = pi_react.PARSE_RETRY_ATTEMPTS + 1
     lm = _TextLM(
         [
@@ -1764,10 +1774,46 @@ async def test_cli_unparseable_reply_at_the_limit_gets_a_forced_submit(
             _text_calls(("submit", {_REPLY: "The answer is 42."})),
         ]
     )
-    reply = await _cli_turn(lm, monkeypatch)
+    events: list[dict] = []
+    reply = await _cli_turn(lm, monkeypatch, events)
 
     assert reply == "The answer is 42."
     assert len(lm.requests) == 1 + attempts + 1
+    assert "[[ ##" not in json.dumps(events)
+
+
+async def test_cli_whitespace_at_the_limit_gets_a_forced_submit_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """At the limit, a reply with no text is not resampled; the one forced submit answers."""
+    lm = _TextLM(
+        [
+            _text_calls(("_lookup", {"name": "a"})),
+            "   \n  ",
+            _text_calls(("submit", {_REPLY: "The answer is 42."})),
+        ]
+    )
+    reply = await _cli_turn(lm, monkeypatch)
+
+    assert reply == "The answer is 42."
+    assert len(lm.requests) == 3
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "I found a. That is all.\n\n[[ ## completed ## ]]",
+        "[[ ## next_thought ## ]]\nI found a. That is all.\n\n[[ ## completed ## ]]",
+    ],
+    ids=["prose-then-completed", "thought-then-completed"],
+)
+async def test_cli_prose_with_whole_headers_at_the_limit_is_the_reply(
+    prose: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At the limit, prose with only whole non-call headers is the reply, with no resample."""
+    lm = _TextLM([_text_calls(("_lookup", {"name": "a"})), prose])
+    reply = await _cli_turn(lm, monkeypatch)
+
+    assert reply == "I found a. That is all."
+    assert len(lm.requests) == 2
 
 
 async def test_cli_prose_before_the_limit_is_still_a_format_error(monkeypatch: pytest.MonkeyPatch) -> None:
