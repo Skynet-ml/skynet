@@ -1,2 +1,2 @@
 export { DesktopLinkConsent } from "./components/DesktopLinkConsent";
-export { appSignInParams, appSignInProviderOfPath, appSignInReturnPath } from "./lib/consent";
+export { appSignInParams, appSignInProviderOfPath, appSignInReturnPath, providerSignInStart } from "./lib/consent";

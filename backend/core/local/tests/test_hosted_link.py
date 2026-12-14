@@ -117,14 +117,19 @@ def test_link_returns_to_the_app_url(engine: Engine, hosted: FakeHosted) -> None
 
 
 def test_start_with_a_provider_asks_the_hosted_pages_for_it(hosted: FakeHosted) -> None:
-    """A provider button adds ``provider=<name>``; the plain sign-in does not.
+    """A provider button opens the hosted provider redirect; the plain sign-in opens the link page.
 
     Args:
         hosted: The fake hosted server.
     """
-    github = parse_qs(urlsplit(hosted_link.start_link(_USER, device_name="M", provider="github")).query)
-    plain = parse_qs(urlsplit(hosted_link.start_link(_USER, device_name="M")).query)
+    github_url = urlsplit(hosted_link.start_link(_USER, device_name="M", provider="github"))
+    plain_url = urlsplit(hosted_link.start_link(_USER, device_name="M"))
+    github = parse_qs(github_url.query)
+    plain = parse_qs(plain_url.query)
+    assert f"{github_url.scheme}://{github_url.netloc}{github_url.path}" == f"{APP_ORIGIN}/api/auth/desktop-link"
     assert github["provider"] == ["github"]
+    assert github["redirect_uri"] == ["skynet://link/callback"]
+    assert plain_url.path == "/desktop/link"
     assert "provider" not in plain
 
 

@@ -3742,8 +3742,6 @@
   "usage_tab.subscription_api_rates_note_local": "غطّى اشتراكك هذا التشغيل، لذلك لم تُحتسب أي رسوم.",
   "usage_tab.api_rate": "بأسعار واجهة API",
   "desktop_link.page_title": "تسجيل الدخول إلى تطبيق Mac",
-  "desktop_link.account_label": "مسجّل الدخول باسم",
-  "desktop_link.continue": "المتابعة إلى تطبيق Mac",
   "desktop_link.returning": "جارٍ العودة إلى تطبيق Mac…",
   "desktop_link.error_title": "لا يمكن تسجيل الدخول إلى تطبيق Mac",
   "desktop_link.error.invalid_request": "طلب تسجيل الدخول هذا غير مكتمل. سجّل الدخول مرة أخرى في تطبيق Mac.",

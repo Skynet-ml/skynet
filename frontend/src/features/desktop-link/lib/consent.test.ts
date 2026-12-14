@@ -11,6 +11,7 @@ import {
   appSignInReturnPath,
   appSignInParams,
   parseLinkRequest,
+  providerSignInStart,
 } from "./consent.ts";
 
 const CALLBACK = "skynet://link/callback";
@@ -180,4 +181,30 @@ test("the return from the provider does not start it again", () => {
 test("google shows the account picker and github has none", () => {
   assert.deepEqual(appSignInParams("google"), { prompt: "select_account" });
   assert.equal(appSignInParams("github"), undefined);
+});
+
+test("a valid provider-button request starts that provider's sign-in, returning to the hand-off page", () => {
+  const start = providerSignInStart(macQuery({ provider: "google" }));
+  assert.ok(start);
+  assert.equal(start.provider, "google");
+  assert.deepEqual(start.authorizationParams, { prompt: "select_account" });
+  const back = new URL(start.redirectTo, "http://x");
+  assert.equal(back.pathname, "/desktop/link");
+  assert.equal(back.searchParams.get("provider_done"), "1");
+  // The Mac's PKCE challenge and encrypted state come back unchanged for the code issue.
+  const parsed = parseLinkRequest(back.searchParams);
+  assert.ok(parsed.ok);
+  assert.equal(parsed.request.codeChallenge, CHALLENGE);
+  assert.equal(parsed.request.state, STATE);
+  assert.equal(appSignInProvider(back.searchParams), null);
+  assert.equal(providerSignInStart(macQuery({ provider: "github" }))?.authorizationParams, undefined);
+});
+
+test("no provider sign-in starts for a request without a provider or with a bad request", () => {
+  assert.equal(providerSignInStart(macQuery()), null);
+  assert.equal(providerSignInStart(macQuery({ provider: "apple" })), null);
+  assert.equal(providerSignInStart(macQuery({ provider: "google", provider_done: "1" })), null);
+  assert.equal(providerSignInStart(macQuery({ provider: "google", redirect_uri: "https://evil.example/cb" })), null);
+  assert.equal(providerSignInStart(macQuery({ provider: "google", code_challenge: "short" })), null);
+  assert.equal(providerSignInStart(macQuery({ provider: "google", state: null })), null);
 });
