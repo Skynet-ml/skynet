@@ -10,10 +10,12 @@ resets of that CLI when the user asks for it. Only Codex has one; the other
 CLIs answer ``unsupported``. It changes nothing in Skynet.
 
 ``GET /local/cli-usage/{cli}/login-folder`` reports whether the CLI is
-installed in its Mac login folder and signed in there.
-``POST /local/cli-usage/{cli}/install`` installs it into that folder, and
-``POST /local/cli-usage/{cli}/login/code`` sends the code from the vendor's
-sign-in page to the running sign-in. All three use a helper VM (SKY-1215).
+installed in its Mac login folder and signed in there. A helper VM with no
+network checks the login; for Claude, the host checks only the token file's
+metadata. ``POST /local/cli-usage/{cli}/install`` installs the CLI into that
+folder in a helper VM, and ``POST /local/cli-usage/{cli}/login/code`` sends
+the code from the vendor's sign-in page to the helper VM of the running
+sign-in (SKY-1215).
 """
 
 from __future__ import annotations
@@ -42,8 +44,9 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
 
     Returns:
         A FastAPI ``APIRouter`` exposing ``GET /local/cli-usage``,
-        ``POST /local/cli-usage/{cli}/reset``, ``POST /local/cli-usage/{cli}/login``
-        and ``POST /local/cli-usage/{cli}/logout``.
+        ``POST /local/cli-usage/{cli}/reset``, ``POST /local/cli-usage/{cli}/login``,
+        ``POST /local/cli-usage/{cli}/logout``, ``GET /local/cli-usage/{cli}/login-folder``,
+        ``POST /local/cli-usage/{cli}/install`` and ``POST /local/cli-usage/{cli}/login/code``.
     """
     router = APIRouter()
 
@@ -79,7 +82,12 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
 
     @router.post("/local/cli-usage/{cli}/login", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     def cli_login(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Start the CLI's own sign-in, which opens the browser.
+        """Start the CLI's own sign-in.
+
+        In host mode, the host CLI opens the browser. In helper VM mode, the CLI
+        runs in a helper VM (``claude setup-token``, ``codex login --device-auth``
+        or ``agy login --no-browser``), nothing opens a browser on the host, and
+        the app must open the returned ``url``.
 
         Args:
             cli: The CLI to sign in.
@@ -94,7 +102,13 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
 
     @router.post("/local/cli-usage/{cli}/logout", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     def cli_logout(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:
-        """Sign the CLI out with its own sign-out command.
+        """Sign the CLI out.
+
+        In host mode, the CLI's own sign-out command runs. In helper VM mode,
+        no command runs for Claude Code: the host deletes its token files, and
+        the token stays valid at Anthropic until the user revokes it there.
+        Codex and Antigravity run their sign-out in a helper VM, and a status
+        check in a separate helper VM decides the result.
 
         Args:
             cli: The CLI to sign out.

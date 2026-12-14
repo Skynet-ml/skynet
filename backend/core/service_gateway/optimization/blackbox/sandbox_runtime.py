@@ -399,7 +399,8 @@ class ContainedSubprocessRuntime:
             A temporary subprocess session inside the current sandbox.
 
         Raises:
-            ServiceError: When the spec asks for a GPU or a host mount, or the outer supervisor did not install its model mailbox.
+            ServiceError: When the spec asks for a GPU or a host mount, or the outer supervisor did not install its
+                model mailbox.
         """
         _refuse_gpu(spec, "contained")
         _refuse_mounts(spec, "contained")
