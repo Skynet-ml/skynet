@@ -611,9 +611,10 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
         <SubmitStepper w={stepper} />
       </div>
 
-      {/* The summary screen sizes to its card, so Back and Run sit right under it. */}
+      {/* Every screen sizes to its card, so Back and Continue sit right under it;
+          a tall card shrinks to the space left and scrolls inside. */}
       <div
-        className={`relative min-h-0 overflow-hidden pt-[10px] ${lastScreen ? "flex-initial" : "flex-1"}`}
+        className="relative min-h-0 flex-initial overflow-hidden pt-[10px]"
         data-tutorial="submit-wizard"
         inert={readOnly}
       >

@@ -39,6 +39,8 @@ Object.assign(globalThis, {
   MouseEvent: dom.window.MouseEvent,
   CustomEvent: dom.window.CustomEvent,
   MutationObserver: dom.window.MutationObserver,
+  // The connect help dialog's focus trap walks the tree with a NodeFilter.
+  NodeFilter: dom.window.NodeFilter,
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
   requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
   cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
@@ -383,8 +385,8 @@ void test("a picked source card sends one ring, and a card chosen at mount does 
     assert.deepEqual(cards().map(rings), [1, 0]);
     // The tile icon is the only icon on a source card: no check mark.
     assert.deepEqual(
-      cards().map((c) => c.querySelectorAll("svg").length),
-      [1, 1],
+      cards().map((c) => [...c.querySelectorAll("svg")].every((svg) => svg.closest('[class*="size-11"]'))),
+      [true, true],
     );
   } finally {
     await unmount();
@@ -550,14 +552,21 @@ void test("New folder calls createFolder with the typed name and uses its path",
     const sent: RepoDraft[] = [];
     const { container, unmount } = await mountControlled({ ...repo, repository: "" }, sent);
     try {
-      await React.act(async () => sourceCards(container)[2]!.click());
+      // "Create a new folder" is its own card, below "Pick a folder".
+      assert.equal(sourceCards(container).length, 4);
+      await React.act(async () => sourceCards(container)[3]!.click());
+      assert.equal(container.querySelector("#v2-repo-folder-path"), null);
       const input = container.querySelector<HTMLInputElement>("#v2-repo-folder-name");
       assert.ok(input, "no field #v2-repo-folder-name");
       await React.act(async () => type(input, " my-app "));
       await React.act(async () => buttonWithText(container, "Create folder")!.click());
       assert.deepEqual(names, ["my-app"]);
       assert.equal(sent.at(-1)!.localPath, "/Users/me/Documents/Skynet/my-app");
-      assert.equal(input.value, "");
+      // The card then shows the new folder as the picked one.
+      assert.equal(sourceCards(container)[2]!.getAttribute("aria-pressed"), "true");
+      assert.ok(
+        container.querySelector("#v2-repo-folder-path")?.textContent?.includes("Skynet/my-app"),
+      );
     } finally {
       await unmount();
     }
@@ -779,4 +788,71 @@ void test("the folder card lists .env clashes and a pick goes into the draft (SK
       globalThis.fetch = linkedFetch;
     }
   });
+});
+
+void test("the Mac app copies the hosted GitHub link, and helps the user link it first", async () => {
+  const linkedFetch = globalThis.fetch;
+  const openWindow = dom.window.open;
+  const calls: string[] = [];
+  const opened: string[] = [];
+  let hostedLinked = false;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    calls.push(url);
+    const body = url.endsWith("/connectors")
+      ? {
+          connectors: [
+            {
+              provider: "github",
+              connected: hostedLinked,
+              status: hostedLinked ? "ok" : "missing",
+              oauth_available: false,
+              relay_available: true,
+            },
+          ],
+        }
+      : url.endsWith("/local/hosted-link/connectors/github")
+        ? { connected: hostedLinked }
+        : {};
+    return new Response(JSON.stringify(body), {
+      status: url.endsWith("/connectors") || url.includes("/hosted-link/") ? 200 : 500,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+  dom.window.open = ((url: string) => {
+    opened.push(url);
+    return null;
+  }) as typeof dom.window.open;
+  const empty: RepoDraft = { ...repo, provider: undefined, repository: "" };
+  const { container, unmount } = await mount(empty);
+  try {
+    const cards = [...container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")];
+    await React.act(async () => cards[0]!.click());
+    const hosts = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    // The Mac app has no OAuth app: the pick tries the copy, never the local sign-in.
+    await React.act(async () => hosts[0]!.click());
+    assert.ok(calls.some((url) => url.endsWith("/local/hosted-link/connectors/github")));
+    assert.ok(!calls.some((url) => url.endsWith("/oauth/start")));
+    // Nothing to copy yet, so a dialog says where to link GitHub.
+    const dialog = document.querySelector('[role="dialog"]');
+    assert.ok(dialog, "no help dialog");
+    const open = [...dialog.querySelectorAll("button")].find(
+      (b) => b.textContent === "Open the Skynet website",
+    );
+    assert.ok(open, "no website button");
+    await React.act(async () => open.click());
+    assert.equal(opened.length, 1);
+    assert.match(opened[0]!, /settings=connectors/);
+    // Back in the app after linking on the website, the copy works and the dialog closes.
+    hostedLinked = true;
+    await React.act(async () => {
+      dom.window.dispatchEvent(new dom.window.Event("focus"));
+    });
+    assert.equal(document.querySelector('[role="dialog"]'), null);
+    assert.ok(calls.filter((url) => url.endsWith("/connectors")).length >= 2, "no list refresh");
+  } finally {
+    await unmount();
+    globalThis.fetch = linkedFetch;
+    dom.window.open = openWindow;
+  }
 });

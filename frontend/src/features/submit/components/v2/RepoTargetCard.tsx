@@ -7,9 +7,9 @@ import { toast } from "react-toastify";
 import { cn } from "@/shared/lib/utils";
 import {
   CircleNotch,
-  Desktop,
   FolderOpen,
   FolderPlus,
+  GitBranch,
   Globe,
   Lock,
   Plus,
@@ -17,6 +17,8 @@ import {
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
+import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/primitives/dialog";
+import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import {
   Select,
   SelectContent,
@@ -26,8 +28,9 @@ import {
 } from "@/shared/ui/primitives/select";
 import { Segmented } from "@/shared/ui/segmented";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
-import { useConnectors } from "@/features/connectors";
+import { CONNECTORS_CHANGED_EVENT, useConnectors } from "@/features/connectors";
 import {
+  connectLocalRelay,
   createGithubRepository,
   listGithubBranches,
   previewLocalEnvSecrets,
@@ -41,6 +44,7 @@ import {
   type RepoHost,
 } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
+import { hostedAppUrl } from "@/shared/lib/share-link";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import type { UnifiedCase } from "@/shared/types/unified-run";
 import { rememberOAuthReturn } from "@/shared/lib/oauth-return";
@@ -126,7 +130,7 @@ export function RepoTargetCard({
   };
   // Nothing is preselected: the user (or the agent, through the draft) picks the
   // source and then the host. A draft that already names one opens on it.
-  const [source, setSource] = useState<"existing" | "new" | "folder" | null>(
+  const [source, setSource] = useState<"existing" | "new" | "folder" | "new-folder" | null>(
     isLocalRepo(repo) ? "folder" : repo.repository || repo.provider ? "existing" : null,
   );
   // The bridge exists only in the browser, so the first render matches the server's.
@@ -135,7 +139,11 @@ export function RepoTargetCard({
   const offerFolder = localFolders && hasBridge;
   // A folder source stays in the draft when the run moves to the web, so the
   // run-place block can say why; the card shows no folder panel then.
-  const shown = source === "folder" && !offerFolder ? null : source;
+  const shown =
+    (source === "folder" || source === "new-folder") && !offerFolder ? null : source;
+  const folderShown = shown === "folder" || shown === "new-folder";
+  // offerFolder is false on the server, so window is read only in the browser.
+  const canCreateFolder = offerFolder && typeof window.skynetDesktop?.createFolder === "function";
   const [folderName, setFolderName] = useState("");
   const [folderBusy, setFolderBusy] = useState(false);
   const [hostPicked, setHostPicked] = useState<RepoHost | null>(
@@ -145,6 +153,8 @@ export function RepoTargetCard({
   const linked = hostPicked !== null && isLinked(hostPicked);
   const reduceMotion = useReducedMotion();
   const [connecting, setConnecting] = useState(false);
+  // The host whose link the Mac app waits to copy from the user's Skynet account.
+  const [relayHost, setRelayHost] = useState<RepoHost | null>(null);
   const [branches, setBranches] = useState<string[]>([]);
   const [commits, setCommits] = useState<RepoCommit[]>([]);
   const [newName, setNewName] = useState("");
@@ -232,6 +242,8 @@ export function RepoTargetCard({
       if (!path) throw new Error("folder refused");
       onChange(withLocalFolder(latestRepo.current, path));
       setFolderName("");
+      // The pick panel shows the new folder's path.
+      setSource("folder");
     } catch {
       toast.error(t("submit.v2.repo.folder.create_failed"));
     } finally {
@@ -293,9 +305,47 @@ export function RepoTargetCard({
       ? [{ sha: repo.commit, title: "", date: null }, ...commits]
       : commits;
 
+  // The Mac app has no OAuth app of its own (SKY-986): it copies the link
+  // that the user's Skynet account holds. True when the copy worked.
+  const copyHostedLink = async (target: RepoHost): Promise<boolean> => {
+    setConnecting(true);
+    try {
+      const { connected } = await connectLocalRelay(target);
+      if (connected) {
+        setRelayHost(null);
+        toast.success(msg("submit.v2.repo.relay.connected", { host: HOST_NAMES[target] }));
+        window.dispatchEvent(new Event(CONNECTORS_CHANGED_EVENT));
+      }
+      return connected;
+    } catch (err) {
+      toast.error(
+        userErrorMessage(err, msg("submit.v2.repo.host.connect_failed", { host: HOST_NAMES[target] })),
+      );
+      return false;
+    } finally {
+      setConnecting(false);
+    }
+  };
+  const latestCopy = useRef(copyHostedLink);
+  useEffect(() => {
+    latestCopy.current = copyHostedLink;
+  });
+  // Back from the Skynet website, the app tries the copy again.
+  useEffect(() => {
+    if (relayHost === null) return;
+    const onFocus = () => void latestCopy.current(relayHost);
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [relayHost]);
+
   // Picking a host that has no linked account starts its sign-in; there is no separate connect card.
   const connect = async (target: RepoHost) => {
     if (loading || connecting || isLinked(target)) return;
+    const status = byProvider(target);
+    if (status && !status.oauth_available && status.relay_available) {
+      if (!(await copyHostedLink(target))) setRelayHost(target);
+      return;
+    }
     setConnecting(true);
     try {
       const { authorize_url } = await startConnectorOAuth(target);
@@ -380,7 +430,7 @@ export function RepoTargetCard({
           desc={t("submit.v2.repo.source.existing_desc")}
           gesture="open"
           icon={
-            <FolderOpen
+            <GitBranch
               className="size-5 transition-transform duration-300 ease-out motion-safe:group-hover:-rotate-12 motion-safe:group-hover:scale-110 motion-reduce:transition-none"
               aria-hidden="true"
             />
@@ -398,12 +448,7 @@ export function RepoTargetCard({
           title={t("submit.v2.repo.source.new")}
           desc={t("submit.v2.repo.source.new_desc")}
           gesture="add"
-          icon={
-            <Plus
-              className="size-5 transition-transform duration-300 ease-out motion-safe:group-hover:rotate-90 motion-safe:group-hover:scale-110 motion-reduce:transition-none"
-              aria-hidden="true"
-            />
-          }
+          icon={<NewRepoIcon className="size-5" />}
         />
         {offerFolder && (
           <SourceCard
@@ -414,9 +459,25 @@ export function RepoTargetCard({
             onSelect={() => setSource("folder")}
             title={t("submit.v2.repo.source.folder")}
             desc={t("submit.v2.repo.source.folder_desc")}
-            gesture="boot"
+            gesture="open"
             icon={
-              <Desktop
+              <FolderOpen
+                className="size-5 transition-transform duration-300 ease-out motion-safe:group-hover:-rotate-12 motion-safe:group-hover:scale-110 motion-reduce:transition-none"
+                aria-hidden="true"
+              />
+            }
+          />
+        )}
+        {canCreateFolder && (
+          <SourceCard
+            selected={shown === "new-folder"}
+            disabled={folderBusy}
+            onSelect={() => setSource("new-folder")}
+            title={t("submit.v2.repo.source.new_folder")}
+            desc={t("submit.v2.repo.source.new_folder_desc")}
+            gesture="add"
+            icon={
+              <FolderPlus
                 className="size-5 transition-transform duration-300 ease-out motion-safe:group-hover:scale-110 motion-reduce:transition-none"
                 aria-hidden="true"
               />
@@ -425,7 +486,7 @@ export function RepoTargetCard({
         )}
       </div>
 
-      {shown === "folder" && (
+      {folderShown && (
         <motion.div
           key="folder"
           initial={reduceMotion ? false : { opacity: 0, y: 6 }}
@@ -433,6 +494,7 @@ export function RepoTargetCard({
           transition={{ duration: 0.22, ease: [0.2, 0.8, 0.2, 1] }}
           className="flex flex-col gap-5"
         >
+          {shown === "folder" && (
           <div className="flex flex-col gap-3 rounded-xl border border-border p-4">
             <span className="text-sm font-medium text-foreground">
               {t("submit.v2.repo.folder.label")}
@@ -458,7 +520,8 @@ export function RepoTargetCard({
               {t("submit.v2.repo.folder.choose")}
             </Button>
           </div>
-          {typeof window.skynetDesktop?.createFolder === "function" && (
+          )}
+          {shown === "new-folder" && (
             <div className="flex flex-col gap-3 rounded-xl border border-border p-4">
               <span className="text-sm font-medium text-foreground">
                 {t("submit.v2.repo.folder.new")}
@@ -508,7 +571,7 @@ export function RepoTargetCard({
         </motion.div>
       )}
 
-      {shown && shown !== "folder" && (
+      {shown && !folderShown && (
         <motion.div
           key={shown}
           initial={reduceMotion ? false : { opacity: 0, y: 6 }}
@@ -730,7 +793,7 @@ export function RepoTargetCard({
       {issue &&
         issue !== "submit.v2.repo.issue.repository" &&
         // The folder panel's empty state already asks for a folder.
-        !(shown === "folder" && issue === "submit.v2.repo.issue.local_path") && (
+        !(folderShown && issue === "submit.v2.repo.issue.local_path") && (
         <p role="status" className="text-xs text-muted-foreground">
           {/* With no folder card on offer, the user can only go back to a repository. */}
           {t(
@@ -740,6 +803,40 @@ export function RepoTargetCard({
           )}
         </p>
       )}
+
+      <Dialog open={relayHost !== null} onOpenChange={(open) => !open && setRelayHost(null)}>
+        {relayHost && (
+          <DialogContent className="w-[min(28rem,92vw)] max-w-[min(28rem,92vw)] sm:max-w-md">
+            <DialogTitleRow
+              title={msg("submit.v2.repo.relay.title", { host: HOST_NAMES[relayHost] })}
+              description={msg("submit.v2.repo.relay.body", { host: HOST_NAMES[relayHost] })}
+            />
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={connecting}
+                aria-busy={connecting || undefined}
+                onClick={() => void copyHostedLink(relayHost)}
+              >
+                {connecting && (
+                  <CircleNotch className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                )}
+                {msg("submit.v2.repo.relay.check")}
+              </Button>
+              <Button
+                type="button"
+                onClick={() => {
+                  const url = hostedAppUrl("/?settings=connectors");
+                  if (url) window.open(url, "_blank", "noopener,noreferrer");
+                }}
+              >
+                {msg("submit.v2.repo.relay.open")}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        )}
+      </Dialog>
     </div>
   );
 }
@@ -823,6 +920,26 @@ function EnvSecrets({
         </p>
       )}
     </div>
+  );
+}
+
+/**
+ * The "Create a new repository" icon: the app's repository icon with a plus
+ * badge, so it pairs with the repository card as FolderPlus pairs with FolderOpen.
+ */
+function NewRepoIcon({ className }: { className?: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "relative inline-flex transition-transform duration-300 ease-out motion-safe:group-hover:scale-110 motion-reduce:transition-none",
+        className,
+      )}
+    >
+      <GitBranch className="size-full" />
+      {/* GitBranch keeps its bottom-right corner empty and does not mirror in RTL. */}
+      <Plus weight="bold" className="absolute right-0 bottom-0 size-[45%]" />
+    </span>
   );
 }
 
