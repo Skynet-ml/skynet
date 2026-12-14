@@ -20,6 +20,7 @@ import { ProgressBar } from "@/shared/ui/progress-bar";
 import { Segmented } from "@/shared/ui/segmented";
 import {
   SETUP_CLIS,
+  loadLoginFolders,
   postCliLogin,
   postCliLogout,
   postCliReset,
@@ -608,6 +609,11 @@ export function LocalCliUsagePanel() {
   useEffect(() => {
     if (ready) reload();
   }, [ready, reload]);
+  // The usage rows sign in and out too: when an account state changes, read the setup rows again.
+  const accounts = report?.clis.map((entry) => `${entry.cli}:${entry.quota.status}`).join(",");
+  useEffect(() => {
+    if (accounts !== undefined) void loadLoginFolders();
+  }, [accounts]);
   if (!isLocalMode()) return null;
   const onCodexReset = async () => {
     const outcome = await postCliReset("codex");

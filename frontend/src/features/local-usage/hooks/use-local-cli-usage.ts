@@ -222,12 +222,19 @@ export function subscribeSetups(listener: () => void) {
 /** Read every CLI's setup. */
 export const readSetups = () => setups;
 
-/** Read each CLI's login folder again, except a CLI whose setup runs. */
+/**
+ * Read each CLI's login folder again, except a CLI whose setup runs. A "done"
+ * or "failed" result that the folder no longer matches (the user signed out
+ * or in elsewhere) goes back to "idle", so the row shows the folder state.
+ */
 export async function loadLoginFolders(): Promise<void> {
   await Promise.all(
     SETUP_CLIS.map(async (cli) => {
       const folder = await getLoginFolder(cli);
-      if (!["waiting", "installing", "signing_in"].includes(setups[cli].step)) setSetup(cli, { folder });
+      const { step } = setups[cli];
+      if (["waiting", "installing", "signing_in"].includes(step)) return;
+      const stale = (step === "done" && folder !== "signed_in") || (step === "failed" && folder === "signed_in");
+      setSetup(cli, stale ? { folder, step: "idle" } : { folder });
     }),
   );
 }

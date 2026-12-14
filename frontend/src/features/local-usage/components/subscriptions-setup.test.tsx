@@ -24,6 +24,8 @@ interface Backend {
   installWorks: boolean;
   calls: string[];
   codes: string[];
+  /** How many times the usage panel read `/local/cli-usage`. */
+  usageReads: number;
 }
 
 interface Page {
@@ -52,6 +54,7 @@ async function withSetup(
     installWorks: true,
     calls: [],
     codes: [],
+    usageReads: 0,
   };
   const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
   Object.assign(dom.window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
@@ -79,6 +82,20 @@ async function withSetup(
     const url = String(input);
     if (url.endsWith("/local/status")) {
       return json({ clis: CLIS.map((id) => ({ id, path: backend.found.includes(id) ? `/bin/${id}` : null })) });
+    }
+    if (url.endsWith("/local/cli-usage")) {
+      backend.usageReads += 1;
+      return json({
+        generated_at: "2026-12-14T12:00:00+00:00",
+        windows: [],
+        clis: CLIS.map((id) => ({
+          cli: id,
+          last_used_at: null,
+          cap: null,
+          windows: {},
+          quota: { status: backend.folders[id] === "signed_in" ? "ok" : "reconnect", windows: [] },
+        })),
+      });
     }
     const [, cli, action] = /\/local\/cli-usage\/([a-z]+)\/(.+)$/.exec(url) ?? [];
     const id = cli as CliProvider;
@@ -157,6 +174,8 @@ async function withSetup(
 }
 
 const { SubscriptionsSetup } = await import("./SubscriptionsSetup");
+const { LocalCliUsagePanel } = await import("./LocalCliUsagePanel");
+const { loadLoginFolders } = await import("../hooks/use-local-cli-usage");
 
 void describe("SubscriptionsSetup in the tour", () => {
   void it("checks the CLIs found on the Mac, and Skip moves on with no install or sign-in", async () => {
@@ -262,6 +281,38 @@ void describe("SubscriptionsSetup in Settings", () => {
   void it("offers a retry when the folder read fails", async () => {
     await withSetup(<SubscriptionsSetup variant="settings" />, { claude: "error" }, async ({ container }) => {
       assert.equal(container.querySelector("li button")?.textContent, "localUsage.setup.retry");
+    });
+  });
+});
+
+void describe("SubscriptionsSetup in the Usage panel", () => {
+  void it("frames the setup for the tour, and reads usage again when a CLI signs in", async () => {
+    await withSetup(
+      <LocalCliUsagePanel />,
+      { claude: "signed_in", antigravity: "signed_in" },
+      async ({ backend, container, click, poll, statuses }) => {
+        assert.ok(container.querySelector('[data-setup="cli-subscriptions"] li'), "no tour anchor on the setup");
+        const before = backend.usageReads;
+        await click("localUsage.setup.signIn");
+        backend.folders.codex = "signed_in";
+        await poll();
+        assert.equal(statuses()[1], "localUsage.setup.status.signed_in");
+        assert.ok(backend.usageReads > before, "no usage read after the sign-in");
+      },
+    );
+  });
+
+  void it("shows the folder state again when a CLI signs out after its setup", async () => {
+    await withSetup(<SubscriptionsSetup variant="settings" />, {}, async ({ backend, click, poll, statuses, container }) => {
+      await click("localUsage.setup.signIn");
+      backend.folders.claude = "signed_in";
+      await poll();
+      assert.equal(statuses()[0], "localUsage.setup.status.signed_in");
+      backend.folders.claude = "signed_out";
+      const { act } = await import("react");
+      await act(async () => loadLoginFolders());
+      assert.equal(statuses()[0], "localUsage.setup.status.signed_out");
+      assert.equal(container.querySelector("li button")?.textContent, "localUsage.setup.signIn");
     });
   });
 });
