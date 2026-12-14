@@ -1134,25 +1134,62 @@ function runEffect(marker: string, context: Record<string, unknown>) {
 // computed from them, as the panel computes it for ``turnFollows`` too.
 function kickoffScope(raw: Record<string, unknown>): Record<string, unknown> {
   const kickoffDropped = expression(panel, "kickoffDropped", raw);
-  return { ...raw, kickoffDropped, kickoffReady: expression(panel, "kickoffReady", { ...raw, kickoffDropped }) };
+  return {
+    ...raw,
+    kickoffDropped,
+    kickoffReady: expression(panel, "kickoffReady", { ...raw, kickoffDropped }),
+  };
 }
 
 test("the panel shows a ready kickoff or a held move as one working turn (SKY-1206)", () => {
-  const ready = { kickoffScreen: "models", framedScreen: "models", cloned: false, userSpoke: false, panelDock: {}, backgroundBusy: false, compacting: false };
-  const shown = (raw: Record<string, unknown>, moveHeld = false) => {
+  const ready = {
+    kickoffScreen: "models",
+    framedScreen: "models",
+    cloned: false,
+    userSpoke: false,
+    panelDock: {},
+    backgroundBusy: false,
+    compacting: false,
+  };
+  const held = { moveHeld: true, stopped: false, agent: { status: "idle" } };
+  const shown = (
+    raw: Record<string, unknown>,
+    hold: Record<string, unknown> = { moveHeld: false },
+  ) => {
     const scope = kickoffScope(raw);
-    const turnFollows = setupTurnFollows(expression(panel, "turnFollows", { ...scope, moveHeld }));
+    const heldShown = expression(panel, "heldShown", {
+      stopped: false,
+      agent: { status: "idle" },
+      ...hold,
+    });
+    const turnFollows = setupTurnFollows(expression(panel, "turnFollows", { ...scope, heldShown }));
     return expression(panel, "shownStreaming", { streaming: false, turnFollows });
   };
   assert.equal(shown(ready), true);
   assert.equal(shown({ ...ready, backgroundBusy: true }), false);
+  assert.equal(shown({ ...ready, framedScreen: "brief" }), false);
+  assert.equal(shown({ ...ready, cloned: true }), false);
   assert.equal(shown({ ...ready, kickoffScreen: null }), false);
-  assert.equal(shown({ ...ready, kickoffScreen: null }, true), true);
+  assert.equal(shown({ ...ready, kickoffScreen: null }, held), true);
+  // Stop or a failed turn ends the pass while the wizard still holds the move.
+  assert.equal(shown({ ...ready, kickoffScreen: null }, { ...held, stopped: true }), false);
+  assert.equal(
+    shown({ ...ready, kickoffScreen: null }, { ...held, agent: { status: "error" } }),
+    false,
+  );
   // The thread, the transcript and the presence strip show the held turn; the composer does not.
   const text = source(panel);
-  assert.match(text, /<AgentThread[\s\S]*?streaming=\{shownStreaming\}/);
-  assert.match(text, /<ChatTranscript[\s\S]*?streaming=\{shownStreaming\}/);
+  // The value of ``streaming`` in the tag's own props, up to the line that closes the tag.
+  const streamingProp = (tag: string) => {
+    const start = text.indexOf(`<${tag}\n`);
+    assert.ok(start >= 0, tag);
+    const props = text.slice(start, start + text.slice(start).search(/\n\s*\/?>\n/));
+    return props.match(/\sstreaming=\{(\w+)\}/)?.[1];
+  };
+  assert.equal(streamingProp("AgentThread"), "shownStreaming");
+  assert.equal(streamingProp("ChatTranscript"), "shownStreaming");
   assert.match(text, /<PresenceStrip active=\{shownStreaming\}/);
+  assert.match(text, /onStop=\{\(\) => \{\s*setStopped\(true\);/);
 });
 
 function paneMove(options: {
@@ -1308,9 +1345,14 @@ test("the kickoff for a screen of a chat's Setup tab goes out, though no /submit
   };
   // With the chat out of view the kickoff waits: nothing goes out, and it stays pending.
   let cleared = false;
-  runEffect("sendToAgent(SCREEN_KICKOFF", kickoffScope({
-    ...context, panelDock: null, setKickoffScreen: () => (cleared = true),
-  }));
+  runEffect(
+    "sendToAgent(SCREEN_KICKOFF",
+    kickoffScope({
+      ...context,
+      panelDock: null,
+      setKickoffScreen: () => (cleared = true),
+    }),
+  );
   assert.deepEqual([sent, cleared], [[], false]);
   runEffect("sendToAgent(SCREEN_KICKOFF", kickoffScope(context));
   assert.deepEqual(sent, [[SCREEN_KICKOFF, { hidden: true }]]);
@@ -1333,14 +1375,25 @@ test("a closed Setup tab's screen scopes the agent but gets no kickoff or move t
   // A pending kickoff whose tab closed is dropped, not sent.
   const sent: unknown[] = [];
   const cleared: unknown[] = [];
-  runEffect("sendToAgent(SCREEN_KICKOFF", kickoffScope({
-    kickoffScreen: "brief", framedScreen: framed(closed),
-    cloned: false, userSpoke: false, panelDock: "side", activeBusy: false, backgroundBusy: false,
-    compacting: false, setKickoffScreen: (v: unknown) => cleared.push(v),
-    kickedScreensRef: { current: new Set() }, kickoffTurnRef: { current: null },
-    liveChatRef: { current: { messages: [] } }, SCREEN_KICKOFF,
-    sendToAgent: (text: string) => sent.push(text),
-  }));
+  runEffect(
+    "sendToAgent(SCREEN_KICKOFF",
+    kickoffScope({
+      kickoffScreen: "brief",
+      framedScreen: framed(closed),
+      cloned: false,
+      userSpoke: false,
+      panelDock: "side",
+      activeBusy: false,
+      backgroundBusy: false,
+      compacting: false,
+      setKickoffScreen: (v: unknown) => cleared.push(v),
+      kickedScreensRef: { current: new Set() },
+      kickoffTurnRef: { current: null },
+      liveChatRef: { current: { messages: [] } },
+      SCREEN_KICKOFF,
+      sendToAgent: (text: string) => sent.push(text),
+    }),
+  );
   assert.deepEqual([sent, cleared], [[], [null]]);
 });
 

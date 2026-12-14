@@ -776,7 +776,9 @@ void it("counts an earlier turn once when the next turn joins the live block", a
   let now = 40_000;
   Date.now = () => now;
   // The test loads no catalog; this one key shows the time.
-  Object.assign(window, { __APP_MESSAGES__: { "shared.agent.working_for": "working_for {duration}" } });
+  Object.assign(window, {
+    __APP_MESSAGES__: { "shared.agent.working_for": "working_for {duration}" },
+  });
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
@@ -822,7 +824,11 @@ void it("counts an earlier turn once when the next turn joins the live block", a
     now = 47_000;
     await tick();
     assert.match(read(), /working_for 33s/, host.innerHTML);
-    assert.deepEqual(shown, [...shown].sort((a, b) => a - b), "the time never goes down");
+    assert.deepEqual(
+      shown,
+      [...shown].sort((a, b) => a - b),
+      "the time never goes down",
+    );
   } finally {
     await act(async () => root.unmount());
     Date.now = realNow;
@@ -836,11 +842,17 @@ void it("leaves the idle wait out when a turn joins a finished block", async () 
   const realNow = Date.now;
   let now = 40_000;
   Date.now = () => now;
-  Object.assign(window, { __APP_MESSAGES__: { "shared.agent.working_for": "working_for {duration}" } });
+  Object.assign(window, {
+    __APP_MESSAGES__: { "shared.agent.working_for": "working_for {duration}" },
+  });
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
-  const first = { call: { ...call("read-a"), startedAt: 1_000, endedAt: 11_000 }, isRetry: false, index: 0 };
+  const first = {
+    call: { ...call("read-a"), startedAt: 1_000, endedAt: 11_000 },
+    isRetry: false,
+    index: 0,
+  };
   const render = (streaming: boolean, earlier: Props["earlier"], steps: Props["steps"]) =>
     act(async () => {
       root.render(
