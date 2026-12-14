@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
-import type { CliId, CliLimit, CliStatus } from "./cli-detect";
+import type { CliStatus } from "./cli-detect";
 import type { RuntimeStatus } from "./container-runtime";
 import type { Timeline } from "./step-timing";
 
@@ -46,11 +46,6 @@ export interface OnboardingState {
 export interface Inputs {
   runtime: RuntimeStatus;
   clis: CliStatus[];
-  // SKY-1216: startup no longer gates on CLI limits. The caller in index.ts
-  // still passes these; they are ignored until that caller drops them.
-  limits?: Partial<Record<CliId, CliLimit>>;
-  now?: Date;
-  acceptedRateCap?: boolean;
 }
 
 /**

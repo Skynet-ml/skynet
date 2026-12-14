@@ -16,7 +16,6 @@ import {
   probeCli,
   probeClis,
   probeDocker,
-  readCliLimits,
   readCodexLoginFile,
   searchDirs,
   type Runner,
@@ -229,21 +228,5 @@ describe("probeDocker", () => {
     expect(await probeDocker([dir], {})).toMatchObject({ running: false, error: expect.stringContaining("Cannot connect") });
     fake("docker", "echo 29.0.0");
     expect(await probeDocker([dir], {})).toMatchObject({ running: true, error: null });
-  });
-});
-
-describe("readCliLimits", () => {
-  it("reads valid entries and ignores the rest", () => {
-    fs.writeFileSync(
-      path.join(dir, "cli_limits.json"),
-      JSON.stringify({ claude: { reset_at: "2026-10-21T18:00:00Z", message: "5-hour limit" }, codex: { message: "x" }, other: {} }),
-    );
-    expect(readCliLimits(dir)).toEqual({ claude: { reset_at: "2026-10-21T18:00:00Z", message: "5-hour limit" } });
-  });
-
-  it("returns nothing for a missing or broken file", () => {
-    expect(readCliLimits(dir)).toEqual({});
-    fs.writeFileSync(path.join(dir, "cli_limits.json"), "{not json");
-    expect(readCliLimits(dir)).toEqual({});
   });
 });

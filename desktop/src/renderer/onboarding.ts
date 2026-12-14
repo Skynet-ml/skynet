@@ -16,20 +16,8 @@ type Kind =
   | "ready"
   | "error";
 
-interface Cli {
-  id: "claude" | "codex";
-  path: string | null;
-  version: string | null;
-  minVersion: string;
-  versionOk: boolean;
-  loggedIn: boolean | null;
-  loginCommand: string;
-  upgradeCommand: string;
-}
-
 interface State {
   kind: Kind;
-  clis: Cli[];
   runtime: { macos: string; macosOk: boolean; path: string | null; running: boolean; error: string | null } | null;
   step?: string;
   timeline?: Timeline;
@@ -44,7 +32,6 @@ interface Bridge {
   getState(): Promise<State>;
   recheck(): Promise<void>;
   chooseCopy(choice: "keep" | "replace" | "empty"): Promise<void>;
-  copy(text: string): Promise<void>;
   fit(height: number): Promise<void>;
   openLogs(): Promise<void>;
   copyLogs(): Promise<void>;

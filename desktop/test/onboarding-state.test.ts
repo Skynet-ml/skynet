@@ -45,10 +45,9 @@ describe("computeOnboardingState", () => {
     expect(state({ clis: [] }).kind).toBe("starting");
   });
 
-  it("does not gate on CLI version, sign-in or usage limits", () => {
+  it("does not gate on CLI version or sign-in", () => {
     expect(state({ clis: [cli("codex", { version: "0.157.0", versionOk: false, loggedIn: null })] }).kind).toBe("starting");
     expect(state({ clis: [cli("claude", { loggedIn: false }), cli("codex", { loggedIn: null })] }).kind).toBe("starting");
-    expect(state({ limits: { claude: { reset_at: "2026-10-22T00:00:00Z", message: "" } } }).kind).toBe("starting");
   });
 });
 

@@ -227,29 +227,3 @@ export async function probeDocker(dirs: string[], env: Record<string, string>, r
   const error = (res.stderr || res.stdout).trim().split("\n").pop() ?? null;
   return { path: bin, running: false, error: error || null };
 }
-
-export interface CliLimit {
-  reset_at: string;
-  message: string;
-}
-
-/**
- * Read `cli_limits.json` from the local state dir. The backend's
- * `/local/status` reports the same file; the desktop reads it directly
- * because that endpoint needs a signed-in user token.
- */
-export function readCliLimits(stateDir: string): Partial<Record<CliId, CliLimit>> {
-  try {
-    const raw = JSON.parse(fs.readFileSync(path.join(stateDir, "cli_limits.json"), "utf8")) as Record<string, unknown>;
-    const out: Partial<Record<CliId, CliLimit>> = {};
-    for (const id of CLI_IDS) {
-      const entry = raw[id] as { reset_at?: unknown; message?: unknown } | undefined;
-      if (entry && typeof entry.reset_at === "string") {
-        out[id] = { reset_at: entry.reset_at, message: typeof entry.message === "string" ? entry.message : "" };
-      }
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
