@@ -23,7 +23,7 @@ import {
   type CopyChoice,
 } from "./postgres";
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
-import { ensurePrivateDir, loadOrCreateSecrets } from "./secrets";
+import { ensurePrivateDir, loadOrCreateSecrets, writeStackSecrets } from "./secrets";
 import { finishSteps, loadStepTimes, newTimeline, saveStepTimes, startStep, type Timeline } from "./step-timing";
 import { clearPids, psStartOf, recordPid, sweepOrphans } from "./stack-pids";
 import { buildChildEnv, isLoadedEnvFile, loginShellPath } from "./shell-env";
@@ -351,6 +351,11 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
 
   const feOrigin = `http://127.0.0.1:${ports.frontend}`;
   const apiOrigin = `http://127.0.0.1:${ports.api}`;
+  const secretsFile = writeStackSecrets(dataDir, {
+    REMOTE_DB_URL: databaseUrl(secrets.pgPassword, socketDir),
+    BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
+    AUTH_SECRET: secrets.authSecret,
+  });
   const uvEnv = buildChildEnv(process.env, {
     PATH: loginPath,
     UV_PROJECT_ENVIRONMENT: path.join(dataDir, "venv"),
@@ -367,8 +372,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     // never disagree.
     PORT: String(ports.api),
     WORKER_ENABLED: "true",
-    REMOTE_DB_URL: databaseUrl(secrets.pgPassword, socketDir),
-    BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
+    APP_SECRETS_FILE: secretsFile,
     ALLOWED_ORIGINS: feOrigin,
     // The MCP OAuth authorize step sends the browser to this origin's
     // /mcp/authorize consent page, so outside agents connect as on the web.
@@ -427,8 +431,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
       HOSTNAME: "127.0.0.1",
       APP_LOCAL_MODE: "1",
       API_URL: apiOrigin,
-      AUTH_SECRET: secrets.authSecret,
-      BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
+      APP_SECRETS_FILE: secretsFile,
       AUTH_URL: feOrigin,
       APP_HOSTED_APP_URL: hostedOrigin,
     }),

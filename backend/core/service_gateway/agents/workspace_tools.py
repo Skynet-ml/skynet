@@ -54,6 +54,13 @@ from .folder_workspace import CLOSED as FOLDER_COPY_CLOSED
 from .folder_workspace import NOT_PICKED, AttachmentLoader, FolderWorkspace, open_workspace
 from .local_egress_proxy import SetupSecret
 from .repo_browser import (
+    FILE_BYTES,
+    FILE_LINES,
+    FILES_PER_FOLDER,
+    FOLDER_DEPTH,
+    READS_PER_TURN,
+    TREE_DEPTH,
+    TREE_LINE_BUDGET,
     LocalFolderBrowser,
     RepoBrowser,
     RepoRead,
@@ -809,12 +816,13 @@ def workspace_tools(
             return await browse(RepoBrowser.overview)
         return await browse(lambda browser: browser.list_repo_folder(clean))
 
-    async def read_repo_file(path: str, start_line: int = 1) -> RepoRead:
+    async def read_repo_file(path: str, start_line: int = 1, limit: int | None = None) -> RepoRead:
         """Read one part of one file of the repository with line numbers.
 
         Args:
             path: File path as the tree shows it.
             start_line: The first line of the part, counted from 1.
+            limit: The most lines of the part; ``None`` for the most one read returns.
 
         Returns:
             The text with line numbers, or ``{"error": ...}`` for a missing file,
@@ -823,7 +831,7 @@ def workspace_tools(
         """
         if (gone := deleted_error(path.strip().strip("/"))) is not None:
             return gone
-        return await browse(lambda browser: browser.read_repo_file(path, start_line))
+        return await browse(lambda browser: browser.read_repo_file(path, start_line, limit))
 
     def target(path: str) -> tuple[str, str | None] | str:
         """Check one path the agent names and find where its text lives.
@@ -1353,20 +1361,32 @@ def workspace_tools(
                 "'*** Add File: <path>' (each line starts with +), '*** Delete File: <path>' or "
                 "'*** Update File: <path>' (an optional '*** Move to: <path>', then @@ hunks with ' ', - and + "
                 "lines), then '*** End Patch'. Paths are relative to the folder. A hunk that does not match "
-                "changes nothing and returns the reason. The changed files become draft files."
+                "changes nothing and returns the reason. The changed files become draft files. Use it to add, "
+                f"delete, move or change many files in one call; use {EDIT_FILE_TOOL} for one change in one file."
             ),
             arg_desc={"patch": "The whole patch text."},
         ),
     ]
 
     file_arg = f"metric.py, or the path of any file of the {noun}, relative to its root, for example ascent.toml."
+    read_limit = (
+        f"Each turn allows {READS_PER_TURN} reads of {LIST_REPO_TOOL} and {READ_REPO_TOOL} together; "
+        "a failed read counts too."
+    )
+    size_limit = (
+        f"One file can be at most {DRAFT_FILE_BYTES} bytes. All changed files together, with ascent.toml, can be at "
+        f"most {DRAFT_FILES_TOTAL_BYTES} bytes, and a run takes at most {DRAFT_FILES_MAX - len(WORKSPACE_FILES)} "
+        "changed files besides metric.py and ascent.toml."
+    )
     reads = [
         dspy.Tool(
             list_repo_folder,
             name=LIST_REPO_TOOL,
             desc=(
-                f'List one folder of the run\'s {noun} two levels deep. Use "" for the root: it also '
-                "returns the README and the build manifest. Reads count toward the turn's read limit."
+                f'List one folder of the run\'s {noun} {FOLDER_DEPTH} levels deep. Use "" for the root: it goes '
+                f"{TREE_DEPTH} levels deep and also returns the README and the build manifest. A listing shows at "
+                f"most {FILES_PER_FOLDER} files of each folder and {TREE_LINE_BUDGET} lines; a deeper folder "
+                f"shows only its file count, so list it on its own. {read_limit}"
             ),
             arg_desc={"path": f'Folder path inside the {noun}; "" for the root.'},
         ),
@@ -1374,12 +1394,15 @@ def workspace_tools(
             read_repo_file,
             name=READ_REPO_TOOL,
             desc=(
-                f"Read one file of the run's {noun}, with line numbers. A long file comes back one part at a "
-                "time: the cut note names the start_line of the next part. Reads count toward the turn's read limit."
+                f"Read one file of the run's {noun}, with line numbers. One read returns at most {FILE_LINES} "
+                f"lines and {FILE_BYTES} bytes. A longer file comes back one part at a time: the cut note says "
+                "which lines came back and names the start_line of the next part. It returns the "
+                f"{noun}'s text, never your changes from this chat; the editor holds them. {read_limit}"
             ),
             arg_desc={
                 "path": f"File path inside the {noun}, exactly as the tree shows it.",
                 "start_line": "The first line to return, counted from 1. Leave it out to read from the top.",
+                "limit": f"The most lines to return, at most {FILE_LINES}. Leave it out for {FILE_LINES}.",
             },
         ),
     ]
@@ -1397,7 +1420,7 @@ def workspace_tools(
                 "ascent.toml the result has ascent_toml_diagnostics: the parser's errors, then its warnings, "
                 "each with its level, line, section, key and message. It holds at most 20; "
                 "ascent_toml_diagnostics_omitted counts the rest. Fix every error in one write; a warning "
-                "blocks nothing."
+                f"blocks nothing. {size_limit}"
             ),
             arg_desc={"path": file_arg, "text": "The whole file text."},
         ),
@@ -1407,7 +1430,8 @@ def workspace_tools(
             desc=(
                 f"Change part of one file: metric.py, or any file of the run's {noun}. Replace old_text, "
                 "which must be in the file exactly once, with new_text. A file you did not write yet starts "
-                f"from the {noun}'s text. It goes into the editor at once, like write_workspace_file."
+                f"from the {noun}'s text. It goes into the editor at once, like write_workspace_file. Use it for "
+                f"one change in one file. {size_limit}"
             ),
             arg_desc={
                 "path": file_arg,

@@ -269,9 +269,9 @@ class RepoBrowser:
         self._unhidden: tuple[set[str], list[dict[str, Any]], list[tuple[str, str]]] | None = None
         # What the agent opened, in order, so its result can name the files.
         self.files_read: list[str] = []
-        # Parts read_repo_file returned this turn, as (path, first line): a repeat would put the same text in
+        # Parts read_repo_file returned this turn, as (path, first line, line limit): a repeat would put the same text in
         # every later call again (SKY-796).
-        self._shown: set[tuple[str, int]] = set()
+        self._shown: set[tuple[str, int, int]] = set()
 
     def _read_text(self, path: str, limit: int) -> tuple[str, bool]:
         """Read one text file from the repository host.
@@ -493,18 +493,20 @@ class RepoBrowser:
 
         return self._tool(run)
 
-    def read_repo_file(self, path: str, start_line: int = 1) -> RepoRead:
+    def read_repo_file(self, path: str, start_line: int = 1, limit: int | None = None) -> RepoRead:
         """Read one part of one file of the repository.
 
         Open the files that tell you what the project does and how it is
         judged: the README, the package or build manifest, the entry point,
         existing tests, and the files the optimizer may change. A long file
-        comes back one part at a time, and the cut note names the line the
-        next part starts at.
+        comes back one part at a time, and the cut note names the lines that
+        came back and the line the next part starts at.
 
         Args:
             path: File path inside the repository, exactly as the tree shows it.
             start_line: The first line of the part, counted from 1.
+            limit: The most lines of the part; ``None`` or more than
+                ``FILE_LINES`` gives ``FILE_LINES``.
 
         Returns:
             The part's text with line numbers, ``{"note": ...}`` when this
@@ -513,7 +515,8 @@ class RepoBrowser:
         """
         clean = path.strip().strip("/")
         first = max(start_line, 1)
-        if (clean, first) in self._shown and clean in self._files:
+        count = FILE_LINES if limit is None else min(max(limit, 1), FILE_LINES)
+        if (clean, first, count) in self._shown and clean in self._files:
             part = clean if first == 1 else f"{clean} from line {first}"
             return {"note": f"{part} was already read in this turn. Use the text from that read."}
 
@@ -543,7 +546,7 @@ class RepoBrowser:
                 return {"error": f"{clean} has only {len(lines)} line{'' if len(lines) == 1 else 's'}."}
             page: list[str] = []
             size = 0
-            for line in lines[first - 1 : first - 1 + FILE_LINES]:
+            for line in lines[first - 1 : first - 1 + count]:
                 raw = line.encode()
                 size += len(raw) + 1
                 if page and size > FILE_BYTES:
@@ -556,13 +559,16 @@ class RepoBrowser:
                 page.append(line)
             last = first + len(page) - 1
             body = "\n".join(f"{first + i:>4} {line}" for i, line in enumerate(page))
+            shown = f"lines {first}-{last} came back"
             if last < len(lines):
-                body += f"\n... (file cut here; call read_repo_file with start_line={last + 1} for the next part)"
+                body += (
+                    f"\n... (file cut here; {shown}; call read_repo_file with start_line={last + 1} for the next part)"
+                )
             elif truncated:
-                body += "\n... (file cut here; the rest is past the read size limit)"
+                body += f"\n... (file cut here; {shown}; the rest is past the read size limit)"
             if clean not in self.files_read:
                 self.files_read.append(clean)
-            self._shown.add((clean, first))
+            self._shown.add((clean, first, count))
             return body
 
         return self._tool(run)
