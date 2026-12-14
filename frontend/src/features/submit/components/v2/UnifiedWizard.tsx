@@ -410,8 +410,10 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   useEffect(() => {
     if (waitingOn === null || pricing) return;
     setWaitingOn(null);
-    forward();
-  }, [waitingOn, pricing, forward]);
+    // An agent's move skips the setup check, as it does when nothing holds it.
+    if (waitingOn.agent) agentForward();
+    else forward();
+  }, [waitingOn, pricing, forward, agentForward]);
   const [reopenedScreen, setReopenedScreen] = useState(() => (w.restored ? visibleScreen : null));
   if (reopenedScreen !== null && reopenedScreen !== visibleScreen) setReopenedScreen(null);
 
