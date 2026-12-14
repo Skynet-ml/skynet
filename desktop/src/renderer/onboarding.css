@@ -113,7 +113,6 @@ input {
 
 /* A drag region takes every mouse press, so text the user can select must
    leave it. */
-.cmd code,
 .detail,
 .error-text,
 .welcome-title,
@@ -339,48 +338,6 @@ h1 {
   background: var(--surface-3);
 }
 
-.btn-small {
-  height: 28px;
-  padding: 0 10px;
-  font-size: 12px;
-  flex: none;
-}
-
-.cmd-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.cmd-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-2);
-}
-
-.cmd {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 6px 6px 12px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: calc(var(--radius) - 2px);
-}
-
-.cmd code {
-  flex: 1;
-  min-width: 0;
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-  color: var(--text-1);
-  overflow-x: auto;
-  white-space: nowrap;
-  text-align: left;
-  -webkit-user-select: text;
-  user-select: text;
-}
-
 .detail {
   margin: 0;
   padding: 10px 12px;
@@ -497,12 +454,6 @@ h1 {
 .actions-full {
   align-self: stretch;
   grid-auto-flow: row;
-}
-
-.reset {
-  margin: 0;
-  font-weight: 600;
-  color: var(--warning);
 }
 
 /* Startup timeline: one row per step, with the running step's clock and bar. */

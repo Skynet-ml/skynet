@@ -5,7 +5,7 @@ import { APP_SCHEME, appUrlFromArgv, appWindowUrl, HOSTED_APP_ORIGINS, hostedApp
 import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder } from "./folders";
 import { type EmailResult, HostedLinkClient, type SignInProvider, type LinkCheck, parseEmailVerify, watchLink } from "./hosted-link";
 import { isOpenAppUrl, parseTheme, pickTheme, type Theme } from "./theme";
-import { childPath, containerBin, probeClis, probeDocker, readCliLimits, searchDirs, type DockerStatus } from "./cli-detect";
+import { childPath, containerBin, probeClis, probeDocker, searchDirs, type DockerStatus } from "./cli-detect";
 import { bundledContainerBin, ensureRuntime, removeSandboxes, type RuntimeCtx } from "./container-runtime";
 import { allocatePorts, type PortPlan } from "./ports";
 import { buildLogReport } from "./log-report";
@@ -69,7 +69,6 @@ if (process.env.SKYNET_DESKTOP_LANG === "en" || process.env.SKYNET_DESKTOP_LANG 
 
 let win: BrowserWindow | null = null;
 let state: OnboardingState = { kind: "checking", clis: [], runtime: null };
-let acceptedRateCap = false;
 let busy = false;
 let quitting = false;
 let relaunchAfterQuit = false;
@@ -269,13 +268,7 @@ async function check(): Promise<void> {
     ]);
     if (runtime.error) log(`container runtime: ${runtime.error}`);
     dockerStatus = docker;
-    const next = computeOnboardingState({
-      runtime,
-      clis,
-      limits: readCliLimits(localStateDir),
-      now: new Date(),
-      acceptedRateCap,
-    });
+    const next = computeOnboardingState({ runtime, clis });
     setState(next);
     if (next.kind !== "starting") return;
     runtimeCtx = { bin: runtime.path as string, env, log };
@@ -799,13 +792,6 @@ ipcMain.handle("onboarding:recheck", () => {
 });
 ipcMain.handle("onboarding:copy-choice", (_event, choice: unknown) => {
   if (copyChoice.offer(state.kind, busy, choice)) void check();
-});
-ipcMain.handle("onboarding:continue", () => {
-  acceptedRateCap = true;
-  void check();
-});
-ipcMain.handle("onboarding:copy", (_event, text: unknown) => {
-  if (typeof text === "string" && text.length < 500) clipboard.writeText(text);
 });
 ipcMain.handle("onboarding:fit", (_event, height: unknown) => {
   if (typeof height !== "number" || !Number.isFinite(height)) return;

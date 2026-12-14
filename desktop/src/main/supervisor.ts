@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
-import type { CliId, CliLimit, CliStatus } from "./cli-detect";
+import type { CliStatus } from "./cli-detect";
 import type { RuntimeStatus } from "./container-runtime";
 import type { Timeline } from "./step-timing";
 
@@ -20,10 +20,6 @@ export type OnboardingKind =
   | "copy_docker_missing"
   | "copy_ask"
   | "copy_failed"
-  | "no_cli"
-  | "cli_too_old"
-  | "not_logged_in"
-  | "rate_capped"
   | "starting"
   | "sign_in"
   | "ready"
@@ -36,9 +32,6 @@ export interface OnboardingState {
   kind: OnboardingKind;
   clis: CliStatus[];
   runtime: RuntimeStatus | null;
-  /** Earliest reset time (ISO UTC) when every usable CLI is capped. */
-  resetAt?: string;
-  limitMessage?: string;
   /** Short progress step while starting, e.g. "postgres". */
   step?: string;
   /** Step timings while starting. */
@@ -53,43 +46,18 @@ export interface OnboardingState {
 export interface Inputs {
   runtime: RuntimeStatus;
   clis: CliStatus[];
-  limits: Partial<Record<CliId, CliLimit>>;
-  now: Date;
-  /** The user chose "Continue anyway" on the rate-cap screen. */
-  acceptedRateCap: boolean;
-}
-
-function isCapped(limit: CliLimit | undefined, now: Date): boolean {
-  if (!limit) return false;
-  const reset = Date.parse(limit.reset_at);
-  return Number.isFinite(reset) && reset > now.getTime();
 }
 
 /**
- * Decide which onboarding screen to show. Checks run in dependency order:
- * the container runtime first (Postgres and every sandbox run in its VMs),
- * then a CLI that is installed, new enough, signed in, and not rate capped.
- * A CLI whose login check gave no readable answer (loggedIn null) counts as
- * signed out, so the app never starts on a CLI that cannot run jobs.
+ * Decide which onboarding screen to show. Only the container runtime gates
+ * startup (Postgres and every sandbox run in its VMs). A host CLI is optional:
+ * the web app's setup tour and Settings → Usage install and sign in CLIs.
  */
 export function computeOnboardingState(input: Inputs): OnboardingState {
-  const { runtime, clis, limits, now } = input;
+  const { runtime, clis } = input;
   const base = { clis, runtime };
   if (!runtime.macosOk) return { ...base, kind: "macos_too_old" };
   if (!runtime.path || !runtime.running) return { ...base, kind: "runtime_stopped" };
-  const installed = clis.filter((c) => c.path);
-  if (installed.length === 0) return { ...base, kind: "no_cli" };
-  const current = installed.filter((c) => c.versionOk);
-  if (current.length === 0) return { ...base, kind: "cli_too_old" };
-  const signedIn = current.filter((c) => c.loggedIn === true);
-  if (signedIn.length === 0) return { ...base, kind: "not_logged_in" };
-  const free = signedIn.filter((c) => !isCapped(limits[c.id], now));
-  if (free.length === 0 && !input.acceptedRateCap) {
-    const capped = signedIn
-      .map((c) => limits[c.id] as CliLimit)
-      .sort((a, b) => Date.parse(a.reset_at) - Date.parse(b.reset_at));
-    return { ...base, kind: "rate_capped", resetAt: capped[0].reset_at, limitMessage: capped[0].message };
-  }
   return { ...base, kind: "starting" };
 }
 
