@@ -644,7 +644,10 @@ class SandboxBroker:
             self._login = (cli, settings)
 
     def _open_box(self, spec: SandboxSpec) -> SandboxSession:
-        """Open one box, with a private login copy when the spec asks for one.
+        """Open one box, with a private login copy and login env when the spec asks for one.
+
+        The login env (Claude Code's token) goes on last, so the spec cannot
+        replace it, and only into this box's env, never into a log.
 
         Args:
             spec: The runtime spec.
@@ -663,17 +666,19 @@ class SandboxBroker:
             raise ServiceError("This run cannot mount a CLI login in its sandbox.")
         cli, settings = login
         copy = contextlib.AsyncExitStack()
-        mount = bridge_run(copy.enter_async_context, run_copy(cli, settings, lifetime_seconds=spec.lifetime_seconds))
+        run_login = bridge_run(
+            copy.enter_async_context, run_copy(cli, settings, lifetime_seconds=spec.lifetime_seconds)
+        )
         env = {"HOME": GUEST_HOME} if spec.user_image is not None else {"HOME": GUEST_HOME, "PATH": _LOGIN_PATH}
         hosts = tuple(sorted({*spec.allowed_hosts, *VENDORS[cli].login_hosts}))
         try:
             session = self._runtime.open(
                 replace(
                     spec,
-                    env={**env, **spec.env},
+                    env={**env, **spec.env, **run_login.env},
                     network_disabled=False,
                     allowed_hosts=hosts,
-                    mounts=(*spec.mounts, mount),
+                    mounts=(*spec.mounts, run_login.mount),
                 )
             )
         except BaseException:
@@ -711,10 +716,14 @@ class SandboxBroker:
             The box, closed with the broker if the parent never closes it.
 
         Raises:
-            ServiceError: When the spec carries credentials or exceeds the profile.
+            ServiceError: When the spec carries credentials or mounts, or exceeds the profile.
         """
         if spec.inject_headers or spec.env:
             raise ServiceError("A parent box must not carry credentials in its environment or network.")
+        if spec.mounts:
+            # The broker adds the only mount a parent box may have, the CLI login
+            # copy, from ``spec.login``; a caller's mount would otherwise vanish.
+            raise ServiceError("A parent box cannot mount host folders; ask for a CLI login instead.")
         if not spec.operation_key:
             raise ServiceError("A parent box requires a stable operation identity.")
         hosts = tuple(sorted(set(spec.allowed_hosts)))
