@@ -40,6 +40,19 @@ class ResourceRequest:
 
 
 @dataclass(frozen=True)
+class HostMount:
+    """Describe one host folder that a provider mounts into the sandbox.
+
+    Both paths are absolute. ``host_path`` is a folder on the machine that
+    runs the provider; ``guest_path`` is where the sandbox sees it, read and
+    write.
+    """
+
+    host_path: str
+    guest_path: str
+
+
+@dataclass(frozen=True)
 class SandboxSpec:
     """Describe one sandbox before a provider opens it.
 
@@ -61,3 +74,5 @@ class SandboxSpec:
     private: bool = False
     # A named GPU type such as ``a100``; only a provider with ``gpu_types`` starts such a box (SKY-804).
     gpu_type: str | None = None
+    # Host folders to mount; only a provider with ``host_mounts`` opens such a box (SKY-1215).
+    mounts: tuple[HostMount, ...] = ()

@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from ...config import Settings
-from .. import cli_login, cli_quota
+from .. import cli_login, cli_login_folders, cli_quota
 
 
 @pytest.fixture(autouse=True)
@@ -496,3 +496,41 @@ def test_agy_sign_out_returns_when_a_detached_child_keeps_its_output_open(
         if pid_file.exists():
             with contextlib.suppress(ProcessLookupError):
                 os.kill(int(pid_file.read_text()), signal.SIGKILL)
+
+
+def test_apple_container_mode_signs_in_and_out_in_a_helper_vm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With Apple container VMs and the CLI in its login folder, sign-in and sign-out use the helper VM (SKY-1215)."""
+    settings = Settings(
+        local_sandbox_provider="apple_container",
+        local_sandbox_image="skynet-local-sandbox:test",
+        local_state_dir=str(tmp_path),
+    )
+    for cli, binary in (("claude", "claude"), ("codex", "codex")):
+        path = tmp_path / "cli-logins" / cli / ".local" / "bin" / binary
+        path.parent.mkdir(parents=True)
+        path.write_text("", encoding="utf-8")
+    calls: list[tuple[Any, ...]] = []
+    started = {"status": "started", "url": "https://claude.ai/x", "user_code": None, "seconds_left": 600}
+    monkeypatch.setattr(
+        cli_login_folders, "start_login", lambda cli, _s, url_wait: calls.append(("in", cli, url_wait)) or started
+    )
+    monkeypatch.setattr(
+        cli_login_folders, "sign_out", lambda cli, _s: calls.append(("out", cli)) or {"status": "signed_out"}
+    )
+    assert cli_login.start_cli_login("claude", settings, url_wait=3) == started
+    assert cli_login.sign_out_cli("codex", settings) == {"status": "signed_out"}
+    assert calls == [("in", "claude", 3), ("out", "codex")]
+    assert cli_login._logins == {}
+
+
+def test_apple_container_mode_keeps_the_host_cli_until_the_login_folder_has_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CLI not yet installed in its login folder still signs in on the host, so the Mac app keeps working."""
+    settings, _ = _fake_cli(tmp_path, "print('visit: https://example.test/login', flush=True)\ntime.sleep(30)\n")
+    settings = settings.model_copy(
+        update={"local_sandbox_provider": "apple_container", "local_state_dir": str(tmp_path / "state")}
+    )
+    monkeypatch.setattr(cli_login_folders, "start_login", lambda *_a, **_k: pytest.fail("helper VM used"))
+    result = cli_login.start_cli_login("claude", settings, url_wait=5)
+    assert (result["status"], result["url"]) == ("started", "https://example.test/login")

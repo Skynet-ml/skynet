@@ -40,7 +40,7 @@ from core.sandbox.providers.apple_container import (
     _listed_containers,
     _run_to_end,
 )
-from core.sandbox.resources import ResourceMode, ResourceRequest, SandboxSpec
+from core.sandbox.resources import HostMount, ResourceMode, ResourceRequest, SandboxSpec
 from core.sandbox.tests.test_environment import SandboxEnvironmentContract
 from core.storage.models import Base
 from core.storage.run_call_store import PostgresRunCallStore
@@ -429,6 +429,37 @@ def test_resources_follow_the_resource_mode(mode: ResourceMode, expected: list[s
     image_at = args.index(IMAGE)
     assert args[6:image_at] == ["--network", "none", "--no-dns", *expected, *MOUNT_ARGS]
     assert "1024" not in " ".join(args)
+
+
+def test_host_mounts_become_virtiofs_binds_after_the_tmpfs_mounts() -> None:
+    """Pass one ``-v host:guest`` for each spec mount, after the tmpfs mounts and before the image (SKY-1215)."""
+    mounts = (HostMount("/Users/me/login copy", "/home/user"), HostMount("/Users/me/other", "/data"))
+    args = AppleContainerEnvironment(_spec(mounts=mounts))._run_args("box-1")
+    tail = args[args.index(MOUNT_ARGS[-3]) + 1 : args.index(IMAGE)]
+    assert tail == ["-v", "/Users/me/login copy:/home/user", "-v", "/Users/me/other:/data", "--workdir", "/workspace"]
+    assert AppleContainerEnvironment.capabilities.host_mounts is True
+
+
+@pytest.mark.parametrize(
+    "mount",
+    [
+        HostMount("relative/dir", "/home/user"),
+        HostMount("/host", "home/user"),
+        HostMount("/host:/etc", "/home/user"),
+        HostMount("/host", "/home/user,readonly"),
+        HostMount("/host\x00", "/home/user"),
+        HostMount("/host", "/"),
+        HostMount("/host", "/workspace"),
+        HostMount("/host", "/tmp/x"),
+        HostMount("/host", "/run"),
+        HostMount("/host", "/home/../workspace"),
+        HostMount("/host", "/home/.."),
+    ],
+)
+def test_unsafe_host_mounts_are_refused(mount: HostMount) -> None:
+    """Refuse a relative path, a path the ``-v`` value cannot carry, the root, and a clash with a tmpfs mount."""
+    with pytest.raises(SandboxSpecError):
+        AppleContainerEnvironment(_spec(mounts=(mount,)))
 
 
 async def test_env_values_stay_off_the_command_line(container_state: Path) -> None:
