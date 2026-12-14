@@ -235,6 +235,16 @@ def test_a_parent_box_opens_with_the_vcpus_of_its_own_spec() -> None:
     assert [spec.vcpus for spec in runtime.specs] == [4, 2, 8]
 
 
+def test_a_parent_box_refuses_a_host_mount_and_opens_no_box() -> None:
+    """The parent path builds its own spec, so a caller's mount would vanish; it fails instead (SKY-1217)."""
+    runtime = FakeRuntime()
+    parent = SandboxBroker(runtime, image=IMAGE, max_lifetime_seconds=120).parent_runtime(())
+    mount = HostMount(host_path="/tmp/folder", guest_path=GUEST_HOME)
+    with pytest.raises(ServiceError, match="cannot mount host folders"):
+        parent.open(SandboxSpec(lifetime_seconds=60, operation_key="candidate", mounts=(mount,)))
+    assert runtime.specs == []
+
+
 def test_a_parent_box_without_a_network_switch_fails_closed() -> None:
     """A provider session that cannot change its policy cannot be taken offline, so the switch refuses."""
     parent = SandboxBroker(FakeRuntime(), image=IMAGE, max_lifetime_seconds=120).parent_runtime(("pypi.org",))

@@ -711,10 +711,14 @@ class SandboxBroker:
             The box, closed with the broker if the parent never closes it.
 
         Raises:
-            ServiceError: When the spec carries credentials or exceeds the profile.
+            ServiceError: When the spec carries credentials or mounts, or exceeds the profile.
         """
         if spec.inject_headers or spec.env:
             raise ServiceError("A parent box must not carry credentials in its environment or network.")
+        if spec.mounts:
+            # The broker adds the only mount a parent box may have, the CLI login
+            # copy, from ``spec.login``; a caller's mount would otherwise vanish.
+            raise ServiceError("A parent box cannot mount host folders; ask for a CLI login instead.")
         if not spec.operation_key:
             raise ServiceError("A parent box requires a stable operation identity.")
         hosts = tuple(sorted(set(spec.allowed_hosts)))
