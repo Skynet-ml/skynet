@@ -383,61 +383,6 @@ PARSERS = {
 }
 
 
-def reply_cut(output_format: str, stdout: str) -> bool:
-    """Tell whether the model's output limit cut the final reply of a session.
-
-    Only harnesses whose stream reports why the model stopped can tell. Pi
-    gives ``stopReason`` on ``message_end`` and OpenCode gives the AI SDK
-    finish ``reason`` on ``step_finish``. Codex has no stop reason in its
-    events; it fails the turn with an "Incomplete response" error that names
-    ``max_output_tokens``. A cut reply is not a finished answer (SKY-1170).
-
-    Args:
-        output_format: One of the ``PARSERS`` keys.
-        stdout: Captured harness output.
-
-    Returns:
-        True when the last reply stopped at the output limit.
-    """
-    cut = False
-    for event in _json_lines(stdout):
-        kind = event.get("type")
-        if output_format == "pi" and kind == "message_end":
-            message = event.get("message") or {}
-            if message.get("role") == "assistant":
-                cut = message.get("stopReason") == "length"
-        elif output_format == "opencode" and kind == "step_finish":
-            cut = (event.get("part") or {}).get("reason") == "length"
-        elif output_format == "codex" and kind in ("turn.completed", "turn.failed"):
-            error = event.get("error")
-            message = str(error.get("message") if isinstance(error, dict) else error or "")
-            cut = kind == "turn.failed" and "max_output_tokens" in message
-    return cut
-
-
-def step_limits_line(max_cost_usd: float | None, timeout_seconds: float | None) -> str:
-    """Name the step's cost limit and time limit in one prompt line.
-
-    The harness stops the agent at these limits, so the agent can plan its
-    work to finish inside them (SKY-1170).
-
-    Args:
-        max_cost_usd: The step's cost limit in US dollars, or ``None``.
-        timeout_seconds: The step's time limit in seconds, or ``None``.
-
-    Returns:
-        The line, or an empty string when the step has no limit.
-    """
-    limits = []
-    if max_cost_usd is not None:
-        limits.append(f"cost ${max_cost_usd:.2f}")
-    if timeout_seconds is not None:
-        limits.append(f"time {max(0, int(timeout_seconds))} seconds")
-    if not limits:
-        return ""
-    return f"\n\nStep limits: {', '.join(limits)}. The step stops when it reaches a limit, so finish before that.\n"
-
-
 def parse_output(output_format: str, stdout: str) -> tuple[str | None, Usage]:
     """Parse a harness transcript in the named format.
 
@@ -2098,16 +2043,15 @@ class SessionOutcome:
     budget_exceeded: bool = False
     tool_calls: int = 0
     refusals: list[dict[str, str]] = field(default_factory=list)
-    cut: bool = False
 
     @property
     def failed(self) -> bool:
         """Tell whether the session ended in an error rather than a finish.
 
         Returns:
-            True for a timeout, a non-zero exit, or a reply that the output limit cut.
+            True for a timeout or a non-zero exit.
         """
-        return self.timed_out or self.returncode != 0 or self.cut
+        return self.timed_out or self.returncode != 0
 
 
 @dataclass
@@ -2525,7 +2469,7 @@ def run_session(
                 pointer.write_text(_POINTER_NOTE, encoding="utf-8")
         attempt = len(list(session_dir.glob("prompt-*.md"))) + 1
         prompt_file = session_dir / f"prompt-{attempt}.md"
-        prompt_file.write_text(prompt + step_limits_line(max_cost_usd, timeout_seconds), encoding="utf-8")
+        prompt_file.write_text(prompt, encoding="utf-8")
         exec_commands = proposer.get("exec_commands") or []
         if exec_commands:
             shim_dir = install_exec_shim(session_dir / EXEC_SHIM_DIR, exec_commands, sys.executable)
@@ -2613,7 +2557,6 @@ def run_session(
             budget_exceeded=monitor.budget_exceeded,
             tool_calls=monitor.tool_calls,
             refusals=refusals,
-            cut=reply_cut(output_format, stdout),
         )
     finally:
         if temporary:
@@ -2724,9 +2667,7 @@ def result_document(session_id: str, model: str, outcome: SessionOutcome) -> dic
     is_error = outcome.failed or outcome.text is None
     input_tokens = outcome.usage.get("input_tokens", 0)
     output_tokens = outcome.usage.get("output_tokens", 0)
-    if outcome.cut:
-        result = "The model's reply was cut at its output limit, so it is not a finished answer."
-    elif outcome.text is not None:
+    if outcome.text is not None:
         result = outcome.text
     else:
         result = f"Harness exited with {outcome.returncode}: {failure_detail(outcome)}"
