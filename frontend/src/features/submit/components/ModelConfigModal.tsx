@@ -312,9 +312,17 @@ export function ModelConfigModal({
               onChange={(next) => {
                 // The first pick opens Parameters as they appear.
                 if (!draft.name && next) setParametersOpen(true);
-                // A new model starts at its own default thinking level.
+                // A new model starts at its own default thinking level. None
+                // picks no model, so it keeps no billing source either.
                 setDraft((p) =>
-                  next === p.name ? p : { ...p, name: next, extra: withEffort(p.extra, null) },
+                  next === p.name
+                    ? p
+                    : {
+                        ...p,
+                        name: next,
+                        extra: withEffort(p.extra, null),
+                        ...(!next && { token_source: "managed", byok_provider: undefined }),
+                      },
                 );
               }}
               onSelect={(model, group) =>
@@ -365,7 +373,7 @@ export function ModelConfigModal({
             </div>
           )}
 
-          {remote && !nameOnly && byokModels?.length === 0 && (
+          {remote && mode === "byok" && byokModels?.length === 0 && (
             <p className="rounded-md bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground">
               {msg("billing.mode.byok_hint_remote_empty")}
             </p>

@@ -396,6 +396,25 @@ const KEY_MODEL = {
   byok_provider: "openrouter",
 } as CatalogModel;
 
+void test("a Remote user with no web key who picks a Skynet credits model sees no key hint", async () => {
+  const m = await mountRemoteByok([]);
+  try {
+    await click(dialog().querySelector('button[aria-haspopup="listbox"]')!);
+    const credit = [
+      ...document.querySelectorAll('[role="group"][aria-label="Skynet credits"] [role="option"]'),
+    ].find((o) => o.textContent?.includes("Model A"));
+    assert.ok(credit, "the credits group lists Model A");
+    await click(credit);
+    assert.doesNotMatch(
+      dialog().textContent ?? "",
+      /Your web account has no verified provider key/,
+    );
+  } finally {
+    await m.unmount();
+    cleanRemoteByok();
+  }
+});
+
 void test("the picker lists Skynet credits and My keys, and a pick sets the billing source", async () => {
   const m = await mountRemoteByok([KEY_MODEL]);
   try {
@@ -423,11 +442,10 @@ void test("the picker lists Skynet credits and My keys, and a pick sets the bill
 void test("a None label adds a first row that saves no model", async () => {
   setLocal(false);
   const none = "None: my code calls no model";
-  const m = await mount({ name: "openai/model-a", token_source: "managed" } as ModelConfig, {
-    remote: true,
-    catalogModels: HOSTED,
-    noneLabel: none,
-  });
+  const m = await mount(
+    { name: "openai/model-a", token_source: "byok", byok_provider: "openrouter" } as ModelConfig,
+    { remote: true, catalogModels: HOSTED, noneLabel: none },
+  );
   try {
     await click(dialog().querySelector('button[aria-haspopup="listbox"]')!);
     const first = document.querySelector('[role="option"]');
@@ -437,11 +455,18 @@ void test("a None label adds a first row that saves no model", async () => {
       dialog().querySelector('button[aria-haspopup="listbox"]')?.textContent ?? "",
       /None: my code calls no model/,
     );
+    assert.doesNotMatch(
+      dialog().textContent ?? "",
+      /bills tokens to your key/,
+      "None keeps no billing source",
+    );
     const save = buttonByText("Save")!;
     assert.equal(save.disabled, false, "None is a valid pick");
     await click(save);
     assert.equal(m.saved.length, 1);
     assert.equal(m.saved[0]!.name, "");
+    assert.equal(m.saved[0]!.token_source, "managed");
+    assert.equal(m.saved[0]!.byok_provider, undefined);
   } finally {
     await m.unmount();
   }
