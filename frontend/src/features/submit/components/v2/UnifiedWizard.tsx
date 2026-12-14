@@ -642,7 +642,9 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
 
       <div
         className={pane ? "sticky bottom-0 shrink-0 bg-background" : "shrink-0"}
-        data-toast-clearance
+        // The pane's footer ends above the window's bottom edge, so a corner toast
+        // cannot cover its buttons; lifting the toast there left it floating mid-screen.
+        data-toast-clearance={pane ? undefined : ""}
         inert={readOnly}
       >
         <SubmitNav
