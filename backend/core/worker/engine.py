@@ -77,8 +77,16 @@ from ..constants import (
 )
 from ..exceptions import INFRASTRUCTURE_INTERRUPTION, InfrastructureInterruptionError
 from ..i18n import CANCELLATION_REASON, SAMPLE_DATASETS
+from ..local.cli_catalog import CliProvider
 from ..models import BlackboxRunRequest, ModelConfig, OptimizationStatus
-from ..models.blackbox import BLACKBOX_TARGET_REPO, HOST_CLI_AUTO_KEY, STORED_PAYLOAD_CONTEXT, TARGET_RETIRED
+from ..models.blackbox import (
+    BLACKBOX_LOCAL_HARNESSES,
+    BLACKBOX_TARGET_REPO,
+    CLAUDE_CODE_LOCAL_ONLY,
+    HOST_CLI_AUTO_KEY,
+    STORED_PAYLOAD_CONTEXT,
+    TARGET_RETIRED,
+)
 from ..models.results import TerminalOutcome, result_scores
 from ..notifications import notify_job_completed
 from ..notifications.run_watcher import RunNotificationWatcher
@@ -216,6 +224,23 @@ def _raise_if_cancelled(cancel_event: threading.Event | None, optimization_id: s
     """
     if cancel_event and cancel_event.is_set():
         raise CancellationError(f"Optimization {optimization_id} cancelled by user")
+
+
+def _login_cli(payload: dict[str, Any], *, local_mode: bool) -> CliProvider | None:
+    """Name the CLI whose login the run's proposer and candidate boxes mount (SKY-1217).
+
+    Args:
+        payload: The run's payload.
+        local_mode: Whether the worker runs in the Mac app.
+
+    Returns:
+        The proposer's or the task model's CLI subscription, or ``None`` when
+        the run has none or the worker is hosted.
+    """
+    # Submit accepts a subscription only in local mode; a hosted worker never mounts a login.
+    if not local_mode:
+        return None
+    return (payload.get("proposer") or {}).get("subscription_cli") or payload.get("task_subscription_cli")
 
 
 def _reflection_api_bases(
@@ -811,6 +836,10 @@ class BackgroundWorker:
             # A stored text or agent run loads for its history, but it never runs again (SKY-834).
             if execution_payload.target.kind != BLACKBOX_TARGET_REPO:
                 raise ValueError(TARGET_RETIRED)
+            # A stored payload skips the Mac app check (the guest preflight needs that),
+            # so an old cloud Claude Code run is refused here before any box starts (SKY-1218).
+            if execution_payload.proposer.harness in BLACKBOX_LOCAL_HARNESSES and not settings.local_mode:
+                raise ValueError(CLAUDE_CODE_LOCAL_ONLY)
 
             self._update_owned_job(
                 optimization_id,
@@ -988,6 +1017,7 @@ class BackgroundWorker:
                     image=sandbox_image,
                     provider=payload_dict.get("sandbox_provider"),
                     parent_hosts=(PACKAGE_REGISTRY_HOSTS if is_repo_payload(payload_dict) else ()),
+                    login_cli=_login_cli(payload_dict, local_mode=settings.local_mode),
                 )
                 checkpoint_tracker.update(sandbox_image=sandbox_image)
                 parent_payload = resolve_execution_credentials(

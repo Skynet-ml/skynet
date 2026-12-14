@@ -843,6 +843,30 @@ def test_a_stored_text_or_agent_run_never_runs_again(
     gateway.assert_not_called()
 
 
+def test_a_stored_claude_code_run_never_runs_outside_the_mac_app(
+    worker: BackgroundWorker, store: FakeJobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stored cloud run with the Claude Code proposer fails before any setup (SKY-1218).
+
+    Args:
+        worker: The background worker under test.
+        store: The fake job store.
+        monkeypatch: Pytest fixture for the server mode.
+    """
+    monkeypatch.setattr(engine_module.settings, "local_mode", False)
+    payload = {**_BLACKBOX_PAYLOAD, "proposer": {"harness": "claude_code"}}
+    store.seed_job("claude", payload=payload, payload_overview=_BLACKBOX_OVERVIEW, execution_budget_id="budget")
+    worker.enqueue_job("claude")
+    with (
+        patch("core.worker.engine.notify_job_completed"),
+        patch("core.worker.engine.ModelGateway") as gateway,
+    ):
+        worker._process_job("claude", 0)
+    assert store._jobs["claude"]["status"] == "failed"
+    assert "runs only in the Mac app" in store._jobs["claude"]["message"]
+    gateway.assert_not_called()
+
+
 def test_protected_blackbox_novelty_failure_has_plain_detail(worker: BackgroundWorker, store: FakeJobStore) -> None:
     """Store the domain detail without an HTTP status prefix on legacy jobs."""
     payload = {
@@ -2334,3 +2358,25 @@ def test_a_failing_hardening_pass_does_not_stop_the_worker(worker: BackgroundWor
     store.engine = MagicMock()  # type: ignore[attr-defined]
     with patch.object(engine_module, "process_next_hardening_job", side_effect=RuntimeError("boom")):
         assert worker._run_hardening_job(0) is False
+
+
+@pytest.mark.parametrize(
+    ("payload", "local_mode", "expected"),
+    [
+        ({"proposer": {"subscription_cli": "antigravity"}}, True, "antigravity"),
+        ({"proposer": {}, "task_subscription_cli": "antigravity"}, True, "antigravity"),
+        ({"proposer": None}, True, None),
+        ({"proposer": {"subscription_cli": "antigravity"}, "task_subscription_cli": "antigravity"}, False, None),
+    ],
+)
+def test_the_login_cli_comes_from_the_proposer_or_the_task_model_only_in_the_mac_app(
+    payload: dict[str, Any], local_mode: bool, expected: str | None
+) -> None:
+    """Mount the proposer's or the task model's CLI login in local mode, and never in a hosted worker (SKY-1217).
+
+    Args:
+        payload: The run's payload.
+        local_mode: Whether the worker runs in the Mac app.
+        expected: The CLI whose login the boxes mount.
+    """
+    assert engine_module._login_cli(payload, local_mode=local_mode) == expected

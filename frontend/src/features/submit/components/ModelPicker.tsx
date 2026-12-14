@@ -46,12 +46,16 @@ import type {
   ModelDataPolicy,
 } from "@/shared/types/api";
 
-/** A picker group: models paid with Skynet credits, or models the user's own keys serve. */
-export type ModelPickerGroup = "credits" | "byok";
+/**
+ * A picker group: models paid with Skynet credits, models the user's own keys
+ * serve, or the user's own CLI subscriptions in the Mac app (SKY-1217).
+ */
+export type ModelPickerGroup = "credits" | "byok" | "subscriptions";
 
 const GROUP_LABEL_KEYS: Record<ModelPickerGroup, MessageKey> = {
   credits: "agent.model_menu.group_credits",
   byok: "submit.modelpicker.group_byok",
+  subscriptions: "agent.model_menu.group_subscriptions",
 };
 
 interface ModelPickerProps {
@@ -79,6 +83,8 @@ interface ModelPickerProps {
    */
   byokCatalog?: ModelCatalogResponse | null;
   byokProviders?: string[];
+  /** The My subscriptions group: the signed-in CLI subscriptions; undefined hides it. */
+  subscriptionModels?: CatalogModel[];
   /** A first row that picks no model; the trigger shows it when the value is empty. */
   noneLabel?: string;
 }
@@ -415,6 +421,7 @@ export function ModelPicker({
   creditModels,
   byokCatalog,
   byokProviders,
+  subscriptionModels,
   noneLabel,
 }: ModelPickerProps) {
   const [open, setOpen] = React.useState(false);
@@ -480,8 +487,9 @@ export function ModelPicker({
     return [
       { group: "credits" as const, models: scoped(credits) },
       { group: "byok" as const, models: scoped(byok) },
+      { group: "subscriptions" as const, models: scoped(subscriptionModels ?? []) },
     ];
-  }, [creditModels, catalog, byokCatalog, byokProviderSet, providerFilter]);
+  }, [creditModels, catalog, byokCatalog, byokProviderSet, providerFilter, subscriptionModels]);
 
   const [ranking, setRanking] = React.useState<ModelRanking>("best_value");
   const prefersReduced = useReducedMotion();

@@ -158,7 +158,13 @@ _STEP_OWNED_ENV = frozenset(
 )
 
 
-def build_launch(spec: HarnessSpec, model: str, gateway: GatewayConfig, effort: str | None) -> HarnessLaunch:
+def build_launch(
+    spec: HarnessSpec,
+    model: str,
+    gateway: GatewayConfig,
+    effort: str | None,
+    subscription_cli: str | None = None,
+) -> HarnessLaunch:
     """Build one harness launch for a proposer step.
 
     Args:
@@ -167,11 +173,21 @@ def build_launch(spec: HarnessSpec, model: str, gateway: GatewayConfig, effort: 
             which the harness config selects and the box's model proxy checks.
         gateway: The gateway URL and key that the launch config names.
         effort: The run's reasoning effort, or ``None`` for the harness default.
+        subscription_cli: The proposer's CLI subscription, or ``None``. With ``codex``, the codex launch uses the
+            box's login copy of the ChatGPT subscription instead of the gateway (SKY-1218).
 
     Returns:
         The launch, with ``spec.protected_env`` on top of its env.
+
+    Raises:
+        ValueError: When ``subscription_cli`` is ``codex`` and the harness is not codex.
     """
-    launch = spec.launch(model, gateway, reasoning_effort=effort)
+    if subscription_cli == "codex":
+        if spec.id != BLACKBOX_HARNESS_CODEX:
+            raise ValueError(f"The codex subscription needs the codex harness, not {spec.id}.")
+        launch = spec.launch(model, gateway, reasoning_effort=effort, subscription=True)
+    else:
+        launch = spec.launch(model, gateway, reasoning_effort=effort)
     return HarnessLaunch(
         instructions_file=launch.instructions_file,
         run_command=launch.run_command,
@@ -258,7 +274,13 @@ def _env_value(value: str, gateway: GatewayConfig) -> str:
     return f'"{value}"'
 
 
-def harness_entry(spec: HarnessSpec, model: str, gateway: GatewayConfig, effort: str | None) -> str:
+def harness_entry(
+    spec: HarnessSpec,
+    model: str,
+    gateway: GatewayConfig,
+    effort: str | None,
+    subscription_cli: str | None = None,
+) -> str:
     """Turn a registered harness into the shell entry of one proposer step (SKY-1090).
 
     ``loop_tools.FileProposer`` runs the entry as one committed ``run_command`` step in the repository root.
@@ -280,6 +302,7 @@ def harness_entry(spec: HarnessSpec, model: str, gateway: GatewayConfig, effort:
         model: The model id.
         gateway: The gateway URL and key that the launch names. Only the URL can appear in the script.
         effort: The run's reasoning effort, or ``None`` for the harness default.
+        subscription_cli: The proposer's CLI subscription, or ``None``; see :func:`build_launch`.
 
     Returns:
         The shell script.
@@ -287,7 +310,7 @@ def harness_entry(spec: HarnessSpec, model: str, gateway: GatewayConfig, effort:
     Raises:
         ValueError: When the gateway key would appear in the script, or a launch file path leaves the folder.
     """
-    launch = build_launch(spec, model, gateway, effort)
+    launch = build_launch(spec, model, gateway, effort, subscription_cli)
     lines = [
         f': "${{{ENV_HARNESS_DIR}:?the proposer step must set {ENV_HARNESS_DIR}}}"',
         f'export {ENV_GATEWAY_URL}="${{{ENV_GATEWAY_URL}:-{_escape(gateway.url)}}}"',

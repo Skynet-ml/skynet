@@ -41,7 +41,7 @@ function backendLevels(source: string, name: string): string[] | null {
   return keys.length ? keys : [...block.matchAll(/"(\w+)"/g)].map((m) => m[1]!);
 }
 
-test("the picker offers every harness the backend accepts, in its order, minus custom", () => {
+test("the picker offers every harness the backend accepts, in its order, minus custom and the subscription one", () => {
   const models = read("backend/core/models/blackbox.py");
   const ids = Object.fromEntries(
     [...models.matchAll(/^(BLACKBOX_HARNESS_\w+) = "(\w+)"$/gm)].map((m) => [m[1], m[2]]),
@@ -52,7 +52,7 @@ test("the picker offers every harness the backend accepts, in its order, minus c
   );
   assert.deepEqual(
     BLACKBOX_HARNESSES,
-    order.filter((id) => id !== "custom"),
+    order.filter((id) => id !== "custom" && id !== "antigravity_cli"),
   );
 });
 
@@ -95,7 +95,7 @@ test("the default harness shows only when no host CLI or repository command repl
 test("every harness has a label in the base and English catalogs", () => {
   for (const locale of ["he", "en"]) {
     const catalog = JSON.parse(read(`i18n/locales/ui/${locale}.json`));
-    for (const harness of [...BLACKBOX_HARNESSES, "custom"]) {
+    for (const harness of [...BLACKBOX_HARNESSES, "custom", "antigravity_cli", "claude_code"]) {
       const label = catalog[`submit.blackbox.start.harness.${harness}`];
       assert.ok(typeof label === "string" && label.trim(), `${locale}: ${harness}`);
     }
@@ -103,7 +103,9 @@ test("every harness has a label in the base and English catalogs", () => {
 });
 
 test("a stored run's retired harness shows its raw id; a known one shows its label", () => {
-  assert.equal(harnessLabel("claude_code"), "claude_code");
+  assert.equal(harnessLabel("retired_agent"), "retired_agent");
+  assert.equal(harnessLabel("claude_code"), "msg:submit.blackbox.start.harness.claude_code");
+  assert.equal(harnessLabel("antigravity_cli"), "msg:submit.blackbox.start.harness.antigravity_cli");
   assert.equal(harnessLabel("hermes"), "msg:submit.blackbox.start.harness.hermes");
   assert.equal(harnessLabel("custom"), "msg:submit.blackbox.start.harness.custom");
 });
@@ -127,6 +129,8 @@ test("a harness change drops only an effort the new harness refuses", () => {
   assert.equal(keepHarnessEffort(max, "codex"), max);
   // OpenCode declares no levels, so the backend takes every one.
   assert.equal(keepHarnessEffort(max, "opencode"), max);
+  // Claude Code takes no level, so a Claude subscription run keeps its default.
+  assert.deepEqual(keepHarnessEffort(max, "claude_code"), { name: "m", extra: undefined });
   const withKey = { name: "m", extra: { reasoning_effort: "none", economy_mode: true } };
   assert.deepEqual(keepHarnessEffort(withKey, "antigravity_sdk"), {
     name: "m",

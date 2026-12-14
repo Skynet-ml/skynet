@@ -48,6 +48,8 @@ DROPPED_LITERALS = (
     "OPENROUTER_API_KEY",
     "SKYNET_RANDOM_JUNK_7F3A",
     "FACTORY_EXTRA_CA_CERTS",
+    # A host token would sign claude in without the claude.ai login that the probe checks (SKY-1218).
+    "CLAUDE_CODE_OAUTH_TOKEN",
 )
 # The allow-list, written out, so a change to it fails here.
 KEPT_LITERALS = (
@@ -60,7 +62,6 @@ KEPT_LITERALS = (
     "LANG",
     "TERM",
     "TZ",
-    "CLAUDE_CODE_OAUTH_TOKEN",
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "HTTP_PROXY",
@@ -233,8 +234,9 @@ def test_every_cli_gets_only_the_allow_listed_environment(tmp_path: Path, cli: s
     }
     with isolated_cli(cli, base_env=base) as isolation:  # type: ignore[arg-type]
         assert set(isolation.env) == set(KEPT_LITERALS)
-        for name in ("CLAUDE_CODE_OAUTH_TOKEN", "PATH", "USER", "HTTPS_PROXY", "no_proxy", "SSL_CERT_FILE"):
+        for name in ("PATH", "USER", "HTTPS_PROXY", "no_proxy", "SSL_CERT_FILE"):
             assert isolation.env[name] == f"kept-{name}"
+        assert "CLAUDE_CODE_OAUTH_TOKEN" not in isolation.env
 
 
 def test_antigravity_gets_a_private_home_and_strict_settings(tmp_path: Path) -> None:

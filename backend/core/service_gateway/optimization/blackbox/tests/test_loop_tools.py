@@ -23,6 +23,7 @@ import pytest
 
 from core.billing.model_gateway import MCP_RELAY_ROUTE_KEY
 from core.exceptions import ServiceError
+from core.models import blackbox as blackbox_models
 from core.models.blackbox import (
     BLACKBOX_ENGINE_BEST_OF_N,
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
@@ -887,6 +888,46 @@ def test_ctx_propose_runs_the_pi_harness_as_one_step_and_returns_the_tree_withou
     assert f'export APP_HARNESS_DIR="$PWD/{loop_tools.PROPOSE_LAB}/harness"' in steps[0]
     assert "managed-key" not in steps[0]
     assert commands.calls[-1][0] == f"rm -rf -- {loop_tools.PROPOSE_LAB}"
+
+
+@pytest.mark.parametrize(
+    ("cli", "launch"),
+    [
+        (None, "--mode json"),
+        ("antigravity", "agy "),
+        ("claude", "claude "),
+        ("codex", "/home/user/.local/bin/codex exec"),
+    ],
+)
+def test_ctx_propose_gives_a_subscription_step_no_gateway_key(
+    monkeypatch: pytest.MonkeyPatch, cli: str | None, launch: str
+) -> None:
+    """A subscription step uses the box's login copy, so it gets no gateway key; a routed step gets the key (SKY-1218).
+
+    Args:
+        monkeypatch: Pytest fixture for the Mac app mode that claude_code needs.
+        cli: The proposer's subscription, or ``None`` for the routed Pi proposer.
+        launch: Text that only the expected launch puts in the step.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    commands = _Commands()
+    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route={})
+    ctx.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": cli})
+
+    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
+
+    steps = [(command, env) for command, env in commands.envs if "APP_HARNESS_DIR" in command]
+    assert len(steps) == 1
+    command, env = steps[0]
+    assert launch in command
+    assert "managed-key" not in command
+    if cli is None:
+        assert env == {"ASCENT_MODEL_KEY": "managed-key", "ASCENT_MODEL": "openrouter/m"}
+    else:
+        # The shared launch-file filler still reads ASCENT_MODEL_KEY, so the step must get no such variable.
+        assert env is None
+        assert "OPENAI_API_KEY=" not in command
+        assert "CLAUDE_CODE_OAUTH_TOKEN=" not in command
 
 
 def test_ctx_propose_gives_back_the_parent_when_the_step_fails() -> None:

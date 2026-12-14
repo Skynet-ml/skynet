@@ -3,6 +3,8 @@ import type { BlackboxHarness, BlackboxProposer, ModelConfig } from "@/shared/ty
 
 // The backend's BLACKBOX_HARNESSES in the same order, minus "custom": the
 // wizard only offers the built-in harnesses, though the API still accepts it.
+// It also leaves out "antigravity_cli": a subscription pick in the host CLI
+// menu sets that harness (SKY-1217).
 export const BLACKBOX_HARNESSES: readonly BlackboxHarness[] = [
   "pi",
   "codex",
@@ -70,6 +72,8 @@ const HARNESS_EFFORTS: Partial<Record<BlackboxHarness, readonly string[]>> = {
   cline: ["none", "low", "medium", "high", "xhigh"],
   kimi_code: ["low", "medium", "high", "xhigh", "max"],
   code_puppy: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+  // claude_code takes no effort level (SKY-1218), so a Claude subscription pick drops it.
+  claude_code: [],
 };
 
 /** The effort levels a harness accepts; `null` when it accepts every level. */
@@ -101,10 +105,16 @@ export function keepHarnessEffort(config: ModelConfig, harness: BlackboxHarness)
   return { ...config, extra: Object.keys(extra).length ? extra : undefined };
 }
 
-// Stored runs may name a harness Skynet no longer offers (claude_code); those
-// show their raw id instead of a catalog label.
+// The harnesses that only a subscription pick sets; the picker leaves them out,
+// but they have catalog labels (SKY-1217, SKY-1218).
+const SUBSCRIPTION_ONLY_HARNESSES: readonly string[] = ["antigravity_cli", "claude_code"];
+
+// Stored runs may name a harness Skynet no longer offers; those show their raw
+// id instead of a catalog label.
 export function harnessLabel(harness: string): string {
-  return harness === "custom" || BLACKBOX_HARNESSES.includes(harness as BlackboxHarness)
+  return harness === "custom" ||
+    SUBSCRIPTION_ONLY_HARNESSES.includes(harness) ||
+    BLACKBOX_HARNESSES.includes(harness as BlackboxHarness)
     ? msg(`submit.blackbox.start.harness.${harness as BlackboxHarness}`)
     : harness;
 }
