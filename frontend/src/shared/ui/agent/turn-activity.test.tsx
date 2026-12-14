@@ -765,3 +765,47 @@ void it("shows an earlier turn's finished segment as a row", async () => {
   assert.ok(before(readA, readB), "the earlier turn comes first");
   await unmount();
 });
+
+// SKY-1206: a wizard screen's turn joins the live block of the screen before
+// it, and ``streaming`` stays true across the join. The earlier turn's start
+// must not stay on the clock, or the live time counts that turn twice.
+void it("counts an earlier turn once when the next turn joins the live block", async () => {
+  const realNow = Date.now;
+  Date.now = () => 40_000;
+  // The test loads no catalog; this one key shows the time.
+  Object.assign(window, { __APP_MESSAGES__: { "shared.agent.working_for": "working_for {duration}" } });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const timed = (id: string, startedAt: number, endedAt: number): Props["steps"][number] => ({
+    call: { ...call(id), startedAt, endedAt },
+    isRetry: false,
+    index: 0,
+  });
+  const first = { thinking: [], steps: [timed("read-a", 1_000, 11_000)], answer: null };
+  const second = timed("read-b", 20_000, 30_000);
+  const render = (earlier: Props["earlier"], steps: Props["steps"]) =>
+    act(async () => {
+      root.render(
+        <TurnActivity
+          thinking={[]}
+          streaming
+          steps={steps}
+          earlier={earlier}
+          renderStep={(c) => <span data-step={c.id}>{c.id}</span>}
+        />,
+      );
+    });
+  try {
+    // 10s for the first screen's turn, and 20s so far for the second.
+    await render([first], [second]);
+    assert.match(turnRow(host, "working_for").textContent ?? "", /30s/, host.innerHTML);
+    // The second turn ends and the third screen's turn joins the block.
+    await render([first, { thinking: [], steps: [second], answer: null }], []);
+    assert.match(turnRow(host, "working_for").textContent ?? "", /20s/, host.innerHTML);
+  } finally {
+    await act(async () => root.unmount());
+    Date.now = realNow;
+    Object.assign(window, { __APP_MESSAGES__: {} });
+  }
+});

@@ -954,13 +954,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // the wizard still holds while pricing loads keeps its mark: it may land
   // after the turn ends.
   const moveHeld = wizardCtx?.moveHeld ?? false;
-  // A setup pass that moves across screens runs one turn per screen. The
-  // chat shows it as one working turn, so it does not end and open again.
-  const turnFollows = setupTurnFollows({
-    kickoff: kickoffScreen,
-    moveHeld,
-  });
-  const shownStreaming = streaming || turnFollows;
   React.useEffect(() => {
     if (activeBusy || moveHeld || !paneMoveRef.current) return;
     paneMoveRef.current = null;
@@ -976,6 +969,20 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const cloned = searchParams.has("clone");
   const userSpoke = agent.messages.some((m) => m.role === "user" && !m.hidden);
   const backgroundBusy = agent.backgroundBusyCount > 0;
+  // A setup pass that moves across screens runs one turn per screen. The
+  // chat shows it as one working turn, so it does not end and open again.
+  // A kickoff counts only when the effect below can send it once the turn ends.
+  const turnFollows = setupTurnFollows({
+    kickoff: kickoffScreen,
+    kickoffReady:
+      kickoffScreen === framedScreen &&
+      !(cloned && !userSpoke) &&
+      panelDock !== null &&
+      !backgroundBusy &&
+      !compacting,
+    moveHeld,
+  });
+  const shownStreaming = streaming || turnFollows;
   React.useEffect(() => {
     if (kickoffScreen === null) return;
     if (kickoffScreen !== framedScreen || (cloned && !userSpoke)) {
