@@ -558,3 +558,18 @@ void test("a model in both groups is selected only in its billing source, and th
     cleanRemoteByok();
   }
 });
+
+void test("in the Mac app with no saved key, the dialog shows the Manage keys button", async () => {
+  setLocal(true);
+  invalidateByokModelCatalog();
+  const m = await mount({ name: "", token_source: "managed" } as ModelConfig);
+  try {
+    assert.ok(
+      dialog().querySelector('button[aria-label="Manage keys"]'),
+      "the user can reach the key settings",
+    );
+  } finally {
+    await m.unmount();
+    invalidateByokModelCatalog();
+  }
+});

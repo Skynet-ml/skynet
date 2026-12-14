@@ -160,6 +160,14 @@ export function ModelConfigModal({
     };
   }, [open, nameOnly, remote, byokProviderKey]);
   const detectionModels = mode === "byok" ? (byokModels ?? undefined) : catalogModels;
+  // The Mac lists no Skynet credits, so with no usable key its picker is empty
+  // and only the Manage keys button leads on.
+  const localKeysEmpty =
+    localMode &&
+    byokModels !== null &&
+    !byokModels.some((m) =>
+      byokProviders.includes(litellmProviderForByok(m.byok_provider ?? m.provider)),
+    );
 
   // Sync draft when config changes externally (e.g. opening with different model)
   React.useEffect(() => {
@@ -348,7 +356,7 @@ export function ModelConfigModal({
             />
           </div>
 
-          {mode === "byok" && (
+          {(mode === "byok" || localKeysEmpty) && (
             <div className="flex items-center gap-2 rounded-md bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground">
               <span className="min-w-0 flex-1">{msg("billing.mode.byok_hint")}</span>
               {/* The Mac app cannot manage the web account's keys. */}
