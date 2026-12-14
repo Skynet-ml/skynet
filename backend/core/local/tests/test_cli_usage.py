@@ -194,7 +194,7 @@ def test_sums_calls_tokens_failures_and_runs_per_window(engine, state_dir) -> No
             session,
             second,
             {
-                "source": "host_agent",
+                "source": "proposer",
                 "cli": "claude",
                 "status": "ok",
                 "usage": {"prompt_tokens": 7, "completion_tokens": 3},
@@ -232,9 +232,9 @@ def test_proposer_error_and_dispatcher_failure_count_as_failed(engine, state_dir
     """A proposer turn with status ``error`` and a dispatcher 502 are both failed calls."""
     with Session(engine) as session:
         budget = _budget(session)
-        _call(session, budget, {"source": "host_agent", "cli": "codex", "status": "error"}, timedelta(hours=1))
+        _call(session, budget, {"source": "proposer", "cli": "codex", "status": "error"}, timedelta(hours=1))
         _call(session, budget, {"provider": "subscription", "cli": "codex", "status": 502}, timedelta(hours=1))
-        _call(session, budget, {"source": "host_agent", "cli": "codex", "status": "ok"}, timedelta(hours=1))
+        _call(session, budget, {"source": "proposer", "cli": "codex", "status": "ok"}, timedelta(hours=1))
         session.commit()
     window = _by_cli(local_cli_usage(engine, state_dir, _USER, now=_NOW))["codex"]["windows"]["5h"]
     assert (window["calls"], window["failed_calls"]) == (3, 2)

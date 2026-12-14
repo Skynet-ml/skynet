@@ -305,10 +305,8 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     setState({ ...base, kind: "starting", step: name, timeline });
   };
   const ctx = runtimeCtx as RuntimeCtx;
+  // The CLIs run only in helper and run VMs from their login folders (SKY-1219), so no host CLI path goes to the backend.
   const binEnv: Record<string, string> = { APP_LOCAL_SANDBOX_PROVIDER: "apple_container", APP_CONTAINER_BIN: ctx.bin };
-  for (const cli of base.clis) {
-    if (cli.path && cli.versionOk) binEnv[`APP_${cli.id.toUpperCase()}_BIN`] = cli.path;
-  }
 
   step("secrets");
   const { secrets, created, replacedLegacy } = loadOrCreateSecrets(dataDir);

@@ -60,11 +60,11 @@ from typing import Any
 from ..config import Settings
 from ..sandbox import sync_bridge
 from ..sandbox.capabilities import SandboxSpecError
+from ..sandbox.environment import ExecResult
 from ..sandbox.errors import SandboxError
 from ..sandbox.providers.apple_container import AppleContainerEnvironment
 from ..sandbox.resources import HostMount, SandboxSpec
 from .cli_catalog import CliProvider
-from .cli_quota import clear_quota_cache
 
 logger = logging.getLogger(__name__)
 
@@ -187,10 +187,19 @@ _locks: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = {}
 _refresh_failed_at: dict[str, float] = {}
 _logins: dict[str, dict[str, Any]] = {}
 _refresher: asyncio.Task[None] | None = None
+# Called after each change to a master login. ``cli_quota`` adds its cache clear here,
+# so it can import this module for its helper VM reads without an import cycle.
+login_change_listeners: list[Callable[[], None]] = []
 
 
 class LoginFolderError(Exception):
     """Raise when a login folder action cannot run, or a run must sign in again."""
+
+
+def _login_changed() -> None:
+    """Tell each listener in ``login_change_listeners`` that a master login changed."""
+    for listener in login_change_listeners:
+        listener()
 
 
 def _lock(cli: CliProvider) -> asyncio.Lock:
@@ -518,6 +527,37 @@ async def _run_once(
     Raises:
         LoginFolderError: The VM cannot start, or ``_helper`` cannot build it.
     """
+    # Output can hold account details; only the exit code leaves this function.
+    result = await _exec_once(cli, settings, home, hosts, command, seconds)
+    return result is not None and result.ok
+
+
+async def _exec_once(
+    cli: CliProvider,
+    settings: Settings,
+    home: Path,
+    hosts: tuple[str, ...],
+    command: str,
+    seconds: float,
+    env: dict[str, str] | None = None,
+) -> ExecResult | None:
+    """Run one command as root in a new helper VM, then remove the VM. The caller holds the vendor lock.
+
+    Args:
+        cli: The vendor CLI.
+        settings: Settings with the Apple container image and CLI.
+        home: The host folder to mount as the CLI's home.
+        hosts: The hosts that egress may reach.
+        command: The shell command.
+        seconds: The command's time limit.
+        env: Extra environment for the command. The provider sends it on stdin, never in a command line.
+
+    Returns:
+        The command's result, or ``None`` when the command could not run in the VM.
+
+    Raises:
+        LoginFolderError: The VM cannot start, or ``_helper`` cannot build it.
+    """
     environment = _helper(cli, settings, home, hosts, seconds)
     try:
         await environment.start()
@@ -528,14 +568,12 @@ async def _run_once(
             raise LoginFolderError(f"The {cli} helper VM did not start.") from error
         raise
     try:
-        # Output can hold account details; only the exit code leaves the VM.
-        result = await environment.exec(command, cwd=GUEST_HOME, timeout_sec=seconds, sudo=True)
+        return await environment.exec(command, cwd=GUEST_HOME, env=env, timeout_sec=seconds, sudo=True)
     except SandboxError:
         logger.warning("The %s helper VM command failed to run.", cli)
-        return False
+        return None
     finally:
         await environment.stop()
-    return result.ok
 
 
 async def _signed_in(cli: CliProvider, settings: Settings) -> bool:
@@ -605,6 +643,91 @@ def login_state(cli: CliProvider, settings: Settings) -> dict[str, str]:
         return sync_bridge.run(_login_state, cli, settings)
     except LoginFolderError:
         return {"status": "error"}
+
+
+async def _read_with_login(
+    cli: CliProvider, settings: Settings, command: str, seconds: float, env: dict[str, str] | None
+) -> ExecResult | None:
+    """Run a read command on the master login; see ``read_with_login``.
+
+    Args:
+        cli: The vendor CLI.
+        settings: Settings with the image and state folder.
+        command: The shell command.
+        seconds: The command's time limit.
+        env: Extra environment for the command.
+
+    Returns:
+        The command's result, or ``None`` when it could not run or another action holds the master.
+
+    Raises:
+        LoginFolderError: There is no Claude token, or the helper VM cannot start.
+    """
+    lock = _lock(cli)
+    if lock.locked():
+        # A sign-in holds the lock for up to 10 minutes; the usage bars must not wait for it.
+        return None
+    async with lock:
+        home = master_dir(cli, settings)
+        extra = dict(env or {})
+        if cli == "claude":
+            # The same static token a run VM gets; Claude Code never refreshes it.
+            extra["CLAUDE_CODE_OAUTH_TOKEN"] = _claude_token(home)
+        return await _exec_once(cli, settings, home, VENDORS[cli].login_hosts, command, seconds, extra)
+
+
+def read_with_login(
+    cli: CliProvider, settings: Settings, command: str, *, seconds: float, env: dict[str, str] | None = None
+) -> ExecResult | None:
+    """Run one read command on the CLI's master login in a helper VM that reaches only the sign-in hosts.
+
+    The Settings usage bars use it, so no host CLI runs (SKY-1219). The VM
+    mounts the master, so the CLI can refresh its own login there under the
+    vendor lock. Claude Code gets its setup-token only as an environment
+    variable that the provider sends on stdin. The caller must not log the output.
+
+    Args:
+        cli: The vendor CLI.
+        settings: Settings with the image and state folder.
+        command: The shell command.
+        seconds: The command's time limit.
+        env: Extra environment for the command, sent on stdin.
+
+    Returns:
+        The command's result, or ``None`` when the CLI is not in its login
+        folder or the command could not run.
+
+    Raises:
+        LoginFolderError: Claude Code has no token, so the user must sign in again.
+    """
+    if not uses_login_folder(cli, settings):
+        return None
+    if cli == "claude" and _claude_token_time(master_dir(cli, settings)) is None:
+        raise LoginFolderError("Sign in to Claude Code again: its login folder has no token.")
+    try:
+        return sync_bridge.run(_read_with_login, cli, settings, command, seconds, env)
+    except LoginFolderError:
+        logger.warning("The %s read in its helper VM did not run.", cli)
+        return None
+
+
+def read_login_file(cli: CliProvider, settings: Settings, relative: str) -> str | None:
+    """Read one text file in the CLI's master login folder, following no symlink.
+
+    Args:
+        cli: The vendor CLI.
+        settings: Settings with the state folder.
+        relative: A ``/``-separated path under the master folder.
+
+    Returns:
+        The file text, or ``None`` when the CLI is not in its login folder or the file cannot be read.
+    """
+    if not uses_login_folder(cli, settings):
+        return None
+    try:
+        return _read_in(master_dir(cli, settings), relative)
+    except (OSError, LoginFolderError):
+        return None
 
 
 async def _install(cli: CliProvider, settings: Settings) -> dict[str, str]:
@@ -713,7 +836,7 @@ async def _login_session(cli: CliProvider, settings: Settings, state: dict[str, 
     finally:
         state["output"] = ""
         state["found"].set()
-        clear_quota_cache()
+        _login_changed()
 
 
 def _login_command(cli: CliProvider) -> str:
@@ -914,7 +1037,7 @@ async def _sign_out(cli: CliProvider, settings: Settings) -> dict[str, str]:
                 )
             signed_in = await _signed_in(cli, settings)
     finally:
-        clear_quota_cache()
+        _login_changed()
     return {"status": "error" if signed_in else "signed_out"}
 
 
@@ -954,7 +1077,7 @@ async def _delete_folder(cli: CliProvider, settings: Settings) -> None:
     await _stop_login(cli)
     async with _lock(cli):
         shutil.rmtree(master_dir(cli, settings))
-    clear_quota_cache()
+    _login_changed()
 
 
 def delete_login_folder(cli: CliProvider, settings: Settings) -> dict[str, str]:
@@ -1178,7 +1301,7 @@ async def refresh_if_due(
     else:
         _refresh_failed_at[cli] = current
         logger.warning("The %s login refresh did not renew the token.", cli)
-    clear_quota_cache()
+    _login_changed()
     return renewed
 
 
