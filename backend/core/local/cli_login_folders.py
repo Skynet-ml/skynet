@@ -5,11 +5,12 @@ Each vendor CLI (Claude Code, Codex, Antigravity) gets one master folder,
 folder: the installer puts the CLI in ``.local/bin`` and the CLI keeps its
 login there. Install, sign-in, sign-out, the state check and the Codex
 refresh each run in a short-lived Apple container VM ("helper VM") that
-mounts the master folder at ``/home/user`` through virtiofs. Claude is the
-exception for the state check and sign-out: they run on the host, which
-reads only the token file's metadata and deletes the token files. Its egress is an
-allowlist of the vendor's hosts on port 443. The host never copies host
-credentials or Keychain items into a VM, and never logs a token.
+mounts the master folder at ``/home/user`` through virtiofs. A helper VM's
+egress is an allowlist of the vendor's hosts on port 443; the state-check
+VM has no network. Claude is the exception for the state check and
+sign-out: they run on the host, which checks only the token file's metadata
+and deletes the token files. The host never copies host credentials or
+Keychain items into a VM, and never logs a token.
 
 The rule for every CLI is "static credential in, nothing comes back". No run
 VM mounts the master: ``run_copy`` copies it into a per-sandbox folder (0700)
@@ -106,8 +107,8 @@ _ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\
 _URL = re.compile(r"https://[^\s\"'<>\x1b]+")
 _DEVICE_CODE = re.compile(r"\b[A-Z0-9]{4}-[A-Z0-9]{4,5}\b")
 _CLAUDE_TOKEN_PATTERN = "sk-ant-[A-Za-z0-9_-]{20,}"
-# The token line never reaches the host: the VM masks it in the stream and keeps
-# it only in a 0600 file, written whole and then renamed.
+# The token line never reaches the output stream that the host reads: the VM masks
+# it there and keeps it only in a 0600 file in the master, written whole and then renamed.
 _CLAUDE_TOKEN_STEP = (
     "token=$(sed -E 's/\\x1b\\[[0-9;?]*[A-Za-z]//g' ~/.skynet/setup.log"
     f" | grep -oE '{_CLAUDE_TOKEN_PATTERN}' | tail -n 1); rm -f ~/.skynet/setup.log;"
@@ -134,8 +135,8 @@ class _Vendor:
     refresh: str
 
 
-# Sign-in hosts are the vendors' OAuth and API hosts; the manual Mac check in
-# the PR confirms them. ``status`` exits 0 only when the CLI is signed in.
+# Sign-in hosts are the vendors' OAuth and API hosts. They are best guesses until a
+# manual Mac sign-in confirms them. ``status`` exits 0 only when the CLI is signed in.
 VENDORS: dict[CliProvider, _Vendor] = {
     "claude": _Vendor(
         binary="claude",
@@ -195,7 +196,7 @@ _refresher: asyncio.Task[None] | None = None
 
 
 class LoginFolderError(Exception):
-    """Raise when a helper VM cannot start or the Mac app has no Apple container image."""
+    """Raise when a login folder action cannot run, or a run must sign in again."""
 
 
 def _lock(cli: CliProvider) -> asyncio.Lock:
@@ -268,7 +269,7 @@ def uses_login_folder(cli: CliProvider, settings: Settings) -> bool:
         settings: Settings with the provider and state folder.
 
     Returns:
-        Whether the helper VM path applies.
+        Whether the login folder path applies.
     """
     if settings.local_sandbox_provider != "apple_container" or not settings.local_state_dir or cli not in VENDORS:
         return False
@@ -544,7 +545,10 @@ async def _run_once(
 
 
 async def _signed_in(cli: CliProvider, settings: Settings) -> bool:
-    """Run the CLI's status command in a helper VM with no network. The caller holds the lock.
+    """Check the CLI's login in its master folder. The caller holds the lock.
+
+    For Claude Code, the host checks the token file. Other CLIs run their
+    status command in a helper VM with no network.
 
     Args:
         cli: The vendor CLI.
@@ -594,7 +598,8 @@ def login_state(cli: CliProvider, settings: Settings) -> dict[str, str]:
 
     Returns:
         ``{status}``: ``not_installed``, ``signed_out``, ``signed_in``,
-        ``signing_in`` while a sign-in runs, or ``error`` when no helper VM starts.
+        ``signing_in`` while a sign-in runs, or ``error`` when the check cannot run,
+        for example when no helper VM starts.
         A Claude Code login also has ``expires_at``, an ISO time about one year
         after the sign-in.
     """
@@ -915,7 +920,10 @@ async def _sign_out(cli: CliProvider, settings: Settings) -> dict[str, str]:
 
 
 def sign_out(cli: CliProvider, settings: Settings) -> dict[str, str]:
-    """Sign the CLI out in a helper VM on its master folder, and stop a running sign-in.
+    """Sign the CLI out of its master folder, and stop a running sign-in.
+
+    For Claude Code, the host deletes the token files. Other CLIs run their
+    sign-out command in a helper VM that reaches only the vendor's sign-in hosts.
 
     Args:
         cli: The vendor CLI.
@@ -1171,7 +1179,7 @@ async def refresh_if_due(
 
 
 async def _refresh_loop(settings: Settings) -> None:
-    """Check every vendor's master on a fixed interval and refresh the ones that are due.
+    """Check each master in ``REFRESHED_CLIS`` (only Codex) on a fixed interval, and refresh it when due.
 
     Args:
         settings: Settings with the image and state folder.

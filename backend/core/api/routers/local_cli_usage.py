@@ -10,11 +10,12 @@ resets of that CLI when the user asks for it. Only Codex has one; the other
 CLIs answer ``unsupported``. It changes nothing in Skynet.
 
 ``GET /local/cli-usage/{cli}/login-folder`` reports whether the CLI is
-installed in its Mac login folder and signed in there.
-``POST /local/cli-usage/{cli}/install`` installs it into that folder, and
-``POST /local/cli-usage/{cli}/login/code`` sends the code from the vendor's
-sign-in page to the running sign-in. All three use a helper VM (SKY-1215), with one exception: the Claude
-state check runs on the host and reads only the token file's metadata.
+installed in its Mac login folder and signed in there. A helper VM with no
+network checks the login; for Claude, the host checks only the token file's
+metadata. ``POST /local/cli-usage/{cli}/install`` installs the CLI into that
+folder in a helper VM, and ``POST /local/cli-usage/{cli}/login/code`` sends
+the code from the vendor's sign-in page to the helper VM of the running
+sign-in (SKY-1215).
 """
 
 from __future__ import annotations
