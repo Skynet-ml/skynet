@@ -112,6 +112,9 @@ class ModelConfig(BaseModel):
     max_tokens: int | None = Field(default=None, ge=1)
     extra: dict[str, Any] = Field(default_factory=dict)
     provider_routing: ProviderRouting | None = None
+    # A CLI subscription on the user's Mac that runs this model in each candidate box, instead of a key (SKY-1217).
+    # Local mode only; ``name`` then only labels the choice.
+    subscription_cli: Literal["antigravity"] | None = None
 
     @field_validator("name")
     @classmethod

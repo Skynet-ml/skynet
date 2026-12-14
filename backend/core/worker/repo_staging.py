@@ -590,6 +590,8 @@ def stage_repository(
             "install_command": None,
             # Only a filled-in host CLI reaches here, and it would replace the file's command.
             "host_cli": None,
+            # The file's command replaces the subscription harness too, so its boxes get no login (SKY-1217).
+            "subscription_cli": None,
         }
         result["proposer"].pop(HOST_CLI_AUTO_KEY, None)
     elif (result.get("proposer") or {}).get(HOST_CLI_AUTO_KEY):
@@ -711,6 +713,7 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
             run_command=shlex.join(environment.proposer_entry),
             install_command=None,
             host_cli=None,
+            subscription_cli=None,
         )
     proposer = BlackboxProposer.model_validate(stored)
     proposer_role = environment.constraints.proposer if environment.constraints is not None else None
@@ -3525,6 +3528,7 @@ def bind_repo_scorer(
             run_image=staged.box_user_images.get("run") or (staged.box_images.get("run") or {}).get("image"),
             metric_image=staged.box_user_images.get("metric") or (staged.box_images.get("metric") or {}).get("image"),
             metric_python=(staged.box_images.get("metric") or {}).get("python"),
+            candidate_login=bool(payload.get("task_subscription_cli")),
         ),
         str(scorer_spec.get("metric_code") or ""),
         timeout_seconds=float(scorer_spec["timeout_seconds"]),

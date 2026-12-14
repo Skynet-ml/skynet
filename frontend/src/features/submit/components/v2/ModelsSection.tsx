@@ -40,8 +40,14 @@ import {
   hostCliPatch,
   hostCliValue,
   isCliProvider,
+  SUBSCRIPTION_CLIS,
+  type SubscriptionCli,
+  subscriptionModels,
+  subscriptionPick,
+  subscriptionProposer,
 } from "@/features/local-runtime";
-import { isLocalMode } from "@/shared/lib/runtime-env";
+import { fetchWithAuthRetry } from "@/shared/lib/api";
+import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { msg } from "@/shared/lib/messages";
 
 import { emptyModelConfig } from "../../constants";
@@ -79,7 +85,39 @@ type Editing = {
   modelDefaultsOnly?: boolean;
   harnessEfforts?: readonly string[] | null;
   noneLabel?: string;
+  subscriptions?: boolean;
 };
+
+/**
+ * The CLI subscriptions signed in to their Mac login folders (SKY-1215). Only
+ * the Mac app has login folders, so the web reads none. A failed read lists
+ * none; the server still refuses a run whose CLI is not signed in.
+ */
+function useSignedInSubscriptions(): SubscriptionCli[] {
+  const [signedIn, setSignedIn] = React.useState<SubscriptionCli[]>([]);
+  React.useEffect(() => {
+    if (!isLocalMode()) return;
+    let cancelled = false;
+    Promise.all(
+      SUBSCRIPTION_CLIS.map(async (cli) => {
+        const res = await fetchWithAuthRetry(
+          `${getRuntimeEnv().apiUrl}/local/cli-usage/${cli}/login-folder`,
+          { method: "GET" },
+        );
+        const body = res.ok ? ((await res.json()) as { status?: string }) : null;
+        return body?.status === "signed_in" ? cli : null;
+      }),
+    )
+      .then((clis) => {
+        if (!cancelled) setSignedIn(clis.filter((cli): cli is SubscriptionCli => cli !== null));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return signedIn;
+}
 
 /**
  * The proposer harness picker's value, and whether it lists the default item.
@@ -130,6 +168,13 @@ export function ModelsSection({
   const level = useExperienceLevel();
   const catalog = useModelCatalog(runSource);
   const [editing, setEditing] = React.useState<Editing | null>(null);
+  const signedIn = useSignedInSubscriptions();
+  // A hosted run from the Mac runs on the web, which has no login folder.
+  const subscriptions = runSource === "hosted" ? [] : signedIn;
+  // A saved pick stays listed after a sign-out, so its menu still shows it;
+  // the server refuses the run until the CLI signs in again.
+  const withSaved = (saved: SubscriptionCli | null | undefined) =>
+    saved && !subscriptions.includes(saved) ? [...subscriptions, saved] : subscriptions;
   const [shinkaOpen, setShinkaOpen] = React.useState(() =>
     defaultOpen("wizard.shinka_settings", level),
   );
@@ -186,7 +231,11 @@ export function ModelsSection({
           config={taskModel ?? emptyModelConfig()}
           className={MOBILE_MODEL_CHIP_CLASS}
           roleLabel={taskLabel}
-          catalogModels={catalog?.models}
+          // A subscription task model is no catalog row, so its row names it.
+          catalogModels={[
+            ...(catalog?.models ?? []),
+            ...subscriptionModels(withSaved(taskModel?.subscription_cli)),
+          ]}
           onClick={() =>
             setEditing({
               config: taskModel ?? emptyModelConfig(),
@@ -197,6 +246,7 @@ export function ModelsSection({
               label: taskLabel,
               // Run code may call no model, so the task model may be none.
               noneLabel: t("submit.v2.optimizer.models.task.none"),
+              subscriptions: true,
             })
           }
           onRemove={taskModel?.name ? () => patchOptimizer({ taskModel: null }) : undefined}
@@ -341,12 +391,13 @@ export function ModelsSection({
               <Select
                 value={picker.value}
                 onValueChange={(value) => {
-                  patchOptimizer({
-                    proposer: pickHarness(
-                      proposer,
-                      value as BlackboxHarness | typeof HARNESS_DEFAULT_PICK,
-                    ),
-                  });
+                  // A harness pick ends a subscription proposer; the server
+                  // refuses a subscription with any other harness.
+                  const picked = pickHarness(
+                    { ...proposer, subscription_cli: undefined },
+                    value as BlackboxHarness | typeof HARNESS_DEFAULT_PICK,
+                  );
+                  patchOptimizer({ proposer: picked });
                 }}
               >
                 <SelectTrigger id="v2-proposer-harness" className={cn("w-full", TOUCH_FIELD)}>
@@ -388,9 +439,19 @@ export function ModelsSection({
             {isLocalMode() && (
               <Field label={msg("host_agent.cli.label")} htmlFor="v2-proposer-host-cli">
                 <Select
-                  value={hostCliValue(proposer.host_cli)}
+                  value={
+                    proposer.subscription_cli
+                      ? subscriptionPick(proposer.subscription_cli)
+                      : hostCliValue(proposer.host_cli)
+                  }
                   onValueChange={(value) =>
-                    updateProposer(hostCliPatch(value, proposer.host_permission))
+                    patchOptimizer({
+                      proposer: subscriptionProposer(
+                        proposer,
+                        value,
+                        hostCliPatch(value, proposer.host_permission),
+                      ),
+                    })
                   }
                 >
                   <SelectTrigger id="v2-proposer-host-cli" className={cn("w-full", TOUCH_FIELD)}>
@@ -400,6 +461,16 @@ export function ModelsSection({
                     {hostCliChoices().map(({ value, label }) => (
                       <SelectItem key={value} value={value}>
                         <HostCliChoice value={value} label={label} />
+                      </SelectItem>
+                    ))}
+                    {subscriptionModels(withSaved(proposer.subscription_cli)).map((model) => (
+                      <SelectItem key={model.value} value={model.value}>
+                        <span className="flex items-center gap-2">
+                          <span>{model.label}</span>
+                          <span className="text-xs text-muted-foreground">
+                            {msg("agent.model_menu.group_subscriptions")}
+                          </span>
+                        </span>
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -447,6 +518,11 @@ export function ModelsSection({
           remote={runSource === "hosted"}
           harnessEfforts={editing.harnessEfforts}
           noneLabel={editing.noneLabel}
+          subscriptionModels={
+            editing.subscriptions && runSource !== "hosted"
+              ? subscriptionModels(withSaved(editing.config.subscription_cli))
+              : undefined
+          }
         />
       )}
     </div>

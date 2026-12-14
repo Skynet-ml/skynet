@@ -23,6 +23,7 @@ const {
   emptyRepoDraft,
   fileProposerCommand,
   initialWizardV2State,
+  repoTaskModelConfig,
   optimizerModelsReady,
   defaultModels,
   presetEngine,
@@ -611,3 +612,21 @@ test("withTaskPatch drops the draft files when the local folder changes, and kee
   assert.deepEqual(withTaskPatch(base, { repo: localRepo("/Users/me/b") }).workspace.files, {});
   assert.deepEqual(withTaskPatch(base, { repo: { ...emptyRepoDraft(), repository: "acme/bot" } }).workspace.files, {});
 });
+
+test("a repository run sends a task model only from a CLI subscription (SKY-1217)", () => {
+  assert.equal(repoTaskModelConfig(null), null);
+  assert.equal(
+    repoTaskModelConfig({ name: "openrouter/openai/gpt-5.5", token_source: "byok" }),
+    null,
+  );
+  assert.deepEqual(
+    repoTaskModelConfig({
+      name: "subscription:antigravity",
+      subscription_cli: "antigravity",
+      token_source: "managed",
+      economy_mode: true,
+    }),
+    { name: "subscription:antigravity", subscription_cli: "antigravity" },
+  );
+});
+

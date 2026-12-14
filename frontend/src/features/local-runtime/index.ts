@@ -15,6 +15,12 @@ export {
   usageChargedKey,
   usageCostNoteKey,
   RETIRED_AUTO_MODEL,
+  SUBSCRIPTION_CLIS,
+  type SubscriptionCli,
+  subscriptionFromPick,
+  subscriptionModels,
+  subscriptionPick,
+  subscriptionProposer,
 } from "./lib/local-models";
 export {
   hostCliPatch,

@@ -692,3 +692,66 @@ def test_claude_code_stays_out_of_the_cloud_harness_list(monkeypatch: pytest.Mon
     assert "claude_code" not in blackbox_models.BLACKBOX_HARNESSES
     with pytest.raises(ValidationError, match="Unknown proposer harness 'claude-code'"):
         BlackboxProposer(harness="claude-code")
+
+
+@pytest.mark.parametrize(
+    "proposer",
+    [{"subscription_cli": "antigravity"}, {"harness": "antigravity_cli"}],
+)
+def test_a_subscription_proposer_fills_in_its_harness_pair(proposer: dict[str, str]) -> None:
+    """Either half of the Antigravity subscription pair brings the other (SKY-1217).
+
+    Args:
+        proposer: The proposer with one half of the pair.
+    """
+    request = BlackboxRunRequest.model_validate(_repo_request(proposer=proposer))
+
+    assert request.proposer.harness == blackbox_models.BLACKBOX_HARNESS_ANTIGRAVITY_CLI
+    assert request.proposer.subscription_cli == "antigravity"
+    again = BlackboxRunRequest.model_validate(request.model_dump(by_alias=True))
+    assert (again.proposer.harness, again.proposer.subscription_cli) == ("antigravity_cli", "antigravity")
+
+
+@pytest.mark.parametrize(
+    "proposer",
+    [
+        {"harness": "codex", "subscription_cli": "antigravity"},
+        {"subscription_cli": "antigravity", "host_cli": "antigravity"},
+    ],
+)
+def test_a_subscription_proposer_refuses_another_harness_or_a_host_cli(proposer: dict[str, str]) -> None:
+    """Refuse a subscription on a harness that cannot use it, or next to a host CLI.
+
+    Args:
+        proposer: The proposer that mixes a subscription with another runtime.
+    """
+    with pytest.raises(ValidationError, match=r"antigravity_cli harness|host_cli"):
+        BlackboxRunRequest.model_validate(_repo_request(proposer=proposer))
+
+
+def test_a_subscription_task_model_moves_out_of_the_task_model_config() -> None:
+    """A repository run takes a subscription task model, and no task model config with no key stays."""
+    request = BlackboxRunRequest.model_validate(
+        _repo_request(task_model_config={"name": "antigravity", "subscription_cli": "antigravity"})
+    )
+
+    assert request.task_subscription_cli == "antigravity"
+    assert request.task_model_settings is None
+    again = BlackboxRunRequest.model_validate(request.model_dump(by_alias=True))
+    assert again.task_subscription_cli == "antigravity"
+    assert again.task_model_settings is None
+
+
+@pytest.mark.parametrize("field", ["reflection_model_config", "extra_reflection_model_configs"])
+def test_an_optimization_model_cannot_be_a_subscription(field: str) -> None:
+    """Refuse a subscription as an optimization model, because only box code can use the login.
+
+    Args:
+        field: The optimization model field.
+    """
+    config = {"name": "antigravity", "subscription_cli": "antigravity"}
+    overrides: dict[str, Any] = {field: [config] if field.startswith("extra") else config}
+    if field.startswith("extra"):
+        overrides["strategy"] = {"mode": "single", "engine": "shinka_evolve"}
+    with pytest.raises(ValidationError, match="not an optimization model"):
+        BlackboxRunRequest.model_validate(_repo_request(**overrides))

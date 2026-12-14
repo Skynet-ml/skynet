@@ -35,6 +35,11 @@ export interface ModelConfig {
    * half price. A submit sends it as `extra.economy_mode` (see prepareModelConfig).
    */
   economy_mode?: boolean;
+  /**
+   * Mac app only: a repository run's task model from this CLI subscription.
+   * Each candidate box mounts the CLI's login, and the user's code calls the CLI (SKY-1217).
+   */
+  subscription_cli?: "antigravity" | null;
 }
 
 interface ColumnMapping {
@@ -318,6 +323,8 @@ export type BlackboxHarness =
   | "openhands_sdk"
   | "qwen_code"
   | "antigravity_sdk"
+  // Only a subscription proposer runs it (SKY-1217); the harness menu does not list it.
+  | "antigravity_cli"
   | "fabric"
   | "terminus"
   | "goose"
@@ -453,6 +460,9 @@ export interface BlackboxProposer {
   // entry still applies. A picked host_cli replaces it.
   host_cli_auto?: boolean;
   host_permission?: "workspace_only" | "full_access";
+  // Mac app only: run the proposer on this CLI subscription in a box, with the
+  // antigravity_cli harness (SKY-1217).
+  subscription_cli?: "antigravity" | null;
 }
 
 export type BlackboxShinkaParentSelection = "weighted" | "power_law" | "beam_search";

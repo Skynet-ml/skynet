@@ -2,20 +2,23 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import math
 import shlex
 import threading
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import Any, Protocol
 
 from ....billing.usage_tags import BOX_KEY, box_tag, current_tags, usage_scope
 from ....billing.vercel_usage import PACKAGE_REGISTRY_HOSTS, quote_vercel_sandbox
-from ....config import VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS
+from ....config import VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS, Settings
 from ....exceptions import ServiceError
+from ....local.cli_catalog import CliProvider
+from ....local.cli_login_folders import GUEST_HOME, VENDORS, run_copy
 from ....sandbox.snapshots import SnapshotCache
 from ....sandbox.sync_bridge import run as bridge_run
 from . import runner
@@ -31,6 +34,12 @@ from .sandbox_runtime import write_codex_requirements
 logger = logging.getLogger(__name__)
 
 _MAX_FILE_BYTES = 16 * 1024 * 1024
+# The PATH of Skynet's box image (backend/Dockerfile), with the login copy's bin folder last, so the CLI is on
+# PATH and never shadows a box command or the path guard. A user image keeps its own PATH (SKY-1217).
+_LOGIN_PATH = (
+    "/usr/local/libexec/skynet-path-guard:/app/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    f":{GUEST_HOME}/.local/bin"
+)
 
 
 class SandboxCommandRunner(Protocol):
@@ -125,6 +134,80 @@ def _relative_path(value: Any) -> str:
     if path.is_absolute() or ".." in path.parts:
         raise ServiceError("Sandbox file path must stay inside its working directory.")
     return str(path)
+
+
+class _LoginCopySession:
+    """Delete a box's private login copy when the box closes (SKY-1217)."""
+
+    def __init__(self, session: SandboxSession, release: Callable[[], None]) -> None:
+        """Wrap a box that mounts a login copy.
+
+        Args:
+            session: The box.
+            release: Deletes the copy; a second call does nothing.
+        """
+        self._session = session
+        self._release = release
+
+    def __getattr__(self, name: str) -> Any:
+        """Pass every attribute the session protocol does not name to the box.
+
+        Args:
+            name: The attribute name.
+
+        Returns:
+            The box's attribute.
+        """
+        return getattr(self._session, name)
+
+    def write_files(self, files: Mapping[str, str]) -> None:
+        """Write files in the box.
+
+        Args:
+            files: Relative path to content.
+        """
+        self._session.write_files(files)
+
+    def run(
+        self,
+        command: str,
+        *,
+        env: Mapping[str, str] | None = None,
+        timeout_seconds: float | None = None,
+        on_output: OutputSink | None = None,
+        sudo: bool = False,
+    ) -> CommandResult:
+        """Run a command in the box.
+
+        Args:
+            command: Shell command line.
+            env: Extra environment for this command.
+            timeout_seconds: Kill the command after this long.
+            on_output: Receives each new piece of output.
+            sudo: Run as root.
+
+        Returns:
+            The box's command result.
+        """
+        return self._session.run(command, env=env, timeout_seconds=timeout_seconds, on_output=on_output, sudo=sudo)
+
+    def read_file(self, path: str) -> str | None:
+        """Read a file in the box.
+
+        Args:
+            path: Relative file path.
+
+        Returns:
+            The file's text, or ``None``.
+        """
+        return self._session.read_file(path)
+
+    def close(self) -> None:
+        """Close the box, then delete its login copy, also when the close fails."""
+        try:
+            self._session.close()
+        finally:
+            self._release()
 
 
 class ParentSandboxSession:
@@ -402,6 +485,7 @@ class SandboxBroker:
         # Kept apart from ``_sessions`` so no guest handle can ever address them.
         self._parent_sessions: list[ParentSandboxSession] = []
         self._guest_hosts: frozenset[str] = frozenset()
+        self._login: tuple[CliProvider, Settings] | None = None
         self._opened: dict[str, tuple[dict[str, Any], str]] = {}
         self._opening: set[str] = set()
         self._lock = threading.Lock()
@@ -450,11 +534,22 @@ class SandboxBroker:
         if not isinstance(hosts, list) or not all(isinstance(host, str) for host in hosts):
             raise ServiceError("This run cannot open network access from its sandbox.")
         hosts = sorted(set(hosts))
+        login = spec.get("login", False)
+        if not isinstance(login, bool):
+            raise ServiceError("The sandbox login flag must be true or false.")
         with self._lock:
             allowed = self._guest_hosts
+            login_allowed = self._login is not None
         if not set(hosts) <= allowed:
             raise ServiceError("This run cannot open network access from its sandbox.")
-        requested = {"lifetime_seconds": lifetime, "env": _environment(spec.get("env")), "allowed_hosts": hosts}
+        if login and not login_allowed:
+            raise ServiceError("This run cannot mount a CLI login in its sandbox.")
+        requested = {
+            "lifetime_seconds": lifetime,
+            "env": _environment(spec.get("env")),
+            "allowed_hosts": hosts,
+            "login": login,
+        }
         with self._lock:
             if self._closed:
                 raise ServiceError("The sandbox broker is closed.")
@@ -470,7 +565,7 @@ class SandboxBroker:
             self._opening.add(request_id)
         operation_key = f"sandbox:{request_id}"
         try:
-            session = self._runtime.open(
+            session = self._open_box(
                 SandboxSpec(
                     lifetime_seconds=lifetime,
                     env=requested["env"],
@@ -480,6 +575,7 @@ class SandboxBroker:
                     network_disabled=not hosts,
                     allowed_hosts=tuple(hosts),
                     operation_key=operation_key,
+                    login=login,
                 )
             )
             identity = uuid.uuid4().hex
@@ -510,6 +606,58 @@ class SandboxBroker:
             raise ServiceError("A guest box may reach only named hosts.")
         with self._lock:
             self._guest_hosts = frozenset(allowed_hosts)
+
+    def allow_login(self, cli: CliProvider, settings: Settings) -> None:
+        """Let proposer and candidate boxes mount a private copy of a CLI's login folder (SKY-1217).
+
+        A box that asks for it gets a fresh copy of the master folder at
+        ``/home/user`` and the vendor's login hosts. The copy never goes back
+        to the master, and it is deleted when the box closes.
+
+        Args:
+            cli: The vendor CLI whose login the boxes use.
+            settings: Settings with the Mac app's state folder.
+        """
+        with self._lock:
+            self._login = (cli, settings)
+
+    def _open_box(self, spec: SandboxSpec) -> SandboxSession:
+        """Open one box, with a private login copy when the spec asks for one.
+
+        Args:
+            spec: The runtime spec.
+
+        Returns:
+            The box; a login box deletes its copy when it closes.
+
+        Raises:
+            ServiceError: When the spec asks for a login and the run allows none.
+        """
+        if not spec.login:
+            return self._runtime.open(spec)
+        with self._lock:
+            login = self._login
+        if login is None:
+            raise ServiceError("This run cannot mount a CLI login in its sandbox.")
+        cli, settings = login
+        copy = contextlib.AsyncExitStack()
+        mount = bridge_run(copy.enter_async_context, run_copy(cli, settings, lifetime_seconds=spec.lifetime_seconds))
+        env = {"HOME": GUEST_HOME} if spec.user_image is not None else {"HOME": GUEST_HOME, "PATH": _LOGIN_PATH}
+        hosts = tuple(sorted({*spec.allowed_hosts, *VENDORS[cli].login_hosts}))
+        try:
+            session = self._runtime.open(
+                replace(
+                    spec,
+                    env={**env, **spec.env},
+                    network_disabled=False,
+                    allowed_hosts=hosts,
+                    mounts=(*spec.mounts, mount),
+                )
+            )
+        except BaseException:
+            bridge_run(copy.aclose)
+            raise
+        return _LoginCopySession(session, lambda: bridge_run(copy.aclose))
 
     def parent_runtime(self, allowed_hosts: tuple[str, ...]) -> _ParentSandboxRuntime:
         """Return a runtime only the trusted parent holds, for its own scoring box.
@@ -552,7 +700,7 @@ class SandboxBroker:
             if self._closed:
                 raise ServiceError("The sandbox broker is closed.")
         session = ParentSandboxSession(
-            self._runtime.open(
+            self._open_box(
                 SandboxSpec(
                     lifetime_seconds=_duration(spec.lifetime_seconds, self._maximum),
                     # A user image replaces the broker's image only through the
@@ -569,6 +717,7 @@ class SandboxBroker:
                     services=spec.services,
                     snapshot_id=spec.snapshot_id if self._snapshots_live() else None,
                     user_image=spec.user_image,
+                    login=spec.login,
                 )
             ),
             self._parent_command_runner,

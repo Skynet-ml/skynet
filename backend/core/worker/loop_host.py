@@ -811,8 +811,12 @@ def host_loop_job(
                 run,
                 engine=engine,
                 trees=trees,
+                # A subscription proposer's boxes mount a private copy of the CLI login; a metric box
+                # never does (SKY-1217). The broker turns the flag into the mount and the vendor's hosts.
                 candidates=RuntimeBoxSource(
-                    runtime, spec, command_lifetime=lambda timeout: command_box_seconds(timeout, lifetime)
+                    runtime,
+                    replace(spec, login=bool((payload.get("proposer") or {}).get("subscription_cli"))),
+                    command_lifetime=lambda timeout: command_box_seconds(timeout, lifetime),
                 ),
                 metrics=RuntimeBoxSource(runtime, spec),
                 model=model,

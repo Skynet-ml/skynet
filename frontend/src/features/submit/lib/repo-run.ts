@@ -19,6 +19,7 @@ import {
   envReplaceNames,
   isLocalRepo,
   parseAllowedHosts,
+  repoTaskModelConfig,
   undecidedEnvClashes,
   type RepoDraft,
   type WizardV2State,
@@ -605,8 +606,8 @@ export function repoRunRequest(
       setup_command: repo.setupCommand.trim() || null,
     },
     // The server takes a task model only for agent targets; the wizard keeps
-    // one by default, so a repository run must not forward it.
-    task_model_config: null,
+    // one by default, so a repository run forwards only a CLI subscription (SKY-1217).
+    task_model_config: repoTaskModelConfig(optimizer.taskModel),
     reflection_model_config: prepareModelConfig(optimizer.reflectionModel),
     extra_reflection_model_configs: shinka
       ? optimizer.extraReflectionModels.filter(hasModel).map(prepareModelConfig)
