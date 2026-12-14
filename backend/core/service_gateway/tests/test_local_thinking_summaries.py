@@ -3,19 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import time
-from pathlib import Path
-from typing import Any, get_args
+from typing import Any
 
 import pytest
 
-from core import config
-from core.api import model_router
-from core.billing import cli_dispatch
 from core.billing.byok_bridge import BYOK_ALLOWED_MODELS_KEY
-from core.billing.tests.test_cli_runners import CLAUDE_SUCCESS, calls, fake_cli, local_settings, printing
 from core.constants import TOKEN_SOURCE_BYOK
-from core.local.cli_catalog import CLI_MODELS, CliProvider, cli_model_arg
 from core.models import ModelConfig
 from core.service_gateway import language_models
 from core.service_gateway.agents import generalist
@@ -188,35 +181,13 @@ async def test_local_turn_labels_thinking_on_its_own_saved_key(
     assert summary.extra["api_key"] == "sk-or-fake"
 
 
-async def test_local_summary_runs_on_the_selected_cli(built: list[ModelConfig]) -> None:
-    """Label thinking on the turn's CLI subscription, with a small model that CLI runs."""
-    turn = ModelConfig(name="anthropic/claude-opus-5.5", token_source="subscription", cli_provider="claude")
-    sink: list = []
-    summaries = generalist._thinking_summaries("English", asyncio.Queue(), sink, turn)
-
-    assert await summaries._summarize(REASONING) == generalist._clean_summary(LABEL)
-    assert len(built) == 1
-    summary = built[0]
-    assert summary.token_source == "subscription"
-    assert summary.cli_provider == "claude"
-    assert cli_model_arg("claude", summary.name, internal=True)
-    assert summary.name != turn.name
-    assert len(sink) == 1
-
-
-@pytest.mark.parametrize("cli", list(CLI_MODELS))
-def test_every_cli_has_a_summary_model_it_runs(cli: str) -> None:
-    """Name a summary model in each CLI's own catalog, so no CLI engine is left without labels."""
-    assert cli_model_arg(cli, generalist._LOCAL_SUMMARY_MODELS[cli], internal=True)  # type: ignore[arg-type,index]
-
-
 @pytest.mark.parametrize(
     "turn",
     [None, ModelConfig(name="anthropic/claude-opus-5.5")],
     ids=["no-engine", "managed-config"],
 )
 async def test_local_summary_is_off_with_no_usable_engine(built: list[ModelConfig], turn: ModelConfig | None) -> None:
-    """Build no model and give no model label when the turn has no BYOK key or CLI.
+    """Build no model and give no model label when the turn has no BYOK key.
 
     Args:
         built: Records any LM build.
@@ -240,82 +211,6 @@ async def test_hosted_summary_stays_on_the_managed_model(monkeypatch: pytest.Mon
 
     assert await summaries._summarize(REASONING) == generalist._clean_summary(LABEL)
     assert sink == [managed]
-
-
-async def test_local_cli_summary_answers_through_the_fake_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Get a label from a fake claude CLI through the loopback gateway, at zero billed cost."""
-    fake_cli(tmp_path, "claude", printing({**CLAUDE_SUCCESS, "result": LABEL}))
-    current = local_settings(tmp_path)
-    for module in (config, language_models, model_router, generalist):
-        monkeypatch.setattr(module, "settings", current)
-    monkeypatch.setattr(cli_dispatch, "_gateway", None)
-    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: None)
-    turn = ModelConfig(name="anthropic/claude-opus-5.5", token_source="subscription", cli_provider="claude")
-    sink: list[Any] = []
-    summaries = generalist._thinking_summaries("English", asyncio.Queue(), sink, turn)
-
-    assert await summaries._summarize(REASONING) == generalist._clean_summary(LABEL)
-    assert len(sink) == 1
-    assert sink[0].subscription is True
-    assert sink[0].usage_totals.reported_cost_usd == 0.0
-    log = (tmp_path / "claude.log").read_text()
-    assert cli_model_arg("claude", generalist._LOCAL_SUMMARY_MODELS["claude"], internal=True) in log
-
-
-def test_label_models_cover_exactly_the_local_clis() -> None:
-    """Name a label model for each CLI local mode offers, and none for a removed CLI like Droid."""
-    assert set(generalist._LOCAL_SUMMARY_MODELS) == set(get_args(CliProvider))
-    for cli, model in generalist._LOCAL_SUMMARY_MODELS.items():
-        assert cli_model_arg(cli, model, internal=True)
-
-
-def test_slow_cli_label_never_holds_the_turns_cli_slots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep a slow CLI label from waiting for or holding the CLI slots the turn's own calls use."""
-    # The order summary timeout < label CLI limit < fake sleep keeps the label CLI alive through the turn checks.
-    # The 6 s limit gives a busy test machine time to start the fake CLI and log its call (SKY-1015). It stays
-    # under the label client's own 8 s timeout, so the gateway's reply never meets a closed socket.
-    label_limit = 6.0
-    label_seconds = 20
-    behavior = f"if 'Summarize' in stdin: time.sleep({label_seconds})\nprint(json.dumps({CLAUDE_SUCCESS!r}))"
-    fake_cli(tmp_path, "claude", behavior)
-    current = local_settings(tmp_path)
-    for module in (config, language_models, model_router, generalist):
-        monkeypatch.setattr(module, "settings", current)
-    monkeypatch.setattr(cli_dispatch, "_gateway", None)
-    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: None)
-    monkeypatch.setattr(cli_dispatch, "_LABEL_CLI_TIMEOUT_SECONDS", label_limit, raising=False)
-    monkeypatch.setattr(generalist, "_SUMMARY_TIMEOUT_SECONDS", 1.5)
-    monkeypatch.setattr(generalist, "_SUMMARY_HEDGE_SECONDS", 0.3)
-    turn = ModelConfig(name="anthropic/claude-opus-5.5", token_source="subscription", cli_provider="claude")
-    summaries = generalist._thinking_summaries("English", asyncio.Queue(), None, turn)
-    turn_slots = cli_dispatch._semaphore("claude", current.cli_max_concurrency)
-    label_slot = cli_dispatch._semaphore(f"claude:{cli_dispatch.THINKING_LABEL_ROLE}", 1)
-    agent = build_language_model(
-        ModelConfig(name="anthropic/claude-haiku-5.5", token_source="subscription", cli_provider="claude"),
-        disable_cache=True,
-    )
-
-    async def scenario() -> None:
-        """Abandon the label, then run the turn's call while the label CLI still runs.
-
-        ``asyncio.run`` waits for the label's worker thread only when the
-        scenario ends, so the checks here see the label CLI alive.
-        """
-        assert await summaries._hedged(0, REASONING) is None
-        assert turn_slots._value == current.cli_max_concurrency
-        assert not label_slot.acquire(blocking=False)
-        agent("ping")
-        # A turn call that waited for the label would end only after the label CLI stops.
-        assert not label_slot.acquire(blocking=False)
-
-    started = time.monotonic()
-    asyncio.run(scenario())
-    # The label CLI is stopped at its limit, before its sleep ends.
-    assert label_slot.acquire(timeout=label_seconds - label_limit)
-    label_slot.release()
-    assert time.monotonic() - started < label_seconds
-    labels = [line for line in (tmp_path / "claude.log").read_text().splitlines() if "Summarize" in line]
-    assert len(labels) == 1
 
 
 @pytest.mark.parametrize(("allowed", "labels"), [([INTERVIEW_MODEL], True), (["openrouter/openai/gpt-5"], False)])
@@ -357,37 +252,3 @@ def test_reasoning_off_side_call_gets_no_default_effort(monkeypatch: pytest.Monk
     assert "reasoning_effort" not in side.kwargs
     assert side.kwargs["extra_body"]["reasoning"] == {"enabled": False}
     assert turn.kwargs["reasoning_effort"] == "low"
-
-
-def test_cli_suggestion_runs_while_a_label_holds_the_label_pool(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Run a next-message suggestion in its own CLI pool, with a longer limit than a label."""
-    fake_cli(tmp_path, "claude", printing(CLAUDE_SUCCESS))
-    current = local_settings(tmp_path)
-    for module in (config, language_models, model_router, generalist):
-        monkeypatch.setattr(module, "settings", current)
-    monkeypatch.setattr(cli_dispatch, "_gateway", None)
-    monkeypatch.setattr(cli_dispatch, "_list_prices", lambda model: None)
-    monkeypatch.setattr(generalist, "cli_suggest_model", lambda cli: "anthropic/claude-haiku-5.5")
-    turn = ModelConfig(name="anthropic/claude-opus-5.5", token_source="subscription", cli_provider="claude")
-    lm = generalist.build_local_suggest_lm(turn, timeout=30.0)
-    label_slot = cli_dispatch._semaphore(f"claude:{cli_dispatch.THINKING_LABEL_ROLE}", 1)
-    assert label_slot.acquire(blocking=False)
-    try:
-        answer = lm(messages=[{"role": "user", "content": "ping"}])
-    finally:
-        label_slot.release()
-
-    assert answer
-    assert answer[0]
-    assert lm.kwargs["timeout"] == 30.0
-    assert cli_dispatch._NEXT_PROMPT_CLI_TIMEOUT_SECONDS > cli_dispatch._LABEL_CLI_TIMEOUT_SECONDS
-    build_language_model(
-        ModelConfig(name="anthropic/claude-haiku-5.5", token_source="subscription", cli_provider="claude"),
-        disable_cache=True,
-    )("ping")
-    side, turn_call = calls(tmp_path, "claude")
-    # Claude Code thinks by default; a side call turns it off, a turn keeps it.
-    assert side["env"]["MAX_THINKING_TOKENS"] == "0"
-    assert "MAX_THINKING_TOKENS" not in turn_call["env"]

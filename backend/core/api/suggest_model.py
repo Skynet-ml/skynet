@@ -8,7 +8,6 @@ score of speed, cost and Artificial Analysis intelligence (see
 
 - Hosted: the catalog models the platform holds a key for.
 - Mac app on an OpenRouter key: every OpenRouter catalog model, on that key.
-- Mac app on a CLI subscription: the catalog models that CLI runs.
 
 Picks read only data the server already holds (the cached catalog and the
 interview refresh's measured speeds), so a pick never waits on the network.
@@ -23,7 +22,6 @@ import time
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 
-from ..local.cli_catalog import CLI_MODELS, CliProvider
 from .interview_model import measured_speeds
 from .model_catalog import CatalogModel, catalog_snapshot
 
@@ -49,14 +47,10 @@ HOSTED_ROUTE = "hosted"
 BYOK_ROUTE = "byok"
 
 # The Mac app has no platform provider key, so its catalog is empty: no
-# benchmark, no price. A CLI or a saved key still runs these small, fast
-# models, so those routes fall back to them instead of showing no suggestion.
-# The hosted route has no fallback, because the platform serves only what its
-# own catalog lists.
+# benchmark, no price. A saved key still runs this small, fast model, so that
+# route falls back to it instead of showing no suggestion. The hosted route
+# has no fallback, because the platform serves only what its own catalog lists.
 _FIXED_FALLBACKS = {
-    "claude": _OPENROUTER_PREFIX + "anthropic/claude-haiku-5.5",
-    "codex": _OPENROUTER_PREFIX + "openai/gpt-6-luna",
-    "antigravity": _OPENROUTER_PREFIX + "google/gemini-4-hydrogen",
     BYOK_ROUTE: _OPENROUTER_PREFIX + "anthropic/claude-haiku-5.5",
 }
 
@@ -220,55 +214,16 @@ def score_models(
     return scores
 
 
-def _route_scope(route: str) -> tuple[Collection[str] | None, bool]:
-    """Return the models a route can run and whether the platform key serves them.
-
-    Args:
-        route: :data:`HOSTED_ROUTE`, :data:`BYOK_ROUTE` or a CLI name.
-
-    Returns:
-        ``(allowed catalog ids or None for any, platform_key)``.
-    """
-    if route == HOSTED_ROUTE:
-        return None, True
-    if route == BYOK_ROUTE:
-        return None, False
-    return {_OPENROUTER_PREFIX + slug for slug in CLI_MODELS[route]}, False  # type: ignore[index]
-
-
-def _cli_fallback(models: Sequence[CatalogModel], allowed: Collection[str]) -> str | None:
-    """Return a CLI's cheapest priced model, for a catalog with no benchmark for that CLI.
-
-    Args:
-        models: Catalog entries.
-        allowed: The CLI's catalog ids.
-
-    Returns:
-        The cheapest id by input plus output price, ties by id, or ``None``.
-    """
-    priced = [
-        m
-        for m in models
-        if m.value in allowed and m.input_cost_per_token is not None and m.output_cost_per_token is not None
-    ]
-    if not priced:
-        return None
-    return min(priced, key=lambda m: (_call_cost(m), m.value)).value
-
-
 def suggest_model_for(route: str) -> str | None:
     """Return a route's suggestion model, from one cache refreshed every 10 minutes.
 
     Args:
-        route: :data:`HOSTED_ROUTE`, :data:`BYOK_ROUTE` or a CLI name
-            (``claude``, ``codex`` or ``antigravity``).
+        route: :data:`HOSTED_ROUTE` or :data:`BYOK_ROUTE`.
 
     Returns:
         The best-scored catalog id (``openrouter/...``). With no
-        benchmarked model, a CLI gets its cheapest priced model, because its
-        calls cost the user nothing extra; then a CLI or the key route gets
-        its fixed small model, also with no catalog. The hosted route gets
-        ``None`` and no suggestion.
+        benchmarked model, the key route gets its fixed small model, also
+        with no catalog. The hosted route gets ``None`` and no suggestion.
     """
     with _lock:
         cached = _picks.get(route)
@@ -276,8 +231,7 @@ def suggest_model_for(route: str) -> str | None:
         return cached[0]
     catalog = catalog_snapshot()
     models = catalog.models if catalog is not None else []
-    allowed, platform_key = _route_scope(route)
-    scores = score_models(models, measured_speeds(), allowed=allowed, platform_key=platform_key)
+    scores = score_models(models, measured_speeds(), platform_key=route == HOSTED_ROUTE)
     if scores:
         best = scores[0]
         pick: str | None = best.value
@@ -291,8 +245,7 @@ def suggest_model_for(route: str) -> str | None:
             best.intelligence,
         )
     else:
-        pick = _cli_fallback(models, allowed) if allowed is not None else None
-        pick = pick or _FIXED_FALLBACKS.get(route)
+        pick = _FIXED_FALLBACKS.get(route)
         logger.log(
             logging.INFO if pick else logging.WARNING,
             "No suggestion model for %s has Artificial Analysis data; using %s",
@@ -321,16 +274,3 @@ def byok_suggest_model() -> str | None:
         See :func:`suggest_model_for`.
     """
     return suggest_model_for(BYOK_ROUTE)
-
-
-def cli_suggest_model(cli: CliProvider) -> str | None:
-    """Return a CLI's suggestion model as a CLI slug.
-
-    Args:
-        cli: The CLI.
-
-    Returns:
-        A ``CLI_MODELS`` slug such as ``anthropic/claude-haiku-5.5``, or ``None``.
-    """
-    pick = suggest_model_for(cli)
-    return pick.removeprefix(_OPENROUTER_PREFIX) if pick else None

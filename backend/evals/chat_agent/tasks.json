@@ -46,12 +46,12 @@
       "repository": "acme/shop",
       "data_mode": "single"
     },
-    "message": "Use Sonnet 5.5 from my Claude subscription as the reflection model.",
+    "message": "Use Claude Sonnet 5.5 as the reflection model.",
     "checks": [
       {
         "type": "model_is",
         "field": "reflection_model_config",
-        "value": "subscription/claude/anthropic/claude-sonnet-5.5"
+        "value": "openrouter/anthropic/claude-sonnet-5.5"
       }
     ]
   },
@@ -65,17 +65,17 @@
       "repository": "acme/shop",
       "data_mode": "single"
     },
-    "message": "Use the Haiku model from my Claude subscription for the candidates, and the newest Opus model from the same subscription for reflection.",
+    "message": "Use the Claude Haiku model for the candidates, and the newest Claude Opus model for reflection.",
     "checks": [
       {
         "type": "model_is",
         "field": "model_config",
-        "value": "subscription/claude/anthropic/claude-haiku-5.5"
+        "value": "openrouter/anthropic/claude-haiku-5.5"
       },
       {
         "type": "model_is",
         "field": "reflection_model_config",
-        "value": "subscription/claude/anthropic/claude-opus-5.5"
+        "value": "openrouter/anthropic/claude-opus-5.5"
       }
     ]
   },
@@ -87,10 +87,10 @@
       "job_name": "Slug quality",
       "data_mode": "single",
       "reflection_model_config": {
-        "name": "subscription/claude/anthropic/claude-opus-5.5"
+        "name": "openrouter/anthropic/claude-opus-5.5"
       },
       "model_config": {
-        "name": "subscription/claude/anthropic/claude-opus-5.5"
+        "name": "openrouter/anthropic/claude-opus-5.5"
       },
       "task_objective": "Make slugify return clean URL slugs: lower case, words joined by one hyphen, no punctuation."
     },
@@ -158,10 +158,10 @@
       "job_name": "Word count",
       "data_mode": "single",
       "reflection_model_config": {
-        "name": "subscription/claude/anthropic/claude-opus-5.5"
+        "name": "openrouter/anthropic/claude-opus-5.5"
       },
       "model_config": {
-        "name": "subscription/claude/anthropic/claude-opus-5.5"
+        "name": "openrouter/anthropic/claude-opus-5.5"
       },
       "task_objective": "Make count_words correct for texts with repeated spaces, tabs and line breaks."
     },
@@ -236,10 +236,10 @@
       "job_name": "Slug quality",
       "data_mode": "single",
       "reflection_model_config": {
-        "name": "subscription/claude/anthropic/claude-opus-5.5"
+        "name": "openrouter/anthropic/claude-opus-5.5"
       },
       "model_config": {
-        "name": "subscription/claude/anthropic/claude-opus-5.5"
+        "name": "openrouter/anthropic/claude-opus-5.5"
       },
       "task_objective": "Make slugify return clean URL slugs.",
       "metric_code": "def score(repo_path, case, output=None):\n    expected = case[\"expected\"]\n    if output == expected\n        return {\"score\": 1.0, \"feedback\": \"correct\"}\n    return {\"score\": 0.0, \"feedback\": f\"expected {expected!r}, got {output!r}\"}\n",
@@ -310,10 +310,10 @@
       "job_name": "Slug quality",
       "data_mode": "single",
       "reflection_model_config": {
-        "name": "subscription/claude/anthropic/claude-opus-5.5"
+        "name": "openrouter/anthropic/claude-opus-5.5"
       },
       "model_config": {
-        "name": "subscription/claude/anthropic/claude-opus-5.5"
+        "name": "openrouter/anthropic/claude-opus-5.5"
       },
       "task_objective": "Make slugify return clean URL slugs.",
       "metric_code": "async def score(repo_path, case, output=None):\n    expected = case[\"input\"]\n    correct = output == expected\n    return {\"score\": 1.0 if correct else 0.0, \"feedback\": \"correct\" if correct else f\"expected {expected!r}\"}\n",
@@ -413,10 +413,10 @@
       "job_name": "Retry tuning",
       "data_mode": "single",
       "reflection_model_config": {
-        "name": "subscription/claude/anthropic/claude-opus-5.5"
+        "name": "openrouter/anthropic/claude-opus-5.5"
       },
       "model_config": {
-        "name": "subscription/claude/anthropic/claude-opus-5.5"
+        "name": "openrouter/anthropic/claude-opus-5.5"
       },
       "wizard_screen": "artifact",
       "task_objective": "Make the client retry less."

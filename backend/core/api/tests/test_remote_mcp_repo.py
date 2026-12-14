@@ -17,9 +17,12 @@ from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
+from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
@@ -30,7 +33,7 @@ from ...config import settings
 from ...models.hardening import HardeningJobModel
 from ...service_gateway.agents.workspace_tools import ASCENT_TOML_EXAMPLE, METRIC_GUIDE
 from ...service_gateway.optimization.blackbox.repo_constraints import CONSTRAINTS_REQUIRED
-from ...storage.models import Base, JobModel, McpRunDraftModel, UserModel
+from ...storage.models import Base, BillingProviderKeyModel, JobModel, McpRunDraftModel, UserModel
 from .. import remote_mcp_repo, submission_idempotency
 from ..errors import DomainError
 from ..remote_mcp import mount_remote_mcp
@@ -907,10 +910,29 @@ def test_preflight_checks_under_the_budget_the_submit_reuses(preflight: Any) -> 
 
 def test_local_preflight_with_a_limit_makes_a_capped_budget(preflight: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """Cap a Mac app run's budget at the limit the agent gives, as the wizard submit does (SKY-1144)."""
-    client, _engine, record = preflight
+    client, engine, record = preflight
     monkeypatch.setattr(settings, "local_mode", True)
+    key = Fernet.generate_key()
+    monkeypatch.setattr(settings, "byok_vault_key", SecretStr(key.decode("utf-8")))
+    with Session(engine) as session:
+        session.add(
+            BillingProviderKeyModel(
+                username=USER,
+                provider="openrouter",
+                secret_ciphertext=Fernet(key).encrypt(b"fixture-openrouter-key"),
+                last4="-key",
+                status="verified",
+            )
+        )
+        session.commit()
     draft_id = _complete_draft(client)
-    _step(client, "repo_draft_set_models", draft_id=draft_id, reflection_model="subscription/claude/claude-x")
+    _step(
+        client,
+        "repo_draft_set_models",
+        draft_id=draft_id,
+        reflection_model="openrouter/openai/gpt-4o",
+        token_source="byok",
+    )
     arguments = {"draft_id": draft_id, "max_cost_cents": 1000, "confirm": True, "idempotency_key": "local-key"}
     _payload(_call(client, "repo_draft_preflight", arguments))
     # A lower limit on the same key goes through the lower-limit refusal, which makes its budget too.
@@ -979,41 +1001,22 @@ def test_start_purges_old_drafts_and_caps_the_count(harness: Any) -> None:
 
 
 def test_models_step_refuses_a_source_this_server_cannot_run(harness: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Report managed models in the Mac app and subscription models on a hosted server, like the submit does."""
+    """Report managed models in the Mac app, like the submit does."""
     client, _engine, _calls = harness
     draft_id = _complete_draft(client)
-    body = _step(
-        client, "repo_draft_set_models", draft_id=draft_id, reflection_model="openai/gpt-5", token_source="subscription"
-    )
-    assert "only in the Mac app" in body["issues"][0]
     monkeypatch.setattr(settings, "local_mode", True)
     body = _step(client, "repo_draft_set_models", draft_id=draft_id, reflection_model="openai/gpt-5")
     assert "cannot use managed models" in body["issues"][0]
     review = _payload(_call(client, "repo_draft_review", {"draft_id": draft_id}))
     assert review["ready"] is False
-    body = _step(
-        client, "repo_draft_set_models", draft_id=draft_id, reflection_model="openai/gpt-5", token_source="subscription"
-    )
-    assert "subscription/<codex|claude|antigravity>/<model>" in body["issues"][0]
 
 
-def test_subscription_draft_is_ready_in_the_mac_app(harness: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read a subscription/<cli>/<slug> name as a subscription model on that CLI, and price only the boxes."""
-    client, _engine, _calls = harness
-    monkeypatch.setattr(settings, "local_mode", True)
-    draft_id = _complete_draft(client)
-    body = _step(client, "repo_draft_set_models", draft_id=draft_id, reflection_model="subscription/claude/claude-x")
-    assert body["issues"] == []
-    review = _payload(_call(client, "repo_draft_review", {"draft_id": draft_id}))
-    assert review["issues"] == []
-    assert review["ready"] is True
-    # A subscription run settles each call on its limit and takes no lease, so the boxes set the minimum
-    # (SKY-1144), as submit asks.
-    assert review["min_max_cost_cents"] == 41
-    with Session(_engine) as session:
-        spec = session.get(McpRunDraftModel, draft_id).spec
-    config = remote_mcp_repo.build_request(spec).reflection_model_settings
-    assert (config.token_source, config.cli_provider) == ("subscription", "claude")
+def test_a_saved_subscription_draft_is_not_ready() -> None:
+    """Report the removed CLI subscription source of a draft saved before SKY-1208, instead of a crash."""
+    models = {"reflection_model": "subscription/claude/claude-x", "token_source": "subscription"}
+    issues, notes = remote_mcp_repo.model_issues(models, httpx.Client)
+    assert issues == ["CLI subscription models are no longer supported. Use token_source 'managed' or 'byok'."]
+    assert notes == []
 
 
 def test_expired_draft_is_refused(harness: Any) -> None:

@@ -7,7 +7,6 @@ from types import SimpleNamespace
 import pytest
 
 from ...config import DEFAULT_AGENT_MODEL_ID
-from ...local.cli_catalog import CLI_MODELS
 from .. import model_catalog
 from .. import model_router as mr
 from ..errors import DomainError
@@ -148,41 +147,6 @@ def test_effective_reasoning_effort_runs_a_retired_level_at_max_on_a_hosted_mode
     assert effective_reasoning_effort(None, effort) == "max"
 
 
-@pytest.mark.parametrize("effort", ["ultra", "ultracode"])
-def test_effective_reasoning_effort_keeps_a_retired_level_for_a_cli_model(
-    monkeypatch: pytest.MonkeyPatch, effort: str
-) -> None:
-    """A local CLI model keeps a retired level; the CLI dispatcher maps it to the model's top level."""
-    monkeypatch.setattr(mr, "get_catalog_cached", _effort_catalog)
-    assert effective_reasoning_effort("subscription/codex/openai/gpt-5.6-terra", effort) == effort
-
-
-@pytest.mark.parametrize(
-    ("model", "fast", "local", "expected"),
-    [
-        ("subscription/codex/openai/gpt-5.6-terra", True, True, ("codex", "openai/gpt-5.6-terra")),
-        ("subscription/claude/anthropic/claude-opus-5.5", True, True, ("claude", "anthropic/claude-opus-5.5")),
-        ("subscription/codex/openai/gpt-5.6-terra", False, True, None),
-        ("subscription/codex/openai/gpt-5.6-terra", True, False, None),
-        ("openrouter/anthropic/claude-opus-5.5", True, True, None),
-        (None, True, True, None),
-    ],
-    ids=["codex", "claude", "fast_off", "hosted_mode", "hosted_model", "no_model"],
-)
-def test_cli_fast_config(
-    monkeypatch: pytest.MonkeyPatch, model: str | None, fast: bool, local: bool, expected: tuple[str, str] | None
-) -> None:
-    """Build a fast-mode CLI config only for a local CLI model with fast mode on."""
-    monkeypatch.setattr(mr.settings, "local_mode", local)
-    config = mr.cli_fast_config(model, fast)
-    if expected is None:
-        assert config is None
-        return
-    assert config is not None
-    assert (config.token_source, config.cli_provider, config.name) == ("subscription", *expected)
-    assert config.extra == {"extra_body": {mr.CLI_FAST_KEY: True}}
-
-
 def test_a_stored_pick_without_effort_control_runs_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
     """A saved pick the menus no longer offer runs the default instead of a 422 on every turn."""
     plain = CatalogModel(value="openrouter/vendor/plain", label="plain", provider="test", available=True)
@@ -192,16 +156,6 @@ def test_a_stored_pick_without_effort_control_runs_the_default(monkeypatch: pyte
     )
     monkeypatch.setattr(mr, "get_catalog_cached", lambda: catalog)
     assert route_menu_model("openrouter/vendor/plain") == _DEFAULT_ID
-
-
-def test_a_stored_removed_cli_model_routes_to_the_cli_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A stored subscription id for a removed Claude slug runs on the CLI's default model."""
-    monkeypatch.setattr(mr.settings, "local_mode", True)
-    default = next(iter(CLI_MODELS["claude"]))
-    assert route_menu_model("subscription/claude/anthropic/claude-sonnet-4.5") == f"subscription/claude/{default}"
-    with pytest.raises(DomainError) as caught:
-        route_menu_model("subscription/claude/anthropic/claude-unknown-1")
-    assert caught.value.code == "billing.subscription_unmapped_model"
 
 
 @pytest.mark.parametrize(

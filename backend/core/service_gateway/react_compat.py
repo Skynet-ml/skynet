@@ -62,8 +62,8 @@ def without_text_reasoning(signature: type[dspy.Signature], kwargs: dict) -> dic
     then stays a text output field, so the prompt replays every earlier step's
     native thinking as ``[[ ## next_thought ## ]]`` text and asks the model to
     write its reasoning out. Anthropic's safeguards block that as reasoning
-    extraction (``[reasoning_extraction]``), which failed Claude Code
-    subscription turns once the CLI started streaming its thinking. The forced
+    extraction (``[reasoning_extraction]``), which failed Claude Code CLI
+    turns once the CLI started streaming its thinking. The forced
     submit only needs the ``submit`` call, so the field goes.
 
     Args:

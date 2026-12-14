@@ -935,7 +935,7 @@ class BlackboxRunRequest(BaseModel):
         max_length=BLACKBOX_MAX_EXTRA_REFLECTION_MODELS,
     )
     shinka: BlackboxShinkaSettings | None = None
-    token_source: Literal["managed", "byok", "subscription"] = "managed"
+    token_source: Literal["managed", "byok"] = "managed"
     is_private: bool = True
     economy_mode: bool = Field(
         default=False,

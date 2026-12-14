@@ -34,7 +34,7 @@ def test_guest_event_framing_and_protocol_keep_their_image_names() -> None:
     """The guest frames events with the prefix older images print and the worker parses."""
     assert isolated_runner.EVENT_PREFIX == "SKYNET_JOB_EVENT "
     assert vercel_dspy.EVENT_PREFIX == isolated_runner.EVENT_PREFIX
-    assert SANDBOX_PROTOCOL == 36
+    assert SANDBOX_PROTOCOL == 37
     # A bump must decide again which older images can read the new request. An
     # image before 26 holds the engine code from before the cap removal (SKY-1034).
     # An image at 26 only ignores ``plan_shares``, which no image reads (SKY-1035).
@@ -48,7 +48,8 @@ def test_guest_event_framing_and_protocol_keep_their_image_names() -> None:
     # An image at 34 runs the request the same way: the guest gets no secrets, and no
     # image reads ``is_private``. Only the current protocol is readable, so 34 is refused.
     # An image at 35 ignores ``split`` and splits every run 70/15/15 (SKY-1196).
-    assert {36} == READABLE_PROTOCOLS
+    # An image at 36 still accepts the removed subscription token source (SKY-1208).
+    assert {37} == READABLE_PROTOCOLS
 
 
 def test_payload_route_keys_keep_their_image_names() -> None:

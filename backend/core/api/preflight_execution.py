@@ -460,7 +460,7 @@ def run_preflight(request: WizardPreflightRequest, user: Any, job_store: Any) ->
         Durable scoped checks and current budget state.
     """
     # Gate before the check claims evidence or spends: a hosted check must not
-    # bill a subscription or host-CLI run as managed.
+    # bill a host-CLI run as managed, and no check runs the removed subscription source.
     enforce_raw_local_mode_sources(request.payload)
     return _run_preflight(request, user, job_store)
 

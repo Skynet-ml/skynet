@@ -20,10 +20,10 @@ Pi owns the loop; this module keeps the program's contract:
   field is filled.
 * **Steering.** A waiting steer joins the prompt as a user message before
   the next model call, from the second call on.
-* **Models without native tool calls.** A local CLI subscription route
-  (SKY-245) answers in DSPy's ``[[ ## tool_calls ## ]]`` text protocol. The
-  relay renders that protocol with the same adapter, parses the reply with
-  it and hands Pi the calls as native tool-call chunks.
+* **Models without native tool calls.** Such a model answers in DSPy's
+  ``[[ ## tool_calls ## ]]`` text protocol. The relay renders that protocol
+  with the same adapter, parses the reply with it and hands Pi the calls as
+  native tool-call chunks.
 
 The setup agent and the workspace coding agent run here.
 """

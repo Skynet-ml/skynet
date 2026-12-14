@@ -46,7 +46,6 @@ def test_local_mode_is_off_by_default() -> None:
     settings = Settings(_env_file=None)
 
     assert settings.local_mode is False
-    assert settings.cli_max_concurrency == 2
 
 
 def test_local_mode_starts_on_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -215,36 +214,25 @@ def test_local_sandbox_provider_defaults_to_docker(monkeypatch: pytest.MonkeyPat
         Settings(_env_file=None)
 
 
-def test_cli_concurrency_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The CLI concurrency limit refuses values outside 1 to 16.
+def test_old_cli_relay_env_var_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A machine that still sets a CLI relay variable starts, and the setting is gone (SKY-1208).
 
     Args:
         monkeypatch: Pytest fixture used to set the environment.
     """
     monkeypatch.setenv("APP_CLI_MAX_CONCURRENCY", "0")
 
-    with pytest.raises(ValidationError):
-        Settings(_env_file=None)
+    loaded = Settings(_env_file=None)
+
+    assert not hasattr(loaded, "cli_max_concurrency")
 
 
-def test_subscription_model_needs_a_cli() -> None:
-    """A subscription model config without ``cli_provider`` fails validation."""
-    with pytest.raises(ValidationError, match="cli_provider"):
-        ModelConfig(name="anthropic/claude-sonnet-4.6", token_source="subscription")
-
-    config = ModelConfig(name="anthropic/claude-sonnet-4.6", token_source="subscription", cli_provider="claude")
-    assert config.cli_provider == "claude"
-
-
-@pytest.mark.parametrize("cli", ["droid", "Droid", " DROID "])
-def test_model_config_naming_droid_is_refused_with_a_clear_error(cli: str) -> None:
-    """A saved model or stored run that names Droid fails with a message that says why.
-
-    Args:
-        cli: A ``cli_provider`` value that names Droid.
-    """
-    with pytest.raises(ValidationError, match="Droid is no longer supported"):
-        ModelConfig(name="anthropic/claude-sonnet-4.6", token_source="subscription", cli_provider=cli)
+def test_subscription_model_configs_are_refused() -> None:
+    """A CLI subscription source or model id fails validation (SKY-1208)."""
+    with pytest.raises(ValidationError, match="token_source"):
+        ModelConfig(name="anthropic/claude-sonnet-4.6", token_source="subscription")  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ValidationError, match="no longer supported"):
+        ModelConfig(name="subscription/claude/anthropic/claude-sonnet-4.6")
 
 
 def test_proposer_naming_droid_is_refused_with_a_clear_error() -> None:

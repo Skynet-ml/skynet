@@ -22,7 +22,6 @@ import jiter
 
 from ...api.model_catalog import agent_model_id
 from ...config import settings
-from ...local.cli_catalog import parse_subscription_model_id
 from ...models import ModelConfig
 from ..language_models import (
     apply_model_reasoning_config,
@@ -106,7 +105,7 @@ def _format_agent_error(exc: BaseException) -> str:
 
 # dspy and litellm wrap a provider refusal as "[model] litellm.X: X:
 # Litellm_proxyException - <provider text>". Only the provider text helps the
-# user, for example a subscription's "You've hit your weekly limit".
+# user, for example a provider's "You've hit your rate limit".
 _PROVIDER_ERROR_PREFIX = re.compile(r"^(?:\[[^\]]*\]\s*)?(?:litellm\.\w+:\s*)?(?:\w+:\s*)?\w+Exception\s+-\s+")
 
 
@@ -408,12 +407,9 @@ def _build_agent_lm(
     )
     if is_native_minimax:
         extra["extra_body"] = {"reasoning_split": True}
-    subscription = parse_subscription_model_id(model_name)
     config = ModelConfig(
-        name=subscription[1] if subscription else model_name,
-        token_source="subscription" if subscription else None,
-        cli_provider=subscription[0] if subscription else None,
-        base_url=None if subscription else settings.code_agent_base_url or None,
+        name=model_name,
+        base_url=settings.code_agent_base_url or None,
         # Reasoning models spend their thinking tokens against this same
         # budget, and on real datasets the reasoning alone can run
         # thousands of tokens; keep enough headroom that code is never cut

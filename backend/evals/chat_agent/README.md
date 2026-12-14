@@ -10,14 +10,13 @@ its tools.
   real loop on the `pi` binary.
 - The real wizard, code-validation and model-list routes, served in the
   process as MCP tools. The eval needs no backend server and no Postgres database.
-- The real model list: the models of the plan CLIs that are signed in on the
-  machine.
+- The real model list: the shared model catalog.
 - The shell tools of the desktop app (`exec_command`, `write_stdin`,
   `apply_patch`) for a task with a folder. They work on a copy of the
   folder, in the product's command sandbox. The eval deletes the copy when
   the task ends.
-- A model from a plan CLI (`subscription/...`). The eval refuses other
-  models, so it makes no paid model call. It uses no staging account.
+- An OpenRouter model (`openrouter/...`) on your own OpenRouter key. Each
+  model call is paid on that key. The eval uses no staging account.
 
 ## Tasks
 
@@ -45,21 +44,21 @@ agent on each sample in a separate Python process.
 
 ## Run
 
-The machine needs the `pi` binary and a signed-in `claude` CLI. The
-`pick a model` tasks expect Claude Haiku 5.5, Sonnet 5.5 and Opus 5.5 in the
-model list of that CLI.
+The machine needs the `pi` binary and an OpenRouter key in
+`OPENROUTER_API_KEY`. The `pick a model` tasks expect Claude Haiku 5.5,
+Sonnet 5.5 and Opus 5.5 in the model catalog.
 
 ```bash
 cd backend
 APP_LOCAL_MODE=1 API_HOST=127.0.0.1 APP_LOCAL_STATE_DIR=/tmp/chat-agent-eval \
-  uv run python -m evals.chat_agent.run_eval
+  OPENROUTER_API_KEY=... uv run python -m evals.chat_agent.run_eval
 ```
 
 Options:
 
 - `--tasks name-run-1,write-metric-1` runs only those tasks.
-- `--model subscription/claude/anthropic/claude-sonnet-5.5` uses another
-  plan-CLI model.
+- `--model openrouter/anthropic/claude-sonnet-5.5` uses another OpenRouter
+  model.
 
 Use a state directory that holds no real local data. The eval adds its task
 folders to that directory's picked-folders list.
@@ -70,7 +69,7 @@ The eval prints one JSON line for each task, then one summary line.
 
 ```json
 {"task": "name-run-1", "kind": "name a run", "completed": true, "model_calls": 2, "tool_calls": 1, "input_tokens": 14069, "output_tokens": 711, "end_reason": "submit", "seconds": 9.5}
-{"summary": true, "model": "subscription/claude/anthropic/claude-opus-5.5", "tasks": 10, "completed": 10, "model_calls": 54, "step_limit": 0, "errors": 0}
+{"summary": true, "model": "openrouter/anthropic/claude-opus-5.5", "tasks": 10, "completed": 10, "model_calls": 54, "step_limit": 0, "errors": 0}
 ```
 
 - `model_calls`: the calls of the agent loop to its model, a forced final
@@ -95,8 +94,7 @@ also gives 1.
   metric that imports one does not load, and its check fails.
 - The samples check the score of the metric. They do not check its feedback
   text.
-- The model list depends on the machine. A machine with other signed-in
-  CLIs shows other models to the agent.
+- The model list is the live catalog, so it can change between runs.
 - A task with a folder gets a chat session on an empty in-memory database.
   The agent also gets the `send_feedback` tool there; it cannot
   store feedback, because the chat holds no stored message.
@@ -116,4 +114,5 @@ also gives 1.
 The eval is at its ceiling on Claude Opus 5.5. It finds regressions, and it
 separates a weaker model from a stronger one. It does not rank strong models.
 Some Haiku failures were `PiBridgeError: terminated`, which is an error of the
-CLI session and not a wrong answer.
+CLI session and not a wrong answer. These results came from the CLI
+subscription relay, which SKY-1208 (remove the CLI subscription relay) removed.

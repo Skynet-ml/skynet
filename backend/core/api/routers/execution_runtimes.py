@@ -42,7 +42,7 @@ def execution_runtime_catalog(*, has_image_inputs: bool = False) -> dict[str, An
     # "docker": billing and protected execution key on that id.
     runtime = "docker" if settings.local_mode else "vercel"
     reason = protected_vercel_unavailable_reason(settings)
-    # Local mode calls models through the user's CLI subscriptions, not OpenRouter.
+    # Local mode calls models through a saved key or the linked account, not the platform key.
     if settings.openrouter_api_key is None and not settings.local_mode:
         reason = reason or "Managed model routing is not configured."
     return {

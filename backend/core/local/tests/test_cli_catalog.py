@@ -1,4 +1,4 @@
-"""Tests for the subscription model catalog and its model-id parser."""
+"""Tests for the coding CLI model catalog."""
 
 from __future__ import annotations
 
@@ -13,48 +13,7 @@ from core.local.cli_catalog import (
     cli_fast,
     cli_model_arg,
     current_cli_slug,
-    parse_subscription_model_id,
 )
-
-
-@pytest.mark.parametrize(
-    ("model_id", "expected"),
-    [
-        ("subscription/claude/anthropic/claude-sonnet-4.6", ("claude", "anthropic/claude-sonnet-4.6")),
-        ("subscription/codex/openai/gpt-6-sol", ("codex", "openai/gpt-6-sol")),
-        ("subscription/codex/openai/gpt-6-sol/", ("codex", "openai/gpt-6-sol")),
-        ("subscription/antigravity/google/gemini-4-neon", ("antigravity", "google/gemini-4-neon")),
-    ],
-)
-def test_parse_subscription_model_id_splits_cli_and_slug(model_id: str, expected: tuple[str, str]) -> None:
-    """A well-formed id gives its CLI and catalog slug.
-
-    Args:
-        model_id: The wire model id.
-        expected: The ``(cli, slug)`` pair it must give.
-    """
-    assert parse_subscription_model_id(model_id) == expected
-
-
-@pytest.mark.parametrize(
-    "model_id",
-    [
-        "anthropic/claude-sonnet-4.6",
-        "openrouter/subscription/claude/anthropic/claude-sonnet-4.6",
-        "subscription/gemini/google/gemini-3.5-flash",
-        "subscription/droid/z-ai/glm-5.3",
-        "subscription/claude",
-        "subscription/claude/",
-        "",
-    ],
-)
-def test_parse_subscription_model_id_rejects_other_ids(model_id: str) -> None:
-    """An id without the prefix, a known CLI and a slug gives ``None``.
-
-    Args:
-        model_id: The wire model id.
-    """
-    assert parse_subscription_model_id(model_id) is None
 
 
 def test_cli_model_arg_maps_slug_to_cli_name() -> None:

@@ -991,12 +991,10 @@ def test_a_managed_turn_gets_the_review_bound_to_its_own_wallet(model_config: Mo
     [
         ModelConfig(name="openrouter/anthropic/claude-sonnet-4.5", token_source="byok", byok_provider="openrouter"),
         ModelConfig(name="anthropic/claude-sonnet-4.5", token_source="byok", byok_provider="anthropic"),
-        ModelConfig(name="claude-sonnet-4.5", token_source="subscription", cli_provider="claude"),
-        ModelConfig(name="gpt-5.5", token_source="subscription", cli_provider="codex"),
     ],
 )
-def test_byok_and_cli_turns_never_get_the_paid_review(model_config: ModelConfig) -> None:
-    """A BYOK or CLI turn gets no sender, so its approvals can never charge the managed wallet for Jev.
+def test_byok_turns_never_get_the_paid_review(model_config: ModelConfig) -> None:
+    """A BYOK turn gets no sender, so its approvals can never charge the managed wallet for Jev.
 
     Args:
         model_config: A turn that does not run on the managed route.

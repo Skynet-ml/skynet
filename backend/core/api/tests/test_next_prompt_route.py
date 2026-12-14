@@ -12,7 +12,6 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 
 from ...billing.byok_vault import ProviderKeyVault
-from ...billing.cli_dispatch import NEXT_PROMPT_ROLE
 from ...models import ModelConfig
 from ...storage.models import Base
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -188,42 +187,17 @@ def test_local_mode_without_engine_returns_empty(
     monkeypatch.setattr(agent_mod.settings, "local_mode", True)
     monkeypatch.setattr(agent_mod, "engine_agent_model", lambda store, user, model: model)
     monkeypatch.setattr(agent_mod, "route_local_byok_model", lambda *a, **k: None)
-    config = ModelConfig(name="claude-sonnet-4.5", token_source="subscription", cli_provider="claude")
+    config = ModelConfig(name="openrouter/anthropic/claude-sonnet-4.5", token_source="byok")
     monkeypatch.setattr(agent_mod, "route_agent_model", lambda picked: config)
-    seen: list[tuple[object, float, str]] = []
-    monkeypatch.setattr(
-        agent_mod, "build_local_suggest_lm", lambda config, timeout, role: seen.append((config, timeout, role))
-    )
+    seen: list[tuple[object, float]] = []
+    monkeypatch.setattr(agent_mod, "build_local_suggest_lm", lambda config, timeout: seen.append((config, timeout)))
     res = _client().post(
         "/optimizations/agent-suggest",
-        json={"turns": _TURNS, "model": "subscription/claude/claude-sonnet-4.5"},
+        json={"turns": _TURNS, "model": "openrouter/anthropic/claude-sonnet-4.5"},
     )
     assert res.json() == {"suggestion": ""}
-    assert seen == [(config, agent_mod._SUGGEST_TIMEOUT_SECONDS, NEXT_PROMPT_ROLE)]
+    assert seen == [(config, agent_mod._SUGGEST_TIMEOUT_SECONDS)]
     assert metered == []
-
-
-def test_mac_app_subscription_suggestion_logs_its_payer(
-    monkeypatch: pytest.MonkeyPatch, metered: list[dict[str, Any]], caplog: pytest.LogCaptureFixture
-) -> None:
-    """A CLI subscription suggestion logs the subscription as its payer, not the legacy metering source."""
-    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
-    monkeypatch.setattr(agent_mod, "engine_agent_model", lambda store, user, model: model)
-    monkeypatch.setattr(agent_mod, "route_local_byok_model", lambda *a, **k: None)
-    config = ModelConfig(name="claude-sonnet-4.5", token_source="subscription", cli_provider="claude")
-    monkeypatch.setattr(agent_mod, "route_agent_model", lambda picked: config)
-    lm = _FakeLM("ok, pasting it now")
-    lm.model = "litellm_proxy/anthropic/claude-haiku-5.5"
-    lm.subscription = True
-    monkeypatch.setattr(agent_mod, "build_local_suggest_lm", lambda config, timeout, role: lm)
-    with caplog.at_level("INFO", logger=agent_mod.logger.name):
-        res = _client().post(
-            "/optimizations/agent-suggest",
-            json={"turns": _TURNS, "model": "subscription/claude/claude-sonnet-4.5"},
-        )
-    assert res.json() == {"suggestion": "ok, pasting it now"}
-    assert "next-message suggestion on litellm_proxy/anthropic/claude-haiku-5.5 (subscription)" in caplog.text
-    assert metered[0]["token_source"] == "managed"
 
 
 def test_hosted_without_a_scored_model_returns_empty(

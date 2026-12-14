@@ -182,8 +182,8 @@ def test_the_mac_app_opens_no_box_for_the_checkout(
 ) -> None:
     """Check that the Mac app's turn makes no runner up front, so no workspace opens for a charge it never takes."""
     monkeypatch.setattr(settings, "local_mode", True)
-    # Without this pin the route depends on which CLIs the machine has, and a machine with none gets a managed model that local mode refuses.
-    config = ModelConfig(name="claude-sonnet-4.5", token_source="subscription", cli_provider="claude")
+    # Without this pin the route depends on the saved keys, and a machine with none gets a managed model that local mode refuses.
+    config = ModelConfig(name="openrouter/anthropic/claude-sonnet-4.5", token_source="byok", byok_provider="openrouter")
     monkeypatch.setattr(agent_mod, "engine_agent_model", lambda store, user, model: model)
     monkeypatch.setattr(agent_mod, "route_local_byok_model", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(agent_mod, "route_agent_model", lambda picked: config)

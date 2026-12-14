@@ -1,18 +1,15 @@
 """Catalog of the coding CLIs local mode can run model calls through.
 
-A subscription model is named on the wire as ``subscription/<cli>/<slug>``,
-where ``<slug>`` is the OpenRouter catalog slug the wizard already shows (for
-example ``subscription/claude/anthropic/claude-sonnet-4.6``). ``CLI_MODELS``
-maps each slug to the ``--model`` argument that CLI accepts.
+A slug is the OpenRouter catalog slug the wizard already shows (for example
+``anthropic/claude-sonnet-4.6``). ``CLI_MODELS`` maps each slug to the
+``--model`` argument that CLI accepts.
 """
 
 from __future__ import annotations
 
-from typing import Literal, get_args
+from typing import Literal
 
 CliProvider = Literal["codex", "claude", "antigravity"]
-
-SUBSCRIPTION_MODEL_PREFIX = "subscription/"
 
 # The desktop shell (SKY-116) keeps a copy of this table for its first-run
 # check. Change both together.
@@ -65,7 +62,7 @@ CLI_MODELS: dict[CliProvider, dict[str, str]] = {
 
 # Slugs removed from CLI_MODELS. Saved prefs, stored conversations and run
 # configs may still name one; it runs on the CLI's default model instead of
-# failing with billing.subscription_unmapped_model.
+# failing.
 REMOVED_CLI_MODELS: dict[CliProvider, frozenset[str]] = {
     "codex": frozenset(),
     "claude": frozenset({"anthropic/claude-sonnet-4.5", "anthropic/claude-haiku-4.5"}),
@@ -114,8 +111,6 @@ CLI_FAST: dict[CliProvider, frozenset[str]] = {
     "antigravity": frozenset(),
 }
 
-_CLI_PROVIDERS: tuple[str, ...] = get_args(CliProvider)
-
 
 def cli_efforts(cli: str, slug: str) -> tuple[str, ...]:
     """Return the effort levels ``cli`` takes for a catalog slug.
@@ -141,25 +136,6 @@ def cli_fast(cli: str, slug: str) -> bool:
         ``True`` when the model takes fast mode on ``cli``.
     """
     return slug in CLI_FAST.get(cli, frozenset())  # type: ignore[call-overload]
-
-
-def parse_subscription_model_id(model_id: str) -> tuple[CliProvider, str] | None:
-    """Split a ``subscription/<cli>/<slug>`` model id into its CLI and slug.
-
-    Args:
-        model_id: A model id from a run payload, optionally ``openrouter/``-free.
-
-    Returns:
-        ``(cli, slug)`` when the id names a known CLI and a non-empty slug,
-        else ``None``. The slug is not checked against ``CLI_MODELS``.
-    """
-    if not model_id.startswith(SUBSCRIPTION_MODEL_PREFIX):
-        return None
-    cli, _, slug = model_id.removeprefix(SUBSCRIPTION_MODEL_PREFIX).partition("/")
-    slug = slug.strip("/")
-    if cli not in _CLI_PROVIDERS or not slug:
-        return None
-    return cli, slug  # type: ignore[return-value]
 
 
 def current_cli_slug(cli: CliProvider, slug: str) -> str | None:

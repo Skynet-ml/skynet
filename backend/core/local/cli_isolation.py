@@ -20,7 +20,7 @@ the subscription login:
   new home leaves them out. agy always lists its built-in tools in the
   ``init`` event, so the runner checks the permission mode there and stops
   the call at the first tool step (see
-  :func:`core.billing.cli_runners.run_antigravity`).
+  :func:`core.billing.host_agent.run_host_agent`).
 
 Any other CLI is refused. Droid was removed (SKY-144): it has no flag that skips
 the user's hooks, MCP servers, config or rules, and it always keeps one tool on.

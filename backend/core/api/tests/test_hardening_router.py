@@ -296,19 +296,12 @@ def test_judge_may_use_a_classifier_only_model() -> None:
     assert attacked.status_code == 422
 
 
-def test_local_mode_takes_a_mapped_subscription_model_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    """On the Mac app a subscription model passes when its CLI can run it, and gets a 422 otherwise."""
+def test_local_mode_refuses_a_subscription_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A CLI subscription model id gets a 422 on the Mac app (SKY-1208)."""
     monkeypatch.setattr(settings, "local_mode", True)
     client, _engine, _caller = _harness()
-    mapped = "subscription/codex/openai/gpt-6.1-sol"
+    refused = client.post("/hardening/jobs", json={**_BODY, "attacker_model": "subscription/codex/openai/gpt-6.1-sol"})
 
-    accepted = client.post("/hardening/jobs", json={**_BODY, "attacker_model": mapped})
-    refused = client.post(
-        "/hardening/jobs", json={**_BODY, "draft_id": "draft-2", "attacker_model": "subscription/codex/openai/nope"}
-    )
-
-    assert accepted.status_code == 201
-    assert accepted.json()["attacker_model"] == mapped
     assert refused.status_code == 422
 
 
