@@ -3,15 +3,10 @@
 Claude Code and Codex both report a used percent for their 5-hour and weekly
 windows, and Antigravity for each of its model groups. This is the whole account's use, not only Skynet's.
 
-- Claude: the module reads the Claude Code sign-in from
-  ``~/.claude/.credentials.json`` or, on macOS, the Keychain item for the
-  user's account (another item with the same service can hold only MCP
-  sign-ins), and asks Claude's usage endpoint, the same source that
-  Claude's ``/usage`` reads.
-  An expired sign-in makes the module run ``claude -p /cost`` once. That
-  local command starts no model turn, and Claude Code refreshes and stores
-  its own token. Skynet never sends or writes the refresh token. When the
-  refresh does not help, the read gives ``reconnect``.
+- Claude: ``claude -p /usage``, Claude Code's own local command, prints the
+  used percent of each window (see :func:`parse_claude_usage`). It starts no
+  model turn. Skynet never reads Claude Code's sign-in token and never calls
+  an Anthropic endpoint itself (SKY-1209). Claude has no limit reset here.
 - Codex: a short ``codex app-server`` session answers ``account/rateLimits/read``.
   :func:`use_codex_reset` uses one of the account's limit resets with
   ``account/rateLimitResetCredit/consume``, only when the user asks for it.
@@ -21,53 +16,63 @@ windows, and Antigravity for each of its model groups. This is the whole account
   time. The first group gives the windows; each other group shows as a model
   limit with its tightest window, like Codex's per-model limits.
 
-No read starts a model turn, so no read uses the subscription. The
-token never leaves this module and never goes into a log or an answer.
-Each answer also names the signed-in account (email and plan), so the user
-sees which subscription the bars belong to.
+No read starts a model turn, so no read uses the subscription. Each answer
+also names the signed-in account (email and plan), so the user sees which
+subscription the bars belong to.
 """
 
 from __future__ import annotations
 
-import getpass
 import json
 import os
 import re
 import subprocess
-import sys
 import tempfile
 import threading
 import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-
-import httpx
+from zoneinfo import ZoneInfo
 
 from ..config import Settings
-from .cli_probe import CLI_IDS, antigravity_home, antigravity_signed_out, cli_binary, cli_env
+from .cli_probe import (
+    CLI_IDS,
+    antigravity_home,
+    antigravity_signed_out,
+    cli_binary,
+    cli_env,
+)
 
-CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
-_CLAUDE_KEYCHAIN_SERVICE = "Claude Code-credentials"
-_CLAUDE_WINDOWS = (("5h", "five_hour"), ("7d", "seven_day"))
+_CLAUDE_USAGE_LINE = re.compile(
+    r"Current (session|week)(?:\s*\(([^)]*)\))?\s*:\s*(\d+(?:\.\d+)?)\s*%\s*used(.*)", re.IGNORECASE
+)
+_CLAUDE_RESET = re.compile(
+    r"(?:([A-Za-z]{3,9})\s+(\d{1,2})(?:,\s*(\d{4}))?(?:,?\s*at)?\s+)?"
+    r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)(?:\s*\(([^)]+)\))?",
+    re.IGNORECASE,
+)
+_CLAUDE_SIGNED_OUT = re.compile(r"not logged in|please run /login|invalid api key|log in to|/login\b", re.IGNORECASE)
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _CODEX_WINDOWS = {300: "5h", 10080: "7d"}
 _ANTIGRAVITY_WINDOWS = {"Five Hour Limit Remaining": "5h", "Weekly Limit Remaining": "7d"}
 _ANTIGRAVITY_PERCENT = re.compile(r"(\d+(?:\.\d+)?)%")
 # agy prints the Unix epoch when a window has no reset time, for example an unused window.
 _ANTIGRAVITY_NO_RESET = "1970-01-01T00:00:00Z"
 _TIMEOUT_SECONDS = 10.0
+# Claude Code 2.1 takes about 10 s of CPU to start and print ``/usage``.
+_CLAUDE_USAGE_TIMEOUT_SECONDS = 45.0
 _CACHE_SECONDS = 30.0
+# Each Claude read starts a full Claude Code process, so the polled usage tab
+# must not start one every 30 s. A weekly bar moves slowly.
+_CLAUDE_CACHE_SECONDS = 180.0
 # An ``unavailable`` read shows the last good quota only this long after
 # that good read, so a Mac that was offline overnight does not show old
 # numbers as current.
 _GOOD_QUOTA_SECONDS = 15 * 60.0
-_REFRESH_TIMEOUT_SECONDS = 60.0
-# A signed-out CLI stays signed out, so the polled usage tab must not start a
-# Claude Code process on each read.
-_REFRESH_RETRY_SECONDS = 300.0
 
 _cache_lock = threading.Lock()
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -79,7 +84,6 @@ _cache_generation = 0
 # Held while a CLI's read runs, so a second request waits for that read and
 # takes its cached answer instead of starting another CLI process.
 _read_locks: dict[str, threading.Lock] = {cli: threading.Lock() for cli in CLI_IDS}
-_last_refresh: dict[str, float] = {}
 
 
 def _quota(
@@ -88,30 +92,28 @@ def _quota(
     account: dict[str, str | None] | None = None,
     *,
     models: list[dict[str, Any]] | None = None,
-    products: list[dict[str, Any]] | None = None,
     credits: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build one CLI's quota document. Both CLIs fill the same shape.
+    """Build one CLI's quota document. Every CLI fills the same shape.
 
     Args:
-        status: ``ok``, ``reconnect`` (run the CLI to refresh its sign-in) or
-            ``unavailable``.
+        status: ``ok``, ``reconnect`` (run the CLI to refresh its sign-in),
+            ``unavailable`` (the CLI did not answer) or ``unknown`` (the CLI
+            answered in a format this module cannot read).
         windows: ``{window, used_percent, resets_at}`` for each known window.
         account: ``{email, plan}`` of the signed-in account, or ``None``.
         models: ``{name, used_percent, resets_at}`` for each limit that covers
             only some models.
-        products: ``{name, percent}``: the share of this week's use in each product.
         credits: Codex's credit balance and limit resets (see :func:`_credits`), or ``None``.
 
     Returns:
-        ``{status, windows, account, models, products, credits}``.
+        ``{status, windows, account, models, credits}``.
     """
     return {
         "status": status,
         "windows": windows or [],
         "account": account,
         "models": models or [],
-        "products": products or [],
         "credits": credits,
     }
 
@@ -167,27 +169,6 @@ def _iso(seconds: Any) -> str | None:
     return datetime.fromtimestamp(seconds, UTC).isoformat()
 
 
-def _tier_plan(plan: str | None, tier: Any) -> str | None:
-    """Add Claude's rate-limit tier to the plan name, for example ``Max · Max 20x``.
-
-    Args:
-        plan: The plan display name from the config file.
-        tier: ``rateLimitTier`` from the sign-in, for example ``default_claude_max_20x``.
-
-    Returns:
-        The plan name with the tier, or ``plan`` when the tier says nothing more.
-    """
-    if not isinstance(tier, str):
-        return plan
-    match = re.fullmatch(r"(?:default_)?claude_([a-z]+)(?:_(\d+x))?", tier)
-    if match is None:
-        return plan
-    label = " ".join(part for part in (match.group(1).capitalize(), match.group(2)) if part)
-    if plan is None:
-        return label
-    return plan if label.lower() == plan.lower() else f"{plan} · {label}"
-
-
 def _account(email: Any, plan: Any) -> dict[str, str | None] | None:
     """Build an account entry, or ``None`` when there is no email.
 
@@ -236,213 +217,134 @@ def _window(window: str, used: Any, resets_at: str | None) -> dict[str, Any] | N
     return {"window": window, "used_percent": max(0.0, min(100.0, float(used))), "resets_at": resets_at}
 
 
-def _claude_credentials() -> dict[str, Any] | None:
-    """Read Claude Code's stored OAuth sign-in.
-
-    Returns:
-        The ``claudeAiOauth`` object, or ``None`` when Claude Code is not signed in.
-    """
-    config_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    try:
-        return _oauth((config_dir / ".credentials.json").read_text(encoding="utf-8"))
-    except OSError:
-        pass
-    if sys.platform != "darwin":
-        return None
-    # Claude Code stores its sign-in under the user's account name. Other
-    # writers can leave a same-named item (account "unknown", MCP sign-ins
-    # only), and a lookup without ``-a`` may return that one first.
-    for account in (["-a", getpass.getuser()], []):
-        try:
-            result = subprocess.run(
-                ["security", "find-generic-password", "-s", _CLAUDE_KEYCHAIN_SERVICE, *account, "-w"],
-                capture_output=True,
-                text=True,
-                timeout=_TIMEOUT_SECONDS,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        oauth = _oauth(result.stdout) if result.returncode == 0 else None
-        if oauth is not None:
-            return oauth
-    return None
-
-
-def _oauth(text: str) -> dict[str, Any] | None:
-    """Take the ``claudeAiOauth`` object out of a stored sign-in document.
+def _claude_reset_at(text: str, now: datetime) -> str | None:
+    """Read a ``/usage`` reset time, such as ``Dec 17 at 10am (America/New_York)``.
 
     Args:
-        text: The JSON text from the credentials file or the Keychain.
+        text: The text after ``resets``.
+        now: The current time, for a reset with no date or no year.
 
     Returns:
-        The object when it has an access token, else ``None``.
+        The ISO UTC reset time, or ``None`` when the text has another shape.
     """
-    try:
-        oauth = json.loads(text).get("claudeAiOauth")
-    except (ValueError, AttributeError):
+    match = _CLAUDE_RESET.fullmatch(text.strip())
+    if match is None:
         return None
-    return oauth if isinstance(oauth, dict) and isinstance(oauth.get("accessToken"), str) else None
+    month, day, year, hour, minute, meridiem, zone = match.groups()
+    try:
+        tz = ZoneInfo(zone) if zone else now.astimezone().tzinfo
+        local_now = now.astimezone(tz)
+        clock_hour = int(hour) % 12 + (12 if meridiem.lower() == "pm" else 0)
+        clock_minute = int(minute or 0)
+        if month is None:
+            reset = local_now.replace(hour=clock_hour, minute=clock_minute, second=0, microsecond=0)
+            if reset <= local_now:
+                reset += timedelta(days=1)
+        else:
+            number = datetime.strptime(month[:3].title(), "%b").month
+            reset = local_now.replace(
+                year=int(year or local_now.year),
+                month=number,
+                day=int(day),
+                hour=clock_hour,
+                minute=clock_minute,
+                second=0,
+                microsecond=0,
+            )
+            # ``/usage`` prints no year; a date well in the past is next year's.
+            if year is None and reset < local_now - timedelta(days=1):
+                reset = reset.replace(year=reset.year + 1)
+        return reset.astimezone(UTC).isoformat()
+    except (ValueError, KeyError, OverflowError):
+        # KeyError covers ZoneInfoNotFoundError for a zone name this machine
+        # does not know. OverflowError covers a year at the datetime limits.
+        return None
 
 
-def refresh_claude_sign_in(settings: Settings) -> bool:
-    """Let Claude Code refresh its own sign-in, at most once in each retry period.
+def parse_claude_usage(text: str, *, now: datetime | None = None) -> dict[str, Any]:
+    """Read the used percent of each window from ``claude -p /usage`` output.
 
-    ``/cost`` is a local command, so it uses no tokens. Claude Code checks
-    its token when it starts and refreshes an expired one with its own lock
-    and store, so a Claude Code session that runs at the same time keeps working.
+    Claude Code 2.1 prints lines such as
+    ``Current week (all models): 73% used · day 4 of 7 · resets Dec 17 at 10am (America/New_York)``.
+    ``Current session`` is the 5-hour window and ``Current week (all models)``
+    the weekly one. Each other ``Current week (<name>)`` line is a model limit.
+
+    Args:
+        text: Claude Code's stdout and stderr.
+        now: The current time, for reset times with no year; tests pass it.
+
+    Returns:
+        ``{status, windows, models}``. ``status`` is ``ok`` when at least one
+        line matched, ``reconnect`` when Claude Code asks for a sign-in, and
+        ``unknown`` for any other output. It never raises.
+    """
+    current = now or datetime.now(UTC)
+    windows: list[dict[str, Any]] = []
+    models: list[dict[str, Any]] = []
+    for line in _ANSI.sub("", text).splitlines():
+        match = _CLAUDE_USAGE_LINE.match(line.strip())
+        if match is None:
+            continue
+        kind, name, used, rest = match.groups()
+        parts = re.split(r"resets", rest, maxsplit=1, flags=re.IGNORECASE)
+        reset_text = parts[1] if len(parts) > 1 else ""
+        resets_at = _claude_reset_at(reset_text, current) if reset_text else None
+        session = kind.lower() == "session"
+        if session or name is None or name.strip().lower() == "all models":
+            entry = _window("5h" if session else "7d", float(used), resets_at)
+            if entry is not None:
+                windows.append(entry)
+        else:
+            percent = max(0.0, min(100.0, float(used)))
+            models.append({"name": name.strip(), "used_percent": percent, "resets_at": resets_at})
+    if windows or models:
+        windows.sort(key=lambda item: item["window"] != "5h")
+        return {"status": "ok", "windows": windows, "models": models}
+    status = "reconnect" if _CLAUDE_SIGNED_OUT.search(text) else "unknown"
+    return {"status": status, "windows": [], "models": []}
+
+
+def read_claude_quota(settings: Settings) -> dict[str, Any]:
+    """Read Claude Code's used percent for each window with ``claude -p /usage``.
+
+    ``/usage`` is a local command, so it starts no model turn and uses no
+    subscription. Skynet never reads Claude Code's sign-in token.
 
     Args:
         settings: Settings with ``claude_bin``.
 
     Returns:
-        ``True`` when the command ran and exited with 0.
+        The quota document: ``reconnect`` when Claude Code is signed out,
+        ``unavailable`` when it cannot run, and ``unknown`` when it prints
+        output this module cannot read.
     """
-    now = time.monotonic()
-    with _cache_lock:
-        last = _last_refresh.get("claude")
-        if last is not None and now - last < _REFRESH_RETRY_SECONDS:
-            return False
-        _last_refresh["claude"] = now
     command = [
         cli_binary("claude", settings),
         "-p",
-        "/cost",
+        "/usage",
         "--no-session-persistence",
         "--setting-sources",
         "project",
         "--strict-mcp-config",
     ]
-    with tempfile.TemporaryDirectory(prefix="skynet-claude-refresh-") as cwd:
+    with tempfile.TemporaryDirectory(prefix="skynet-claude-usage-") as cwd:
         try:
-            process = subprocess.Popen(
+            result = subprocess.run(
                 command,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                capture_output=True,
                 text=True,
+                timeout=_CLAUDE_USAGE_TIMEOUT_SECONDS,
                 cwd=cwd,
                 env=cli_env(),
+                stdin=subprocess.DEVNULL,
+                check=False,
             )
-        except OSError:
-            return False
-        try:
-            process.communicate(timeout=_REFRESH_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.communicate()
-            return False
-    return process.returncode == 0
-
-
-def read_claude_quota(
-    *,
-    http_get: Callable[..., httpx.Response] = httpx.get,
-    refresh: Callable[[], bool] | None = None,
-) -> dict[str, Any]:
-    """Read Claude Code's used percent for each window, its model limits and product share.
-
-    Args:
-        http_get: The HTTP GET function; tests replace it.
-        refresh: Refreshes the sign-in and tells if it ran; ``None`` never refreshes.
-
-    Returns:
-        The quota document. ``reconnect`` when there is no sign-in, or it
-        expired, or the endpoint refuses it, and a refresh did not fix that.
-    """
-    quota = _read_claude_once(http_get)
-    if quota["status"] == "reconnect" and refresh is not None and refresh():
-        quota = _read_claude_once(http_get)
-    tier = quota.pop("tier", None)
-    account = claude_account()
-    if account is not None:
-        account["plan"] = _tier_plan(account["plan"], tier)
-    quota["account"] = account
-    return quota
-
-
-def _read_claude_once(http_get: Callable[..., httpx.Response]) -> dict[str, Any]:
-    """Read Claude Code's used percent once, with the stored sign-in.
-
-    Args:
-        http_get: The HTTP GET function.
-
-    Returns:
-        The quota document.
-    """
-    oauth = _claude_credentials()
-    if oauth is None:
+        except (OSError, subprocess.SubprocessError):
+            return _quota("unavailable", account=claude_account())
+    parsed = parse_claude_usage(result.stdout + "\n" + result.stderr)
+    if parsed["status"] == "reconnect":
         return _quota("reconnect")
-    expires_at = oauth.get("expiresAt")
-    if isinstance(expires_at, int | float) and expires_at / 1000 <= time.time():
-        return _quota("reconnect")
-    try:
-        response = http_get(
-            CLAUDE_USAGE_URL,
-            headers={"Authorization": f"Bearer {oauth['accessToken']}", "anthropic-beta": "oauth-2025-04-20"},
-            timeout=_TIMEOUT_SECONDS,
-        )
-    except httpx.HTTPError:
-        return _quota("unavailable")
-    if response.status_code in (401, 403):
-        return _quota("reconnect")
-    if response.status_code != 200:
-        return _quota("unavailable")
-    try:
-        body = response.json()
-    except ValueError:
-        return _quota("unavailable")
-    windows = []
-    for window, key in _CLAUDE_WINDOWS:
-        entry = body.get(key) if isinstance(body, dict) else None
-        if isinstance(entry, dict):
-            resets_at = entry.get("resets_at")
-            item = _window(window, entry.get("utilization"), resets_at if isinstance(resets_at, str) else None)
-            if item is not None:
-                windows.append(item)
-    quota = _quota("ok", windows, **(_claude_extras(body) if isinstance(body, dict) else {}))
-    quota["tier"] = oauth.get("rateLimitTier")
-    return quota
-
-
-def _claude_extras(body: dict[str, Any]) -> dict[str, Any]:
-    """Read the model limits and product share from Claude's usage answer.
-
-    The answer also has the paid usage spend; the panel does not show it.
-
-    Args:
-        body: The usage endpoint's JSON object.
-
-    Returns:
-        The ``models`` and ``products`` arguments of :func:`_quota`.
-    """
-    models = []
-    for limit in body.get("limits") or []:
-        if not isinstance(limit, dict) or limit.get("kind") != "weekly_scoped":
-            continue
-        scope = limit.get("scope") if isinstance(limit.get("scope"), dict) else {}
-        model = scope.get("model") if isinstance(scope.get("model"), dict) else {}
-        name = model.get("display_name")
-        used = _number(limit.get("percent"))
-        resets_at = limit.get("resets_at")
-        if isinstance(name, str) and name and used is not None:
-            models.append(
-                {
-                    "name": name,
-                    "used_percent": max(0.0, min(100.0, used)),
-                    "resets_at": resets_at if isinstance(resets_at, str) else None,
-                }
-            )
-    breakdown = body.get("seven_day_breakdown")
-    rows = breakdown.get("rows") if isinstance(breakdown, dict) else None
-    products = [
-        {"name": row["display_name"], "percent": max(0.0, min(100.0, percent))}
-        for row in rows or []
-        if isinstance(row, dict)
-        and isinstance(row.get("display_name"), str)
-        and (percent := _number(row.get("percent"))) is not None
-    ]
-    return {"models": models, "products": products}
+    return _quota(parsed["status"], parsed["windows"], claude_account(), models=parsed["models"])
 
 
 def _codex_requests(settings: Settings, requests: list[dict[str, Any]]) -> dict[Any, dict[str, Any]]:
@@ -575,6 +477,25 @@ def use_codex_reset(settings: Settings) -> str:
     result = answers.get(2, {}).get("result")
     outcome = result.get("outcome") if isinstance(result, dict) else None
     return outcome if outcome in _CODEX_RESET_OUTCOMES else "error"
+
+
+def use_cli_reset(cli: str, settings: Settings) -> str:
+    """Use one of a CLI account's own limit resets.
+
+    Only Codex has a reset that Skynet can use. Claude's reset would need its
+    sign-in token, which Skynet does not read (SKY-1209).
+
+    Args:
+        cli: The CLI id.
+        settings: Application settings.
+
+    Returns:
+        The outcome from :func:`use_codex_reset`, or ``unsupported`` for
+        another CLI.
+    """
+    if cli != "codex":
+        return "unsupported"
+    return use_codex_reset(settings)
 
 
 def read_codex_quota(settings: Settings) -> dict[str, Any]:
@@ -715,9 +636,9 @@ def read_antigravity_quota(settings: Settings) -> dict[str, Any]:
 def _cached_quota(cli: str, reader: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     """Return one CLI's cached quota, or read it once and cache it.
 
-    An ``unavailable`` read keeps the last good quota. Claude's usage
-    endpoint answers 429 for minutes after a burst of reads, and old
-    numbers help the user more than an empty panel. The good quota stays
+    An ``unavailable`` or ``unknown`` read keeps the last good quota: a CLI
+    that fails one read often answers the next, and old numbers help the
+    user more than an empty panel. The good quota stays
     only for ``_GOOD_QUOTA_SECONDS`` after its own read, and only while
     none of its limits passed its reset time.
 
@@ -732,7 +653,8 @@ def _cached_quota(cli: str, reader: Callable[[], dict[str, Any]]) -> dict[str, A
         with _cache_lock:
             cached = _cache.get(cli)
             generation = _cache_generation
-        if cached is not None and time.monotonic() - cached[0] < _CACHE_SECONDS:
+        period = _CLAUDE_CACHE_SECONDS if cli == "claude" else _CACHE_SECONDS
+        if cached is not None and time.monotonic() - cached[0] < period:
             return cached[1]
         quota = reader()
         now = time.monotonic()
@@ -776,7 +698,7 @@ def read_cli_quotas(settings: Settings) -> dict[str, dict[str, Any]]:
     """Read every CLI's quota, cached for a short time.
 
     A failed read is cached too, so a page refresh never starts a burst of
-    CLI processes or Keychain reads. The CLIs are read in parallel, so the
+    CLI processes. The CLIs are read in parallel, so the
     slowest read, not the sum of all reads, sets the response time.
 
     Args:
@@ -786,7 +708,7 @@ def read_cli_quotas(settings: Settings) -> dict[str, dict[str, Any]]:
         ``{cli: {status, windows}}`` for each CLI in :data:`CLI_IDS`.
     """
     readers: dict[str, Callable[[], dict[str, Any]]] = {
-        "claude": lambda: read_claude_quota(refresh=lambda: refresh_claude_sign_in(settings)),
+        "claude": lambda: read_claude_quota(settings),
         "codex": lambda: read_codex_quota(settings),
         "antigravity": lambda: read_antigravity_quota(settings),
     }
@@ -816,10 +738,9 @@ def quota_age(cli: str, quota: dict[str, Any]) -> float | None:
 
 
 def clear_quota_cache() -> None:
-    """Forget the cached quotas and refresh tries, so the next read asks the CLIs again."""
+    """Forget the cached quotas, so the next read asks the CLIs again."""
     global _cache_generation
     with _cache_lock:
         _cache_generation += 1
         _cache.clear()
         _last_good.clear()
-        _last_refresh.clear()
