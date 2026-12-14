@@ -41,9 +41,14 @@ function optimizerDescription(view: OptimizerOptionView, guided: boolean): strin
  * an upstream edit rules the current choice out, the card says so and keeps it.
  * `plain` (Standard) words each card the plain way.
  */
-export function OptimizerPicker({ mode, plain = false }: { mode: DataMode; plain?: boolean }) {
-  const { state, patchOptimizer, optimizerCatalog, optimizerCatalogLoading, guided } =
-    useWizardV2();
+export function OptimizerPicker({
+  mode,
+  plain = false,
+}: {
+  mode: DataMode;
+  plain?: boolean;
+}) {
+  const { state, patchOptimizer, optimizerCatalog, optimizerCatalogLoading, guided } = useWizardV2();
   const t = (key: string, params?: Record<string, string>) => v2Msg(key, guided, params);
   const choice = state.optimizer.choice;
   const options = optimizerOptions({ mode, catalog: optimizerCatalog, guided, choice });
@@ -156,9 +161,7 @@ export function OptimizerPicker({ mode, plain = false }: { mode: DataMode; plain
       {catalog && !catalog.sandbox_available && (
         <p className="flex items-start gap-2 text-xs text-[var(--warning)]" role="status">
           <Warning className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          <span dir="auto">
-            {catalog.sandbox_reason?.trim() || t("submit.v2.optimizer.sandbox_unavailable")}
-          </span>
+          <span dir="auto">{catalog.sandbox_reason?.trim() || t("submit.v2.optimizer.sandbox_unavailable")}</span>
         </p>
       )}
 

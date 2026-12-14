@@ -39,11 +39,8 @@ const {
   writeWorkspaceFile,
 } = await import("./wizard-v2.ts");
 const { optimizerTitleKey, stepPages } = await import("./wizard-pages.ts");
-const { agentRepoFields, isLocalRepo, repoIssue, sandboxCatalogForRepo, withLocalFolder } =
-  await import("./wizard-v2.ts");
-const { agentRepoCheckFields, repoCheckIssue, repoCheckRefused, repoCheckTarget } = await import(
-  "./wizard-v2.ts"
-);
+const { agentRepoFields, isLocalRepo, repoIssue, sandboxCatalogForRepo, withLocalFolder } = await import("./wizard-v2.ts");
+const { agentRepoCheckFields, repoCheckIssue, repoCheckRefused, repoCheckTarget } = await import("./wizard-v2.ts");
 
 // A repository run whose interview found it needs data, so every step shows.
 function filledState() {
@@ -279,18 +276,13 @@ test("switching level keeps every answer and re-lays out the current step", () =
 
 test("the Optimizer step needs only a reflection model", () => {
   const state = readyState("guided");
-  assert.equal(
-    optimizerModelsReady({ ...state, optimizer: { ...state.optimizer, taskModel: null } }),
-    true,
-  );
+  assert.equal(optimizerModelsReady({ ...state, optimizer: { ...state.optimizer, taskModel: null } }), true);
   assert.equal(optimizerModelsReady(readyState("guided", false)), false);
 });
 
 test("before the data mode exists the Optimizer step has one placeholder screen", () => {
   const state = initialWizardV2State("expert");
-  assert.deepEqual(stepPages("optimizer", { ...state, inputs: { ...state.inputs, mode: null } }), [
-    "optimizer",
-  ]);
+  assert.deepEqual(stepPages("optimizer", { ...state, inputs: { ...state.inputs, mode: null } }), ["optimizer"]);
 });
 
 test("the task step clears once a repository is named, with no separate confirm", () => {
@@ -311,20 +303,11 @@ test("a hosted repository that Skynet could not verify holds the task step", () 
 
   assert.equal(repoCheckIssue(repo, null), "submit.v2.repo.issue.checking");
   // A check of another repository is stale: it does not clear this one.
-  assert.equal(
-    repoCheckIssue(repo, { target: "github:acme/old", ok: true }),
-    "submit.v2.repo.issue.checking",
-  );
-  assert.equal(
-    repoCheckIssue(repo, { target: "github:acme/bot", ok: false }),
-    "submit.v2.repo.issue.unverified",
-  );
+  assert.equal(repoCheckIssue(repo, { target: "github:acme/old", ok: true }), "submit.v2.repo.issue.checking");
+  assert.equal(repoCheckIssue(repo, { target: "github:acme/bot", ok: false }), "submit.v2.repo.issue.unverified");
   assert.equal(repoCheckIssue(repo, { target: "github:acme/bot", ok: true }), null);
 
-  assert.deepEqual(agentRepoCheckFields(repo, null), {
-    repo_check: "checking",
-    repo_checked: "acme/bot",
-  });
+  assert.deepEqual(agentRepoCheckFields(repo, null), { repo_check: "checking", repo_checked: "acme/bot" });
   assert.deepEqual(agentRepoCheckFields(repo, { target: "github:acme/bot", ok: false }), {
     repo_check: "unverified",
     repo_checked: "acme/bot",
@@ -336,10 +319,7 @@ test("a hosted repository that Skynet could not verify holds the task step", () 
   // A check that ended with no answer from the host lets the run go, but the agent must not read it as verified.
   const unchecked = { target: "github:acme/bot", ok: true, unchecked: true };
   assert.equal(repoCheckIssue(repo, unchecked), null);
-  assert.deepEqual(agentRepoCheckFields(repo, unchecked), {
-    repo_check: "unchecked",
-    repo_checked: "acme/bot",
-  });
+  assert.deepEqual(agentRepoCheckFields(repo, unchecked), { repo_check: "unchecked", repo_checked: "acme/bot" });
   assert.deepEqual(agentRepoCheckFields(withLocalFolder(repo, "/Users/me/app"), null), {
     repo_check: undefined,
     repo_checked: undefined,
@@ -464,10 +444,7 @@ test("withTaskPatch drops the draft files when the repository, branch or commit 
 
   assert.deepEqual(withTaskPatch(state, { objective: "Faster" }).workspace.files, files);
   assert.equal(withTaskPatch(state, { objective: "Faster" }).workspace.filesBase, filesBase);
-  assert.deepEqual(
-    withTaskPatch(state, { repo: { ...repo, setupCommand: "npm ci" } }).workspace.files,
-    files,
-  );
+  assert.deepEqual(withTaskPatch(state, { repo: { ...repo, setupCommand: "npm ci" } }).workspace.files, files);
   for (const moved of [
     withRepository(repo, "acme/other"),
     { ...repo, branch: "dev" },
@@ -523,14 +500,8 @@ test("the contract file's proposer runs until the user picks a built-in agent (S
   // A fresh setup picks no agent, so the file's command is selected by default.
   assert.deepEqual(fileProposerCommand(proposer, command, "autoresearch"), command);
   // A picked agent or host CLI replaces the file's command (SKY-753).
-  assert.equal(
-    fileProposerCommand({ ...proposer, harness: "codex" }, command, "autoresearch"),
-    null,
-  );
-  assert.equal(
-    fileProposerCommand({ ...proposer, host_cli: "claude" }, command, "autoresearch"),
-    null,
-  );
+  assert.equal(fileProposerCommand({ ...proposer, harness: "codex" }, command, "autoresearch"), null);
+  assert.equal(fileProposerCommand({ ...proposer, host_cli: "claude" }, command, "autoresearch"), null);
   // A contract with no command, or no answer yet, keeps today's picker.
   assert.equal(fileProposerCommand(proposer, null, "autoresearch"), null);
   assert.equal(fileProposerCommand(proposer, [], "autoresearch"), null);
@@ -547,11 +518,7 @@ test("every harness-step engine offers the contract file's proposer, Auto does n
 });
 
 // SKY-993: a folder on this computer as the run source.
-const localRepo = (path: string) => ({
-  ...emptyRepoDraft(),
-  localPath: path,
-  editablePaths: ["src"],
-});
+const localRepo = (path: string) => ({ ...emptyRepoDraft(), localPath: path, editablePaths: ["src"] });
 
 test("a local folder source needs a path and the editable paths, not a repository or commit", () => {
   assert.equal(isLocalRepo(emptyRepoDraft()), false);
@@ -559,10 +526,7 @@ test("a local folder source needs a path and the editable paths, not a repositor
   assert.equal(repoIssue(localRepo("")), "submit.v2.repo.issue.local_path");
   assert.equal(repoIssue(localRepo("   ")), "submit.v2.repo.issue.local_path");
   assert.equal(repoIssue(localRepo("/Users/me/Documents/Skynet/app")), null);
-  assert.equal(
-    repoIssue({ ...localRepo("/Users/me/app"), editablePaths: [" "] }),
-    "submit.v2.repo.issue.paths",
-  );
+  assert.equal(repoIssue({ ...localRepo("/Users/me/app"), editablePaths: [" "] }), "submit.v2.repo.issue.paths");
 });
 
 test("a folder pick drops the old git repository, host, branch, commit and Skynet flag", () => {
@@ -602,12 +566,7 @@ test("the agent sees a local folder as provider local with its path, and a git s
     repo_path: "/Users/me/app",
   });
   assert.equal(agentRepoFields(localRepo("  ")).repo_path, undefined);
-  const git = agentRepoFields({
-    ...emptyRepoDraft(),
-    provider: "gitlab",
-    repository: "acme/bot",
-    branch: "dev",
-  });
+  const git = agentRepoFields({ ...emptyRepoDraft(), provider: "gitlab", repository: "acme/bot", branch: "dev" });
   assert.equal(git.repository, "acme/bot");
   assert.equal(git.repo_provider, "gitlab");
   assert.equal(git.repo_branch, "dev");
@@ -633,10 +592,7 @@ test("a local folder keeps the Apple container box that the local server offers 
   const container = { id: "apple_container", label: "Apple container" };
   const catalog = { providers: [container], default_provider: "apple_container" };
   assert.deepEqual(sandboxCatalogForRepo(catalog, localRepo("/Users/me/app")), catalog);
-  const mixed = {
-    providers: [{ id: "vercel", label: "Vercel" }, container],
-    default_provider: "vercel",
-  };
+  const mixed = { providers: [{ id: "vercel", label: "Vercel" }, container], default_provider: "vercel" };
   assert.deepEqual(sandboxCatalogForRepo(mixed, localRepo("/Users/me/app")), {
     providers: [container],
     default_provider: "apple_container",
@@ -651,14 +607,7 @@ test("withTaskPatch drops the draft files when the local folder changes, and kee
     task: { ...state.task, repo: localRepo("/Users/me/a") },
     workspace: { ...state.workspace, files },
   };
-  assert.deepEqual(
-    withTaskPatch(base, { repo: { ...localRepo("/Users/me/a"), setupCommand: "make" } }).workspace
-      .files,
-    files,
-  );
+  assert.deepEqual(withTaskPatch(base, { repo: { ...localRepo("/Users/me/a"), setupCommand: "make" } }).workspace.files, files);
   assert.deepEqual(withTaskPatch(base, { repo: localRepo("/Users/me/b") }).workspace.files, {});
-  assert.deepEqual(
-    withTaskPatch(base, { repo: { ...emptyRepoDraft(), repository: "acme/bot" } }).workspace.files,
-    {},
-  );
+  assert.deepEqual(withTaskPatch(base, { repo: { ...emptyRepoDraft(), repository: "acme/bot" } }).workspace.files, {});
 });

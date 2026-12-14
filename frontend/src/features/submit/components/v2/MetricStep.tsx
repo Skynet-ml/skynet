@@ -114,11 +114,7 @@ export function useTaskRepoFiles(
   const repoName = source?.kind === "host" ? source.repository : (chatRepo?.repository ?? "");
   const repoRef = source?.kind === "host" ? source.ref : (chatRepo?.branch ?? "");
   const repoHost: RepoHost =
-    source?.kind === "host"
-      ? source.host
-      : chatRepo && chatRepo.provider !== "local"
-        ? chatRepo.provider
-        : "github";
+    source?.kind === "host" ? source.host : chatRepo && chatRepo.provider !== "local" ? chatRepo.provider : "github";
   return React.useMemo(
     () =>
       localPath
