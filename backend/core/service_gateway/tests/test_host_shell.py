@@ -492,8 +492,9 @@ def test_a_scratch_command_cannot_read_the_secrets_file(tmp_path: Path, monkeypa
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("SHELL", "/bin/zsh")
-    # The file is outside the home folder, so only its own rule closes it.
-    folder = Path(tempfile.mkdtemp(prefix="sk", dir="/tmp"))
+    # The gh login folder is a tool setup folder that a later rule opens, so only the secrets rule closes the file.
+    folder = home / ".config" / "gh"
+    folder.mkdir(parents=True)
     secrets = folder / "stack-secrets.json"
     secrets.write_text(json.dumps({"BACKEND_AUTH_SECRET": "probe-secret-value"}), encoding="utf-8")
     secrets.chmod(0o600)
@@ -504,7 +505,6 @@ def test_a_scratch_command_cannot_read_the_secrets_file(tmp_path: Path, monkeypa
         out = runner.exec_command(f"cat {secrets}", None, 10000, None)
     finally:
         runner.close()
-        shutil.rmtree(folder)
     assert "not permitted" in out
     assert "probe-secret-value" not in out
 

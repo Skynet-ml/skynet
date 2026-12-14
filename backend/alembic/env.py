@@ -3,7 +3,8 @@
 Reads the database URL from the ``REMOTE_DB_URL`` env var (the same env
 the application uses) so the same secret feeds both the migrate Job and
 the running pods. The Mac app puts it in the ``APP_SECRETS_FILE`` file
-instead, so it is not in the process environment (SKY-1182). Falls back to
+instead, so it is not in the process environment (SKY-1182). The file wins
+over the env var, as in ``Settings``. Falls back to
 the value in ``alembic.ini`` if neither sets it (useful for local
 ``alembic revision --autogenerate``).
 """
@@ -36,7 +37,7 @@ if config.config_file_name is not None and config.attributes.get("configure_logg
     # ``alembic`` CLI still configures logging from the ini file.
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-env_url = os.environ.get("REMOTE_DB_URL") or read_secrets_file().get("REMOTE_DB_URL")
+env_url = read_secrets_file().get("REMOTE_DB_URL") or os.environ.get("REMOTE_DB_URL")
 if env_url:
     config.set_main_option("sqlalchemy.url", env_url)
 

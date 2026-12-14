@@ -4,10 +4,10 @@ import Credentials from "next-auth/providers/credentials";
 import Google from "next-auth/providers/google";
 import GitHub from "next-auth/providers/github";
 import { createHmac, randomUUID } from "crypto";
-import { readFileSync } from "node:fs";
 import { cookies } from "next/headers";
 import { ACCOUNT_LINK_COOKIE, LEGACY_ACCOUNT_LINK_COOKIE, decodeAccountLink } from "./account-link";
 import { clientAddress } from "./client-address";
+import { backendAuthSecret, fileSecrets } from "./secrets-file";
 import { saveSessionPicture, savablePicture } from "./session-picture";
 
 /**
@@ -48,18 +48,6 @@ const ADMIN_LIST = new Set(
     .filter(Boolean),
 );
 
-function readSecretsFile(file: string | undefined): Record<string, string> {
-  if (!file) return {};
-  const data: unknown = JSON.parse(readFileSync(file, "utf8"));
-  if (!data || typeof data !== "object" || Array.isArray(data) || !Object.values(data).every((v) => typeof v === "string")) {
-    throw new Error(`APP_SECRETS_FILE ${file} is not a JSON object of strings`);
-  }
-  return data as Record<string, string>;
-}
-
-const fileSecrets = readSecretsFile(process.env.APP_SECRETS_FILE);
-const backendAuthSecret =
-  fileSecrets.BACKEND_AUTH_SECRET ?? process.env.BACKEND_AUTH_SECRET ?? fileSecrets.AUTH_SECRET ?? process.env.AUTH_SECRET;
 const backendTokenTtlSeconds = Number.parseInt(
   process.env.BACKEND_AUTH_TOKEN_TTL_SECONDS ?? "900",
   10,
