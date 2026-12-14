@@ -98,7 +98,7 @@ void describe("harnessPick", () => {
 function renderSection(choice: OptimizerChoice): string {
   setClientLocale("en");
   (globalThis as { __modelsWizard?: unknown }).__modelsWizard = {
-    state: initialWizardV2State("guided"),
+    state: initialWizardV2State(),
     patchOptimizer: () => {},
     guided: false,
     runSource: "local",
@@ -113,7 +113,7 @@ function renderSection(choice: OptimizerChoice): string {
 }
 
 void describe("ModelsSection", () => {
-  void it("shows the coding agent settings open, with no toggle, at every level (SKY-1205)", () => {
+  void it("shows the coding agent settings open with no toggle (SKY-1205)", () => {
     const html = renderSection("gepa");
     // The UI catalog does not load under jiti, so its strings render as their keys.
     assert.match(
