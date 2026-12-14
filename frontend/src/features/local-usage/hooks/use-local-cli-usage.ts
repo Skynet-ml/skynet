@@ -199,8 +199,12 @@ let setups: Readonly<Record<CliProvider, CliSetup>> = { claude: IDLE, codex: IDL
 const setupListeners = new Set<() => void>();
 let queue: CliProvider[] = [];
 let running = false;
+// Each step change bumps its CLI's count, so a folder read that started before it is dropped.
+const stepChanges: Record<CliProvider, number> = { claude: 0, codex: 0, antigravity: 0 };
+let folderRead: Promise<void> | null = null;
 
 function setSetup(cli: CliProvider, change: Partial<CliSetup>) {
+  if (change.step !== undefined) stepChanges[cli] += 1;
   setups = { ...setups, [cli]: { ...setups[cli], ...change } };
   setupListeners.forEach((listener) => listener());
 }
@@ -210,6 +214,7 @@ export function resetSetupsForTests() {
   setups = { claude: IDLE, codex: IDLE, antigravity: IDLE };
   queue = [];
   running = false;
+  folderRead = null;
   setupListeners.forEach((listener) => listener());
 }
 
@@ -226,17 +231,27 @@ export const readSetups = () => setups;
  * Read each CLI's login folder again, except a CLI whose setup runs. A "done"
  * or "failed" result that the folder no longer matches (the user signed out
  * or in elsewhere) goes back to "idle", so the row shows the folder state.
+ * A call while a read runs joins that read: each read can start the helper VM.
  */
-export async function loadLoginFolders(): Promise<void> {
-  await Promise.all(
+export function loadLoginFolders(): Promise<void> {
+  folderRead ??= Promise.all(
     SETUP_CLIS.map(async (cli) => {
+      const before = stepChanges[cli];
       const folder = await getLoginFolder(cli);
       const { step } = setups[cli];
-      if (["waiting", "installing", "signing_in"].includes(step)) return;
+      if (stepChanges[cli] !== before || ["waiting", "installing", "signing_in"].includes(step)) return;
       const stale = (step === "done" && folder !== "signed_in") || (step === "failed" && folder === "signed_in");
       setSetup(cli, stale ? { folder, step: "idle" } : { folder });
     }),
+  ).then(
+    () => {
+      folderRead = null;
+    },
+    () => {
+      folderRead = null;
+    },
   );
+  return folderRead;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

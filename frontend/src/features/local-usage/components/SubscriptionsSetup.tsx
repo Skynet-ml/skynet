@@ -144,18 +144,19 @@ export function SubscriptionsSetup({ variant, onSkip }: { variant: "tour" | "set
           return (
             <li key={cli} className="flex flex-col gap-2 rounded-lg border border-border px-3 py-2">
               <div className="flex items-center gap-2 text-sm">
-                {variant === "tour" && (
-                  <input
-                    type="checkbox"
-                    className="size-4 accent-primary"
-                    checked={picked.has(cli)}
-                    disabled={RUNNING.has(setup.step)}
-                    onChange={(event) => toggle(cli, event.target.checked)}
-                    aria-label={name}
-                  />
-                )}
-                <CliLogo cli={cli} />
-                <span className="font-medium">{name}</span>
+                <label className="flex items-center gap-2">
+                  {variant === "tour" && (
+                    <input
+                      type="checkbox"
+                      className="size-4 accent-primary"
+                      checked={picked.has(cli)}
+                      disabled={RUNNING.has(setup.step)}
+                      onChange={(event) => toggle(cli, event.target.checked)}
+                    />
+                  )}
+                  <CliLogo cli={cli} />
+                  <span className="font-medium">{name}</span>
+                </label>
                 <span
                   className={
                     setup.step === "failed"
@@ -167,7 +168,12 @@ export function SubscriptionsSetup({ variant, onSkip }: { variant: "tour" | "set
                   {msg(statusKey(setup))}
                 </span>
                 {action && (
-                  <Button size="sm" variant="outline" onClick={() => void setUpClis([cli])}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    aria-label={`${msg(action)} ${name}`}
+                    onClick={() => void setUpClis([cli])}
+                  >
                     {msg(action)}
                   </Button>
                 )}

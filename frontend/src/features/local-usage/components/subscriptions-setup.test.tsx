@@ -22,6 +22,10 @@ interface Backend {
   folders: Record<CliProvider, Folder>;
   found: CliProvider[];
   installWorks: boolean;
+  codeWorks: boolean;
+  statusWorks: boolean;
+  /** The sign-in time the backend gives, in seconds. */
+  loginSeconds: number;
   calls: string[];
   codes: string[];
   /** How many times the usage panel read `/local/cli-usage`. */
@@ -47,15 +51,21 @@ async function withSetup(
   node: React.ReactNode,
   folders: Partial<Record<CliProvider, Folder>>,
   steps: (page: Page) => Promise<void>,
+  /** Change the fake backend before the mount. */
+  before?: (backend: Backend) => void,
 ) {
   const backend: Backend = {
     folders: { claude: "signed_out", codex: "signed_out", antigravity: "signed_out", ...folders },
     found: ["claude", "codex"],
     installWorks: true,
+    codeWorks: true,
+    statusWorks: true,
+    loginSeconds: 600,
     calls: [],
     codes: [],
     usageReads: 0,
   };
+  before?.(backend);
   const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
   Object.assign(dom.window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
   const globals = {
@@ -81,6 +91,7 @@ async function withSetup(
   globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith("/local/status")) {
+      if (!backend.statusWorks) return Promise.resolve(new Response("", { status: 500 }));
       return json({ clis: CLIS.map((id) => ({ id, path: backend.found.includes(id) ? `/bin/${id}` : null })) });
     }
     if (url.endsWith("/local/cli-usage")) {
@@ -112,12 +123,12 @@ async function withSetup(
         status: "started",
         url: `https://example.test/${id}`,
         user_code: id === "codex" ? "ABCD-1234" : null,
-        seconds_left: 600,
+        seconds_left: backend.loginSeconds,
       });
     }
     if (action === "login/code") {
       backend.codes.push((JSON.parse(String(init?.body)) as { code: string }).code);
-      return json({ status: "sent" });
+      return json({ status: backend.codeWorks ? "sent" : "error" });
     }
     return json({});
   };
@@ -252,6 +263,57 @@ void describe("SubscriptionsSetup in the tour", () => {
       await click("localUsage.setup.sendCode");
       assert.deepEqual(backend.codes, ["123-abc"]);
       assert.match(container.innerHTML, /localUsage\.setup\.codeSent/);
+    });
+  });
+});
+
+void describe("SubscriptionsSetup edge cases", () => {
+  void it("checks no CLI when the Mac status read fails", async () => {
+    await withSetup(
+      <SubscriptionsSetup variant="tour" />,
+      {},
+      async ({ checked }) => {
+        assert.deepEqual(checked(), [false, false, false]);
+      },
+      (backend) => {
+        backend.statusWorks = false;
+      },
+    );
+  });
+
+  void it("fails a sign-in whose time runs out, then goes on to the next CLI", async () => {
+    await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, poll, statuses }) => {
+      backend.loginSeconds = 0;
+      await click("localUsage.setup.start");
+      await poll();
+      assert.equal(statuses()[0], "localUsage.setup.step.failed");
+      assert.deepEqual(backend.calls, ["login claude", "login codex"]);
+    });
+  });
+
+  void it("adds a later request to the running queue once", async () => {
+    await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, poll }) => {
+      await click("localUsage.setup.start");
+      const { act } = await import("react");
+      const { setUpClis } = await import("../hooks/use-local-cli-usage");
+      await act(async () => {
+        void setUpClis(["claude", "codex", "antigravity"]);
+      });
+      for (const cli of CLIS) {
+        backend.folders[cli] = "signed_in";
+        await poll();
+      }
+      assert.deepEqual(backend.calls, ["login claude", "login codex", "login antigravity"]);
+    });
+  });
+
+  void it("says so when the backend does not take the code", async () => {
+    await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, type, container }) => {
+      backend.codeWorks = false;
+      await click("localUsage.setup.start");
+      await type("123");
+      await click("localUsage.setup.sendCode");
+      assert.match(container.innerHTML, /localUsage\.setup\.codeFailed/);
     });
   });
 });
