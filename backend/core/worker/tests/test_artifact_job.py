@@ -8,6 +8,7 @@ agent loop without a sandbox or a model.
 from __future__ import annotations
 
 import json
+import re
 import threading
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -713,7 +714,7 @@ def _chat_with_answer(monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any]) -
     dispatcher = type("Dispatcher", (), {"dispatch": lambda *_a: result})()
     monkeypatch.setattr(artifact_job, "OpenRouterDispatcher", lambda *_a, **_k: dispatcher)
     route = type("Route", (), {"api_key": "k", "policy": None, "data_policy": None})()
-    return artifact_job._job_chat(None, route, "m", None)  # ty: ignore[invalid-argument-type]
+    return artifact_job._job_chat(None, route, "m", None, "job-1")  # ty: ignore[invalid-argument-type]
 
 
 @pytest.mark.parametrize(
@@ -737,6 +738,97 @@ def test_a_stopped_reply_and_a_cut_reply_with_a_tool_call_come_back(monkeypatch:
     assert _chat_with_answer(monkeypatch, {"choices": [{"finish_reason": "stop", "message": message}]})({}) == message
     call = {"role": "assistant", "tool_calls": [{"id": "a", "function": {"name": "finish", "arguments": '{"su'}}]}
     assert _chat_with_answer(monkeypatch, {"choices": [{"finish_reason": "length", "message": call}]})({}) == call
+
+
+def test_each_reply_cut_at_the_output_limit_writes_a_log_line_with_its_count(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The log counts the replies that stop at max_tokens, so the limit can be measured (SKY-1168)."""
+    call = {"role": "assistant", "tool_calls": [{"id": "a", "function": {"name": "finish", "arguments": "{}"}}]}
+    chat = _chat_with_answer(monkeypatch, {"choices": [{"finish_reason": "length", "message": call}]})
+    with caplog.at_level("WARNING", logger=artifact_job.logger.name):
+        chat({})
+        chat({})
+    lines = [record.getMessage() for record in caplog.records]
+    assert lines == [
+        "Artifact job job-1 model reply stopped at max_tokens=4000 (1 this job)",
+        "Artifact job job-1 model reply stopped at max_tokens=4000 (2 this job)",
+    ]
+
+
+def test_each_model_call_carries_the_step_the_step_limit_and_the_time_left(engine: Engine) -> None:
+    """The agent sees "Step K of N" and the seconds left on each call; the history does not keep it (SKY-1168)."""
+    _job(engine, _AGENT)
+    bodies: list[dict[str, Any]] = []
+    call = {
+        "role": "assistant",
+        "tool_calls": [{"id": "a", "function": {"name": "report_progress", "arguments": '{"text": "x"}'}}],
+    }
+
+    def chat(body: dict[str, Any]) -> dict[str, Any]:
+        """Keep the request and ask for one more step."""
+        bodies.append(json.loads(json.dumps(body)))
+        return call
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(artifact_job, "AGENT_MAX_STEPS", 2)
+        _run(engine, make_box(FakeSession(), chat))
+    lines = [body["messages"][-1]["content"] for body in bodies]
+    assert [line.split(".")[0] for line in lines] == ["Step 1 of 2", "Step 2 of 2"]
+    assert all(re.fullmatch(r"Step \d of 2\. About \d+ seconds left\.", line) for line in lines)
+    assert not any(item.get("content") == lines[0] for item in bodies[1]["messages"])
+
+
+def test_the_tool_descriptions_state_their_limits_from_the_constants() -> None:
+    """The model knows the command timeout and how much output comes back (SKY-1168)."""
+    run = artifact_job._TOOL_SCHEMAS["run_command"]["description"]
+    read = artifact_job._TOOL_SCHEMAS["read_file"]["description"]
+    assert f"{artifact_job.AGENT_COMMAND_SECONDS:,.0f} seconds" in run
+    assert f"last {artifact_job.TOOL_RESULT_CHARS:,} characters" in run
+    assert f"first {artifact_job.TOOL_RESULT_CHARS:,} characters" in read
+    assert "600 seconds" in run
+    assert "8,000 characters" in read
+
+
+@pytest.mark.parametrize("arguments", ['{"command": "python x', "[1, 2]", "[]", "0", "false", '""'])
+def test_bad_tool_arguments_go_back_to_the_agent_and_the_job_goes_on(engine: Engine, arguments: str) -> None:
+    """Arguments that are not a JSON object give the model an error result and run no tool (SKY-1168)."""
+    jobs, job_id = _job(engine, _AGENT)
+    bodies: list[dict[str, Any]] = []
+    replies = iter(
+        [
+            {
+                "role": "assistant",
+                "tool_calls": [{"id": "a", "function": {"name": "run_command", "arguments": arguments}}],
+            },
+            {
+                "role": "assistant",
+                "tool_calls": [{"id": "b", "function": {"name": "finish", "arguments": '{"summary": "done"}'}}],
+            },
+        ]
+    )
+
+    def chat(body: dict[str, Any]) -> dict[str, Any]:
+        """Keep the request and play the next reply."""
+        bodies.append(json.loads(json.dumps(body)))
+        return next(replies)
+
+    session = FakeSession()
+    _run(engine, make_box(session, chat))
+    job = jobs.get(_OWNER, job_id)
+    assert (job.status, job.summary) == ("completed", "done")
+    assert session.commands == []
+    assert jobs.output(_OWNER, job_id, 0, 10_000)[0] == "> run_command (invalid arguments)\n> finish\n"
+    results = {item["tool_call_id"]: item["content"] for item in bodies[1]["messages"] if item["role"] == "tool"}
+    assert results["a"].startswith("The tool arguments are not a valid JSON object.")
+
+
+def test_null_tool_arguments_count_as_no_arguments(engine: Engine) -> None:
+    """A provider that sends ``null`` for a call with no arguments still reaches the tool (SKY-1168)."""
+    jobs, job_id = _job(engine, _AGENT)
+    reply = {"role": "assistant", "tool_calls": [{"id": "a", "function": {"name": "finish", "arguments": "null"}}]}
+    _run(engine, make_box(FakeSession(), lambda _body: reply))
+    assert jobs.get(_OWNER, job_id).status == "completed"
 
 
 def test_a_cut_reply_ends_the_job_as_model_failed_with_the_cause(

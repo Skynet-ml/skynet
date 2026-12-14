@@ -86,7 +86,9 @@ AGENT_SYSTEM = (
     "Use the tools to do the task. Call ``report_progress`` after each step that takes time. "
     "The sandbox has SKYNET_API_URL, SKYNET_JOB_TOKEN and SKYNET_ARTIFACT_ID set: send the token "
     "as a Bearer header to the artifact bridge routes to read or write the artifact's data and storage, "
-    "or to call a model. When the task is done, call ``finish`` with a short summary."
+    "or to call a model. When the task is done, call ``finish`` with a short summary. "
+    "The last message of each turn gives your step number, the step limit and the seconds left: "
+    "call ``finish`` before either runs out."
 )
 
 TOOL_LINE_CHARS = 200
@@ -99,7 +101,11 @@ _SECRET = re.compile(rf"{re.escape(JOB_TOKEN_PREFIX)}\S+|(?i:bearer)\s+\S+")
 
 _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     "run_command": {
-        "description": "Run a bash command in the sandbox and return its exit code and output.",
+        "description": (
+            "Run a bash command in the sandbox and return its exit code and output. The command stops after "
+            f"{AGENT_COMMAND_SECONDS:,.0f} seconds, or sooner when the job's time runs out. Only the last "
+            f"{TOOL_RESULT_CHARS:,} characters of the output come back."
+        ),
         "parameters": {
             "type": "object",
             "properties": {"command": {"type": "string"}},
@@ -107,7 +113,10 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
         },
     },
     "read_file": {
-        "description": "Read a text file in the sandbox, by a path relative to the work folder.",
+        "description": (
+            "Read a text file in the sandbox, by a path relative to the work folder. Only the first "
+            f"{TOOL_RESULT_CHARS:,} characters come back."
+        ),
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]},
     },
     "write_file": {
@@ -480,14 +489,21 @@ def _run_agent(
         {"role": "user", "content": str(request["prompt"])},
     ]
     deadline = clock() + min(float(record.max_seconds), box.max_seconds)
-    for _ in range(AGENT_MAX_STEPS):
+    for step in range(1, AGENT_MAX_STEPS + 1):
         if monitor.ended.is_set():
             return "stopped", "stopped_by_user", None
         if clock() >= deadline:
             return "failed", "time_limit", None
         messages.extend({"role": "user", "content": text} for text in jobs.take_messages(record.id))
+        # The status line goes only into this call, so the history keeps one line per step out.
+        status = f"Step {step} of {AGENT_MAX_STEPS}. About {int(deadline - clock())} seconds left."
         reply = box.chat(
-            {"model": request["model"], "messages": messages, "tools": tools, "max_tokens": AGENT_MAX_TOKENS}
+            {
+                "model": request["model"],
+                "messages": [*messages, {"role": "user", "content": status}],
+                "tools": tools,
+                "max_tokens": AGENT_MAX_TOKENS,
+            }
         )
         messages.append(reply)
         content = reply.get("content") if isinstance(reply.get("content"), str) else ""
@@ -500,13 +516,20 @@ def _run_agent(
             function = call.get("function") or {}
             name = str(function.get("name") or "")
             raw = function.get("arguments") or "{}"
-            # Some providers send the arguments already parsed, not as a JSON string.
+            # Some providers send the arguments already parsed, not as a JSON string, and some send
+            # ``null`` for a call with no arguments.
             try:
                 args = raw if isinstance(raw, dict) else json.loads(raw)
             except (TypeError, ValueError):
+                args = False
+            if args is None:
                 args = {}
             if not isinstance(args, dict):
-                args = {}
+                # A reply cut at the output limit can cut the arguments; the model can send the call again.
+                jobs.append_output(record.id, tool_line(name, {}).rstrip("\n") + " (invalid arguments)\n")
+                result = "The tool arguments are not a valid JSON object. Send the call again with valid arguments."
+                messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": result})
+                continue
             jobs.append_output(record.id, tool_line(name, args))
             if name == "finish":
                 return "completed", None, str(args.get("summary") or content)
@@ -711,7 +734,7 @@ def open_job_box(engine: Engine, settings: Settings, record: ArtifactJobRecord, 
                 operation_key=f"artifact-job:{record.id}",
             )
         )
-        chat = None if route is None else _job_chat(runtime, route, slug, client)
+        chat = None if route is None else _job_chat(runtime, route, slug, client, record.id)
     except BaseException:
         close()
         raise
@@ -725,7 +748,7 @@ def open_job_box(engine: Engine, settings: Settings, record: ArtifactJobRecord, 
 
 
 def _job_chat(
-    runtime: BudgetRuntime, route: ModelRoute, slug: str, client: httpx.Client
+    runtime: BudgetRuntime, route: ModelRoute, slug: str, client: httpx.Client, job_id: str
 ) -> Callable[[dict[str, Any]], dict[str, Any]]:
     """Make the agent's model call through the protected dispatch.
 
@@ -734,6 +757,7 @@ def _job_chat(
         route: The caller's key and charge policy for the model.
         slug: The exact model slug, without the ``openrouter/`` prefix.
         client: The model transport, which the box's close closes.
+        job_id: The job, for the log line of each reply cut at the output limit.
 
     Returns:
         A call that sends one agent step and returns the assistant message.
@@ -747,6 +771,7 @@ def _job_chat(
         client=client,
         data_policy=route.data_policy,
     )
+    cut_replies = 0
 
     def chat(body: dict[str, Any]) -> dict[str, Any]:
         """Send one agent step through the protected dispatch.
@@ -773,6 +798,16 @@ def _job_chat(
         if not isinstance(message, dict):
             raise ModelCallError("The model answer has no message.")
         finish_reason = choice.get("finish_reason")
+        if finish_reason == "length":
+            # The count measures how often AGENT_MAX_TOKENS is too small (SKY-1168).
+            nonlocal cut_replies
+            cut_replies += 1
+            logger.warning(
+                "Artifact job %s model reply stopped at max_tokens=%d (%d this job)",
+                job_id,
+                AGENT_MAX_TOKENS,
+                cut_replies,
+            )
         if finish_reason == "content_filter":
             raise ModelCallError("The provider's content filter stopped the model reply.")
         # A cut reply with no tool call would end the job as completed with a partial answer.
