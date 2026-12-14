@@ -975,8 +975,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // Both read this one gate, so the chat never shows a kickoff that never goes out.
   const kickoffDropped = kickoffScreen !== framedScreen || (cloned && !userSpoke);
   const kickoffReady = !kickoffDropped && panelDock !== null && !backgroundBusy && !compacting;
-  // Stop and a failed turn leave a held move in place: it lands when pricing
-  // loads and its kickoff turn runs, so the chat still shows it as working.
+  // Stop and a failed turn leave a held move in place. It may land when pricing
+  // loads, and the new screen's kickoff may follow, so the chat still shows it
+  // as working.
   const turnFollows = setupTurnFollows({ kickoff: kickoffScreen, kickoffReady, moveHeld });
   const shownStreaming = streaming || turnFollows;
   React.useEffect(() => {
