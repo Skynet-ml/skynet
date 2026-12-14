@@ -19,7 +19,7 @@ On launch the app:
 
 All services listen on `127.0.0.1` only (API 48100-48119, web 48120-48139). Postgres publishes no TCP port on the Mac: the app publishes its Unix socket into the private folder `pg` in the app data folder (SKY-1135). If that path reaches the 104-byte Unix socket limit or contains `%`, `+`, `&`, `#` or `:`, the socket goes into the private folder `~/.skynet-pg-<hash>`.
 Children inherit only an allow-list from the app's environment, so the CLIs run on your subscription and no child can bill a provider:
-`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `TERM`, `TZ`, `CLAUDE_CODE_OAUTH_TOKEN` (a subscription login),
+`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `TERM`, `TZ`,
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, upper and lower case),
 `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `CODEX_CA_CERTIFICATE`, the Docker daemon selectors
 (`DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`, used only for the one-time database copy) and every `LC_*` and `XDG_*` variable.
@@ -34,7 +34,7 @@ Quitting stops the web server, the API, Postgres and every `skynet.job` sandbox 
 - No Docker, and no admin password: the app bundles the `container` CLI and its plugins and registers its service as a user launch agent.
 - A network connection on the first launch: `container system start` downloads its Linux kernel, and Postgres pulls its image.
 - One coding CLI, signed in: `claude` 2.1.226 or newer, or `codex` 0.160.0 or newer
-- For `codex`: a ChatGPT sign-in kept in `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`). Skynet reads that file, so a login kept only in the macOS Keychain does not count. Set `cli_auth_credentials_store = "file"` in `~/.codex/config.toml`, then run `codex login`.
+- For `codex`: a ChatGPT sign-in. Skynet asks `codex login status` and does not read the codex login file. An API-key login does not count.
 
 ## Install a downloaded build
 

@@ -7,7 +7,6 @@ import os from "node:os";
  * id, socket or config switch reaches claude, codex or the stack. The
  * stack gets its settings (APP_*, REMOTE_DB_URL, ports, secrets) as explicit
  * overrides from index.ts, never from the user's shell.
- * CLAUDE_CODE_OAUTH_TOKEN stays: it is the subscription login itself.
  * The DOCKER_* keys select the Docker daemon (Colima, remote contexts); they
  * carry no provider credential.
  */
@@ -21,7 +20,6 @@ export const ALLOWED_ENV_KEYS = [
   "LANG",
   "TERM",
   "TZ",
-  "CLAUDE_CODE_OAUTH_TOKEN",
   "CLAUDE_CONFIG_DIR",
   "CODEX_HOME",
   "HTTP_PROXY",
