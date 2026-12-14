@@ -480,7 +480,7 @@ def test_sign_out_that_leaves_a_login_is_an_error(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     _install(settings, "antigravity")
     assert cli_login_folders.sign_out("antigravity", settings) == {"status": "error"}
-    assert "agy acp" in FakeEnvironment.instances[0].commands[0][0]
+    assert FakeEnvironment.instances[0].commands[0][0].startswith("agy logout")
 
 
 def test_codex_login_reads_only_the_refresh_times(tmp_path: Path) -> None:
