@@ -300,6 +300,23 @@ void test("the secrets field waits for a repository, unless the draft already ho
       await unmount();
     }
   }
+  // The folder card: the field waits for a picked folder in the same way.
+  const folderCases: Array<[string, RepoDraft, boolean]> = [
+    ["no folder and no secrets", { ...repo, repository: "", localPath: "" }, false],
+    ["a picked folder", { ...repo, repository: "", localPath: "/Users/me/app" }, true],
+    ["no folder but secrets in the draft", { ...repo, repository: "", localPath: "", secrets: [secret] }, true],
+  ];
+  await asDesktop({ pickFolder: async () => null }, true, async () => {
+    for (const [name, draft, shows] of folderCases) {
+      const { container, unmount } = await mount(draft, () => {}, "", true);
+      try {
+        assert.ok(container.querySelector("#v2-repo-folder-path"), `${name}: no folder card`);
+        assert.equal(Boolean(secretsToggle(container)), shows, name);
+      } finally {
+        await unmount();
+      }
+    }
+  });
 });
 
 void test("branch and commit wait until a repository is picked", async () => {
@@ -1031,6 +1048,9 @@ void test("the Mac app shows no website help when the link copy fails", async ()
     await React.act(async () => hosts[0]!.click());
     assert.equal(errors.length, 1);
     assert.equal(document.querySelector('[role="dialog"]'), null);
+    // A failed request is not a missing link: Settings stays closed.
+    assert.notEqual(settings?.open, true);
+    assert.equal(settings?.targetFocus ?? null, null);
   } finally {
     await unmount();
     globalThis.fetch = linkedFetch;

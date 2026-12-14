@@ -209,46 +209,55 @@ void test("the Mac app Connect button copies the hosted link, and opens hosted w
   }
 });
 
-void test("a sign-in deep link frames the connector and its sign-in button until the first press", async () => {
-  gets.length = 0;
-  let settings: ReturnType<typeof useSettingsModal> | null = null;
-  function Probe() {
-    settings = useSettingsModal();
-    return null;
-  }
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-  const tree = (showTab: boolean) => (
-    <SettingsModalProvider>
-      <Probe />
-      <TooltipProvider>{showTab && <ConnectorsTab />}</TooltipProvider>
-    </SettingsModalProvider>
-  );
-  try {
-    await React.act(async () => root.render(tree(false)));
-    // The run wizard asks Settings to open on GitHub, as it does for an unlinked host.
-    await React.act(async () => settings!.openTo("connectors", "github"));
-    await React.act(async () => root.render(tree(true)));
-    await React.act(async () => gets[0]!.resolve(relayList(false)));
-    await React.act(() => new Promise((done) => setTimeout(done, 50)));
-    const button = container.querySelector<HTMLButtonElement>(
-      `button[aria-label="${buildActiveCatalog("en")["connectors.github.oauth_button"]}"]`,
+void test("a sign-in deep link frames the connector and its sign-in button until the first press or key", async () => {
+  for (const end of ["pointerdown", "keydown"] as const) {
+    gets.length = 0;
+    let settings: ReturnType<typeof useSettingsModal> | null = null;
+    function Probe() {
+      settings = useSettingsModal();
+      return null;
+    }
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const tree = (showTab: boolean) => (
+      <SettingsModalProvider>
+        <Probe />
+        <TooltipProvider>{showTab && <ConnectorsTab />}</TooltipProvider>
+      </SettingsModalProvider>
     );
-    assert.ok(button, "the sign-in button shows, with no credentials form over it");
-    assert.match(button.className, /ring-2/);
-    const mask = () => document.body.querySelector(':scope > div[aria-hidden="true"].fixed');
-    assert.ok(mask(), "the spotlight dims the page");
+    try {
+      await React.act(async () => root.render(tree(false)));
+      // The run wizard asks Settings to open on GitHub, as it does for an unlinked host.
+      await React.act(async () => settings!.openTo("connectors", "github"));
+      await React.act(async () => root.render(tree(true)));
+      await React.act(async () => gets[0]!.resolve(relayList(false)));
+      await React.act(() => new Promise((done) => setTimeout(done, 50)));
+      const button = container.querySelector<HTMLButtonElement>(
+        `button[aria-label="${buildActiveCatalog("en")["connectors.github.oauth_button"]}"]`,
+      );
+      assert.ok(button, "the sign-in button shows, with no credentials form over it");
+      assert.match(button.className, /ring-2/);
+      const mask = () => document.body.querySelector(':scope > div[aria-hidden="true"].fixed');
+      assert.ok(mask(), "the spotlight dims the page");
+      // Keyboard users start on the marked sign-in button. A boolean check: a failed
+      // equal on two jsdom nodes prints both trees and does not finish.
+      assert.ok(document.activeElement === button, "focus is not on the sign-in button");
 
-    // The first press ends the spotlight.
-    await React.act(async () => {
-      dom.window.dispatchEvent(new dom.window.Event("pointerdown"));
-    });
-    assert.equal(mask(), null);
-    assert.doesNotMatch(button.className, /ring-2/);
-  } finally {
-    await React.act(async () => root.unmount());
-    container.remove();
+      // The first press, a pointer or a key, ends the spotlight.
+      await React.act(async () => {
+        dom.window.dispatchEvent(
+          end === "keydown"
+            ? new dom.window.KeyboardEvent("keydown", { key: "Tab" })
+            : new dom.window.Event("pointerdown"),
+        );
+      });
+      assert.ok(!mask(), `${end} leaves the page dimmed`);
+      assert.doesNotMatch(button.className, /ring-2/, end);
+    } finally {
+      await React.act(async () => root.unmount());
+      container.remove();
+    }
   }
 });
 
