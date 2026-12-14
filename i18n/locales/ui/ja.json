@@ -3909,7 +3909,6 @@
   "localUsage.accountUnknown": "{cli} はサインイン中のアカウントを報告しません。",
   "localUsage.accountInfo": "アカウントの詳細",
   "localUsage.plan": "プラン",
-  "localUsage.products": "今週の利用の内訳",
   "localUsage.extras": "クレジットとリセット",
   "localUsage.creditsLeft": "残りのクレジット",
   "localUsage.creditsNote": "上限に達した後に Codex が使用します",

@@ -3909,7 +3909,6 @@
   "localUsage.accountUnknown": "{cli} не сообщает, какая учётная запись выполнила вход.",
   "localUsage.accountInfo": "Данные аккаунта",
   "localUsage.plan": "Тариф",
-  "localUsage.products": "Доля использования за эту неделю",
   "localUsage.extras": "Кредиты и сбросы",
   "localUsage.creditsLeft": "Осталось кредитов",
   "localUsage.creditsNote": "Codex использует их после достижения лимита",

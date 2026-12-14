@@ -3909,7 +3909,6 @@
   "localUsage.accountUnknown": "{cli} لا يُبلغ عن الحساب المسجَّل الدخول به.",
   "localUsage.accountInfo": "تفاصيل الحساب",
   "localUsage.plan": "الخطة",
-  "localUsage.products": "حصة استخدام هذا الأسبوع",
   "localUsage.extras": "الأرصدة وعمليات إعادة التعيين",
   "localUsage.creditsLeft": "الأرصدة المتبقية",
   "localUsage.creditsNote": "يستخدمها Codex بعد بلوغك أحد الحدود",

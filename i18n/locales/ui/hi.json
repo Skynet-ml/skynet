@@ -3909,7 +3909,6 @@
   "localUsage.accountUnknown": "{cli} साइन-इन किए गए खाते की जानकारी नहीं देता।",
   "localUsage.accountInfo": "खाते का विवरण",
   "localUsage.plan": "प्लान",
-  "localUsage.products": "इस सप्ताह के उपयोग का हिस्सा",
   "localUsage.extras": "क्रेडिट और रीसेट",
   "localUsage.creditsLeft": "बचे हुए क्रेडिट",
   "localUsage.creditsNote": "सीमा तक पहुँचने के बाद Codex इनका उपयोग करता है",

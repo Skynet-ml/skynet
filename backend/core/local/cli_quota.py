@@ -95,7 +95,6 @@ def _quota(
     account: dict[str, str | None] | None = None,
     *,
     models: list[dict[str, Any]] | None = None,
-    products: list[dict[str, Any]] | None = None,
     credits: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build one CLI's quota document. Every CLI fills the same shape.
@@ -108,18 +107,16 @@ def _quota(
         account: ``{email, plan}`` of the signed-in account, or ``None``.
         models: ``{name, used_percent, resets_at}`` for each limit that covers
             only some models.
-        products: ``{name, percent}``: the share of this week's use in each product.
         credits: Codex's credit balance and limit resets (see :func:`_credits`), or ``None``.
 
     Returns:
-        ``{status, windows, account, models, products, credits}``.
+        ``{status, windows, account, models, credits}``.
     """
     return {
         "status": status,
         "windows": windows or [],
         "account": account,
         "models": models or [],
-        "products": products or [],
         "credits": credits,
     }
 
@@ -291,10 +288,12 @@ def parse_claude_usage(text: str, *, now: datetime | None = None) -> dict[str, A
         if match is None:
             continue
         kind, name, used, rest = match.groups()
-        reset_text = rest.split("resets", 1)[1] if "resets" in rest else ""
+        parts = re.split(r"resets", rest, maxsplit=1, flags=re.IGNORECASE)
+        reset_text = parts[1] if len(parts) > 1 else ""
         resets_at = _claude_reset_at(reset_text, current) if reset_text else None
-        if kind == "session" or name is None or name.strip().lower() == "all models":
-            entry = _window("5h" if kind == "session" else "7d", float(used), resets_at)
+        session = kind.lower() == "session"
+        if session or name is None or name.strip().lower() == "all models":
+            entry = _window("5h" if session else "7d", float(used), resets_at)
             if entry is not None:
                 windows.append(entry)
         else:

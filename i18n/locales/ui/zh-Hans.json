@@ -3909,7 +3909,6 @@
   "localUsage.accountUnknown": "{cli} 不报告已登录的账户。",
   "localUsage.accountInfo": "账户详情",
   "localUsage.plan": "套餐",
-  "localUsage.products": "本周使用占比",
   "localUsage.extras": "额度和重置",
   "localUsage.creditsLeft": "剩余额度",
   "localUsage.creditsNote": "达到上限后 Codex 会使用它们",

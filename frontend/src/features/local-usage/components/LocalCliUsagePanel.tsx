@@ -37,7 +37,6 @@ import {
   type CliLoginResult,
   type CliLogoutStatus,
   type CliModelLimit,
-  type CliProductShare,
   type CliSignIn,
   type CliQuotaWindow,
   type CliUsageEntry,
@@ -165,16 +164,6 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
       <p className="text-base font-medium text-foreground">{title}</p>
       {children}
     </section>
-  );
-}
-
-function ShareRow({ share, locale }: { share: CliProductShare; locale: string }) {
-  return (
-    <div className="grid grid-cols-[minmax(0,10rem)_1fr_auto] items-center gap-x-4">
-      <p className="truncate text-sm">{share.name}</p>
-      <ProgressBar value={share.percent} aria-label={share.name} />
-      <span className="text-sm tabular-nums text-muted-foreground">{formatPercent(share.percent, locale)}</span>
-    </div>
   );
 }
 
@@ -470,7 +459,6 @@ function CliQuota({
   const windows = CLI_USAGE_WINDOWS.flatMap((window) => quota.windows.filter((item) => item.window === window));
   const capUntil = entry.cap ? formatTime(entry.cap.reset_at, locale) : null;
   const models = quota.models ?? [];
-  const products = quota.products ?? [];
   const credits = entry.cli === "codex" ? (quota.credits ?? null) : null;
   return (
     <div className="flex flex-col gap-4">
@@ -494,13 +482,6 @@ function CliQuota({
           <Warning className="size-3.5 shrink-0" aria-hidden="true" />
           {msg("localUsage.capped", { time: capUntil })}
         </p>
-      )}
-      {products.length > 0 && (
-        <Section title={msg("localUsage.products")}>
-          {products.map((share) => (
-            <ShareRow key={share.name} share={share} locale={locale} />
-          ))}
-        </Section>
       )}
       {credits && (
         <Section title={msg("localUsage.extras")}>

@@ -3909,7 +3909,6 @@
   "localUsage.accountUnknown": "{cli}은(는) 로그인한 계정을 알려 주지 않습니다.",
   "localUsage.accountInfo": "계정 세부 정보",
   "localUsage.plan": "요금제",
-  "localUsage.products": "이번 주 사용 비율",
   "localUsage.extras": "크레딧 및 재설정",
   "localUsage.creditsLeft": "남은 크레딧",
   "localUsage.creditsNote": "한도에 도달하면 Codex가 사용합니다",

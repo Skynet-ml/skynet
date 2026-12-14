@@ -3909,7 +3909,6 @@
   "localUsage.accountUnknown": "{cli} не повідомляє, який обліковий запис увійшов.",
   "localUsage.accountInfo": "Дані облікового запису",
   "localUsage.plan": "Тариф",
-  "localUsage.products": "Частка використання цього тижня",
   "localUsage.extras": "Кредити та скидання",
   "localUsage.creditsLeft": "Залишок кредитів",
   "localUsage.creditsNote": "Codex використовує їх після досягнення ліміту",

@@ -4070,7 +4070,6 @@
   "localUsage.accountInfo": "Account details",
   "localUsage.accountUnknown": "{cli} does not report the signed-in account.",
   "localUsage.plan": "Plan",
-  "localUsage.products": "Share of this week's use",
   "localUsage.extras": "Credits and resets",
   "localUsage.creditsLeft": "Credits left",
   "localUsage.creditsNote": "Codex uses them after you reach a limit",

@@ -264,21 +264,18 @@ void describe("LocalCliUsageView", () => {
     );
   });
 
-  void it("shows the same model and product sections for both CLIs, and credits only for Codex", () => {
+  void it("shows the same model section for both CLIs, and credits only for Codex", () => {
     const credits = { balance: null, resets_available: null, resets_expire_at: null };
     const claude = render({
       report: withQuota("claude", {
         status: "ok",
         windows: [{ window: "7d", used_percent: 100, resets_at: "2026-11-12T15:00:00+00:00" }],
         models: [{ name: "Opus", used_percent: 12, resets_at: null }],
-        products: [{ name: "Claude Code", percent: 99 }],
         credits: { ...credits, balance: 3 },
       }),
     });
     assert.doesNotMatch(claude, /localUsage\.limitHit/);
     assert.match(claude, /Opus/);
-    assert.match(claude, /localUsage\.products/);
-    assert.match(claude, /Claude Code/);
     assert.doesNotMatch(claude, /localUsage\.(extras|creditsLeft|reset\.)/);
     const codex = render({
       defaultCli: "codex",
@@ -288,7 +285,6 @@ void describe("LocalCliUsageView", () => {
         credits: { balance: 12.5, resets_available: 2, resets_expire_at: "2026-12-01T00:00:00+00:00" },
       }),
     });
-    assert.doesNotMatch(codex, /localUsage\.products/);
     assert.match(codex, /localUsage\.extras/);
     assert.match(codex, /localUsage\.creditsLeft/);
     assert.match(codex, />13</);

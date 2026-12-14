@@ -3909,7 +3909,6 @@
   "localUsage.accountUnknown": "{cli} 唔會報告已登入嘅帳戶。",
   "localUsage.accountInfo": "帳戶詳情",
   "localUsage.plan": "方案",
-  "localUsage.products": "今個星期嘅使用分佈",
   "localUsage.extras": "額度同重設",
   "localUsage.creditsLeft": "剩餘額度",
   "localUsage.creditsNote": "到咗上限之後 Codex 會用佢哋",

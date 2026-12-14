@@ -3909,7 +3909,6 @@
   "localUsage.accountUnknown": "{cli} meldet das angemeldete Konto nicht.",
   "localUsage.accountInfo": "Kontodetails",
   "localUsage.plan": "Tarif",
-  "localUsage.products": "Anteil der Nutzung diese Woche",
   "localUsage.extras": "Guthaben und Resets",
   "localUsage.creditsLeft": "Verbleibendes Guthaben",
   "localUsage.creditsNote": "Codex nutzt es, wenn du ein Limit erreichst",

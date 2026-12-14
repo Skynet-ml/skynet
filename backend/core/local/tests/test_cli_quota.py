@@ -22,7 +22,7 @@ CODEX_LIMITS = {
     "secondary": {"usedPercent": 7.5, "windowDurationMins": 10080, "resetsAt": None},
     "planType": "plus",
 }
-EMPTY = {"models": [], "products": [], "credits": None}
+EMPTY = {"models": [], "credits": None}
 
 
 @pytest.fixture(autouse=True)
@@ -361,7 +361,7 @@ def test_codex_reads_model_limits_and_credits(tmp_path: Path) -> None:
     quota = cli_quota.read_codex_quota(_fake_codex(tmp_path, answer))
     assert quota["models"] == [{"name": "GPT Mini", "used_percent": 60.0, "resets_at": "2030-01-01T00:00:00+00:00"}]
     assert quota["credits"] == {"balance": 12.5, "resets_available": 2, "resets_expire_at": "2030-01-01T00:00:00+00:00"}
-    assert quota["products"] == []
+    assert "products" not in quota
 
 
 def _fake_codex_reset(directory: Path, answer: dict[str, Any] | None) -> tuple[Settings, Path]:
@@ -591,6 +591,18 @@ def test_claude_usage_reset_times_roll_forward() -> None:
     assert [item["resets_at"] for item in parsed["windows"]] == [
         "2026-12-15T09:00:00+00:00",
         "2027-01-02T13:30:00+00:00",
+    ]
+
+
+def test_claude_usage_reads_mixed_case_lines() -> None:
+    """A capitalized line kind and reset word still give the right window and reset time."""
+    text = (
+        "Current Session: 5% used · Resets 9am (UTC)\nCURRENT WEEK (All Models): 1% used · RESETS Dec 17 at 3pm (UTC)"
+    )
+    parsed = cli_quota.parse_claude_usage(text, now=CLAUDE_NOW)
+    assert parsed["windows"] == [
+        {"window": "5h", "used_percent": 5.0, "resets_at": "2026-12-15T09:00:00+00:00"},
+        {"window": "7d", "used_percent": 1.0, "resets_at": "2026-12-17T15:00:00+00:00"},
     ]
 
 

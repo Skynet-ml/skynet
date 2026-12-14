@@ -35,12 +35,6 @@ export interface CliModelLimit {
   resets_at: string | null;
 }
 
-/** The share of this week's use in one product, for example Claude Code. */
-export interface CliProductShare {
-  name: string;
-  percent: number;
-}
-
 /** Codex's credits and limit resets. Each field is null when Codex does not send it. */
 export interface CliCredits {
   balance: number | null;
@@ -130,12 +124,11 @@ export const RESET_RESULT_KEYS: Record<CliResetOutcome, MessageKey> = {
  * `reconnect`: the CLI sign-in expired or is missing. `unavailable`: the CLI
  * did not answer. `unknown`: the CLI answered in a format Skynet cannot read.
  */
-export interface CliQuota {
+interface CliQuota {
   status: "ok" | "reconnect" | "unavailable" | "unknown";
   windows: CliQuotaWindow[];
   account?: CliAccount | null;
   models?: CliModelLimit[];
-  products?: CliProductShare[];
   credits?: CliCredits | null;
 }
 

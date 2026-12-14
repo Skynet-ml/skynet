@@ -3909,7 +3909,6 @@
   "localUsage.accountUnknown": "{cli} non indica l’account con cui è stato effettuato l’accesso.",
   "localUsage.accountInfo": "Dettagli dell'account",
   "localUsage.plan": "Piano",
-  "localUsage.products": "Ripartizione dell'uso di questa settimana",
   "localUsage.extras": "Crediti e reimpostazioni",
   "localUsage.creditsLeft": "Crediti rimasti",
   "localUsage.creditsNote": "Codex li usa quando raggiungi un limite",

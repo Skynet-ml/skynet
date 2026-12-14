@@ -11,7 +11,8 @@ import type {
   CliResetOutcome,
 } from "../lib/cli-usage";
 
-// The backend caches each CLI read for 30 s, so a faster poll only reads the cache.
+// The backend caches the Claude read for 180 s and each other CLI read for 30 s,
+// so a faster poll only reads the cache.
 const CLI_USAGE_POLL_MS = 30_000;
 
 // The last report, kept across mounts, so a panel that opens again shows it
