@@ -980,7 +980,7 @@ function NewRepoIcon({ className }: { className?: string }) {
 }
 
 /**
- * One of the two ways to start: a wide pressable row. Hover lifts it, lights a
+ * One way to start: a wide pressable row. Hover lifts it, lights a
  * glow under the cursor side and animates its icon; the chosen card keeps a primary
  * border, and its icon tile pops and sends out one ring.
  */
