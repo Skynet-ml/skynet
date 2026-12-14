@@ -1785,8 +1785,10 @@ class CommandEditor:
                 continue
         files = bundle.normalize(files)
         dropped_note = (
-            f"The version keeps the parent's text of {', '.join(dropped)}: a version holds only UTF-8 text files "
-            f"of at most {shinka_bundle.MAX_FILE_BYTES} bytes with no NUL byte."
+            # A dropped path falls back to the starting commit (``RepoBundle.current``), not to the parent.
+            f"The version leaves out the edits to {', '.join(dropped)}: each keeps the starting commit's text, or "
+            "stays out when that commit has no such file. A version holds only UTF-8 text files of at most "
+            f"{shinka_bundle.MAX_FILE_BYTES} bytes with no NUL byte."
             if dropped
             else ""
         )

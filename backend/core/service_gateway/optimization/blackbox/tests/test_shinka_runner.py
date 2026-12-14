@@ -2340,7 +2340,7 @@ def test_the_command_editor_reports_a_failed_attempt_for_a_failed_or_bad_version
 
 
 def test_the_command_editor_names_an_oversize_or_nul_file_it_keeps_out_of_the_version(tmp_path: Path) -> None:
-    """A file with a NUL byte or above the size limit keeps the parent's text, and the run log says so (SKY-1170).
+    """A file with a NUL byte or above the size limit keeps the starting commit's text; the run log says so (SKY-1170).
 
     Args:
         tmp_path: Run folder.
@@ -2356,7 +2356,7 @@ def test_the_command_editor_names_an_oversize_or_nul_file_it_keeps_out_of_the_ve
     assert "+SCALE = 5" in patch
     [record] = mailbox.records
     assert record["level"] == "WARNING"
-    assert "src/big.py, src/nul.py" in record["message"]
+    assert "leaves out the edits to src/big.py, src/nul.py: each keeps the starting commit's text" in record["message"]
     assert f"at most {shinka_bundle.MAX_FILE_BYTES} bytes" in record["message"]
 
 
@@ -2375,7 +2375,8 @@ def test_a_version_with_only_dropped_files_names_them_in_its_error(tmp_path: Pat
     assert success is False
     assert "left every file as it was" in meta["last_error_msg"]
     limit = shinka_bundle.MAX_FILE_BYTES
-    assert f"src/big.py: a version holds only UTF-8 text files of at most {limit}" in meta["last_error_msg"]
+    assert "leaves out the edits to src/big.py" in meta["last_error_msg"]
+    assert f"A version holds only UTF-8 text files of at most {limit}" in meta["last_error_msg"]
 
 
 def test_feedback_over_the_limit_ends_with_a_marker_that_states_the_limit() -> None:
