@@ -116,8 +116,9 @@ SANDBOX_PROTOCOL = 40
 # ``cli_provider``. An image at 36 still accepts them, so the worker reads no
 # image before 37.
 # Protocol 38 (SKY-1217) added ``subscription_cli`` to each model config and to
-# the proposer: a Mac app run's CLI login. An image at 37 silently drops the
-# field, so the worker reads no image before 38.
+# the proposer, and ``task_subscription_cli`` to the request: a Mac app run's
+# CLI login. An image at 37 silently drops the fields, so the worker reads no
+# image before 38.
 # Protocol 39 (SKY-1218) added the ``claude_code`` harness and the ``claude`` and
 # ``codex`` values of ``subscription_cli``. An image at 38 refuses them, so the
 # worker reads no image before 39.

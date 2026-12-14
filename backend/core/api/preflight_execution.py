@@ -44,6 +44,7 @@ from ..models.blackbox import STORED_PAYLOAD_CONTEXT
 from ..sandbox.image_registry import image_registry
 from ..service_gateway.optimization.blackbox.native_runtime import check_native_runtime
 from ..service_gateway.optimization.blackbox.preflight import judge_lifetime_seconds, preflight_lifetime_seconds
+from ..service_gateway.optimization.blackbox.sandbox_broker import login_cli
 from ..storage import get_job_store
 from ..storage.preflights import PreflightStore
 from ..worker.loop_host import provider_message
@@ -599,6 +600,7 @@ def _perform_preflight(
             lifetime_seconds=lifetime_seconds,
             parent_hosts=PACKAGE_REGISTRY_HOSTS if is_repo_payload(payload) else (),
             provider=payload.get("sandbox_provider"),
+            login_cli=login_cli(payload, local_mode=settings.local_mode),
         )
         protected = gateway.protect_payload(
             payload,
@@ -837,6 +839,7 @@ def judge_scorer(
             lifetime_seconds=math.ceil(judge_lifetime_seconds(source, case_count)),
             parent_hosts=PACKAGE_REGISTRY_HOSTS,
             provider=source.get("sandbox_provider"),
+            login_cli=login_cli(source, local_mode=settings.local_mode),
         )
         protected = gateway.protect_payload(
             source,

@@ -1,7 +1,7 @@
 """Antigravity CLI harness: the agy CLI of the user's own subscription, in a Mac app box (SKY-1217).
 
-The box mounts a private copy of the user's Antigravity login folder at
-``/home/user`` (SKY-1215). The install there put ``agy`` in ``.local/bin``,
+The box holds a private copy of the user's Antigravity login folder
+(SKY-1215) at ``/home/user``, owned by the box user. The install there put ``agy`` in ``.local/bin``,
 so this harness installs nothing. agy calls Google with that login, so the
 launch has no gateway key and no gateway URL.
 """
@@ -25,7 +25,7 @@ from .base import (
 )
 
 HARNESS_ID = BLACKBOX_HARNESS_ANTIGRAVITY_CLI
-# The mount point of the login copy; ``cli_login_folders.GUEST_HOME`` (SKY-1215).
+# The login copy in the box; ``cli_login_folders.GUEST_HOME`` (SKY-1215).
 LOGIN_HOME = "/home/user"
 SETTINGS_FILE = "antigravity-cli/settings.json"
 INPUT_FILE = "antigravity-cli/input.jsonl"

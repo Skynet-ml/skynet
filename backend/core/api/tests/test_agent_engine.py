@@ -294,6 +294,15 @@ def _logins(monkeypatch: pytest.MonkeyPatch, status: str) -> list[str]:
     checked: list[str] = []
 
     def login_state(cli: str, _settings: object) -> dict[str, str]:
+        """Record the CLI and answer with the test's login state.
+
+        Args:
+            cli: The CLI that the engine checks.
+            _settings: Unused.
+
+        Returns:
+            The login folder's state.
+        """
         checked.append(cli)
         return {"status": status}
 
