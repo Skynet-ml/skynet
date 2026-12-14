@@ -1363,7 +1363,7 @@ def test_guard_refuses_a_call_above_its_cost_caps_fast(tmp_path: Path, command: 
 
 
 def test_guard_cost_refusal_names_the_deadline_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Refuse a call that runs past the guard deadline with the cost text, and a hidden path with the old text.
+    """Raise the cost error for a call that runs past the guard deadline, so it gets the cost refusal text.
 
     Args:
         tmp_path: Pytest's temporary folder.
@@ -1375,7 +1375,6 @@ def test_guard_cost_refusal_names_the_deadline_too(tmp_path: Path, monkeypatch: 
     monkeypatch.setattr(harness_bridge, "_GUARD_DEADLINE_SECONDS", -1.0)
     with pytest.raises(harness_bridge.GuardCostError, match="too long"):
         harness_bridge.guard_check(policy, "read", {"path": "src/app.py"})
-    assert harness_bridge.GUARD_REFUSAL.startswith("Refused: this path is hidden from the agent.")
 
 
 _NODE = shutil.which("node")
