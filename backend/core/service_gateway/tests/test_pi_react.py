@@ -1797,6 +1797,34 @@ async def test_cli_unparseable_reply_at_the_limit_gets_a_forced_submit(
     assert "[[" not in json.dumps(events)
 
 
+@pytest.mark.parametrize(
+    "lead",
+    [
+        "[[ ## next_thought ## ]]\nUse the `[[ ## tool_calls ## ]]` field.\n\n",
+        "[[## next_thought ##]]\nI will look up b.\n\n",
+        "I found a. [[ #\n",
+    ],
+    ids=["quoted-calls-header", "misspelled-thought-header", "cut-off-marker"],
+)
+async def test_cli_marker_in_a_parsed_reply_at_the_limit_is_not_shown(
+    lead: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A parsed non-submit reply at the limit with a leftover marker shows no protocol text; a forced submit answers."""
+    lm = _TextLM(
+        [
+            _text_calls(("_lookup", {"name": "a"})),
+            lead + _text_calls(("_lookup", {"name": "b"})),
+            _text_calls(("submit", {_REPLY: "The answer is 42."})),
+        ]
+    )
+    events: list[dict] = []
+    reply = await _cli_turn(lm, monkeypatch, events)
+
+    assert reply == "The answer is 42."
+    assert len(lm.requests) == 3
+    assert "[[" not in json.dumps(events)
+
+
 async def test_cli_whitespace_at_the_limit_gets_a_forced_submit_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """At the limit, a reply with no text is not resampled; the one forced submit answers."""
     lm = _TextLM(

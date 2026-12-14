@@ -1016,9 +1016,11 @@ class ReactOnPi:
                 calls = [call for call in calls if call.name == SUBMIT_TOOL]
                 if not calls:
                     # The turn ends in plain text, which the caller takes as
-                    # the reply or hands to force_submit (SKY-1165).
+                    # the reply or hands to force_submit (SKY-1165). Text with
+                    # a leftover marker is never shown: the forced submit answers.
                     self._last_tools = []
-                    yield output_chunk({"text": _plain_text(text)})
+                    plain = _plain_text(text)
+                    yield output_chunk({"text": "" if _LOOSE_MARKER.search(plain) else plain})
                     return
             if calls:
                 self._last_tools = [call.name for call in calls]
