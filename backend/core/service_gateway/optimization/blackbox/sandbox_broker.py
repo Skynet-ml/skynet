@@ -50,6 +50,31 @@ _LOGIN_BIN = f'export PATH="${{PATH:+$PATH:}}{GUEST_HOME}/.local/bin"\n'
 # owner with mode 0700, so the box user, who runs the CLI and owns the candidate tree, may not read it (SKY-1217).
 _LOGIN_MOUNT = "/mnt/skynet-login"
 _LOGIN_OWN_SECONDS = 300
+# The copy's exit code when a user image keeps its own files in GUEST_HOME.
+_HOME_IN_USE = 3
+
+
+def _login_copy_command(home: str, mount: str, uid: str, gid: str) -> str:
+    """Build the root command that copies the mounted login to the guest home for the box user.
+
+    A user image may keep its own tools and packages in ``home``; the command
+    refuses such a folder rather than delete it or merge the login into it.
+    A symlink at ``home`` is removed, not followed.
+
+    Args:
+        home: The guest home.
+        mount: Where the login copy is mounted.
+        uid: The box user's id.
+        gid: The box user's group id.
+
+    Returns:
+        The shell command; it exits ``_HOME_IN_USE`` when ``home`` is a folder that is not empty.
+    """
+    home, mount = shlex.quote(home), shlex.quote(mount)
+    return (
+        f'if [ ! -L {home} ] && [ -d {home} ] && [ -n "$(ls -A {home})" ]; then exit {_HOME_IN_USE}; fi; '
+        f"rm -rf {home} && mkdir -p -m 700 {home} && cp -a {mount}/. {home}/ && chown -R -h {uid}:{gid} {home}"
+    )
 
 
 class SandboxCommandRunner(Protocol):
@@ -186,19 +211,20 @@ def _own_login_copy(session: SandboxSession) -> None:
         session: A box that mounts a login copy at ``_LOGIN_MOUNT``.
 
     Raises:
-        ServiceError: When the box names no user or the copy fails.
+        ServiceError: When the box names no user, its image keeps files in
+            ``GUEST_HOME``, or the copy fails.
     """
     owner = session.run("id -u && id -g", timeout_seconds=30)
     ids = owner.stdout.split()
     if not owner.ok or len(ids) != 2 or not all(part.isascii() and part.isdigit() for part in ids):
         raise ServiceError("The sandbox did not name its user, so it cannot own the CLI login.")
-    home = shlex.quote(GUEST_HOME)
     copied = session.run(
-        f"rm -rf {home} && mkdir -p -m 700 {home} && cp -a {_LOGIN_MOUNT}/. {home}/"
-        f" && chown -R -h {ids[0]}:{ids[1]} {home}",
-        sudo=True,
-        timeout_seconds=_LOGIN_OWN_SECONDS,
+        _login_copy_command(GUEST_HOME, _LOGIN_MOUNT, ids[0], ids[1]), sudo=True, timeout_seconds=_LOGIN_OWN_SECONDS
     )
+    if copied.exit_code == _HOME_IN_USE:
+        raise ServiceError(
+            f"The sandbox image keeps files in {GUEST_HOME}. A CLI subscription needs that folder empty or missing."
+        )
     if not copied.ok:
         raise ServiceError("The sandbox could not copy the CLI login for its user.")
 
@@ -712,7 +738,7 @@ class SandboxBroker:
 
         Raises:
             ServiceError: When the spec asks for a login and the run allows none, or the box cannot give its
-                user a copy of the login.
+                user a copy of the login (also when a user image keeps files in ``GUEST_HOME``).
         """
         if not spec.login:
             return self._runtime.open(spec)
