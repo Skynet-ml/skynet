@@ -6,7 +6,8 @@ from ``harbor/environments/capabilities.py`` and the checks from
 replaces the Pydantic models, the flags add Skynet's header injection,
 protection, billing and Vercel size limits, the ``gpu_types`` flag, the Modal
 GPU names (``MODAL_GPU_TYPES``, ``modal_gpu_name``) and the GPU type check
-(SKY-804), and ``validate_spec`` takes over the inline checks in the blackbox
+(SKY-804), the ``host_mounts`` flag and the mount check (SKY-1215), and
+``validate_spec`` takes over the inline checks in the blackbox
 ``VercelSandboxRuntime.open``.
 """
 
@@ -16,8 +17,9 @@ import math
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from numbers import Real
+from pathlib import PurePosixPath
 
-from .resources import ResourceMode, ResourceRequest, SandboxSpec
+from .resources import HostMount, ResourceMode, ResourceRequest, SandboxSpec
 
 
 class NetworkMode(StrEnum):
@@ -49,6 +51,7 @@ class EnvironmentCapabilities:
     snapshots: bool = False
     gpus: bool = False
     gpu_types: bool = False
+    host_mounts: bool = False
     max_vcpus: int | None = None
     even_vcpus: bool = False
     memory_mb_per_vcpu: int | None = None
@@ -118,13 +121,14 @@ def validate_spec(spec: SandboxSpec, caps: EnvironmentCapabilities) -> None:
         caps: The capabilities of the target provider.
 
     Raises:
-        SandboxSpecError: The spec breaks a lifetime, GPU type, size or network rule.
+        SandboxSpecError: The spec breaks a lifetime, GPU type, size, mount or network rule.
     """
     lifetime = spec.lifetime_seconds
     # bool is an int subclass, and a string makes math.isfinite raise TypeError.
     if isinstance(lifetime, bool) or not isinstance(lifetime, Real) or not math.isfinite(lifetime) or lifetime <= 0:
         raise SandboxSpecError("The sandbox lifetime must be a finite, positive number of seconds.")
     _validate_gpu_type(spec.gpu_type, caps)
+    _validate_mounts(spec.mounts, caps)
     _validate_resources(spec.resources, caps)
     _validate_network(spec, caps)
 
@@ -146,6 +150,26 @@ def _validate_gpu_type(gpu_type: object, caps: EnvironmentCapabilities) -> None:
     if not caps.gpu_types:
         # Refused, not ignored: a box without its GPU would run the step on the wrong hardware.
         raise SandboxSpecError(f"The {caps.name} sandbox cannot start a box with GPU type {gpu_type.strip()!r}.")
+
+
+def _validate_mounts(mounts: tuple[HostMount, ...], caps: EnvironmentCapabilities) -> None:
+    """Reject host mounts that the provider cannot apply, or that name a relative path.
+
+    Args:
+        mounts: The spec's host mounts.
+        caps: The capabilities of the target provider.
+
+    Raises:
+        SandboxSpecError: The provider has no host mounts, or a path is not absolute.
+    """
+    if not mounts:
+        return
+    if not caps.host_mounts:
+        # Refused, not ignored: a box without its mount would run without the folder it needs.
+        raise SandboxSpecError(f"The {caps.name} sandbox cannot mount host folders.")
+    for mount in mounts:
+        if not PurePosixPath(mount.host_path).is_absolute() or not PurePosixPath(mount.guest_path).is_absolute():
+            raise SandboxSpecError("A host mount needs an absolute host path and an absolute sandbox path.")
 
 
 def resolve_resources(request: ResourceRequest, caps: EnvironmentCapabilities) -> ResourceRequest:
