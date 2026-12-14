@@ -13,7 +13,8 @@ CLIs answer ``unsupported``. It changes nothing in Skynet.
 installed in its Mac login folder and signed in there.
 ``POST /local/cli-usage/{cli}/install`` installs it into that folder, and
 ``POST /local/cli-usage/{cli}/login/code`` sends the code from the vendor's
-sign-in page to the running sign-in. All three use a helper VM (SKY-1215).
+sign-in page to the running sign-in. All three use a helper VM (SKY-1215), with one exception: the Claude
+state check runs on the host and reads only the token file's metadata.
 """
 
 from __future__ import annotations

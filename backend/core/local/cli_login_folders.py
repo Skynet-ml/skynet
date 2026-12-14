@@ -5,7 +5,9 @@ Each vendor CLI (Claude Code, Codex, Antigravity) gets one master folder,
 folder: the installer puts the CLI in ``.local/bin`` and the CLI keeps its
 login there. Install, sign-in, sign-out, the state check and the Codex
 refresh each run in a short-lived Apple container VM ("helper VM") that
-mounts the master folder at ``/home/user`` through virtiofs. Its egress is an
+mounts the master folder at ``/home/user`` through virtiofs. Claude is the
+exception for the state check and sign-out: they run on the host, which
+reads only the token file's metadata and deletes the token files. Its egress is an
 allowlist of the vendor's hosts on port 443. The host never copies host
 credentials or Keychain items into a VM, and never logs a token.
 

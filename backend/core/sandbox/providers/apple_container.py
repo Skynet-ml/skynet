@@ -368,8 +368,9 @@ def _check_mounts(spec: SandboxSpec) -> None:
             # The CLI splits the -v value on ":" and its options on ","; a path with them would change the mount.
             if any(char in path for char in ":,\x00"):
                 raise SandboxSpecError(f"A host mount path cannot hold ':', ',' or NUL: {path!r}")
-        # normpath folds "/tmp/../workspace" to the path the VM resolves.
-        guest = posixpath.normpath(mount.guest_path).rstrip("/")
+        # normpath folds "/tmp/../workspace" to the path the VM resolves. It keeps a leading "//" (POSIX leaves it
+        # implementation-defined), but Linux reads "//workspace" as "/workspace", so fold it too.
+        guest = posixpath.normpath("/" + mount.guest_path.lstrip("/")).rstrip("/")
         clashes = (
             guest == tmpfs or guest.startswith(f"{tmpfs}/") or tmpfs.startswith(f"{guest}/") for tmpfs in tmpfs_paths
         )

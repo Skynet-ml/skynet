@@ -15,9 +15,10 @@ Sign-out runs ``claude auth logout``, ``codex logout``, or the ACP ``logout``
 method of ``agy acp`` (agy advertises it as ``agentCapabilities.auth.logout``).
 
 When the Mac app runs its boxes as Apple container VMs and the CLI is
-installed in its own login folder, sign-in and sign-out run in a helper VM on
-that folder instead, and never touch the host CLI's login
-(``cli_login_folders``, SKY-1215).
+installed in its own login folder, sign-in runs in a helper VM on that folder
+instead, and never touches the host CLI's login (``cli_login_folders``,
+SKY-1215). Sign-out runs in a helper VM too, except for Claude: the host
+deletes the Claude token files in the folder.
 """
 
 from __future__ import annotations
