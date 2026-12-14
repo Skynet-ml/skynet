@@ -11,8 +11,6 @@ from typing import Literal
 
 CliProvider = Literal["codex", "claude", "antigravity"]
 
-# The desktop shell (SKY-116) keeps a copy of this table for its first-run
-# check. Change both together.
 MIN_VERSIONS: dict[CliProvider, str] = {
     "claude": "2.1.226",
     "codex": "0.160.0",
