@@ -101,9 +101,7 @@ export function harnessPick(
   proposerCommand: readonly string[] | null,
   choice: OptimizerChoice,
 ): { value: BlackboxHarness | typeof HARNESS_DEFAULT_PICK | ""; defaultItem: boolean } {
-  const defaultItem =
-    !showsDefaultHarness(proposer, proposerCommand) ||
-    !!fileProposerCommand({}, proposerCommand, choice);
+  const defaultItem = !showsDefaultHarness(proposer, proposerCommand);
   if (fileProposerCommand(proposer, proposerCommand, choice)) {
     return { value: HARNESS_DEFAULT_PICK, defaultItem };
   }
@@ -373,15 +371,7 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
               >
                 <SelectTrigger id="v2-proposer-harness" className={cn("w-full", TOUCH_FIELD)}>
                   {/* The h-9 trigger shows one line; the command line stays in the open list. */}
-                  <SelectValue
-                    placeholder={
-                      showsDefaultAgent ? (
-                        <span className="flex items-center gap-2">{defaultAgent(16)}</span>
-                      ) : (
-                        t("submit.v2.optimizer.proposer.harness_default")
-                      )
-                    }
-                  >
+                  <SelectValue placeholder={t("submit.v2.optimizer.proposer.harness_default")}>
                     {fileCommand ? t("submit.v2.optimizer.proposer.from_file") : undefined}
                   </SelectValue>
                 </SelectTrigger>
