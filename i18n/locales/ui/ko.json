@@ -871,6 +871,7 @@
   "submit.blackbox.start.desc": "무엇을 최적화하고 성공이 어떤 모습인지 정의합니다.",
   "submit.blackbox.start.harness.aider": "Aider",
   "submit.blackbox.start.harness.antigravity_cli": "Antigravity CLI",
+  "submit.blackbox.start.harness.claude_code": "Claude Code",
   "submit.blackbox.start.harness.antigravity_sdk": "Antigravity SDK",
   "submit.blackbox.start.harness.cline": "Cline",
   "submit.blackbox.start.harness.code_puppy": "Code Puppy",

@@ -2268,6 +2268,7 @@
   "submit.blackbox.start.desc": "מה משפרים ואיך נראית הצלחה.",
   "submit.blackbox.start.harness.aider": "Aider",
   "submit.blackbox.start.harness.antigravity_cli": "Antigravity CLI",
+  "submit.blackbox.start.harness.claude_code": "Claude Code",
   "submit.blackbox.start.harness.antigravity_sdk": "Antigravity SDK",
   "submit.blackbox.start.harness.cline": "Cline",
   "submit.blackbox.start.harness.code_puppy": "Code Puppy",

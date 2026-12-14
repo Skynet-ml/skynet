@@ -871,6 +871,7 @@
   "submit.blackbox.start.desc": "要优化什么，以及成功的标准是什么。",
   "submit.blackbox.start.harness.aider": "Aider",
   "submit.blackbox.start.harness.antigravity_cli": "Antigravity CLI",
+  "submit.blackbox.start.harness.claude_code": "Claude Code",
   "submit.blackbox.start.harness.antigravity_sdk": "Antigravity SDK",
   "submit.blackbox.start.harness.cline": "Cline",
   "submit.blackbox.start.harness.code_puppy": "Code Puppy",

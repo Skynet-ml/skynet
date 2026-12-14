@@ -179,14 +179,26 @@ export const MENU_GROUP_LABELS = {
   subscriptions: "agent.model_menu.group_subscriptions",
 } as const satisfies Record<MenuModelGroup, string>;
 
-/** A CLI whose subscription a Mac app run can use in its boxes (SKY-1217). */
-export type SubscriptionCli = "antigravity";
+/** A CLI whose subscription a Mac app run can use in its boxes (SKY-1217, SKY-1218). */
+export type SubscriptionCli = "antigravity" | "claude" | "codex";
 
 /** Every CLI subscription a run can use; the backend's `subscription_cli` values. */
-export const SUBSCRIPTION_CLIS: readonly SubscriptionCli[] = ["antigravity"];
+export const SUBSCRIPTION_CLIS: readonly SubscriptionCli[] = ["antigravity", "claude", "codex"];
 
-/** The harness that runs a subscription proposer; the backend pairs the two. */
-export const SUBSCRIPTION_HARNESS = "antigravity_cli" satisfies BlackboxHarness;
+/** The harness that runs each subscription proposer; the backend pairs the two the same way. */
+export const SUBSCRIPTION_HARNESSES = {
+  antigravity: "antigravity_cli",
+  claude: "claude_code",
+  codex: "codex",
+} as const satisfies Record<SubscriptionCli, BlackboxHarness>;
+
+// The picker row of each subscription. The CLI runs its own default model, so
+// a row names the CLI, not a model.
+const SUBSCRIPTION_ROWS = {
+  antigravity: { label: "Antigravity", provider: "google" },
+  claude: { label: "Claude Code", provider: "anthropic" },
+  codex: { label: "Codex", provider: "openai" },
+} as const satisfies Record<SubscriptionCli, { label: string; provider: string }>;
 
 // Radix Select needs one string per item, so a subscription item in the host
 // CLI menu carries this prefix.
@@ -213,12 +225,25 @@ export function subscriptionFromPick(value: string | null | undefined): Subscrip
 export function subscriptionModels(signedIn: readonly SubscriptionCli[]): CatalogModel[] {
   return SUBSCRIPTION_CLIS.filter((cli) => signedIn.includes(cli)).map((cli) => ({
     value: subscriptionPick(cli),
-    label: "Antigravity",
-    provider: "google",
+    ...SUBSCRIPTION_ROWS[cli],
     supports_thinking: false,
     supports_vision: false,
     available: true,
   }));
+}
+
+// The harnesses that run only on a subscription. Codex also runs with a model
+// route, so it is a subscription harness only while its subscription is set.
+const SUBSCRIPTION_ONLY_HARNESSES: readonly BlackboxHarness[] = ["antigravity_cli", "claude_code"];
+
+/** Whether the proposer's harness came from a subscription pick. */
+function subscriptionHarness(proposer: BlackboxProposer): boolean {
+  const { harness, subscription_cli: cli } = proposer;
+  if (!harness) return false;
+  return (
+    SUBSCRIPTION_ONLY_HARNESSES.includes(harness) ||
+    (!!cli && harness === SUBSCRIPTION_HARNESSES[cli])
+  );
 }
 
 /**
@@ -235,7 +260,7 @@ export function subscriptionProposer(
   if (cli) {
     return {
       ...proposer,
-      harness: SUBSCRIPTION_HARNESS,
+      harness: SUBSCRIPTION_HARNESSES[cli],
       subscription_cli: cli,
       host_cli: undefined,
       host_cli_auto: undefined,
@@ -244,7 +269,7 @@ export function subscriptionProposer(
   return {
     ...proposer,
     subscription_cli: undefined,
-    ...(proposer.harness === SUBSCRIPTION_HARNESS && { harness: undefined }),
+    ...(subscriptionHarness(proposer) && { harness: undefined }),
     ...hostPatch,
   };
 }
