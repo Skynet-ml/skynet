@@ -107,6 +107,16 @@ test("the picker waits for the list, notes a failed read, and hides an empty lis
   );
 });
 
+test("a list with one provider shows no picker, because there is no choice", () => {
+  assert.equal(
+    showsSandboxPicker({
+      status: "ready",
+      catalog: { providers: providers.slice(0, 1), default_provider: providers[0]!.id },
+    }),
+    false,
+  );
+});
+
 test("each option shows the icon of its place; an unknown one shows a box", () => {
   assert.equal(sandboxProviderIcon("vercel"), "Globe");
   assert.equal(sandboxProviderIcon("docker"), "Desktop");

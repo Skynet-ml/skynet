@@ -8,6 +8,7 @@ import { msg } from "@/shared/lib/messages";
 import { APP_NAME } from "@/shared/lib/brand";
 import { effortLabel } from "@/shared/lib/model-efforts";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { Button } from "@/shared/ui/primitives/button";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
@@ -104,12 +105,17 @@ export function ModelChip({
   const supportsVision = !!catalogModels?.find((m) => m.value === config.name)?.supports_vision;
 
   const effortText = reasoningEffortLabel(effort);
+  // The Mac app runs models through the user's CLI, so Skynet never bills them there.
   const billingText =
-    config.token_source === "managed"
-      ? APP_NAME
-      : config.token_source
-        ? msg(config.token_source === "byok" ? "billing.mode.byok" : "subscription.mode")
-        : null;
+    config.token_source === "byok"
+      ? msg("billing.mode.byok")
+      : isLocalMode() && config.token_source
+        ? msg("localUsage.cliToggle")
+        : config.token_source === "managed"
+          ? APP_NAME
+          : config.token_source
+            ? msg("subscription.mode")
+            : null;
   // A config that carries only a model id
   // lists no parameters: a made-up temperature would read as a real setting.
   const details = (
