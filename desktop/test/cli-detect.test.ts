@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   childPath,
   CLI_IDS,
+  codexSubscriptionLogin,
   compareVersions,
   containerBin,
   FAKE_CLI_DIR_ENV,
@@ -16,6 +17,7 @@ import {
   probeClis,
   probeDocker,
   readCliLimits,
+  readCodexLoginFile,
   searchDirs,
   type Runner,
 } from "../src/main/cli-detect";
@@ -130,7 +132,7 @@ describe("probeCli with fake binaries", () => {
   it("needs exit 0 and a non-API-key 'logged in' from codex login status", async () => {
     const codexHome = path.join(dir, "codex-home");
     fs.mkdirSync(codexHome);
-    fs.writeFileSync(path.join(codexHome, "auth.json"), "{}");
+    fs.writeFileSync(path.join(codexHome, "auth.json"), JSON.stringify({ auth_mode: "chatgpt", tokens: { access_token: "a" } }));
     const env = { CODEX_HOME: codexHome };
     fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.160.1"; else echo "Not logged in" >&2; exit 1; fi');
     expect(await probeCli("codex", [dir], env)).toMatchObject({ version: "0.160.1", versionOk: true, loggedIn: false });
@@ -146,16 +148,42 @@ describe("probeCli with fake binaries", () => {
     expect(await probeCli("codex", [dir], env)).toMatchObject({ loggedIn: false });
   });
 
-  it("needs the codex login file in the codex home that runs use", async () => {
+  it("needs a ChatGPT login file in the codex home that runs use", async () => {
     const home = path.join(dir, "home");
     fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
+    const file = path.join(home, ".codex", "auth.json");
     fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.163.0"; else echo "Logged in using ChatGPT"; fi');
+    const loggedIn = async (env: Record<string, string> = { HOME: home }) => (await probeCli("codex", [dir], env)).loggedIn;
     // Keychain store: codex login status says signed in, but codex keeps no file for runs to copy.
-    expect((await probeCli("codex", [dir], { HOME: home })).loggedIn).toBe(false);
-    fs.writeFileSync(path.join(home, ".codex", "auth.json"), "{}");
-    expect((await probeCli("codex", [dir], { HOME: home })).loggedIn).toBe(true);
+    expect(await loggedIn()).toBe(false);
+    fs.mkdirSync(file);
+    expect(await loggedIn()).toBe(false);
+    fs.rmdirSync(file);
+    fs.writeFileSync(file, "{}");
+    expect(await loggedIn()).toBe(false);
+    fs.writeFileSync(file, JSON.stringify({ OPENAI_API_KEY: "sk-x", tokens: { access_token: "a" } }));
+    expect(await loggedIn()).toBe(false);
+    fs.writeFileSync(file, JSON.stringify({ auth_mode: "chatgpt", tokens: { access_token: "a" } }));
+    expect(await loggedIn()).toBe(true);
     // CODEX_HOME wins over HOME/.codex, as in the runs.
-    expect((await probeCli("codex", [dir], { HOME: home, CODEX_HOME: path.join(dir, "empty") })).loggedIn).toBe(false);
+    expect(await loggedIn({ HOME: home, CODEX_HOME: path.join(dir, "empty") })).toBe(false);
+    expect(readCodexLoginFile({ HOME: home })).toMatchObject({ auth_mode: "chatgpt" });
+  });
+
+  it("counts a codex auth.json only as a ChatGPT login with an access token, like the backend", () => {
+    expect(codexSubscriptionLogin({ auth_mode: "chatgpt", tokens: { access_token: "a" } })).toBe(true);
+    expect(codexSubscriptionLogin({ tokens: { access_token: "a" } })).toBe(true);
+    expect(codexSubscriptionLogin({ OPENAI_API_KEY: "", tokens: { access_token: "a" } })).toBe(true);
+    expect(codexSubscriptionLogin({ auth_mode: "chatgpt", OPENAI_API_KEY: "sk-x", tokens: { access_token: "a" } })).toBe(true);
+    expect(codexSubscriptionLogin({ auth_mode: "chatgpt" })).toBe(false);
+    expect(codexSubscriptionLogin({ auth_mode: "chatgpt", tokens: null })).toBe(false);
+    expect(codexSubscriptionLogin({ auth_mode: "chatgpt", tokens: { access_token: "" } })).toBe(false);
+    expect(codexSubscriptionLogin({ auth_mode: "chatgpt", tokens: { access_token: {} } })).toBe(false);
+    expect(codexSubscriptionLogin({ auth_mode: "apikey", tokens: { access_token: "a" } })).toBe(false);
+    expect(codexSubscriptionLogin({ OPENAI_API_KEY: "sk-x", tokens: { access_token: "a" } })).toBe(false);
+    expect(codexSubscriptionLogin({})).toBe(false);
+    expect(codexSubscriptionLogin([])).toBe(false);
+    expect(codexSubscriptionLogin(null)).toBe(false);
   });
 
   it("probes only claude and codex, never droid", async () => {

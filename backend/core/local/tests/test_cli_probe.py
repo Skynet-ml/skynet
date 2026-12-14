@@ -113,7 +113,7 @@ def _fresh_cache() -> None:
 
 @pytest.fixture(autouse=True)
 def _codex_login(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give codex a dummy login file, never the user's real one.
+    """Give codex a dummy ChatGPT login file, never the user's real one.
 
     Args:
         tmp_path: Directory for the login.
@@ -121,7 +121,7 @@ def _codex_login(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """
     home = tmp_path / "default-codex-home"
     home.mkdir()
-    (home / "auth.json").write_text("{}")
+    (home / "auth.json").write_text(json.dumps({"tokens": {"access_token": "A" * 32}}))
     monkeypatch.setenv("CODEX_HOME", str(home))
 
 
@@ -275,26 +275,55 @@ def test_codex_is_signed_in_only_from_its_login_status(
     assert probe_cli("codex", _settings(tmp_path, codex_bin=str(codex))).logged_in is expected
 
 
-@pytest.mark.parametrize(("login_file", "expected"), [(False, False), (True, True)], ids=["keychain_only", "file"])
-def test_codex_is_signed_in_only_with_the_login_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, login_file: bool, expected: bool
+@pytest.mark.parametrize(
+    ("login_file", "expected"),
+    [
+        (None, False),
+        ("dir", False),
+        ("{}", False),
+        ("not json", False),
+        ('{"OPENAI_API_KEY": "sk-x", "tokens": {"access_token": "A"}}', False),
+        ('{"auth_mode": "apikey", "tokens": {"access_token": "A"}}', False),
+        ('{"auth_mode": "chatgpt", "tokens": {"access_token": ""}}', False),
+        ('{"tokens": {"access_token": "A"}}', True),
+        ('{"auth_mode": "chatgpt", "OPENAI_API_KEY": "sk-x", "tokens": {"access_token": "A"}}', True),
+    ],
+    ids=[
+        "keychain_only",
+        "directory",
+        "empty",
+        "not_json",
+        "api_key",
+        "apikey_mode",
+        "no_token",
+        "chatgpt",
+        "chatgpt_mode",
+    ],
+)
+def test_codex_is_signed_in_only_with_a_chatgpt_login_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, login_file: str | None, expected: bool
 ) -> None:
-    """Count a codex login only when ``auth.json`` exists, because runs copy only that file.
+    """Count a codex login only when ``auth.json`` holds a ChatGPT login, as runs and host turns need.
 
     Args:
         tmp_path: Directory for the fake binary and CODEX_HOME.
         monkeypatch: Pytest fixture used to set CODEX_HOME.
-        login_file: Whether ``auth.json`` exists.
+        login_file: The ``auth.json`` text, ``"dir"`` for a directory, or None for no file.
         expected: The ``logged_in`` value the probe must report.
     """
     home = tmp_path / "codex-home"
     home.mkdir()
-    if login_file:
-        (home / "auth.json").write_text("{}")
+    if login_file == "dir":
+        (home / "auth.json").mkdir()
+    elif login_file is not None:
+        (home / "auth.json").write_text(login_file)
     monkeypatch.setenv("CODEX_HOME", str(home))
     codex = _fake_cli(tmp_path, "codex", version="codex-cli 0.163.0", login_out="Logged in using ChatGPT")
 
-    assert probe_cli("codex", _settings(tmp_path, codex_bin=str(codex))).logged_in is expected
+    status = probe_cli("codex", _settings(tmp_path, codex_bin=str(codex)))
+    assert status.logged_in is expected
+    if not expected:
+        assert 'cli_auth_credentials_store = "file"' in status.login_hint
 
 
 @pytest.mark.parametrize(
