@@ -47,6 +47,7 @@ import {
   treeRounds,
   type TreeRound,
 } from "./HardenTree";
+import { useStepFrameLayer } from "./StepFrame";
 
 const DEFAULT_ROUNDS = 5;
 const DEFAULT_CAP_USD = 2;
@@ -472,6 +473,9 @@ export function HardenMetricScreen({
   // Hidden wizard screens stay mounted, so the drawer and its keys live only on view.
   const drawerNode = active ? node : null;
   const openedNode = React.useRef<number | null>(null);
+  // The step frame's backdrop blur would trap the fixed drawer inside the card.
+  const layer = useStepFrameLayer();
+  const portal = (drawer: React.ReactNode) => (layer ? createPortal(drawer, layer) : drawer);
 
   // Esc or the close button drops focus to the body with the drawer; give it
   // back to the tree node that opened it. A round tab click or a key typed in
@@ -682,9 +686,8 @@ export function HardenMetricScreen({
           </div>
         </section>
       )}
-      {/* The step frame's backdrop blur would trap a fixed drawer inside the card. */}
       {drawerNode !== null &&
-        createPortal(
+        portal(
           <HardenSessionDrawer
             node={drawerNode}
             round={round}
@@ -699,7 +702,6 @@ export function HardenMetricScreen({
             artifact={artifact}
             t={t}
           />,
-          document.body,
         )}
     </div>
   );
