@@ -9,12 +9,7 @@ import { Skeleton } from "@/shared/ui/skeleton";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Bitbucket, GitLab } from "@/shared/ui/brand-marks";
-import {
-  listGithubRepositories,
-  REPO_HOST_NAMES,
-  type GithubRepository,
-  type RepoHost,
-} from "@/shared/lib/api";
+import { listGithubRepositories, REPO_HOST_NAMES, type GithubRepository, type RepoHost } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
@@ -26,11 +21,7 @@ const LOOKUP_DELAY_MS = 400;
 // A pasted web URL or ``git@host:path`` clone address. The server turns it into
 // a path, or answers ``other_repo_host`` for a self-managed server.
 const SCP_URL = /^[\w.-]+@([^:/\s]+):(.+)$/;
-const CLOUD_HOSTS: Record<RepoHost, string> = {
-  github: "github.com",
-  gitlab: "gitlab.com",
-  bitbucket: "bitbucket.org",
-};
+const CLOUD_HOSTS: Record<RepoHost, string> = { github: "github.com", gitlab: "gitlab.com", bitbucket: "bitbucket.org" };
 // Page words that older GitLab URLs put after the project without ``/-/``.
 const LEGACY_PAGES = new Set(["tree", "blob", "commits", "merge_requests"]);
 
@@ -78,23 +69,11 @@ export function pastedRepoPath(text: string, host: RepoHost): string | null {
     const page = parts.findIndex((part, index) => index >= 2 && LEGACY_PAGES.has(part));
     if (page !== -1) parts = parts.slice(0, page);
   }
-  return parts
-    .join("/")
-    .replace(/^\/+|\/+$/g, "")
-    .replace(/\.git$/, "")
-    .toLowerCase();
+  return parts.join("/").replace(/^\/+|\/+$/g, "").replace(/\.git$/, "").toLowerCase();
 }
 
 /** The host's logo: GitHub's icon, or the GitLab or Bitbucket mark at ``size`` pixels. */
-export function HostMark({
-  host,
-  size,
-  className,
-}: {
-  host: RepoHost;
-  size: number;
-  className?: string;
-}) {
+export function HostMark({ host, size, className }: { host: RepoHost; size: number; className?: string }) {
   if (host === "github") return <GithubLogo className={className} aria-hidden="true" />;
   const Mark = host === "gitlab" ? GitLab.Mark : Bitbucket.Mark;
   return (
@@ -206,10 +185,7 @@ export function RepoPicker({
   const pasted = pastedRepoPath(search.trim(), host);
   const target = pasted ?? search.trim().toLowerCase();
   const matches = useMemo(
-    () =>
-      otherHost
-        ? []
-        : (repos ?? []).filter((repo) => repo.full_name.toLowerCase().includes(target)),
+    () => (otherHost ? [] : (repos ?? []).filter((repo) => repo.full_name.toLowerCase().includes(target))),
     [repos, target, otherHost],
   );
   const listed = matches.some((repo) => repo.full_name.toLowerCase() === target);
@@ -244,7 +220,6 @@ export function RepoPicker({
         <span className="min-w-0 flex-1 truncate font-mono text-sm font-semibold" dir="ltr">
           {value}
         </span>
-        <RepoLink host={host} fullName={value.trim()} />
         <TooltipButton tooltip={msg("submit.blackbox.repo.change")}>
           <Button
             id="bb-repo-name"
@@ -324,11 +299,7 @@ export function RepoPicker({
                       : "border-border bg-background hover:border-[#C8A882] hover:bg-muted/30",
                   )}
                 >
-                  <HostMark
-                    host={host}
-                    size={16}
-                    className="size-4 shrink-0 text-muted-foreground"
-                  />
+                  <HostMark host={host} size={16} className="size-4 shrink-0 text-muted-foreground" />
                   <span
                     className="min-w-0 flex-1 truncate text-start font-mono text-sm font-semibold"
                     dir="ltr"

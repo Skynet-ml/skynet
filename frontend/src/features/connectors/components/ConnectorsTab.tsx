@@ -26,7 +26,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/
 import {
   connectLocalRelay,
   finishOAuth,
-  getConnectors,
   type ConnectorProvider,
   type ConnectorStatus,
 } from "@/shared/lib/api";
@@ -375,12 +374,8 @@ function ProviderCard({
         if (copied) {
           setAwaitingHosted(false);
           toast.success(meta.toastConnected, TOAST_OPTIONS);
+          // The tab reloads its list on this event, like every other view.
           notifyConnectorsChanged();
-          // The copy is saved; a failed refresh only leaves the card stale until the next list load.
-          await getConnectors().then(
-            ({ connectors }) => onChange(connectors),
-            () => undefined,
-          );
           return;
         }
         if (!openHosted) return;
@@ -391,17 +386,14 @@ function ProviderCard({
         }
         window.open(url, "_blank", "noopener,noreferrer");
         setAwaitingHosted(true);
-        toast.info(
-          formatMsg("connectors.relay.connect_on_web", { provider: meta.name }),
-          TOAST_OPTIONS,
-        );
+        toast.info(formatMsg("connectors.relay.connect_on_web", { provider: meta.name }), TOAST_OPTIONS);
       } catch (err) {
         toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
       } finally {
         setStarting(false);
       }
     },
-    [meta, onChange],
+    [meta],
   );
 
   React.useEffect(() => {
@@ -545,15 +537,11 @@ function ProviderCard({
               <TooltipContent>{msg("settings.keys.add")}</TooltipContent>
             </Tooltip>
           )}
-          {!connected &&
-            meta.fields.length === 0 &&
-            status &&
-            !status.oauth_available &&
-            !relay && (
-              <span className="text-xs text-muted-foreground">
-                {formatMsg("connectors.oauth_only_unavailable", { provider: meta.name })}
-              </span>
-            )}
+          {!connected && meta.fields.length === 0 && status && !status.oauth_available && !relay && (
+            <span className="text-xs text-muted-foreground">
+              {formatMsg("connectors.oauth_only_unavailable", { provider: meta.name })}
+            </span>
+          )}
           {connected && (
             <Button
               variant="ghost"
@@ -666,10 +654,10 @@ export function ConnectorsTab() {
     <div data-setup="connectors" className="space-y-4">
       <p className="text-xs text-muted-foreground">{msg("connectors.subtitle")}</p>
 
-      {/* A reload after a link changes keeps the cards, so the list does not flash. */}
+      {/* A reload after a link change keeps the cards, also when it fails, so the list does not flash. */}
       {(loading && connectors.length === 0) || finishing ? (
         <LoadingState />
-      ) : error ? (
+      ) : error && connectors.length === 0 ? (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5">
           <p className="text-sm text-muted-foreground">{msg("connectors.error")}</p>
           <RetryIconButton label={msg("connectors.retry")} onClick={refetch} />

@@ -82,14 +82,14 @@ function list(linked: boolean): { connectors: ConnectorStatus[] } {
   };
 }
 
-/** A fetch answer that the test sends by hand. */
+/** A fetch answer that the test sends by hand, as a success or a server error. */
 function deferred() {
-  let resolve: (body: unknown) => void = () => {};
+  let resolve: (body: unknown, status?: number) => void = () => {};
   const promise = new Promise<Response>((done) => {
-    resolve = (body) =>
+    resolve = (body, status = 200) =>
       done(
         new Response(JSON.stringify(body), {
-          status: 200,
+          status,
           headers: { "Content-Type": "application/json" },
         }),
       );
@@ -100,13 +100,14 @@ function deferred() {
 const gets: Array<ReturnType<typeof deferred>> = [];
 const finishes: Array<ReturnType<typeof deferred>> = [];
 const relays: Array<ReturnType<typeof deferred>> = [];
+const saves: Array<ReturnType<typeof deferred>> = [];
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const path = new URL(String(input), "https://api.example.test").pathname;
   const answer = deferred();
   if (path === "/connectors" && (init?.method ?? "GET") === "GET") gets.push(answer);
   else if (path === "/connectors/github/oauth/finish") finishes.push(answer);
-  else if (path === "/local/hosted-link/connectors/github" && init?.method === "POST")
-    relays.push(answer);
+  else if (path === "/local/hosted-link/connectors/github" && init?.method === "POST") relays.push(answer);
+  else if (path === "/connectors/github/credentials" && init?.method === "PUT") saves.push(answer);
   else throw new Error(`unexpected request ${init?.method ?? "GET"} ${path}`);
   return answer.promise;
 }) as typeof fetch;
@@ -245,6 +246,56 @@ void test("a sign-in deep link frames the connector and its sign-in button until
     });
     assert.equal(mask(), null);
     assert.doesNotMatch(button.className, /ring-2/);
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+void test("a failed reload after a save keeps the cards, the new link too", async () => {
+  gets.length = 0;
+  const en = buildActiveCatalog("en");
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await React.act(async () => {
+      root.render(
+        <SettingsModalProvider>
+          <TooltipProvider>
+            <ConnectorsTab />
+          </TooltipProvider>
+        </SettingsModalProvider>,
+      );
+    });
+    await React.act(async () => gets[0]!.resolve(list(false)));
+    const addKey = [
+      ...container.querySelectorAll<HTMLButtonElement>(`button[aria-label="${en["settings.keys.add"]}"]`),
+    ].find((b) => b.closest(".rounded-lg")?.textContent?.includes(en["connectors.github.name"]!));
+    assert.ok(addKey, "the GitHub add-token button shows");
+    await React.act(async () => addKey.click());
+    const input = container.querySelector<HTMLInputElement>("#connector-github-token");
+    assert.ok(input, "the token field shows");
+    await React.act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "token-value",
+      );
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    const save = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === en["settings.keys.save"],
+    );
+    assert.ok(save, "the save button shows");
+    await React.act(async () => save.click());
+    await React.act(async () => saves[0]!.resolve(list(true)));
+    assert.match(container.textContent ?? "", /octo-linked/);
+
+    // The save tells other views to reload; the tab's own reload fails.
+    assert.equal(gets.length, 2);
+    await React.act(async () => gets[1]!.resolve({ detail: "boom" }, 500));
+    assert.match(container.textContent ?? "", /octo-linked/);
+    assert.ok(!(container.textContent ?? "").includes(en["connectors.error"]!), "the error row replaced the cards");
   } finally {
     await React.act(async () => root.unmount());
     container.remove();

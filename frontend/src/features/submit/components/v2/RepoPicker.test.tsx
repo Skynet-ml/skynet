@@ -154,28 +154,78 @@ void describe("RepoPicker in a DOM", () => {
 
   after(() => dom.window.close());
 
-  void it("opens the repository on its own host in a new tab", async () => {
+  /** Mount a picker in a tooltip provider, let its list load, and return its container. */
+  async function mountPicker(host: "github" | "gitlab" | "bitbucket", value: string) {
     setClientLocale("en");
+    const { createRoot } = await import("react-dom/client");
     const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    await React.act(async () => {
+      root.render(
+        <TooltipProvider>
+          <RepoPicker value={value} onPick={() => {}} host={host} />
+        </TooltipProvider>,
+      );
+    });
+    await React.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    const unmount = async () => {
+      await React.act(async () => root.unmount());
+      container.remove();
+    };
+    return { container, unmount };
+  }
+
+  const OWNER_REPO = {
+    full_name: "owner/repo",
+    private: true,
+    description: "A bot that sorts mail",
+    language: "Python",
+    default_branch: "main",
+    updated_at: null,
+    pushed_at: null,
+  };
+
+  void it("opens a listed repository on its own host in a new tab", async () => {
+    answer = () => ({ status: 200, body: { repositories: [OWNER_REPO] } });
     const cases = [
       ["github", "https://github.com/owner/repo", "GitHub"],
       ["gitlab", "https://gitlab.com/owner/repo", "GitLab"],
       ["bitbucket", "https://bitbucket.org/owner/repo", "Bitbucket"],
     ] as const;
     for (const [host, href, name] of cases) {
-      const html = renderToStaticMarkup(
-        <TooltipProvider>
-          <RepoPicker value="owner/repo" onPick={() => {}} host={host} />
-        </TooltipProvider>,
-      );
-      const page = new JSDOM(html);
-      const link = page.window.document.querySelector("a[href]");
-      assert.ok(link, `no link for ${host}`);
-      assert.equal(link.getAttribute("href"), href);
-      assert.equal(link.getAttribute("target"), "_blank");
-      assert.equal(link.getAttribute("rel"), "noopener noreferrer");
-      assert.match(link.getAttribute("aria-label") ?? "", new RegExp(name));
-      page.window.close();
+      const { container, unmount } = await mountPicker(host, "");
+      try {
+        const link = container.querySelector("li a[href]");
+        assert.ok(link, `no link for ${host}`);
+        assert.equal(link.getAttribute("href"), href);
+        assert.equal(link.getAttribute("target"), "_blank");
+        assert.equal(link.getAttribute("rel"), "noopener noreferrer");
+        assert.match(link.getAttribute("aria-label") ?? "", new RegExp(name));
+      } finally {
+        await unmount();
+      }
+    }
+  });
+
+  void it("shows only the name and a pencil on the chosen repository card", async () => {
+    answer = () => ({ status: 200, body: { repositories: [OWNER_REPO] } });
+    const { container, unmount } = await mountPicker("github", "owner/repo");
+    try {
+      const text = container.textContent ?? "";
+      assert.match(text, /owner\/repo/);
+      assert.equal(container.querySelector("a"), null, "the chosen card has a link");
+      const buttons = container.querySelectorAll("button");
+      assert.equal(buttons.length, 1);
+      assert.equal(buttons[0]!.getAttribute("aria-label"), buildActiveCatalog("en")["submit.blackbox.repo.change"]);
+      assert.doesNotMatch(text, /A bot that sorts mail/);
+      assert.doesNotMatch(text, /Python/);
+      assert.doesNotMatch(text, /Private|Public/);
+    } finally {
+      await unmount();
     }
   });
 

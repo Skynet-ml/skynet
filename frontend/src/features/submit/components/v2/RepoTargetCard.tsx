@@ -66,7 +66,8 @@ type PickOption = { value: string; label: ReactNode; search: string };
  * branches and commits, so a plain list is too long to scan.
  *
  * Args:
- *   id: The trigger's id, for its label.
+ *   id: The trigger's id, for its label. The label's id is ``{id}-label``; it
+ *     also names the popup and its list.
  *   value: The picked option's value.
  *   display: What the closed trigger shows.
  *   options: The rows, filtered by their ``search`` text.
@@ -123,7 +124,6 @@ function SearchPick({
           type="button"
           id={id}
           dir="ltr"
-          aria-haspopup="listbox"
           className={cn(selectTriggerClass, TOUCH_FIELD, "w-full", className)}
         >
           <span className="min-w-0 flex-1 truncate text-start">{display}</span>
@@ -138,6 +138,7 @@ function SearchPick({
       <PopoverContent
         align="start"
         sideOffset={4}
+        aria-labelledby={`${id}-label`}
         className="flex w-(--radix-popover-trigger-width) min-w-64 flex-col overflow-hidden p-0"
         onOpenAutoFocus={(e) => {
           e.preventDefault();
@@ -180,6 +181,7 @@ function SearchPick({
           ref={listRef}
           id={`${id}-list`}
           role="listbox"
+          aria-labelledby={`${id}-label`}
           className="max-h-60 min-h-0 overflow-y-auto p-1"
         >
           {shown.length === 0 ? (
@@ -321,7 +323,8 @@ export function RepoTargetCard({
   const offerFolder = localFolders && hasBridge;
   // A folder source stays in the draft when the run moves to the web, so the
   // run-place block can say why; the card shows no folder panel then.
-  const shown = (source === "folder" || source === "new-folder") && !offerFolder ? null : source;
+  const shown =
+    (source === "folder" || source === "new-folder") && !offerFolder ? null : source;
   const folderShown = shown === "folder" || shown === "new-folder";
   // offerFolder is false on the server, so window is read only in the browser.
   const canCreateFolder = offerFolder && typeof window.skynetDesktop?.createFolder === "function";
@@ -503,10 +506,7 @@ export function RepoTargetCard({
       return connected;
     } catch (err) {
       toast.error(
-        userErrorMessage(
-          err,
-          msg("submit.v2.repo.host.connect_failed", { host: HOST_NAMES[target] }),
-        ),
+        userErrorMessage(err, msg("submit.v2.repo.host.connect_failed", { host: HOST_NAMES[target] })),
       );
       return false;
     } finally {
@@ -880,7 +880,7 @@ export function RepoTargetCard({
                   {repository && (
                     <div className="grid gap-4 sm:grid-cols-2">
                       <div className="flex flex-col gap-1.5">
-                        <Label htmlFor="v2-repo-branch">
+                        <Label id="v2-repo-branch-label" htmlFor="v2-repo-branch">
                           {msg("submit.blackbox.repo.branch_label")}
                         </Label>
                         {branchOptions.length > 0 ? (
@@ -923,7 +923,7 @@ export function RepoTargetCard({
                         )}
                       </div>
                       <div className="flex flex-col gap-1.5">
-                        <Label htmlFor="v2-repo-commit">{t("submit.v2.repo.commit_label")}</Label>
+                        <Label id="v2-repo-commit-label" htmlFor="v2-repo-commit">{t("submit.v2.repo.commit_label")}</Label>
                         <SearchPick
                           id="v2-repo-commit"
                           value={repo.commit}
@@ -979,16 +979,16 @@ export function RepoTargetCard({
       {issue &&
         issue !== "submit.v2.repo.issue.repository" &&
         // The folder panel's empty state already asks for a folder.
-        !(folderShown && issue === "submit.v2.repo.issue.local_path") && (
-          <p role="status" className="text-xs text-muted-foreground">
-            {/* With no folder card on offer, the user can only go back to a repository. */}
-            {t(
-              issue === "submit.v2.repo.issue.local_path" && !offerFolder
-                ? "submit.v2.run_on.blocked.local_folder"
-                : issue,
-            )}
-          </p>
-        )}
+        !(shown === "folder" && issue === "submit.v2.repo.issue.local_path") && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {/* With no folder card on offer, the user can only go back to a repository. */}
+          {t(
+            issue === "submit.v2.repo.issue.local_path" && !offerFolder
+              ? "submit.v2.run_on.blocked.local_folder"
+              : issue,
+          )}
+        </p>
+      )}
     </div>
   );
 }
