@@ -52,6 +52,16 @@ _ENV = {
     "DISABLE_AUTOUPDATER": "1",
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
 }
+# Claude Code prefers these over the login copy's sign-in. The run removes
+# them, so it never bills a key or sends the sign-in to another host.
+_LOGIN_OVERRIDES = (
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+)
 
 
 def _claude_code_launch(
@@ -96,10 +106,13 @@ def _claude_code_launch(
             # HOME is the login copy, as in the sign-in, so ``claude`` reads the
             # same ``.claude.json`` and ``.claude`` folder. Its bin folder goes last
             # on PATH, so it never shadows the box's own commands.
+            f"env {' '.join(f'-u {name}' for name in _LOGIN_OVERRIDES)} "
             f'HOME={GUEST_HOME} PATH="$PATH:{CLAUDE_BIN_DIR}" '
             f"{CLAUDE_BIN_DIR}/claude -p --output-format text --setting-sources user "
             "--dangerously-skip-permissions --strict-mcp-config "
             f'--mcp-config "${ENV_HARNESS_DIR}/{MCP_CONFIG_FILE}" '
+            # ``--setting-sources`` picks only among the settings files; the
+            # ``--settings`` file is the separate "flag" source and always loads.
             '${APP_GUARD_CODEX:+--settings "$APP_GUARD_CODEX"} '
             f"{_PROMPT_ARG}"
         ),

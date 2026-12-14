@@ -24,7 +24,7 @@ _GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="secret-key")
 _FAKE_CLAUDE = """#!/bin/sh
 printf '%s\\n' "$HOME" > "$RECORD/home"
 printf '%s\\n' "$@" > "$RECORD/args"
-env | cut -d= -f1 | grep -E 'KEY|TOKEN' > "$RECORD/secret_names"
+env | cut -d= -f1 | grep -E 'KEY|TOKEN|ANTHROPIC|CLAUDE_CODE_USE' > "$RECORD/secret_names"
 echo done
 """
 
@@ -192,18 +192,30 @@ def test_proposer_mcp_servers_are_refused() -> None:
         SPEC.launch("sonnet", _GATEWAY, mcp_servers=("docs",))
 
 
-def test_run_passes_the_sandbox_env_through_unchanged(tmp_path: Path) -> None:
-    """Neither add nor remove a Claude token in the sandbox env; the launch sets no credential (SKY-1218).
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+    ],
+)
+def test_run_removes_env_that_overrides_the_login_copy_sign_in(tmp_path: Path, name: str) -> None:
+    """Remove each env name that Claude Code prefers over the login copy's sign-in (SKY-1218).
 
     Args:
         tmp_path: Pytest's temporary folder.
+        name: The env name that the sandbox env holds.
     """
     env, home = _box(tmp_path)
-    env["CLAUDE_CODE_OAUTH_TOKEN"] = "fixture-not-a-token"
+    env[name] = "fixture-not-a-secret"
     launch = SPEC.launch("sonnet", _GATEWAY)
     (tmp_path / "harness" / ".app" / "claude").mkdir(parents=True)
 
     result = _run(launch.run_command, tmp_path, env, home)
 
     assert result.returncode == 0, result.stderr
-    assert (tmp_path / "record" / "secret_names").read_text().split() == ["CLAUDE_CODE_OAUTH_TOKEN"]
+    assert (tmp_path / "record" / "secret_names").read_text().split() == []
