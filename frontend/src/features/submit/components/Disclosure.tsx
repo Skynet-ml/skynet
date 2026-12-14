@@ -27,27 +27,25 @@ export function Disclosure({
 }) {
   return (
     <div className="space-y-2">
-      <div className="flex">
-        <button
-          type="button"
-          onClick={() => onOpenChange(!open)}
-          aria-expanded={open}
-          aria-controls={id}
-          className="flex min-h-[44px] items-center gap-2 text-start text-sm font-medium lg:min-h-0"
-        >
-          <CaretDown
-            className={cn("size-4 transition-transform", open && "rotate-180")}
-            aria-hidden="true"
-          />
-          {tip ? (
-            <HelpTip text={tip}>
-              <span>{label}</span>
-            </HelpTip>
-          ) : (
+      <button
+        type="button"
+        onClick={() => onOpenChange(!open)}
+        aria-expanded={open}
+        aria-controls={id}
+        className="flex min-h-[44px] items-center gap-2 text-start text-sm font-medium lg:min-h-0"
+      >
+        <CaretDown
+          className={cn("size-4 transition-transform", open && "rotate-180")}
+          aria-hidden="true"
+        />
+        {tip ? (
+          <HelpTip text={tip}>
             <span>{label}</span>
-          )}
-        </button>
-      </div>
+          </HelpTip>
+        ) : (
+          <span>{label}</span>
+        )}
+      </button>
       <div id={id} className={cnGrid(open)} inert={open ? undefined : true}>
         <div className="overflow-hidden">{children}</div>
       </div>
