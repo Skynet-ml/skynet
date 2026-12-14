@@ -99,10 +99,7 @@ _PROBE_CACHE_SECONDS = 30.0
 _VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
 _LOGIN_HINTS: dict[CliProvider, str] = {
-    # Skynet reads the codex login from auth.json, so a Keychain-only login looks signed out.
-    "codex": (
-        'Sign in to codex with ChatGPT: set `cli_auth_credentials_store = "file"` in `~/.codex/config.toml`, then run `codex login` in a terminal.'
-    ),
+    "codex": "Run `codex login` in a terminal and sign in with ChatGPT, not an API key.",
     "claude": "Run `claude auth login` in a terminal.",
     "antigravity": "Run `agy` in a terminal and sign in with your Google account.",
 }
@@ -264,19 +261,6 @@ def codex_subscription_login(document: object) -> bool:
     return mode == "chatgpt" and isinstance(tokens, dict) and bool(tokens.get("access_token"))
 
 
-def _codex_login_file() -> object:
-    """Read the codex login file the probe's CLI uses.
-
-    Returns:
-        The parsed ``auth.json``, or None when it is missing or not JSON.
-    """
-    home = os.environ.get("CODEX_HOME") or str(Path.home() / ".codex")
-    try:
-        return json.loads((Path(home) / "auth.json").read_text())
-    except (OSError, ValueError):
-        return None
-
-
 def _logged_in(cli: CliProvider, path: str) -> bool | None:
     """Ask a CLI whether it has a signed-in subscription.
 
@@ -295,8 +279,10 @@ def _logged_in(cli: CliProvider, path: str) -> bool | None:
         if result is None:
             return None
         status = (result.stdout + result.stderr).lower()
-        # The host turn reads the same file with the same rule, so the app and the turn agree.
-        return result.returncode == 0 and "logged in" in status and codex_subscription_login(_codex_login_file())
+        # The Mac app (desktop/src/main/cli-detect.ts) uses the same rule (SKY-1210).
+        # "Not logged in" also contains "logged in"; the exit code rules it out.
+        # "Logged in using an API key" bills the key, not the ChatGPT subscription.
+        return result.returncode == 0 and "logged in" in status and "api key" not in status
     result = _run([path, "auth", "status"])
     if result is None:
         return None
