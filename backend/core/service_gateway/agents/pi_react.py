@@ -16,8 +16,9 @@ Pi owns the loop; this module keeps the program's contract:
   tool result, as before. A ``submit`` beside another tool call is refused.
   At the loop budget the next call asks for ``submit`` in a message and
   turns the guard off. It does not force a named tool: Opus 5.5, Sonnet 5.5
-  and Fable 5.x reject a forced named tool (SKY-1165). A reply there with no
-  ``submit`` ends the turn in plain text. A program with several outputs
+  and Fable 5.x reject a forced named tool (SKY-1165). Pi gets only the
+  ``submit`` calls of that reply, so a reply there with no ``submit`` ends
+  the turn in plain text. A program with several outputs
   whose turn ends in plain text gets one more ``submit`` call, as
   ``dspy.ReActV2`` made, so every output field is filled.
 * **Call count.** Every model call ends with a line that tells the model
@@ -500,6 +501,34 @@ async def _paced(chunk_json: str, names: dict[int, str], budget: _PaceBudget) ->
         yield json.dumps(piece)
 
 
+def _submit_only(chunk_json: str, names: dict[int, str]) -> str:
+    """Drop the tool calls other than ``submit`` from one native stream chunk.
+
+    Pi runs every call it gets, and no model call follows the step limit, so
+    another call there would run past the budget and end the turn with no
+    reply. A reply with no ``submit`` ends in plain text instead (SKY-1165).
+
+    Args:
+        chunk_json: One OpenAI stream chunk as JSON.
+        names: The tool name of each call index seen so far in this stream.
+
+    Returns:
+        The chunk as JSON, without those calls.
+    """
+    chunk = json.loads(chunk_json)
+    for choice in chunk.get("choices") or []:
+        delta = choice.get("delta") or {}
+        if delta.get("tool_calls"):
+            kept = [call for call in delta["tool_calls"] if names.get(call.get("index") or 0) == SUBMIT_TOOL]
+            if kept:
+                delta["tool_calls"] = kept
+            else:
+                del delta["tool_calls"]
+        if choice.get("finish_reason") == "tool_calls" and SUBMIT_TOOL not in names.values():
+            choice["finish_reason"] = "stop"
+    return json.dumps(chunk)
+
+
 def stop_chunk() -> str:
     """Return a chunk that ends Pi's run with no output.
 
@@ -758,16 +787,21 @@ class ReactOnPi:
                     name = getattr(call_delta.function, "name", None) if call_delta.function else None
                     if name:
                         names[call_delta.index or 0] = name
-            async for piece in _paced(_chunk_json(chunk), names, budget):
+            chunk_json = _chunk_json(chunk)
+            async for piece in _paced(_submit_only(chunk_json, names) if self._forcing else chunk_json, names, budget):
                 yield piece
         (outputs,) = result
         if not streamed:
             output = outputs[0] if outputs else ""
-            for index, call in enumerate((output.get("tool_calls") or []) if isinstance(output, dict) else []):
+            calls = (output.get("tool_calls") or []) if isinstance(output, dict) else []
+            if self._forcing and isinstance(output, dict):
+                calls = [call for call in calls if _wire_call(0, call)["function"]["name"] == SUBMIT_TOOL]
+                output = {**output, "tool_calls": calls}
+            for index, call in enumerate(calls):
                 names[index] = _wire_call(index, call)["function"]["name"]
             async for piece in _paced(output_chunk(output), names, budget):
                 yield piece
-        self._last_tools = [names[index] for index in sorted(names)]
+        self._last_tools = [names[index] for index in sorted(names) if not self._forcing or names[index] == SUBMIT_TOOL]
 
     async def force_submit(self, final_text: str) -> None:
         """Make one ``submit`` call with the guard off after a plain-text final message.
@@ -970,8 +1004,9 @@ async def run_react_turn_on_pi(
         steer_inbox: The turn's steer inbox, or ``None``.
 
     Returns:
-        The accepted ``submit`` reply, else the text of the model's final
-        message, else an empty string.
+        The accepted ``submit`` reply (from a forced ``submit`` when the turn
+        reached the step limit with no text), else the text of the model's
+        final message, else an empty string.
     """
     handlers, translator = await _run_program(
         react,
@@ -1060,8 +1095,10 @@ async def _run_program(
         binary=binary, handlers=handlers, translator=translator, prompt=str(inputs.get(input_field) or "")
     )
     # A single output is the final text itself; with several, plain text would
-    # leave the other fields empty.
-    if handlers.outputs is None and len(react.signature.output_fields) > 1:
+    # leave the other fields empty. A turn that reaches the step limit with no
+    # text has no reply at all, so it also gets the forced submit (SKY-1165).
+    silent_at_limit = handlers._calls > react.max_iters and not translator.text_reply.strip()
+    if handlers.outputs is None and (len(react.signature.output_fields) > 1 or silent_at_limit):
         await handlers.force_submit(translator.text_reply)
     return handlers, translator
 

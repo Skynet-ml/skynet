@@ -662,15 +662,91 @@ async def test_reply_without_submit_at_the_limit_ends_the_turn_in_text(monkeypat
     assert lm.requests[2]["messages"][-2] == {"role": "assistant", "content": "Partial: found a."}
 
 
-async def test_forced_submit_after_the_step_limit_sees_the_last_step(monkeypatch: pytest.MonkeyPatch) -> None:
-    """After the step limit stops Pi, the forced submit's prompt holds the last forced step's call and result."""
+async def test_submit_beside_another_call_at_the_limit_is_kept_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """At the step limit only ``submit`` reaches Pi, so a submit beside another call ends the turn."""
     done = {"summary": "s", "run_code": "c"}
-    lm = _ScriptedLM([("_lookup", {"name": "a"}), [("_lookup", {"name": "b"}), ("submit", done)], ("submit", done)])
+    lm = _ScriptedLM([("_lookup", {"name": "a"}), [("_lookup", {"name": "b"}), ("submit", done)]])
     assert await _run_coder(lm, monkeypatch, max_iters=1) == done
+    assert len(lm.requests) == 2
+
+
+async def test_other_call_at_the_limit_does_not_run_and_a_forced_submit_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A non-submit call at the step limit does not run; the silent turn gets one forced submit (SKY-1165)."""
+    ran: list[str] = []
+
+    def _probe(name: str) -> str:
+        """Record a call.
+
+        Args:
+            name: The name to look up.
+
+        Returns:
+            A value.
+        """
+        ran.append(name)
+        return f"value of {name}"
+
+    program = _program(max_iters=1)
+    program.tools["_lookup"].func = _probe
+    lm = _ScriptedLM([("_lookup", {"name": "a"}), ("_lookup", {"name": "b"}), ("submit", {_REPLY: "Found a only."})])
+    monkeypatch.setattr(pi_react, "run_pi_turn", _simulated_pi)
+    reply = await pi_react.run_react_turn_on_pi(
+        program,
+        {"user_message": "hi"},
+        cast(dspy.LM, lm),
+        emit=lambda _event: None,
+        output_field=_REPLY,
+        input_field="user_message",
+        binary="pi",
+        pending_skip=frozenset(),
+    )
+    assert ran == ["a"]
+    assert reply == "Found a only."
     assert len(lm.requests) == 3
-    forced = lm.requests[2]["messages"]
-    results = [message["content"] for message in forced if message["role"] == "tool"]
-    assert results == ["value of a", "value of b", pi_react._SUBMIT_NOT_ALONE]
+    assert lm.requests[2]["tool_choice"] == "auto"
+    assert lm.requests[2]["messages"][-1] == {"role": "user", "content": _note(2, 2, limit=True)}
+
+
+async def test_text_at_the_limit_gets_no_forced_submit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A one-output turn that ends in text at the step limit keeps that text and makes no extra call."""
+    monkeypatch.setattr(pi_react, "run_pi_turn", _simulated_pi)
+    lm = _ScriptedLM([("_lookup", {"name": "a"}), "Partial: found a."])
+    reply = await pi_react.run_react_turn_on_pi(
+        _program(max_iters=1),
+        {"user_message": "hi"},
+        cast(dspy.LM, lm),
+        emit=lambda _event: None,
+        output_field=_REPLY,
+        input_field="user_message",
+        binary="pi",
+        pending_skip=frozenset(),
+    )
+    assert reply == "Partial: found a."
+    assert len(lm.requests) == 2
+
+
+async def test_streamed_other_call_at_the_limit_is_dropped() -> None:
+    """The step-limit filter drops a streamed non-submit call and ends that chunk as plain text."""
+    names = {0: "_lookup"}
+    chunk = {
+        "choices": [
+            {
+                "index": 0,
+                "delta": {"content": "Partial.", "tool_calls": [{"index": 0, "function": {"arguments": "{}"}}]},
+                "finish_reason": "tool_calls",
+            }
+        ]
+    }
+    kept = json.loads(pi_react._submit_only(json.dumps(chunk), names))
+    assert kept["choices"][0]["delta"] == {"content": "Partial."}
+    assert kept["choices"][0]["finish_reason"] == "stop"
+    names[1] = pi_react.SUBMIT_TOOL
+    chunk["choices"][0]["delta"]["tool_calls"].append({"index": 1, "function": {"arguments": "{}"}})
+    kept = json.loads(pi_react._submit_only(json.dumps(chunk), names))
+    assert kept["choices"][0]["delta"]["tool_calls"] == [{"index": 1, "function": {"arguments": "{}"}}]
+    assert kept["choices"][0]["finish_reason"] == "tool_calls"
 
 
 def _bridge(handlers: ReactOnPi) -> tuple[_BridgeApp, httpx.AsyncClient]:
