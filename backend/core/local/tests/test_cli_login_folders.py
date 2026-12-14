@@ -800,7 +800,10 @@ async def test_refresh_follows_no_symlink_that_a_vm_planted(tmp_path: Path, wher
 
 @pytest.mark.parametrize("where", ["file", "parent"])
 async def test_claude_token_follows_no_symlink_that_a_vm_planted(tmp_path: Path, where: str) -> None:
-    """A link at the token file or its folder reads as signed out, is never read or chmod-ed, and sign-out keeps the target."""
+    """Read a link at the token file or its folder as signed out.
+
+    The host never reads or chmods the link target, and sign-out keeps the target.
+    """
     settings = _settings(tmp_path)
     home = _install(settings)
     outside = _outside(tmp_path)
