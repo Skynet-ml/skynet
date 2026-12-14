@@ -79,12 +79,18 @@ def _tool_message(name: str, args: dict[str, Any] | str, index: int) -> dict[str
 class _ScriptedLM(dspy.BaseLM):
     """An LM that records requests and answers with scripted tool calls or text."""
 
-    def __init__(self, script: Iterable[tuple[str, dict[str, Any] | str] | str | list[tuple[str, dict]]]) -> None:
+    def __init__(
+        self,
+        script: Iterable[
+            tuple[str, dict[str, Any] | str] | str | list[tuple[str, dict]] | tuple[str, list[tuple[str, dict]]]
+        ],
+    ) -> None:
         """Store the script.
 
         Args:
             script: Per call: a ``(tool, args)`` pair, a list of them (one
-                message with several calls), or plain text.
+                message with several calls), plain text, or a ``(text,
+                [(tool, args), ...])`` pair (text beside calls).
         """
         super().__init__(model="scripted")
         self._script = list(script)
@@ -112,8 +118,11 @@ class _ScriptedLM(dspy.BaseLM):
             message: dict[str, Any] = {"role": "assistant", "content": step}
             finish = "stop"
         else:
+            content = None
+            if isinstance(step, tuple) and isinstance(step[1], list):
+                content, step = step
             calls = step if isinstance(step, list) else [step]
-            message = {"role": "assistant", "content": None, "tool_calls": []}
+            message = {"role": "assistant", "content": content, "tool_calls": []}
             for name, args in calls:
                 message["tool_calls"] += _tool_message(
                     name, args, len(self.requests) * 10 + len(message["tool_calls"])
@@ -707,6 +716,67 @@ async def test_other_call_at_the_limit_does_not_run_and_a_forced_submit_answers(
     assert len(lm.requests) == 3
     assert lm.requests[2]["tool_choice"] == "auto"
     assert lm.requests[2]["messages"][-1] == {"role": "user", "content": _note(2, 2, limit=True)}
+
+
+class _ToolStreamingLM(_ScriptedLM):
+    """A native LM that streams each text-and-calls step before it returns the whole reply."""
+
+    def forward(self, prompt=None, messages=None, **kwargs):
+        """Send the next step's text and calls to the active stream, then return the reply.
+
+        Args:
+            prompt: Unused legacy prompt.
+            messages: The rendered chat messages.
+            **kwargs: Provider kwargs.
+
+        Returns:
+            An OpenAI-shaped response.
+        """
+        step = self._script[0]
+        send = dspy.settings.send_stream
+        if send is not None and isinstance(step, tuple) and isinstance(step[1], list):
+            text, calls = step
+            calls_delta = [
+                {
+                    "index": index,
+                    "id": f"s{index}",
+                    "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(args)},
+                }
+                for index, (name, args) in enumerate(calls)
+            ]
+            for delta in (Delta(content=text), Delta(tool_calls=calls_delta)):
+                run_from_thread(send.send, ModelResponseStream(choices=[StreamingChoices(delta=delta)]))
+        return super().forward(prompt=prompt, messages=messages, **kwargs)
+
+
+@pytest.mark.parametrize("lm_class", [_ScriptedLM, _ToolStreamingLM], ids=["whole-reply", "streamed"])
+@pytest.mark.parametrize(
+    ("forced", "expected"),
+    [(("submit", {_REPLY: "Found a only."}), "Found a only."), ("Still working.", "Let me look up b next.")],
+    ids=["forced-submit-answers", "forced-submit-fails"],
+)
+async def test_plan_with_a_dropped_call_at_the_limit_gets_a_forced_submit(
+    forced: tuple[str, dict[str, Any]] | str,
+    expected: str,
+    lm_class: type[_ScriptedLM],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A native reply at the limit with text and a non-submit call gets a forced submit; its text is the fallback."""
+    monkeypatch.setattr(pi_react, "run_pi_turn", _simulated_pi)
+    lm = lm_class([("_lookup", {"name": "a"}), ("Let me look up b next.", [("_lookup", {"name": "b"})]), forced])
+    reply = await pi_react.run_react_turn_on_pi(
+        _program(max_iters=1),
+        {"user_message": "hi"},
+        cast(dspy.LM, lm),
+        emit=lambda _event: None,
+        output_field=_REPLY,
+        input_field="user_message",
+        binary="pi",
+        pending_skip=frozenset(),
+    )
+    assert reply == expected
+    assert len(lm.requests) == 3
 
 
 async def test_text_at_the_limit_gets_no_forced_submit(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1643,16 +1713,24 @@ async def test_cli_call_at_the_limit_asks_for_submit_after_the_format_reminder()
     assert "tool_choice" not in lm.requests[1]
 
 
-async def test_cli_non_submit_call_at_the_limit_ends_the_turn_with_its_thought() -> None:
-    """A text-protocol reply at the limit that calls another tool ends the turn in text, with no format error."""
-    program = _program(max_iters=1)
+@pytest.mark.parametrize(
+    ("forced", "expected"),
+    [
+        (_text_calls(("submit", {_REPLY: "Found a only."})), "Found a only."),
+        ("Still working.", "I found a, but b is still open."),
+    ],
+    ids=["forced-submit-answers", "forced-submit-fails"],
+)
+async def test_cli_non_submit_call_at_the_limit_ends_the_turn_with_its_thought(
+    forced: str, expected: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A text-protocol reply at the limit that calls another tool gets a forced submit; its thought is the fallback."""
     thought = "[[ ## next_thought ## ]]\nI found a, but b is still open.\n\n"
-    lm = _TextLM([_text_calls(("_lookup", {"name": "a"})), thought + _text_calls(("_lookup", {"name": "b"}))])
-    handlers, _ = await _run(lm, program=program)
+    lm = _TextLM([_text_calls(("_lookup", {"name": "a"})), thought + _text_calls(("_lookup", {"name": "b"})), forced])
+    reply = await _cli_turn(lm, monkeypatch)
 
-    assert len(lm.requests) == 2
-    assert handlers.reply is None
-    assert handlers._translator.text_reply == "I found a, but b is still open."
+    assert reply == expected
+    assert len(lm.requests) == 3
 
 
 async def test_cli_thought_with_brackets_at_the_limit_is_the_whole_reply() -> None:
@@ -1707,17 +1785,18 @@ async def test_cli_calls_only_at_the_limit_get_a_forced_submit(monkeypatch: pyte
 
 
 async def test_cli_free_text_at_the_limit_is_the_reply(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Free text before the first header of a text-protocol reply at the limit is the reply, with no extra call."""
+    """Free text before the first header of a text-protocol reply at the limit is its text; a failed forced submit keeps it."""
     lm = _TextLM(
         [
             _text_calls(("_lookup", {"name": "a"})),
             "I found a. b is still open.\n\n" + _text_calls(("_lookup", {"name": "b"})),
+            "Still working.",
         ]
     )
     reply = await _cli_turn(lm, monkeypatch)
 
     assert reply == "I found a. b is still open."
-    assert len(lm.requests) == 2
+    assert len(lm.requests) == 3
 
 
 async def test_cli_prose_only_at_the_limit_is_the_reply(monkeypatch: pytest.MonkeyPatch) -> None:

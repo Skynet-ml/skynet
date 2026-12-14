@@ -23,8 +23,10 @@ Pi owns the loop; this module keeps the program's contract:
   ``next_thought`` section. A program with several outputs whose turn ends in
   plain text gets one more ``submit`` call, as ``dspy.ReActV2`` made, so
   every output field is filled. A turn that reaches the step limit with no
-  text also gets one more ``submit`` call, so it has a reply. Both routes
-  make that call.
+  text also gets one more ``submit`` call, so it has a reply. So does a turn
+  whose reply at the limit called another tool: its text is a plan, and it
+  stays the reply only when that ``submit`` call fails. Both routes make
+  that call.
 * **Call count.** Every model call ends with a line that tells the model
   which call of the turn it is. The line is not part of the history.
 * **Steering.** A waiting steer joins the prompt as a user message before
@@ -536,7 +538,8 @@ def _submit_only(chunk_json: str, names: dict[int, str]) -> str:
 
     Pi runs every call it gets, and no model call follows the step limit, so
     another call there would run past the budget and end the turn with no
-    reply. A reply with no ``submit`` ends in plain text instead (SKY-1165).
+    reply. A reply with no ``submit`` ends in plain text instead, and the
+    caller makes one forced ``submit`` call (SKY-1165).
 
     Args:
         chunk_json: One OpenAI stream chunk as JSON.
@@ -621,6 +624,10 @@ class ReactOnPi:
         self._calls = 0
         self._forcing = False
         self._last_tools: list[str] = []
+        # Set when the reply at the step limit called a tool other than
+        # submit: its text is a plan, not an answer, so the turn gets the
+        # forced submit (SKY-1165).
+        self.dropped_call = False
         self._tail: list[dict[str, Any]] = []
         self._lock = asyncio.Lock()
         self.reply: str | None = None
@@ -825,13 +832,17 @@ class ReactOnPi:
             output = outputs[0] if outputs else ""
             calls = (output.get("tool_calls") or []) if isinstance(output, dict) else []
             if self._forcing and isinstance(output, dict):
-                calls = [call for call in calls if _wire_call(0, call)["function"]["name"] == SUBMIT_TOOL]
+                kept = [call for call in calls if _wire_call(0, call)["function"]["name"] == SUBMIT_TOOL]
+                self.dropped_call = len(kept) < len(calls)
+                calls = kept
                 output = {**output, "tool_calls": calls}
             for index, call in enumerate(calls):
                 names[index] = _wire_call(index, call)["function"]["name"]
             async for piece in _paced(output_chunk(output), names, budget):
                 yield piece
         self._last_tools = [names[index] for index in sorted(names) if not self._forcing or names[index] == SUBMIT_TOOL]
+        if self._forcing and streamed:
+            self.dropped_call = any(name != SUBMIT_TOOL for name in names.values())
 
     async def force_submit(self, final_text: str) -> None:
         """Make one ``submit`` call with the guard off after a plain-text final message.
@@ -1013,7 +1024,9 @@ class ReactOnPi:
             calls = parsed.get(field)
             calls = calls.tool_calls if isinstance(calls, ToolCalls) else []
             if self._forcing:
-                calls = [call for call in calls if call.name == SUBMIT_TOOL]
+                kept = [call for call in calls if call.name == SUBMIT_TOOL]
+                self.dropped_call = len(kept) < len(calls)
+                calls = kept
                 if not calls:
                     # The turn ends in plain text, which the caller takes as
                     # the reply or hands to force_submit (SKY-1165). Text with
@@ -1161,9 +1174,13 @@ async def _run_program(
     )
     # A single output is the final text itself; with several, plain text would
     # leave the other fields empty. A turn that reaches the step limit with no
-    # text has no reply at all, so it also gets the forced submit (SKY-1165).
+    # text has no reply at all, so it also gets the forced submit. So does a
+    # turn whose last reply called another tool: its text is a plan, and the
+    # text stays the reply only when the forced submit fails (SKY-1165).
     silent_at_limit = handlers._calls > react.max_iters and not translator.text_reply.strip()
-    if handlers.outputs is None and (len(react.signature.output_fields) > 1 or silent_at_limit):
+    if handlers.outputs is None and (
+        len(react.signature.output_fields) > 1 or silent_at_limit or handlers.dropped_call
+    ):
         await handlers.force_submit(translator.text_reply)
     return handlers, translator
 
