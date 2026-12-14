@@ -78,6 +78,7 @@ const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { ByokKeysProvider } = await import("@/features/billing");
 const { SettingsModalProvider } = await import("@/features/settings");
 const { ModelConfigModal } = await import("./ModelConfigModal");
+const { invalidateByokModelCatalog } = await import("@/shared/lib/model-catalog");
 
 after(() => dom.window.close());
 
@@ -113,6 +114,7 @@ async function settle() {
 async function mount(
   config: ModelConfig,
   props: Partial<React.ComponentProps<typeof ModelConfigModal>> = {},
+  initialKeys: React.ComponentProps<typeof ByokKeysProvider>["initialKeys"] = [],
 ) {
   const saved: ModelConfig[] = [];
   const container = document.createElement("div");
@@ -122,7 +124,7 @@ async function mount(
     root.render(
       <SessionProvider session={null}>
         <SettingsModalProvider>
-          <ByokKeysProvider>
+          <ByokKeysProvider initialKeys={initialKeys}>
             <TooltipProvider>
               <ModelConfigModal
                 open
@@ -489,5 +491,70 @@ void test("with no None label the picker has no None row and Save waits for a mo
     );
   } finally {
     await m.unmount();
+  }
+});
+
+const VERIFIED_KEY = {
+  id: "key-1",
+  provider: "openrouter",
+  last4: "abcd",
+  status: "verified",
+  addedAt: "2026-01-01T00:00:00Z",
+} as const;
+
+for (const local of [false, true]) {
+  void test(`${local ? "in the Mac app" : "on the web"}, a My keys pick saves the key's billing source`, async () => {
+    setLocal(local);
+    byokCatalog = { providers: ["openrouter"], models: [KEY_MODEL] };
+    invalidateByokModelCatalog();
+    const m = await mount({ name: "", token_source: "managed" } as ModelConfig, {}, [VERIFIED_KEY]);
+    try {
+      await click(dialog().querySelector('button[aria-haspopup="listbox"]')!);
+      const row = [
+        ...document.querySelectorAll('[role="group"][aria-label="My keys"] [role="option"]'),
+      ].find((o) => o.textContent?.includes("Web Key Model"));
+      assert.ok(row, "the My keys group lists the key's model");
+      await click(row);
+      await click(buttonByText("Save")!);
+      assert.equal(m.saved.length, 1);
+      assert.equal(m.saved[0]!.name, "openrouter/openai/web-key-model");
+      assert.equal(m.saved[0]!.token_source, "byok");
+      assert.equal(m.saved[0]!.byok_provider, "openrouter");
+    } finally {
+      await m.unmount();
+      byokCatalog = { providers: [], models: [] };
+      invalidateByokModelCatalog();
+    }
+  });
+}
+
+void test("a model in both groups is selected only in its billing source, and the other row switches it", async () => {
+  setLocal(true);
+  localStorage.setItem(HOSTED_IDENTITY_KEY, JSON.stringify({ name: "Test", email: null }));
+  byokCatalog = {
+    providers: ["openrouter"],
+    models: [{ ...HOSTED[0]!, byok_provider: "openrouter" } as CatalogModel],
+  };
+  const m = await mount(
+    { name: "openai/model-a", token_source: "byok", byok_provider: "openrouter" } as ModelConfig,
+    { remote: true, catalogModels: HOSTED },
+  );
+  try {
+    await click(dialog().querySelector('button[aria-haspopup="listbox"]')!);
+    const rowIn = (group: string) =>
+      [...document.querySelectorAll(`[role="group"][aria-label="${group}"] [role="option"]`)].find(
+        (o) => o.textContent?.includes("Model A"),
+      )!;
+    assert.equal(rowIn("My keys").getAttribute("aria-selected"), "true");
+    assert.equal(rowIn("Skynet credits").getAttribute("aria-selected"), "false");
+    await click(rowIn("Skynet credits"));
+    await click(buttonByText("Save")!);
+    assert.equal(m.saved.length, 1);
+    assert.equal(m.saved[0]!.name, "openai/model-a");
+    assert.equal(m.saved[0]!.token_source, "managed");
+    assert.equal(m.saved[0]!.byok_provider, undefined);
+  } finally {
+    await m.unmount();
+    cleanRemoteByok();
   }
 });
