@@ -1655,6 +1655,37 @@ async def test_cli_non_submit_call_at_the_limit_ends_the_turn_with_its_thought()
     assert handlers._translator.text_reply == "I found a, but b is still open."
 
 
+async def test_cli_thought_at_the_limit_shows_once_as_the_reply() -> None:
+    """A streamed text reply at the limit with no submit shows its thought only as the reply text."""
+    thought = "[[ ## next_thought ## ]]\nI found a, but b is still open.\n\n"
+    lm = _ContentStreamingLM([thought + _text_calls(("_lookup", {"name": "b"}))])
+    handlers, _ = _handlers(lm, program=_program(max_iters=0))
+
+    chunks = [json.loads(chunk) async for chunk in handlers.complete({"messages": [], "tools": []})]
+
+    deltas = [chunk["choices"][0]["delta"] for chunk in chunks]
+    assert not any(delta.get("reasoning_content") for delta in deltas)
+    assert not any(delta.get("tool_calls") for delta in deltas)
+    assert _merge(chunks)["content"] == "I found a, but b is still open."
+    assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+
+
+async def test_cli_thought_at_the_limit_shows_as_thinking_before_a_submit() -> None:
+    """A streamed text reply at the limit that calls submit still shows its thought as thinking, before the call."""
+    thought = "[[ ## next_thought ## ]]\nI have the answer.\n\n"
+    lm = _ContentStreamingLM([thought + _text_calls(("submit", {_REPLY: "done"}))])
+    handlers, _ = _handlers(lm, program=_program(max_iters=0))
+
+    chunks = [json.loads(chunk) async for chunk in handlers.complete({"messages": [], "tools": []})]
+
+    deltas = [chunk["choices"][0]["delta"] for chunk in chunks]
+    thinking = [number for number, delta in enumerate(deltas) if delta.get("reasoning_content")]
+    calls = [number for number, delta in enumerate(deltas) if delta.get("tool_calls")]
+    assert [deltas[number]["reasoning_content"] for number in thinking] == ["I have the answer."]
+    assert thinking[0] < calls[0]
+    assert _merge(chunks)["tool_calls"][0]["function"]["name"] == "submit"
+
+
 async def test_native_model_does_not_take_the_text_path() -> None:
     """A model with native tool calls gets the tools and its reply is relayed, never parsed as text."""
     lm = _ScriptedLM([("_lookup", {"name": "a"})])

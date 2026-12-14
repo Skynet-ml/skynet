@@ -289,15 +289,21 @@ class _LiveTextReply:
     object from the growing text and hands them on as they come.
     """
 
-    def __init__(self, call_id: Callable[[int], str], keep: Callable[[str], bool]) -> None:
+    def __init__(
+        self, call_id: Callable[[int], str], keep: Callable[[str], bool], *, hold_thought: bool = False
+    ) -> None:
         """Start reading one reply.
 
         Args:
             call_id: Gives the id of the call at each index.
             keep: Tells whether a call with this name goes to Pi.
+            hold_thought: Keep the thought in :attr:`held` until a call
+                goes to Pi, instead of sending it as it arrives.
         """
         self._call_id = call_id
         self._keep = keep
+        self._hold = hold_thought
+        self.held = ""
         self._text = ""
         self._thought: int | None = None
         self._thought_done = False
@@ -319,6 +325,12 @@ class _LiveTextReply:
         """
         self._text += piece
         deltas = self._thought_deltas()
+        if self._hold:
+            # At the step limit a reply with no submit ends the turn with
+            # its thought as the reply, so the thought must not also show
+            # as thinking (SKY-1165).
+            self.held += "".join(delta["reasoning_content"] for delta in deltas)
+            deltas = []
         if self._scan is None and (at := self._text.find(_CALLS_MARKER)) >= 0:
             self._scan = at + len(_CALLS_MARKER)
         while self._scan is not None and self._step(deltas):
@@ -387,6 +399,9 @@ class _LiveTextReply:
             self.calls.append(open_call)
             self._scan = head.end()
             if open_call.sent:
+                if self.held:
+                    deltas.append({"reasoning_content": self.held})
+                    self.held = ""
                 index = sum(call.sent for call in self.calls) - 1
                 start = {"index": index, "id": self._call_id(index), "type": "function"}
                 deltas.append({"tool_calls": [{**start, "function": {"name": name, "arguments": ""}}]})
@@ -922,6 +937,7 @@ class ReactOnPi:
             live = _LiveTextReply(
                 lambda index: f"call_{self._calls}_{index}",
                 lambda name: not self._forcing or name == SUBMIT_TOOL,
+                hold_thought=self._forcing,
             )
             async for chunk in self._streamed_call(messages, kwargs, result):
                 for choice in getattr(chunk, "choices", None) or []:
@@ -970,6 +986,8 @@ class ReactOnPi:
                 ]
                 # Streamed thinking already reached Pi; a cache hit's did not.
                 reasoning = None if thought or not isinstance(output, dict) else output.get("reasoning_content")
+                if live.held:
+                    reasoning = f"{reasoning}\n\n{live.held}" if reasoning else live.held
                 yield output_chunk({"text": "", "reasoning_content": reasoning, "tool_calls": wire})
                 return
             problem = "the reply has no tool call"
