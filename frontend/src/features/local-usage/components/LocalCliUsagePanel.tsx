@@ -606,17 +606,21 @@ export function LocalCliUsagePanel() {
   // A CLI that the setup signed in has usage to show: read it at once.
   const setups = useSyncExternalStore(subscribeSetups, readSetups, readSetups);
   const ready = SETUP_CLIS.filter((cli) => setups[cli].step === "done").join(",");
+  const lastReady = useRef(ready);
   useEffect(() => {
-    if (ready) reload();
+    // The hook reads usage on mount; only a CLI that becomes ready later needs a new read.
+    const before = lastReady.current;
+    lastReady.current = ready;
+    if (ready && ready !== before) reload();
   }, [ready, reload]);
   // The usage rows sign in and out too: when an account state changes, read the setup rows again.
   // The setup reads the folders when it mounts, so the first report needs no read of its own.
-  const accounts = report?.clis.map((entry) => `${entry.cli}:${entry.quota.status}`).join(",");
+  const accounts = report?.clis.map((entry) => `${entry.cli}:${entry.quota.status === "reconnect"}`).join(",");
   const lastAccounts = useRef(accounts);
   useEffect(() => {
     const before = lastAccounts.current;
     lastAccounts.current = accounts;
-    if (before !== undefined && accounts !== undefined && accounts !== before) void loadLoginFolders();
+    if (before !== undefined && accounts !== undefined && accounts !== before) void loadLoginFolders(true);
   }, [accounts]);
   if (!isLocalMode()) return null;
   const onCodexReset = async () => {

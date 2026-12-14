@@ -38,6 +38,8 @@ interface Backend {
   installHangs: boolean;
   /** Login-folder reads that answer "error" before the real state, per CLI. */
   folderErrors: Partial<Record<CliProvider, number>>;
+  /** Sign-in answers that come before the CLI prints its URL and code. */
+  lateUrls: number;
 }
 
 interface Page {
@@ -76,6 +78,7 @@ async function withSetup(
     folderReads: [],
     installHangs: false,
     folderErrors: {},
+    lateUrls: 0,
   };
   before?.(backend);
   const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
@@ -140,10 +143,12 @@ async function withSetup(
     }
     if (action === "login") {
       backend.folders[id] = "signing_in";
+      const late = backend.lateUrls > 0;
+      if (late) backend.lateUrls--;
       return json({
         status: "started",
-        url: `https://example.test/${id}`,
-        user_code: id === "codex" ? "ABCD-1234" : null,
+        url: late ? null : `https://example.test/${id}`,
+        user_code: id === "codex" && !late ? "ABCD-1234" : null,
         seconds_left: backend.loginSeconds,
       });
     }
@@ -340,6 +345,44 @@ void describe("SubscriptionsSetup edge cases", () => {
     });
   });
 
+  void it("fails the sign-in after three failed reads in a row", async () => {
+    await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, poll, statuses }) => {
+      await click("localUsage.setup.start");
+      backend.folderErrors.claude = 3;
+      await poll();
+      await poll();
+      assert.equal(statuses()[0], "localUsage.setup.step.signing_in");
+      await poll();
+      assert.equal(statuses()[0], "localUsage.setup.step.failed");
+    });
+  });
+
+  void it("asks again for a sign-in URL that comes late", async () => {
+    await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, poll, container }) => {
+      backend.lateUrls = 1;
+      await click("localUsage.setup.start");
+      assert.equal(container.querySelector("a[href]"), null);
+      await poll();
+      assert.equal(container.querySelector("a[href]")?.getAttribute("href"), "https://example.test/claude");
+      assert.deepEqual(backend.calls, ["login claude", "login claude"]);
+      await poll();
+      assert.deepEqual(backend.calls, ["login claude", "login claude"]);
+    });
+  });
+
+  void it("reads each folder once when the tour card and the Usage panel mount together", async () => {
+    await withSetup(
+      <>
+        <SubscriptionsSetup variant="tour" />
+        <SubscriptionsSetup variant="settings" />
+      </>,
+      {},
+      async ({ backend }) => {
+        assert.deepEqual([...backend.folderReads].sort(), [...CLIS].sort());
+      },
+    );
+  });
+
   void it("does not read the folder of a CLI whose setup runs", async () => {
     await withSetup(
       <SubscriptionsSetup variant="tour" />,
@@ -355,6 +398,18 @@ void describe("SubscriptionsSetup edge cases", () => {
     );
   });
 
+  void it("reads a folder again until a sign-in from elsewhere ends", async () => {
+    await withSetup(<SubscriptionsSetup variant="settings" />, { claude: "signing_in" }, async ({ backend, poll, statuses }) => {
+      assert.equal(statuses()[0], "localUsage.setup.step.signing_in");
+      backend.folders.claude = "signed_out";
+      await poll();
+      assert.equal(statuses()[0], "localUsage.setup.status.signed_out");
+      const reads = backend.folderReads.length;
+      await poll();
+      assert.equal(backend.folderReads.length, reads);
+    });
+  });
+
   void it("says so when the backend does not take the code", async () => {
     await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, type, container }) => {
       backend.codeWorks = false;
@@ -367,7 +422,7 @@ void describe("SubscriptionsSetup edge cases", () => {
 });
 
 void describe("loadLoginFolders", () => {
-  void it("reads again after a running read, so a sign-out during it shows", async () => {
+  void it("reads again after a running read when the caller knows of a change, so a sign-out during it shows", async () => {
     await withSetup(
       <SubscriptionsSetup variant="settings" />,
       { claude: "signed_in" },
@@ -379,7 +434,7 @@ void describe("loadLoginFolders", () => {
           first = loadLoginFolders();
         });
         backend.folders.claude = "signed_out";
-        const again = loadLoginFolders();
+        const again = loadLoginFolders(true);
         assert.equal(again, first, "a second call joins the running read");
         const held = backend.heldFolders;
         backend.heldFolders = null;
