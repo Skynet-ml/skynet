@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
+import re
+import subprocess
 import threading
 from collections.abc import Mapping
 from dataclasses import asdict, replace
@@ -894,8 +897,7 @@ def test_a_login_box_gives_its_user_an_own_copy_of_the_login_before_any_command(
 
     assert runtime.specs[0].mounts == (HostMount("/copies/antigravity-0-60", LOGIN_MOUNT),)
     assert runtime.sessions[0].root_commands == [
-        f"rm -rf {GUEST_HOME} && mkdir -p -m 700 {GUEST_HOME} && cp -a {LOGIN_MOUNT}/. {GUEST_HOME}/"
-        f" && chown -R -h 1001:1002 {GUEST_HOME}"
+        sandbox_broker._login_copy_command(GUEST_HOME, LOGIN_MOUNT, "1001", "1002")
     ]
     assert runtime.specs[1].mounts == ()
     assert runtime.sessions[1].root_commands == []
@@ -903,19 +905,25 @@ def test_a_login_box_gives_its_user_an_own_copy_of_the_login_before_any_command(
 
 
 @pytest.mark.parametrize(
-    ("ids", "copy_exit"),
-    [("root\n", 0), ("\u0661\u0660\n1002\n", 0), ("1001\n1002\n", 1)],
-    ids=["no-user", "not-ascii", "copy-fails"],
+    ("ids", "copy_exit", "error"),
+    [
+        ("root\n", 0, "did not name its user"),
+        ("\u0661\u0660\n1002\n", 0, "did not name its user"),
+        ("1001\n1002\n", 1, "could not copy the CLI login"),
+        ("1001\n1002\n", 3, f"keeps files in {GUEST_HOME}. A CLI subscription needs that folder empty or missing"),
+    ],
+    ids=["no-user", "not-ascii", "copy-fails", "home-in-use"],
 )
 def test_a_login_box_that_cannot_own_its_login_closes_and_deletes_the_copy(
-    copies: _FakeCopies, ids: str, copy_exit: int
+    copies: _FakeCopies, ids: str, copy_exit: int, error: str
 ) -> None:
-    """Close the box and delete the copy when the box names no user or the root copy fails.
+    """Close the box and delete the copy when the box names no user, keeps files in its home, or the copy fails.
 
     Args:
         copies: The fake login copies.
         ids: What ``id -u && id -g`` prints.
         copy_exit: The root copy's exit code.
+        error: The refusal's message.
     """
 
     class Session(FakeSession):
@@ -953,10 +961,49 @@ def test_a_login_box_that_cannot_own_its_login_closes_and_deletes_the_copy(
     runtime.open = open_box  # type: ignore[method-assign]
     broker = SandboxBroker(runtime, image=IMAGE, max_lifetime_seconds=120)
     broker.allow_login("antigravity", Settings())
-    with pytest.raises(ServiceError, match="CLI login"):
+    with pytest.raises(ServiceError, match=re.escape(error)):
         broker.parent_runtime(()).open(SandboxSpec(lifetime_seconds=60, operation_key="candidate", login=True))
     assert sessions[0].close_calls == 1
     assert copies.deleted == ["/copies/antigravity-0-60"]
+
+
+@pytest.mark.parametrize("home_state", ["missing", "empty", "not-empty", "symlink"])
+def test_the_login_copy_command_refuses_a_home_with_files_and_fills_an_empty_one(
+    tmp_path: Path, home_state: str
+) -> None:
+    """Run the real copy command: a home with files stays as it is, and an empty or missing one gets the login.
+
+    A symlink at the home goes away and its target stays, so an image cannot point the root copy elsewhere.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+        home_state: What the image has at the home.
+    """
+    mount, home, elsewhere = tmp_path / "mount", tmp_path / "home", tmp_path / "elsewhere"
+    (mount / ".local" / "bin").mkdir(parents=True)
+    (mount / ".local" / "bin" / "agy").write_text("cli")
+    elsewhere.mkdir()
+    (elsewhere / "tool").write_text("image")
+    if home_state == "empty":
+        home.mkdir()
+    elif home_state == "not-empty":
+        home.mkdir()
+        (home / "tool").write_text("image")
+    elif home_state == "symlink":
+        home.symlink_to(elsewhere)
+    command = sandbox_broker._login_copy_command(str(home), str(mount), str(os.getuid()), str(os.getgid()))
+
+    result = subprocess.run(["sh", "-c", command], check=False)
+
+    if home_state == "not-empty":
+        assert result.returncode == sandbox_broker._HOME_IN_USE
+        assert sorted(path.name for path in home.iterdir()) == ["tool"]
+    else:
+        assert result.returncode == 0
+        assert not home.is_symlink()
+        assert (home / ".local" / "bin" / "agy").read_text() == "cli"
+        assert sorted(path.name for path in home.iterdir()) == [".local"]
+    assert (elsewhere / "tool").read_text() == "image"
 
 
 def test_a_user_image_login_box_keeps_the_image_path_first_and_adds_the_login_bin_last(copies: _FakeCopies) -> None:
@@ -977,7 +1024,9 @@ def test_a_user_image_login_box_keeps_the_image_path_first_and_adds_the_login_bi
     assert box.run("agy --version").stdout == f"{login_bin}agy --version"
     box.run("supervise", sudo=True)
     assert len(runtime.sessions[0].root_commands) == 2
-    assert runtime.sessions[0].root_commands[0].startswith(f"rm -rf {GUEST_HOME} && ")
+    assert runtime.sessions[0].root_commands[0] == sandbox_broker._login_copy_command(
+        GUEST_HOME, LOGIN_MOUNT, "1001", "1002"
+    )
     assert runtime.sessions[0].root_commands[1] == "supervise"
     assert skynet_image.run("agy --version").stdout == "agy --version"
     broker.close()
