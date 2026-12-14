@@ -15,9 +15,10 @@ Adapted from Harbor 0.25.0 (Apache-2.0), apple_container.py. Changes:
 - Host mounts only from ``spec.mounts``. Harbor mounts log directories into
   the container; here job files move only through ``upload_files`` and
   ``download_file``. A spec mount is a virtiofs bind (``-v host:guest``),
-  which the Mac app uses for a CLI login folder (SKY-1215). The box gets the same tmpfs mounts, options and sizes as the Docker box:
-  ``/workspace`` (the working directory), ``/tmp``, ``/etc/codex`` and the
-  exec state directory ``/run/skynet-exec`` (SKY-877).
+  which the Mac app uses for a CLI login folder (SKY-1215). The box gets the
+  same tmpfs mounts, options and sizes as the Docker box: ``/workspace`` (the
+  working directory), ``/tmp``, ``/etc/codex`` and the exec state directory
+  ``/run/skynet-exec`` (SKY-877).
 - The VM always gets an explicit memory size, as the Docker box does. The
   CLI default (1 GiB) is too small for the tmpfs mounts and the harness.
 - The Mac app's own job image is loaded with ``container image load`` and is
