@@ -18,10 +18,13 @@ Pi owns the loop; this module keeps the program's contract:
   turns the guard off. It does not force a named tool: Opus 5.5, Sonnet 5.5
   and Fable 5.x reject a forced named tool (SKY-1165). Pi gets only the
   ``submit`` calls of that reply, so a reply there with no ``submit`` ends
-  the turn in plain text. A program with several outputs whose turn ends in
+  the turn in plain text. On the text route that plain text is the text
+  outside the protocol sections: free text before the first header and the
+  ``next_thought`` section. A program with several outputs whose turn ends in
   plain text gets one more ``submit`` call, as ``dspy.ReActV2`` made, so
   every output field is filled. A turn that reaches the step limit with no
-  text also gets one more ``submit`` call, so it has a reply.
+  text also gets one more ``submit`` call, so it has a reply. Both routes
+  make that call.
 * **Call count.** Every model call ends with a line that tells the model
   which call of the turn it is. The line is not part of the history.
 * **Steering.** A waiting steer joins the prompt as a user message before
@@ -199,24 +202,26 @@ def _wire_call(index: int, call: Any) -> dict[str, Any]:
     }
 
 
-def _thought_text(text: str) -> str:
-    """Return the ``next_thought`` text of a text-protocol reply.
+def _plain_text(text: str) -> str:
+    """Return the text of a text-protocol reply outside its protocol sections.
 
-    The thought ends at the next ``[[ ## field ## ]]`` header, not at any
-    ``[[``, because thoughts often hold code such as ``df[['a', 'b']]``.
+    That is free text before the first field header and the
+    ``next_thought`` section. The step signature has no ``next_thought``
+    field, so a model may write either one, or none.
 
     Args:
         text: The raw reply.
 
     Returns:
-        The thought without the whitespace around it, or an empty string.
+        The parts without the whitespace around them, joined by a blank
+        line, or an empty string.
     """
-    at = text.find(_THOUGHT_MARKER)
-    if at < 0:
-        return ""
-    start = at + len(_THOUGHT_MARKER)
-    header = _FIELD_HEADER.search(text, start)
-    return text[start : header.start() if header else len(text)].strip()
+    headers = list(_FIELD_HEADER.finditer(text))
+    parts = [text[: headers[0].start()] if headers else text]
+    for header, following in zip(headers, [*headers[1:], None], strict=True):
+        if header.group(1) == "next_thought":
+            parts.append(text[header.end() : following.start() if following else len(text)])
+    return "\n\n".join(part.strip() for part in parts if part.strip())
 
 
 def output_chunk(output: Any) -> str:
@@ -268,7 +273,8 @@ def _delta_chunk(delta: dict[str, Any], finish_reason: str | None = None) -> str
 
 
 _THOUGHT_MARKER = "[[ ## next_thought ## ]]"
-_FIELD_HEADER = re.compile(r"\[\[ ## \w+ ## \]\]")
+# DSPy reads a field header only at the start of a line.
+_FIELD_HEADER = re.compile(r"^[ \t]*\[\[ ## (\w+) ## \]\]", re.MULTILINE)
 _CALLS_MARKER = "[[ ## tool_calls ## ]]"
 # Only a call whose name comes before its arguments can stream: its name
 # opens the call in Pi.
@@ -830,14 +836,14 @@ class ReactOnPi:
         message that asks for ``submit``, as ``dspy.ReActV2``'s forced submit
         did with a forced tool. A reply that still has no ``submit``, or a
         ``submit`` whose arguments are not JSON, leaves :attr:`outputs`
-        unset. A text-protocol model gets no extra call: it ends in plain text
-        only at the step limit, where it already had the request to submit.
-        A stopped parent turn (a coding-agent hand-off) gets no forced call.
+        unset. A text-protocol model answers in the text protocol, and its
+        reply is parsed the same way as in :meth:`complete`. A stopped parent
+        turn (a coding-agent hand-off) gets no forced call.
 
         Args:
             final_text: The text of the model's final message.
         """
-        if not self._native or turn_stopped():
+        if turn_stopped():
             return
         self._forcing = True
         tail = [*self._tail, {"role": "assistant", "content": final_text}] if final_text else self._tail
@@ -847,17 +853,32 @@ class ReactOnPi:
             logger.warning("Forced submit failed: %s", error)
             return
         output = outputs[0] if outputs else ""
-        calls = (output.get("tool_calls") or []) if isinstance(output, dict) else []
-        wire = [_wire_call(index, call)["function"] for index, call in enumerate(calls)]
-        submit = next((call for call in wire if call["name"] == SUBMIT_TOOL), None)
-        if submit is None:
-            logger.warning("Forced submit returned no submit call")
-            return
-        try:
-            args = json.loads(submit["arguments"] or "{}")
-        except ValueError:
-            logger.warning("Forced submit arguments are not JSON")
-            return
+        if self._native:
+            calls = (output.get("tool_calls") or []) if isinstance(output, dict) else []
+            wire = [_wire_call(index, call)["function"] for index, call in enumerate(calls)]
+            submit = next((call for call in wire if call["name"] == SUBMIT_TOOL), None)
+            if submit is None:
+                logger.warning("Forced submit returned no submit call")
+                return
+            try:
+                args = json.loads(submit["arguments"] or "{}")
+            except ValueError:
+                logger.warning("Forced submit arguments are not JSON")
+                return
+        else:
+            text = (output.get("text") if isinstance(output, dict) else output) or ""
+            try:
+                parsed = self._adapter.parse(self._signature, text)
+            except AdapterParseError:
+                logger.warning("Forced submit reply did not parse")
+                return
+            found = parsed.get(self._adapter._get_tool_call_output_field_name(self._signature))
+            calls = found.tool_calls if isinstance(found, ToolCalls) else []
+            text_submit = next((call for call in calls if call.name == SUBMIT_TOOL), None)
+            if text_submit is None:
+                logger.warning("Forced submit returned no submit call")
+                return
+            args = text_submit.args or {}
         self._last_tools = [SUBMIT_TOOL]
         await self._submit(args)
 
@@ -929,8 +950,8 @@ class ReactOnPi:
         Raises:
             AgentReplyFormatError: When no attempt yields a tool call, or a
                 streamed call is cut off. At the step limit a reply that
-                parses but calls no ``submit`` ends the turn with its thought
-                as plain text instead.
+                parses but calls no ``submit`` ends the turn with its text
+                outside the protocol sections as plain text instead.
         """
         field = self._adapter._get_tool_call_output_field_name(self._signature)
         attempts = PARSE_RETRY_ATTEMPTS + 1
@@ -978,7 +999,7 @@ class ReactOnPi:
                     # The turn ends in plain text, which the caller takes as
                     # the reply or hands to force_submit (SKY-1165).
                     self._last_tools = []
-                    yield output_chunk({"text": _thought_text(text)})
+                    yield output_chunk({"text": _plain_text(text)})
                     return
             if calls:
                 self._last_tools = [call.name for call in calls]

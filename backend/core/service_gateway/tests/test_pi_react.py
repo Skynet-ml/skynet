@@ -1666,6 +1666,66 @@ async def test_cli_thought_with_brackets_at_the_limit_is_the_whole_reply() -> No
     assert handlers._translator.text_reply == text
 
 
+async def _cli_turn(lm: _TextLM, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Run one text-protocol chat turn with a step limit of 1.
+
+    Args:
+        lm: The turn's LM.
+        monkeypatch: Replaces the Pi run with the simulated one.
+
+    Returns:
+        The turn's reply.
+    """
+    monkeypatch.setattr(pi_react, "run_pi_turn", _simulated_pi)
+    return await pi_react.run_react_turn_on_pi(
+        _program(max_iters=1),
+        {"user_message": "hi"},
+        cast(dspy.LM, lm),
+        emit=lambda _event: None,
+        output_field=_REPLY,
+        input_field="user_message",
+        binary="pi",
+        pending_skip=frozenset(),
+    )
+
+
+async def test_cli_calls_only_at_the_limit_get_a_forced_submit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A text-protocol reply at the limit with only a non-submit call gets one forced submit (SKY-1165)."""
+    lm = _TextLM(
+        [
+            _text_calls(("_lookup", {"name": "a"})),
+            _text_calls(("_lookup", {"name": "b"})),
+            _text_calls(("submit", {_REPLY: "Found a only."})),
+        ]
+    )
+    reply = await _cli_turn(lm, monkeypatch)
+
+    assert reply == "Found a only."
+    assert len(lm.requests) == 3
+    assert lm.requests[2]["messages"][-1]["content"].endswith(pi_react._STEP_LIMIT)
+
+
+async def test_cli_free_text_at_the_limit_is_the_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Free text before the first header of a text-protocol reply at the limit is the reply, with no extra call."""
+    lm = _TextLM(
+        [
+            _text_calls(("_lookup", {"name": "a"})),
+            "I found a. b is still open.\n\n" + _text_calls(("_lookup", {"name": "b"})),
+        ]
+    )
+    reply = await _cli_turn(lm, monkeypatch)
+
+    assert reply == "I found a. b is still open."
+    assert len(lm.requests) == 2
+
+
+def test_header_text_inside_a_line_does_not_end_the_thought() -> None:
+    """Only a header at the start of a line ends the thought, as in DSPy's parser."""
+    text = "[[ ## next_thought ## ]]\nUse the `[[ ## x ## ]]` marker here.\n[[ ## tool_calls ## ]]\n{}"
+
+    assert pi_react._plain_text(text) == "Use the `[[ ## x ## ]]` marker here."
+
+
 async def test_cli_thought_at_the_limit_shows_once_as_the_reply() -> None:
     """A streamed text reply at the limit with no submit shows its thought only as the reply text."""
     thought = "[[ ## next_thought ## ]]\nI found a, but b is still open.\n\n"
