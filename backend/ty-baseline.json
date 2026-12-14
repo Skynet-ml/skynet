@@ -13222,6 +13222,12 @@
       },
       {
         "rule": "invalid-argument-type",
+        "startColumn": 27,
+        "endColumn": 105,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
         "startColumn": 34,
         "endColumn": 59,
         "lineCount": 1
@@ -13749,6 +13755,12 @@
         "lineCount": 1
       },
       {
+        "rule": "invalid-argument-type",
+        "startColumn": 23,
+        "endColumn": 101,
+        "lineCount": 1
+      },
+      {
         "rule": "not-callable",
         "startColumn": 11,
         "endColumn": 59,
@@ -14094,6 +14106,12 @@
       },
       {
         "rule": "invalid-argument-type",
+        "startColumn": 23,
+        "endColumn": 115,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
         "startColumn": 49,
         "endColumn": 67,
         "lineCount": 1
@@ -14294,6 +14312,12 @@
       },
       {
         "rule": "invalid-argument-type",
+        "startColumn": 23,
+        "endColumn": 117,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
         "startColumn": 32,
         "endColumn": 41,
         "lineCount": 1
@@ -14322,6 +14346,12 @@
         "rule": "missing-attribute",
         "startColumn": 55,
         "endColumn": 68,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 23,
+        "endColumn": 101,
         "lineCount": 1
       },
       {
@@ -14475,6 +14505,12 @@
         "startColumn": 23,
         "endColumn": 101,
         "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 23,
+        "endColumn": 101,
+        "lineCount": 1
       }
     ],
     "core/sandbox/tests/test_provider_kernel.py": [
@@ -14506,6 +14542,12 @@
         "rule": "invalid-argument-type",
         "startColumn": 32,
         "endColumn": 52,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 23,
+        "endColumn": 101,
         "lineCount": 1
       },
       {
@@ -15253,6 +15295,12 @@
         "startColumn": 23,
         "endColumn": 101,
         "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 23,
+        "endColumn": 101,
+        "lineCount": 1
       }
     ],
     "core/sandbox/tests/test_provider_novita.py": [
@@ -15276,6 +15324,12 @@
       }
     ],
     "core/sandbox/tests/test_provider_openshift.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 23,
+        "endColumn": 117,
+        "lineCount": 1
+      },
       {
         "rule": "invalid-argument-type",
         "startColumn": 23,
@@ -15450,6 +15504,12 @@
       },
       {
         "rule": "invalid-argument-type",
+        "startColumn": 23,
+        "endColumn": 101,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
         "startColumn": 4,
         "endColumn": 18,
         "lineCount": 1
@@ -15547,6 +15607,12 @@
         "lineCount": 1
       },
       {
+        "rule": "invalid-argument-type",
+        "startColumn": 23,
+        "endColumn": 101,
+        "lineCount": 1
+      },
+      {
         "rule": "missing-attribute",
         "startColumn": 4,
         "endColumn": 17,
@@ -15558,6 +15624,12 @@
         "rule": "invalid-type-form",
         "startColumn": 28,
         "endColumn": 45,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 23,
+        "endColumn": 101,
         "lineCount": 1
       },
       {
@@ -15780,12 +15852,24 @@
       },
       {
         "rule": "invalid-argument-type",
+        "startColumn": 23,
+        "endColumn": 101,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
         "startColumn": 49,
         "endColumn": 53,
         "lineCount": 1
       }
     ],
     "core/sandbox/tests/test_provider_sbx.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 23,
+        "endColumn": 101,
+        "lineCount": 1
+      },
       {
         "rule": "invalid-argument-type",
         "startColumn": 23,
@@ -15975,6 +16059,12 @@
         "lineCount": 1
       },
       {
+        "rule": "invalid-argument-type",
+        "startColumn": 23,
+        "endColumn": 117,
+        "lineCount": 1
+      },
+      {
         "rule": "invalid-attribute-access",
         "startColumn": 4,
         "endColumn": 20,
@@ -16069,9 +16159,21 @@
         "lineCount": 1
       },
       {
+        "rule": "invalid-argument-type",
+        "startColumn": 23,
+        "endColumn": 67,
+        "lineCount": 1
+      },
+      {
         "rule": "invalid-assignment",
         "startColumn": 4,
         "endColumn": 18,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 23,
+        "endColumn": 68,
         "lineCount": 1
       },
       {
@@ -16132,6 +16234,12 @@
         "rule": "invalid-assignment",
         "startColumn": 4,
         "endColumn": 17,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 23,
+        "endColumn": 62,
         "lineCount": 1
       },
       {
@@ -16258,6 +16366,18 @@
         "rule": "invalid-argument-type",
         "startColumn": 46,
         "endColumn": 92,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 46,
+        "endColumn": 92,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 23,
+        "endColumn": 68,
         "lineCount": 1
       },
       {

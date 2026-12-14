@@ -454,6 +454,8 @@ def test_host_mounts_become_virtiofs_binds_after_the_tmpfs_mounts() -> None:
         HostMount("/host", "/run"),
         HostMount("/host", "/home/../workspace"),
         HostMount("/host", "/home/.."),
+        HostMount("/host", "//workspace"),
+        HostMount("/host", "//tmp"),
     ],
 )
 def test_unsafe_host_mounts_are_refused(mount: HostMount) -> None:

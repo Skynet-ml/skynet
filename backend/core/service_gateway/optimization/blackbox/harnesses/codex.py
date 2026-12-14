@@ -61,6 +61,10 @@ def _codex_launch(
         )
     # The gateway prices only function and custom tools; without these settings
     # Codex also sends tool_search and web_search tools, and the gateway rejects them.
+    # The retries stay 0 for metering (SKY-1170, from b4be35aee, PR #401). The gateway
+    # meters each physical attempt and must see no hidden retries. A Codex retry after
+    # a dropped stream or a timeout sends a second paid request while the first can
+    # still run and bill, and a retry of a 424 "usage_pending" cannot pass.
     config_toml = (
         f"model = {json.dumps(model)}\n"
         f'model_provider = "{PROVIDER}"\n'
