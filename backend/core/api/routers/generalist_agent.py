@@ -1773,6 +1773,13 @@ async def _wrap_with_persistence(
             # closed (GeneratorExit / CancelledError). Salvage the turn here when it
             # carries real content; an empty greeting turn writes nothing.
             if not persisted and (assistant_buf or any(c["status"] in ("done", "error") for c in tool_calls.values())):
+                # A call the close cut off never ends. Stored as running, a
+                # wizard write locked the reloaded wizard's fields for good.
+                ended_at = int(datetime.now(UTC).timestamp() * 1000)
+                for call in tool_calls.values():
+                    if call["status"] == "running":
+                        call["status"] = "error"
+                        call["endedAt"] = ended_at
                 await _do_persist("".join(assistant_buf))
         finally:
             # Last, and also when a cancel stops the steps above: on a cancelled

@@ -9,11 +9,12 @@ stops when every result in a step ends the run. The real-Pi check lives in
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import re
 import threading
 import time
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncGenerator, AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from typing import Any, cast
 
@@ -1427,6 +1428,28 @@ async def test_cli_reply_cut_off_inside_a_streamed_call_fails_without_a_resample
         [chunk async for chunk in handlers.complete({"messages": [], "tools": []})]
 
     assert len(lm.requests) == 1
+
+
+async def test_streamed_call_closed_early_leaves_no_unretrieved_error() -> None:
+    """A turn that stops mid-stream (a page reload) does not log the LM thread's send error.
+
+    The closed stream makes the LM thread's next send fail. Nobody awaited
+    that task, so asyncio logged "Task exception was never retrieved".
+    """
+    loop = asyncio.get_running_loop()
+    reports: list[dict[str, Any]] = []
+    loop.set_exception_handler(lambda _loop, context: reports.append(context))
+    handlers, _ = _handlers(_ContentStreamingLM(["[[ ## next_thought ## ]]\nI will look it up at length."]))
+
+    stream = cast(AsyncGenerator[str], handlers.complete({"messages": [], "tools": []}))
+    await anext(stream)
+    await stream.aclose()
+    for _ in range(50):
+        await asyncio.sleep(0.01)
+    gc.collect()
+    await asyncio.sleep(0)
+
+    assert not [r for r in reports if "never retrieved" in str(r.get("message"))]
 
 
 async def test_cli_turn_runs_tools_and_answers_through_streamed_replies() -> None:

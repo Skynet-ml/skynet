@@ -1069,6 +1069,28 @@ async def test_retracted_preamble_is_not_salvaged_as_the_reply(wrapper_engine: E
     assert rows[0].content == ""
 
 
+async def test_salvaged_turn_stores_no_call_as_running(wrapper_engine: Engine) -> None:
+    """A call that a closed stream cut off is saved as an error, not as running.
+
+    A page reload closes the stream. A saved ``running`` wizard write made the
+    reloaded wizard lock its fields and wait for the write forever.
+    """
+
+    async def _write_cut_off() -> AsyncIterator[dict[str, Any]]:
+        """Settle one call, start a wizard write, then dangle."""
+        yield {"event": "tool_start", "data": {"id": "t1", "tool": "read_file", "arguments": {}}}
+        yield {"event": "tool_end", "data": {"id": "t1", "status": "ok", "result": {}}}
+        yield {"event": "tool_start", "data": {"id": "t2", "tool": "update_wizard_state", "arguments": {"x": 1}}}
+        while True:
+            yield {"event": "ping", "data": {}}
+
+    await _drive_then_close(_write_cut_off(), wrapper_engine, until="ping")
+
+    calls = _assistant_rows(wrapper_engine)[0].tool_calls or []
+    assert [(c["id"], c["status"]) for c in calls] == [("t1", "done"), ("t2", "error")]
+    assert calls[1]["endedAt"] is not None
+
+
 async def test_empty_greeting_turn_does_not_persist_on_teardown(wrapper_engine: Engine) -> None:
     """A teardown with no text and no settled tool-calls writes no empty row."""
 

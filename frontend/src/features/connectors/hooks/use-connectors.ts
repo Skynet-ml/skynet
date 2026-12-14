@@ -3,7 +3,7 @@
 import * as React from "react";
 import { getConnectors, type ConnectorProvider, type ConnectorStatus } from "@/shared/lib/api";
 
-/** Fired after the wizard copies a host link into the Mac app, so every open list reads it again. */
+/** Fired when a connector changes (Connectors tab or wizard host link), so every open list reads it again. */
 export const CONNECTORS_CHANGED_EVENT = "skynet:connectors-changed";
 
 /** Loading/error/data shape returned by {@link useConnectors}. */
