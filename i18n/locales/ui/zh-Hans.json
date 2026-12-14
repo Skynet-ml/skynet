@@ -90,7 +90,6 @@
   "submit.v2.optimizer.models.task.desc.guided": "回答每个示例的模型。仅当你的任务使用 AI 模型时才需要。",
   "submit.v2.optimizer.models.task.label": "任务模型",
   "submit.v2.optimizer.models.task.label.guided": "执行任务的模型",
-  "submit.v2.optimizer.models.task.optional": "可选",
   "submit.v2.optimizer.models.title": "使用哪些模型？",
   "submit.v2.optimizer.needs_setup": "请先完成“任务”和“输入”步骤。优化器取决于这两步。",
   "submit.v2.optimizer.needs_setup.guided": "请返回完成前两步，然后再回到这里。",

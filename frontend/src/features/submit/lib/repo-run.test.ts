@@ -53,7 +53,7 @@ const {
 } = await import("./repo-run.ts");
 const { BYOK_PROVIDERS, litellmProviderForByok } = await import("../../billing/lib/byok.ts");
 const { prepareModelConfig } = await import("./model-config.ts");
-const { HARNESS_DEFAULT_PICK, harnessPickerValue, pickHarness, proposerHeader, usesNativeProposer } = await import(
+const { HARNESS_DEFAULT_PICK, harnessPickerValue, pickHarness, usesNativeProposer } = await import(
   "./engine-contract.ts"
 );
 const { effortHarness, keepHarnessEffort } = await import("../../../shared/lib/blackbox-harness.ts");
@@ -200,17 +200,6 @@ test("the default harness item drops the picked harness and host CLI again (SKY-
   assert.equal(harnessPickerValue(state.optimizer.proposer), "");
   // With no harness, the repository's [proposer] entry runs again.
   assert.equal("harness" in repoRunRequest(state, options)!.proposer!, false);
-});
-
-test("the closed proposer header shows the server default until the user picks a harness (SKY-753)", () => {
-  const state = repoState();
-  // The request sends no harness yet, so the header must not claim Codex.
-  assert.deepEqual(proposerHeader(state.optimizer.proposer), {
-    labelKey: "submit.v2.optimizer.proposer.harness_default",
-  });
-
-  state.optimizer.proposer = { ...state.optimizer.proposer, harness: "pi" };
-  assert.deepEqual(proposerHeader(state.optimizer.proposer), { harness: "pi" });
 });
 
 test("a repository Skynet created is flagged in the run request", () => {

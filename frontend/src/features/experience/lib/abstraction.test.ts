@@ -22,7 +22,6 @@ test("normalizeLevel maps unknown, null and missing values to expert and keeps a
 test("Guided hides the advanced wizard surfaces; Standard and Expert show them", () => {
   for (const surface of [
     "wizard.split",
-    "wizard.optimizer_settings",
     "wizard.model_params",
     "wizard.shinka_settings",
   ] as const) {
@@ -34,7 +33,6 @@ test("Guided hides the advanced wizard surfaces; Standard and Expert show them",
 
 test("only Expert opens disclosures by default", () => {
   for (const surface of [
-    "wizard.optimizer_settings",
     "wizard.model_params",
     "wizard.shinka_settings",
     "logs.verbose",

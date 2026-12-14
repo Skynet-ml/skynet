@@ -53,19 +53,6 @@ export function pickHarness(
   return rest;
 }
 
-/**
- * What the closed proposer header shows: the picked harness with its logo,
- * or the default text, because an unset harness is not sent: the repository's
- * `[proposer] entry` runs if it has one, else the server default (SKY-753).
- */
-export function proposerHeader(
-  proposer: BlackboxProposer,
-): { harness: BlackboxHarness } | { labelKey: "submit.v2.optimizer.proposer.harness_default" } {
-  return proposer.harness
-    ? { harness: proposer.harness }
-    : { labelKey: "submit.v2.optimizer.proposer.harness_default" };
-}
-
 /** Whether the resolved engine honours `budget.max_iterations`. */
 export function supportsIterationLimit(choice: OptimizerChoice): boolean {
   return resolveOptimizer(choice) === "shinka_evolve";

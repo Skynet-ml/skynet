@@ -52,7 +52,6 @@ import {
   HARNESS_DEFAULT_PICK,
   harnessPickerValue,
   pickHarness,
-  proposerHeader,
   usesNativeProposer,
 } from "../../lib/engine-contract";
 import { keepEconomy } from "../../lib/model-config";
@@ -63,7 +62,6 @@ import {
   takesExtraModels,
 } from "../../lib/shinka-settings";
 import { fileProposerCommand } from "../../lib/wizard-v2";
-import { Disclosure } from "../Disclosure";
 import { ModelConfigModal } from "../ModelConfigModal";
 import { ModelRoleRow } from "../blackbox/ModelRoleRow";
 import { ShinkaSettingsPanel } from "../blackbox/ShinkaSettingsPanel";
@@ -131,9 +129,6 @@ export function ModelsSection({
   const level = useExperienceLevel();
   const catalog = useModelCatalog(runSource);
   const [editing, setEditing] = React.useState<Editing | null>(null);
-  const [proposerOpen, setProposerOpen] = React.useState(() =>
-    defaultOpen("wizard.optimizer_settings", level),
-  );
   const [shinkaOpen, setShinkaOpen] = React.useState(() =>
     defaultOpen("wizard.shinka_settings", level),
   );
@@ -142,6 +137,8 @@ export function ModelsSection({
     state.optimizer;
   const resolved = resolveOptimizer(choice);
   const nativeProposer = usesNativeProposer(choice);
+  // With `titled`, the section's own title is the h4, so this heading nests one level below it.
+  const ProposerHeading = titled ? "h5" : "h4";
   const extraModels = takesExtraModels(choice);
   const showShinka = resolved === "shinka_evolve" || resolved === "auto";
   const taskLabel = t("submit.v2.optimizer.models.task.label");
@@ -161,15 +158,6 @@ export function ModelsSection({
         { ...proposer, harness: proposer.harness ?? DEFAULT_PROPOSER.harness },
         nativeProposer,
       );
-  const header = proposerHeader(proposer);
-  // An unset harness still sends none, so the server default runs: Pi from SKY-1090 on.
-  const showsDefaultAgent = showsDefaultHarness(proposer, proposerCommand);
-  const defaultAgent = (logoSize: number) => (
-    <>
-      <HarnessLogo harness={DEFAULT_PROPOSER.harness} size={logoSize} />
-      <span>{harnessLabel(DEFAULT_PROPOSER.harness)}</span>
-    </>
-  );
   const picker = harnessPick(proposer, proposerCommand, choice);
   const fitHarness = (config: ModelConfig) =>
     limitingHarness ? keepHarnessEffort(config, limitingHarness) : config;
@@ -191,7 +179,6 @@ export function ModelsSection({
       <ModelRoleRow
         id="v2-task-model"
         role={taskLabel}
-        binding={t("submit.v2.optimizer.models.task.optional")}
         description={t("submit.v2.optimizer.models.task.desc")}
       >
         <ModelChip
@@ -338,29 +325,10 @@ export function ModelsSection({
       )}
 
       {nativeProposer && (
-        <Disclosure
-          id="v2-proposer"
-          label={t("submit.v2.optimizer.proposer.title")}
-          open={proposerOpen}
-          onOpenChange={setProposerOpen}
-          trailing={
-            <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              {fileCommand ? (
-                t("submit.v2.optimizer.proposer.from_file")
-              ) : "harness" in header ? (
-                <>
-                  <HarnessLogo harness={header.harness} size={14} />
-                  {harnessLabel(header.harness)}
-                </>
-              ) : showsDefaultAgent ? (
-                defaultAgent(14)
-              ) : (
-                t(header.labelKey)
-              )}
-            </span>
-          }
-          alwaysShowTrailing
-        >
+        <section aria-labelledby="v2-proposer-title" className="space-y-2">
+          <ProposerHeading id="v2-proposer-title" className="text-sm font-medium">
+            {t("submit.v2.optimizer.proposer.title")}
+          </ProposerHeading>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field
               label={t("submit.v2.optimizer.proposer.harness")}
@@ -442,7 +410,7 @@ export function ModelsSection({
               />
             )}
           </div>
-        </Disclosure>
+        </section>
       )}
 
       {showShinka && (

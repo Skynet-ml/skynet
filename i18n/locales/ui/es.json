@@ -90,7 +90,6 @@
   "submit.v2.optimizer.models.task.desc.guided": "El modelo que responde cada ejemplo. Solo hace falta si tu tarea usa un modelo de IA.",
   "submit.v2.optimizer.models.task.label": "Modelo de tarea",
   "submit.v2.optimizer.models.task.label.guided": "Modelo que hace la tarea",
-  "submit.v2.optimizer.models.task.optional": "opcional",
   "submit.v2.optimizer.models.title": "¿Qué modelos debe usar?",
   "submit.v2.optimizer.needs_setup": "Termina primero los pasos de tarea y entradas; los optimizadores dependen de ellos.",
   "submit.v2.optimizer.needs_setup.guided": "Vuelve, termina los dos primeros pasos y regresa aquí.",

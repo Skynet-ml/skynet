@@ -90,7 +90,6 @@
   "submit.v2.optimizer.models.task.desc.guided": "각 예시에 답하는 모델입니다. 작업에서 AI 모델을 사용할 때만 필요합니다.",
   "submit.v2.optimizer.models.task.label": "작업 모델",
   "submit.v2.optimizer.models.task.label.guided": "작업을 수행하는 모델",
-  "submit.v2.optimizer.models.task.optional": "선택 사항",
   "submit.v2.optimizer.models.title": "어떤 모델을 쓸까요?",
   "submit.v2.optimizer.needs_setup": "먼저 작업 및 입력 단계를 완료하세요. 옵티마이저는 이 단계에 따라 달라집니다.",
   "submit.v2.optimizer.needs_setup.guided": "돌아가서 처음 두 단계를 완료한 뒤 여기로 돌아오세요.",

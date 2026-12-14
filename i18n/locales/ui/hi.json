@@ -90,7 +90,6 @@
   "submit.v2.optimizer.models.task.desc.guided": "हर उदाहरण का उत्तर देने वाला मॉडल। केवल तभी चाहिए जब आपका टास्क AI मॉडल उपयोग करता हो।",
   "submit.v2.optimizer.models.task.label": "टास्क मॉडल",
   "submit.v2.optimizer.models.task.label.guided": "टास्क करने वाला मॉडल",
-  "submit.v2.optimizer.models.task.optional": "वैकल्पिक",
   "submit.v2.optimizer.models.title": "कौन-से मॉडल इस्तेमाल करें?",
   "submit.v2.optimizer.needs_setup": "पहले टास्क और इनपुट चरण पूरे करें। ऑप्टिमाइज़र उन पर निर्भर करते हैं।",
   "submit.v2.optimizer.needs_setup.guided": "वापस जाकर पहले दो चरण पूरे करें, फिर यहाँ लौटें।",

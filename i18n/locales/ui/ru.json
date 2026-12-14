@@ -90,7 +90,6 @@
   "submit.v2.optimizer.models.task.desc.guided": "Модель, которая отвечает на каждый пример. Нужна, только если ваша задача использует модель ИИ.",
   "submit.v2.optimizer.models.task.label": "Модель задачи",
   "submit.v2.optimizer.models.task.label.guided": "Модель, которая выполняет задачу",
-  "submit.v2.optimizer.models.task.optional": "необязательно",
   "submit.v2.optimizer.models.title": "Какие модели использовать?",
   "submit.v2.optimizer.needs_setup": "Сначала завершите шаги «Задача» и «Входные данные»; от них зависят оптимизаторы.",
   "submit.v2.optimizer.needs_setup.guided": "Вернитесь, завершите первые два шага и затем вернитесь сюда.",

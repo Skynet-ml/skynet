@@ -90,7 +90,6 @@
   "submit.v2.optimizer.models.task.desc.guided": "Das Modell, das jedes Beispiel beantwortet. Nur nötig, wenn Ihre Aufgabe ein KI-Modell nutzt.",
   "submit.v2.optimizer.models.task.label": "Aufgabenmodell",
   "submit.v2.optimizer.models.task.label.guided": "Modell, das die Aufgabe erledigt",
-  "submit.v2.optimizer.models.task.optional": "optional",
   "submit.v2.optimizer.models.title": "Welche Modelle soll es nutzen?",
   "submit.v2.optimizer.needs_setup": "Schließen Sie zuerst die Schritte Aufgabe und Eingaben ab; die Optimierer hängen davon ab.",
   "submit.v2.optimizer.needs_setup.guided": "Gehen Sie zurück, schließen Sie die ersten beiden Schritte ab und kommen Sie dann hierher zurück.",

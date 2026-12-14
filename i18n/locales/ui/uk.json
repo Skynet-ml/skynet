@@ -90,7 +90,6 @@
   "submit.v2.optimizer.models.task.desc.guided": "Модель, що відповідає на кожен приклад. Потрібна, лише якщо ваше завдання використовує модель ШІ.",
   "submit.v2.optimizer.models.task.label": "Модель завдання",
   "submit.v2.optimizer.models.task.label.guided": "Модель, що виконує завдання",
-  "submit.v2.optimizer.models.task.optional": "необов'язково",
   "submit.v2.optimizer.models.title": "Які моделі використовувати?",
   "submit.v2.optimizer.needs_setup": "Спочатку завершіть кроки «Завдання» та «Вхідні дані»; від них залежать оптимізатори.",
   "submit.v2.optimizer.needs_setup.guided": "Поверніться, завершіть перші два кроки, а потім поверніться сюди.",
