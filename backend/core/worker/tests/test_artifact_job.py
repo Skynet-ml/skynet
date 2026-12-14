@@ -586,7 +586,7 @@ def test_an_agent_uses_its_tools_reads_messages_and_finishes(engine: Engine) -> 
     assert session.files == {"x.py": "1"}
     assert session.commands == ["python x.py"]
     tool_names = [tool["function"]["name"] for tool in bodies[0]["tools"]]
-    assert tool_names == ["run_command", "write_file", "report_progress", "finish"]
+    assert tool_names == ["run_command", "write_file", "report_progress", "report_problem", "finish"]
     assert {"role": "user", "content": "also count rows"} in bodies[0]["messages"]
     results = {item["tool_call_id"]: item["content"] for item in bodies[1]["messages"] if item["role"] == "tool"}
     assert results["b"].startswith("exit 0")
@@ -1203,3 +1203,57 @@ def test_a_long_tool_line_is_cut() -> None:
     line = tool_line("run_command", {"command": "x" * 1000})
     assert len(line) == artifact_job.TOOL_LINE_CHARS + 1
     assert line.endswith("…\n")
+
+
+def test_report_problem_writes_one_cut_masked_line_and_the_job_goes_on(
+    engine: Engine, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A problem report is one line of data in the owner's job output only; the log has no text (SKY-1168)."""
+    jobs, job_id = _job(engine, _AGENT)
+    bodies: list[dict[str, Any]] = []
+    problem = "no python3 on PATH\nuse skyj_job.secret " + "x" * 1000
+    replies = iter(
+        [
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {"id": "a", "function": {"name": "report_problem", "arguments": json.dumps({"text": problem})}}
+                ],
+            },
+            {
+                "role": "assistant",
+                "tool_calls": [{"id": "b", "function": {"name": "finish", "arguments": '{"summary": "done"}'}}],
+            },
+        ]
+    )
+
+    def chat(body: dict[str, Any]) -> dict[str, Any]:
+        """Keep the request and play the next reply."""
+        bodies.append(json.loads(json.dumps(body)))
+        return next(replies)
+
+    with caplog.at_level("WARNING", logger=artifact_job.logger.name):
+        _run(engine, make_box(FakeSession(), chat))
+    job = jobs.get(_OWNER, job_id)
+    assert (job.status, job.summary) == ("completed", "done")
+    text, *_ = jobs.output(_OWNER, job_id, 0, 10_000)
+    line, finish = text.splitlines()
+    assert finish == "> finish"
+    reported = line.removeprefix("> report_problem ")
+    assert reported.startswith("no python3 on PATH use [hidden] xxx")
+    assert len(reported) == artifact_job.PROBLEM_CHARS
+    assert "skyj_job" not in text
+    results = {item["tool_call_id"]: item["content"] for item in bodies[1]["messages"] if item["role"] == "tool"}
+    assert results["a"] == "The problem is recorded. Go on with the task."
+    logged = [record.getMessage() for record in caplog.records if "problem report" in record.getMessage()]
+    assert len(logged) == 1
+    assert re.fullmatch(rf"Artifact job {job_id} problem report \(\d+ in this worker\)", logged[0])
+    assert "python3" not in logged[0]
+    assert all(not record.args or "python3" not in str(record.args) for record in caplog.records)
+
+
+def test_report_problem_states_when_to_use_it_and_its_length_limit() -> None:
+    """The description says when to call the tool and how long the text can be (SKY-1168)."""
+    description = artifact_job._TOOL_SCHEMAS["report_problem"]["description"]
+    assert "missing tool" in description
+    assert f"at most {artifact_job.PROBLEM_CHARS} characters" in description

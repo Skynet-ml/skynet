@@ -23,6 +23,7 @@ again. A worker that shuts down ends its own jobs and closes their boxes.
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import math
@@ -67,6 +68,7 @@ AGENT_MAX_STEPS = 50
 AGENT_MAX_TOKENS = 4000
 AGENT_COMMAND_SECONDS = 600.0
 TOOL_RESULT_CHARS = 8000
+PROBLEM_CHARS = 500
 SUMMARY_TAIL_CHARS = 1000
 # A progress bar redraws with "\r" and no "\n"; past this size the open line is written as output.
 OPEN_LINE_CHARS = 4096
@@ -80,6 +82,8 @@ CAP_ERRORS: tuple[type[BaseException], ...] = (BudgetReached, BudgetInsufficient
 # The jobs that run in this process, so a worker shutdown can end them and close their boxes.
 _RUNNING: dict[str, Monitor] = {}
 _RUNNING_LOCK = threading.Lock()
+# Counts the agents' problem reports in this process; each log line carries the count (SKY-1168).
+_PROBLEM_REPORTS = itertools.count(1)
 
 AGENT_SYSTEM = (
     "You run as a background job of a Skynet artifact, in a Linux sandbox. "
@@ -88,7 +92,8 @@ AGENT_SYSTEM = (
     "as a Bearer header to the artifact bridge routes to read or write the artifact's data and storage, "
     "or to call a model. When the task is done, call ``finish`` with a short summary. "
     "The last message of each turn gives your step number, the step limit and the seconds left: "
-    "call ``finish`` before either runs out."
+    "call ``finish`` before either runs out. When a missing tool, a path, a limit or the task's "
+    "instructions keep you from the task, call ``report_problem`` once and go on."
 )
 
 TOOL_LINE_CHARS = 200
@@ -138,6 +143,15 @@ _TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             },
             "required": ["text"],
         },
+    },
+    "report_problem": {
+        "description": (
+            "Record a problem with this job's tools or setup in the job's log, such as a missing tool, "
+            "a wrong path, a timeout that is too short or an unclear instruction. Use it once for each "
+            f"problem, then go on with the task. The text is at most {PROBLEM_CHARS} characters; "
+            "the rest is cut."
+        ),
+        "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
     },
     "finish": {
         "description": "End the job with a short summary of the result.",
@@ -428,9 +442,16 @@ def _tool_call(
     Returns:
         The tool result for the model.
     """
-    allowed = set(record.request.get("tools") or ()) | {"report_progress"}
+    allowed = set(record.request.get("tools") or ()) | {"report_progress", "report_problem"}
     if name not in allowed:
         return f"The tool {name} is not available."
+    if name == "report_problem":
+        # The text is data from the model: one masked line in the owner's job output only.
+        # The operator log gets the job and the count, never the text.
+        text = _SECRET.sub("[hidden]", " ".join(str(args.get("text") or "").split()))[:PROBLEM_CHARS]
+        jobs.append_output(record.id, f"> report_problem {text}\n")
+        logger.warning("Artifact job %s problem report (%d in this worker)", record.id, next(_PROBLEM_REPORTS))
+        return "The problem is recorded. Go on with the task."
     if name == "report_progress":
         done, total = (
             args.get(key) if isinstance(args.get(key), int) and not isinstance(args.get(key), bool) else None
@@ -482,7 +503,7 @@ def _run_agent(
     """
     assert box.chat is not None
     request = record.request
-    names = [*(request.get("tools") or ()), "report_progress", "finish"]
+    names = [*(request.get("tools") or ()), "report_progress", "report_problem", "finish"]
     tools = [{"type": "function", "function": {"name": name, **_TOOL_SCHEMAS[name]}} for name in names]
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": AGENT_SYSTEM},
@@ -530,7 +551,9 @@ def _run_agent(
                 result = "The tool arguments are not a valid JSON object. Send the call again with valid arguments."
                 messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": result})
                 continue
-            jobs.append_output(record.id, tool_line(name, args))
+            if name != "report_problem":
+                # ``report_problem`` writes its own line, with more of its text than a tool line holds.
+                jobs.append_output(record.id, tool_line(name, args))
             if name == "finish":
                 return "completed", None, str(args.get("summary") or content)
             result = _tool_call(jobs, record, box, name, args, deadline - clock())
