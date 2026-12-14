@@ -1,6 +1,6 @@
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pickBackendAuthSecret, readSecretsFile } from "./secrets-file.ts";
@@ -27,8 +27,8 @@ test("the env AUTH_SECRET is the last fallback", () => {
 });
 
 test("no file, a missing file and an unreadable file fall back to the env", () => {
-  const unreadable = secretsFile(JSON.stringify({ BACKEND_AUTH_SECRET: "file" }));
-  chmodSync(unreadable, 0o000);
+  // A folder, not a 0000 file: CI runs as root, and root reads a 0000 file.
+  const unreadable = mkdtempSync(join(tmpdir(), "secrets-file-dir-"));
   for (const path of [undefined, join(tmpdir(), "no-such-dir-sky-1182", "stack-secrets.json"), unreadable]) {
     const file = readSecretsFile(path);
     assert.deepEqual(file, {});
@@ -62,11 +62,13 @@ test("a damaged file logs no part of a secret", () => {
   }
 });
 
-test("an unreadable file logs only its errno code", () => {
+test("a missing or unreadable file logs only its errno code", () => {
   const logged = mock.method(console, "error", () => {});
   try {
     readSecretsFile(join(tmpdir(), "no-such-dir-sky-1182", "stack-secrets.json"));
+    readSecretsFile(mkdtempSync(join(tmpdir(), "secrets-file-dir-")));
     assert.match(String(logged.mock.calls[0]?.arguments[0]), /cannot be read: ENOENT$/);
+    assert.match(String(logged.mock.calls[1]?.arguments[0]), /cannot be read: EISDIR$/);
   } finally {
     logged.mock.restore();
   }
