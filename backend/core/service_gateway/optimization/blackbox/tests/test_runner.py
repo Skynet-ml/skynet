@@ -2461,6 +2461,54 @@ def test_a_login_box_entry_keeps_the_login_home_and_gets_its_bin_last(
     assert env["PATH"] == path
 
 
+@pytest.mark.usefixtures("no_tracing_block")
+@pytest.mark.parametrize(
+    "login_env",
+    [{"CLAUDE_CODE_OAUTH_TOKEN": "fake-login-token"}, {}],
+    ids=["claude", "codex"],
+)
+def test_a_cli_task_model_entry_keeps_its_login_under_the_user_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, login_env: dict[str, str]
+) -> None:
+    """Give a switched candidate entry the login HOME, the login CLI on PATH and the Claude token (SKY-1218).
+
+    Claude Code reads its token from the env, and Codex reads its file login
+    under HOME, so both need the box env that the broker sets on a login box.
+
+    Args:
+        tmp_path: Pytest's temporary folder, the candidate tree.
+        monkeypatch: Pytest monkeypatch.
+        login_env: The login env of the run's CLI login copy.
+    """
+    passwd = tmp_path / "passwd"
+    passwd.write_text(f"box:x:{os.getuid()}:7::/home/box:/bin/sh\n")
+    monkeypatch.setattr(runner, "_PASSWD_FILE", str(passwd))
+    monkeypatch.setattr(runner.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(runner, "_has_capabilities", lambda: True)
+    monkeypatch.setattr(runner, "_block_privilege_gain", lambda: None)
+    monkeypatch.chdir(tmp_path)
+    for name, value in {
+        "HOME": "/home/user",
+        "PATH": "/root/bin",
+        runner.ENV_ENTRY_PATH: "/image/bin:/usr/bin",
+        runner.ENV_LOGIN_HOME: "/home/user",
+        **login_env,
+    }.items():
+        monkeypatch.setenv(name, value)
+    started: list[tuple[dict[str, str], dict[str, Any]]] = []
+    monkeypatch.setattr(
+        runner, "_run_entry", lambda entry, timeout, env, switch, run_dir, *_: started.append((env, switch))
+    )
+
+    runner.run_candidate({"entry": "x.py:f", "input": None, "timeout": 1}, tmp_path)
+
+    [(env, switch)] = started
+    assert switch["user"] == os.getuid()
+    assert env["HOME"] == "/home/user"
+    assert env["PATH"] == "/image/bin:/usr/bin:/home/user/.local/bin"
+    assert env.get("CLAUDE_CODE_OAUTH_TOKEN") == login_env.get("CLAUDE_CODE_OAUTH_TOKEN")
+
+
 def test_the_entry_does_not_start_when_no_new_privs_cannot_be_set(tmp_path: Path) -> None:
     """A root supervisor that cannot set no_new_privs refuses the run and never starts the entry.
 
