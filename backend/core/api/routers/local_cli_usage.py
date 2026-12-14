@@ -131,7 +131,8 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             user: The signed-in local user.
 
         Returns:
-            ``{status}`` from :func:`login_state`.
+            ``{status}`` from :func:`login_state`. A signed-in Claude Code login
+            also has ``expires_at``.
         """
         del user
         return login_state(cli, settings)
