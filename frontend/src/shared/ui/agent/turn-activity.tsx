@@ -319,6 +319,8 @@ export function TurnActivity({
   // Between a wizard screen's turns the panel keeps the block live after the
   // turn ended (its measured duration is in). The time holds still there: if it
   // counted the wait, it would drop back when the next turn joins the block.
+  // A stopped or failed turn has no measured duration, so its time counts on
+  // while the wizard still holds a move (a known gap of SKY-1206).
   const held = streaming && durationMs != null;
   const workedMs = blockWorkMs(
     earlier,
