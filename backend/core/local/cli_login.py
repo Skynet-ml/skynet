@@ -13,6 +13,11 @@ answer to ``authenticate`` ends that sign-in.
 
 Sign-out runs ``claude auth logout``, ``codex logout``, or the ACP ``logout``
 method of ``agy acp`` (agy advertises it as ``agentCapabilities.auth.logout``).
+
+When the Mac app runs its boxes as Apple container VMs and the CLI is
+installed in its own login folder, sign-in and sign-out run in a helper VM on
+that folder instead, and never touch the host CLI's login
+(``cli_login_folders``, SKY-1215).
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ import time
 from typing import Any
 
 from ..config import Settings
+from . import cli_login_folders
 from .cli_catalog import CliProvider
 from .cli_probe import cli_binary, cli_env
 from .cli_quota import clear_quota_cache
@@ -197,8 +203,11 @@ def start_cli_login(cli: CliProvider, settings: Settings, *, url_wait: float = _
         is the time until Skynet stops this sign-in, or ``None`` on ``error``.
         A second call while the first sign-in runs gets that sign-in's time
         left, so the app never waits past the real stop. A sign-in that agy
-        refused does not run: the next call starts a new one.
+        refused does not run: the next call starts a new one. In helper VM
+        mode the answer also has ``user_code``; see ``cli_login_folders.start_login``.
     """
+    if cli_login_folders.uses_login_folder(cli, settings):
+        return cli_login_folders.start_login(cli, settings, url_wait=url_wait)
     if cli not in LOGIN_ARGS:
         return {"status": "error", "url": None, "seconds_left": None}
     with _lock:
@@ -315,6 +324,8 @@ def sign_out_cli(cli: CliProvider, settings: Settings) -> dict[str, str]:
     Returns:
         ``{status}``: ``signed_out`` when the CLI confirms it, else ``error``.
     """
+    if cli_login_folders.uses_login_folder(cli, settings):
+        return cli_login_folders.sign_out(cli, settings)
     if cli not in LOGOUT_ARGS:
         return {"status": "error"}
     with _lock:
