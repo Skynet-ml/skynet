@@ -16,20 +16,6 @@ const MORPH_MS = 250;
 const MORPH_FOR_MS = 10_000;
 const MAX_GLYPHS = 2;
 
-/**
- * Say whether every character of `text`, in uppercase, has a morph letter.
- *
- * Args:
- *   text: The phrase to draw.
- *
- * Returns:
- *   True when MorphPhrase can draw the phrase.
- */
-export function canMorphPhrase(text: string): boolean {
-  const upper = text.toUpperCase().replaceAll("’", "'");
-  return upper.trim() !== "" && [...upper].every((c) => c === " " || Object.hasOwn(ALPHABET, c));
-}
-
 /** Lay the phrase out left to right; return its letters at their offsets and the total width. */
 function layout(text: string): { letters: LetterDef[]; width: number } {
   const letters: LetterDef[] = [];
@@ -49,7 +35,7 @@ function layout(text: string): { letters: LetterDef[]; width: number } {
 /**
  * Draw `text` in the wordmark letters at `height` px and morph 2 or 3 letters every
  * 250 ms for the first 10 seconds, then show the default letters. With reduced motion
- * the letters stay still. Check `canMorphPhrase(text)` before you use it.
+ * the letters stay still. Check `canMorphPhrase(text, locale)` before you use it.
  *
  * Args:
  *   text: The phrase; its case does not matter.

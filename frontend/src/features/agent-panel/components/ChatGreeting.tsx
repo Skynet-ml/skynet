@@ -1,7 +1,9 @@
 "use client";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { canMorphPhrase, MorphPhrase } from "@/shared/ui/morph-phrase";
+import { getActiveLocale } from "@/shared/lib/runtime-locale";
+import { MorphPhrase } from "@/shared/ui/morph-phrase";
+import { canMorphPhrase } from "@/shared/ui/wordmark-alphabet";
 
 /** Return the first word of a display name, or "" when there is no usable name. */
 function firstName(name: string | null | undefined): string {
@@ -33,7 +35,7 @@ export function ChatGreeting({ name }: { name: string | null | undefined }) {
       >
         {text}
       </p>
-      {canMorphPhrase(question) ? (
+      {canMorphPhrase(question, getActiveLocale()) ? (
         <MorphPhrase text={question} height={30} className="mt-4 text-foreground" />
       ) : (
         <p

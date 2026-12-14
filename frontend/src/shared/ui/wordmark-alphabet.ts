@@ -713,3 +713,21 @@ export const KERNING: Record<string, number> = {
   PA: -6, RT: -2, TA: -17, TO: -4, VA: -13, WA: -9, YA: -8,
   SK: -1, YN: 1,
 };
+
+/**
+ * Say whether the morph letters can draw `text` for `locale`. The letters are
+ * Latin capitals for English text, so every other language uses plain text,
+ * also when its phrase has only Latin letters.
+ *
+ * Args:
+ *   text: The phrase to draw.
+ *   locale: The active UI locale, for example "en" or "en-GB".
+ *
+ * Returns:
+ *   True when MorphPhrase can draw the phrase.
+ */
+export function canMorphPhrase(text: string, locale: string): boolean {
+  if (locale !== "en" && !locale.startsWith("en-")) return false;
+  const upper = text.toUpperCase().replaceAll("’", "'");
+  return upper.trim() !== "" && [...upper].every((c) => c === " " || Object.hasOwn(ALPHABET, c));
+}
