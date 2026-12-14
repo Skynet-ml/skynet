@@ -32,6 +32,7 @@ from core.service_gateway.optimization.blackbox.autoresearch import AutoResearch
 from core.service_gateway.optimization.blackbox.protocol import (
     EngineContext,
     EvalServer,
+    FileTooLargeError,
     RepoSeed,
     Result,
     Task,
@@ -533,10 +534,10 @@ def test_a_round_that_changes_only_the_notebook_spends_no_budget_and_ends_the_ru
     assert (result.best_candidate, result.total_evals, result.metadata["rounds"]) == (seed, 2, 1)
 
 
-def test_a_failed_harness_step_leaves_no_version_and_ends_the_run_without_an_error(
+def test_a_failed_harness_step_fails_the_run_and_does_not_count_as_a_finished_round(
     owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
 ) -> None:
-    """A step that fails gives back the parent, so the round's version is the seed: nothing is swept again.
+    """A step that fails gives an errored round outcome, so the run fails as for a failed CLI session (SKY-1170).
 
     Args:
         owner: Alice and her budget generation.
@@ -546,11 +547,81 @@ def test_a_failed_harness_step_leaves_no_version_and_ends_the_run_without_an_err
         tmp_path: Pytest's temporary folder.
     """
     loop, _ = _loop(owner, engine, step_log, trees, tmp_path)
-    seed = _tree(trees, "a.py", "a")
 
-    result = _run(loop, _Agent("printf x >> a.py; exit 1"), seed)
+    with pytest.raises(native_engines.ProposerFailedError, match=r"round1 failed.*harness step failed"):
+        _run(loop, _Agent("printf x >> a.py; exit 1"), _tree(trees, "a.py", "a"))
 
-    assert (result.best_candidate, result.total_evals, result.metadata["rounds"]) == (seed, 2, 1)
+
+def test_the_brief_states_the_notebook_size_limit_as_a_number() -> None:
+    """The brief names the notebook limit from the constant next to the sentence that calls it the only memory."""
+    engine = ar_mod._WorkerAutoResearch.__new__(ar_mod._WorkerAutoResearch)
+    engine.example_ids = ["a", "b"]
+
+    brief = engine._brief()
+
+    assert "only memory that survives between rounds" in brief
+    assert f"It holds at most {native_engines.MAX_CANDIDATE_BYTES:,} bytes" in brief
+
+
+def test_an_oversize_notebook_comes_back_cut_with_a_marker_that_states_the_limit(
+    owner: tuple[User, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A notebook above the limit keeps its start and ends with a marker, so the next round still has its notes.
+
+    Args:
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(native_engines, "MAX_CANDIDATE_BYTES", 200)
+    agent = _Agent(
+        f"printf %s {{x}} >> a.py && printf 'start of notes' >> {_LAB}/notebook.md "
+        f"&& head -c 400 /dev/zero | tr '\\0' n >> {_LAB}/notebook.md"
+    )
+    loop, _ = _loop(owner, engine, step_log, trees, tmp_path)
+
+    _run(loop, agent, _tree(trees, "a.py", "a"), stop_at_score=3.0)
+
+    notebook = next(tmp_path.rglob("lab/notebook.md")).read_bytes()
+    assert notebook.startswith(b"# Research notebook")
+    assert b"start of notesnnn" in notebook
+    assert notebook.endswith(b"[The engine cut this notebook at its limit of 200 bytes. Keep it shorter.]\n")
+    assert len(notebook) <= 200
+
+
+def test_a_notebook_too_large_to_load_keeps_only_the_marker() -> None:
+    """A notebook above the read ceiling does not load, so the round gets back only the marker."""
+    reads: list[int] = []
+
+    def read_file(tree: str, path: str, max_bytes: int) -> bytes:
+        """Refuse every read as too large.
+
+        Args:
+            tree: The tree.
+            path: The file path.
+            max_bytes: The read cap.
+
+        Returns:
+            Nothing; it always raises.
+
+        Raises:
+            FileTooLargeError: Always.
+        """
+        reads.append(max_bytes)
+        raise FileTooLargeError(path, 10_000, max_bytes)
+
+    cut = ar_mod._cut_notebook(read_file, "tree", "notebook.md", 1_000)
+
+    assert cut == b"\n\n[The engine cut this notebook at its limit of 1,000 bytes. Keep it shorter.]\n"
+    assert reads == [ar_mod._NOTEBOOK_READ_CEILING_FACTOR * 1_000]
 
 
 def test_a_budget_that_cannot_score_a_version_stops_before_the_harness_step(

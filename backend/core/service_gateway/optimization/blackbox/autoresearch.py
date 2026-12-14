@@ -55,6 +55,9 @@ from .upstream import AUTORESEARCH_SOURCE
 _REPO_LAB = ".autoresearch"
 # The lab files that a repository run's session gets: the archive and the frontier hold tree ids, not code.
 _REPO_LAB_FILES = ("TASK.md", "BRIEF.md", "STATE.md", "notebook.md")
+# An oversize notebook up to this many times the limit loads once more to be cut, so a huge one cannot fill the
+# worker's memory; a larger one keeps only the marker.
+_NOTEBOOK_READ_CEILING_FACTOR = 4
 
 logger = logging.getLogger(__name__)
 
@@ -364,7 +367,8 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
             "- `STATE.md` is rewritten before every round: the leaderboard, the failure dossier, this round's "
             "**directive** and the evaluations left.\n"
             f"- `{_REPO_LAB}/notebook.md` is yours and is the only memory that survives between rounds. Later "
-            "rounds, possibly a different session of you, depend on it.\n\n"
+            "rounds, possibly a different session of you, depend on it. It holds at most "
+            f"{native_engines.MAX_CANDIDATE_BYTES:,} bytes; the engine cuts a longer notebook at that limit.\n\n"
             "## Evaluating\n\n"
             f"- You cannot run the evaluator. When the session ends, the engine removes `{_REPO_LAB}/` and gives "
             f"the repository files you leave a full evaluation, which costs {full}. They are this round's "
@@ -476,8 +480,8 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
 
         The step starts on the parent's setup base, so the ``[proposer] setup`` output is there in every round. The
         engine scores the version that the step leaves, without the lab, as the round's version. A failed step
-        gives back the parent: it was swept before, the round spends no evaluation, and the native stop rule ends
-        the run without an error. The round's cost is the step's committed model spend.
+        gives an errored outcome, so the native loop fails the run as it does for a failed CLI session (SKY-1170).
+        The round's cost is the step's committed model spend.
 
         Args:
             server: The upstream server adapter, with the engine's recording wrappers.
@@ -505,8 +509,17 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
         version, last = ctx.propose_in_lab(
             task.decode("utf-8", errors="replace"), parent, _REPO_LAB, files, session=session
         )
-        if last is not None:
-            self._pull_notebook(last)
+        if last is None:
+            # ``propose_in_lab`` gives ``(parent, None)`` for a failed step and for a refused or lost version alike.
+            return native_engines.ProposerOutcome(
+                session_id=name,
+                cost_usd=ctx.propose_cost_usd(session),
+                is_error=True,
+                text="The harness step failed or left a version that the engine could not keep; the run log names why.",
+                budget_exhausted=False,
+                killed=False,
+            )
+        self._pull_notebook(last)
         # A version that was scored before gets no second sweep, so the round spends nothing and the run stops.
         exhausted = version not in self._swept and not self._sweep(server, version)
         return native_engines.ProposerOutcome(
@@ -584,16 +597,39 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
             tree: The tree after the session.
         """
         assert self._ctx.read_file is not None
+        path = f"{_REPO_LAB}/notebook.md"
+        limit = native_engines.MAX_CANDIDATE_BYTES
         try:
-            content = self._ctx.read_file(tree, f"{_REPO_LAB}/notebook.md", native_engines.MAX_CANDIDATE_BYTES)
+            content = self._ctx.read_file(tree, path, limit)
         except FileTooLargeError:
-            content = None
+            content = _cut_notebook(self._ctx.read_file, tree, path, limit)
         notebook = self.work_dir / "notebook.md"
         if content is None:
-            # A deleted or oversize notebook must not come back from an earlier round.
+            # A deleted notebook must not come back from an earlier round.
             notebook.unlink(missing_ok=True)
         else:
             notebook.write_bytes(content)
+
+
+def _cut_notebook(read_file: Callable[..., bytes | None], tree: str, path: str, limit: int) -> bytes:
+    """Return the start of an oversize notebook, cut to ``limit`` bytes with a marker that states the limit.
+
+    Args:
+        read_file: The engine context's capped tree read.
+        tree: The tree after the session.
+        path: The notebook's path in the tree.
+        limit: The notebook size limit in bytes.
+
+    Returns:
+        The cut notebook. Only the marker when the notebook is too large to load.
+    """
+    marker = f"\n\n[The engine cut this notebook at its limit of {limit:,} bytes. Keep it shorter.]\n".encode()
+    try:
+        content = read_file(tree, path, _NOTEBOOK_READ_CEILING_FACTOR * limit) or b""
+    except FileTooLargeError:
+        content = b""
+    head = content[: limit - len(marker)].decode("utf-8", errors="ignore").encode("utf-8")
+    return head + marker
 
 
 class AutoResearchEngine:
