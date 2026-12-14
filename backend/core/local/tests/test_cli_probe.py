@@ -57,6 +57,8 @@ DROPPED_LITERALS = (
     "OPENROUTER_API_KEY",
     "SKYNET_RANDOM_JUNK_7F3A",
     "FACTORY_EXTRA_CA_CERTS",
+    # A host token would sign claude in without the claude.ai login that the probe checks (SKY-1218).
+    "CLAUDE_CODE_OAUTH_TOKEN",
 )
 # The allow-list, written out, so a change to it fails here.
 KEPT_LITERALS = (
@@ -69,7 +71,6 @@ KEPT_LITERALS = (
     "LANG",
     "TERM",
     "TZ",
-    "CLAUDE_CODE_OAUTH_TOKEN",
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "HTTP_PROXY",
@@ -430,7 +431,8 @@ def test_cli_env_is_exactly_the_allow_list(monkeypatch: pytest.MonkeyPatch) -> N
         monkeypatch.setenv(key, "fixture-not-a-key")
     env = cli_env()
     assert set(env) == set(KEPT_LITERALS)
-    assert env["CLAUDE_CODE_OAUTH_TOKEN"] == "kept-CLAUDE_CODE_OAUTH_TOKEN"
+    assert env["CLAUDE_CONFIG_DIR"] == "kept-CLAUDE_CONFIG_DIR"
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in env
 
 
 def test_probe_results_are_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

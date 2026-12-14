@@ -10,7 +10,9 @@ from pydantic import ValidationError
 
 from core.models import blackbox as blackbox_models
 from core.models.blackbox import (
+    CLAUDE_CODE_LOCAL_ONLY,
     TARGET_RETIRED,
+    BlackboxProposer,
     BlackboxRepoSecret,
     BlackboxRepoSource,
     BlackboxRunRequest,
@@ -638,3 +640,39 @@ def test_stored_plan_shares_are_ignored() -> None:
     )
 
     assert "plan_shares" not in request.model_dump(by_alias=True)
+
+
+@pytest.mark.parametrize("local_mode", [True, False], ids=["mac-app", "cloud"])
+def test_claude_code_proposer_runs_only_in_the_mac_app(monkeypatch: pytest.MonkeyPatch, local_mode: bool) -> None:
+    """Accept Claude Code as the proposer in local mode, and refuse it in the cloud (SKY-1218).
+
+    Only the Mac app has the user's Claude sign-in in a login folder.
+
+    Args:
+        monkeypatch: Pytest fixture for the server mode.
+        local_mode: Whether the server runs as the Mac app.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", local_mode)
+    proposer = {"proposer": {"harness": "claude_code"}}
+
+    if local_mode:
+        assert BlackboxRunRequest.model_validate(_payload(**proposer)).proposer.harness == "claude_code"
+        return
+    with pytest.raises(ValidationError, match="runs only in the Mac app") as refused:
+        BlackboxRunRequest.model_validate(_payload(**proposer))
+    assert f"Value error, {CLAUDE_CODE_LOCAL_ONLY}" in [error["msg"] for error in refused.value.errors()]
+
+
+@pytest.mark.parametrize("local_mode", [True, False], ids=["mac-app", "cloud"])
+def test_claude_code_stays_out_of_the_cloud_harness_list(monkeypatch: pytest.MonkeyPatch, local_mode: bool) -> None:
+    """Keep Claude Code out of the harness list that the web wizard offers, in both modes.
+
+    Args:
+        monkeypatch: Pytest fixture for the server mode.
+        local_mode: Whether the server runs as the Mac app.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", local_mode)
+
+    assert "claude_code" not in blackbox_models.BLACKBOX_HARNESSES
+    with pytest.raises(ValidationError, match="Unknown proposer harness 'claude-code'"):
+        BlackboxProposer(harness="claude-code")

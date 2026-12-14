@@ -103,7 +103,6 @@ _PROTECTED_ENV = {
     "OPENAI_API_KEY": "",
     "ANTHROPIC_API_KEY": "",
     "ANTHROPIC_TOKEN": "",
-    "CLAUDE_CODE_OAUTH_TOKEN": "",
     "OPENROUTER_API_KEY": "",
     "GLM_API_KEY": "",
     "ZAI_API_KEY": "",

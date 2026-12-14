@@ -146,3 +146,12 @@ def test_hermes_launch_reads_the_harness_folder_and_keeps_the_key_out_of_its_fil
 
     assert reads_harness_dir(SPEC)
     assert all(_GATEWAY.api_key not in text for text in launch.files.values())
+
+
+def test_protected_env_blanks_the_provider_keys_and_names_no_claude_code_token() -> None:
+    """Blank the provider keys that Hermes reads, and name no Claude Code token (SKY-1218).
+
+    No sandbox env carries a Claude Code token: the Mac app signs Claude Code in only from the login folder.
+    """
+    assert {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN"} <= set(SPEC.protected_env)
+    assert not any(name.startswith("CLAUDE_CODE") for name in SPEC.protected_env)

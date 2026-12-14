@@ -50,8 +50,9 @@ BLACKBOX_TARGET_AGENT = "agent"
 BLACKBOX_TARGET_REPO = "repo"
 BLACKBOX_HARNESS_PI = "pi"
 BLACKBOX_HARNESS_CODEX = "codex"
-# Claude Code is closed source, so Skynet neither ships nor runs it. Stored
-# runs may still name it; new requests that do are rejected.
+# Claude Code is closed source, so Skynet does not ship it. Only the Mac app
+# runs it, with the user's own Claude sign-in from the login folder (SKY-1218).
+# It stays out of ``BLACKBOX_HARNESSES``: the web wizard does not offer it.
 BLACKBOX_HARNESS_CLAUDE_CODE = "claude_code"
 BLACKBOX_HARNESS_OPENCODE = "opencode"
 BLACKBOX_HARNESS_OPENCODE_V2 = "opencode_v2"
@@ -121,7 +122,10 @@ RETIRED_ENGINES = frozenset({"meta_harness", "autosaddler"})
 ENGINE_RETIRED = (
     "The Meta-Harness and AutoSaddler engines are removed. Choose GEPA, Best-of-N, AutoResearch, ShinkaEvolve or Auto."
 )
-CLAUDE_CODE_RETIRED = "Claude Code is no longer available as an agent harness. Choose another one, such as codex."
+CLAUDE_CODE_LOCAL_ONLY = (
+    "Claude Code is no longer available as a cloud agent harness. It runs only in the Mac app, with your Claude "
+    "subscription. Choose another harness, such as codex."
+)
 # Every run optimizes a repository (SKY-834). A stored text or agent run still
 # loads for its history, but nothing starts or resumes it.
 TARGET_RETIRED = (
@@ -683,6 +687,16 @@ class BlackboxRepoSource(BaseModel):
         return self
 
 
+def _ensure_claude_code_is_local() -> None:
+    """Refuse Claude Code outside the Mac app, the only place with the user's Claude sign-in.
+
+    Raises:
+        ValueError: When the server does not run in local mode.
+    """
+    if not settings.local_mode:
+        raise ValueError(CLAUDE_CODE_LOCAL_ONLY)
+
+
 # What the versions under optimization drive. A run request takes only
 # ``repo`` (SKY-834). ``text`` and ``agent`` stay in the type so stored runs
 # still load for their history; an ``agent`` target is also how a proposer
@@ -711,9 +725,10 @@ class BlackboxTarget(BaseModel):
             The validated target instance.
 
         Raises:
-            ValueError: When an agent target names no model or an unknown or
-                retired harness, a custom harness has no run command, or the
-                repository and target kind disagree.
+            ValueError: When an agent target names no model or an unknown
+                harness, names Claude Code outside the Mac app, a custom
+                harness has no run command, or the repository and target
+                kind disagree.
         """
         if (self.kind == BLACKBOX_TARGET_REPO) != (self.repo is not None):
             raise ValueError("A repository target needs a repo, and only a repository target takes one.")
@@ -722,8 +737,8 @@ class BlackboxTarget(BaseModel):
         if not (self.model or "").strip():
             raise ValueError("An agent target needs a model.")
         if self.harness == BLACKBOX_HARNESS_CLAUDE_CODE:
-            raise ValueError(CLAUDE_CODE_RETIRED)
-        if self.harness not in BLACKBOX_HARNESSES:
+            _ensure_claude_code_is_local()
+        elif self.harness not in BLACKBOX_HARNESSES:
             raise ValueError(f"Unknown harness '{self.harness}'. Known harnesses: {', '.join(BLACKBOX_HARNESSES)}.")
         if self.harness == BLACKBOX_HARNESS_CUSTOM and not (self.run_command or "").strip():
             raise ValueError("A custom harness needs a run_command.")
@@ -784,12 +799,12 @@ class BlackboxProposer(BaseModel):
             The validated proposer instance.
 
         Raises:
-            ValueError: When the harness is unknown or retired, or a custom
-                harness has no run command.
+            ValueError: When the harness is unknown, Claude Code runs outside
+                the Mac app, or a custom harness has no run command.
         """
         if self.harness == BLACKBOX_HARNESS_CLAUDE_CODE:
-            raise ValueError(CLAUDE_CODE_RETIRED)
-        if self.harness not in BLACKBOX_HARNESSES:
+            _ensure_claude_code_is_local()
+        elif self.harness not in BLACKBOX_HARNESSES:
             raise ValueError(
                 f"Unknown proposer harness '{self.harness}'. Known harnesses: {', '.join(BLACKBOX_HARNESSES)}."
             )
