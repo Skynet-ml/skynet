@@ -110,9 +110,10 @@ class ModelConfig(BaseModel):
             ``value`` unchanged.
 
         Raises:
-            ValueError: When ``value`` starts with ``subscription/``.
+            ValueError: When ``value`` starts with ``subscription/``, also after a leading ``/``.
         """
-        if value.strip().lower().startswith("subscription/"):
+        # Strip slashes the way normalized_identifier does, so "/subscription/..." is refused too.
+        if value.strip().strip("/").lower().startswith("subscription/"):
             raise ValueError("CLI subscription models are no longer supported. Pick a managed or BYOK model.")
         return value
 

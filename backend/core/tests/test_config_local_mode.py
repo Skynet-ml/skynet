@@ -235,6 +235,20 @@ def test_subscription_model_configs_are_refused() -> None:
         ModelConfig(name="subscription/claude/anthropic/claude-sonnet-4.6")
 
 
+@pytest.mark.parametrize(
+    "name",
+    ["/subscription/claude/anthropic/claude-sonnet-4.6", " //Subscription/codex/openai/gpt-5.6-sol/ "],
+)
+def test_subscription_model_id_with_leading_slashes_is_refused(name: str) -> None:
+    """A subscription id is refused also after leading slashes, which normalized_identifier strips.
+
+    Args:
+        name: The model name.
+    """
+    with pytest.raises(ValidationError, match="no longer supported"):
+        ModelConfig(name=name, token_source="byok", byok_provider="openrouter")
+
+
 def test_proposer_naming_droid_is_refused_with_a_clear_error() -> None:
     """A saved proposer that names Droid as its host CLI fails with the same message."""
     with pytest.raises(ValidationError, match="Droid is no longer supported"):
