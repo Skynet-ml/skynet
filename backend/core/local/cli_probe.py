@@ -1,4 +1,4 @@
-"""Check Docker for local mode, and keep the coding CLI ids and their environment allow-list.
+"""Check Docker for local mode, and keep the coding CLI ids and the probe environment allow-list.
 
 Local mode runs sandboxes with one of two providers: ``docker`` or
 ``apple_container``. This module checks the Docker daemon for ``docker``;
@@ -33,8 +33,6 @@ CLI_ENV_KEYS = frozenset(
         "LANG",
         "TERM",
         "TZ",
-        "CLAUDE_CONFIG_DIR",
-        "CODEX_HOME",
         "HTTP_PROXY",
         "HTTPS_PROXY",
         "ALL_PROXY",
@@ -46,7 +44,6 @@ CLI_ENV_KEYS = frozenset(
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
         "NODE_EXTRA_CA_CERTS",
-        "CODEX_CA_CERTIFICATE",
     }
 )
 CLI_ENV_PREFIXES = ("LC_", "XDG_")

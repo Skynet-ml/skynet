@@ -7,11 +7,11 @@ each CLI call inside a run settles a zero-cent row in
 
 This module only reads. It never changes credits, balances or wallet
 numbers. The subscription's used percent covers the whole account, so
-:mod:`.cli_quota` reads it apart. A 429 row marked ``dispatched: false``
-or a 502 row marked the same way never started the CLI it names (a saved cap,
-no CLI for the model, or a CLI that is not installed), so that CLI is skipped.
-One operation keeps one row, so a row's ``capped_runs`` lists the fallback
-CLIs that also ran and hit a cap; each counts as one failed call.
+:mod:`.cli_quota` reads it apart. Rows from the removed Mac host CLI path
+(SKY-1219) stay readable: a 429 or 502 row marked ``dispatched: false`` never
+started the CLI it names, so that CLI is skipped, and a row's ``capped_runs``
+lists the fallback CLIs that also ran and hit a cap; each counts as one
+failed call.
 """
 
 from __future__ import annotations

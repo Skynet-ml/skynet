@@ -47,6 +47,10 @@ DROPPED_LITERALS = (
     "FACTORY_EXTRA_CA_CERTS",
     # A host Claude Code token must never leave the backend (SKY-1218).
     "CLAUDE_CODE_OAUTH_TOKEN",
+    # Only the Docker probe runs now, so the CLI homes stay out (SKY-1219).
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "CODEX_CA_CERTIFICATE",
 )
 # The allow-list, written out, so a change to it fails here.
 KEPT_LITERALS = (
@@ -59,8 +63,6 @@ KEPT_LITERALS = (
     "LANG",
     "TERM",
     "TZ",
-    "CLAUDE_CONFIG_DIR",
-    "CODEX_HOME",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "ALL_PROXY",
@@ -72,7 +74,6 @@ KEPT_LITERALS = (
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
     "NODE_EXTRA_CA_CERTS",
-    "CODEX_CA_CERTIFICATE",
     "LC_ALL",
     "LC_CTYPE",
     "XDG_CONFIG_HOME",
@@ -107,7 +108,7 @@ def test_cli_env_is_exactly_the_allow_list(monkeypatch: pytest.MonkeyPatch) -> N
         monkeypatch.setenv(key, "fixture-not-a-key")
     env = cli_env()
     assert set(env) == set(KEPT_LITERALS)
-    assert env["CLAUDE_CONFIG_DIR"] == "kept-CLAUDE_CONFIG_DIR"
+    assert env["HOME"] == "kept-HOME"
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in env
 
 

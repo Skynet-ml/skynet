@@ -240,7 +240,7 @@ def test_proposer_error_and_dispatcher_failure_count_as_failed(engine) -> None:
 
 
 def test_skips_a_call_that_no_cli_started(engine) -> None:
-    """A 429 that a saved cap answered before any CLI started is not a call and not a last use."""
+    """An old 429 row that no CLI started is not a call and not a last use."""
     with Session(engine) as session:
         budget = _budget(session)
         _call(session, budget, _ok("claude", 10, 2), timedelta(hours=3))
