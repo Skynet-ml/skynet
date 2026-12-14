@@ -487,17 +487,9 @@ export function HardenMetricScreen({
     openedNode.current = drawerNode;
   }, [drawerNode, active]);
 
-  const header = (
-    <header className="space-y-1">
-      <h2 className="text-lg font-semibold tracking-tight">{t("submit.v2.harden.title")}</h2>
-      <p className="text-sm text-muted-foreground">{t("submit.v2.harden.desc")}</p>
-    </header>
-  );
-
   if (h.loading || !job) {
     return (
       <div className="mx-auto w-full max-w-5xl space-y-5 py-2">
-        {header}
         {h.loading ? (
           <CircleNotch className="size-5 animate-spin text-muted-foreground" aria-hidden />
         ) : (
@@ -575,7 +567,6 @@ export function HardenMetricScreen({
         drawerNode !== null && "lg:max-w-none lg:pe-[31rem]",
       )}
     >
-      {header}
       <LiveBar job={job} h={h} t={t} usd={usd} />
       {(job.status === "preflight" || job.status === "running") && (
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
