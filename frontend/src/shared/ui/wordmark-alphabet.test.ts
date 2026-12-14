@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
-import { ALPHABET, KERNING, VARIANT_NAMES, canMorphPhrase } from "./wordmark-alphabet.ts";
+import { ALPHABET, KERNING, LETTERS, VARIANT_NAMES, canMorphPhrase } from "./wordmark-alphabet.ts";
 
 const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../../..");
 const catalogs = path.join(repo, "i18n/locales/ui");
@@ -56,4 +56,12 @@ test("the Mac app's wordmark phrases use only letters the alphabet has", () => {
   ) as Record<string, string>;
   for (const phrase of [starting["starting.title"]!, "SIGN IN TO SKYNET"])
     assert.ok(canMorphPhrase(phrase, "en"), phrase);
+});
+
+test("the API docs logo copies the app's logo letters", () => {
+  const script = readFileSync(path.join(repo, "backend/core/api/static/scalar/wordmark.js"), "utf8");
+  const literal = /\n {2}var LETTERS = (\[[\s\S]*?\n {2}\]);/.exec(script)?.[1];
+  assert.ok(literal, "no LETTERS in wordmark.js");
+  const copy = new Function(`return ${literal};`)() as unknown;
+  assert.deepEqual(copy, JSON.parse(JSON.stringify(LETTERS)));
 });

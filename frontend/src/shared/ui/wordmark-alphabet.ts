@@ -645,6 +645,8 @@ export const ALPHABET: Record<string, { width: number; variants: LetterVariants 
 };
 
 // The standalone logo keeps its original outlines and offsets where phrase lettering differs.
+// The serif N uses a redrawn diagonal; the original one cancelled out under the
+// nonzero fill where it crossed the stem.
 export const LETTERS: LetterDef[] = [
   {
     offset: 0,

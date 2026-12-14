@@ -32,7 +32,7 @@ function layout(text: string): { letters: LetterDef[]; width: number } {
  *
  * Args:
  *   text: The phrase; its case does not matter.
- *   height: The cap height in px.
+ *   height: The height of the 92-unit letter box in px.
  *   className: Extra classes for the outer span.
  */
 export function MorphPhrase({
