@@ -361,6 +361,23 @@ void test("the closed branch picker opens on the arrow keys, and Home and End ma
     await React.act(async () => key(trigger, "d"));
     assert.equal(search()?.value, "d");
     assert.equal(marked(), "dev");
+
+    // A letter with no match: the status fills one frame after the popup opens, or a
+    // screen reader would not announce it.
+    await React.act(async () => key(search()!, "Escape"));
+    const frames: FrameRequestCallback[] = [];
+    const raf = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = (cb) => frames.push(cb);
+    try {
+      await React.act(async () => key(trigger, "z"));
+    } finally {
+      globalThis.requestAnimationFrame = raf;
+    }
+    const status = () =>
+      document.querySelector('#v2-repo-branch-list + [role="status"]')?.textContent;
+    assert.equal(status(), "");
+    await React.act(async () => frames.forEach((cb) => cb(0)));
+    assert.match(status() ?? "", /No match/);
   } finally {
     await unmount();
     globalThis.fetch = plain;
@@ -821,6 +838,27 @@ function Controlled({ start, sent }: { start: RepoDraft; sent: RepoDraft[] }) {
     </SettingsModalProvider>
   );
 }
+
+void test("removing a restored draft's last secret keeps the field", async () => {
+  const secret = { name: "API_KEY", value: "", allowedHosts: "" };
+  const sent: RepoDraft[] = [];
+  const { container, unmount } = await mountControlled(
+    { ...repo, repository: "", secrets: [secret] },
+    sent,
+  );
+  try {
+    const remove = container.querySelector<HTMLButtonElement>('button[aria-label="Remove secret"]');
+    assert.ok(remove, "no remove button");
+    await React.act(async () => remove.click());
+    assert.deepEqual(sent.at(-1)?.secrets, []);
+    assert.ok(
+      container.querySelector('button[aria-controls="v2-repo-secrets-panel"]'),
+      "the field unmounted",
+    );
+  } finally {
+    await unmount();
+  }
+});
 
 async function mountControlled(start: RepoDraft, sent: RepoDraft[]) {
   const container = document.createElement("div");

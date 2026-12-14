@@ -93,6 +93,17 @@ function SearchPick({
   // State, not a ref: the popup's portal mounts the list a render after `open`
   // turns true, and the scroll must run again once the list exists.
   const [list, setList] = useState<HTMLDivElement | null>(null);
+  // A status that mounts with its text is not announced. A typed letter can open
+  // the popup with no match, so the text comes one frame after the popup opens.
+  const [live, setLive] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const frame = requestAnimationFrame(() => setLive(true));
+    return () => {
+      cancelAnimationFrame(frame);
+      setLive(false);
+    };
+  }, [open]);
   // A pointer hover marks a row but must not scroll the list under the pointer.
   const hovered = useRef(false);
   const q = query.trim().toLowerCase();
@@ -264,14 +275,14 @@ function SearchPick({
           ))}
         </div>
         {/* A listbox holds only options, so the empty result is a status that a
-            screen reader announces. It stays mounted for the announcement to fire. */}
+            screen reader announces. */}
         <div
           role="status"
           className={cn(
             shown.length === 0 && "px-3 py-6 text-center text-xs text-muted-foreground",
           )}
         >
-          {shown.length === 0 && msg("submit.v2.repo.no_match")}
+          {live && shown.length === 0 && msg("submit.v2.repo.no_match")}
         </div>
       </PopoverContent>
     </Popover>
@@ -425,6 +436,10 @@ export function RepoTargetCard({
   // The names in the folder's .env, read again when the folder or the saved
   // secrets change, so the clashes match what the run start imports (SKY-994).
   const folderPath = isLocalRepo(repo) ? (repo.localPath ?? "").trim() : "";
+  // Once the field shows secrets it stays, so removing a restored draft's last
+  // secret does not hide the field the user works in.
+  const [keepSecrets, setKeepSecrets] = useState(false);
+  if (!keepSecrets && (repo.secrets?.length ?? 0) > 0) setKeepSecrets(true);
   const [envPreview, setEnvPreview] = useState<LocalEnvPreview | null>(null);
   useEffect(() => {
     if (!folderPath || !offerFolder) {
@@ -804,7 +819,7 @@ export function RepoTargetCard({
           )}
           {/* Secrets belong to a chosen folder. A restored draft can hold secrets with no
               folder; the field stays so the user can see and remove them. */}
-          {(folderPath || (repo.secrets?.length ?? 0) > 0) && (
+          {(folderPath || keepSecrets) && (
             <RepoSecretsField
               secrets={repo.secrets ?? []}
               onChange={(secrets) => patch({ secrets })}
@@ -1034,7 +1049,7 @@ export function RepoTargetCard({
 
           {/* Secrets belong to a chosen repository. A restored draft can hold secrets with no
               repository; the field stays so the user can see and remove them. */}
-          {linked && (repository || (repo.secrets?.length ?? 0) > 0) && (
+          {linked && (repository || keepSecrets) && (
             <RepoSecretsField
               secrets={repo.secrets ?? []}
               onChange={(secrets) => patch({ secrets })}
