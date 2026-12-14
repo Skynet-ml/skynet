@@ -4253,6 +4253,7 @@
   "settings.setup_billing.label": "Addebita la configurazione sul mio saldo",
   "settings.setup_billing.save_error": "Impossibile salvare l’impostazione di addebito della configurazione",
   "shared.model_chip.billing": "Fatturazione",
+  "shared.model_chip.billing_cli": "CLI",
   "shared.model_chip.details": "Dettagli del modello",
   "submit.budget.explainer.setup_in_limit": "Copre l'ottimizzazione e i suoi controlli di configurazione. I controlli di configurazione rientrano in questo limite.",
   "submit.budget.advanced": "Avanzate",

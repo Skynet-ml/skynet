@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import type { BlackboxHarness, ModelConfig } from "@/shared/types/api";
+import type { BlackboxHarness, BlackboxProposer, ModelConfig } from "@/shared/types/api";
 import type { OptimizerChoice } from "@/shared/types/unified-run";
 import { resolveOptimizer } from "@/shared/types/unified-run";
 import { HarnessLogo } from "@/shared/ui/harness-logo";
@@ -83,6 +83,35 @@ type Editing = {
 };
 
 /**
+ * The proposer harness picker's value, and whether it lists the default item.
+ *
+ * Args:
+ *   proposer: The wizard's proposer settings.
+ *   proposerCommand: The `[proposer] entry` command from the contract check.
+ *   choice: The run's optimizer choice.
+ *
+ * Returns:
+ *   The file's command pick while the engine runs it, else the picked harness.
+ *   With no file command and no host CLI, the default item would only repeat
+ *   the default harness, which the list already has, so the picker shows that
+ *   harness and lists no default item.
+ */
+export function harnessPick(
+  proposer: BlackboxProposer,
+  proposerCommand: readonly string[] | null,
+  choice: OptimizerChoice,
+): { value: BlackboxHarness | typeof HARNESS_DEFAULT_PICK | ""; defaultItem: boolean } {
+  const defaultItem = !showsDefaultHarness(proposer, proposerCommand);
+  if (fileProposerCommand(proposer, proposerCommand, choice)) {
+    return { value: HARNESS_DEFAULT_PICK, defaultItem };
+  }
+  return {
+    value: harnessPickerValue(proposer) || (defaultItem ? "" : DEFAULT_PROPOSER.harness),
+    defaultItem,
+  };
+}
+
+/**
  * The models step 3 asks for: the task model the run code calls, the
  * reflection model the optimizer thinks with, ShinkaEvolve's extra models,
  * and the proposer settings of the engines that drive a coding agent. The
@@ -131,11 +160,10 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
   const defaultAgent = (logoSize: number) => (
     <>
       <HarnessLogo harness={DEFAULT_PROPOSER.harness} size={logoSize} />
-      <span>
-        {`${harnessLabel(DEFAULT_PROPOSER.harness)} (${msg("shared.model_chip.default_suffix")})`}
-      </span>
+      <span>{harnessLabel(DEFAULT_PROPOSER.harness)}</span>
     </>
   );
+  const picker = harnessPick(proposer, proposerCommand, choice);
   const fitHarness = (config: ModelConfig) =>
     limitingHarness ? keepHarnessEffort(config, limitingHarness) : config;
   // A harness, host CLI or engine change can leave a stored effort the new
@@ -331,7 +359,7 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
               tip="submit.blackbox.proposer"
             >
               <Select
-                value={fileCommand ? HARNESS_DEFAULT_PICK : harnessPickerValue(proposer)}
+                value={picker.value}
                 onValueChange={(value) => {
                   patchOptimizer({
                     proposer: pickHarness(
@@ -343,37 +371,29 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
               >
                 <SelectTrigger id="v2-proposer-harness" className={cn("w-full", TOUCH_FIELD)}>
                   {/* The h-9 trigger shows one line; the command line stays in the open list. */}
-                  <SelectValue
-                    placeholder={
-                      showsDefaultAgent ? (
-                        <span className="flex items-center gap-2">{defaultAgent(16)}</span>
-                      ) : (
-                        t("submit.v2.optimizer.proposer.harness_default")
-                      )
-                    }
-                  >
+                  <SelectValue placeholder={t("submit.v2.optimizer.proposer.harness_default")}>
                     {fileCommand ? t("submit.v2.optimizer.proposer.from_file") : undefined}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   {/* With a [proposer] entry, the first item is the file's command (SKY-771). */}
-                  <SelectItem value={HARNESS_DEFAULT_PICK}>
-                    {offeredCommand ? (
-                      <span className="flex min-w-0 flex-col items-start">
-                        <span>{t("submit.v2.optimizer.proposer.from_file")}</span>
-                        <bdi
-                          dir="ltr"
-                          className="max-w-full truncate font-mono text-xs text-muted-foreground"
-                        >
-                          {metricCommandText(offeredCommand)}
-                        </bdi>
-                      </span>
-                    ) : showsDefaultAgent ? (
-                      <span className="flex items-center gap-2">{defaultAgent(16)}</span>
-                    ) : (
-                      t("submit.v2.optimizer.proposer.harness_default")
-                    )}
-                  </SelectItem>
+                  {picker.defaultItem && (
+                    <SelectItem value={HARNESS_DEFAULT_PICK}>
+                      {offeredCommand ? (
+                        <span className="flex min-w-0 flex-col items-start">
+                          <span>{t("submit.v2.optimizer.proposer.from_file")}</span>
+                          <bdi
+                            dir="ltr"
+                            className="max-w-full truncate font-mono text-xs text-muted-foreground"
+                          >
+                            {metricCommandText(offeredCommand)}
+                          </bdi>
+                        </span>
+                      ) : (
+                        t("submit.v2.optimizer.proposer.harness_default")
+                      )}
+                    </SelectItem>
+                  )}
                   {BLACKBOX_HARNESSES.map((h) => (
                     <SelectItem key={h} value={h}>
                       <span className="flex items-center gap-2">

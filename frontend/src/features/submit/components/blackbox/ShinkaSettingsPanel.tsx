@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 
 import { HelpTip } from "@/shared/ui/help-tip";
+import { ChartLineUp, DiceFive, Funnel } from "@/shared/ui/icons";
 import { NumberInput } from "@/shared/ui/number-input";
 import { Label } from "@/shared/ui/primitives/label";
 import { Switch } from "@/shared/ui/primitives/switch";
@@ -23,10 +24,13 @@ import {
 import { Disclosure } from "../Disclosure";
 import { Field } from "./shared";
 
-const PARENT_SELECTIONS: readonly BlackboxShinkaParentSelection[] = [
-  "weighted",
-  "power_law",
-  "beam_search",
+const PARENT_SELECTIONS: ReadonlyArray<{
+  value: BlackboxShinkaParentSelection;
+  icon: ReactNode;
+}> = [
+  { value: "weighted", icon: <DiceFive className="size-3.5" aria-hidden="true" /> },
+  { value: "power_law", icon: <ChartLineUp className="size-3.5" aria-hidden="true" /> },
+  { value: "beam_search", icon: <Funnel className="size-3.5" aria-hidden="true" /> },
 ];
 
 function Group({ title, children }: { title: string; children: ReactNode }) {
@@ -124,8 +128,9 @@ export function ShinkaSettingsPanel({
               label={msg("submit.blackbox.shinka.parent_selection")}
               value={s.parent_selection}
               onChange={(value) => updateShinka({ parent_selection: value })}
-              options={PARENT_SELECTIONS.map((value) => ({
+              options={PARENT_SELECTIONS.map(({ value, icon }) => ({
                 value,
+                icon,
                 label: msg(`submit.blackbox.shinka.parent_selection.${value}`),
                 tip: tip(`submit.blackbox.shinka.parent_selection.${value}`),
               }))}
@@ -155,14 +160,14 @@ export function ShinkaSettingsPanel({
           {toggle("use_text_feedback")}
           {toggle("novelty")}
           {s.novelty && (
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-4 rounded-lg bg-muted/40 p-3 sm:grid-cols-2">
               {numberField("code_embed_sim_threshold")}
               {numberField("max_novelty_attempts")}
             </div>
           )}
           {toggle("meta_notes")}
           {s.meta_notes && (
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-4 rounded-lg bg-muted/40 p-3 sm:grid-cols-2">
               {numberField("meta_rec_interval")}
               {numberField("meta_max_recommendations")}
             </div>

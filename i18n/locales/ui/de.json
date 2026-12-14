@@ -4253,6 +4253,7 @@
   "settings.setup_billing.label": "Einrichtung über mein Guthaben abrechnen",
   "settings.setup_billing.save_error": "Die Einstellung zur Abrechnung der Einrichtung konnte nicht gespeichert werden",
   "shared.model_chip.billing": "Abrechnung",
+  "shared.model_chip.billing_cli": "CLI",
   "shared.model_chip.details": "Modelldetails",
   "submit.budget.explainer.setup_in_limit": "Deckt die Optimierung und ihre Einrichtungsprüfungen ab. Einrichtungsprüfungen zählen zu diesem Limit.",
   "submit.budget.advanced": "Erweitert",

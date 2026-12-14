@@ -21,7 +21,7 @@ registerHooks({
 });
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
-const { SandboxProviderField } = await import("./ModelsSection");
+const { SandboxProviderField, harnessPick } = await import("./ModelsSection");
 
 function render(sandboxProviders: SandboxProviders): string {
   setClientLocale("en");
@@ -51,5 +51,33 @@ void describe("SandboxProviderField", () => {
       catalog: { providers: [{ id: "vercel", label: "Vercel Sandbox" }], default_provider: "vercel" },
     });
     assert.doesNotMatch(html, /submit\.v2\.optimizer\.sandbox\.load_failed/);
+  });
+});
+
+void describe("harnessPick", () => {
+  const command = ["python", "propose.py"];
+
+  void it("shows Pi and lists no default item when nothing names a proposer", () => {
+    assert.deepEqual(harnessPick({}, null, "gepa"), { value: "pi", defaultItem: false });
+    assert.deepEqual(harnessPick({}, [], "auto"), { value: "pi", defaultItem: false });
+  });
+
+  void it("keeps a picked harness", () => {
+    assert.deepEqual(harnessPick({ harness: "codex" }, null, "gepa"), {
+      value: "codex",
+      defaultItem: false,
+    });
+  });
+
+  void it("picks the default item while the engine runs the file's command", () => {
+    assert.deepEqual(harnessPick({}, command, "gepa"), { value: "default", defaultItem: true });
+  });
+
+  void it("keeps the default item, with no pick, for a host CLI or a command Auto ignores", () => {
+    assert.deepEqual(harnessPick({ host_cli: "claude" }, null, "gepa"), {
+      value: "",
+      defaultItem: true,
+    });
+    assert.deepEqual(harnessPick({}, command, "auto"), { value: "", defaultItem: true });
   });
 });

@@ -4229,6 +4229,7 @@
   "submit.v2.optimizer.proposer.from_file": "嚟自合約檔案",
   "optimization.overview.lower_is_better": "越低越好",
   "shared.model_chip.billing": "收費",
+  "shared.model_chip.billing_cli": "CLI",
   "shared.model_chip.details": "模型詳情",
   "replay.step_of": "第 {current} 步，共 {total} 步",
   "replay.elapsed": "由候選開始計嘅時間",

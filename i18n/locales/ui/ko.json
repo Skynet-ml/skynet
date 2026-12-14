@@ -4253,6 +4253,7 @@
   "settings.setup_billing.label": "설정 비용을 내 지갑에서 청구",
   "settings.setup_billing.save_error": "설정 청구 설정을 저장하지 못했습니다",
   "shared.model_chip.billing": "결제",
+  "shared.model_chip.billing_cli": "CLI",
   "shared.model_chip.details": "모델 세부 정보",
   "submit.budget.explainer.setup_in_limit": "최적화와 설정 확인을 포함합니다. 설정 확인 비용은 이 한도에 포함됩니다.",
   "submit.budget.advanced": "고급",

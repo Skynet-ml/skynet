@@ -1,6 +1,7 @@
 "use client";
 
-import { MagicWand, TerminalWindow } from "@/shared/ui/icons";
+import { MagicWand } from "@/shared/ui/icons";
+import { CliLogo } from "@/shared/ui/cli-logo";
 import type { CliProvider } from "@/features/billing";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { CLI_PROVIDERS, isCliProvider } from "../lib/subscription-model";
@@ -29,15 +30,19 @@ export function hostCliChoices(): Array<{ value: string; label: string }> {
 }
 
 /**
- * One host CLI menu row. The default follows the agent engine, which can be
- * OpenRouter, so it shows the app's default-choice wand, not the CLI terminal.
+ * One host CLI menu row. Each CLI shows its own brand mark. The default
+ * follows the agent engine, which can be OpenRouter, so it shows the app's
+ * default-choice wand instead.
  */
 export function HostCliChoice({ value, label }: { value: string; label: string }) {
   if (value === HOST_CLI_OFF) return <>{label}</>;
-  const Icon = value === HOST_CLI_DEFAULT ? MagicWand : TerminalWindow;
   return (
     <span className="flex items-center gap-2">
-      <Icon className="size-4" aria-hidden="true" />
+      {isCliProvider(value) ? (
+        <CliLogo cli={value} size={16} />
+      ) : (
+        <MagicWand className="size-4" aria-hidden="true" />
+      )}
       <span>{label}</span>
     </span>
   );

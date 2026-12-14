@@ -4253,6 +4253,7 @@
   "settings.setup_billing.label": "Kurulumu bakiyemden öde",
   "settings.setup_billing.save_error": "Kurulum ödeme ayarı kaydedilemedi",
   "shared.model_chip.billing": "Faturalandırma",
+  "shared.model_chip.billing_cli": "CLI",
   "shared.model_chip.details": "Model ayrıntıları",
   "submit.budget.explainer.setup_in_limit": "Optimizasyonu ve kurulum kontrollerini kapsar. Kurulum kontrolleri bu limite dahildir.",
   "submit.budget.advanced": "Gelişmiş",

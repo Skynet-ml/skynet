@@ -4253,6 +4253,7 @@
   "settings.setup_billing.label": "セットアップをウォレットから請求する",
   "settings.setup_billing.save_error": "セットアップの請求設定を保存できませんでした",
   "shared.model_chip.billing": "請求",
+  "shared.model_chip.billing_cli": "CLI",
   "shared.model_chip.details": "モデルの詳細",
   "submit.budget.explainer.setup_in_limit": "最適化とそのセットアップチェックをカバーします。セットアップチェックはこの上限に含まれます。",
   "submit.budget.advanced": "詳細設定",
