@@ -31,7 +31,12 @@ import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { AgentThread } from "@/shared/ui/agent/agent-thread";
 import { CHAT_ERROR_ICON_BUTTON_CLASS, ChatErrorBanner } from "@/shared/ui/agent/chat-error-banner";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
-import { CAPACITY_ERROR_CODE, capacityRetryDelay } from "@/shared/ui/agent/capacity-retry";
+import {
+  CAPACITY_ERROR_CODE,
+  USAGE_LIMIT_ERROR_CODE,
+  capacityRetryDelay,
+} from "@/shared/ui/agent/capacity-retry";
+import { LimitCard, type LimitBar } from "@/shared/ui/agent/limit-card";
 import { ReconnectingNotice } from "@/shared/ui/agent/reconnecting-notice";
 import { ModelChangedNotice } from "@/shared/ui/agent/chat-notices";
 import { RAIL_MIN_ITEMS } from "@/shared/ui/agent/message-rail";
@@ -79,13 +84,26 @@ import { sessionIdentity } from "@/shared/lib/session-identity";
 import { formatMsg } from "@/shared/lib/messages";
 
 import {
+  cliLabel,
   isCliProvider,
   menuModelGroup,
   menuPickState,
   RETIRED_AUTO_MODEL,
   useLocalAgentMenuModels,
   useLocalSkills,
+  useLocalStatus,
 } from "@/features/local-runtime";
+import {
+  formatPercent,
+  formatReset,
+  lowerModel,
+  postCliReset,
+  RESET_RESULT_KEYS,
+  usableResets,
+  useLocalCliUsage,
+  type CliResetOutcome,
+} from "@/features/local-usage";
+import type { CliProvider } from "@/shared/lib/cli-providers";
 import {
   SETTINGS_TABS,
   parseAgentPreferencePatch,
@@ -188,7 +206,7 @@ import {
 import type { ToolEndPayload, WizardState } from "../lib/types";
 import { stageDatasetForAgent } from "@/shared/lib/api";
 import { DATASET_UPLOAD_EXTENSIONS } from "@/shared/lib/parse-dataset";
-import { getActiveDir } from "@/shared/lib/runtime-locale";
+import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 
 import { ApprovalCard } from "./ApprovalCard";
 import {
@@ -1554,6 +1572,26 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   ]);
 
   const modelMenuRef = React.useRef<ModelMenuHandle>(null);
+  // The same rule as a pick in the model menu: a level or fast mode the new
+  // model does not take goes back to its default.
+  const applyModel = (value: string) => {
+    agent.setModel(value);
+    const picked = slashModels.find((m) => m.value === value);
+    const effort = liveEffort(agent.reasoningEffort);
+    if (
+      !picked?.supports_thinking ||
+      (effort !== null && !effortsFor(value, slashModels).includes(effort))
+    )
+      agent.setReasoningEffort(null);
+    const cliRow = !!picked && isCliProvider(menuModelGroup(picked));
+    if (agent.fastMode && !slashKeepsFast(value, picked, cliRow)) agent.setFastMode(false);
+  };
+  const effectiveModel =
+    slashPick ?? (localModels ? localModels[0] : catalogFallbackModel(slashModels))?.value ?? null;
+  const modelName = (id: string | null | undefined) =>
+    modelDisplayName(id, pickSource ?? slashModels);
+  const limitCli = agent.errorDetails?.provider;
+  const showLimitCard = agent.errorCode === USAGE_LIMIT_ERROR_CODE && isCliProvider(limitCli);
   const modelMenuNode = (
     <ComposerModelMenu
       openRef={modelMenuRef}
@@ -1591,18 +1629,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
             agent.setReasoningEffort(value === "default" ? null : value);
             return;
           }
-          // The same rule as a pick in the model menu: a level or fast mode
-          // the new model does not take goes back to its default.
-          agent.setModel(value);
-          const picked = slashModels.find((m) => m.value === value);
-          const effort = liveEffort(agent.reasoningEffort);
-          if (
-            !picked?.supports_thinking ||
-            (effort !== null && !effortsFor(value, slashModels).includes(effort))
-          )
-            agent.setReasoningEffort(null);
-          const cliRow = !!picked && isCliProvider(menuModelGroup(picked));
-          if (agent.fastMode && !slashKeepsFast(value, picked, cliRow)) agent.setFastMode(false);
+          applyModel(value);
           return;
         }
         case "new":
@@ -1850,7 +1877,23 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                               maxAttempts={agent.reconnect.maxAttempts}
                             />
                           )}
-                          {agent.error && (
+                          {agent.error && showLimitCard && isCliProvider(limitCli) && (
+                            <UsageLimitNotice
+                              cli={limitCli}
+                              // The model the failed turn ran on; the picker may show another one by now.
+                              failedModel={agent.errorDetails?.model ?? effectiveModel}
+                              modelName={modelName}
+                              resetAt={agent.errorDetails?.resetAt ?? null}
+                              models={localMenu.side === "local" ? localMenu.models : undefined}
+                              onSwitch={(value) => {
+                                applyModel(value);
+                                agent.retry();
+                              }}
+                              buyUrl={agent.errorDetails?.buyUrl ?? null}
+                              onRetry={agent.retry}
+                            />
+                          )}
+                          {agent.error && !showLimitCard && (
                             <ChatErrorBanner
                               // A new key for each capacity failure starts its countdown again.
                               key={agent.capacityFailures}
@@ -2012,5 +2055,116 @@ function FloatButton({
         {children}
       </button>
     </TooltipButton>
+  );
+}
+
+/**
+ * The usage-limit card for a chat whose subscription CLI hit its limit. It
+ * reads the CLI's usage and resets only while it shows, and refreshes the
+ * local status so the model menu drops a CLI that is now capped.
+ *
+ * Args:
+ *   cli: The capped CLI.
+ *   failedModel: The id of the model that did not answer, or null.
+ *   modelName: Gives the display name of a model id.
+ *   resetAt: When the limit resets, as an ISO time, or null when unknown.
+ *   models: The Local side's model menu rows (signed-in CLIs that are not capped).
+ *   onSwitch: Moves the chat to the given model and runs the turn again.
+ *   buyUrl: The page that sells more use of this CLI, or null.
+ *   onRetry: Runs the failed turn again.
+ */
+function UsageLimitNotice({
+  cli,
+  failedModel,
+  modelName,
+  resetAt,
+  models,
+  onSwitch,
+  buyUrl,
+  onRetry,
+}: {
+  cli: CliProvider;
+  failedModel: string | null;
+  modelName: (id: string | null | undefined) => string;
+  resetAt: string | null;
+  models: CatalogModel[] | undefined;
+  onSwitch: (model: string) => void;
+  buyUrl: string | null;
+  onRetry: () => void;
+}) {
+  const { report, reload } = useLocalCliUsage();
+  const { refresh } = useLocalStatus();
+  React.useEffect(() => {
+    refresh();
+  }, [refresh]);
+  const locale = getActiveIntlLocale();
+  const name = cliLabel(cli);
+  const failedName = modelName(failedModel) || name;
+  const quota = report?.clis.find((entry) => entry.cli === cli)?.quota;
+  const bars: LimitBar[] =
+    quota?.status === "ok"
+      ? [
+          ...quota.windows.map((item) => ({
+            ...item,
+            name: msg(item.window === "5h" ? "localUsage.window.5h" : "localUsage.window.7d"),
+          })),
+          ...(quota.models ?? []),
+        ].map((item) => {
+          const time = item.resets_at ? formatReset(item.resets_at, locale) : null;
+          return {
+            name: item.name,
+            note: time ? formatMsg("localUsage.resets", { time }) : null,
+            percent: item.used_percent,
+            usedLabel: formatMsg("localUsage.used", {
+              percent: formatPercent(item.used_percent, locale),
+            }),
+          };
+        })
+      : [];
+  // A per-model limit (for example Fable) leaves the CLI's other models free (SKY-1209).
+  const lower = lowerModel(
+    quota,
+    failedName,
+    (models ?? [])
+      .filter((m) => menuModelGroup(m) === cli)
+      .map((m) => ({ value: m.value, name: modelName(m.value) })),
+  );
+  const other = models?.find((m) => {
+    const group = menuModelGroup(m);
+    return isCliProvider(group) && group !== cli;
+  });
+  const otherCli = other ? menuModelGroup(other) : null;
+  const resets = usableResets(report, cli);
+  const time = resetAt ? formatReset(resetAt, locale) : null;
+  const claimReset = async () => {
+    const outcome = await postCliReset(cli).catch((): CliResetOutcome => "error");
+    reload();
+    if (outcome === "reset" || outcome === "alreadyRedeemed") {
+      refresh();
+      onRetry();
+      return;
+    }
+    toast.info(formatMsg(RESET_RESULT_KEYS[outcome], { cli: name }));
+  };
+  return (
+    <LimitCard
+      cli={cli}
+      cliName={name}
+      title={formatMsg("agent.limit.title", { cli: name })}
+      message={
+        time
+          ? formatMsg("agent.limit.message_at", { model: failedName, time })
+          : formatMsg("agent.limit.message", { model: failedName })
+      }
+      bars={bars}
+      lower={lower ? { name: lower.name, onSelect: () => onSwitch(lower.value) } : null}
+      switchTo={
+        other && isCliProvider(otherCli)
+          ? { name: cliLabel(otherCli), onSelect: () => onSwitch(other.value) }
+          : null
+      }
+      buyUrl={buyUrl}
+      reset={resets ? { left: resets.left, onUse: claimReset } : null}
+    />
   );
 }

@@ -5,8 +5,9 @@
 balances or wallet numbers. Each CLI entry also carries the subscription's
 used percent from :func:`read_cli_quotas`.
 
-``POST /local/cli-usage/codex/reset`` uses one of the user's own free Codex
-limit resets when the user asks for it. It changes nothing in Skynet.
+``POST /local/cli-usage/{cli}/reset`` uses one of the user's own free limit
+resets of that CLI when the user asks for it. Only Codex has one; the other
+CLIs answer ``unsupported``. It changes nothing in Skynet.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from fastapi import APIRouter, Depends
 from ...config import settings
 from ...local.cli_catalog import CliProvider
 from ...local.cli_login import sign_out_cli, start_cli_login
-from ...local.cli_quota import read_cli_quotas, use_codex_reset
+from ...local.cli_quota import read_cli_quotas, use_cli_reset
 from ...local.cli_usage import local_cli_usage
 from ..auth import AuthenticatedUser, get_authenticated_user
 from .local_runtime import require_local_mode
@@ -34,7 +35,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
 
     Returns:
         A FastAPI ``APIRouter`` exposing ``GET /local/cli-usage``,
-        ``POST /local/cli-usage/codex/reset``, ``POST /local/cli-usage/{cli}/login``
+        ``POST /local/cli-usage/{cli}/reset``, ``POST /local/cli-usage/{cli}/login``
         and ``POST /local/cli-usage/{cli}/logout``.
     """
     router = APIRouter()
@@ -55,18 +56,19 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             entry["quota"] = quotas[entry["cli"]]
         return report
 
-    @router.post("/local/cli-usage/codex/reset", include_in_schema=False, dependencies=[Depends(require_local_mode)])
-    def codex_reset(user: AuthenticatedUserDep) -> dict[str, str]:
-        """Use one free Codex limit reset.
+    @router.post("/local/cli-usage/{cli}/reset", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    def cli_reset(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:
+        """Use one free limit reset of the CLI.
 
         Args:
+            cli: The CLI whose reset to use.
             user: The signed-in local user.
 
         Returns:
-            ``{outcome}`` from :func:`use_codex_reset`.
+            ``{outcome}`` from :func:`use_cli_reset`; ``unsupported`` for a CLI without one.
         """
         del user
-        return {"outcome": use_codex_reset(settings)}
+        return {"outcome": use_cli_reset(cli, settings)}
 
     @router.post("/local/cli-usage/{cli}/login", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     def cli_login(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, Any]:

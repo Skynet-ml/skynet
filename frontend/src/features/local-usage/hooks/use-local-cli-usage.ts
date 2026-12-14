@@ -8,7 +8,7 @@ import type {
   CliLoginResult,
   CliLogoutStatus,
   CliUsageReport,
-  CodexResetOutcome,
+  CliResetOutcome,
 } from "../lib/cli-usage";
 
 // The backend caches each CLI read for 30 s, so a faster poll only reads the cache.
@@ -26,13 +26,13 @@ async function fetchCliUsage(): Promise<CliUsageReport> {
   return (await res.json()) as CliUsageReport;
 }
 
-/** Use one of the user's free Codex limit resets. */
-export async function postCodexReset(): Promise<CodexResetOutcome> {
-  const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage/codex/reset`, {
+/** Use one of the user's free limit resets of `cli`; only Codex has them. */
+export async function postCliReset(cli: CliProvider): Promise<CliResetOutcome> {
+  const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage/${cli}/reset`, {
     method: "POST",
   });
   if (!res.ok) return "error";
-  const body = (await res.json()) as { outcome?: CodexResetOutcome };
+  const body = (await res.json()) as { outcome?: CliResetOutcome };
   return body.outcome ?? "error";
 }
 

@@ -18,9 +18,10 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { ProgressBar } from "@/shared/ui/progress-bar";
 import { Segmented } from "@/shared/ui/segmented";
-import { postCliLogin, postCliLogout, postCodexReset, useLocalCliUsage } from "../hooks/use-local-cli-usage";
+import { postCliLogin, postCliLogout, postCliReset, useLocalCliUsage } from "../hooks/use-local-cli-usage";
 import {
   CLI_USAGE_WINDOWS,
+  RESET_RESULT_KEYS,
   formatCount,
   formatCredits,
   formatPercent,
@@ -42,7 +43,7 @@ import {
   type CliUsageEntry,
   type CliUsageReport,
   type CliUsageWindow,
-  type CodexResetOutcome,
+  type CliResetOutcome,
 } from "../lib/cli-usage";
 import {
   readFailedLogouts,
@@ -177,14 +178,6 @@ function ShareRow({ share, locale }: { share: CliProductShare; locale: string })
   );
 }
 
-const RESULT_KEYS: Record<CodexResetOutcome, MessageKey> = {
-  reset: "localUsage.reset.done",
-  alreadyRedeemed: "localUsage.reset.done",
-  nothingToReset: "localUsage.reset.nothing",
-  noCredit: "localUsage.reset.none",
-  error: "localUsage.reset.failed",
-};
-
 /** The round icon well that starts each credits row, so the rows read as one set. */
 function IconWell({ children }: { children: ReactNode }) {
   return (
@@ -205,18 +198,18 @@ function CodexCredits({
 }: {
   credits: CliCredits;
   locale: string;
-  onReset?: () => Promise<CodexResetOutcome>;
+  onReset?: () => Promise<CliResetOutcome>;
 }) {
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
-  const [outcome, setOutcome] = useState<CodexResetOutcome | null>(null);
+  const [outcome, setOutcome] = useState<CliResetOutcome | null>(null);
   const count = credits.resets_available ?? 0;
   const success = outcome === "reset" || outcome === "alreadyRedeemed";
 
   const redeem = async () => {
     if (!onReset) return;
     setPending(true);
-    const next = await onReset().catch((): CodexResetOutcome => "error");
+    const next = await onReset().catch((): CliResetOutcome => "error");
     setPending(false);
     setConfirming(false);
     setOutcome(next);
@@ -277,7 +270,7 @@ function CodexCredits({
             ) : outcome === "error" ? (
               <Warning className="size-4 shrink-0" aria-hidden="true" />
             ) : null}
-            {msg(RESULT_KEYS[outcome])}
+            {msg(RESET_RESULT_KEYS[outcome], { cli: cliLabel("codex") })}
           </span>
         )}
       </p>
@@ -469,7 +462,7 @@ function CliQuota({
 }: {
   entry: CliUsageEntry;
   locale: string;
-  onCodexReset?: () => Promise<CodexResetOutcome>;
+  onCodexReset?: () => Promise<CliResetOutcome>;
   access: ReactNode;
 }) {
   const name = cliLabel(entry.cli);
@@ -483,6 +476,9 @@ function CliQuota({
     <div className="flex flex-col gap-4">
       {access}
       {quota.status === "unavailable" && <InlineErrorRow message={msg("localUsage.unavailable", { cli: name })} />}
+      {quota.status === "unknown" && (
+        <p className="text-sm text-muted-foreground">{msg("localUsage.unknown", { cli: name })}</p>
+      )}
       {quota.status === "ok" && windows.length === 0 && (
         <p className="text-sm text-muted-foreground">{msg("localUsage.noWindows", { cli: name })}</p>
       )}
@@ -529,7 +525,7 @@ export function LocalCliUsageView({
   failed: boolean;
   defaultCli?: CliProvider;
   /** Uses one free Codex limit reset; absent hides the button. */
-  onCodexReset?: () => Promise<CodexResetOutcome>;
+  onCodexReset?: () => Promise<CliResetOutcome>;
   /** Starts a CLI's own sign-in; absent shows the terminal command instead. */
   onSignIn?: (cli: CliProvider) => Promise<CliLoginResult>;
   /** Signs a CLI out on this computer; absent hides the button. */
@@ -541,7 +537,8 @@ export function LocalCliUsageView({
   const access = useCliAccess(
     cli,
     entry?.quota.status === "ok",
-    entry !== undefined && entry.quota.status !== "unavailable",
+    // An answer Skynet cannot read does not say whether the CLI is signed in.
+    entry !== undefined && entry.quota.status !== "unavailable" && entry.quota.status !== "unknown",
     onSignIn,
     onSignOut,
   );
@@ -617,7 +614,7 @@ export function LocalCliUsagePanel() {
   }, [report, signIn, reload]);
   if (!isLocalMode()) return null;
   const onCodexReset = async () => {
-    const outcome = await postCodexReset();
+    const outcome = await postCliReset("codex");
     reload();
     return outcome;
   };

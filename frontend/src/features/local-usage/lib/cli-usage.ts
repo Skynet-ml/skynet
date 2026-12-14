@@ -1,5 +1,6 @@
 import type { CliProvider } from "@/features/billing";
 import type { ApiSource } from "@/shared/lib/api-route";
+import type { MessageKey } from "@/shared/lib/messages";
 
 /** One window's totals, as `GET /local/cli-usage` sends them. */
 export interface CliUsageTotals {
@@ -102,17 +103,35 @@ export function usageTabExpands(mode: ApiSource): boolean {
   return mode !== "local";
 }
 
-/** What Codex answered when the user used a limit reset; `error` means no clear answer. */
-export type CodexResetOutcome =
+/**
+ * What the CLI answered when the user used a limit reset; `error` means no
+ * clear answer. `unsupported`: the CLI has no reset Skynet can use. Only
+ * Codex has one (SKY-1209).
+ */
+export type CliResetOutcome =
   | "reset"
   | "nothingToReset"
   | "noCredit"
   | "alreadyRedeemed"
+  | "unsupported"
   | "error";
 
-/** `reconnect`: the CLI sign-in expired or is missing. `unavailable`: the CLI did not answer. */
-interface CliQuota {
-  status: "ok" | "reconnect" | "unavailable";
+/** The message for each reset outcome; each one takes the CLI's name as `cli`. */
+export const RESET_RESULT_KEYS: Record<CliResetOutcome, MessageKey> = {
+  reset: "localUsage.reset.done",
+  alreadyRedeemed: "localUsage.reset.done",
+  nothingToReset: "localUsage.reset.nothing",
+  noCredit: "localUsage.reset.none",
+  unsupported: "localUsage.reset.unsupported",
+  error: "localUsage.reset.failed",
+};
+
+/**
+ * `reconnect`: the CLI sign-in expired or is missing. `unavailable`: the CLI
+ * did not answer. `unknown`: the CLI answered in a format Skynet cannot read.
+ */
+export interface CliQuota {
+  status: "ok" | "reconnect" | "unavailable" | "unknown";
   windows: CliQuotaWindow[];
   account?: CliAccount | null;
   models?: CliModelLimit[];
@@ -133,6 +152,43 @@ export interface CliUsageReport {
   generated_at: string;
   windows: CliUsageWindow[];
   clis: CliUsageEntry[];
+}
+
+/**
+ * The free limit resets of `cli` that the user can use now, or null. Only
+ * Codex has resets Skynet can use, so every other CLI gets null.
+ */
+export function usableResets(report: CliUsageReport | null, cli: CliProvider): { left: number } | null {
+  if (cli !== "codex") return null;
+  const left = report?.clis.find((item) => item.cli === cli)?.quota.credits?.resets_available ?? 0;
+  return left > 0 ? { left } : null;
+}
+
+/**
+ * A model of the same CLI that a full per-model limit does not cover, when
+ * that limit stopped the failed model and the CLI's own windows still have
+ * room. A full 5-hour or weekly window stops every model, so it gives null.
+ *
+ * Args:
+ *   quota: The capped CLI's quota, or undefined before the first read.
+ *   failed: The display name of the model that did not answer.
+ *   rows: The CLI's other models, as a value and a display name.
+ *
+ * Returns:
+ *   The first row no full model limit names, or null.
+ */
+export function lowerModel<T extends { value: string; name: string }>(
+  quota: CliQuota | undefined,
+  failed: string,
+  rows: readonly T[],
+): T | null {
+  if (quota?.status !== "ok" || quota.windows.some((item) => item.used_percent >= 100)) return null;
+  const full = (quota.models ?? [])
+    .filter((item) => item.used_percent >= 100)
+    .map((item) => item.name.toLowerCase());
+  const capped = (name: string) => full.some((limit) => name.toLowerCase().includes(limit));
+  if (!capped(failed)) return null;
+  return rows.find((row) => row.name !== failed && !capped(row.name)) ?? null;
 }
 
 /** Format a count in the active locale. */

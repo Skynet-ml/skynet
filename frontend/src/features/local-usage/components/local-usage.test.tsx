@@ -324,6 +324,27 @@ void describe("LocalCliUsageView", () => {
     assert.doesNotMatch(none, /localUsage\.reset\./);
   });
 
+  void it("never offers a reset for Claude, even with a full limit", () => {
+    const html = render({
+      report: withQuota("claude", {
+        status: "ok",
+        windows: [{ window: "7d", used_percent: 100, resets_at: null }],
+        credits: { balance: null, resets_available: 2, resets_expire_at: null },
+      }),
+      onCodexReset: async () => "reset" as const,
+    });
+    assert.doesNotMatch(html, /localUsage\.reset\./);
+    assert.doesNotMatch(html, /localUsage\.extras/);
+  });
+
+  void it("says when the CLI's answer has a format it cannot read", () => {
+    const html = render({ report: withQuota("claude", { status: "unknown", windows: [] }) });
+    assert.match(html, /localUsage\.unknown/);
+    assert.doesNotMatch(html, /localUsage\.unavailable/);
+    // An unreadable answer does not say whether the CLI is signed in.
+    assert.doesNotMatch(html, /localUsage\.reconnect/);
+  });
+
   void it("shows loading before the first report", () => {
     const html = render({ loading: true });
     assert.match(html, /localUsage\.loading/);

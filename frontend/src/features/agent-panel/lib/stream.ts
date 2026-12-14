@@ -110,10 +110,23 @@ export interface GeneralistAgentHandlers {
   onCompactionError?: (ev: { cents: number | null }) => void;
   /** The turn's final `stats`, sent after `done` when later model calls changed its cost. */
   onTurnStats?: (stats: unknown) => void;
-  onError: (message: string, code?: string) => void;
+  onError: (message: string, code?: string, details?: TurnErrorDetails) => void;
   /** The request surely did not reach the backend and goes again; null once it connects or gives up. */
   onReconnect?: (progress: ReconnectProgress | null) => void;
   signal?: AbortSignal;
+}
+
+/**
+ * What a `usage_limit` error names: the capped CLI, its reset time, the
+ * turn's model and where to buy more use.
+ */
+export interface TurnErrorDetails {
+  provider?: string;
+  /** ISO time the CLI's limit resets, when the CLI said it. */
+  resetAt?: string;
+  model?: string;
+  /** The https page where the CLI's own limit message sends the user to buy more use. */
+  buyUrl?: string;
 }
 
 /** Which reconnect the stream is on, as "attempt of maxAttempts". */

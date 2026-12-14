@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dispatchGeneralistEvent } from "./stream-events.ts";
+import { dispatchGeneralistEvent, errorDetails } from "./stream-events.ts";
 import type { GeneralistAgentHandlers } from "./stream.ts";
 
 type Call = [name: string, ...args: unknown[]];
@@ -260,4 +260,23 @@ test("live command output reaches its tool row between tool_start and tool_end",
     ["toolOutput", { id: "c1", chunk: "tail\n", skipped: true }],
     ["toolEnd", { id: "c1", tool: "exec_command", status: "ok", result: "Output:\nbuilding\ntail\n" }],
   ]);
+});
+
+test("a usage-limit error keeps its fields and only an https buy link", () => {
+  assert.deepEqual(
+    errorDetails({
+      provider: "claude",
+      reset_at: "2026-12-12T20:00:00Z",
+      model: "opus",
+      buy_url: "https://claude.ai/settings/usage",
+    }),
+    {
+      provider: "claude",
+      resetAt: "2026-12-12T20:00:00Z",
+      model: "opus",
+      buyUrl: "https://claude.ai/settings/usage",
+    },
+  );
+  assert.equal(errorDetails({ provider: "codex", buy_url: "javascript:alert(1)" })?.buyUrl, undefined);
+  assert.equal(errorDetails({ buy_url: "https://chatgpt.com/settings/usage" }), undefined);
 });

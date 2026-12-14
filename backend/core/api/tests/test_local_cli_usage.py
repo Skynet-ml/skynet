@@ -1,0 +1,72 @@
+"""Tests for the ``POST /local/cli-usage/{cli}/reset`` route (SKY-1209)."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from ...config import Settings, settings
+from ...local import cli_quota
+from ..auth import AuthenticatedUser, get_authenticated_user
+from ..routers import local_cli_usage as local_cli_usage_router
+from ..routers.local_cli_usage import create_local_cli_usage_router
+
+
+def _client() -> TestClient:
+    """Build a client over the usage router only, signed in as the local user.
+
+    Returns:
+        The test client.
+    """
+    app = FastAPI()
+    app.include_router(create_local_cli_usage_router(job_store=SimpleNamespace(engine=None)))
+    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
+        username="local@skynet.local", role="user", groups=()
+    )
+    return TestClient(app)
+
+
+def test_reset_route_is_404_outside_local_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hosted deployments answer 404, keep the route out of the schema, and never start a CLI."""
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(local_cli_usage_router, "use_cli_reset", lambda *_a: pytest.fail("reset ran"))
+    client = _client()
+    assert client.post("/local/cli-usage/codex/reset").status_code == 404
+    app = client.app
+    assert isinstance(app, FastAPI)
+    assert "/local/cli-usage/{cli}/reset" not in app.openapi()["paths"]
+
+
+def test_codex_reset_gives_codex_outcome(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In local mode the Codex route uses one reset and returns Codex's outcome."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    calls: list[str] = []
+    monkeypatch.setattr(cli_quota, "use_codex_reset", lambda _s: calls.append("codex") or "reset")
+    response = _client().post("/local/cli-usage/codex/reset")
+    assert response.status_code == 200
+    assert response.json() == {"outcome": "reset"}
+    assert calls == ["codex"]
+
+
+@pytest.mark.parametrize("cli", ["claude", "antigravity"])
+def test_other_cli_reset_is_unsupported(cli: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claude and Antigravity have no reset that Skynet can use, so nothing runs."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(cli_quota, "use_codex_reset", lambda _s: pytest.fail("codex ran"))
+    response = _client().post(f"/local/cli-usage/{cli}/reset")
+    assert response.status_code == 200
+    assert response.json() == {"outcome": "unsupported"}
+
+
+def test_unknown_cli_reset_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A CLI the app does not know gets a validation error."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    assert _client().post("/local/cli-usage/gemini/reset").status_code == 422
+
+
+def test_use_cli_reset_is_unsupported_for_claude() -> None:
+    """``use_cli_reset("claude")`` answers ``unsupported`` without any CLI call."""
+    assert cli_quota.use_cli_reset("claude", Settings()) == "unsupported"

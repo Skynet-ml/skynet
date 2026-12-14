@@ -1,34 +1,28 @@
-"""Tests for the local CLI subscription percent readers, with fake CLIs and a fake HTTP call."""
+"""Tests for the local CLI subscription percent readers, with fake CLIs."""
 
 from __future__ import annotations
 
 import json
 import stat
-import subprocess
 import sys
 import threading
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import httpx
 import pytest
 
 from ...config import Settings
 from .. import cli_quota
 
-# Shapes from real reads (codex-cli 0.163.0 and Claude's usage endpoint), with synthetic values.
+# Shapes from real reads (codex-cli 0.163.0), with synthetic values.
 CODEX_LIMITS = {
     "primary": {"usedPercent": 41, "windowDurationMins": 300, "resetsAt": 1893456000},
     "secondary": {"usedPercent": 7.5, "windowDurationMins": 10080, "resetsAt": None},
     "planType": "plus",
 }
 EMPTY = {"models": [], "products": [], "credits": None}
-CLAUDE_USAGE = {
-    "five_hour": {"utilization": 22.0, "resets_at": "2030-01-01T05:00:00+00:00"},
-    "seven_day": {"utilization": 130.0, "resets_at": "2030-01-07T00:00:00+00:00"},
-    "seven_day_opus": None,
-}
 
 
 @pytest.fixture(autouse=True)
@@ -88,41 +82,6 @@ def _fake_codex(
     return Settings(codex_bin=str(script))
 
 
-def _credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, oauth: dict[str, Any] | None) -> None:
-    """Point Claude's config dir at a temp folder that holds ``oauth``.
-
-    Args:
-        tmp_path: The test folder.
-        monkeypatch: Pytest monkeypatch.
-        oauth: The ``claudeAiOauth`` object, or ``None`` for no sign-in file.
-    """
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-    monkeypatch.setattr(cli_quota.sys, "platform", "linux")
-    if oauth is not None:
-        (tmp_path / ".credentials.json").write_text(json.dumps({"claudeAiOauth": oauth}), encoding="utf-8")
-
-
-def _http(status: int, body: Any, seen: list[dict[str, Any]] | None = None):
-    """Build a fake ``httpx.get`` that answers ``status`` and ``body``.
-
-    Args:
-        status: The HTTP status.
-        body: The JSON body.
-        seen: A list that collects each call's arguments.
-
-    Returns:
-        The fake GET function.
-    """
-
-    def get(url: str, **kwargs: Any) -> httpx.Response:
-        """Record the call and answer."""
-        if seen is not None:
-            seen.append({"url": url, **kwargs})
-        return httpx.Response(status, json=body, request=httpx.Request("GET", url))
-
-    return get
-
-
 def test_codex_reads_both_windows(tmp_path: Path) -> None:
     """The app server's primary and secondary windows map to 5h and 7d."""
     quota = cli_quota.read_codex_quota(_fake_codex(tmp_path, {"rateLimits": CODEX_LIMITS}))
@@ -149,6 +108,7 @@ def test_signed_out_codex_asks_to_reconnect_and_drops_the_last_good_quota(
 ) -> None:
     """A Codex with no account gives ``reconnect``, and the panel stops showing its old good quota."""
     monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
+    monkeypatch.setattr(cli_quota, "_CLAUDE_CACHE_SECONDS", 0.0)
     cli_quota._cached_quota("codex", lambda: _good_quota("2030-01-01T00:00:00+00:00"))
     assert "codex" in cli_quota._last_good
     signed_out = _fake_codex(tmp_path, {}, {"account": None, "requiresOpenaiAuth": True})
@@ -174,158 +134,11 @@ def test_codex_rate_limit_sign_in_error_asks_to_reconnect(tmp_path: Path) -> Non
     assert cli_quota.read_codex_quota(settings)["status"] == "reconnect"
 
 
-def test_claude_reads_both_windows_and_sends_the_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The usage endpoint's windows map to 5h and 7d, with the percent kept in 0 to 100."""
-    _credentials(tmp_path, monkeypatch, {"accessToken": "synthetic", "expiresAt": (time.time() + 3600) * 1000})
-    seen: list[dict[str, Any]] = []
-    quota = cli_quota.read_claude_quota(http_get=_http(200, CLAUDE_USAGE, seen))
-    assert quota == {
-        "status": "ok",
-        "windows": [
-            {"window": "5h", "used_percent": 22.0, "resets_at": "2030-01-01T05:00:00+00:00"},
-            {"window": "7d", "used_percent": 100.0, "resets_at": "2030-01-07T00:00:00+00:00"},
-        ],
-        "account": None,
-        **EMPTY,
-    }
-    assert seen[0]["url"] == cli_quota.CLAUDE_USAGE_URL
-    assert seen[0]["headers"]["Authorization"] == "Bearer synthetic"
-    assert "synthetic" not in json.dumps(quota)
-
-
-@pytest.mark.parametrize(
-    ("oauth", "status"),
-    [
-        (None, 200),
-        ({"accessToken": "synthetic", "expiresAt": (time.time() - 60) * 1000}, 200),
-        ({"accessToken": "synthetic"}, 401),
-    ],
-    ids=["no-sign-in", "expired", "refused"],
-)
-def test_claude_asks_to_reconnect(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, oauth: dict[str, Any] | None, status: int
-) -> None:
-    """No sign-in, an expired one, or a refused one gives ``reconnect`` when no refresh is given."""
-    _credentials(tmp_path, monkeypatch, oauth)
-    assert cli_quota.read_claude_quota(http_get=_http(status, {})) == {
-        "status": "reconnect",
-        "windows": [],
-        "account": None,
-        **EMPTY,
-    }
-
-
-def test_claude_refreshes_an_expired_sign_in_and_reads_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An expired sign-in starts one refresh, and the read uses the token that the refresh stores."""
-    _credentials(tmp_path, monkeypatch, {"accessToken": "old", "expiresAt": (time.time() - 60) * 1000})
-
-    def refresh() -> bool:
-        """Store a fresh token, as Claude Code does."""
-        _credentials(tmp_path, monkeypatch, {"accessToken": "new", "expiresAt": (time.time() + 3600) * 1000})
-        return True
-
-    seen: list[dict[str, Any]] = []
-    quota = cli_quota.read_claude_quota(http_get=_http(200, CLAUDE_USAGE, seen), refresh=refresh)
-    assert quota["status"] == "ok"
-    assert [call["headers"]["Authorization"] for call in seen] == ["Bearer new"]
-
-
-def test_claude_stays_reconnect_when_the_refresh_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A refused token with a failed refresh gives ``reconnect``, and a good read starts no refresh."""
-    _credentials(tmp_path, monkeypatch, {"accessToken": "synthetic"})
-    tries: list[int] = []
-    quota = cli_quota.read_claude_quota(http_get=_http(401, {}), refresh=lambda: tries.append(1) is not None)
-    assert quota == {"status": "reconnect", "windows": [], "account": None, **EMPTY}
-    assert len(tries) == 1
-    cli_quota.read_claude_quota(http_get=_http(200, CLAUDE_USAGE), refresh=lambda: tries.append(1) is not None)
-    assert len(tries) == 1
-
-
-def _fake_claude(directory: Path, exit_code: int) -> tuple[Settings, Path]:
-    """Write a fake ``claude`` that logs its arguments and exits with ``exit_code``.
-
-    Args:
-        directory: Where the script and its log go.
-        exit_code: The exit code.
-
-    Returns:
-        Settings whose ``claude_bin`` is the fake, and the log path.
-    """
-    log = directory / "claude.log"
-    script = directory / "claude"
-    script.write_text(
-        f"#!{sys.executable}\n"
-        "import json, sys\n"
-        f"open({str(log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
-        f"sys.exit({exit_code})\n",
-        encoding="utf-8",
-    )
-    script.chmod(script.stat().st_mode | stat.S_IXUSR)
-    return Settings(claude_bin=str(script)), log
-
-
-def test_refresh_runs_the_local_cost_command_once_per_period(tmp_path: Path) -> None:
-    """The refresh runs ``claude -p /cost``, and a second try inside the retry period starts nothing."""
-    settings, log = _fake_claude(tmp_path, 0)
-    assert cli_quota.refresh_claude_sign_in(settings) is True
-    assert cli_quota.refresh_claude_sign_in(settings) is False
-    runs = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-    assert runs == [["-p", "/cost", "--no-session-persistence", "--setting-sources", "project", "--strict-mcp-config"]]
-
-
-def test_refresh_fails_when_claude_fails_or_is_missing(tmp_path: Path) -> None:
-    """A non-zero exit or a missing binary is not a refresh."""
-    settings, _log = _fake_claude(tmp_path, 1)
-    assert cli_quota.refresh_claude_sign_in(settings) is False
-    cli_quota.clear_quota_cache()
-    assert cli_quota.refresh_claude_sign_in(Settings(claude_bin=str(tmp_path / "no-such-claude"))) is False
-
-
-def test_claude_keychain_prefers_the_user_account_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The Keychain read asks for the user's account first, so an MCP-only item does not hide the sign-in."""
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-    monkeypatch.setattr(cli_quota.sys, "platform", "darwin")
-    monkeypatch.setattr(cli_quota.getpass, "getuser", lambda: "someone")
-    items = {
-        "someone": json.dumps({"claudeAiOauth": {"accessToken": "synthetic"}}),
-        None: json.dumps({"mcpOAuth": {}}),
-    }
-    calls: list[list[str]] = []
-
-    def run(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
-        """Answer like ``security``: with ``-a`` the named item, without it the MCP-only item."""
-        calls.append(args)
-        account = args[args.index("-a") + 1] if "-a" in args else None
-        return subprocess.CompletedProcess(args, 0, stdout=items[account], stderr="")
-
-    monkeypatch.setattr(cli_quota.subprocess, "run", run)
-    assert cli_quota._claude_credentials() == {"accessToken": "synthetic"}
-    assert calls[0][calls[0].index("-a") + 1] == "someone"
-
-    items["someone"] = ""
-    calls.clear()
-    assert cli_quota._claude_credentials() is None
-    assert len(calls) == 2
-    assert "-a" not in calls[1]
-
-
-def test_claude_server_error_is_unavailable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A server error or a network error gives ``unavailable``."""
-    _credentials(tmp_path, monkeypatch, {"accessToken": "synthetic"})
-    assert cli_quota.read_claude_quota(http_get=_http(500, {}))["status"] == "unavailable"
-
-    def broken(url: str, **kwargs: Any) -> httpx.Response:
-        """Fail like a dropped connection."""
-        raise httpx.ConnectError("down")
-
-    assert cli_quota.read_claude_quota(http_get=broken)["status"] == "unavailable"
-
-
 def test_quotas_are_cached(monkeypatch: pytest.MonkeyPatch) -> None:
     """A second read inside the cache time asks no CLI again."""
     calls: list[str] = []
     monkeypatch.setattr(
-        cli_quota, "read_claude_quota", lambda **_k: calls.append("claude") or {"status": "ok", "windows": []}
+        cli_quota, "read_claude_quota", lambda _s: calls.append("claude") or {"status": "ok", "windows": []}
     )
     monkeypatch.setattr(
         cli_quota, "read_codex_quota", lambda _s: calls.append("codex") or {"status": "ok", "windows": []}
@@ -348,6 +161,7 @@ def test_an_unavailable_read_keeps_the_last_good_quota(monkeypatch: pytest.Monke
     answers = [good, {"status": "unavailable", "windows": []}]
     assert cli_quota._cached_quota("claude", lambda: answers.pop(0)) == good
     monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
+    monkeypatch.setattr(cli_quota, "_CLAUDE_CACHE_SECONDS", 0.0)
     assert cli_quota._cached_quota("claude", lambda: answers.pop(0)) == good
     assert cli_quota._cached_quota("codex", lambda: {"status": "unavailable", "windows": []})["status"] == "unavailable"
 
@@ -367,6 +181,7 @@ def _good_quota(resets_at: str | None) -> dict[str, Any]:
 def test_an_unavailable_read_drops_a_good_quota_whose_reset_passed(monkeypatch: pytest.MonkeyPatch) -> None:
     """A good quota whose window reset already passed is stale, so the failed read shows ``unavailable``."""
     monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
+    monkeypatch.setattr(cli_quota, "_CLAUDE_CACHE_SECONDS", 0.0)
     cli_quota._cached_quota("claude", lambda: _good_quota("2020-01-01T00:00:00+00:00"))
     later = cli_quota._cached_quota("claude", lambda: {"status": "unavailable", "windows": []})
     assert later["status"] == "unavailable"
@@ -375,6 +190,7 @@ def test_an_unavailable_read_drops_a_good_quota_whose_reset_passed(monkeypatch: 
 def test_an_unavailable_read_drops_a_good_quota_older_than_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     """A good quota older than the age limit is stale, so the failed read shows ``unavailable``."""
     monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
+    monkeypatch.setattr(cli_quota, "_CLAUDE_CACHE_SECONDS", 0.0)
     now = [1_000.0]
     monkeypatch.setattr(cli_quota.time, "monotonic", lambda: now[0])
     good = _good_quota("2030-01-01T00:00:00+00:00")
@@ -390,6 +206,7 @@ def test_an_unavailable_read_drops_a_good_quota_older_than_the_limit(monkeypatch
 def test_quota_age_counts_from_the_good_read_not_from_its_reuse(monkeypatch: pytest.MonkeyPatch) -> None:
     """A good quota served again after a failed read keeps the age of its own read."""
     monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
+    monkeypatch.setattr(cli_quota, "_CLAUDE_CACHE_SECONDS", 0.0)
     now = [1_000.0]
     monkeypatch.setattr(cli_quota.time, "monotonic", lambda: now[0])
     good = _good_quota("2030-01-01T00:00:00+00:00")
@@ -408,6 +225,7 @@ def test_quota_age_counts_from_the_good_read_not_from_its_reuse(monkeypatch: pyt
 def test_an_unavailable_read_keeps_a_fresh_good_quota(monkeypatch: pytest.MonkeyPatch) -> None:
     """A recent good quota whose reset is still ahead stays on screen after a failed read."""
     monkeypatch.setattr(cli_quota, "_CACHE_SECONDS", 0.0)
+    monkeypatch.setattr(cli_quota, "_CLAUDE_CACHE_SECONDS", 0.0)
     good = _good_quota("2030-01-01T00:00:00+00:00")
     cli_quota._cached_quota("claude", lambda: good)
     assert cli_quota._cached_quota("claude", lambda: {"status": "unavailable", "windows": []}) == good
@@ -476,7 +294,7 @@ def test_concurrent_reads_share_one_read(monkeypatch: pytest.MonkeyPatch) -> Non
         time.sleep(0.2)
         return {"status": "ok", "windows": []}
 
-    monkeypatch.setattr(cli_quota, "read_claude_quota", lambda **_k: slow("claude"))
+    monkeypatch.setattr(cli_quota, "read_claude_quota", lambda _s: slow("claude"))
     monkeypatch.setattr(cli_quota, "read_codex_quota", lambda _s: slow("codex"))
     monkeypatch.setattr(cli_quota, "read_antigravity_quota", lambda _s: slow("antigravity"))
     results: list[dict[str, Any]] = []
@@ -499,7 +317,7 @@ def test_clis_are_read_in_parallel(monkeypatch: pytest.MonkeyPatch) -> None:
         barrier.wait()
         return {"status": "ok", "windows": []}
 
-    monkeypatch.setattr(cli_quota, "read_claude_quota", lambda **_k: meet())
+    monkeypatch.setattr(cli_quota, "read_claude_quota", lambda _s: meet())
     monkeypatch.setattr(cli_quota, "read_codex_quota", lambda _s: meet())
     monkeypatch.setattr(cli_quota, "read_antigravity_quota", lambda _s: meet())
     assert set(cli_quota.read_cli_quotas(Settings())) == {"claude", "codex", "antigravity"}
@@ -512,81 +330,6 @@ def test_codex_names_the_signed_in_account(tmp_path: Path) -> None:
     assert quota["account"] == {"email": "user@example.com", "plan": "pro"}
     assert quota["status"] == "ok"
     assert cli_quota.read_codex_quota(_fake_codex(tmp_path, {"rateLimits": CODEX_LIMITS}))["account"] is None
-
-
-def test_claude_names_the_signed_in_account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Claude Code's config file gives the email and plan, also when the read needs a sign-in."""
-    _credentials(tmp_path, monkeypatch, None)
-    assert cli_quota.read_claude_quota(http_get=_http(200, {}))["account"] is None
-    (tmp_path / ".claude.json").write_text(
-        json.dumps({"oauthAccount": {"emailAddress": "user@example.com", "planDisplayName": "Max"}}),
-        encoding="utf-8",
-    )
-    quota = cli_quota.read_claude_quota(http_get=_http(200, {}))
-    assert quota == {
-        "status": "reconnect",
-        "windows": [],
-        "account": {"email": "user@example.com", "plan": "Max"},
-        **EMPTY,
-    }
-    (tmp_path / ".claude.json").write_text("not json", encoding="utf-8")
-    assert cli_quota.claude_account() is None
-
-
-def test_claude_reads_model_limits_and_product_share(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Scoped weekly limits and the product breakdown become models and products; the spend stays out."""
-    _credentials(tmp_path, monkeypatch, {"accessToken": "synthetic", "rateLimitTier": "default_claude_max_20x"})
-    (tmp_path / ".claude.json").write_text(
-        json.dumps({"oauthAccount": {"emailAddress": "user@example.com", "planDisplayName": "Max"}}),
-        encoding="utf-8",
-    )
-    body = {
-        **CLAUDE_USAGE,
-        "limits": [
-            {"kind": "weekly_all", "percent": 100, "resets_at": "2030-01-07T00:00:00+00:00"},
-            {
-                "kind": "weekly_scoped",
-                "percent": 12,
-                "resets_at": "2030-01-07T00:00:00+00:00",
-                "scope": {"model": {"id": None, "display_name": "Opus"}, "surface": None},
-            },
-            {"kind": "weekly_scoped", "percent": 5, "scope": None},
-        ],
-        "seven_day_breakdown": {
-            "rows": [
-                {"key": "claude_code", "display_name": "Claude Code", "percent": 99},
-                {"key": "cowork", "display_name": "Cowork", "percent": 1},
-                {"key": "bad", "percent": 3},
-            ]
-        },
-        "spend": {
-            "used": {"amount_minor": 250, "currency": "USD", "exponent": 2},
-            "limit": {"amount_minor": 1000, "currency": "USD", "exponent": 2},
-            "enabled": False,
-            "balance": None,
-        },
-    }
-    quota = cli_quota.read_claude_quota(http_get=_http(200, body))
-    assert quota["models"] == [{"name": "Opus", "used_percent": 12.0, "resets_at": "2030-01-07T00:00:00+00:00"}]
-    assert quota["products"] == [{"name": "Claude Code", "percent": 99.0}, {"name": "Cowork", "percent": 1.0}]
-    assert quota["credits"] is None
-    assert quota["account"] == {"email": "user@example.com", "plan": "Max · Max 20x"}
-    assert "tier" not in quota
-
-
-@pytest.mark.parametrize(
-    ("plan", "tier", "expected"),
-    [
-        ("Max", "default_claude_max_20x", "Max · Max 20x"),
-        ("Pro", "default_claude_pro", "Pro"),
-        (None, "default_claude_max_5x", "Max 5x"),
-        ("Max", None, "Max"),
-        ("Max", "something_else", "Max"),
-    ],
-)
-def test_tier_plan(plan: str | None, tier: str | None, expected: str | None) -> None:
-    """The rate-limit tier adds the multiplier only when the plan name lacks it."""
-    assert cli_quota._tier_plan(plan, tier) == expected
 
 
 def test_codex_reads_model_limits_and_credits(tmp_path: Path) -> None:
@@ -783,3 +526,179 @@ def test_missing_antigravity_is_unavailable(tmp_path: Path) -> None:
     """Say unavailable when agy is not installed."""
     settings = Settings(antigravity_bin=str(tmp_path / "no-such-agy"))
     assert cli_quota.read_antigravity_quota(settings)["status"] == "unavailable"
+
+
+# Real ``claude -p /usage`` stdout from Claude Code 2.1.346 on 2026-12-14, with
+# the usage breakdown shortened. A session line comes from the same release's
+# format; this account printed none at the time.
+CLAUDE_USAGE_OUTPUT = (
+    "You are currently using your subscription to power your Claude Code usage\n"
+    "\n"
+    "Current session: 12% used · resets 3pm (America/New_York)\n"
+    "Current week (all models): 73% used · day 4 of 7 · resets Dec 17 at 10am (America/New_York)\n"
+    "Current week (Fable): 18% used · resets Dec 17 at 10am (America/New_York)\n"
+    "\n"
+    "What's contributing to your usage?\n"
+    "Approximate · sessions on this machine only · shares overlap\n"
+    "\n"
+    "Last 24h · 10022 requests · 3 sessions\n"
+    "  79%  Review sessions active over many hours\n"
+)
+CLAUDE_NOW = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+
+
+def _fake_claude(directory: Path, output: str, exit_code: int = 0) -> Settings:
+    """Write a fake ``claude`` that prints ``output`` and logs its arguments.
+
+    Args:
+        directory: Where the script and its log go.
+        output: What the fake prints on stdout.
+        exit_code: The fake's exit code.
+
+    Returns:
+        Settings whose ``claude_bin`` is the fake.
+    """
+    script = directory / "claude"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        f"open({str(directory / 'claude.log')!r}, 'w').write(' '.join(sys.argv[1:]))\n"
+        f"sys.stdout.write({output!r})\n"
+        f"sys.exit({exit_code})\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    return Settings(claude_bin=str(script))
+
+
+def test_claude_usage_gives_windows_and_a_model_limit() -> None:
+    """The session and all-models week lines are the windows; another week line is a model limit."""
+    parsed = cli_quota.parse_claude_usage(CLAUDE_USAGE_OUTPUT, now=CLAUDE_NOW)
+    assert parsed["status"] == "ok"
+    assert parsed["windows"] == [
+        # 3pm in New York on 2026-12-14 is 20:00 UTC, still ahead of noon UTC.
+        {"window": "5h", "used_percent": 12.0, "resets_at": "2026-12-14T20:00:00+00:00"},
+        {"window": "7d", "used_percent": 73.0, "resets_at": "2026-12-17T15:00:00+00:00"},
+    ]
+    assert parsed["models"] == [{"name": "Fable", "used_percent": 18.0, "resets_at": "2026-12-17T15:00:00+00:00"}]
+
+
+def test_claude_usage_reset_times_roll_forward() -> None:
+    """A clock that already passed today is tomorrow; a date well in the past is next year."""
+    text = (
+        "Current session: 5% used · resets 9am (UTC)\nCurrent week (all models): 1% used · resets Jan 2 at 1:30pm (UTC)"
+    )
+    parsed = cli_quota.parse_claude_usage(text, now=CLAUDE_NOW)
+    assert [item["resets_at"] for item in parsed["windows"]] == [
+        "2026-12-15T09:00:00+00:00",
+        "2027-01-02T13:30:00+00:00",
+    ]
+
+
+@pytest.mark.parametrize(
+    "reset",
+    ["resets soon", "resets Dec 17 at 10am (Mars/Olympus_Mons)", "resets Smarch 40 at 10am (UTC)", ""],
+)
+def test_claude_usage_unknown_reset_keeps_the_percent(reset: str) -> None:
+    """A reset time of another shape gives no reset time, never an error."""
+    parsed = cli_quota.parse_claude_usage(f"Current week (all models): 40% used · {reset}", now=CLAUDE_NOW)
+    assert parsed["windows"] == [{"window": "7d", "used_percent": 40.0, "resets_at": None}]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Not logged in · Please run /login\n",
+        "Invalid API key · Please run /login\n",
+    ],
+)
+def test_signed_out_claude_usage_asks_to_reconnect(text: str) -> None:
+    """A signed-out Claude Code prints a sign-in hint and no usage line."""
+    assert cli_quota.parse_claude_usage(text) == {"status": "reconnect", "windows": [], "models": []}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "/usage is only available for subscription plans.\n",
+        "Current week: lots used\n",
+        "\x00\xff garbage \u202e\n" * 50,
+        "Current week (all models: 50% used\n",
+    ],
+)
+def test_claude_usage_of_another_format_is_unknown(text: str) -> None:
+    """Output this parser does not know gives ``unknown`` and never raises."""
+    assert cli_quota.parse_claude_usage(text)["status"] == "unknown"
+
+
+def test_claude_reads_usage_with_the_local_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The read runs ``claude -p /usage`` and names the account from Claude Code's config file."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    (tmp_path / ".claude.json").write_text(
+        json.dumps({"oauthAccount": {"emailAddress": "user@example.com", "planDisplayName": "Max"}}),
+        encoding="utf-8",
+    )
+    quota = cli_quota.read_claude_quota(_fake_claude(tmp_path, CLAUDE_USAGE_OUTPUT))
+    assert quota["status"] == "ok"
+    assert [item["window"] for item in quota["windows"]] == ["5h", "7d"]
+    assert quota["models"][0]["name"] == "Fable"
+    assert quota["account"] == {"email": "user@example.com", "plan": "Max"}
+    assert (tmp_path / "claude.log").read_text(encoding="utf-8").startswith("-p /usage --no-session-persistence")
+
+
+def test_claude_read_is_reconnect_unknown_or_unavailable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A signed-out CLI asks to reconnect, odd output is unknown, and a missing CLI is unavailable."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    signed_out = cli_quota.read_claude_quota(_fake_claude(tmp_path, "Not logged in · Please run /login\n", 1))
+    assert signed_out == {"status": "reconnect", "windows": [], "account": None, **EMPTY}
+    assert cli_quota.read_claude_quota(_fake_claude(tmp_path, "something new\n"))["status"] == "unknown"
+    missing = Settings(claude_bin=str(tmp_path / "no-such-claude"))
+    assert cli_quota.read_claude_quota(missing)["status"] == "unavailable"
+
+
+def test_claude_account_ignores_a_broken_config_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A config file that is not JSON gives no account."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    (tmp_path / ".claude.json").write_text("not json", encoding="utf-8")
+    assert cli_quota.claude_account() is None
+
+
+def test_an_unknown_read_keeps_the_last_good_quota(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Claude read in a format the parser does not know shows the last good quota."""
+    monkeypatch.setattr(cli_quota, "_CLAUDE_CACHE_SECONDS", 0.0)
+    good = {"status": "ok", "windows": [{"window": "7d", "used_percent": 10.0, "resets_at": None}], "models": []}
+    cli_quota._cached_quota("claude", lambda: good)
+    assert cli_quota._cached_quota("claude", lambda: {"status": "unknown", "windows": []}) == good
+
+
+def test_claude_quota_is_cached_longer_than_the_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Claude read starts a full Claude Code process, so it stays cached past the 30 s period."""
+    now = [1_000.0]
+    monkeypatch.setattr(cli_quota.time, "monotonic", lambda: now[0])
+    calls: list[str] = []
+    cli_quota._cached_quota("claude", lambda: calls.append("claude") or {"status": "ok", "windows": []})
+    cli_quota._cached_quota("codex", lambda: calls.append("codex") or {"status": "ok", "windows": []})
+    now[0] += cli_quota._CACHE_SECONDS + 1
+    cli_quota._cached_quota("claude", lambda: calls.append("claude") or {"status": "ok", "windows": []})
+    cli_quota._cached_quota("codex", lambda: calls.append("codex") or {"status": "ok", "windows": []})
+    assert calls == ["claude", "codex", "codex"]
+
+
+@pytest.mark.parametrize("cli", ["claude", "antigravity"])
+def test_cli_reset_is_unsupported_without_a_codex_call(cli: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only Codex has a reset; the other CLIs answer ``unsupported`` and start nothing."""
+    monkeypatch.setattr(cli_quota, "use_codex_reset", lambda _s: pytest.fail("codex ran"))
+    assert cli_quota.use_cli_reset(cli, Settings()) == "unsupported"
+
+
+@pytest.mark.parametrize(("outcome", "ends_cap"), [("reset", True), ("alreadyRedeemed", True), ("noCredit", False)])
+def test_codex_cli_reset_ends_the_saved_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str, ends_cap: bool
+) -> None:
+    """A Codex reset that refilled the limits ends the saved cap, so the host proposer runs again."""
+    settings = Settings(local_state_dir=str(tmp_path))
+    cli_quota.write_cli_limit(settings, "codex", datetime(2030, 1, 1, tzinfo=UTC), "capped")
+    monkeypatch.setattr(cli_quota, "use_codex_reset", lambda _s: outcome)
+    assert cli_quota.use_cli_reset("codex", settings) == outcome
+    reset_at = datetime.fromisoformat(cli_quota.read_cli_limits(settings)["codex"]["reset_at"])
+    assert (reset_at < datetime(2030, 1, 1, tzinfo=UTC)) is ends_cap
