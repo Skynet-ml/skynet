@@ -12,11 +12,13 @@ Adapted from Harbor 0.25.0 (Apache-2.0), apple_container.py. Changes:
   image from a neutral registry is pulled like any other (SKY-889). With
   pull credentials, the box first runs ``container registry login``, which
   keeps them in the macOS Keychain, as a manual login does.
-- No host mounts. Harbor mounts log directories into the container; files
-  here move only through ``upload_files`` and ``download_file``. The box
-  gets the same tmpfs mounts, options and sizes as the Docker box:
-  ``/workspace`` (the working directory), ``/tmp``, ``/etc/codex`` and the
-  exec state directory ``/run/skynet-exec`` (SKY-877).
+- Host mounts only from ``spec.mounts``. Harbor mounts log directories into
+  the container; here job files move only through ``upload_files`` and
+  ``download_file``. A spec mount is a virtiofs bind (``-v host:guest``),
+  which the Mac app uses for a CLI login folder (SKY-1215). The box gets the
+  same tmpfs mounts, options and sizes as the Docker box: ``/workspace`` (the
+  working directory), ``/tmp``, ``/etc/codex`` and the exec state directory
+  ``/run/skynet-exec`` (SKY-877).
 - The VM always gets an explicit memory size, as the Docker box does. The
   CLI default (1 GiB) is too small for the tmpfs mounts and the harness.
 - The Mac app's own job image is loaded with ``container image load`` and is
@@ -73,6 +75,7 @@ import logging
 import math
 import os
 import platform
+import posixpath
 import re
 import shlex
 import shutil
@@ -101,6 +104,7 @@ logger = logging.getLogger(__name__)
 APPLE_CONTAINER_CAPABILITIES = EnvironmentCapabilities(
     name="apple_container",
     network_modes=frozenset({NetworkMode.DENY_ALL, NetworkMode.ALLOWLIST}),
+    host_mounts=True,
 )
 
 DEFAULT_CONTAINER_BIN = "container"
@@ -348,6 +352,34 @@ def _container_name(stem: str | None) -> str:
     return f"{safe or 'skynet'}-{uuid.uuid4().hex[:8]}"
 
 
+def _check_mounts(spec: SandboxSpec) -> None:
+    """Refuse host mounts that the ``-v host:guest`` argument cannot carry safely.
+
+    Args:
+        spec: The sandbox to open.
+
+    Raises:
+        SandboxSpecError: A path holds a colon, a comma or a NUL, or a sandbox
+            path is the root or overlaps one of the box's tmpfs mounts.
+    """
+    tmpfs_paths = [mount.split(":", 1)[0] for mount in TMPFS_MOUNTS]
+    for mount in spec.mounts:
+        for path in (mount.host_path, mount.guest_path):
+            # The CLI splits the -v value on ":" and its options on ","; a path with them would change the mount.
+            if any(char in path for char in ":,\x00"):
+                raise SandboxSpecError(f"A host mount path cannot hold ':', ',' or NUL: {path!r}")
+        # normpath folds "/tmp/../workspace" to the path the VM resolves. It keeps a leading "//" (POSIX leaves it
+        # implementation-defined), but Linux reads "//workspace" as "/workspace", so fold it too.
+        guest = posixpath.normpath("/" + mount.guest_path.lstrip("/")).rstrip("/")
+        clashes = (
+            guest == tmpfs or guest.startswith(f"{tmpfs}/") or tmpfs.startswith(f"{guest}/") for tmpfs in tmpfs_paths
+        )
+        if not guest or any(clashes):
+            raise SandboxSpecError(
+                f"A host mount cannot cover the root or a tmpfs mount of the box: {mount.guest_path!r}"
+            )
+
+
 def _job_label(job_id: str) -> str:
     """Return a label value for a job id that a CLI argument can carry.
 
@@ -557,6 +589,7 @@ class AppleContainerEnvironment(SandboxEnvironment):
             SandboxSpecError: The spec breaks a provider rule or names no image.
         """
         super().__init__(spec)
+        _check_mounts(spec)
         self._image = spec.image or image
         if not self._image:
             raise SandboxSpecError("The Apple container sandbox needs an image in the spec or the provider.")
@@ -645,6 +678,7 @@ class AppleContainerEnvironment(SandboxEnvironment):
             "--no-dns",
             *_resource_args(self.spec),
             *[item for path in TMPFS_MOUNTS for item in ("--tmpfs", path)],
+            *[item for mount in self.spec.mounts for item in ("-v", f"{mount.host_path}:{mount.guest_path}")],
             "--workdir",
             WORKSPACE_DIR,
             str(self._image),

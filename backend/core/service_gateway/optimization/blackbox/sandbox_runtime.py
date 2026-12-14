@@ -345,6 +345,21 @@ def _refuse_gpu(spec: SandboxSpec, runtime: str) -> None:
         raise ServiceError(f"The {runtime} sandbox cannot start a box with GPU type {spec.gpu!r}.")
 
 
+def _refuse_mounts(spec: SandboxSpec, runtime: str) -> None:
+    """Refuse a spec with host mounts on a runtime that cannot mount host folders.
+
+    Args:
+        spec: The box spec.
+        runtime: Names the runtime in the error.
+
+    Raises:
+        ServiceError: The spec asks for a host mount.
+    """
+    if spec.mounts:
+        # Refused, not ignored: a box without its mount would run without the folder it needs.
+        raise ServiceError(f"The {runtime} sandbox cannot mount host folders.")
+
+
 class LocalSubprocessRuntime:
     """Sandbox runtime whose boxes are temp directories on the worker host."""
 
@@ -360,9 +375,10 @@ class LocalSubprocessRuntime:
             The session over the new directory.
 
         Raises:
-            ServiceError: The spec asks for a GPU.
+            ServiceError: The spec asks for a GPU or a host mount.
         """
         _refuse_gpu(spec, "local")
+        _refuse_mounts(spec, "local")
         return LocalSubprocessSession(spec)
 
 
@@ -383,9 +399,11 @@ class ContainedSubprocessRuntime:
             A temporary subprocess session inside the current sandbox.
 
         Raises:
-            ServiceError: When the spec asks for a GPU, or the outer supervisor did not install its model mailbox.
+            ServiceError: When the spec asks for a GPU or a host mount, or the outer supervisor did not install its
+                model mailbox.
         """
         _refuse_gpu(spec, "contained")
+        _refuse_mounts(spec, "contained")
         relay = app_env(_BUDGET_RELAY_ENV)
         if not relay:
             raise ServiceError("Contained execution requires the protected model mailbox.")
@@ -802,7 +820,7 @@ def _async_spec(spec: SandboxSpec) -> AsyncSandboxSpec:
 
     Returns:
         The same sandbox, with ``vcpus`` moved into the resource request,
-        ``gpu`` as the GPU type and the Skynet sandbox tag added.
+        ``gpu`` as the GPU type, the host mounts, and the Skynet sandbox tag added.
     """
     return AsyncSandboxSpec(
         lifetime_seconds=spec.lifetime_seconds,
@@ -817,6 +835,7 @@ def _async_spec(spec: SandboxSpec) -> AsyncSandboxSpec:
         operation_key=spec.operation_key,
         private=spec.private,
         gpu_type=spec.gpu,
+        mounts=spec.mounts,
     )
 
 
