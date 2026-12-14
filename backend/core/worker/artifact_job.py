@@ -536,11 +536,11 @@ def _run_agent(
         for call in calls:
             function = call.get("function") or {}
             name = str(function.get("name") or "")
-            raw = function.get("arguments") or "{}"
+            raw = function.get("arguments")
             # Some providers send the arguments already parsed, not as a JSON string, and some send
-            # ``null`` for a call with no arguments.
+            # no arguments or ``null`` for a call with no arguments. Every other non-object is an error.
             try:
-                args = raw if isinstance(raw, dict) else json.loads(raw)
+                args = raw if raw is None or isinstance(raw, dict) else json.loads(raw)
             except (TypeError, ValueError):
                 args = False
             if args is None:

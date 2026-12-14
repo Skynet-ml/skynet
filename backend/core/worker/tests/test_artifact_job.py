@@ -790,8 +790,8 @@ def test_the_tool_descriptions_state_their_limits_from_the_constants() -> None:
     assert "8,000 characters" in read
 
 
-@pytest.mark.parametrize("arguments", ['{"command": "python x', "[1, 2]", "[]", "0", "false", '""'])
-def test_bad_tool_arguments_go_back_to_the_agent_and_the_job_goes_on(engine: Engine, arguments: str) -> None:
+@pytest.mark.parametrize("arguments", ['{"command": "python x', "[1, 2]", "[]", "0", "false", '""', "", [], 0, False])
+def test_bad_tool_arguments_go_back_to_the_agent_and_the_job_goes_on(engine: Engine, arguments: Any) -> None:
     """Arguments that are not a JSON object give the model an error result and run no tool (SKY-1168)."""
     jobs, job_id = _job(engine, _AGENT)
     bodies: list[dict[str, Any]] = []
@@ -823,12 +823,27 @@ def test_bad_tool_arguments_go_back_to_the_agent_and_the_job_goes_on(engine: Eng
     assert results["a"].startswith("The tool arguments are not a valid JSON object.")
 
 
-def test_null_tool_arguments_count_as_no_arguments(engine: Engine) -> None:
-    """A provider that sends ``null`` for a call with no arguments still reaches the tool (SKY-1168)."""
+@pytest.mark.parametrize("arguments", ["null", None])
+def test_null_tool_arguments_count_as_no_arguments(engine: Engine, arguments: str | None) -> None:
+    """A provider that sends ``null`` or no arguments for a call with no arguments still reaches the tool (SKY-1168)."""
     jobs, job_id = _job(engine, _AGENT)
-    reply = {"role": "assistant", "tool_calls": [{"id": "a", "function": {"name": "finish", "arguments": "null"}}]}
+    reply = {"role": "assistant", "tool_calls": [{"id": "a", "function": {"name": "finish", "arguments": arguments}}]}
     _run(engine, make_box(FakeSession(), lambda _body: reply))
     assert jobs.get(_OWNER, job_id).status == "completed"
+
+
+def test_a_cut_reply_that_calls_finish_with_empty_arguments_does_not_complete_the_job(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A finish call cut to empty arguments goes back to the model as an error, not a completed job (SKY-1168)."""
+    jobs, job_id = _job(engine, _AGENT)
+    call = {"id": "a", "function": {"name": "finish", "arguments": ""}}
+    answer = {"choices": [{"finish_reason": "length", "message": {"role": "assistant", "tool_calls": [call]}}]}
+    monkeypatch.setattr(artifact_job, "AGENT_MAX_STEPS", 2)
+    _run(engine, make_box(FakeSession(), _chat_with_answer(monkeypatch, answer)))
+    job = jobs.get(_OWNER, job_id)
+    assert (job.status, job.reason) == ("failed", "step_limit")
+    assert jobs.output(_OWNER, job_id, 0, 10_000)[0] == "> finish (invalid arguments)\n" * 2
 
 
 def test_a_cut_reply_ends_the_job_as_model_failed_with_the_cause(
