@@ -1719,6 +1719,15 @@ async def test_cli_free_text_at_the_limit_is_the_reply(monkeypatch: pytest.Monke
     assert len(lm.requests) == 2
 
 
+async def test_cli_prose_only_at_the_limit_is_the_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A text-protocol reply at the limit with prose and no header is the reply, with no resample or extra call."""
+    lm = _TextLM([_text_calls(("_lookup", {"name": "a"})), "I found a. That is all."])
+    reply = await _cli_turn(lm, monkeypatch)
+
+    assert reply == "I found a. That is all."
+    assert len(lm.requests) == 2
+
+
 def test_header_text_inside_a_line_does_not_end_the_thought() -> None:
     """Only a header at the start of a line ends the thought, as in DSPy's parser."""
     text = "[[ ## next_thought ## ]]\nUse the `[[ ## x ## ]]` marker here.\n[[ ## tool_calls ## ]]\n{}"
