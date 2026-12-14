@@ -1,4 +1,4 @@
-export type RectDef = { x: number; y: number; w: number; h: number };
+type RectDef = { x: number; y: number; w: number; h: number };
 
 export type LetterVariants = {
   /** The standard base logo variant (bold, chunky, geometric) */

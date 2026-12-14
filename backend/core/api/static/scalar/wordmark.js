@@ -1,6 +1,6 @@
 /*
- * Skynet wordmark, ported from
- * frontend/src/components/animated-wordmark.tsx to vanilla JS so it can
+ * Skynet wordmark, ported from the logo letters in
+ * frontend/src/shared/ui/wordmark-alphabet.ts to vanilla JS so it can
  * be mounted inside Scalar's static HTML without React.
  */
 (function () {
