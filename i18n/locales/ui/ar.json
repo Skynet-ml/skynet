@@ -3883,7 +3883,6 @@
   "agent.tool.profile.kind.freeform": "نص حر",
   "localUsage.window.5h": "الجلسة الحالية",
   "localUsage.window.7d": "هذا الأسبوع",
-  "localUsage.capped": "محدود حتى {time}",
   "localUsage.cliToggle": "CLI",
   "localUsage.resets": "يُعاد الضبط {time}",
   "localUsage.used": "{percent} مستخدم",

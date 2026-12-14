@@ -111,7 +111,6 @@ async function withSetup(
         clis: CLIS.map((id) => ({
           cli: id,
           last_used_at: null,
-          cap: null,
           windows: {},
           quota: { status: backend.folders[id] === "signed_in" ? "ok" : "reconnect", windows: [] },
         })),

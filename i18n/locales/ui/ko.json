@@ -3883,7 +3883,6 @@
   "agent.tool.profile.kind.freeform": "자유 텍스트",
   "localUsage.window.5h": "현재 세션",
   "localUsage.window.7d": "이번 주",
-  "localUsage.capped": "{time}까지 제한됨",
   "localUsage.cliToggle": "CLI",
   "localUsage.resets": "{time}에 재설정",
   "localUsage.used": "{percent} 사용",

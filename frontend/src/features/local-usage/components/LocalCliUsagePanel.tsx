@@ -35,7 +35,6 @@ import {
   formatCredits,
   formatPercent,
   formatReset,
-  formatTime,
   afterSignOut,
   markSignedOut,
   signInFrom,
@@ -467,7 +466,6 @@ function CliQuota({
   const name = cliLabel(entry.cli);
   const { quota } = entry;
   const windows = CLI_USAGE_WINDOWS.flatMap((window) => quota.windows.filter((item) => item.window === window));
-  const capUntil = entry.cap ? formatTime(entry.cap.reset_at, locale) : null;
   const models = quota.models ?? [];
   const credits = entry.cli === "codex" ? (quota.credits ?? null) : null;
   return (
@@ -487,12 +485,6 @@ function CliQuota({
       {models.map((model) => (
         <QuotaRow key={model.name} label={model.name} quota={model} locale={locale} />
       ))}
-      {capUntil && (
-        <p className="flex items-center gap-1.5 text-xs text-[var(--warning)]">
-          <Warning className="size-3.5 shrink-0" aria-hidden="true" />
-          {msg("localUsage.capped", { time: capUntil })}
-        </p>
-      )}
       {credits && (
         <Section title={msg("localUsage.extras")}>
           <CodexCredits credits={credits} locale={locale} onReset={onCodexReset} />

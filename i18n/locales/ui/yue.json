@@ -3883,7 +3883,6 @@
   "agent.tool.profile.kind.freeform": "自由文字",
   "localUsage.window.5h": "目前工作階段",
   "localUsage.window.7d": "今個星期",
-  "localUsage.capped": "限額至 {time}",
   "localUsage.cliToggle": "CLI",
   "localUsage.resets": "{time} 重設",
   "localUsage.used": "已用 {percent}",

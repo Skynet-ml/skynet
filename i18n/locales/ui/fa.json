@@ -3883,7 +3883,6 @@
   "agent.tool.profile.kind.freeform": "متن آزاد",
   "localUsage.window.5h": "جلسه فعلی",
   "localUsage.window.7d": "این هفته",
-  "localUsage.capped": "محدود تا {time}",
   "localUsage.cliToggle": "CLI",
   "localUsage.resets": "بازنشانی {time}",
   "localUsage.used": "{percent} مصرف‌شده",

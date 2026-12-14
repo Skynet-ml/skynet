@@ -3883,7 +3883,6 @@
   "agent.tool.profile.kind.freeform": "Serbest metin",
   "localUsage.window.5h": "Geçerli oturum",
   "localUsage.window.7d": "Bu hafta",
-  "localUsage.capped": "{time} tarihine kadar sınırlı",
   "localUsage.cliToggle": "CLI",
   "localUsage.resets": "{time} sıfırlanır",
   "localUsage.used": "{percent} kullanıldı",

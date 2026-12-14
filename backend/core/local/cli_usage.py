@@ -99,7 +99,7 @@ def local_cli_usage(engine: Engine, username: str, *, now: datetime | None = Non
         now: The current time; the clock by default.
 
     Returns:
-        ``{generated_at, windows, clis: [{cli, last_used_at, cap, windows:
+        ``{generated_at, windows, clis: [{cli, last_used_at, windows:
         {"5h": totals, "7d": totals}}]}``. Totals hold ``calls``,
         ``failed_calls``, ``runs``, ``input_tokens`` and ``output_tokens``.
     """
@@ -143,9 +143,6 @@ def local_cli_usage(engine: Engine, username: str, *, now: datetime | None = Non
             {
                 "cli": cli,
                 "last_used_at": last_used[cli].isoformat() if cli in last_used else None,
-                # No code saves a CLI cap since the host CLIs left (SKY-1219);
-                # the key stays so the frontend's report type holds.
-                "cap": None,
                 "windows": totals[cli],
             }
             for cli in CLI_IDS

@@ -4044,7 +4044,6 @@
   "agent.tool.profile.kind.freeform": "Free text",
   "localUsage.window.5h": "Current session",
   "localUsage.window.7d": "This week",
-  "localUsage.capped": "Capped until {time}",
   "localUsage.cliToggle": "CLI",
   "localUsage.resets": "Resets {time}",
   "localUsage.used": "{percent} used",

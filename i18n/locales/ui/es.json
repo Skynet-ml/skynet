@@ -3883,7 +3883,6 @@
   "agent.tool.profile.kind.freeform": "Texto libre",
   "localUsage.window.5h": "Sesión actual",
   "localUsage.window.7d": "Esta semana",
-  "localUsage.capped": "Limitado hasta {time}",
   "localUsage.cliToggle": "CLI",
   "localUsage.resets": "Se restablece {time}",
   "localUsage.used": "{percent} usado",

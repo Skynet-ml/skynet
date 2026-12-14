@@ -161,14 +161,14 @@ def _by_cli(document: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def test_empty_database_reports_zero_for_each_cli(engine) -> None:
-    """With no runs, each driven CLI shows zero totals, no last use and no cap."""
+    """With no runs, each driven CLI shows zero totals and no last use."""
     document = local_cli_usage(engine, _USER, now=_NOW)
     assert document["windows"] == ["5h", "7d"]
     clis = _by_cli(document)
     assert set(clis) == {"claude", "codex", "antigravity"}
     for entry in clis.values():
         assert entry["last_used_at"] is None
-        assert entry["cap"] is None
+        assert "cap" not in entry
         assert entry["windows"]["5h"] == {
             "calls": 0,
             "failed_calls": 0,

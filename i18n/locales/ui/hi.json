@@ -3883,7 +3883,6 @@
   "agent.tool.profile.kind.freeform": "मुक्त पाठ",
   "localUsage.window.5h": "मौजूदा सेशन",
   "localUsage.window.7d": "इस सप्ताह",
-  "localUsage.capped": "{time} तक सीमित",
   "localUsage.cliToggle": "CLI",
   "localUsage.resets": "{time} रीसेट होगा",
   "localUsage.used": "{percent} उपयोग हुआ",

@@ -138,7 +138,7 @@ Some limits:
 | Path | Contents |
 | --- | --- |
 | `~/Library/Application Support/Skynet/secrets.json` | Postgres password and auth secrets for the local stack (mode 0600) |
-| `~/Library/Application Support/Skynet/local/` | Local state for the backend, including `cli_limits.json` |
+| `~/Library/Application Support/Skynet/local/` | Local state for the backend |
 | `~/Library/Application Support/Skynet/venv/` | Python environment |
 | `~/Library/Application Support/Skynet/runtime/` | The backend and frontend copied out of the app bundle |
 | `~/Library/Application Support/Skynet/stack.pids` | Process groups of the running API and web server; removed on a clean quit |

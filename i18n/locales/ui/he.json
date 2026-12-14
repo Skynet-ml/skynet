@@ -4044,7 +4044,6 @@
   "agent.tool.profile.kind.freeform": "טקסט חופשי",
   "localUsage.window.5h": "הסשן הנוכחי",
   "localUsage.window.7d": "השבוע",
-  "localUsage.capped": "מוגבל עד {time}",
   "localUsage.cliToggle": "CLI",
   "localUsage.resets": "מתאפס {time}",
   "localUsage.used": "{percent} בשימוש",

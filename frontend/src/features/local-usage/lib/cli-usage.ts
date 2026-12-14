@@ -135,7 +135,6 @@ interface CliQuota {
 export interface CliUsageEntry {
   cli: CliProvider;
   last_used_at: string | null;
-  cap: { reset_at: string; message: string } | null;
   windows: Record<CliUsageWindow, CliUsageTotals>;
   quota: CliQuota;
 }

@@ -3883,7 +3883,6 @@
   "agent.tool.profile.kind.freeform": "Вільний текст",
   "localUsage.window.5h": "Поточний сеанс",
   "localUsage.window.7d": "Цей тиждень",
-  "localUsage.capped": "Обмежено до {time}",
   "localUsage.cliToggle": "CLI",
   "localUsage.resets": "Скидання: {time}",
   "localUsage.used": "Використано {percent}",
