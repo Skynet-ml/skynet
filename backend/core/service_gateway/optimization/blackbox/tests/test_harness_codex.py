@@ -197,3 +197,10 @@ def test_codex_harness_entry_writes_the_box_url_into_the_config_at_run_time(tmp_
     assert (tmp_path / "record" / "home").read_text().strip() == str(tmp_path / "harness" / ".app" / "codex")
     assert sorted(path.name for path in (tmp_path / "repo").iterdir()) == ["TASK.md"]
     assert "box-key" not in (tmp_path / "harness" / _CONFIG).read_text()
+
+
+def test_codex_sends_no_hidden_retries_to_the_metered_gateway() -> None:
+    """Keep Codex request and stream retries at 0: the gateway meters each attempt (SKY-1170)."""
+    provider = tomllib.loads(SPEC.launch("m", _GATEWAY).files[_CONFIG])["model_providers"]["app"]
+
+    assert (provider["request_max_retries"], provider["stream_max_retries"]) == (0, 0)
