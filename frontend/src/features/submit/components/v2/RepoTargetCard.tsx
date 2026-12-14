@@ -436,10 +436,14 @@ export function RepoTargetCard({
   // The names in the folder's .env, read again when the folder or the saved
   // secrets change, so the clashes match what the run start imports (SKY-994).
   const folderPath = isLocalRepo(repo) ? (repo.localPath ?? "").trim() : "";
-  // Once the field shows secrets it stays, so removing a restored draft's last
-  // secret does not hide the field the user works in.
+  // A restored or loaded draft can hold secrets with no repository or folder. The
+  // field then stays, also after its last secret goes, until a target is picked.
+  const hasTarget = Boolean(folderPath || repo.repository.trim());
   const [keepSecrets, setKeepSecrets] = useState(false);
-  if (!keepSecrets && (repo.secrets?.length ?? 0) > 0) setKeepSecrets(true);
+  if (keepSecrets === hasTarget) {
+    if (hasTarget) setKeepSecrets(false);
+    else if ((repo.secrets?.length ?? 0) > 0) setKeepSecrets(true);
+  }
   const [envPreview, setEnvPreview] = useState<LocalEnvPreview | null>(null);
   useEffect(() => {
     if (!folderPath || !offerFolder) {

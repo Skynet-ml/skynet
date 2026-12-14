@@ -860,6 +860,48 @@ void test("removing a restored draft's last secret keeps the field", async () =>
   }
 });
 
+void test("only a draft's secrets with no repository keep the field, until a repository is picked", async () => {
+  const secret = { name: "API_KEY", value: "", allowedHosts: "" };
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const render = (draft: RepoDraft) =>
+    React.act(async () =>
+      root.render(
+        <SettingsModalProvider>
+          <TooltipProvider>
+            <RepoTargetCard
+              repo={draft}
+              onChange={() => {}}
+              issue={null}
+              guided={false}
+              seed={{ objective: "", scorerCode: "", cases: [] }}
+              localFolders={false}
+            />
+          </TooltipProvider>
+        </SettingsModalProvider>,
+      ),
+    );
+  const field = () => container.querySelector('button[aria-controls="v2-repo-secrets-panel"]');
+  try {
+    // A secret added with a repository picked does not keep the field.
+    await render({ ...repo, secrets: [secret] });
+    await render({ ...repo, secrets: [] });
+    await render({ ...repo, repository: "", secrets: [] });
+    assert.ok(!field(), "an added secret kept the field");
+    // A draft's secrets with no repository keep it until a repository is picked.
+    await render({ ...repo, repository: "", secrets: [secret] });
+    await render({ ...repo, repository: "", secrets: [] });
+    assert.ok(field(), "the field went with the draft's last secret");
+    await render({ ...repo, secrets: [] });
+    await render({ ...repo, repository: "", secrets: [] });
+    assert.ok(!field(), "the field stayed after a repository was picked");
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 async function mountControlled(start: RepoDraft, sent: RepoDraft[]) {
   const container = document.createElement("div");
   document.body.append(container);
