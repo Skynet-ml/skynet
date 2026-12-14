@@ -843,6 +843,30 @@ def test_a_stored_text_or_agent_run_never_runs_again(
     gateway.assert_not_called()
 
 
+def test_a_stored_claude_code_run_never_runs_outside_the_mac_app(
+    worker: BackgroundWorker, store: FakeJobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stored cloud run with the Claude Code proposer fails before any setup (SKY-1218).
+
+    Args:
+        worker: The background worker under test.
+        store: The fake job store.
+        monkeypatch: Pytest fixture for the server mode.
+    """
+    monkeypatch.setattr(engine_module.settings, "local_mode", False)
+    payload = {**_BLACKBOX_PAYLOAD, "proposer": {"harness": "claude_code"}}
+    store.seed_job("claude", payload=payload, payload_overview=_BLACKBOX_OVERVIEW, execution_budget_id="budget")
+    worker.enqueue_job("claude")
+    with (
+        patch("core.worker.engine.notify_job_completed"),
+        patch("core.worker.engine.ModelGateway") as gateway,
+    ):
+        worker._process_job("claude", 0)
+    assert store._jobs["claude"]["status"] == "failed"
+    assert "runs only in the Mac app" in store._jobs["claude"]["message"]
+    gateway.assert_not_called()
+
+
 def test_protected_blackbox_novelty_failure_has_plain_detail(worker: BackgroundWorker, store: FakeJobStore) -> None:
     """Store the domain detail without an HTTP status prefix on legacy jobs."""
     payload = {

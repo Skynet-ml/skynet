@@ -62,6 +62,7 @@ _LOGIN_OVERRIDES = (
     "ANTHROPIC_BASE_URL",
     "CLAUDE_CODE_USE_BEDROCK",
     "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
 )
 
 
@@ -115,7 +116,8 @@ def _claude_code_launch(
             # ``--setting-sources`` picks only among the settings files; the
             # ``--settings`` file is the separate "flag" source and always loads.
             '${APP_GUARD_CODEX:+--settings "$APP_GUARD_CODEX"} '
-            f"{_PROMPT_ARG}"
+            # ``--mcp-config`` takes many values, so ``--`` stops it from taking the prompt.
+            f"-- {_PROMPT_ARG}"
         ),
         files={MCP_CONFIG_FILE: json.dumps({"mcpServers": {}})},
         env=with_legacy_env(

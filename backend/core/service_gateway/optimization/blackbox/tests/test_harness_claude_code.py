@@ -142,7 +142,7 @@ def test_run_reads_the_login_folder_and_skips_repository_settings(tmp_path: Path
     assert (record / "home").read_text().strip() == str(home)
     args = (record / "args").read_text().splitlines()
     assert args[0] == "-p"
-    assert args[-1] == "Make the tests pass."
+    assert args[-2:] == ["--", "Make the tests pass."]
     assert "--model" not in args
     assert args[args.index("--setting-sources") + 1] == "user"
     assert args[args.index("--mcp-config") + 1] == str(tmp_path / "harness" / MCP_CONFIG_FILE)
@@ -210,6 +210,7 @@ def test_proposer_mcp_servers_are_refused() -> None:
         "ANTHROPIC_BASE_URL",
         "CLAUDE_CODE_USE_BEDROCK",
         "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
     ],
 )
 def test_run_removes_env_that_overrides_the_login_folder_token(tmp_path: Path, name: str) -> None:

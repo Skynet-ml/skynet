@@ -79,7 +79,14 @@ from ..exceptions import INFRASTRUCTURE_INTERRUPTION, InfrastructureInterruption
 from ..i18n import CANCELLATION_REASON, SAMPLE_DATASETS
 from ..local.cli_catalog import CliProvider
 from ..models import BlackboxRunRequest, ModelConfig, OptimizationStatus
-from ..models.blackbox import BLACKBOX_TARGET_REPO, HOST_CLI_AUTO_KEY, STORED_PAYLOAD_CONTEXT, TARGET_RETIRED
+from ..models.blackbox import (
+    BLACKBOX_LOCAL_HARNESSES,
+    BLACKBOX_TARGET_REPO,
+    CLAUDE_CODE_LOCAL_ONLY,
+    HOST_CLI_AUTO_KEY,
+    STORED_PAYLOAD_CONTEXT,
+    TARGET_RETIRED,
+)
 from ..models.results import TerminalOutcome, result_scores
 from ..notifications import notify_job_completed
 from ..notifications.run_watcher import RunNotificationWatcher
@@ -829,6 +836,10 @@ class BackgroundWorker:
             # A stored text or agent run loads for its history, but it never runs again (SKY-834).
             if execution_payload.target.kind != BLACKBOX_TARGET_REPO:
                 raise ValueError(TARGET_RETIRED)
+            # A stored payload skips the Mac app check (the guest preflight needs that),
+            # so an old cloud Claude Code run is refused here before any box starts (SKY-1218).
+            if execution_payload.proposer.harness in BLACKBOX_LOCAL_HARNESSES and not settings.local_mode:
+                raise ValueError(CLAUDE_CODE_LOCAL_ONLY)
 
             self._update_owned_job(
                 optimization_id,
