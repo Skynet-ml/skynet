@@ -347,8 +347,9 @@ class _LiveTextReply:
         deltas = self._thought_deltas()
         if self._hold:
             # At the step limit a reply with no submit ends the turn with
-            # its thought as the reply, so the thought must not also show
-            # as thinking (SKY-1165).
+            # its thought as plain text (the fallback reply if a forced
+            # submit fails), so the thought must not also show as thinking
+            # (SKY-1165).
             self.held += "".join(delta["reasoning_content"] for delta in deltas)
             deltas = []
         if self._scan is None and (at := self._text.find(_CALLS_MARKER)) >= 0:
