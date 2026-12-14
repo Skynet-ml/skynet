@@ -33,7 +33,6 @@ from sqlalchemy.orm import Session
 from .. import run_log
 from ..api.model_catalog import agent_model_id, catalog_snapshot, lowest_effort_from_low
 from ..billing.budgets import BudgetError
-from ..billing.host_agent import HOST_AGENT_TOKEN_KEY, _proposer_model_extra
 from ..billing.model_gateway import EMBEDDING_ROUTE_KEY, MCP_RELAY_ROUTE_KEY, ROUTE_KEY
 from ..billing.operation_pricing import ChargePolicy, UnpricedOperationError, image_build_usd, operation_quote
 from ..billing.protected_credentials import (
@@ -68,7 +67,6 @@ from ..connectors.transport import label as host_label
 from ..exceptions import InfrastructureInterruptionError, ServiceError
 from ..models.blackbox import (
     BLACKBOX_HARNESS_CUSTOM,
-    HOST_CLI_AUTO_KEY,
     BlackboxProposer,
 )
 from ..models.common import ModelConfig
@@ -588,16 +586,9 @@ def stage_repository(
             "run_command": shlex.join(environment.proposer_entry),
             # The guest runs the file's setup in its checkout (``proposer_setup`` below), not in the bootstrap.
             "install_command": None,
-            # Only a filled-in host CLI reaches here, and it would replace the file's command.
-            "host_cli": None,
             # The file's command replaces the subscription harness too, so its boxes get no login (SKY-1217).
             "subscription_cli": None,
         }
-        result["proposer"].pop(HOST_CLI_AUTO_KEY, None)
-    elif (result.get("proposer") or {}).get(HOST_CLI_AUTO_KEY):
-        # No engine loop runs a host CLI (SKY-728), so a filled-in one would only bind a host agent that nothing uses.
-        result["proposer"]["host_cli"] = None
-        result["proposer"].pop(HOST_CLI_AUTO_KEY)
     if environment.constraints is not None:
         result["background"] = "\n\n".join(
             part for part in ((result.get("background") or "").strip(), instructions_brief(environment, hidden)) if part
@@ -689,8 +680,7 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
 
     Every candidate write is one harness step (SKY-1090): the run's registered harness, or the file's
     ``[proposer] entry`` as the ``custom`` harness. The rules are the step's own
-    (``loop_tools.unsupported_proposer_settings``). A host CLI that local mode filled in is not the user's
-    choice, so it is not refused here. The step loads no ``[proposer] mcp`` servers yet.
+    (``loop_tools.unsupported_proposer_settings``). The step loads no ``[proposer] mcp`` servers yet.
 
     Args:
         environment: The run's rules, with the file's proposer command if any.
@@ -703,16 +693,16 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
     """
     strategy = payload.get("strategy") or {}
     engine = strategy.get("engine") if strategy.get("mode", "auto") == "single" else None
-    stored = dict(payload.get("proposer") or {})
-    if stored.get(HOST_CLI_AUTO_KEY):
-        stored["host_cli"] = None
+    # A run stored before SKY-1219 can still hold the removed host CLI fields.
+    stored = {
+        key: value for key, value in (payload.get("proposer") or {}).items() if key in BlackboxProposer.model_fields
+    }
     if environment.proposer_entry is not None:
         # Staging replaces these with the file's command, so the request's own values do not run.
         stored.update(
             harness=BLACKBOX_HARNESS_CUSTOM,
             run_command=shlex.join(environment.proposer_entry),
             install_command=None,
-            host_cli=None,
             subscription_cli=None,
         )
     proposer = BlackboxProposer.model_validate(stored)
@@ -795,7 +785,6 @@ def _named_proposer_settings(environment: RepoEnvironment, payload: Mapping[str,
             ("harness", "harness" in proposer),
             ("run_command", bool(proposer.get("run_command"))),
             ("install_command", bool(proposer.get("install_command"))),
-            ("host_cli", proposer.get("host_cli") is not None and not proposer.get(HOST_CLI_AUTO_KEY)),
             ("mcp", bool(role is not None and role.mcp_servers)),
             ("services", bool(role is not None and role.services)),
         )
@@ -807,22 +796,19 @@ def _names_proposer(payload: Mapping[str, Any]) -> bool:
     """Tell whether a run request names its own proposer.
 
     The stored request keeps ``proposer.harness`` only when the client sent
-    it (SKY-753), so a default does not replace ``[proposer] entry``. A host
-    CLI, a run command and an install command are the user's own choice too,
-    but not a host CLI that local mode filled in.
+    it (SKY-753), so a default does not replace ``[proposer] entry``. A run
+    command and an install command are the user's own choice too.
 
     Args:
         payload: The stored run request.
 
     Returns:
-        True when the request sends ``proposer.harness``, a host CLI, a run
-        command or an install command.
+        True when the request sends ``proposer.harness``, a run command or an
+        install command.
     """
     proposer = payload.get("proposer")
     return isinstance(proposer, dict) and (
-        "harness" in proposer
-        or (proposer.get("host_cli") is not None and not proposer.get(HOST_CLI_AUTO_KEY))
-        or bool(proposer.get("run_command") or proposer.get("install_command"))
+        "harness" in proposer or bool(proposer.get("run_command") or proposer.get("install_command"))
     )
 
 
@@ -3584,8 +3570,7 @@ def bind_repo_scorer(
             # Box code can put any token it holds into a call (SKY-640).
             record_secrets=lambda: _box_route_tokens(payload, proposer_route),
         )
-        # Beside the proposer's model route, as the host proposer's token is:
-        # the guest's harness launch reads only that route.
+        # Beside the proposer's model route: the guest's harness launch reads only that route.
         proposer_route[MCP_RELAY_ROUTE_KEY] = {
             "token": gateway.bind_mcp_relay(relay)["token"],
             "servers": [server.name for server in proposer.mcp_servers],
@@ -3593,11 +3578,28 @@ def bind_repo_scorer(
         }
 
 
+def _proposer_model_extra(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the ``extra`` dict of the proposer's model config.
+
+    Args:
+        payload: The run payload, with ``reflection_model_config`` or the
+            ``models.reflection_model`` of a newer request.
+
+    Returns:
+        The config's ``extra`` dict, or an empty dict when it has none.
+    """
+    config = payload.get("reflection_model_config")
+    if not isinstance(config, dict) and isinstance(payload.get("models"), dict):
+        config = payload["models"].get("reflection_model")
+    extra = config.get("extra") if isinstance(config, dict) else None
+    return extra if isinstance(extra, dict) else {}
+
+
 def _box_route_tokens(payload: Mapping[str, Any], route: Mapping[str, Any]) -> tuple[str, ...]:
     """Return every token the proposer box reads from its model routes.
 
-    The worker attaches the host agent token after the relay is made, so
-    the relay calls this for each record, not once.
+    Later steps change the route in place, so the relay calls this for each
+    record, not once.
 
     Args:
         payload: The run payload, whose extra reflection models a ShinkaEvolve
@@ -3605,14 +3607,13 @@ def _box_route_tokens(payload: Mapping[str, Any], route: Mapping[str, Any]) -> t
         route: The proposer's model route, which later steps change in place.
 
     Returns:
-        The model, host agent, embedding, MCP relay and extra reflection
+        The model, embedding, MCP relay and extra reflection
         model tokens that are set.
     """
     embedding = route.get(EMBEDDING_ROUTE_KEY)
     mcp = route.get(MCP_RELAY_ROUTE_KEY)
     tokens = [
         route.get("token"),
-        route.get(HOST_AGENT_TOKEN_KEY),
         embedding.get("token") if isinstance(embedding, dict) else None,
         mcp.get("token") if isinstance(mcp, dict) else None,
     ]

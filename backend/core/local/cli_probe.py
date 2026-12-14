@@ -299,7 +299,7 @@ def _logged_in(cli: CliProvider, path: str) -> bool | None:
         # "Not logged in" also contains "logged in"; the exit code rules it out.
         # "Logged in using an API key" bills the key, not the ChatGPT subscription.
         # Runs copy only auth.json (cli_isolation._codex), so a Keychain-only login fails them,
-        # and host turns refuse a file without a ChatGPT login (host_agent uses the same rule).
+        # and a file without a ChatGPT login bills an API key, not the subscription.
         signed_in = result.returncode == 0 and "logged in" in status and "api key" not in status
         return signed_in and codex_subscription_login(_codex_login_file())
     result = _run([path, "auth", "status"])

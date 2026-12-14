@@ -43,7 +43,6 @@ from core.api.model_catalog import CatalogModel, ModelCatalogResponse
 from core.api.routers import wizard_preflight
 from core.billing import model_mailbox, protected_execution
 from core.billing.budgets import BudgetError
-from core.billing.host_agent import attach_host_agent_token
 from core.billing.model_dispatch import ModelHTTPResult
 from core.billing.model_gateway import EMBEDDING_ROUTE_KEY, MCP_RELAY_ROUTE_KEY, ROUTE_KEY
 from core.billing.model_mailbox import mailbox_empty_command, root_empty_command
@@ -66,7 +65,6 @@ from core.models.blackbox import (
     BLACKBOX_HARNESS_CUSTOM,
     BLACKBOX_HARNESS_PI,
     BLACKBOX_LOCAL_HARNESSES,
-    HOST_CLI_AUTO_KEY,
     BlackboxProposer,
 )
 from core.models.hardening import HardeningExploit, HardeningJob, HardeningJobModel, HardeningRound
@@ -625,21 +623,18 @@ def test_a_run_whose_engine_writes_no_harness_step_refuses_a_harness_step(
     )
 
 
-def test_a_host_cli_that_local_mode_filled_in_keeps_the_files_proposer(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A filled-in host CLI is not the run's own proposer, and the staged proposer drops it (SKY-753).
+def test_a_stored_proposer_field_that_the_model_no_longer_has_does_not_stop_staging(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run stored before a proposer field left the model still stages, and the file's proposer runs (SKY-1219).
 
     Args:
         monkeypatch: Pytest fixture for the fake fetch.
     """
-    proposer = BlackboxProposer()
-    proposer.host_cli = "codex"
-    proposer.model_fields_set.discard("host_cli")
-    stored = proposer.model_dump(mode="json")
-    assert stored[HOST_CLI_AUTO_KEY] is True
     payload = {
         **_payload("c" * 40),
         "strategy": {"mode": "single", "engine": BLACKBOX_ENGINE_AUTORESEARCH},
-        "proposer": stored,
+        "proposer": {**BlackboxProposer().model_dump(mode="json"), "retired_setting": "codex"},
     }
 
     staged_payload, staged = _stage_with(_ENTRY_ONLY, monkeypatch, payload=payload)
@@ -647,82 +642,6 @@ def test_a_host_cli_that_local_mode_filled_in_keeps_the_files_proposer(monkeypat
 
     assert staged_payload[repo_staging.REPO_SNAPSHOT_KEY]["file_proposer"] is True
     assert staged_payload["proposer"]["harness"] == BLACKBOX_HARNESS_CUSTOM
-    assert staged_payload["proposer"]["host_cli"] is None
-    assert HOST_CLI_AUTO_KEY not in staged_payload["proposer"]
-
-
-def test_a_host_cli_the_client_picked_fails_the_setup_check(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Refuse a host CLI in the request, with no marker: the engine loop runs no host CLI (SKY-753, SKY-728).
-
-    Args:
-        monkeypatch: Pytest fixture for the fake fetch.
-    """
-    payload = {**_payload("c" * 40), "proposer": {"host_cli": "codex"}}
-
-    with pytest.raises(ConstraintsError, match="host_cli") as caught:
-        _stage_with(_ENTRY_ONLY, monkeypatch, payload=payload)
-
-    assert (caught.value.section, caught.value.key) == ("proposer", "host_cli")
-
-
-def _filled_in_proposer() -> dict[str, Any]:
-    """Return a stored proposer whose host CLI local mode filled in, with its ``host_cli_auto`` mark.
-
-    Returns:
-        The proposer as the stored run request saves it.
-    """
-    proposer = BlackboxProposer()
-    proposer.host_cli = "claude"
-    proposer.model_fields_set.discard("host_cli")
-    stored = proposer.model_dump(mode="json")
-    assert stored[HOST_CLI_AUTO_KEY] is True
-    return stored
-
-
-@pytest.mark.parametrize(
-    "strategy",
-    [
-        {"mode": "single", "engine": BLACKBOX_ENGINE_AUTORESEARCH},
-        {"mode": "single", "engine": "gepa"},
-        {"mode": "auto"},
-    ],
-)
-def test_a_filled_in_host_cli_with_no_files_proposer_is_cleared_from_the_staged_payload(
-    strategy: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Clear a filled-in host CLI and its mark: no engine loop runs a host CLI, so the run binds none (SKY-978).
-
-    Args:
-        strategy: A run strategy whose engine runs its built-in proposer.
-        monkeypatch: Pytest fixture for the fake fetch.
-    """
-    payload = {**_payload("c" * 40), "strategy": strategy, "proposer": _filled_in_proposer()}
-
-    staged_payload, staged = _stage_with({"ascent.toml": _RUN_ONLY}, monkeypatch, payload=payload)
-    staged.cleanup()
-
-    assert staged_payload[repo_staging.REPO_SNAPSHOT_KEY]["file_proposer"] is False
-    assert staged_payload["proposer"]["host_cli"] is None
-    assert HOST_CLI_AUTO_KEY not in staged_payload["proposer"]
-
-
-def test_a_picked_host_cli_with_no_files_proposer_fails_the_setup_check(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Refuse a host CLI that the client picked, also on an engine-loop run with no [proposer] entry (SKY-978).
-
-    Args:
-        monkeypatch: Pytest fixture for the fake fetch.
-    """
-    payload = {
-        **_payload("c" * 40),
-        "strategy": {"mode": "single", "engine": BLACKBOX_ENGINE_AUTORESEARCH},
-        "proposer": {"host_cli": "claude"},
-    }
-
-    with pytest.raises(ConstraintsError, match="one harness step") as caught:
-        _stage_with({"ascent.toml": _RUN_ONLY}, monkeypatch, payload=payload)
-
-    assert (caught.value.section, caught.value.key) == ("proposer", "host_cli")
-    assert payload["proposer"] == {"host_cli": "claude"}
 
 
 _RUN_ONLY = 'version = 1\n[run]\nentry = "run.py:main"\n'
@@ -740,7 +659,6 @@ _ENTRY_AND_MCP = {
 _STEP_ENGINES = " or ".join(ENGINES[step].label for step in sorted(PINNED_STEP_ENGINES))
 _STEP_REFUSALS = [
     ({"install_command": "npm ci"}, {}, "install_command", "one harness step"),
-    ({"host_cli": "codex"}, {}, "host_cli", "one harness step"),
     ({}, _PROPOSER_MCP, "mcp", "cannot load the \\[proposer\\] mcp servers"),
     ({}, _PROPOSER_SERVICES, "services", "one harness step"),
 ]
@@ -2544,7 +2462,6 @@ def test_binding_hands_the_proposer_route_a_relay_for_its_services(tmp_path: Pat
 
 _BOX_TOKENS = {
     "model": "model-route-token-0123456789",
-    "host_agent": "host-agent-token-0123456789",
     "embedding": "embedding-token-0123456789",
     "mcp_relay": "mcp-relay-token-0123456789",
     "extra_reflection": "extra-reflection-token-0123456789",
@@ -2556,8 +2473,6 @@ def test_every_token_the_proposer_box_holds_is_masked_in_its_service_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     """Each token on the proposer's route is masked in a service call that carries it (SKY-640).
-
-    The host agent token joins the route after binding, as the worker attaches it.
 
     Args:
         tmp_path: Scratch folder.
@@ -2599,7 +2514,6 @@ def test_every_token_the_proposer_box_holds_is_masked_in_its_service_record(
 
     gateway.bind_mcp_relay = bind_mcp_relay  # type: ignore[attr-defined]
     repo_staging.bind_repo_scorer(payload, staged, gateway, owner_id="job-1")
-    attach_host_agent_token(payload, _BOX_TOKENS["host_agent"])
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     store = PostgresRunCallStore(engine)

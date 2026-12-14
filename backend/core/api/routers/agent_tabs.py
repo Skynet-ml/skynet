@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ...constants import PAYLOAD_OVERVIEW_NAME
+from ...models.blackbox import BlackboxProposer
 from ...storage.artifacts import ArtifactNotFoundError, ArtifactStore, is_storable, owns_chat
 from ...storage.models import SetupDraftModel
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -49,7 +50,7 @@ WIZARD_SESSION_KEY = "skynet.wizard.session.v1"
 WIZARD_SCREEN_KEY = "skynet.wizard.screen.v1"
 _OPTIMIZER_CHOICES = ("auto", "gepa", "best_of_n", "autoresearch", "shinka_evolve")
 # The clone drops these proposer knobs: no run reads them now (SKY-1034, SKY-1105).
-_DROPPED_PROPOSER_KEYS = ("host_cli_auto", "max_tool_calls", "max_no_eval_seconds", "max_candidates_per_iter")
+_DROPPED_PROPOSER_KEYS = ("max_tool_calls", "max_no_eval_seconds", "max_candidates_per_iter")
 _DEFAULT_METRIC_TIMEOUT_SECONDS = 60
 # The setup draft write's refusals, by the code the agent reads.
 _START_REFUSALS = {
@@ -241,11 +242,12 @@ def _engine_knobs(payload: dict[str, Any]) -> dict[str, Any]:
     if (budget := _record(payload.get("budget"))) is not None:
         knobs["budget"] = budget
     if (proposer := _record(payload.get("proposer"))) is not None:
-        # A host CLI the server filled in is not the user's pick (SKY-753).
-        kept = {key: item for key, item in proposer.items() if key not in _DROPPED_PROPOSER_KEYS}
-        if proposer.get("host_cli_auto") is True:
-            kept.pop("host_cli", None)
-        knobs["proposer"] = kept
+        # A run stored before SKY-1219 can hold proposer fields that a new request refuses.
+        knobs["proposer"] = {
+            key: item
+            for key, item in proposer.items()
+            if key in BlackboxProposer.model_fields and key not in _DROPPED_PROPOSER_KEYS
+        }
     if (shinka := _record(payload.get("shinka"))) is not None:
         knobs["shinka"] = shinka
     return knobs

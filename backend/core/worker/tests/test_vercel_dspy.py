@@ -496,9 +496,8 @@ def test_a_failed_codex_requirements_write_stops_the_run_before_the_optimizer(
     [
         {},
         {"proposer": {"harness": "pi"}},
-        {"proposer": {"harness": "codex", "host_cli": "codex"}},
     ],
-    ids=["no-proposer", "pi", "host-cli"],
+    ids=["no-proposer", "pi"],
 )
 def test_a_run_without_a_sandbox_codex_proposer_skips_the_root_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: dict[str, Any]

@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ... import config
-from ...billing.tests.test_host_agent import local_settings
+from ...config import Settings
 from ...exceptions import AppError
 from ...local.cli_probe import CliStatus
 from ...models.blackbox import BlackboxProposer
@@ -38,6 +38,28 @@ from .test_generalist_persistence import _SECRET, _fund, _session_token
 
 _USER = "alice@example.com"
 _OTHER = "bob@example.com"
+
+
+def local_settings(tmp_path: Path, **overrides: Any) -> Settings:
+    """Return local-mode settings whose CLIs are paths in ``tmp_path``.
+
+    Args:
+        tmp_path: The test's directory.
+        **overrides: More settings fields.
+
+    Returns:
+        A settings copy.
+    """
+    return config.settings.model_copy(
+        update={
+            "local_mode": True,
+            "local_state_dir": str(tmp_path / "state"),
+            "claude_bin": str(tmp_path / "claude"),
+            "codex_bin": str(tmp_path / "codex"),
+            "antigravity_bin": str(tmp_path / "agy"),
+            **overrides,
+        }
+    )
 
 
 def _status(cli: str, **overrides: Any) -> CliStatus:
@@ -379,7 +401,7 @@ def test_a_hosted_run_refuses_a_subscription(monkeypatch: pytest.MonkeyPatch, pr
     """
     checked = _logins(monkeypatch, "signed_in")
     with pytest.raises(AppError, match="only in the Mac app") as refused:
-        agent_engine.fill_proposer_host_cli(None, _USER, _subscription_request(proposer=proposer, task=task))
+        agent_engine.check_subscription_clis(_subscription_request(proposer=proposer, task=task))
     assert refused.value.status_code == 422
     assert checked == []
 
@@ -395,7 +417,7 @@ def test_a_subscription_needs_apple_container_boxes(local: list[CliStatus], monk
     monkeypatch.setattr(agent_engine.settings, "local_sandbox_provider", "docker")
     for provider in ("docker", None):
         with pytest.raises(AppError, match="apple_container") as refused:
-            agent_engine.fill_proposer_host_cli(None, _USER, _subscription_request(provider=provider))
+            agent_engine.check_subscription_clis(_subscription_request(provider=provider))
         assert refused.value.status_code == 422
 
 
@@ -412,17 +434,15 @@ def test_a_subscription_needs_a_signed_in_login(
     """
     checked = _logins(monkeypatch, status)
     with pytest.raises(AppError, match="Sign in to antigravity") as refused:
-        agent_engine.fill_proposer_host_cli(
-            None, _USER, _subscription_request(proposer=False, task=True, provider="apple_container")
+        agent_engine.check_subscription_clis(
+            _subscription_request(proposer=False, task=True, provider="apple_container")
         )
     assert refused.value.status_code == 422
     assert checked == ["antigravity"]
 
 
-def test_a_signed_in_subscription_proposer_gets_no_host_cli(
-    local: list[CliStatus], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Accept a signed-in subscription in apple_container boxes, and leave its proposer off the host CLIs.
+def test_a_signed_in_subscription_proposer_is_accepted(local: list[CliStatus], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Accept a signed-in subscription in apple_container boxes, and keep its proposer on its harness.
 
     Args:
         local: The local probe results.
@@ -431,8 +451,7 @@ def test_a_signed_in_subscription_proposer_gets_no_host_cli(
     checked = _logins(monkeypatch, "signed_in")
     request = _subscription_request(task=True, provider="apple_container")
 
-    agent_engine.fill_proposer_host_cli(None, _USER, request)
+    agent_engine.check_subscription_clis(request)
 
-    assert request.proposer.host_cli is None
     assert request.proposer.harness == "antigravity_cli"
     assert checked == ["antigravity"]

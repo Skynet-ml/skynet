@@ -454,13 +454,6 @@ export interface BlackboxProposer {
   run_command?: string | null;
   max_candidates_per_iter?: number | null;
   ralph?: boolean;
-  // Local desktop build only: run the proposer as this signed-in CLI on the
-  // host, confined to the run workspace unless the user grants full access.
-  host_cli?: "codex" | "claude" | "antigravity" | null;
-  // True when the server filled in host_cli, so a repository's [proposer]
-  // entry still applies. A picked host_cli replaces it.
-  host_cli_auto?: boolean;
-  host_permission?: "workspace_only" | "full_access";
   // Mac app only: run the proposer on this CLI subscription in a box, with the
   // CLI's own harness: antigravity_cli, claude_code or codex (SKY-1217, SKY-1218).
   subscription_cli?: "antigravity" | "claude" | "codex" | null;

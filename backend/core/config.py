@@ -409,12 +409,6 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("APP_ANTIGRAVITY_BIN", "SKYNET_ANTIGRAVITY_BIN"),
         description="Antigravity CLI (agy) used in local mode.",
     )
-    host_agent_timeout_seconds: float = Field(
-        default=3600.0,
-        gt=0,
-        validation_alias=AliasChoices("APP_HOST_AGENT_TIMEOUT", "SKYNET_HOST_AGENT_TIMEOUT"),
-        description="Wall-clock limit for one host CLI proposer session.",
-    )
     smtp_host: str | None = Field(
         default=None,
         alias="SMTP_HOST",

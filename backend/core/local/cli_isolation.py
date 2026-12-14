@@ -18,9 +18,8 @@ the subscription login:
   action denied, and ``--disable-slash-commands``. agy has no flag that skips
   user rules, hooks or MCP servers; they all live under ``~/.gemini``, so the
   new home leaves them out. agy always lists its built-in tools in the
-  ``init`` event, so the runner checks the permission mode there and stops
-  the call at the first tool step (see
-  :func:`core.billing.host_agent.run_host_agent`).
+  ``init`` event, so a runner must check the permission mode there and stop
+  the call at the first tool step.
 
 Any other CLI is refused. Droid was removed (SKY-144): it has no flag that skips
 the user's hooks, MCP servers, config or rules, and it always keeps one tool on.

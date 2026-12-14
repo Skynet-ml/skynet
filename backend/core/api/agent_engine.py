@@ -16,7 +16,6 @@ from ..config import settings
 from ..exceptions import AppError
 from ..local.cli_login_folders import login_state
 from ..local.cli_probe import CliStatus, probe_clis
-from ..models.blackbox import BLACKBOX_HARNESS_CUSTOM
 from ..sandbox.bridge import default_provider
 
 # Droid has no flag that skips the user's own config, hooks and MCP servers,
@@ -73,19 +72,6 @@ def effective_agent_engine(job_store: object | None, username: str) -> AgentEngi
     return default_agent_engine()
 
 
-def _turn_engine(job_store: object | None, username: str) -> AgentEngine | None:
-    """Return the engine that runs a local agent turn or proposer with no pick.
-
-    Args:
-        job_store: Passed to :func:`effective_agent_engine`.
-        username: The caller.
-
-    Returns:
-        The effective engine.
-    """
-    return effective_agent_engine(job_store, username)
-
-
 def engine_agent_model(job_store: object | None, username: str, model: str | None) -> str | None:
     """Return an agent turn's model pick; no engine CLI fills an empty one.
 
@@ -133,40 +119,14 @@ def _refuse_unusable_subscription(proposer: Any, payload: Any) -> None:
     raise AppError(problem, status_code=422, error_code="SUBSCRIPTION_CLI_UNAVAILABLE")
 
 
-def fill_proposer_host_cli(job_store: object | None, username: str, payload: Any) -> None:
-    """Run a local proposer with no CLI pick on the caller's engine CLI.
-
-    A proposer or task model on a CLI subscription is checked first.
+def check_subscription_clis(payload: Any) -> None:
+    """Refuse a proposer or task model on a CLI subscription that the run cannot use.
 
     Args:
-        job_store: Passed to :func:`effective_agent_engine`.
-        username: The caller.
-        payload: A black-box (``proposer``) or unified (``optimizer.proposer``)
-            request, mutated in place.
+        payload: A black-box (``proposer``) or unified (``optimizer.proposer``) request.
 
     Raises:
         AppError: 422 when the request names a CLI subscription that the run cannot use.
     """
     proposer = getattr(payload, "proposer", None) or getattr(getattr(payload, "optimizer", None), "proposer", None)
     _refuse_unusable_subscription(proposer, payload)
-    if not settings.local_mode:
-        return
-    # An explicit pick wins, including an explicit null for the sandbox
-    # proposer. A custom harness is the user's own command, which a host CLI
-    # would replace. A filled-in CLI that a submit sends back with its mark
-    # keeps the check's CLI, and stays filled in (SKY-753).
-    if (
-        proposer is None
-        or "host_cli" in proposer.model_fields_set
-        or proposer.host_cli is not None
-        or proposer.harness == BLACKBOX_HARNESS_CUSTOM
-        # A subscription proposer runs its CLI in a box.
-        or getattr(proposer, "subscription_cli", None) is not None
-    ):
-        return
-    engine = _turn_engine(job_store, username)
-    if engine is not None and engine != OPENROUTER_ENGINE:
-        proposer.host_cli = engine
-        # Filled in, not picked: the stored request marks it, so a repository's
-        # [proposer] entry still applies (SKY-753).
-        proposer.model_fields_set.discard("host_cli")

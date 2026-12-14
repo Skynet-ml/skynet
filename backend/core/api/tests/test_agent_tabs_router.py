@@ -58,7 +58,7 @@ _STORED_RUN: dict[str, Any] = {
     "scorer": {"metric_code": "def metric(): return 1", "model": {"name": "openai/gpt-4o"}, "timeout_seconds": 30},
     "strategy": {"mode": "single", "engine": "gepa"},
     "max_cost_cents": 500,
-    "proposer": {"host_cli": "codex", "host_cli_auto": True, "ralph": False, "max_tool_calls": 9},
+    "proposer": {"retired_setting": "codex", "ralph": False, "max_tool_calls": 9},
 }
 
 

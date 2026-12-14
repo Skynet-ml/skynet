@@ -31,7 +31,6 @@ from sqlalchemy.pool import StaticPool
 
 from ... import config
 from ...billing import byok_vault
-from ...billing.tests.test_host_agent import local_settings
 from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...exceptions import ServiceError
 from ...local.cli_catalog import CLI_MODELS
@@ -50,6 +49,7 @@ from ..errors import DomainError
 from ..routers import generalist_agent as agent_mod
 from ..routers.billing import create_billing_router
 from ..routers.generalist_agent import create_generalist_agent_router
+from .test_agent_engine import local_settings
 from .test_generalist_persistence import _SECRET, _fund, _session_token
 
 _USER = "alice@example.com"

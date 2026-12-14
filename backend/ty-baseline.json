@@ -6979,80 +6979,6 @@
         "lineCount": 1
       }
     ],
-    "core/billing/codex_auth_proxy.py": [
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 31,
-        "endColumn": 41,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 27,
-        "endColumn": 37,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 14,
-        "endColumn": 24,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 22,
-        "endColumn": 32,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 38,
-        "endColumn": 58,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 12,
-        "endColumn": 37,
-        "lineCount": 1
-      },
-      {
-        "rule": "incompatible-mutable-override",
-        "startColumn": 4,
-        "endColumn": 10,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 35,
-        "endColumn": 41,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-assignment",
-        "startColumn": 8,
-        "endColumn": 18,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-assignment",
-        "startColumn": 12,
-        "endColumn": 22,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 29,
-        "endColumn": 44,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 15,
-        "endColumn": 30,
-        "lineCount": 1
-      }
-    ],
     "core/billing/data_policy.py": [
       {
         "rule": "invalid-explicit-return",
@@ -8987,26 +8913,6 @@
         "lineCount": 1
       }
     ],
-    "core/billing/tests/test_codex_auth_proxy.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 31,
-        "endColumn": 54,
-        "lineCount": 1
-      },
-      {
-        "rule": "incompatible-method-override",
-        "startColumn": 8,
-        "endColumn": 45,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
-        "startColumn": 14,
-        "endColumn": 33,
-        "lineCount": 1
-      }
-    ],
     "core/billing/tests/test_data_policy.py": [
       {
         "rule": "invalid-argument-type",
@@ -9274,116 +9180,6 @@
         "rule": "missing-attribute",
         "startColumn": 20,
         "endColumn": 57,
-        "lineCount": 1
-      }
-    ],
-    "core/billing/tests/test_host_agent.py": [
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 25,
-        "endColumn": 57,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 25,
-        "endColumn": 28,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 26,
-        "endColumn": 29,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 27,
-        "endColumn": 30,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 34,
-        "endColumn": 37,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 43,
-        "endColumn": 50,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 43,
-        "endColumn": 50,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-assignment",
-        "startColumn": 4,
-        "endColumn": 52,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 41,
-        "endColumn": 54,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 11,
-        "endColumn": 31,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 41,
-        "endColumn": 54,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-subscriptable",
-        "startColumn": 11,
-        "endColumn": 54,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 4,
-        "endColumn": 15,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 16,
-        "endColumn": 20,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 43,
-        "endColumn": 54,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-assignment",
-        "startColumn": 4,
-        "endColumn": 79,
-        "lineCount": 1
-      },
-      {
-        "rule": "incompatible-method-override",
-        "startColumn": 12,
-        "endColumn": 53,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 57,
-        "endColumn": 78,
         "lineCount": 1
       }
     ],
@@ -19069,14 +18865,6 @@
         "lineCount": 9
       }
     ],
-    "core/service_gateway/optimization/blackbox/tests/test_harness_host_cli.py": [
-      {
-        "rule": "invalid-assignment",
-        "startColumn": 4,
-        "endColumn": 48,
-        "lineCount": 1
-      }
-    ],
     "core/service_gateway/optimization/blackbox/tests/test_harness_kimi_code.py": [
       {
         "rule": "invalid-argument-type",
@@ -25772,26 +25560,6 @@
         "rule": "missing-attribute",
         "startColumn": 18,
         "endColumn": 34,
-        "lineCount": 1
-      }
-    ],
-    "core/worker/host_agent_shim.py": [
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 19,
-        "endColumn": 28,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 22,
-        "endColumn": 31,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 36,
-        "endColumn": 45,
         "lineCount": 1
       }
     ],

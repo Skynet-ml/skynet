@@ -19,14 +19,11 @@ export {
   subscriptionProposer,
 } from "./lib/local-models";
 export {
-  hostCliPatch,
-  hostCliValue,
   isCliProvider,
   SUBSCRIPTION_CLIS,
+  SUBSCRIPTION_OFF,
   type SubscriptionCli,
   subscriptionFromPick,
   subscriptionPick,
-  withSupportedHostCli,
 } from "@/shared/lib/cli-providers";
-export { cliLabel, HostCliChoice, hostCliChoices } from "@/shared/ui/cli-logo";
-export { HostAgentPermissionField } from "./components/HostAgentPermissionField";
+export { cliLabel } from "@/shared/ui/cli-logo";

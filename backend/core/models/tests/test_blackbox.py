@@ -13,6 +13,7 @@ from core.models.blackbox import (
     CLAUDE_CODE_LOCAL_ONLY,
     CLAUDE_CODE_NO_EFFORT,
     MIXED_SUBSCRIPTIONS,
+    STORED_PAYLOAD_CONTEXT,
     TARGET_RETIRED,
     BlackboxProposer,
     BlackboxRepoSecret,
@@ -723,21 +724,35 @@ def test_a_subscription_proposer_fills_in_its_harness_pair(proposer: dict[str, s
     assert (again.proposer.harness, again.proposer.subscription_cli) == ("antigravity_cli", "antigravity")
 
 
-@pytest.mark.parametrize(
-    "proposer",
-    [
-        {"harness": "codex", "subscription_cli": "antigravity"},
-        {"subscription_cli": "antigravity", "host_cli": "antigravity"},
-    ],
-)
-def test_a_subscription_proposer_refuses_another_harness_or_a_host_cli(proposer: dict[str, str]) -> None:
-    """Refuse a subscription on a harness that cannot use it, or next to a host CLI.
+def test_a_subscription_proposer_refuses_another_harness() -> None:
+    """Refuse a subscription on a harness that cannot use it."""
+    with pytest.raises(ValidationError, match="antigravity_cli harness"):
+        BlackboxRunRequest.model_validate(
+            _repo_request(proposer={"harness": "codex", "subscription_cli": "antigravity"})
+        )
+
+
+@pytest.mark.parametrize("field", ["host_cli", "unknown_setting"])
+def test_a_new_request_refuses_an_unknown_proposer_field(field: str) -> None:
+    """Refuse a proposer field that the model does not have, also the removed host CLI field (SKY-1219).
 
     Args:
-        proposer: The proposer that mixes a subscription with another runtime.
+        field: The field that the proposer does not have.
     """
-    with pytest.raises(ValidationError, match=r"antigravity_cli harness|host_cli"):
-        BlackboxRunRequest.model_validate(_repo_request(proposer=proposer))
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        BlackboxRunRequest.model_validate(_repo_request(proposer={field: "codex"}))
+
+
+def test_a_stored_run_with_the_removed_proposer_fields_still_loads() -> None:
+    """Drop the proposer fields that a run stored before SKY-1219 holds, so the run still loads."""
+    request = BlackboxRunRequest.model_validate(_repo_request(proposer={"harness": "codex"}))
+    stored = request.model_dump(mode="json", by_alias=True)
+    stored["proposer"] |= {"host_cli": "codex", "host_cli_auto": True, "host_permission": "default"}
+
+    again = BlackboxRunRequest.model_validate(stored, context=STORED_PAYLOAD_CONTEXT)
+
+    assert again.proposer.harness == "codex"
+    assert "host_cli" not in again.proposer.model_dump()
 
 
 def test_a_subscription_task_model_moves_out_of_the_task_model_config() -> None:
@@ -805,13 +820,12 @@ def test_claude_and_codex_subscriptions_pair_with_their_harness(
         ),
         ({"harness": "pi", "subscription_cli": "claude"}, "claude subscription_cli needs the claude_code harness"),
         ({"harness": "pi", "subscription_cli": "codex"}, "codex subscription_cli needs the codex harness"),
-        ({"subscription_cli": "codex", "host_cli": "codex"}, "cannot also name a host_cli"),
     ],
 )
-def test_a_claude_or_codex_subscription_refuses_another_harness_or_a_host_cli(
+def test_a_claude_or_codex_subscription_refuses_another_harness(
     monkeypatch: pytest.MonkeyPatch, proposer: dict[str, str], message: str
 ) -> None:
-    """Refuse a subscription on a harness that cannot use it, or next to a host CLI (SKY-1218).
+    """Refuse a subscription on a harness that cannot use it (SKY-1218).
 
     Args:
         monkeypatch: Pytest fixture for the server mode.

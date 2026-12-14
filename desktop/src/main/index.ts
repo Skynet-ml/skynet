@@ -5,7 +5,7 @@ import { APP_SCHEME, appUrlFromArgv, appWindowUrl, HOSTED_APP_ORIGINS, hostedApp
 import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder } from "./folders";
 import { type EmailResult, HostedLinkClient, type SignInProvider, type LinkCheck, parseEmailVerify, watchLink } from "./hosted-link";
 import { isOpenAppUrl, parseTheme, pickTheme, type Theme } from "./theme";
-import { childPath, containerBin, probeClis, probeDocker, searchDirs, type DockerStatus } from "./cli-detect";
+import { childPath, containerBin, probeDocker, searchDirs, type DockerStatus } from "./cli-detect";
 import { bundledContainerBin, ensureRuntime, removeSandboxes, type RuntimeCtx } from "./container-runtime";
 import { allocatePorts, type PortPlan } from "./ports";
 import { buildLogReport } from "./log-report";
@@ -68,7 +68,7 @@ if (process.env.SKYNET_DESKTOP_LANG === "en" || process.env.SKYNET_DESKTOP_LANG 
 }
 
 let win: BrowserWindow | null = null;
-let state: OnboardingState = { kind: "checking", clis: [], runtime: null };
+let state: OnboardingState = { kind: "checking", runtime: null };
 let busy = false;
 let quitting = false;
 let relaunchAfterQuit = false;
@@ -255,20 +255,19 @@ async function check(): Promise<void> {
       });
     }
     await stopStack();
-    setState({ kind: "checking", clis: [], runtime: null });
+    setState({ kind: "checking", runtime: null });
     const login = await loginShellPath();
     const loginPath = childPath(login.path);
     const env = buildChildEnv(process.env, { PATH: loginPath });
     const dirs = searchDirs(login.path);
     const bin = containerBin(bundledContainerBin(resourcesDir));
-    const [runtime, clis, docker] = await Promise.all([
+    const [runtime, docker] = await Promise.all([
       ensureRuntime(bin, process.getSystemVersion(), env),
-      probeClis(dirs, env),
       probeDocker(dirs, env),
     ]);
     if (runtime.error) log(`container runtime: ${runtime.error}`);
     dockerStatus = docker;
-    const next = computeOnboardingState({ runtime, clis });
+    const next = computeOnboardingState({ runtime });
     setState(next);
     if (next.kind !== "starting") return;
     runtimeCtx = { bin: runtime.path as string, env, log };

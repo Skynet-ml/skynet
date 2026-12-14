@@ -87,7 +87,7 @@ from ..storage.models import ExecutionOperationModel, JobModel
 from ..storage.preflights import PreflightStore, WizardPreflightModel, preflight_document, verification_fingerprint
 from ..storage.usage import json_byte_size
 from ..worker.repo_staging import StagedRepository, add_run_record
-from .agent_engine import fill_proposer_host_cli
+from .agent_engine import check_subscription_clis
 from .auth import AuthenticatedUser
 from .errors import DomainError
 from .model_billing import enforce_local_mode_sources, normalize_model_token_sources
@@ -301,7 +301,7 @@ def open_session(
     _enforce_submission_admission(job_store, username)
     requested_source = payload.token_source
     configs, by_model = normalize_model_token_sources(payload)
-    fill_proposer_host_cli(job_store, username, payload)
+    check_subscription_clis(payload)
     enforce_local_mode_sources(payload, requested_source, configs)
     # The BYOK gate runs first, so a BYOK-only account that picks a managed
     # model gets the BYOK refusal, not an insufficient-funds one (SKY-960).

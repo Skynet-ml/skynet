@@ -34,13 +34,8 @@ import { tip } from "@/shared/lib/tooltips";
 import { cn } from "@/shared/lib/utils";
 import { defaultOpen, useExperienceLevel } from "@/features/experience";
 import {
-  HostAgentPermissionField,
-  HostCliChoice,
-  hostCliChoices,
-  hostCliPatch,
-  hostCliValue,
-  isCliProvider,
   SUBSCRIPTION_CLIS,
+  SUBSCRIPTION_OFF,
   type SubscriptionCli,
   subscriptionModels,
   subscriptionPick,
@@ -138,7 +133,7 @@ export function harnessPick(
   proposerCommand: readonly string[] | null,
   choice: OptimizerChoice,
 ): { value: BlackboxHarness | typeof HARNESS_DEFAULT_PICK | ""; defaultItem: boolean } {
-  const defaultItem = !showsDefaultHarness(proposer, proposerCommand);
+  const defaultItem = !showsDefaultHarness(proposerCommand);
   if (fileProposerCommand(proposer, proposerCommand, choice)) {
     return { value: HARNESS_DEFAULT_PICK, defaultItem };
   }
@@ -189,8 +184,6 @@ export function ModelsSection({
   const showShinka = resolved === "shinka_evolve" || resolved === "auto";
   const taskLabel = t("submit.v2.optimizer.models.task.label");
   const reflectionLabel = t("submit.v2.optimizer.models.reflection.label");
-  const updateProposer = (patch: Partial<typeof proposer>) =>
-    patchOptimizer({ proposer: { ...proposer, ...patch } });
   // Until the user picks a harness, the request sends none: the contract
   // file's [proposer] entry runs if it names one, else the server default, Pi
   // (SKY-753, SKY-1090). The effort limit assumes the default harness, but a file's
@@ -437,32 +430,22 @@ export function ModelsSection({
               </Select>
             </Field>
             {isLocalMode() && (
-              <Field label={msg("host_agent.cli.label")} htmlFor="v2-proposer-host-cli">
+              <Field label={msg("subscription.proposer.label")} htmlFor="v2-proposer-subscription">
                 <Select
                   value={
                     proposer.subscription_cli
                       ? subscriptionPick(proposer.subscription_cli)
-                      : hostCliValue(proposer.host_cli)
+                      : SUBSCRIPTION_OFF
                   }
                   onValueChange={(value) =>
-                    patchOptimizer({
-                      proposer: subscriptionProposer(
-                        proposer,
-                        value,
-                        hostCliPatch(value, proposer.host_permission),
-                      ),
-                    })
+                    patchOptimizer({ proposer: subscriptionProposer(proposer, value) })
                   }
                 >
-                  <SelectTrigger id="v2-proposer-host-cli" className={cn("w-full", TOUCH_FIELD)}>
+                  <SelectTrigger id="v2-proposer-subscription" className={cn("w-full", TOUCH_FIELD)}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {hostCliChoices().map(({ value, label }) => (
-                      <SelectItem key={value} value={value}>
-                        <HostCliChoice value={value} label={label} />
-                      </SelectItem>
-                    ))}
+                    <SelectItem value={SUBSCRIPTION_OFF}>{msg("subscription.proposer.off")}</SelectItem>
                     {subscriptionModels(withSaved(proposer.subscription_cli)).map((model) => (
                       <SelectItem key={model.value} value={model.value}>
                         <span className="flex items-center gap-2">
@@ -476,12 +459,6 @@ export function ModelsSection({
                   </SelectContent>
                 </Select>
               </Field>
-            )}
-            {isLocalMode() && isCliProvider(proposer.host_cli) && (
-              <HostAgentPermissionField
-                value={proposer.host_permission}
-                onChange={(next) => updateProposer({ host_permission: next })}
-              />
             )}
           </div>
         </section>

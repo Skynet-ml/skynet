@@ -523,7 +523,7 @@ def test_apple_container_mode_signs_in_and_out_in_a_helper_vm(tmp_path: Path, mo
     assert cli_login._logins == {}
 
 
-def test_apple_container_mode_keeps_the_host_cli_until_the_login_folder_has_it(
+def test_apple_container_mode_signs_in_on_the_mac_until_the_login_folder_has_the_cli(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A CLI not yet installed in its login folder still signs in on the host, so the Mac app keeps working."""
