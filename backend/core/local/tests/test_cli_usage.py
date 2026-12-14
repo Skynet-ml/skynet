@@ -24,7 +24,6 @@ from ...storage.models import (
     ExecutionOperationModel,
     ExecutionUsageEvidenceModel,
 )
-from ..cli_probe import write_cli_limit
 from ..cli_usage import local_cli_usage
 
 _USER = "local@skynet.local"
@@ -45,7 +44,7 @@ def engine():
 
 @pytest.fixture
 def state_dir(tmp_path, monkeypatch: pytest.MonkeyPatch):
-    """Point the saved CLI caps at a temporary directory.
+    """Point the local state at a temporary directory.
 
     Args:
         tmp_path: pytest's temporary directory.
@@ -161,9 +160,9 @@ def _by_cli(document: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {entry["cli"]: entry for entry in document["clis"]}
 
 
-def test_empty_database_reports_zero_for_each_cli(engine, state_dir) -> None:
+def test_empty_database_reports_zero_for_each_cli(engine) -> None:
     """With no runs, each driven CLI shows zero totals, no last use and no cap."""
-    document = local_cli_usage(engine, state_dir, _USER, now=_NOW)
+    document = local_cli_usage(engine, _USER, now=_NOW)
     assert document["windows"] == ["5h", "7d"]
     clis = _by_cli(document)
     assert set(clis) == {"claude", "codex", "antigravity"}
@@ -179,7 +178,7 @@ def test_empty_database_reports_zero_for_each_cli(engine, state_dir) -> None:
         }
 
 
-def test_sums_calls_tokens_failures_and_runs_per_window(engine, state_dir) -> None:
+def test_sums_calls_tokens_failures_and_runs_per_window(engine) -> None:
     """Calls split into the 5 hour and 7 day windows; older calls and other users are left out."""
     with Session(engine) as session:
         first, second, other = _budget(session), _budget(session), _budget(session, "someone@else")
@@ -207,7 +206,7 @@ def test_sums_calls_tokens_failures_and_runs_per_window(engine, state_dir) -> No
         _call(session, other, _ok("claude", 5000, 5000), timedelta(hours=1))
         _call(session, first, {"provider": "openrouter", "status": 200}, timedelta(hours=1))
         session.commit()
-    clis = _by_cli(local_cli_usage(engine, state_dir, _USER, now=_NOW))
+    clis = _by_cli(local_cli_usage(engine, _USER, now=_NOW))
     claude, codex = clis["claude"], clis["codex"]
     assert claude["windows"]["5h"] == {
         "calls": 3,
@@ -228,7 +227,7 @@ def test_sums_calls_tokens_failures_and_runs_per_window(engine, state_dir) -> No
     assert codex["windows"]["7d"] == {"calls": 1, "failed_calls": 0, "runs": 1, "input_tokens": 50, "output_tokens": 5}
 
 
-def test_proposer_error_and_dispatcher_failure_count_as_failed(engine, state_dir) -> None:
+def test_proposer_error_and_dispatcher_failure_count_as_failed(engine) -> None:
     """A proposer turn with status ``error`` and a dispatcher 502 are both failed calls."""
     with Session(engine) as session:
         budget = _budget(session)
@@ -236,11 +235,11 @@ def test_proposer_error_and_dispatcher_failure_count_as_failed(engine, state_dir
         _call(session, budget, {"provider": "subscription", "cli": "codex", "status": 502}, timedelta(hours=1))
         _call(session, budget, {"source": "proposer", "cli": "codex", "status": "ok"}, timedelta(hours=1))
         session.commit()
-    window = _by_cli(local_cli_usage(engine, state_dir, _USER, now=_NOW))["codex"]["windows"]["5h"]
+    window = _by_cli(local_cli_usage(engine, _USER, now=_NOW))["codex"]["windows"]["5h"]
     assert (window["calls"], window["failed_calls"]) == (3, 2)
 
 
-def test_skips_a_call_that_no_cli_started(engine, state_dir) -> None:
+def test_skips_a_call_that_no_cli_started(engine) -> None:
     """A 429 that a saved cap answered before any CLI started is not a call and not a last use."""
     with Session(engine) as session:
         budget = _budget(session)
@@ -252,25 +251,25 @@ def test_skips_a_call_that_no_cli_started(engine, state_dir) -> None:
             timedelta(hours=1),
         )
         session.commit()
-    claude = _by_cli(local_cli_usage(engine, state_dir, _USER, now=_NOW))["claude"]
+    claude = _by_cli(local_cli_usage(engine, _USER, now=_NOW))["claude"]
     assert (claude["windows"]["5h"]["calls"], claude["windows"]["5h"]["failed_calls"]) == (1, 0)
     assert claude["last_used_at"] == (_NOW - timedelta(hours=3)).isoformat()
 
 
-def test_counts_each_fallback_cli_that_ran(engine, state_dir) -> None:
+def test_counts_each_fallback_cli_that_ran(engine) -> None:
     """A capped CLI in ``capped_runs`` counts as one failed call next to the CLI that answered."""
     with Session(engine) as session:
         budget = _budget(session)
         _call(session, budget, {**_ok("codex", 10, 2), "capped_runs": ["claude"]}, timedelta(hours=1))
         session.commit()
-    clis = _by_cli(local_cli_usage(engine, state_dir, _USER, now=_NOW))
+    clis = _by_cli(local_cli_usage(engine, _USER, now=_NOW))
     claude, codex = clis["claude"]["windows"]["5h"], clis["codex"]["windows"]["5h"]
     assert (claude["calls"], claude["failed_calls"], claude["runs"], claude["input_tokens"]) == (1, 1, 1, 0)
     assert (codex["calls"], codex["failed_calls"], codex["input_tokens"]) == (1, 0, 10)
     assert clis["claude"]["last_used_at"] == (_NOW - timedelta(hours=1)).isoformat()
 
 
-def test_a_cli_that_never_started_is_skipped_but_its_capped_runs_count(engine, state_dir) -> None:
+def test_a_cli_that_never_started_is_skipped_but_its_capped_runs_count(engine) -> None:
     """A not-installed fallback is not a call; the capped CLI that ran before it still is."""
     with Session(engine) as session:
         budget = _budget(session)
@@ -288,27 +287,18 @@ def test_a_cli_that_never_started_is_skipped_but_its_capped_runs_count(engine, s
             timedelta(hours=1),
         )
         session.commit()
-    clis = _by_cli(local_cli_usage(engine, state_dir, _USER, now=_NOW))
+    clis = _by_cli(local_cli_usage(engine, _USER, now=_NOW))
     assert (clis["codex"]["windows"]["5h"]["calls"], clis["codex"]["last_used_at"]) == (0, None)
     assert (clis["claude"]["windows"]["5h"]["calls"], clis["claude"]["windows"]["5h"]["failed_calls"]) == (1, 1)
 
 
-def test_reports_only_an_active_cap(engine, state_dir) -> None:
-    """A saved cap shows while it lasts and disappears after its reset time."""
-    write_cli_limit(state_dir, "codex", _NOW + timedelta(hours=2), "limit reached")
-    write_cli_limit(state_dir, "claude", _NOW - timedelta(minutes=1), "old limit")
-    clis = _by_cli(local_cli_usage(engine, state_dir, _USER, now=_NOW))
-    assert clis["codex"]["cap"] == {"reset_at": (_NOW + timedelta(hours=2)).isoformat(), "message": "limit reached"}
-    assert clis["claude"]["cap"] is None
-
-
-def test_reading_usage_changes_no_billing_rows(engine, state_dir) -> None:
+def test_reading_usage_changes_no_billing_rows(engine) -> None:
     """The report only reads: budget and evidence rows stay the same."""
     with Session(engine) as session:
         budget = _budget(session)
         _call(session, budget, _ok("claude", 1, 1), timedelta(hours=1))
         session.commit()
-    local_cli_usage(engine, state_dir, _USER, now=_NOW)
+    local_cli_usage(engine, _USER, now=_NOW)
     with Session(engine) as session:
         row = session.get(ExecutionBudgetModel, budget)
         assert (row.settled_units, row.billed_cents, row.wallet_settled_units) == (0, 0, 0)

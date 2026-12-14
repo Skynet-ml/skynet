@@ -1,4 +1,4 @@
-"""Check Docker for local mode, and keep the coding CLI ids and their recorded rate limits.
+"""Check Docker for local mode, and keep the coding CLI ids and their environment allow-list.
 
 Local mode runs sandboxes with one of two providers: ``docker`` or
 ``apple_container``. This module checks the Docker daemon for ``docker``;
@@ -10,14 +10,9 @@ No vendor CLI runs on the host: each one runs in a VM on its login folder
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
-import tempfile
-import threading
-from datetime import UTC, datetime
-from pathlib import Path
 
 from core.config import Settings
 from core.local.cli_catalog import CliProvider
@@ -56,10 +51,7 @@ CLI_ENV_KEYS = frozenset(
 )
 CLI_ENV_PREFIXES = ("LC_", "XDG_")
 
-CLI_LIMITS_FILENAME = "cli_limits.json"
-
 _PROBE_TIMEOUT_SECONDS = 15.0
-_limits_lock = threading.Lock()
 
 
 def cli_env() -> dict[str, str]:
@@ -106,84 +98,6 @@ def antigravity_signed_out(text: str) -> bool:
     """
     lowered = text.lower()
     return "authentication required" in lowered or "please sign in" in lowered
-
-
-def _limits_path(settings: Settings) -> Path | None:
-    """Return the rate-limit file path, or ``None`` without a state directory.
-
-    Args:
-        settings: Settings with ``local_state_dir``.
-
-    Returns:
-        ``<local_state_dir>/cli_limits.json``, or ``None``.
-    """
-    if not settings.local_state_dir:
-        return None
-    return Path(settings.local_state_dir) / CLI_LIMITS_FILENAME
-
-
-def read_cli_limits(settings: Settings) -> dict[str, dict[str, str]]:
-    """Read the recorded CLI rate limits.
-
-    Args:
-        settings: Settings with ``local_state_dir``.
-
-    Returns:
-        ``{"<cli>": {"reset_at": "<ISO UTC>", "message": "..."}}``. A missing,
-        unreadable or malformed file gives ``{}``; malformed entries are dropped.
-    """
-    path = _limits_path(settings)
-    if path is None:
-        return {}
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(payload, dict):
-        return {}
-    limits: dict[str, dict[str, str]] = {}
-    for cli, entry in payload.items():
-        if cli in CLI_IDS and isinstance(entry, dict):
-            reset_at, message = entry.get("reset_at"), entry.get("message", "")
-            if isinstance(reset_at, str) and isinstance(message, str):
-                limits[cli] = {"reset_at": reset_at, "message": message}
-    return limits
-
-
-def write_cli_limit(settings: Settings, cli: CliProvider, reset_at: datetime, message: str) -> None:
-    """Record that a CLI is rate limited until ``reset_at``.
-
-    The file is replaced atomically, so a concurrent reader never sees half
-    of it.
-
-    Args:
-        settings: Settings with ``local_state_dir``.
-        cli: The limited CLI.
-        reset_at: When the limit ends. A naive value is taken as UTC.
-        message: The CLI's limit message, shown to the user.
-
-    Raises:
-        ValueError: When ``local_state_dir`` is unset or ``cli`` is unknown.
-    """
-    path = _limits_path(settings)
-    if path is None:
-        raise ValueError("local_state_dir is not set")
-    if cli not in CLI_IDS:
-        raise ValueError(f"Unknown CLI {cli!r}")
-    if reset_at.tzinfo is None:
-        reset_at = reset_at.replace(tzinfo=UTC)
-    with _limits_lock:
-        limits = read_cli_limits(settings)
-        limits[cli] = {"reset_at": reset_at.astimezone(UTC).isoformat(), "message": message}
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".cli_limits.", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(limits, handle, indent=2, sort_keys=True)
-            Path(tmp_name).replace(path)
-        except BaseException:
-            Path(tmp_name).unlink(missing_ok=True)
-            raise
 
 
 def docker_status(settings: Settings) -> tuple[bool, str | None]:

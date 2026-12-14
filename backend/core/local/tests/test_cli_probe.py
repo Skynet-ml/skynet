@@ -1,17 +1,14 @@
-"""Tests for the Docker probe, the probe environment and the CLI rate-limit file."""
+"""Tests for the Docker probe, the probe environment and the agy sign-in check."""
 
 from __future__ import annotations
 
-import json
 import os
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from core.config import Settings
-from core.local import cli_probe
-from core.local.cli_probe import antigravity_signed_out, cli_env, docker_status, read_cli_limits, write_cli_limit
+from core.local.cli_probe import antigravity_signed_out, cli_env, docker_status
 
 # Every name from the review rounds, written out, plus unrelated backend
 # variables and NODE_OPTIONS: none may reach a probe command.
@@ -83,16 +80,16 @@ KEPT_LITERALS = (
 
 
 def _settings(tmp_path: Path, **overrides: str) -> Settings:
-    """Build settings with a state directory in ``tmp_path`` and no Docker CLI.
+    """Build settings with no Docker CLI.
 
     Args:
-        tmp_path: Directory used as the local state directory.
+        tmp_path: Directory for the missing Docker binary path.
         **overrides: ``docker_bin`` or other overrides.
 
     Returns:
         Settings with the overrides applied.
     """
-    update = {"docker_bin": str(tmp_path / "missing-binary"), "local_state_dir": str(tmp_path / "state"), **overrides}
+    update = {"docker_bin": str(tmp_path / "missing-binary"), **overrides}
     return Settings(_env_file=None).model_copy(update=update)  # type: ignore[call-arg]
 
 
@@ -112,39 +109,6 @@ def test_cli_env_is_exactly_the_allow_list(monkeypatch: pytest.MonkeyPatch) -> N
     assert set(env) == set(KEPT_LITERALS)
     assert env["CLAUDE_CONFIG_DIR"] == "kept-CLAUDE_CONFIG_DIR"
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in env
-
-
-def test_rate_limit_round_trips_and_expires(tmp_path: Path) -> None:
-    """Read back each recorded limit with its reset time and message."""
-    settings = _settings(tmp_path)
-    future = datetime.now(UTC) + timedelta(hours=1)
-    write_cli_limit(settings, "claude", future.replace(tzinfo=None), "usage limit reached")
-    write_cli_limit(settings, "codex", datetime.now(UTC) - timedelta(minutes=1), "old limit")
-
-    limits = read_cli_limits(settings)
-
-    assert limits["claude"] == {"reset_at": future.isoformat(), "message": "usage limit reached"}
-    assert limits["codex"]["message"] == "old limit"
-
-
-def test_malformed_limits_file_reads_empty(tmp_path: Path) -> None:
-    """A broken limits file reads as no limits."""
-    settings = _settings(tmp_path)
-    state = Path(settings.local_state_dir)
-    state.mkdir()
-    (state / cli_probe.CLI_LIMITS_FILENAME).write_text("not json", encoding="utf-8")
-    assert read_cli_limits(settings) == {}
-
-    (state / cli_probe.CLI_LIMITS_FILENAME).write_text(json.dumps({"claude": {"reset_at": 5}}), encoding="utf-8")
-    assert read_cli_limits(settings) == {}
-
-
-def test_write_cli_limit_needs_a_state_dir(tmp_path: Path) -> None:
-    """Without a state directory there is nowhere to record a limit."""
-    settings = _settings(tmp_path).model_copy(update={"local_state_dir": ""})
-
-    with pytest.raises(ValueError, match="local_state_dir"):
-        write_cli_limit(settings, "claude", datetime.now(UTC), "limit")
 
 
 @pytest.mark.parametrize(

@@ -7,8 +7,7 @@ each CLI call inside a run settles a zero-cent row in
 
 This module only reads. It never changes credits, balances or wallet
 numbers. The subscription's used percent covers the whole account, so
-:mod:`.cli_quota` reads it apart. The cap here is the reset time that
-:func:`.cli_probe.read_cli_limits` saved when a CLI reported a limit. A 429 row marked ``dispatched: false``
+:mod:`.cli_quota` reads it apart. A 429 row marked ``dispatched: false``
 or a 502 row marked the same way never started the CLI it names (a saved cap,
 no CLI for the model, or a CLI that is not installed), so that CLI is skipped.
 One operation keeps one row, so a row's ``capped_runs`` lists the fallback
@@ -23,9 +22,8 @@ from typing import Any
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from ..config import Settings
 from ..storage.models import ExecutionBudgetModel, ExecutionOperationModel, ExecutionUsageEvidenceModel
-from .cli_probe import CLI_IDS, read_cli_limits
+from .cli_probe import CLI_IDS
 
 WINDOWS: tuple[tuple[str, timedelta], ...] = (("5h", timedelta(hours=5)), ("7d", timedelta(days=7)))
 """Report windows. They match the lengths of the Claude and Codex subscription windows."""
@@ -92,37 +90,11 @@ def _empty_window() -> dict[str, int]:
     return {"calls": 0, "failed_calls": 0, "runs": 0, "input_tokens": 0, "output_tokens": 0}
 
 
-def _cap(limits: dict[str, dict[str, str]], cli: str, now: datetime) -> dict[str, str] | None:
-    """Return a CLI's active cap, if any.
-
-    Args:
-        limits: The saved caps from :func:`read_cli_limits`.
-        cli: The CLI id.
-        now: The current time.
-
-    Returns:
-        ``{reset_at, message}`` when the cap ends after ``now``, else ``None``.
-    """
-    entry = limits.get(cli)
-    if entry is None:
-        return None
-    try:
-        reset_at = _utc(datetime.fromisoformat(entry["reset_at"]))
-    except ValueError:
-        return None
-    if reset_at <= now:
-        return None
-    return {"reset_at": reset_at.isoformat(), "message": entry["message"]}
-
-
-def local_cli_usage(
-    engine: Engine, settings: Settings, username: str, *, now: datetime | None = None
-) -> dict[str, Any]:
+def local_cli_usage(engine: Engine, username: str, *, now: datetime | None = None) -> dict[str, Any]:
     """Sum the CLI subscription calls that the user's Skynet runs made.
 
     Args:
         engine: The database that holds the usage evidence.
-        settings: Settings with ``local_state_dir`` for the saved caps.
         username: The owner of the runs.
         now: The current time; the clock by default.
 
@@ -164,7 +136,6 @@ def local_cli_usage(
                 runs.setdefault((cli, name), set()).add(budget_id)
     for (cli, name), budgets in runs.items():
         totals[cli][name]["runs"] = len(budgets)
-    limits = read_cli_limits(settings)
     return {
         "generated_at": now.isoformat(),
         "windows": [name for name, _ in WINDOWS],
@@ -172,7 +143,9 @@ def local_cli_usage(
             {
                 "cli": cli,
                 "last_used_at": last_used[cli].isoformat() if cli in last_used else None,
-                "cap": _cap(limits, cli, now),
+                # No code saves a CLI cap since the host CLIs left (SKY-1219);
+                # the key stays so the frontend's report type holds.
+                "cap": None,
                 "windows": totals[cli],
             }
             for cli in CLI_IDS

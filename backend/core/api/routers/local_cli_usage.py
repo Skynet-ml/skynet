@@ -60,7 +60,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         Returns:
             The document from :func:`local_cli_usage`, with a ``quota`` on each CLI.
         """
-        report = local_cli_usage(job_store.engine, settings, user.username)
+        report = local_cli_usage(job_store.engine, user.username)
         quotas = read_cli_quotas(settings)
         for entry in report["clis"]:
             entry["quota"] = quotas[entry["cli"]]
