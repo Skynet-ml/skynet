@@ -34,6 +34,8 @@ export interface SetupStop {
   byokOnly?: boolean;
   /** Left out of the Mac app, which runs only on the signed-in CLIs. */
   webOnly?: boolean;
+  /** Only in the Mac app (local mode), where runs use the user's CLI subscriptions. */
+  localOnly?: boolean;
 }
 
 /*
@@ -55,6 +57,15 @@ export const SETUP_STOPS: readonly SetupStop[] = [
     anchor: "runs",
     title: "experience.setup.runs.title",
     body: "experience.setup.runs.body",
+  },
+  // The Mac app's answer to billing: the CLIs whose subscriptions pay for the runs.
+  {
+    id: "subscriptions",
+    anchor: "cli-subscriptions",
+    settings: "usage",
+    title: "experience.setup.subscriptions.title",
+    body: "experience.setup.subscriptions.body",
+    localOnly: true,
   },
   {
     id: "billing",
@@ -114,10 +125,13 @@ export const SETUP_STOPS: readonly SetupStop[] = [
 
 /**
  * The stops this user walks: the key stop only follows a "my own key" answer,
- * and the Mac app asks no billing question at all.
+ * the Mac app asks no billing question at all, and only the Mac app has the
+ * subscriptions stop.
  */
 export function setupStops(billing: IntakeAnswers["billing"], local = false): readonly SetupStop[] {
-  return SETUP_STOPS.filter((s) => !(local && s.webOnly) && (!s.byokOnly || billing === "byok"));
+  return SETUP_STOPS.filter(
+    (s) => !(local && s.webOnly) && !(!local && s.localOnly) && (!s.byokOnly || billing === "byok"),
+  );
 }
 
 const BILLING_OPTIONS: ReadonlyArray<{

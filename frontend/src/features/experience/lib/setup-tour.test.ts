@@ -37,6 +37,7 @@ const MAX_SETUP_STOPS = 10;
 test("the setup stays short and every stop is unique", () => {
   for (const billing of ["platform", "byok"] as const) {
     assert.ok(setupStops(billing).length <= MAX_SETUP_STOPS, `${billing}: too many stops`);
+    assert.ok(setupStops(billing, true).length <= MAX_SETUP_STOPS, `${billing}: too many Mac stops`);
   }
   assert.equal(new Set(SETUP_STOPS.map((s) => s.id)).size, SETUP_STOPS.length);
 });
@@ -77,6 +78,7 @@ const HANDS_ON: Record<string, string> = {
   providers: "features/billing/components/ByokKeysSection.tsx",
   connectors: "features/connectors/components/ConnectorsTab.tsx",
   notifications: "features/settings/components/NotificationsTab.tsx",
+  subscriptions: "features/local-usage/components/LocalCliUsagePanel.tsx",
 };
 
 test("each hands-on stop opens its Settings tab on the real controls, with no question", () => {
@@ -130,6 +132,14 @@ test("the web app asks credits or an own key; the Mac app asks no billing questi
       assert.ok(catalog[choice.label], `${locale}: missing ${choice.label}`);
       assert.ok(catalog[choice.description], `${locale}: missing ${choice.description}`);
     }
+  }
+});
+
+test("only the Mac app shows the subscriptions stop", () => {
+  for (const billing of ["platform", "byok"] as const) {
+    assert.ok(!setupStops(billing).some((s) => s.id === "subscriptions"), `${billing}: web shows it`);
+    assert.ok(!setupStops(billing, false).some((s) => s.localOnly), `${billing}: web shows a Mac stop`);
+    assert.equal(setupStops(billing, true).filter((s) => s.id === "subscriptions").length, 1);
   }
 });
 

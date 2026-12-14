@@ -7,8 +7,8 @@ API keys.
 On launch the app:
 
 1. Reads your login shell `PATH` so it finds Homebrew, nvm and `~/.local/bin` tools.
-2. Checks macOS 26 or newer, starts the bundled Apple [`container`](https://github.com/apple/container) runtime, then checks a coding CLI: installed, new enough, signed in, and not at its usage limit.
-   Each failed check shows an onboarding screen with the command to fix it.
+2. Checks macOS 26 or newer, starts the bundled Apple [`container`](https://github.com/apple/container) runtime, then looks for the coding CLIs. Startup needs no CLI.
+   Each failed check shows an onboarding screen that says what failed, with a Check again button.
 3. Stops any API or web server that a crashed earlier session left running (recorded in `stack.pids` by process group and start time),
    removes leftover `skynet.job` VMs, then starts Postgres (`pgvector/pgvector:pg16`, VM `skynet-local-postgres`, volume `skynet-local-pgdata`).
    Postgres and every job sandbox run in their own lightweight Linux VM. Docker is not used.
@@ -33,8 +33,8 @@ Quitting stops the web server, the API, Postgres and every `skynet.job` sandbox 
 - macOS 26 or newer on Apple silicon. There is no Intel build.
 - No Docker, and no admin password: the app bundles the `container` CLI and its plugins and registers its service as a user launch agent.
 - A network connection on the first launch: `container system start` downloads its Linux kernel, and Postgres pulls its image.
-- One coding CLI, signed in: `claude` 2.1.226 or newer, or `codex` 0.160.0 or newer
-- For `codex`: a ChatGPT sign-in that `codex login status` reports, kept in `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`). Codex runs copy only that file, so a login kept only in the macOS Keychain does not count. Set `cli_auth_credentials_store = "file"` in `~/.codex/config.toml`, then run `codex login`. An API-key login does not count.
+- Optional: one or more coding CLIs (`claude` 2.1.226 or newer, `codex` 0.160.0 or newer). Startup does not need them. Install and sign in to them in the app's setup tour or in Settings → Usage.
+- For `codex` runs: a ChatGPT sign-in that `codex login status` reports, kept in `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`). Codex runs copy only that file, so a login kept only in the macOS Keychain does not count. Set `cli_auth_credentials_store = "file"` in `~/.codex/config.toml`, then run `codex login`. An API-key login does not count.
 
 ## Install a downloaded build
 
@@ -165,7 +165,7 @@ These variables are for development and tests:
 | Variable | Effect |
 | --- | --- |
 | `SKYNET_DESKTOP_FAKE_CLI_DIR` | Look up `container`, `docker`, `claude` and `codex` only in this directory. Put small shell scripts there to trigger each onboarding screen. |
-| `SKYNET_DESKTOP_DATA_DIR` | Use this directory instead of `~/Library/Application Support/Skynet`. Write `local/cli_limits.json` there to trigger the usage-limit screen. |
+| `SKYNET_DESKTOP_DATA_DIR` | Use this directory instead of `~/Library/Application Support/Skynet`. |
 | `SKYNET_DESKTOP_LANG` | `en` or `he`. Sets Chromium's language, so the web app gets that `Accept-Language`. The startup screens are always English |
 | `SKYNET_DESKTOP_THEME` | `light` or `dark` |
 | `SKYNET_DESKTOP_NO_UPDATE` | `1` turns off the update check |
