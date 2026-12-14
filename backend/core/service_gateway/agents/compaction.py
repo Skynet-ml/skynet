@@ -61,8 +61,7 @@ MIN_SUMMARIZED_TOKENS = 4096
 SUMMARIZATION_SYSTEM_PROMPT = (
     "You are a context summarization assistant. Your task is to read a conversation between a user and an "
     "AI assistant, then produce a structured summary following the exact format specified.\n\n"
-    "Do NOT continue the conversation. Do NOT respond to any questions in the conversation. "
-    "ONLY output the structured summary."
+    "Output only the structured summary. Do not continue the conversation or answer questions in it."
 )
 
 SUMMARIZATION_PROMPT = """The messages above are a conversation to summarize. Create a structured context checkpoint summary that another LLM will use to continue the work.

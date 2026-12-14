@@ -300,3 +300,13 @@ describe("isLoadedEnvFile", () => {
     }
   });
 });
+
+describe("buildChildEnv secrets", () => {
+  it.each(["REMOTE_DB_URL", "BACKEND_AUTH_SECRET", "AUTH_SECRET"])("refuses %s as an override", (key) => {
+    expect(() => buildChildEnv({ PATH: "/usr/bin" }, { [key]: "secret" })).toThrow(/secrets file/);
+  });
+
+  it("drops an inherited secret", () => {
+    expect(buildChildEnv({ PATH: "/usr/bin", BACKEND_AUTH_SECRET: "x", REMOTE_DB_URL: "y" }, {})).toEqual({ PATH: "/usr/bin" });
+  });
+});

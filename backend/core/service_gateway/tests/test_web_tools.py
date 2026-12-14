@@ -63,8 +63,9 @@ def test_no_key_call_fails_readably(monkeypatch: pytest.MonkeyPatch) -> None:
     """A direct call without a key names the missing setting instead of sending anything."""
     monkeypatch.setattr(settings, "firecrawl_api_key", None)
     seen = _install_transport(monkeypatch, lambda _req: httpx.Response(200, json={"success": True}))
-    with pytest.raises(RuntimeError, match="FIRECRAWL_API_KEY"):
-        asyncio.run(web_tools.web_search("anything"))
+    result = asyncio.run(web_tools.web_search("anything"))
+    assert isinstance(result, dict)
+    assert "FIRECRAWL_API_KEY" in result["error"]
     assert seen == []
 
 
@@ -162,14 +163,79 @@ def test_fetch_and_crawl_refuse_internal_hosts(monkeypatch: pytest.MonkeyPatch, 
 
 
 @pytest.mark.usefixtures("firecrawl_key")
-def test_firecrawl_failure_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A Firecrawl error surfaces as a readable tool error."""
+def test_search_failure_returns_an_error_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Firecrawl error comes back as an error result with the reason, not as an empty list."""
     _install_transport(
         monkeypatch,
         lambda _req: httpx.Response(402, json={"success": False, "error": "Payment required"}),
     )
-    with pytest.raises(RuntimeError, match="Payment required"):
-        asyncio.run(web_tools.web_search("anything"))
+    assert asyncio.run(web_tools.web_search("anything")) == {
+        "error": "Firecrawl /search failed (402): Payment required"
+    }
+
+
+@pytest.mark.usefixtures("firecrawl_key")
+def test_search_timeout_returns_an_error_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request that times out also comes back as an error result with a reason."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """Fail the request as a read timeout.
+
+        Args:
+            request: The outgoing request.
+
+        Raises:
+            httpx.ReadTimeout: Always.
+        """
+        raise httpx.ReadTimeout("", request=request)
+
+    _install_transport(monkeypatch, handler)
+    assert asyncio.run(web_tools.web_search("anything")) == {"error": "Firecrawl /search failed (ReadTimeout)."}
+
+
+@pytest.mark.usefixtures("firecrawl_key")
+def test_search_with_no_hits_returns_an_empty_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A search that finds nothing still returns an empty list."""
+    _install_transport(monkeypatch, lambda _req: httpx.Response(200, json={"success": True, "data": {"web": []}}))
+    assert asyncio.run(web_tools.web_search("anything")) == []
+
+
+@pytest.mark.usefixtures("firecrawl_key")
+def test_search_cuts_the_query_at_its_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The query sent to Firecrawl keeps only its first characters, up to the stated limit."""
+    monkeypatch.setattr(web_tools, "_MAX_QUERY_CHARS", 3)
+    seen = _install_transport(monkeypatch, lambda _req: httpx.Response(200, json={"success": True, "data": {}}))
+    asyncio.run(web_tools.web_search("abcdef"))
+    assert json.loads(seen[0].content)["query"] == "abc"
+
+
+@pytest.mark.usefixtures("firecrawl_key")
+def test_the_tool_texts_state_the_limits_from_their_constants(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each limit in the tool descriptions comes from its constant."""
+    for name, value in {
+        "_MAX_QUERY_CHARS": 501,
+        "_MAX_SEARCH_RESULTS": 11,
+        "_MAX_PAGE_CHARS": 20_001,
+        "_MAX_CRAWL_PAGES": 26,
+        "_MAX_CRAWL_PAGE_CHARS": 4_001,
+        "_MAX_CRAWL_TOTAL_CHARS": 40_001,
+        "_TIMEOUT_SECONDS": 46.0,
+        "_CRAWL_WAIT_SECONDS": 91.0,
+    }.items():
+        monkeypatch.setattr(web_tools, name, value)
+    desc = {tool.name: tool.desc or "" for tool in web_tools.build_web_tools()}
+    search, fetch, crawl = desc["web_search"], desc["fetch_url"], desc["crawl_site"]
+    assert "first 501 characters" in search
+    assert "1-11" in search
+    assert "{error}" in search
+    assert "empty list" in search
+    assert "first 20001 characters" in fetch
+    assert "1-26 pages" in crawl
+    assert "first 4001 characters" in crawl
+    assert "at most 40001" in crawl
+    assert "at most 91 s" in crawl
+    for text in (search, fetch, crawl):
+        assert "after 46 s" in text
 
 
 @pytest.mark.usefixtures("firecrawl_key")

@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "crypto";
+import { backendAuthSecret as secret } from "./secrets-file";
 
 /**
  * The short-lived cookie that turns the next Google or GitHub sign-in into
@@ -14,8 +15,6 @@ export const ACCOUNT_LINK_COOKIE = "app-account-link";
 export const LEGACY_ACCOUNT_LINK_COOKIE = "skynet-account-link";
 export const ACCOUNT_LINK_TTL_SECONDS = 600;
 export const LINKABLE_PROVIDERS = new Set(["google", "github"]);
-
-const secret = process.env.BACKEND_AUTH_SECRET ?? process.env.AUTH_SECRET;
 
 function sign(payload: string): string {
   return createHmac("sha256", secret ?? "")
