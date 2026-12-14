@@ -63,9 +63,12 @@ dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 // A test swaps this to give the web account BYOK models.
 let byokCatalog: { providers: string[]; models: CatalogModel[] } = { providers: [], models: [] };
 const requested: string[] = [];
+// A test sets this to hold the saved-keys request open.
+let keysPending = false;
 globalThis.fetch = (async (input: RequestInfo | URL) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   requested.push(url);
+  if (keysPending && url.endsWith("/billing/byok/keys")) return new Promise<Response>(() => {});
   if (url.endsWith("/billing/byok/models")) {
     return new Response(JSON.stringify(byokCatalog), { status: 200 });
   }
@@ -115,6 +118,7 @@ async function mount(
   config: ModelConfig,
   props: Partial<React.ComponentProps<typeof ModelConfigModal>> = {},
   initialKeys: React.ComponentProps<typeof ByokKeysProvider>["initialKeys"] = [],
+  session: React.ComponentProps<typeof SessionProvider>["session"] = null,
 ) {
   const saved: ModelConfig[] = [];
   const container = document.createElement("div");
@@ -122,7 +126,7 @@ async function mount(
   const root = createRoot(container);
   await React.act(async () => {
     root.render(
-      <SessionProvider session={null}>
+      <SessionProvider session={session}>
         <SettingsModalProvider>
           <ByokKeysProvider initialKeys={initialKeys}>
             <TooltipProvider>
@@ -570,6 +574,45 @@ void test("in the Mac app with no saved key, the dialog shows the Manage keys bu
     );
   } finally {
     await m.unmount();
+    invalidateByokModelCatalog();
+  }
+});
+
+const manageKeys = () => dialog().querySelector('button[aria-label="Manage keys"]');
+
+void test("in the Mac app with a verified key that lists a model, the dialog shows no Manage keys button", async () => {
+  setLocal(true);
+  byokCatalog = { providers: ["openrouter"], models: [KEY_MODEL] };
+  invalidateByokModelCatalog();
+  const m = await mount({ name: "", token_source: "managed" } as ModelConfig, {}, [VERIFIED_KEY]);
+  try {
+    assert.ok(!manageKeys(), "the dialog shows no Manage keys button");
+  } finally {
+    await m.unmount();
+    byokCatalog = { providers: [], models: [] };
+    invalidateByokModelCatalog();
+  }
+});
+
+void test("in the Mac app, the dialog shows no Manage keys button while the saved keys load", async () => {
+  setLocal(true);
+  byokCatalog = { providers: ["openrouter"], models: [KEY_MODEL] };
+  invalidateByokModelCatalog();
+  keysPending = true;
+  const m = await mount({ name: "", token_source: "managed" } as ModelConfig, {}, [], {
+    user: { name: "Test" },
+    expires: "2999-01-01T00:00:00.000Z",
+  });
+  try {
+    assert.ok(
+      requested.some((u) => u.endsWith("/billing/byok/models")),
+      "the key-model list arrived first",
+    );
+    assert.ok(!manageKeys(), "the dialog shows no Manage keys button");
+  } finally {
+    await m.unmount();
+    keysPending = false;
+    byokCatalog = { providers: [], models: [] };
     invalidateByokModelCatalog();
   }
 });

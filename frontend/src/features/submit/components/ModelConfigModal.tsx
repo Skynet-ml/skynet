@@ -107,7 +107,7 @@ export function ModelConfigModal({
   harnessEfforts = null,
   noneLabel,
 }: ModelConfigModalProps) {
-  const { keys } = useByokKeys();
+  const { keys, loading: keysLoading } = useByokKeys();
   const { openTo } = useSettingsModal();
   // Two of these modals coexist (generation + reflection); the sliding-pill
   // layoutId must be unique per instance or Framer pairs them up.
@@ -161,9 +161,11 @@ export function ModelConfigModal({
   }, [open, nameOnly, remote, byokProviderKey]);
   const detectionModels = mode === "byok" ? (byokModels ?? undefined) : catalogModels;
   // The Mac lists no Skynet credits, so with no usable key its picker is empty
-  // and only the Manage keys button leads on.
+  // and only the Manage keys button leads on. The key list is empty until its
+  // request settles, so a loading list says nothing yet.
   const localKeysEmpty =
     localMode &&
+    !keysLoading &&
     byokModels !== null &&
     !byokModels.some((m) =>
       byokProviders.includes(litellmProviderForByok(m.byok_provider ?? m.provider)),
