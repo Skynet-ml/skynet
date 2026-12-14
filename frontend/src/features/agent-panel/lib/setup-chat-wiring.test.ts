@@ -1151,18 +1151,9 @@ test("the panel shows a ready kickoff or a held move as one working turn (SKY-12
     backgroundBusy: false,
     compacting: false,
   };
-  const held = { moveHeld: true, stopped: false, agent: { status: "idle" } };
-  const shown = (
-    raw: Record<string, unknown>,
-    hold: Record<string, unknown> = { moveHeld: false },
-  ) => {
+  const shown = (raw: Record<string, unknown>, moveHeld = false) => {
     const scope = kickoffScope(raw);
-    const heldShown = expression(panel, "heldShown", {
-      stopped: false,
-      agent: { status: "idle" },
-      ...hold,
-    });
-    const turnFollows = setupTurnFollows(expression(panel, "turnFollows", { ...scope, heldShown }));
+    const turnFollows = setupTurnFollows(expression(panel, "turnFollows", { ...scope, moveHeld }));
     return expression(panel, "shownStreaming", { streaming: false, turnFollows });
   };
   assert.equal(shown(ready), true);
@@ -1170,13 +1161,7 @@ test("the panel shows a ready kickoff or a held move as one working turn (SKY-12
   assert.equal(shown({ ...ready, framedScreen: "brief" }), false);
   assert.equal(shown({ ...ready, cloned: true }), false);
   assert.equal(shown({ ...ready, kickoffScreen: null }), false);
-  assert.equal(shown({ ...ready, kickoffScreen: null }, held), true);
-  // Stop or a failed turn ends the pass while the wizard still holds the move.
-  assert.equal(shown({ ...ready, kickoffScreen: null }, { ...held, stopped: true }), false);
-  assert.equal(
-    shown({ ...ready, kickoffScreen: null }, { ...held, agent: { status: "error" } }),
-    false,
-  );
+  assert.equal(shown({ ...ready, kickoffScreen: null }, true), true);
   // The thread, the transcript and the presence strip show the held turn; the composer does not.
   const text = source(panel);
   // The value of ``streaming`` in the tag's own props, up to the line that closes the tag.
@@ -1189,7 +1174,6 @@ test("the panel shows a ready kickoff or a held move as one working turn (SKY-12
   assert.equal(streamingProp("AgentThread"), "shownStreaming");
   assert.equal(streamingProp("ChatTranscript"), "shownStreaming");
   assert.match(text, /<PresenceStrip active=\{shownStreaming\}/);
-  assert.match(text, /onStop=\{\(\) => \{\s*setStopped\(true\);/);
 });
 
 function paneMove(options: {
@@ -1301,6 +1285,52 @@ test("the wizard frame reports only an agent move that it holds for pricing", ()
     [held(null), held({ screen: "budget", agent: true }), held({ screen: "budget", agent: false })],
     [false, true, false],
   );
+});
+
+test("a held agent move lands without the setup check, and a held user move keeps it (SKY-1206)", () => {
+  const frame = "src/features/submit/components/v2/UnifiedWizard.tsx";
+  const tree = ts.createSourceFile(
+    frame,
+    source(frame),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
+  );
+  let found: ts.Node | undefined;
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isCallExpression(node) &&
+      node.expression.getText(tree) === "useEffect" &&
+      node.arguments[0]?.getText(tree).includes("setWaitingOn(null)")
+    )
+      found = node.arguments[0];
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  assert.ok(found, "no effect ends the hold");
+  const code = ts.transpileModule(`(${found!.getText(tree)})`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const release = (agent: boolean) => {
+    const moves: string[] = [];
+    new Function(
+      "waitingOn",
+      "pricing",
+      "setWaitingOn",
+      "forward",
+      "agentForward",
+      `return ${code}`,
+    )(
+      { screen: "budget", agent },
+      false,
+      () => {},
+      () => moves.push("forward"),
+      () => moves.push("agentForward"),
+    )();
+    return moves;
+  };
+  assert.deepEqual(release(true), ["agentForward"]);
+  assert.deepEqual(release(false), ["forward"]);
 });
 
 test("in a chat's Setup tab, a jump that falls back to a plain continue gives the landing screen its kickoff", () => {

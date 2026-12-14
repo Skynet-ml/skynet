@@ -975,18 +975,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // Both read this one gate, so the chat never shows a kickoff that never goes out.
   const kickoffDropped = kickoffScreen !== framedScreen || (cloned && !userSpoke);
   const kickoffReady = !kickoffDropped && panelDock !== null && !backgroundBusy && !compacting;
-  // Stop or a failed turn ends the pass: a move the wizard still holds no
-  // longer shows as working. The next turn that starts clears the stop.
-  const [stopped, setStopped] = React.useState(false);
-  React.useEffect(() => {
-    if (activeBusy) setStopped(false);
-  }, [activeBusy]);
-  const heldShown = moveHeld && !stopped && agent.status !== "error";
-  const turnFollows = setupTurnFollows({
-    kickoff: kickoffScreen,
-    kickoffReady,
-    moveHeld: heldShown,
-  });
+  // Stop and a failed turn leave a held move in place: it lands when pricing
+  // loads and its kickoff turn runs, so the chat still shows it as working.
+  const turnFollows = setupTurnFollows({ kickoff: kickoffScreen, kickoffReady, moveHeld });
   const shownStreaming = streaming || turnFollows;
   React.useEffect(() => {
     if (kickoffScreen === null) return;
@@ -1905,10 +1896,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         streamingHue={hue}
         onChange={setDraft}
         onSubmit={handleSubmit}
-        onStop={() => {
-          setStopped(true);
-          agent.stop();
-        }}
+        onStop={agent.stop}
         placeholder={
           lineComments.length > 0
             ? formatMsg("agent.line_comments.send_with", { count: lineComments.length })

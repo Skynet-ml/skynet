@@ -317,8 +317,8 @@ export function TurnActivity({
   if (isLive && !hasHistory) return thinkingLine || null;
 
   // Between a wizard screen's turns the panel keeps the block live after the
-  // turn ended (its measured duration is in). Counting on there showed the
-  // wait, then dropped back when the next turn joined, so it holds instead.
+  // turn ended (its measured duration is in). The time holds still there: if it
+  // counted the wait, it would drop back when the next turn joins the block.
   const held = streaming && durationMs != null;
   const workedMs = blockWorkMs(
     earlier,
