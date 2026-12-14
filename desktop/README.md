@@ -34,7 +34,7 @@ Quitting stops the web server, the API, Postgres and every `skynet.job` sandbox 
 - No Docker, and no admin password: the app bundles the `container` CLI and its plugins and registers its service as a user launch agent.
 - A network connection on the first launch: `container system start` downloads its Linux kernel, and Postgres pulls its image.
 - One coding CLI, signed in: `claude` 2.1.226 or newer, or `codex` 0.160.0 or newer
-- For `codex`: a ChatGPT sign-in. Skynet asks `codex login status` and does not read the codex login file. An API-key login does not count.
+- For `codex`: a ChatGPT sign-in that `codex login status` reports, kept in `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`). Codex runs copy only that file, so a login kept only in the macOS Keychain does not count. Set `cli_auth_credentials_store = "file"` in `~/.codex/config.toml`, then run `codex login`. An API-key login does not count.
 
 ## Install a downloaded build
 

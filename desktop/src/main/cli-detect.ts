@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { buildChildEnv } from "./shell-env";
 
@@ -127,8 +128,9 @@ export function childPath(loginPath: string, env: NodeJS.ProcessEnv = process.en
 
 /**
  * Login checks. The backend's `core/local/cli_probe.py` stays the authority.
- * For codex only `codex login status` counts (SKY-1210): Skynet does not read
- * the codex login file, so the CLI decides where its login is kept.
+ * For codex `codex login status` must report a ChatGPT login, and
+ * `auth.json` must exist (SKY-1210): codex runs copy only that file, so a
+ * login kept only in the macOS Keychain would fail every run.
  */
 async function checkLogin(id: CliId, bin: string, run: Runner, env: Record<string, string>): Promise<boolean | null> {
   if (id === "claude") {
@@ -147,7 +149,13 @@ async function checkLogin(id: CliId, bin: string, run: Runner, env: Record<strin
   const out = `${res.stdout}\n${res.stderr}`;
   // "Not logged in" also contains "logged in"; the exit code rules that case out.
   // "Logged in using an API key" bills the key, not the ChatGPT subscription.
-  return res.code === 0 && /logged in/i.test(out) && !/api key/i.test(out);
+  if (!(res.code === 0 && /logged in/i.test(out) && !/api key/i.test(out))) return false;
+  return fs.existsSync(codexLoginFile(env));
+}
+
+/** The codex login file that runs copy: `$CODEX_HOME/auth.json`, else `~/.codex/auth.json`. */
+function codexLoginFile(env: Record<string, string>): string {
+  return path.join(env.CODEX_HOME || path.join(env.HOME || os.homedir(), ".codex"), "auth.json");
 }
 
 /** Probe one CLI: location, version against its floor, and login state. */

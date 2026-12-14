@@ -128,30 +128,34 @@ describe("probeCli with fake binaries", () => {
   });
 
   it("needs exit 0 and a non-API-key 'logged in' from codex login status", async () => {
-    fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.160.1"; else echo "Not logged in" >&2; exit 1; fi');
-    expect(await probeCli("codex", [dir], {})).toMatchObject({ version: "0.160.1", versionOk: true, loggedIn: false });
-    fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.160.1"; else echo "Logged in using ChatGPT"; exit 1; fi');
-    expect(await probeCli("codex", [dir], {})).toMatchObject({ loggedIn: false });
-    fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.160.1"; else echo "something else"; fi');
-    expect(await probeCli("codex", [dir], {})).toMatchObject({ loggedIn: false });
-    fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.160.1"; else echo "Logged in using ChatGPT" >&2; fi');
-    expect(await probeCli("codex", [dir], {})).toMatchObject({ loggedIn: true });
-    fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.160.1"; else echo "Logged in using an API key - sk-proj-***ABCDE" >&2; fi');
-    expect(await probeCli("codex", [dir], {})).toMatchObject({ loggedIn: false });
-    fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.160.1"; else echo "Logged in using API KEY"; fi');
-    expect(await probeCli("codex", [dir], {})).toMatchObject({ loggedIn: false });
-  });
-
-  it("never reads the codex login file", async () => {
     const codexHome = path.join(dir, "codex-home");
     fs.mkdirSync(codexHome);
-    // A file that the old file check refused: the status answer alone decides now.
-    fs.writeFileSync(path.join(codexHome, "auth.json"), JSON.stringify({ OPENAI_API_KEY: "sk-x" }));
+    fs.writeFileSync(path.join(codexHome, "auth.json"), "{}");
+    const env = { CODEX_HOME: codexHome };
+    fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.160.1"; else echo "Not logged in" >&2; exit 1; fi');
+    expect(await probeCli("codex", [dir], env)).toMatchObject({ version: "0.160.1", versionOk: true, loggedIn: false });
+    fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.160.1"; else echo "Logged in using ChatGPT"; exit 1; fi');
+    expect(await probeCli("codex", [dir], env)).toMatchObject({ loggedIn: false });
+    fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.160.1"; else echo "something else"; fi');
+    expect(await probeCli("codex", [dir], env)).toMatchObject({ loggedIn: false });
+    fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.160.1"; else echo "Logged in using ChatGPT" >&2; fi');
+    expect(await probeCli("codex", [dir], env)).toMatchObject({ loggedIn: true });
+    fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.160.1"; else echo "Logged in using an API key - sk-proj-***ABCDE" >&2; fi');
+    expect(await probeCli("codex", [dir], env)).toMatchObject({ loggedIn: false });
+    fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.160.1"; else echo "Logged in using API KEY"; fi');
+    expect(await probeCli("codex", [dir], env)).toMatchObject({ loggedIn: false });
+  });
+
+  it("needs the codex login file in the codex home that runs use", async () => {
+    const home = path.join(dir, "home");
+    fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
     fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.163.0"; else echo "Logged in using ChatGPT"; fi');
-    expect((await probeCli("codex", [dir], { CODEX_HOME: codexHome })).loggedIn).toBe(true);
-    // Keychain store: codex keeps no file, and the status answer still counts.
-    fs.rmSync(path.join(codexHome, "auth.json"));
-    expect((await probeCli("codex", [dir], { CODEX_HOME: codexHome })).loggedIn).toBe(true);
+    // Keychain store: codex login status says signed in, but codex keeps no file for runs to copy.
+    expect((await probeCli("codex", [dir], { HOME: home })).loggedIn).toBe(false);
+    fs.writeFileSync(path.join(home, ".codex", "auth.json"), "{}");
+    expect((await probeCli("codex", [dir], { HOME: home })).loggedIn).toBe(true);
+    // CODEX_HOME wins over HOME/.codex, as in the runs.
+    expect((await probeCli("codex", [dir], { HOME: home, CODEX_HOME: path.join(dir, "empty") })).loggedIn).toBe(false);
   });
 
   it("probes only claude and codex, never droid", async () => {

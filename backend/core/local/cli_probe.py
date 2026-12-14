@@ -99,7 +99,10 @@ _PROBE_CACHE_SECONDS = 30.0
 _VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
 _LOGIN_HINTS: dict[CliProvider, str] = {
-    "codex": "Run `codex login` in a terminal and sign in with ChatGPT, not an API key.",
+    # Codex runs copy only auth.json, so a Keychain-only login cannot run (SKY-1210).
+    "codex": (
+        'Sign in to codex with ChatGPT, not an API key: set `cli_auth_credentials_store = "file"` in `~/.codex/config.toml`, then run `codex login` in a terminal.'
+    ),
     "claude": "Run `claude auth login` in a terminal.",
     "antigravity": "Run `agy` in a terminal and sign in with your Google account.",
 }
@@ -261,6 +264,15 @@ def codex_subscription_login(document: object) -> bool:
     return mode == "chatgpt" and isinstance(tokens, dict) and bool(tokens.get("access_token"))
 
 
+def _codex_login_file() -> Path:
+    """Return the codex login file that codex runs copy.
+
+    Returns:
+        ``$CODEX_HOME/auth.json``, else ``~/.codex/auth.json``.
+    """
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "auth.json"
+
+
 def _logged_in(cli: CliProvider, path: str) -> bool | None:
     """Ask a CLI whether it has a signed-in subscription.
 
@@ -282,7 +294,9 @@ def _logged_in(cli: CliProvider, path: str) -> bool | None:
         # The Mac app (desktop/src/main/cli-detect.ts) uses the same rule (SKY-1210).
         # "Not logged in" also contains "logged in"; the exit code rules it out.
         # "Logged in using an API key" bills the key, not the ChatGPT subscription.
-        return result.returncode == 0 and "logged in" in status and "api key" not in status
+        # Runs copy only auth.json (cli_isolation._codex), so a Keychain-only login fails them.
+        signed_in = result.returncode == 0 and "logged in" in status and "api key" not in status
+        return signed_in and _codex_login_file().is_file()
     result = _run([path, "auth", "status"])
     if result is None:
         return None
