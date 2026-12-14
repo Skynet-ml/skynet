@@ -42,6 +42,7 @@ const {
   opensSetup,
   handedOverSetupChat,
   reachedReturnScreen,
+  setupTurnFollows,
 } = await import("./screen-agent.ts");
 const { SteerQueue } = await import("../../../shared/ui/agent/steer-queue.ts");
 
@@ -1135,6 +1136,24 @@ function kickoffScope(raw: Record<string, unknown>): Record<string, unknown> {
   const kickoffDropped = expression(panel, "kickoffDropped", raw);
   return { ...raw, kickoffDropped, kickoffReady: expression(panel, "kickoffReady", { ...raw, kickoffDropped }) };
 }
+
+test("the panel shows a ready kickoff or a held move as one working turn (SKY-1206)", () => {
+  const ready = { kickoffScreen: "models", framedScreen: "models", cloned: false, userSpoke: false, panelDock: {}, backgroundBusy: false, compacting: false };
+  const shown = (raw: Record<string, unknown>, moveHeld = false) => {
+    const scope = kickoffScope(raw);
+    const turnFollows = setupTurnFollows(expression(panel, "turnFollows", { ...scope, moveHeld }));
+    return expression(panel, "shownStreaming", { streaming: false, turnFollows });
+  };
+  assert.equal(shown(ready), true);
+  assert.equal(shown({ ...ready, backgroundBusy: true }), false);
+  assert.equal(shown({ ...ready, kickoffScreen: null }), false);
+  assert.equal(shown({ ...ready, kickoffScreen: null }, true), true);
+  // The thread, the transcript and the presence strip show the held turn; the composer does not.
+  const text = source(panel);
+  assert.match(text, /<AgentThread[\s\S]*?streaming=\{shownStreaming\}/);
+  assert.match(text, /<ChatTranscript[\s\S]*?streaming=\{shownStreaming\}/);
+  assert.match(text, /<PresenceStrip active=\{shownStreaming\}/);
+});
 
 function paneMove(options: {
   from: string;
