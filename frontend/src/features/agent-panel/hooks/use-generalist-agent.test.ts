@@ -363,25 +363,6 @@ test("capacity errors count up, and done or another error resets the count and t
   }
 });
 
-test("a usage-limit error keeps its details for the limit card, and a new turn clears them", async () => {
-  const { agent, calls, act, unmount } = await mount();
-  try {
-    await act(() => agent().send("one"));
-    const details = { provider: "claude", resetAt: "2026-12-17T15:00:00Z", model: "anthropic/claude-opus-4.5" };
-    await act(() => calls[0]!.handlers.onError!("limit", "usage_limit", details));
-    assert.equal(agent().errorCode, "usage_limit");
-    assert.deepEqual(agent().errorDetails, details);
-    assert.equal(agent().capacityFailures, 0);
-
-    await act(() => agent().retry());
-    assert.equal(agent().errorDetails, null);
-    await act(() => calls[1]!.handlers.onError!("model failed", undefined, details));
-    assert.equal(agent().errorDetails, null);
-  } finally {
-    await unmount();
-  }
-});
-
 test("a capacity error after a tool call gets no automatic retry", async () => {
   const { agent, calls, act, unmount } = await mount();
   try {

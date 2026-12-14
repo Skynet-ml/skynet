@@ -50,13 +50,6 @@ from .cli_probe import (
     write_cli_limit,
 )
 
-# The pages where each CLI's account buys more use. Claude Code prints the
-# Claude link in its own limit message; Codex and agy print no link.
-CLI_BUY_URLS = {
-    "claude": "https://claude.ai/settings/usage?from=cc_cli_limit_message",
-    "codex": "https://chatgpt.com/settings/usage",
-    "antigravity": "https://one.google.com/ai",
-}
 _CLAUDE_USAGE_LINE = re.compile(
     r"Current (session|week)(?:\s*\(([^)]*)\))?\s*:\s*(\d+(?:\.\d+)?)\s*%\s*used(.*)", re.IGNORECASE
 )

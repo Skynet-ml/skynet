@@ -31,11 +31,7 @@ import { keptOriginals } from "@/shared/ui/agent/file-originals";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
 import { withApprovalResolved, withAutoReviewDenied } from "@/shared/ui/agent/denied-count";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
-import {
-  CAPACITY_ERROR_CODE,
-  PROVIDER_QUOTA_ERROR_CODE,
-  USAGE_LIMIT_ERROR_CODE,
-} from "@/shared/ui/agent/capacity-retry";
+import { CAPACITY_ERROR_CODE, PROVIDER_QUOTA_ERROR_CODE } from "@/shared/ui/agent/capacity-retry";
 import { midTurnOf, SteerQueue, type MidTurnQueue } from "@/shared/ui/agent/steer-queue";
 import { agentSteerChannel, newSteerKey } from "@/shared/ui/agent/use-steer-queue";
 
@@ -44,7 +40,6 @@ import {
   streamCompaction,
   streamGeneralistAgent,
   type ReconnectProgress,
-  type TurnErrorDetails,
 } from "../lib/stream";
 import {
   chatWindow,
@@ -91,8 +86,6 @@ export interface GeneralistAgentState {
   error: string | null;
   /** Machine code of the error, e.g. the balance gate's, so the panel can offer its way out. */
   errorCode: string | null;
-  /** What a usage-limit error names (see {@link TurnErrorDetails}); null for any other error. */
-  errorDetails: TurnErrorDetails | null;
   /**
    * Capacity errors in a row, this one included, that the chat may retry by
    * itself. A reply that ends with ``done``, another error, or a capacity error
@@ -227,7 +220,6 @@ interface SessionView {
   error: string | null;
   /** Machine code of the error, e.g. the balance gate's, so the panel can offer its way out. */
   errorCode: string | null;
-  errorDetails: TurnErrorDetails | null;
   capacityFailures: number;
   reconnect: ReconnectProgress | null;
   pendingApproval: PendingApprovalPayload | null;
@@ -328,7 +320,6 @@ function blankSession(key: string): SessionView {
     messages: [],
     error: null,
     errorCode: null,
-    errorDetails: null,
     capacityFailures: 0,
     reconnect: null,
     pendingApproval: null,
@@ -736,7 +727,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         statusLabel: msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.1"),
         error: null,
         errorCode: null,
-        errorDetails: null,
         pendingApproval: null,
       });
       patchThinking(key, (segments, toolCount) => startThinking(segments, Date.now(), toolCount));
@@ -1085,7 +1075,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 return next;
               });
             },
-            onError: (message, code, details) => {
+            onError: (message, code) => {
               if (ended()) return;
               // The server can still hold the stream open for the title.
               settled = true;
@@ -1108,7 +1098,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                         ? msg("agent.error.capacity")
                         : message),
                 errorCode: code ?? null,
-                errorDetails: code === USAGE_LIMIT_ERROR_CODE ? (details ?? {}) : null,
                 capacityFailures:
                   code === CAPACITY_ERROR_CODE && !ranTools
                     ? (sessionsRef.current.get(key)?.capacityFailures ?? 0) + 1
@@ -1292,7 +1281,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           messages: [...history, userTurn, { role: "assistant", content: "", toolCalls: [] }],
           error: null,
           errorCode: null,
-          errorDetails: null,
           pendingApproval: null,
           compacting: null,
         });
@@ -1520,7 +1508,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const source: ApiSource = saved ? saved.source : webPicked() ? "hosted" : "local";
       const hosted = source === "hosted";
       const startedAt = Date.now();
-      patchSession(key, { compacting: { reason: "manual", startedAt }, error: null, errorCode: null, errorDetails: null });
+      patchSession(key, { compacting: { reason: "manual", startedAt }, error: null, errorCode: null });
       const fail = (text: string) => toast.error(text);
       void localAgentModel(modelRef.current, hosted)
         .then((sentModel) =>
@@ -1811,7 +1799,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     messages: active.messages,
     error: active.error,
     errorCode: active.errorCode,
-    errorDetails: active.errorDetails,
     capacityFailures: active.capacityFailures,
     reconnect: active.reconnect,
     pendingApproval: active.pendingApproval,

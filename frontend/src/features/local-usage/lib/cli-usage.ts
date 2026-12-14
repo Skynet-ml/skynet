@@ -154,43 +154,6 @@ export interface CliUsageReport {
   clis: CliUsageEntry[];
 }
 
-/**
- * The free limit resets of `cli` that the user can use now, or null. Only
- * Codex has resets Skynet can use, so every other CLI gets null.
- */
-export function usableResets(report: CliUsageReport | null, cli: CliProvider): { left: number } | null {
-  if (cli !== "codex") return null;
-  const left = report?.clis.find((item) => item.cli === cli)?.quota.credits?.resets_available ?? 0;
-  return left > 0 ? { left } : null;
-}
-
-/**
- * A model of the same CLI that a full per-model limit does not cover, when
- * that limit stopped the failed model and the CLI's own windows still have
- * room. A full 5-hour or weekly window stops every model, so it gives null.
- *
- * Args:
- *   quota: The capped CLI's quota, or undefined before the first read.
- *   failed: The display name of the model that did not answer.
- *   rows: The CLI's other models, as a value and a display name.
- *
- * Returns:
- *   The first row no full model limit names, or null.
- */
-export function lowerModel<T extends { value: string; name: string }>(
-  quota: CliQuota | undefined,
-  failed: string,
-  rows: readonly T[],
-): T | null {
-  if (quota?.status !== "ok" || quota.windows.some((item) => item.used_percent >= 100)) return null;
-  const full = (quota.models ?? [])
-    .filter((item) => item.used_percent >= 100)
-    .map((item) => item.name.toLowerCase());
-  const capped = (name: string) => full.some((limit) => name.toLowerCase().includes(limit));
-  if (!capped(failed)) return null;
-  return rows.find((row) => row.name !== failed && !capped(row.name)) ?? null;
-}
-
 /** Format a count in the active locale. */
 export function formatCount(value: number, locale: string): string {
   return new Intl.NumberFormat(locale).format(value);

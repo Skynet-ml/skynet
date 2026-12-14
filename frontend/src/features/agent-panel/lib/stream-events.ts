@@ -1,4 +1,4 @@
-import type { GeneralistAgentHandlers, TurnErrorDetails } from "./stream";
+import type { GeneralistAgentHandlers } from "./stream";
 
 /** True when `value` is the auto-review's `{denied: true}` block. */
 function isDenial(value: unknown): value is { denied: true } {
@@ -156,26 +156,11 @@ export function dispatchGeneralistEvent(
     case "turn_stats":
       if (data.stats) handlers.onTurnStats?.(data.stats);
       break;
-    case "error": {
-      const message = String(data.error ?? unknownError());
-      const code = typeof data.code === "string" ? data.code : undefined;
-      const details = errorDetails(data);
-      if (details) handlers.onError(message, code, details);
-      else handlers.onError(message, code);
+    case "error":
+      handlers.onError(
+        String(data.error ?? unknownError()),
+        typeof data.code === "string" ? data.code : undefined,
+      );
       break;
-    }
   }
-}
-
-/** The usage-limit fields of an `error` event; undefined when it has none. */
-export function errorDetails(data: Record<string, unknown>): TurnErrorDetails | undefined {
-  const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
-  const details: TurnErrorDetails = {
-    provider: text(data.provider),
-    resetAt: text(data.reset_at),
-    model: text(data.model),
-    // Only a web page: the card opens it in a new tab or the system browser.
-    buyUrl: text(data.buy_url)?.startsWith("https://") ? text(data.buy_url) : undefined,
-  };
-  return details.provider || details.resetAt || details.model ? details : undefined;
 }
