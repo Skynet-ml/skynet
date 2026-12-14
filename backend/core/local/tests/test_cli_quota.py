@@ -608,7 +608,14 @@ def test_claude_usage_reads_mixed_case_lines() -> None:
 
 @pytest.mark.parametrize(
     "reset",
-    ["resets soon", "resets Dec 17 at 10am (Mars/Olympus_Mons)", "resets Smarch 40 at 10am (UTC)", ""],
+    [
+        "resets soon",
+        "resets Dec 17 at 10am (Mars/Olympus_Mons)",
+        "resets Smarch 40 at 10am (UTC)",
+        "resets Jan 1, 0001 at 1am (Asia/Tokyo)",
+        "resets Dec 31, 9999 at 11pm (America/New_York)",
+        "",
+    ],
 )
 def test_claude_usage_unknown_reset_keeps_the_percent(reset: str) -> None:
     """A reset time of another shape gives no reset time, never an error."""
@@ -701,16 +708,3 @@ def test_cli_reset_is_unsupported_without_a_codex_call(cli: str, monkeypatch: py
     """Only Codex has a reset; the other CLIs answer ``unsupported`` and start nothing."""
     monkeypatch.setattr(cli_quota, "use_codex_reset", lambda _s: pytest.fail("codex ran"))
     assert cli_quota.use_cli_reset(cli, Settings()) == "unsupported"
-
-
-@pytest.mark.parametrize(("outcome", "ends_cap"), [("reset", True), ("alreadyRedeemed", True), ("noCredit", False)])
-def test_codex_cli_reset_ends_the_saved_cap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str, ends_cap: bool
-) -> None:
-    """A Codex reset that refilled the limits ends the saved cap, so the host proposer runs again."""
-    settings = Settings(local_state_dir=str(tmp_path))
-    cli_quota.write_cli_limit(settings, "codex", datetime(2030, 1, 1, tzinfo=UTC), "capped")
-    monkeypatch.setattr(cli_quota, "use_codex_reset", lambda _s: outcome)
-    assert cli_quota.use_cli_reset("codex", settings) == outcome
-    reset_at = datetime.fromisoformat(cli_quota.read_cli_limits(settings)["codex"]["reset_at"])
-    assert (reset_at < datetime(2030, 1, 1, tzinfo=UTC)) is ends_cap

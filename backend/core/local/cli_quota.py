@@ -23,7 +23,6 @@ subscription the bars belong to.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import re
@@ -46,8 +45,6 @@ from .cli_probe import (
     antigravity_signed_out,
     cli_binary,
     cli_env,
-    read_cli_limits,
-    write_cli_limit,
 )
 
 _CLAUDE_USAGE_LINE = re.compile(
@@ -257,10 +254,11 @@ def _claude_reset_at(text: str, now: datetime) -> str | None:
             # ``/usage`` prints no year; a date well in the past is next year's.
             if year is None and reset < local_now - timedelta(days=1):
                 reset = reset.replace(year=reset.year + 1)
-    except (ValueError, KeyError):
-        # KeyError covers ZoneInfoNotFoundError for a zone name this machine does not know.
+        return reset.astimezone(UTC).isoformat()
+    except (ValueError, KeyError, OverflowError):
+        # KeyError covers ZoneInfoNotFoundError for a zone name this machine
+        # does not know. OverflowError covers a year at the datetime limits.
         return None
-    return reset.astimezone(UTC).isoformat()
 
 
 def parse_claude_usage(text: str, *, now: datetime | None = None) -> dict[str, Any]:
@@ -497,13 +495,7 @@ def use_cli_reset(cli: str, settings: Settings) -> str:
     """
     if cli != "codex":
         return "unsupported"
-    outcome = use_codex_reset(settings)
-    if outcome in ("reset", "alreadyRedeemed") and cli in read_cli_limits(settings):
-        # The host proposer skips a CLI until its saved cap ends. Both outcomes
-        # mean the limits are full again, so the cap ends now.
-        with contextlib.suppress(OSError, ValueError):
-            write_cli_limit(settings, cli, datetime.now(UTC), "")
-    return outcome
+    return use_codex_reset(settings)
 
 
 def read_codex_quota(settings: Settings) -> dict[str, Any]:
