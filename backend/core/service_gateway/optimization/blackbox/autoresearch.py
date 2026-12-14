@@ -328,6 +328,7 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
         assert ctx.repo_seed is not None
         self._repo = ctx.repo_seed
         self._swept: set[str] = set()
+        self._round_failed = False
 
     def _layout(self, task: UpstreamTask, server: Any) -> None:
         """Create the native lab, without ``eval.sh``: the engine scores each version.
@@ -479,9 +480,9 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
         """Run one round as one harness step: the coding agent edits the leader's tree with the lab over it.
 
         The step starts on the parent's setup base, so the ``[proposer] setup`` output is there in every round. The
-        engine scores the version that the step leaves, without the lab, as the round's version. A failed step
-        gives an errored outcome, so the native loop fails the run as it does for a failed CLI session (SKY-1170).
-        The round's cost is the step's committed model spend.
+        engine scores the version that the step leaves, without the lab, as the round's version. A round with no
+        version logs an error and counts as a failed round; the run goes on (SKY-1170). The round's cost is the
+        step's committed model spend.
 
         Args:
             server: The upstream server adapter, with the engine's recording wrappers.
@@ -509,13 +510,20 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
         version, last = ctx.propose_in_lab(
             task.decode("utf-8", errors="replace"), parent, _REPO_LAB, files, session=session
         )
+        self._round_failed = last is None
         if last is None:
             # ``propose_in_lab`` gives ``(parent, None)`` for a failed step and for a refused or lost version alike.
+            # One failed candidate must not stop the run (Gilad, SKY-1170), so the outcome is not an error.
+            message = (
+                f"AutoResearch {name} left no version: the harness step failed, or the engine refused or lost its "
+                "version. The run goes on with the next round."
+            )
+            native_engines.log_event("round.failed", message, level=logging.ERROR, round=self.round)
             return native_engines.ProposerOutcome(
                 session_id=name,
                 cost_usd=ctx.propose_cost_usd(session),
-                is_error=True,
-                text="The harness step failed or left a version that the engine could not keep; the run log names why.",
+                is_error=False,
+                text=message,
                 budget_exhausted=False,
                 killed=False,
             )
@@ -530,6 +538,26 @@ class _WorkerAutoResearch(native_engines.AutoResearchEngine):
             budget_exhausted=exhausted,
             killed=False,
         )
+
+    def _done(self, server: Any, outcome: native_engines.ProposerOutcome, evals_before: int, stale: int) -> bool:
+        """Decide whether another round is worth starting, and let a failed round go on to the next one.
+
+        A failed round spends no evaluation, so the native rule would read it as a wedged agent and end the run.
+        The stale count still ends a run whose rounds keep failing.
+
+        Args:
+            server: The upstream server adapter with the budget state.
+            outcome: The round that just ended.
+            evals_before: Evaluations used before that round started.
+            stale: Consecutive rounds without a better leader.
+
+        Returns:
+            ``True`` when the native rules end the run.
+        """
+        if self._round_failed:
+            # ``server.budget.used`` is never negative, so the native "no evaluation" stop cannot fire.
+            evals_before = -1
+        return super()._done(server, outcome, evals_before, stale)
 
     def _record(self, server: Any) -> Callable[[], None]:
         """Wrap the scoring entry points as the native engine does, then sweep the seed of a repository run.

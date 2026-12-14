@@ -534,10 +534,44 @@ def test_a_round_that_changes_only_the_notebook_spends_no_budget_and_ends_the_ru
     assert (result.best_candidate, result.total_evals, result.metadata["rounds"]) == (seed, 2, 1)
 
 
-def test_a_failed_harness_step_fails_the_run_and_does_not_count_as_a_finished_round(
+def test_a_failed_harness_step_logs_an_error_and_the_run_goes_on(
+    owner: tuple[User, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Round one's step fails, the run log names it, and round two still runs and raises the score (SKY-1170).
+
+    Args:
+        owner: Alice and her budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        caplog: Pytest's log capture.
+    """
+    caplog.set_level(logging.INFO, logger=native_engines.run_log.name)
+    loop, _ = _loop(owner, engine, step_log, trees, tmp_path)
+    seed = _tree(trees, "a.py", "a")
+
+    result = _run(loop, _Agent("if [ {n} = 1 ]; then exit 1; fi; printf %s {x} >> a.py"), seed, stop_at_score=3.0)
+
+    assert result.best_candidate != seed
+    assert result.best_score == 3.0
+    assert result.metadata["rounds"] == 2
+    errors = [r for r in caplog.records if r.name == native_engines.run_log.name and r.levelno == logging.ERROR]
+    assert [r.getMessage() for r in errors] == [
+        "AutoResearch round1 left no version: the harness step failed, or the engine refused or lost its version. "
+        "The run goes on with the next round."
+    ]
+
+
+def test_a_run_whose_steps_all_fail_ends_on_the_stale_rule_without_an_error(
     owner: tuple[User, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
 ) -> None:
-    """A step that fails gives an errored round outcome, so the run fails as for a failed CLI session (SKY-1170).
+    """Each failed round counts as a round with no better leader, so the run ends after four, with the seed.
 
     Args:
         owner: Alice and her budget generation.
@@ -547,9 +581,11 @@ def test_a_failed_harness_step_fails_the_run_and_does_not_count_as_a_finished_ro
         tmp_path: Pytest's temporary folder.
     """
     loop, _ = _loop(owner, engine, step_log, trees, tmp_path)
+    seed = _tree(trees, "a.py", "a")
 
-    with pytest.raises(native_engines.ProposerFailedError, match=r"round1 failed.*harness step failed"):
-        _run(loop, _Agent("printf x >> a.py; exit 1"), _tree(trees, "a.py", "a"))
+    result = _run(loop, _Agent("printf x >> a.py; exit 1"), seed)
+
+    assert (result.best_candidate, result.total_evals, result.metadata["rounds"]) == (seed, 2, 4)
 
 
 def test_the_brief_states_the_notebook_size_limit_as_a_number() -> None:
