@@ -278,6 +278,8 @@ _THOUGHT_MARKER = "[[ ## next_thought ## ]]"
 # DSPy reads a field header only at the start of a line.
 _FIELD_HEADER = re.compile(r"^[ \t]*\[\[ ## (\w+) ## \]\]", re.MULTILINE)
 _CALLS_MARKER = "[[ ## tool_calls ## ]]"
+_LOOSE_CALLS_MARKER = re.compile(r"\[\[\s*#+\s*tool_calls")
+_LOOSE_MARKER = re.compile(r"\[\[\s*#")
 # Only a call whose name comes before its arguments can stream: its name
 # opens the call in Pi.
 _CALL_HEAD = re.compile(r'"name"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"args"\s*:\s*(?=\{)')
@@ -997,9 +999,10 @@ class ReactOnPi:
                     plain = _plain_text(text)
                     # A tool_calls section, or a marker left after the whole
                     # headers are gone, may hold a broken submit: resample it,
-                    # and never show it to the user. Prose ends the turn at
-                    # once; empty text gets the caller's forced submit (SKY-1165).
-                    broken = "[[ ## tool_calls" in text or "[[ ##" in plain
+                    # and never show it to the user. The loose patterns also
+                    # catch misspelled and cut-off markers. Prose ends the turn
+                    # at once; empty text gets the caller's forced submit (SKY-1165).
+                    broken = bool(_LOOSE_CALLS_MARKER.search(text) or _LOOSE_MARKER.search(plain))
                     if not broken or attempt == attempts - 1:
                         self._last_tools = []
                         yield output_chunk({"text": "" if broken else plain})

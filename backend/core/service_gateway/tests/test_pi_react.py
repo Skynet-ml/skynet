@@ -1738,11 +1738,13 @@ _UNPARSEABLE_CALLS = "[[ ## tool_calls ## ]]\nsubmit(assistant_message='The answ
         "I have the answer. Submitting now.\n\n" + _UNPARSEABLE_CALLS,
         "I found a.\n[[ ## tool_calls",
         'Done. [[ ## tool_calls ## ]] {"tool_calls": [{"name": "submit", "args": {"' + _REPLY + '": "x"}}]}',
+        "[[ ## next_thought ## ]]\nThe answer is 42 [[ ## next",
+        "I found a.\n[[ ## compl",
     ],
-    ids=["prose-then-unparseable-calls", "cut-off-header", "mid-line-header"],
+    ids=["prose-then-unparseable-calls", "cut-off-header", "mid-line-header", "cut-off-thought", "cut-off-completed"],
 )
 async def test_cli_protocol_text_at_the_limit_is_resampled(broken: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A reply at the limit with any protocol marker that does not parse is resampled, not taken as prose."""
+    """A reply at the limit that does not parse is resampled when it has a ``tool_calls`` marker or a marker left outside whole headers."""
     lm = _TextLM(
         [_text_calls(("_lookup", {"name": "a"})), broken, _text_calls(("submit", {_REPLY: "The answer is 42."}))]
     )
@@ -1759,8 +1761,21 @@ async def test_cli_protocol_text_at_the_limit_is_resampled(broken: str, monkeypa
         "I have the answer. Submitting now.\n\n" + _UNPARSEABLE_CALLS,
         "I found a.\n[[ ## tool_calls",
         'Done. [[ ## tool_calls ## ]] {"tool_calls": [{"name": "submit", "args": {"' + _REPLY + '": "x"}}]}',
+        "[[ ## next_thought ## ]]\nThe answer is 42 [[ ## next",
+        "I found a.\n[[ ## compl",
+        'Done.\n[[## tool_calls ##]]\n{"tool_calls": [{"name": "submit", "args": {"' + _REPLY + '": "x"}}]}',
+        "I found a.\n[[ #",
     ],
-    ids=["header-only", "prose-then-unparseable-calls", "cut-off-header", "mid-line-header"],
+    ids=[
+        "header-only",
+        "prose-then-unparseable-calls",
+        "cut-off-header",
+        "mid-line-header",
+        "cut-off-thought",
+        "cut-off-completed",
+        "misspelled-calls-header",
+        "cut-off-marker",
+    ],
 )
 async def test_cli_unparseable_reply_at_the_limit_gets_a_forced_submit(
     broken: str, monkeypatch: pytest.MonkeyPatch
@@ -1779,7 +1794,7 @@ async def test_cli_unparseable_reply_at_the_limit_gets_a_forced_submit(
 
     assert reply == "The answer is 42."
     assert len(lm.requests) == 1 + attempts + 1
-    assert "[[ ##" not in json.dumps(events)
+    assert "[[" not in json.dumps(events)
 
 
 async def test_cli_whitespace_at_the_limit_gets_a_forced_submit_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
