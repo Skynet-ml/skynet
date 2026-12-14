@@ -30,18 +30,17 @@ LOGIN_HOME = "/home/user"
 SETTINGS_FILE = "antigravity-cli/settings.json"
 INPUT_FILE = "antigravity-cli/input.jsonl"
 OUTPUT_FILE = "antigravity-cli/output.jsonl"
-# The box is the sandbox, so agy runs every tool with no review, as a host turn with full_access does.
+# The box is the sandbox, so agy runs every tool with no review.
 _SETTINGS = {"agentMode": "", "disableSlashCommands": True, "permissions": {"allow": [], "ask": [], "deny": []}}
-# agy reads the prompt as one stream-json user event on stdin, as in ``host_agent``; a ``-p`` argument would
-# put the prompt in argv. json.dumps escapes the prompt for that line.
+# agy reads the prompt as one stream-json user event on stdin; a ``-p`` argument would put the prompt in
+# argv. json.dumps escapes the prompt for that line.
 _EVENT_SCRIPT = (
     "import json, os, sys; "
     f'prompt = open(os.environ["{ENV_PROMPT_FILE}"], encoding="utf-8").read(); '
     'sys.stdout.write(json.dumps({"event": "user", "message": {"content": prompt}}) + "\\n")'
 )
 # The plain parser takes all of stdout as the answer, so the run prints only the response of agy's last
-# ``result`` event (the shape ``host_agent.parse_cli_output`` reads). With no such event it prints the whole
-# stream, so the session shows agy's error.
+# ``result`` event. With no such event it prints the whole stream, so the session shows agy's error.
 _RESULT_SCRIPT = (
     "import json, sys\n"
     "raw = open(sys.argv[1], encoding='utf-8', errors='replace').read()\n"

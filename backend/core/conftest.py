@@ -176,7 +176,6 @@ def _no_real_antigravity(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pyte
         tmp_path_factory: Pytest's factory for a directory with no ``agy`` in it.
     """
     missing = str(tmp_path_factory.getbasetemp() / "no-real-agy")
-    monkeypatch.setenv("APP_ANTIGRAVITY_BIN", missing)
     monkeypatch.setattr(settings, "antigravity_bin", missing)
 
 

@@ -171,8 +171,6 @@ These variables are for development and tests:
 | `SKYNET_DESKTOP_NO_UPDATE` | `1` turns off the update check |
 | `SKYNET_DESKTOP_PG_VOLUME` | Use this `container` volume for Postgres instead of `skynet-local-pgdata`, so a test run does not touch your data. Only a plain volume name is accepted |
 
-The version floors in `src/main/cli-detect.ts` copy `MIN_VERSIONS` from the backend CLI catalog. Change both together.
-
 ## Releases
 
 Push a `desktop-v<version>` tag. `.github/workflows/desktop.yml` builds and publishes a draft GitHub release.

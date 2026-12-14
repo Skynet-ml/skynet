@@ -104,7 +104,6 @@ def _bind_kwargs(payload: dict[str, Any]) -> dict[str, Any]:
             ("BudgetRuntime", {}),
             ("protected_image", {"return_value": None}),
             ("resolve_execution_credentials", {"side_effect": lambda payload, **kwargs: payload}),
-            ("host_proposer", {"return_value": None}),
             ("stage_repository", {"side_effect": stage}),
             ("check_repository", {"return_value": []}),
             ("infer_repo_setup", {"return_value": None}),

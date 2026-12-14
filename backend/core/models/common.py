@@ -14,31 +14,12 @@ from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .constants import REMOVED_CLI_PROVIDER, REMOVED_CLI_PROVIDER_MESSAGE
-
 OptimizationType = Literal["blackbox"]
 Composition = Literal["single"]
 ProviderSort = Literal["price", "throughput", "latency"]
 # The CLIs whose subscription login a Mac app box can mount (SKY-1217, SKY-1218).
 SubscriptionCli = Literal["codex", "claude", "antigravity"]
 PROVIDER_SORTS: tuple[str, ...] = get_args(ProviderSort)
-
-
-def refuse_removed_cli(value: Any) -> Any:
-    """Raise a clear error when a CLI field names the removed Droid CLI.
-
-    Args:
-        value: The raw field value before type checks.
-
-    Returns:
-        ``value`` unchanged when it does not name Droid.
-
-    Raises:
-        ValueError: When ``value`` is the string ``"droid"`` in any case.
-    """
-    if isinstance(value, str) and value.strip().lower() == REMOVED_CLI_PROVIDER:
-        raise ValueError(REMOVED_CLI_PROVIDER_MESSAGE)
-    return value
 
 
 def is_subscription_model_id(name: str) -> bool:
