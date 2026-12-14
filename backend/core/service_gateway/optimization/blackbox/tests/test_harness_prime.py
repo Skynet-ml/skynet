@@ -7,6 +7,7 @@ import os
 import subprocess
 from pathlib import Path
 
+import litellm
 import pytest
 
 from core.models.blackbox import BLACKBOX_HARNESS_PRIME
@@ -54,6 +55,23 @@ def test_no_effort_keeps_the_prime_agent_default(effort: str | None) -> None:
     assert "thinkingLevelMap" not in entry
     assert entry["reasoning"] is False
     assert '--model "$ASCENT_MODEL"' in launch.run_command
+
+
+def test_prime_gets_the_same_model_limits_as_pi(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prime Agent reuses Pi's models.json entry, with the same window and the same 32,000 cap (SKY-1170).
+
+    Args:
+        monkeypatch: Puts one model into LiteLLM's table.
+    """
+    monkeypatch.setitem(
+        litellm.model_cost, "openrouter/lab/big-window", {"max_input_tokens": 1_000_000, "max_output_tokens": 64_000}
+    )
+
+    known = json.loads(SPEC.launch("lab/big-window", _GATEWAY).files[_MODELS_FILE])["providers"]["app"]["models"][0]
+    unknown = json.loads(SPEC.launch("lab/unknown", _GATEWAY).files[_MODELS_FILE])["providers"]["app"]["models"][0]
+
+    assert (known["contextWindow"], known["maxTokens"]) == (1_000_000, 32_000)
+    assert (unknown["contextWindow"], unknown["maxTokens"]) == (200_000, 32_000)
 
 
 _ENTRY_GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="gw-parent-key")
