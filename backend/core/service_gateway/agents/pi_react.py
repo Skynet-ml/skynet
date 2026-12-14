@@ -94,6 +94,9 @@ _SLICE_GAP_SECONDS = ARGS_PATCH_INTERVAL * 1.5
 # honest partial answer in time instead of at a forced call (SKY-1165).
 _CALL_COUNT = "Model call {call} of {calls} in this turn. The last call must be `submit`."
 _STEP_LIMIT = "The step limit is reached. Call `submit` now with your answer."
+# A forced submit before the step limit (a program with several outputs that
+# ended in plain text) must not claim the limit is reached (SKY-1165).
+_SUBMIT_NOW = "Call `submit` now with your answer."
 
 
 @dataclass
@@ -744,7 +747,8 @@ class ReactOnPi:
         Returns:
             The chat messages for the model, with prompt-cache breakpoints on
             a route that takes them. The last message carries the call count
-            and, at the step limit, the request to submit.
+            and, on a forced call, the request to submit. Only a call past
+            ``max_iters`` says that the step limit is reached.
         """
         messages = list(self._prefix)
         steers = iter(self._steers)
@@ -756,9 +760,11 @@ class ReactOnPi:
             if message is not None:
                 messages.append(message)
         calls = self._react.max_iters + 1
-        note = _CALL_COUNT.format(call=calls if self._forcing else self._calls, calls=calls)
+        # A forced submit after the limit call is past the budget; the count
+        # stops at the limit so the line never says "call 7 of 6".
+        note = _CALL_COUNT.format(call=min(self._calls, calls), calls=calls)
         if self._forcing:
-            note = f"{note}\n\n{_STEP_LIMIT}"
+            note = f"{note}\n\n{_STEP_LIMIT if self._calls > self._react.max_iters else _SUBMIT_NOW}"
         if self._reminder is not None:
             messages.append(self._reminder)
         last = messages[-1]
@@ -847,8 +853,8 @@ class ReactOnPi:
     async def force_submit(self, final_text: str) -> None:
         """Make one ``submit`` call with the guard off after a plain-text final message.
 
-        The call goes through the turn's metered LM with the step-limit
-        message that asks for ``submit``, as ``dspy.ReActV2``'s forced submit
+        The call goes through the turn's metered LM with a message that asks
+        for ``submit``, as ``dspy.ReActV2``'s forced submit
         did with a forced tool. A reply that still has no ``submit``, or a
         ``submit`` whose arguments are not JSON, leaves :attr:`outputs`
         unset. A text-protocol model answers in the text protocol, and its
@@ -860,6 +866,7 @@ class ReactOnPi:
         """
         if turn_stopped():
             return
+        self._calls += 1
         self._forcing = True
         tail = [*self._tail, {"role": "assistant", "content": final_text}] if final_text else self._tail
         try:
@@ -1181,6 +1188,10 @@ async def _run_program(
     if handlers.outputs is None and (
         len(react.signature.output_fields) > 1 or silent_at_limit or handlers.dropped_call
     ):
+        if handlers.dropped_call:
+            # Take the streamed plan off the screen while the forced submit
+            # runs; ``text_reply`` keeps it as the fallback reply.
+            translator.retract()
         await handlers.force_submit(translator.text_reply)
     return handlers, translator
 

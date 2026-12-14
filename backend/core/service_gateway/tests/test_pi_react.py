@@ -762,14 +762,18 @@ async def test_plan_with_a_dropped_call_at_the_limit_gets_a_forced_submit(
     lm_class: type[_ScriptedLM],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A native reply at the limit with text and a non-submit call gets a forced submit; its text is the fallback."""
+    """A native reply at the limit with text and a non-submit call gets a forced submit; its text is the fallback.
+
+    The streamed plan leaves the screen before the forced submit runs.
+    """
     monkeypatch.setattr(pi_react, "run_pi_turn", _simulated_pi)
     lm = lm_class([("_lookup", {"name": "a"}), ("Let me look up b next.", [("_lookup", {"name": "b"})]), forced])
+    events: list[dict[str, Any]] = []
     reply = await pi_react.run_react_turn_on_pi(
         _program(max_iters=1),
         {"user_message": "hi"},
         cast(dspy.LM, lm),
-        emit=lambda _event: None,
+        emit=events.append,
         output_field=_REPLY,
         input_field="user_message",
         binary="pi",
@@ -777,6 +781,7 @@ async def test_plan_with_a_dropped_call_at_the_limit_gets_a_forced_submit(
     )
     assert reply == expected
     assert len(lm.requests) == 3
+    assert [event["event"] for event in events][-2:] == ["message_patch", "message_reset"]
 
 
 async def test_text_at_the_limit_gets_no_forced_submit(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -994,9 +999,26 @@ async def test_plain_text_end_forces_one_metered_submit_that_fills_every_output(
     assert forced["parallel_tool_calls"] is False
     assert "reasoning_effort" not in forced
     assert forced["messages"][-2] == {"role": "assistant", "content": "I wrote it."}
-    assert forced["messages"][-1] == {"role": "user", "content": _note(6, 6, limit=True)}
+    assert forced["messages"][-1] == {"role": "user", "content": f"{_note(2, 6)}\n\n{pi_react._SUBMIT_NOW}"}
     assert lm.usage_totals.calls == 2
     assert program._forcing is False
+
+
+async def test_forced_submit_before_the_limit_has_the_true_call_number(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A forced submit before the step limit shows its own call number and does not say the limit is reached."""
+    monkeypatch.setattr(pi_react, "run_pi_turn", _simulated_pi)
+    args = {"summary": "Found a.", "run_code": "def run(): ...", "open_questions": []}
+    lm = _ScriptedLM([("_lookup", {"name": "a"}), "I found a.", ("submit", args)])
+    signature = "request: str -> summary: str, run_code: str, open_questions: list[str]"
+    program = AgentProgram(signature, tools=[_lookup], max_iters=5)
+
+    outputs = await pi_react.run_react_program_on_pi(
+        program, {"request": "look"}, cast(dspy.LM, lm), input_field="request", binary="pi"
+    )
+
+    assert outputs == args
+    assert len(lm.requests) == 3
+    assert lm.requests[2]["messages"][-1] == {"role": "user", "content": f"{_note(3, 6)}\n\n{pi_react._SUBMIT_NOW}"}
 
 
 def _forced_response(args: dict[str, Any]) -> litellm.ModelResponse:
@@ -1724,13 +1746,18 @@ async def test_cli_call_at_the_limit_asks_for_submit_after_the_format_reminder()
 async def test_cli_non_submit_call_at_the_limit_ends_the_turn_with_its_thought(
     forced: str, expected: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A text-protocol reply at the limit that calls another tool gets a forced submit; its thought is the fallback."""
+    """A text-protocol reply at the limit that calls another tool gets a forced submit; its thought is the fallback.
+
+    The streamed thought leaves the screen before the forced submit runs.
+    """
     thought = "[[ ## next_thought ## ]]\nI found a, but b is still open.\n\n"
     lm = _TextLM([_text_calls(("_lookup", {"name": "a"})), thought + _text_calls(("_lookup", {"name": "b"})), forced])
-    reply = await _cli_turn(lm, monkeypatch)
+    events: list[dict[str, Any]] = []
+    reply = await _cli_turn(lm, monkeypatch, events)
 
     assert reply == expected
     assert len(lm.requests) == 3
+    assert [event["event"] for event in events][-2:] == ["message_patch", "message_reset"]
 
 
 async def test_cli_thought_with_brackets_at_the_limit_is_the_whole_reply() -> None:
