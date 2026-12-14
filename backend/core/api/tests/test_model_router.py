@@ -199,3 +199,64 @@ def test_local_byok_names_a_model_the_key_does_not_allow(
 
     assert raised.value.code == code
     assert raised.value.status_code == 400
+
+
+_TERRA_SUBSCRIPTION_IDS = [
+    "subscription/codex/openai/gpt-5.6-terra",
+    "Subscription/Codex/openai/gpt-5.6-terra",
+    "/subscription/codex/openai/gpt-5.6-terra",
+]
+
+
+@pytest.mark.parametrize("local_mode", [True, False], ids=["local", "hosted"])
+@pytest.mark.parametrize("name", _TERRA_SUBSCRIPTION_IDS)
+@pytest.mark.parametrize("route", [mr.route_menu_model, mr.route_interview_model], ids=["menu", "interview"])
+def test_subscription_id_is_refused_not_run_on_the_default(
+    monkeypatch: pytest.MonkeyPatch, route: object, name: str, local_mode: bool
+) -> None:
+    """A subscription id gets a 422, also when the removed-model pattern matches its slug (SKY-1208).
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        route: The router under test.
+        name: The subscription model id.
+        local_mode: Whether the app runs in local mode.
+    """
+    assert model_catalog.is_removed_model(name)
+    monkeypatch.setattr(mr.settings, "local_mode", local_mode)
+    monkeypatch.setattr(mr, "get_catalog_cached", lambda: _catalog_with("openai/gpt-5.5", default=_DEFAULT_ID))
+    monkeypatch.setattr(
+        model_catalog, "get_catalog_cached", lambda: _catalog_with("openai/gpt-5.5", default=_DEFAULT_ID)
+    )
+    assert callable(route)
+
+    with pytest.raises(DomainError) as raised:
+        route(name)
+
+    assert raised.value.code == "models.unknown_model"
+    assert raised.value.status_code == 422
+
+
+@pytest.mark.parametrize("key_saved", [True, False], ids=["saved_key", "account_link"])
+@pytest.mark.parametrize("name", _TERRA_SUBSCRIPTION_IDS)
+def test_local_byok_refuses_a_subscription_id(monkeypatch: pytest.MonkeyPatch, name: str, key_saved: bool) -> None:
+    """The Mac BYOK router refuses a subscription id with a 422, with or without a saved key (SKY-1208).
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        name: The subscription model id.
+        key_saved: Whether a verified OpenRouter key exists.
+    """
+    monkeypatch.setattr(mr.settings, "local_mode", True)
+    monkeypatch.setattr(
+        mr,
+        "ProviderKeyVault",
+        lambda **kwargs: SimpleNamespace(has_verified_connection=lambda *args, **kw: key_saved),
+    )
+    monkeypatch.setattr(mr, "hosted_model_config", lambda *args: pytest.fail("ran the hosted default"))
+
+    with pytest.raises(DomainError) as raised:
+        mr.route_local_byok_model(name, job_store=SimpleNamespace(engine=object()), username="u")
+
+    assert raised.value.code == "models.unknown_model"
+    assert raised.value.status_code == 422

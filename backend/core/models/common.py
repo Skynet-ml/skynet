@@ -39,6 +39,21 @@ def refuse_removed_cli(value: Any) -> Any:
     return value
 
 
+def is_subscription_model_id(name: str) -> bool:
+    """Tell whether ``name`` is a removed ``subscription/<cli>/<model>`` id (SKY-1208).
+
+    Slashes are stripped the way :meth:`ModelConfig.normalized_identifier` strips
+    them, so ``/subscription/...`` counts too.
+
+    Args:
+        name: The model name.
+
+    Returns:
+        True when the name starts with ``subscription/`` in any case.
+    """
+    return name.strip().strip("/").lower().startswith("subscription/")
+
+
 class ColumnMapping(BaseModel):
     """Describe how dataframe columns map onto DSPy signature fields.
 
@@ -112,8 +127,7 @@ class ModelConfig(BaseModel):
         Raises:
             ValueError: When ``value`` starts with ``subscription/``, also after a leading ``/``.
         """
-        # Strip slashes the way normalized_identifier does, so "/subscription/..." is refused too.
-        if value.strip().strip("/").lower().startswith("subscription/"):
+        if is_subscription_model_id(value):
             raise ValueError("CLI subscription models are no longer supported. Pick a managed or BYOK model.")
         return value
 

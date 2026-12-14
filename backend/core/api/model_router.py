@@ -19,6 +19,7 @@ from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ..local.cli_catalog import RetiredEffort
 from ..local.managed_models import hosted_model_config
 from ..models import ModelConfig
+from ..models.common import is_subscription_model_id
 from .errors import DomainError
 from .interview_model import interview_model_id
 from .model_catalog import (
@@ -149,6 +150,22 @@ def _nearest_effort(requested: str, ladder: list[str] | None) -> str:
     return min(known, key=lambda e: (abs(REASONING_EFFORTS.index(e) - rank), -REASONING_EFFORTS.index(e)))
 
 
+def _refuse_subscription_model(name: str) -> None:
+    """Refuse a removed ``subscription/<cli>/<model>`` id with a 422 (SKY-1208).
+
+    The removed-model pattern also matches valid slugs such as gpt-5.6-terra,
+    so without this check a subscription id would quietly run the default.
+
+    Args:
+        name: The stripped model name.
+
+    Raises:
+        DomainError: 422 ``models.unknown_model`` for a subscription id.
+    """
+    if is_subscription_model_id(name):
+        raise DomainError("models.unknown_model", status=422)
+
+
 def route_menu_model(model: str | None) -> str | None:
     """Resolve the composer menu's model field to the id an engine runs on.
 
@@ -165,6 +182,7 @@ def route_menu_model(model: str | None) -> str | None:
             ``models.managed_unavailable_local`` in local mode for any pick.
     """
     name = str(model or "").strip()
+    _refuse_subscription_model(name)
     _refuse_local_managed()
     # Saved prefs and stored conversations may still name a withdrawn model;
     # run the default instead of failing every turn with a 422.
@@ -189,6 +207,7 @@ def route_interview_model(model: str | None) -> str | None:
             ``models.managed_unavailable_local`` in local mode for any pick.
     """
     name = str(model or "").strip()
+    _refuse_subscription_model(name)
     if name and name != _RETIRED_AUTO_ID and not is_removed_model(name):
         return route_menu_model(name)
     _refuse_local_managed()
@@ -232,6 +251,7 @@ def route_local_byok_model(
     if not settings.local_mode:
         return None
     name = str(model or "").strip()
+    _refuse_subscription_model(name)
     engine = getattr(job_store, "engine", None)
     if engine is None or not username:
         return None
