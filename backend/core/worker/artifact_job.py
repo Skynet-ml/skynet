@@ -518,12 +518,18 @@ def _run_agent(
         if clock() >= deadline:
             return "failed", "time_limit", None
         messages.extend({"role": "user", "content": text} for text in jobs.take_messages(record.id))
-        # The status line goes only into this call, so the history keeps one line per step out.
+        # The history does not keep the status line, so it does not grow by one line per step.
         status = f"Step {step} of {AGENT_MAX_STEPS}. About {int(deadline - clock())} seconds left."
+        sent = list(messages)
+        if sent[-1].get("role") == "tool":
+            # Some providers reject a user message directly after a tool result.
+            sent[-1] = {**sent[-1], "content": f"{sent[-1].get('content') or ''}\n\n{status}"}
+        else:
+            sent.append({"role": "user", "content": status})
         reply = box.chat(
             {
                 "model": request["model"],
-                "messages": [*messages, {"role": "user", "content": status}],
+                "messages": sent,
                 "tools": tools,
                 "max_tokens": AGENT_MAX_TOKENS,
             }

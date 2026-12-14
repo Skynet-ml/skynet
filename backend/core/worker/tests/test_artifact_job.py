@@ -588,7 +588,7 @@ def test_an_agent_uses_its_tools_reads_messages_and_finishes(engine: Engine) -> 
     tool_names = [tool["function"]["name"] for tool in bodies[0]["tools"]]
     assert tool_names == ["run_command", "write_file", "report_progress", "report_problem", "finish"]
     assert {"role": "user", "content": "also count rows"} in bodies[0]["messages"]
-    results = {item["tool_call_id"]: item["content"] for item in bodies[1]["messages"] if item["role"] == "tool"}
+    results = _tool_results(bodies[1])
     assert results["b"].startswith("exit 0")
     assert results["d"] == "The tool read_file is not available."
 
@@ -634,7 +634,7 @@ def test_a_refused_tool_call_goes_back_to_the_agent_and_the_job_goes_on(engine: 
     _run(engine, make_box(RefusingSession(), chat))
     job = jobs.get(_OWNER, job_id)
     assert (job.status, job.summary) == ("completed", "done")
-    results = {item["tool_call_id"]: item["content"] for item in bodies[1]["messages"] if item["role"] == "tool"}
+    results = _tool_results(bodies[1])
     assert results["a"] == "The tool failed: Sandbox paths must be relative."
 
 
@@ -698,6 +698,22 @@ def test_a_model_error_fails_the_agent_job(engine: Engine) -> None:
 
     _run(engine, make_box(FakeSession(), chat))
     assert jobs.get(_OWNER, job_id).reason == "model_failed"
+
+
+def _tool_results(body: dict[str, Any]) -> dict[str, str]:
+    """Return the tool results of a request by call id, without the step status line on the last one.
+
+    Args:
+        body: The chat request body.
+
+    Returns:
+        The content of each tool message, keyed by its ``tool_call_id``.
+    """
+    return {
+        item["tool_call_id"]: re.sub(r"\n\nStep \d+ of \d+\. About \d+ seconds left\.$", "", item["content"])
+        for item in body["messages"]
+        if item["role"] == "tool"
+    }
 
 
 def _chat_with_answer(monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
@@ -771,12 +787,26 @@ def test_each_model_call_carries_the_step_the_step_limit_and_the_time_left(engin
         return call
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(artifact_job, "AGENT_MAX_STEPS", 2)
+        patch.setattr(artifact_job, "AGENT_MAX_STEPS", 3)
         _run(engine, make_box(FakeSession(), chat))
-    lines = [body["messages"][-1]["content"] for body in bodies]
-    assert [line.split(".")[0] for line in lines] == ["Step 1 of 2", "Step 2 of 2"]
-    assert all(re.fullmatch(r"Step \d of 2\. About \d+ seconds left\.", line) for line in lines)
-    assert not any(item.get("content") == lines[0] for item in bodies[1]["messages"])
+    last = [body["messages"][-1] for body in bodies]
+    # The first call ends with the prompt: the status is a new user message. Later calls end with a tool
+    # result: the status goes at the end of that result, because some providers reject a user message there.
+    assert [item["role"] for item in last] == ["user", "tool", "tool"]
+    lines = [item["content"].split("\n\n")[-1] for item in last]
+    assert [line.split(".")[0] for line in lines] == ["Step 1 of 3", "Step 2 of 3", "Step 3 of 3"]
+    assert all(re.fullmatch(r"Step \d of 3\. About \d+ seconds left\.", line) for line in lines)
+    assert all(item["content"].startswith("ok\n\nStep ") for item in last[1:])
+    earlier = [item for body in bodies for item in body["messages"][:-1]]
+    assert not any(re.search(r"Step \d of", str(item.get("content"))) for item in earlier)
+    assert [item["role"] for item in bodies[2]["messages"]] == [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+    ]
 
 
 def test_the_tool_descriptions_state_their_limits_from_the_constants() -> None:
@@ -819,7 +849,7 @@ def test_bad_tool_arguments_go_back_to_the_agent_and_the_job_goes_on(engine: Eng
     assert (job.status, job.summary) == ("completed", "done")
     assert session.commands == []
     assert jobs.output(_OWNER, job_id, 0, 10_000)[0] == "> run_command (invalid arguments)\n> finish\n"
-    results = {item["tool_call_id"]: item["content"] for item in bodies[1]["messages"] if item["role"] == "tool"}
+    results = _tool_results(bodies[1])
     assert results["a"].startswith("The tool arguments are not a valid JSON object.")
     sent = [call for item in bodies[1]["messages"] for call in item.get("tool_calls") or () if call["id"] == "a"]
     assert [call["function"]["arguments"] for call in sent] == ["{}"]
@@ -1260,7 +1290,7 @@ def test_report_problem_writes_one_cut_masked_line_and_the_job_goes_on(
     assert reported.startswith("no python3 on PATH use [hidden] xxx")
     assert len(reported) == artifact_job.PROBLEM_CHARS
     assert "skyj_job" not in text
-    results = {item["tool_call_id"]: item["content"] for item in bodies[1]["messages"] if item["role"] == "tool"}
+    results = _tool_results(bodies[1])
     assert results["a"] == "The problem is recorded. Go on with the task."
     logged = [record.getMessage() for record in caplog.records if "problem report" in record.getMessage()]
     assert len(logged) == 1
@@ -1298,7 +1328,7 @@ def test_an_empty_problem_report_is_an_error_and_is_not_recorded(
         _run(engine, make_box(FakeSession(), chat))
     assert jobs.get(_OWNER, job_id).status == "completed"
     assert jobs.output(_OWNER, job_id, 0, 10_000)[0] == "> finish\n"
-    results = {item["tool_call_id"]: item["content"] for item in bodies[1]["messages"] if item["role"] == "tool"}
+    results = _tool_results(bodies[1])
     assert results["a"] == "The problem text is empty."
     assert not [record for record in caplog.records if "problem report" in record.getMessage()]
 
