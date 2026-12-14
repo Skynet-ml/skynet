@@ -1,3 +1,9 @@
+/**
+ * The Skynet wordmark for the welcome, sign-in and startup titles; it morphs on the welcome step.
+ * The letter shapes come from frontend/src/shared/ui/wordmark-alphabet.ts;
+ * the renderer has no React, so this file draws the same SVG by hand.
+ */
+
 import {
   ALPHABET,
   KERNING,
@@ -20,9 +26,9 @@ function svg<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string,
   return node;
 }
 
-function variantNode(variants: LetterVariants, variant: Variant, evenodd = false): SVGElement {
+function variantNode(variants: LetterVariants, variant: Variant): SVGElement {
   if (variant !== "glyph") {
-    return svg("path", evenodd ? { d: variants[variant], "fill-rule": "evenodd" } : { d: variants[variant] });
+    return svg("path", { d: variants[variant] });
   }
   const group = svg("g", {});
   for (const r of variants.glyph) group.append(svg("rect", { x: r.x, y: r.y, width: r.w, height: r.h }));
@@ -32,10 +38,10 @@ function variantNode(variants: LetterVariants, variant: Variant, evenodd = false
 type MorphLetter = { nodes: Map<Variant, SVGElement>; current: Variant };
 
 /** Add every variant of one letter to `group`, with only the default variant on. */
-function letterNodes(group: SVGGElement, variants: LetterVariants, evenodd = false): MorphLetter {
+function letterNodes(group: SVGGElement, variants: LetterVariants): MorphLetter {
   const nodes = new Map<Variant, SVGElement>();
   for (const variant of VARIANTS) {
-    const node = variantNode(variants, variant, evenodd);
+    const node = variantNode(variants, variant);
     node.classList.add("wordmark-variant");
     node.classList.toggle("is-on", variant === "default");
     nodes.set(variant, node);
@@ -106,7 +112,7 @@ export function mountWordmarkPhrase(host: HTMLElement, phrase: string): void {
       const char = word[i]!;
       const letter = ALPHABET[char]!;
       const group = svg("g", { transform: `translate(${x}, 0)` });
-      letters.push(letterNodes(group, letter.variants, letter.evenodd));
+      letters.push(letterNodes(group, letter.variants));
       root.append(group);
       x += letter.width + LETTER_GAP + (KERNING[word.slice(i, i + 2)] ?? 0);
     }

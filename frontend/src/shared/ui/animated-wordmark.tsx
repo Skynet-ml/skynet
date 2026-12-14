@@ -11,9 +11,6 @@ import {
   VARIANT_NAMES,
 } from "./wordmark-alphabet";
 
-export { LETTERS, VARIANT_NAMES };
-export type { LetterDef, LetterVariants, RectDef } from "./wordmark-alphabet";
-
 // The hoatzin brand mark (shared/ui/app-mark.tsx) leads the letters, taller than them:
 // the cropped neck ends on the baseline (y=90) and the crest rises above the cap height.
 // It stays still while the letters morph.
@@ -69,9 +66,17 @@ export function VariantGroup({
   const d =
     variant === "default" ? content.default : variant === "serif" ? content.serif : content.sans;
 
-  return <path d={d} fillRule={letter.evenodd ? "evenodd" : undefined} style={style} />;
+  return <path d={d} style={style} />;
 }
 
+/**
+ * Animated app wordmark with morphing SVG letters, spelling the app's name.
+ *
+ * Each letter is a <g> with 4 variant sub-groups (default, glyph, serif, sans).
+ * On hover a rapid interval (250ms) randomly picks 2-3 letters each tick and
+ * switches each to a random variant via opacity. On mouse leave everything
+ * resets to the default variant.
+ */
 export function AnimatedWordmark({
   size = 28,
   className,

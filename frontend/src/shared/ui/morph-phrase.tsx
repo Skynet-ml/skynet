@@ -2,15 +2,8 @@
 
 import { useEffect, useState } from "react";
 
-import {
-  type LetterDef,
-  pickRandom,
-  randomOtherVariant,
-  VariantGroup,
-  VARIANT_NAMES,
-  type VariantName,
-} from "@/shared/ui/animated-wordmark";
-import { ALPHABET, KERNING, LETTER_GAP, WORD_GAP } from "./wordmark-alphabet";
+import { pickRandom, randomOtherVariant, VariantGroup, type VariantName } from "@/shared/ui/animated-wordmark";
+import { ALPHABET, KERNING, LETTER_GAP, type LetterDef, VARIANT_NAMES, WORD_GAP } from "./wordmark-alphabet";
 
 const MORPH_MS = 250;
 const MORPH_FOR_MS = 10_000;
@@ -25,7 +18,7 @@ function layout(text: string): { letters: LetterDef[]; width: number } {
     for (let i = 0; i < word.length; i++) {
       const char = word[i]!;
       const letter = ALPHABET[char]!;
-      letters.push({ offset: x, variants: letter.variants, evenodd: letter.evenodd });
+      letters.push({ offset: x, variants: letter.variants });
       x += letter.width + LETTER_GAP + (KERNING[word.slice(i, i + 2)] ?? 0);
     }
   }

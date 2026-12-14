@@ -13,12 +13,11 @@ export type LetterVariants = {
 
 export type LetterDef = {
   offset: number;
-  evenodd?: boolean;
   variants: LetterVariants;
 };
 
 // Caps span 2.1–90. Round forms overshoot to 0–92. The comma descends below the baseline.
-export const ALPHABET: Record<string, { width: number; variants: LetterVariants; evenodd?: boolean }> = {
+export const ALPHABET: Record<string, { width: number; variants: LetterVariants }> = {
   A: {
     width: 86,
     variants: {
