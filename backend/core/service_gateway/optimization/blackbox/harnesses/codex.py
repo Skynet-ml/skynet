@@ -51,6 +51,11 @@ GUEST_HOME = "/home/user"
 # credential store that the sign-in wrote, so the run passes its settings as
 # ``-c`` overrides, which win over every config layer.
 CODEX_LOGIN_HOME = f"{GUEST_HOME}/.codex"
+# The sign-in installed ``codex`` here; a subscription run uses that binary.
+CODEX_LOGIN_BIN_DIR = f"{GUEST_HOME}/.local/bin"
+_MISSING_LOGIN_BINARY = (
+    "Codex is not in the sandbox. Sign in to Codex in the Mac app, so the run can mount your login folder."
+)
 
 
 def _codex_launch(
@@ -149,7 +154,8 @@ def _codex_subscription_launch(
     ``CODEX_HOME`` is the login folder's ``.codex``. The run mounts a private
     copy of the master folder there, and deletes the copy when the sandbox
     ends, so the refusal hook that the guard copies in never reaches the
-    master. The launch has no gateway provider, and its env has no gateway
+    master. The launch runs the ``codex`` that the sign-in installed in that
+    copy, and installs nothing. It has no gateway provider, and its env has no gateway
     key and no OpenAI key: ``forced_login_method`` makes Codex use the
     ChatGPT login only.
 
@@ -180,10 +186,14 @@ def _codex_subscription_launch(
     flags = " ".join(f"-c {shlex.quote(item)}" for item in overrides)
     return HarnessLaunch(
         instructions_file="AGENTS.md",
-        install_command=_npm_install("codex", "@openai/codex", CODEX_VERSION),
+        install_command=(
+            f"[ -x {CODEX_LOGIN_BIN_DIR}/codex ] || {{ echo {shlex.quote(_MISSING_LOGIN_BINARY)} >&2; exit 1; }}"
+        ),
         run_command=(
             f'[ -z "$APP_GUARD_CODEX" ] || cp "$APP_GUARD_CODEX" {CODEX_LOGIN_HOME}/hooks.json || exit 1; '
-            f"CODEX_HOME={CODEX_LOGIN_HOME} codex exec --skip-git-repo-check {flags} "
+            # The login copy's bin folder goes last on PATH, so it never shadows the box's own commands.
+            f'CODEX_HOME={CODEX_LOGIN_HOME} PATH="$PATH:{CODEX_LOGIN_BIN_DIR}" '
+            f"{CODEX_LOGIN_BIN_DIR}/codex exec --skip-git-repo-check {flags} "
             "${APP_GUARD_CODEX:+--dangerously-bypass-hook-trust} "
             f"--dangerously-bypass-approvals-and-sandbox --json {_PROMPT_ARG}"
         ),

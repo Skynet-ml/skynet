@@ -36,7 +36,6 @@ from .base import (
 # the harness registry must not load. A test keeps the two equal.
 GUEST_HOME = "/home/user"
 CLAUDE_BIN_DIR = f"{GUEST_HOME}/.local/bin"
-CLAUDE_CONFIG_DIR = f"{GUEST_HOME}/.claude"
 # No pin: the binary is the one in the user's login folder, and Skynet does
 # not ship it. The spec field is for the catalog only.
 CLAUDE_CODE_VERSION = "login-folder"
@@ -94,8 +93,11 @@ def _claude_code_launch(
         instructions_file="CLAUDE.md",
         install_command=f"[ -x {CLAUDE_BIN_DIR}/claude ] || {{ echo {shlex.quote(_MISSING_BINARY)} >&2; exit 1; }}",
         run_command=(
-            f'PATH="{CLAUDE_BIN_DIR}:$PATH" CLAUDE_CONFIG_DIR={CLAUDE_CONFIG_DIR} '
-            "claude -p --output-format text --setting-sources user "
+            # HOME is the login copy, as in the sign-in, so ``claude`` reads the
+            # same ``.claude.json`` and ``.claude`` folder. Its bin folder goes last
+            # on PATH, so it never shadows the box's own commands.
+            f'HOME={GUEST_HOME} PATH="$PATH:{CLAUDE_BIN_DIR}" '
+            f"{CLAUDE_BIN_DIR}/claude -p --output-format text --setting-sources user "
             "--dangerously-skip-permissions --strict-mcp-config "
             f'--mcp-config "${ENV_HARNESS_DIR}/{MCP_CONFIG_FILE}" '
             '${APP_GUARD_CODEX:+--settings "$APP_GUARD_CODEX"} '

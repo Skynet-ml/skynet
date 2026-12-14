@@ -15,7 +15,7 @@ from core.local import cli_login_folders
 from ..harness import GatewayConfig, build_launch, harness_entry
 from ..harnesses import REGISTRY
 from ..harnesses.base import ENV_HARNESS_DIR
-from ..harnesses.codex import CODEX_EFFORTS, CODEX_LOGIN_HOME, CODEX_VERSION, GUEST_HOME, SPEC
+from ..harnesses.codex import CODEX_EFFORTS, CODEX_LOGIN_BIN_DIR, CODEX_LOGIN_HOME, CODEX_VERSION, GUEST_HOME, SPEC
 
 _GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="secret-key")
 _CONFIG = ".app/codex/config.toml"
@@ -209,20 +209,20 @@ def test_codex_sends_no_hidden_retries_to_the_metered_gateway() -> None:
 
 # A stand-in ``codex`` for the subscription mode: it records its home, its arguments and the names of the
 # credential variables it can see, and calls no model.
-_FAKE_SUBSCRIPTION_CODEX = f"""#!/bin/sh
-[ "$1" = --version ] && {{ echo "codex-cli {CODEX_VERSION}"; exit 0; }}
+_FAKE_SUBSCRIPTION_CODEX = """#!/bin/sh
 printf '%s\\n' "$CODEX_HOME" > "$RECORD/home"
 printf '%s\\n' "$@" > "$RECORD/args"
 env | cut -d= -f1 | grep -E 'KEY|TOKEN' > "$RECORD/secret_names"
 ls -A "$CODEX_HOME" > "$RECORD/home_files"
-printf '%s\\n' '{{"type":"item.completed","item":{{"type":"agent_message","text":"done"}}}}'
+printf '%s\\n' '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
 """
 
 
 def _subscription_box(tmp_path: Path) -> tuple[str, dict[str, str], Path]:
-    """Make a box with a stand-in login folder and ``codex``, and return the run command, env and login home.
+    """Make a box with a stand-in login folder and its ``codex``, and return the run command, env and login home.
 
-    The command names the fixed guest home, so the test points it at a temporary login folder instead.
+    The command names the fixed guest home, so the test points it at a temporary login folder instead. The
+    box's own ``codex`` is the routed stand-in, so a run that does not use the login copy's binary fails.
 
     Args:
         tmp_path: Pytest's temporary folder.
@@ -231,12 +231,36 @@ def _subscription_box(tmp_path: Path) -> tuple[str, dict[str, str], Path]:
         The subscription run command, the step env and the stand-in guest home.
     """
     env = _box(tmp_path)
-    (Path(env["PATH"].split(":")[0]) / "codex").write_text(_FAKE_SUBSCRIPTION_CODEX)
     home = tmp_path / "guest"
-    (home / ".codex").mkdir(parents=True)
+    for folder in (home / ".codex", home / ".local" / "bin"):
+        folder.mkdir(parents=True)
     (home / ".codex" / "auth.json").write_text("{}")
+    fake = home / ".local" / "bin" / "codex"
+    fake.write_text(_FAKE_SUBSCRIPTION_CODEX)
+    fake.chmod(0o755)
     launch = SPEC.launch("openrouter/openai/gpt-5", _GATEWAY, reasoning_effort="high", subscription=True)
-    return launch.run_command.replace(GUEST_HOME, str(home)), env, home
+    command = f"{launch.install_command} && {launch.run_command}"
+    return command.replace(GUEST_HOME, str(home)), env, home
+
+
+def test_subscription_launch_uses_the_login_copy_codex_and_installs_nothing(tmp_path: Path) -> None:
+    """Fail with a sign-in hint when the login copy has no ``codex``, and never install one from npm.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+    launch = SPEC.launch("gpt-5-codex", _GATEWAY, subscription=True)
+    assert "npm" not in (launch.install_command or "")
+    command, env, home = _subscription_box(tmp_path)
+    (home / ".local" / "bin" / "codex").unlink()
+
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=tmp_path / "repo", env=env, capture_output=True, text=True, check=False
+    )
+
+    assert result.returncode == 1
+    assert "Sign in to Codex in the Mac app" in result.stderr
+    assert not (tmp_path / "record" / "args").exists()
 
 
 def test_subscription_guest_home_matches_the_login_folder_mount() -> None:
@@ -253,7 +277,8 @@ def test_subscription_launch_holds_no_gateway_key_and_no_provider() -> None:
     assert not {"ASCENT_MODEL_KEY", "ASCENT_MODEL_URL", "OPENAI_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"} & set(launch.env)
     assert "secret-key" not in repr(launch)
     assert "gw.example" not in repr(launch)
-    assert f"CODEX_HOME={CODEX_LOGIN_HOME} codex exec" in launch.run_command
+    assert f"CODEX_HOME={CODEX_LOGIN_HOME} " in launch.run_command
+    assert f"{CODEX_LOGIN_BIN_DIR}/codex exec" in launch.run_command
     assert 'forced_login_method="chatgpt"' in launch.run_command
 
 
@@ -270,7 +295,7 @@ def test_build_launch_uses_the_subscription_for_a_codex_subscription_proposer() 
     subscription = build_launch(SPEC, "gpt-5-codex", _GATEWAY, "low", "codex")
     routed = build_launch(SPEC, "gpt-5-codex", _GATEWAY, "low")
 
-    assert f"CODEX_HOME={CODEX_LOGIN_HOME} codex exec" in subscription.run_command
+    assert f"{CODEX_LOGIN_BIN_DIR}/codex exec" in subscription.run_command
     assert "ASCENT_MODEL_KEY" not in subscription.env
     assert f"CODEX_HOME={CODEX_LOGIN_HOME}" not in routed.run_command
 
@@ -309,8 +334,11 @@ def test_subscription_run_uses_the_login_folder_home(tmp_path: Path, guarded: bo
         env["APP_GUARD_CODEX"] = str(guard)
     record = tmp_path / "record"
 
-    subprocess.run(["bash", "-c", command], cwd=tmp_path / "repo", env=env, capture_output=True, text=True, check=True)
+    result = subprocess.run(
+        ["bash", "-c", command], cwd=tmp_path / "repo", env=env, capture_output=True, text=True, check=True
+    )
 
+    assert SPEC.launch("m", _GATEWAY, subscription=True).parse_output(result.stdout)[0] == "done"
     assert (record / "home").read_text().strip() == str(home / ".codex")
     args = (record / "args").read_text().splitlines()
     assert args[-1] == "Make the tests pass."

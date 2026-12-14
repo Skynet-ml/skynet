@@ -16,13 +16,13 @@ from core.models.blackbox import BLACKBOX_HARNESS_CLAUDE_CODE
 from ..harness import GatewayConfig, harness_entry, reads_harness_dir
 from ..harnesses import REGISTRY
 from ..harnesses.base import ENV_HARNESS_DIR
-from ..harnesses.claude_code import CLAUDE_CONFIG_DIR, GUEST_HOME, MCP_CONFIG_FILE, SPEC
+from ..harnesses.claude_code import GUEST_HOME, MCP_CONFIG_FILE, SPEC
 
 _GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="secret-key")
-# A stand-in ``claude`` binary: it records its config folder, its arguments and the names of the credential
+# A stand-in ``claude`` binary: it records its home folder, its arguments and the names of the credential
 # variables it can see, prints an answer and calls no model.
 _FAKE_CLAUDE = """#!/bin/sh
-printf '%s\\n' "$CLAUDE_CONFIG_DIR" > "$RECORD/config_dir"
+printf '%s\\n' "$HOME" > "$RECORD/home"
 printf '%s\\n' "$@" > "$RECORD/args"
 env | cut -d= -f1 | grep -E 'KEY|TOKEN' > "$RECORD/secret_names"
 echo done
@@ -86,7 +86,6 @@ def test_claude_code_is_registered_for_the_harness_step() -> None:
 def test_guest_home_matches_the_login_folder_mount() -> None:
     """Keep the harness copy of the guest home equal to the folder that the login-folder copy mounts on."""
     assert GUEST_HOME == cli_login_folders.GUEST_HOME
-    assert f"{cli_login_folders.GUEST_HOME}/.claude" == CLAUDE_CONFIG_DIR
 
 
 def test_launch_holds_no_gateway_key_and_no_token() -> None:
@@ -102,8 +101,9 @@ def test_launch_holds_no_gateway_key_and_no_token() -> None:
 
 
 def test_entry_script_has_no_gateway_key() -> None:
-    """Keep the gateway key out of the step script, which the step log keeps."""
+    """Keep the gateway key out of the step script, which the step log keeps, and give no file a key slot."""
     assert "secret-key" not in harness_entry(SPEC, "sonnet", _GATEWAY, None, "claude")
+    assert all("@@ASCENT_MODEL_KEY@@" not in text for text in SPEC.launch("sonnet", _GATEWAY).files.values())
 
 
 @pytest.mark.parametrize("guarded", [False, True], ids=["open", "guarded"])
@@ -129,7 +129,7 @@ def test_run_reads_the_login_folder_and_skips_repository_settings(tmp_path: Path
 
     assert result.returncode == 0, result.stderr
     assert launch.parse_output(result.stdout)[0] == "done"
-    assert (record / "config_dir").read_text().strip() == str(home / ".claude")
+    assert (record / "home").read_text().strip() == str(home)
     args = (record / "args").read_text().splitlines()
     assert args[0] == "-p"
     assert args[-1] == "Make the tests pass."

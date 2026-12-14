@@ -1147,10 +1147,8 @@ class BlackboxRunRequest(BaseModel):
             and self.strategy.engine != BLACKBOX_ENGINE_SHINKA_EVOLVE
         ):
             raise ValueError("Extra optimization models are only used by ShinkaEvolve and Auto runs.")
-        if (
-            self.proposer.harness == BLACKBOX_HARNESS_CLAUDE_CODE
-            and self.proposer.host_cli is None
-            and self.reflection_model_settings.extra.get("reasoning_effort")
+        if self.proposer.harness == BLACKBOX_HARNESS_CLAUDE_CODE and self.reflection_model_settings.extra.get(
+            "reasoning_effort"
         ):
             raise ValueError(CLAUDE_CODE_NO_EFFORT)
         return self

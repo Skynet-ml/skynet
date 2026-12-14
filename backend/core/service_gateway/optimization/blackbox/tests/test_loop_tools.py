@@ -896,7 +896,7 @@ def test_ctx_propose_runs_the_pi_harness_as_one_step_and_returns_the_tree_withou
         (None, "--mode json"),
         ("antigravity", "agy "),
         ("claude", "claude "),
-        ("codex", "CODEX_HOME=/home/user/.codex codex exec"),
+        ("codex", "/home/user/.local/bin/codex exec"),
     ],
 )
 def test_ctx_propose_gives_a_subscription_step_no_gateway_key(
