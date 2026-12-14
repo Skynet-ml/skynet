@@ -98,3 +98,12 @@ def test_fabric_launch_reads_the_harness_folder_and_keeps_the_key_out_of_its_fil
 
     assert reads_harness_dir(SPEC)
     assert all(_GATEWAY.api_key not in text for text in launch.files.values())
+
+
+def test_fabric_gives_codex_no_hidden_retries_to_the_metered_gateway() -> None:
+    """Keep the Codex request and stream retries at 0 under Fabric, as in the Codex harness (SKY-1170)."""
+    config = json.loads(SPEC.launch("m", _GATEWAY).files[FABRIC_CONFIG_FILE])
+    overrides = config["harness"]["settings"]["config_overrides"]
+
+    assert overrides["model_providers.app.request_max_retries"] == 0
+    assert overrides["model_providers.app.stream_max_retries"] == 0

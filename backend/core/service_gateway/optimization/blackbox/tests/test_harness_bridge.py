@@ -1347,13 +1347,34 @@ def test_guard_refuses_a_call_above_its_cost_caps_fast(tmp_path: Path, command: 
     session = tmp_path / "session"
     harness_bridge.install_guard(session, tmp_path / "work", harness_bridge.hidden_hashes(_HIDDEN))
     policy_file = session / harness_bridge.GUARD_DIR / "policy.json"
-    with pytest.raises(ValueError):
+    with pytest.raises(harness_bridge.GuardCostError):
         harness_bridge.guard_check(json.loads(policy_file.read_text()), "Bash", {"command": command})
     started = time.monotonic()
     denied = _guard("hook", policy_file, {"tool_name": "Bash", "tool_input": {"command": command}})
     assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
     # The hook timeout is 10 s; the CLI start-up is most of this time.
     assert time.monotonic() - started < 3
+    # The agent gets a reason it can act on, not the hidden-path text (SKY-1170).
+    assert denied["hookSpecificOutput"]["permissionDecisionReason"] == harness_bridge.GUARD_COST_REFUSAL
+    checked = _guard("check", policy_file, {"tool": "bash", "input": {"command": command}})
+    assert checked == {"reason": harness_bridge.GUARD_COST_REFUSAL}
+    assert "too large or too slow to check" in harness_bridge.GUARD_COST_REFUSAL
+    assert "Retry with a smaller call" in harness_bridge.GUARD_COST_REFUSAL
+
+
+def test_guard_cost_refusal_names_the_deadline_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Raise the cost error for a call that runs past the guard deadline, so it gets the cost refusal text.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Sets the guard deadline to zero.
+    """
+    session = tmp_path / "session"
+    harness_bridge.install_guard(session, tmp_path / "work", harness_bridge.hidden_hashes(_HIDDEN))
+    policy = json.loads((session / harness_bridge.GUARD_DIR / "policy.json").read_text())
+    monkeypatch.setattr(harness_bridge, "_GUARD_DEADLINE_SECONDS", -1.0)
+    with pytest.raises(harness_bridge.GuardCostError, match="too long"):
+        harness_bridge.guard_check(policy, "read", {"path": "src/app.py"})
 
 
 _NODE = shutil.which("node")
