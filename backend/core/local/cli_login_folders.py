@@ -175,13 +175,7 @@ VENDORS: dict[CliProvider, _Vendor] = {
             "cloudcode-pa.googleapis.com",
         ),
         status="agy login --status",
-        # agy has no logout command. Its ACP server has a ``logout`` method;
-        # the status check after it decides the result.
-        logout=(
-            "{ printf '%s\\n' "
-            '\'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}\' '
-            '\'{"jsonrpc":"2.0","id":3,"method":"logout","params":{}}\'; sleep 10; } | timeout 15 agy acp'
-        ),
+        logout="agy logout",
         refresh="",
     ),
 }
