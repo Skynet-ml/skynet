@@ -154,6 +154,31 @@ void describe("RepoPicker in a DOM", () => {
 
   after(() => dom.window.close());
 
+  void it("opens the repository on its own host in a new tab", async () => {
+    setClientLocale("en");
+    const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+    const cases = [
+      ["github", "https://github.com/owner/repo", "GitHub"],
+      ["gitlab", "https://gitlab.com/owner/repo", "GitLab"],
+      ["bitbucket", "https://bitbucket.org/owner/repo", "Bitbucket"],
+    ] as const;
+    for (const [host, href, name] of cases) {
+      const html = renderToStaticMarkup(
+        <TooltipProvider>
+          <RepoPicker value="owner/repo" onPick={() => {}} host={host} />
+        </TooltipProvider>,
+      );
+      const page = new JSDOM(html);
+      const link = page.window.document.querySelector("a[href]");
+      assert.ok(link, `no link for ${host}`);
+      assert.equal(link.getAttribute("href"), href);
+      assert.equal(link.getAttribute("target"), "_blank");
+      assert.equal(link.getAttribute("rel"), "noopener noreferrer");
+      assert.match(link.getAttribute("aria-label") ?? "", new RegExp(name));
+      page.window.close();
+    }
+  });
+
   /** Mount a picker, optionally type ``typed`` into its search, and return its text. */
   async function render(host: "gitlab" | "bitbucket", typed?: string): Promise<string> {
     setClientLocale("en");

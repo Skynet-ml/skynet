@@ -6,29 +6,26 @@ import { toast } from "react-toastify";
 
 import { cn } from "@/shared/lib/utils";
 import {
+  CaretDown,
+  Check,
   CircleNotch,
   FolderOpen,
   FolderPlus,
   GitBranch,
   Globe,
   Lock,
+  MagnifyingGlass,
   Plus,
 } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
-import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/primitives/dialog";
-import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/shared/ui/primitives/select";
+import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
+import { selectTriggerClass } from "@/shared/ui/primitives/select";
 import { Segmented } from "@/shared/ui/segmented";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
 import { CONNECTORS_CHANGED_EVENT, useConnectors } from "@/features/connectors";
+import { useSettingsModal } from "@/features/settings";
 import {
   connectLocalRelay,
   createGithubRepository,
@@ -44,7 +41,6 @@ import {
   type RepoHost,
 } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
-import { hostedAppUrl } from "@/shared/lib/share-link";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import type { UnifiedCase } from "@/shared/types/unified-run";
 import { rememberOAuthReturn } from "@/shared/lib/oauth-return";
@@ -59,10 +55,169 @@ import { InfoTip, RepoSecretsField } from "./RepoSecretsField";
 /** GitHub's repository-name rule, the same one the create route checks. */
 const REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
 
-/** The commit picker's value for "latest on the branch"; Radix Select items cannot use "". */
-const LATEST = "__latest__";
 // Session key that carries the "Create new" host pick across a sign-in redirect.
 const NEW_HOST_KEY = "skynet.submit.repo-new-host.v1";
+
+/** One row of a {@link SearchPick} list. */
+type PickOption = { value: string; label: ReactNode; search: string };
+
+/**
+ * A dropdown with a search box on top. Repositories can have hundreds of
+ * branches and commits, so a plain list is too long to scan.
+ *
+ * Args:
+ *   id: The trigger's id, for its label.
+ *   value: The picked option's value.
+ *   display: What the closed trigger shows.
+ *   options: The rows, filtered by their ``search`` text.
+ *   onPick: Called with the picked row's value.
+ */
+function SearchPick({
+  id,
+  value,
+  display,
+  options,
+  onPick,
+  className,
+}: {
+  id: string;
+  value: string;
+  display: ReactNode;
+  options: PickOption[];
+  onPick: (value: string) => void;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const q = query.trim().toLowerCase();
+  const shown = q ? options.filter((o) => o.search.toLowerCase().includes(q)) : options;
+
+  const choose = (next: string) => {
+    onPick(next);
+    setOpen(false);
+  };
+
+  useEffect(() => {
+    listRef.current
+      ?.querySelector<HTMLElement>(`[data-index="${active}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [active]);
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) {
+          setQuery("");
+          setActive(Math.max(0, options.findIndex((o) => o.value === value)));
+        }
+      }}
+      modal
+    >
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          id={id}
+          dir="ltr"
+          aria-haspopup="listbox"
+          className={cn(selectTriggerClass, TOUCH_FIELD, "w-full", className)}
+        >
+          <span className="min-w-0 flex-1 truncate text-start">{display}</span>
+          <CaretDown
+            className={cn(
+              "size-4 shrink-0 opacity-50 transition-transform duration-150",
+              open && "rotate-180",
+            )}
+          />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        sideOffset={4}
+        className="flex w-(--radix-popover-trigger-width) min-w-64 flex-col overflow-hidden p-0"
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          inputRef.current?.focus();
+        }}
+      >
+        <div className="flex shrink-0 items-center gap-2 border-b border-border/50 px-3 py-2">
+          <MagnifyingGlass className="size-4 shrink-0 text-muted-foreground" />
+          <input
+            ref={inputRef}
+            value={query}
+            role="combobox"
+            aria-expanded
+            aria-controls={`${id}-list`}
+            aria-activedescendant={shown[active] ? `${id}-opt-${active}` : undefined}
+            aria-label={msg("submit.v2.repo.search_placeholder")}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setActive(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setActive((i) => Math.min(i + 1, shown.length - 1));
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setActive((i) => Math.max(i - 1, 0));
+              } else if (e.key === "Enter" && shown[active]) {
+                e.preventDefault();
+                choose(shown[active].value);
+              }
+            }}
+            placeholder={msg("submit.v2.repo.search_placeholder")}
+            autoComplete="off"
+            spellCheck={false}
+            className="min-h-[44px] flex-1 bg-transparent text-start text-base outline-none placeholder:text-muted-foreground/90 lg:min-h-0 lg:text-sm"
+          />
+        </div>
+        <div
+          ref={listRef}
+          id={`${id}-list`}
+          role="listbox"
+          className="max-h-60 min-h-0 overflow-y-auto p-1"
+        >
+          {shown.length === 0 ? (
+            <div className="px-3 py-6 text-center text-xs text-muted-foreground">
+              {msg("submit.v2.repo.no_match")}
+            </div>
+          ) : (
+            shown.map((o, i) => (
+              <button
+                key={o.value}
+                id={`${id}-opt-${i}`}
+                data-index={i}
+                type="button"
+                role="option"
+                aria-selected={o.value === value}
+                tabIndex={-1}
+                onMouseEnter={() => setActive(i)}
+                onClick={() => choose(o.value)}
+                className={cn(
+                  "flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 py-1.5 text-start text-sm lg:min-h-0",
+                  i === active && "bg-accent text-accent-foreground",
+                )}
+              >
+                <span className="min-w-0 flex-1 truncate">{o.label}</span>
+                <Check
+                  className={cn(
+                    "size-4 shrink-0 text-primary",
+                    o.value === value ? "opacity-100" : "opacity-0",
+                  )}
+                />
+              </button>
+            ))
+          )}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
 
 /**
  * Monospace for a typed branch or SHA only. An empty field shows its translated
@@ -108,6 +263,16 @@ export function unlinkedRepoHost(
   return account?.connected === true && account.status !== "invalid" ? null : repo.provider;
 }
 
+/** A commit row: its short SHA, then its title. */
+function CommitLabel({ commit }: { commit: RepoCommit }) {
+  return (
+    <span className="flex min-w-0 items-center gap-2">
+      <span className="font-mono text-xs text-muted-foreground">{commit.sha.slice(0, 7)}</span>
+      {commit.title && <span className="truncate">{commit.title}</span>}
+    </span>
+  );
+}
+
 /** What a new repository's first commit holds: the task, the scorer and the cases. */
 export interface RepoSeed {
   objective: string;
@@ -140,6 +305,7 @@ export function RepoTargetCard({
 }) {
   const t = (key: string, params?: Record<string, string | number>) => v2Msg(key, guided, params);
   const { byProvider, loading } = useConnectors();
+  const { openTo: openSettingsTo } = useSettingsModal();
   const isLinked = (target: RepoHost) => {
     const account = byProvider(target);
     return account?.connected === true && account.status !== "invalid";
@@ -155,8 +321,7 @@ export function RepoTargetCard({
   const offerFolder = localFolders && hasBridge;
   // A folder source stays in the draft when the run moves to the web, so the
   // run-place block can say why; the card shows no folder panel then.
-  const shown =
-    (source === "folder" || source === "new-folder") && !offerFolder ? null : source;
+  const shown = (source === "folder" || source === "new-folder") && !offerFolder ? null : source;
   const folderShown = shown === "folder" || shown === "new-folder";
   // offerFolder is false on the server, so window is read only in the browser.
   const canCreateFolder = offerFolder && typeof window.skynetDesktop?.createFolder === "function";
@@ -169,8 +334,6 @@ export function RepoTargetCard({
   const linked = hostPicked !== null && isLinked(hostPicked);
   const reduceMotion = useReducedMotion();
   const [connecting, setConnecting] = useState(false);
-  // The host whose link the Mac app waits to copy from the user's Skynet account.
-  const [relayHost, setRelayHost] = useState<RepoHost | null>(null);
   const [branches, setBranches] = useState<string[]>([]);
   const [commits, setCommits] = useState<RepoCommit[]>([]);
   const [newName, setNewName] = useState("");
@@ -328,52 +491,35 @@ export function RepoTargetCard({
       : commits;
 
   // The Mac app has no OAuth app of its own (SKY-986): it copies the link
-  // that the user's Skynet account holds. True when the copy worked. A check
-  // after the website step says so when the account has no link yet.
-  const copyHostedLink = async (target: RepoHost, sayMissing = false): Promise<boolean> => {
+  // that the user's Skynet account holds. True when the copy worked.
+  const copyHostedLink = async (target: RepoHost): Promise<boolean> => {
     setConnecting(true);
     try {
       const { connected } = await connectLocalRelay(target);
       if (connected) {
-        setRelayHost(null);
         toast.success(msg("submit.v2.repo.relay.connected", { host: HOST_NAMES[target] }));
         window.dispatchEvent(new Event(CONNECTORS_CHANGED_EVENT));
-      } else if (sayMissing) {
-        toast.info(msg("connectors.relay.connect_on_web", { provider: HOST_NAMES[target] }));
       }
       return connected;
     } catch (err) {
       toast.error(
-        userErrorMessage(err, msg("submit.v2.repo.host.connect_failed", { host: HOST_NAMES[target] })),
+        userErrorMessage(
+          err,
+          msg("submit.v2.repo.host.connect_failed", { host: HOST_NAMES[target] }),
+        ),
       );
       return false;
     } finally {
       setConnecting(false);
     }
   };
-  const latestCopy = useRef(copyHostedLink);
-  useEffect(() => {
-    latestCopy.current = copyHostedLink;
-  });
-  // Back from the Skynet website, the app tries the copy once, as the connectors tab does.
-  const relayRetry = useRef(false);
-  useEffect(() => {
-    if (relayHost === null) return;
-    const onFocus = () => {
-      if (!relayRetry.current) return;
-      relayRetry.current = false;
-      void latestCopy.current(relayHost, true);
-    };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [relayHost]);
-
   // Picking a host that has no linked account starts its sign-in; there is no separate connect card.
   const connect = async (target: RepoHost) => {
     if (loading || connecting || isLinked(target)) return;
     const status = byProvider(target);
     if (status && !status.oauth_available && status.relay_available) {
-      if (!(await copyHostedLink(target))) setRelayHost(target);
+      // Not linked on the website yet: Settings frames this host's sign-in.
+      if (!(await copyHostedLink(target))) openSettingsTo("connectors", target);
       return;
     }
     setConnecting(true);
@@ -592,11 +738,15 @@ export function RepoTargetCard({
               t={t}
             />
           )}
-          <RepoSecretsField
-            secrets={repo.secrets ?? []}
-            onChange={(secrets) => patch({ secrets })}
-            t={t}
-          />
+          {/* Secrets belong to a chosen folder. A restored draft can hold secrets with no
+              folder; the field stays so the user can see and remove them. */}
+          {(folderPath || (repo.secrets?.length ?? 0) > 0) && (
+            <RepoSecretsField
+              secrets={repo.secrets ?? []}
+              onChange={(secrets) => patch({ secrets })}
+              t={t}
+            />
+          )}
         </motion.div>
       )}
 
@@ -734,27 +884,25 @@ export function RepoTargetCard({
                           {msg("submit.blackbox.repo.branch_label")}
                         </Label>
                         {branchOptions.length > 0 ? (
-                          <Select
+                          <SearchPick
+                            id="v2-repo-branch"
                             value={repo.branch}
-                            onValueChange={(next) => patch({ branch: next, commit: "" })}
-                          >
-                            <SelectTrigger
-                              id="v2-repo-branch"
-                              dir="ltr"
-                              className={`${TOUCH_FIELD} w-full ${monoWhenSet(repo.branch)}`}
-                            >
-                              <SelectValue
-                                placeholder={msg("submit.blackbox.repo.branch_default")}
-                              />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {branchOptions.map((name) => (
-                                <SelectItem key={name} value={name} className="font-mono">
-                                  {name}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
+                            display={
+                              <span className={monoWhenSet(repo.branch)}>
+                                {repo.branch || (
+                                  <span className="text-muted-foreground">
+                                    {msg("submit.blackbox.repo.branch_default")}
+                                  </span>
+                                )}
+                              </span>
+                            }
+                            options={branchOptions.map((name) => ({
+                              value: name,
+                              label: <span className="font-mono">{name}</span>,
+                              search: name,
+                            }))}
+                            onPick={(next) => patch({ branch: next, commit: "" })}
+                          />
                         ) : (
                           <Input
                             // Uncontrolled until blur: each patch of another branch drops
@@ -776,40 +924,47 @@ export function RepoTargetCard({
                       </div>
                       <div className="flex flex-col gap-1.5">
                         <Label htmlFor="v2-repo-commit">{t("submit.v2.repo.commit_label")}</Label>
-                        <Select
-                          value={repo.commit || LATEST}
-                          onValueChange={(next) => patch({ commit: next === LATEST ? "" : next })}
-                        >
-                          <SelectTrigger
-                            id="v2-repo-commit"
-                            dir="ltr"
-                            className={`${TOUCH_FIELD} w-full`}
-                          >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent className="max-w-sm">
-                            <SelectItem value={LATEST}>
-                              {t("submit.v2.repo.commit_placeholder")}
-                            </SelectItem>
-                            {commitOptions.map((c) => (
-                              <SelectItem key={c.sha} value={c.sha}>
-                                <span className="flex min-w-0 items-center gap-2">
-                                  <span className="font-mono text-xs text-muted-foreground">
-                                    {c.sha.slice(0, 7)}
-                                  </span>
-                                  {c.title && <span className="truncate">{c.title}</span>}
-                                </span>
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                        <SearchPick
+                          id="v2-repo-commit"
+                          value={repo.commit}
+                          display={
+                            repo.commit ? (
+                              <CommitLabel
+                                commit={
+                                  commitOptions.find((c) => c.sha === repo.commit) ?? {
+                                    sha: repo.commit,
+                                    title: "",
+                                    date: null,
+                                  }
+                                }
+                              />
+                            ) : (
+                              t("submit.v2.repo.commit_placeholder")
+                            )
+                          }
+                          options={[
+                            {
+                              value: "",
+                              label: t("submit.v2.repo.commit_placeholder"),
+                              search: t("submit.v2.repo.commit_placeholder"),
+                            },
+                            ...commitOptions.map((c) => ({
+                              value: c.sha,
+                              label: <CommitLabel commit={c} />,
+                              search: `${c.sha} ${c.title}`,
+                            })),
+                          ]}
+                          onPick={(next) => patch({ commit: next })}
+                        />
                       </div>
                     </div>
                   )}
                 </>
               )}
 
-          {linked && (
+          {/* Secrets belong to a chosen repository. A restored draft can hold secrets with no
+              repository; the field stays so the user can see and remove them. */}
+          {linked && (repository || (repo.secrets?.length ?? 0) > 0) && (
             <RepoSecretsField
               secrets={repo.secrets ?? []}
               onChange={(secrets) => patch({ secrets })}
@@ -824,55 +979,16 @@ export function RepoTargetCard({
       {issue &&
         issue !== "submit.v2.repo.issue.repository" &&
         // The folder panel's empty state already asks for a folder.
-        !(shown === "folder" && issue === "submit.v2.repo.issue.local_path") && (
-        <p role="status" className="text-xs text-muted-foreground">
-          {/* With no folder card on offer, the user can only go back to a repository. */}
-          {t(
-            issue === "submit.v2.repo.issue.local_path" && !offerFolder
-              ? "submit.v2.run_on.blocked.local_folder"
-              : issue,
-          )}
-        </p>
-      )}
-
-      <Dialog open={relayHost !== null} onOpenChange={(open) => !open && setRelayHost(null)}>
-        {relayHost && (
-          <DialogContent className="w-[min(28rem,92vw)] max-w-[min(28rem,92vw)] sm:max-w-md">
-            <DialogTitleRow
-              title={msg("submit.v2.repo.relay.title", { host: HOST_NAMES[relayHost] })}
-              description={msg("submit.v2.repo.relay.body", { host: HOST_NAMES[relayHost] })}
-            />
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={connecting}
-                aria-busy={connecting || undefined}
-                onClick={() => void copyHostedLink(relayHost, true)}
-              >
-                {connecting && (
-                  <CircleNotch className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                )}
-                {msg("submit.v2.repo.relay.check")}
-              </Button>
-              <Button
-                type="button"
-                onClick={() => {
-                  const url = hostedAppUrl("/?settings=connectors");
-                  if (!url) {
-                    toast.error(msg("connectors.toast.failed"));
-                    return;
-                  }
-                  relayRetry.current = true;
-                  window.open(url, "_blank", "noopener,noreferrer");
-                }}
-              >
-                {msg("submit.v2.repo.relay.open")}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
+        !(folderShown && issue === "submit.v2.repo.issue.local_path") && (
+          <p role="status" className="text-xs text-muted-foreground">
+            {/* With no folder card on offer, the user can only go back to a repository. */}
+            {t(
+              issue === "submit.v2.repo.issue.local_path" && !offerFolder
+                ? "submit.v2.run_on.blocked.local_folder"
+                : issue,
+            )}
+          </p>
         )}
-      </Dialog>
     </div>
   );
 }

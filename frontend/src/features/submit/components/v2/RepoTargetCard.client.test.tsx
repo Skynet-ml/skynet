@@ -8,7 +8,6 @@ import { registerHooks } from "node:module";
 import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
-import { toast } from "react-toastify";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 
 import type { RepoDraft } from "../../lib/wizard-v2";
@@ -34,8 +33,6 @@ Object.assign(globalThis, {
   HTMLInputElement: dom.window.HTMLInputElement,
   Element: dom.window.Element,
   Node: dom.window.Node,
-  // The commit select renders its closed list into a fragment.
-  DocumentFragment: dom.window.DocumentFragment,
   Event: dom.window.Event,
   MouseEvent: dom.window.MouseEvent,
   CustomEvent: dom.window.CustomEvent,
@@ -76,6 +73,14 @@ globalThis.fetch = (async (input: RequestInfo | URL) =>
 const { createRoot } = await import("react-dom/client");
 const { RepoTargetCard, unlinkedRepoHost } = await import("./RepoTargetCard");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+const { SettingsModalProvider, useSettingsModal } = await import("@/features/settings");
+
+// The latest Settings modal state, so a test can see what the card asked it to open.
+let settings: ReturnType<typeof useSettingsModal> | null = null;
+function SettingsProbe() {
+  settings = useSettingsModal();
+  return null;
+}
 
 after(() => dom.window.close());
 
@@ -117,16 +122,19 @@ async function mount(
   await React.act(async () => {
     root.render(
       // The app mounts this provider once at the root; the secrets header needs it.
-      <TooltipProvider>
-        <RepoTargetCard
-          repo={draft}
-          onChange={onChange}
-          issue={issue}
-          guided={false}
-          seed={{ objective, scorerCode: "", cases: [] }}
-          localFolders={localFolders}
-        />
-      </TooltipProvider>,
+      <SettingsModalProvider>
+        <SettingsProbe />
+        <TooltipProvider>
+          <RepoTargetCard
+            repo={draft}
+            onChange={onChange}
+            issue={issue}
+            guided={false}
+            seed={{ objective, scorerCode: "", cases: [] }}
+            localFolders={localFolders}
+          />
+        </TooltipProvider>
+      </SettingsModalProvider>,
     );
   });
   const unmount = async () => {
@@ -156,6 +164,51 @@ void test("a typed branch reaches the draft only on blur, and only when it chang
     assert.ok(container.querySelector('[aria-controls="v2-repo-secrets-panel"]'));
   } finally {
     await unmount();
+  }
+});
+
+void test("the commit picker filters its list by the search text", async () => {
+  const shaA = "a".repeat(40);
+  const shaB = "b".repeat(40);
+  const plain = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).includes("/commits?")
+      ? new Response(
+          JSON.stringify({
+            commits: [
+              { sha: shaA, title: "Fix the parser", date: null },
+              { sha: shaB, title: "Add the scorer", date: null },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        )
+      : plain(input)) as typeof fetch;
+  const sent: RepoDraft[] = [];
+  const { container, unmount } = await mount(repo, (next) => sent.push(next));
+  try {
+    const trigger = container.querySelector<HTMLButtonElement>("#v2-repo-commit");
+    assert.ok(trigger, "no picker #v2-repo-commit");
+    await React.act(async () => trigger.click());
+    const search = document.querySelector<HTMLInputElement>('[aria-controls="v2-repo-commit-list"]');
+    assert.ok(search, "the picker has no search box");
+    const rows = () =>
+      [...document.querySelectorAll('#v2-repo-commit-list [role="option"]')].map(
+        (o) => o.textContent,
+      );
+    assert.equal(rows().length, 3);
+    await React.act(async () => type(search, "scorer"));
+    assert.deepEqual(rows(), ["bbbbbbbAdd the scorer"]);
+    await React.act(async () => type(search, "zzz"));
+    assert.deepEqual(rows(), []);
+    assert.match(document.querySelector("#v2-repo-commit-list")?.textContent ?? "", /No match/);
+    await React.act(async () => type(search, "aaaaaaa"));
+    await React.act(async () =>
+      search.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+    );
+    assert.deepEqual(sent, [{ ...repo, commit: shaA }]);
+  } finally {
+    await unmount();
+    globalThis.fetch = plain;
   }
 });
 
@@ -386,7 +439,9 @@ void test("a picked source card sends one ring, and a card chosen at mount does 
     assert.deepEqual(cards().map(rings), [1, 0]);
     // The tile icon is the only icon on a source card: no check mark.
     assert.deepEqual(
-      cards().map((c) => [...c.querySelectorAll("svg")].every((svg) => svg.closest('[class*="size-11"]'))),
+      cards().map((c) =>
+        [...c.querySelectorAll("svg")].every((svg) => svg.closest('[class*="size-11"]')),
+      ),
       [true, true],
     );
   } finally {
@@ -395,7 +450,10 @@ void test("a picked source card sends one ring, and a card chosen at mount does 
   const chosen = await mount(repo);
   try {
     const cards = [...chosen.container.querySelectorAll("button[aria-pressed]")];
-    assert.ok(cards.some((c) => c.getAttribute("aria-pressed") === "true"), "no chosen card");
+    assert.ok(
+      cards.some((c) => c.getAttribute("aria-pressed") === "true"),
+      "no chosen card",
+    );
     assert.equal(chosen.container.querySelectorAll('[class*="choice-tile-ring"]').length, 0);
     assert.equal(chosen.container.querySelectorAll('[class*="choice-tile-pop"]').length, 0);
   } finally {
@@ -411,7 +469,11 @@ type Bridge = {
 const win = dom.window as unknown as { __APP_ENV__?: unknown; skynetDesktop?: Bridge };
 
 /** Run the body as the desktop app with this folder bridge, then restore the browser. */
-async function asDesktop(bridge: Bridge | undefined, localMode: boolean, body: () => Promise<void>) {
+async function asDesktop(
+  bridge: Bridge | undefined,
+  localMode: boolean,
+  body: () => Promise<void>,
+) {
   win.__APP_ENV__ = localMode ? { localMode: true } : undefined;
   win.skynetDesktop = bridge;
   try {
@@ -426,19 +488,22 @@ async function asDesktop(bridge: Bridge | undefined, localMode: boolean, body: (
 function Controlled({ start, sent }: { start: RepoDraft; sent: RepoDraft[] }) {
   const [draft, setDraft] = React.useState(start);
   return (
-    <TooltipProvider>
-      <RepoTargetCard
-        repo={draft}
-        onChange={(next) => {
-          sent.push(next);
-          setDraft(next);
-        }}
-        issue={null}
-        guided={false}
-        seed={{ objective: "", scorerCode: "", cases: [] }}
-        localFolders
-      />
-    </TooltipProvider>
+    <SettingsModalProvider>
+      <SettingsProbe />
+      <TooltipProvider>
+        <RepoTargetCard
+          repo={draft}
+          onChange={(next) => {
+            sent.push(next);
+            setDraft(next);
+          }}
+          issue={null}
+          guided={false}
+          seed={{ objective: "", scorerCode: "", cases: [] }}
+          localFolders
+        />
+      </TooltipProvider>
+    </SettingsModalProvider>
   );
 }
 
@@ -578,7 +643,10 @@ void test("a cancelled folder pick changes nothing", async () => {
   const bridge: Bridge = { pickFolder: async () => null, createFolder: async () => null };
   await asDesktop(bridge, true, async () => {
     const sent: RepoDraft[] = [];
-    const { container, unmount } = await mountControlled({ ...repo, localPath: "/Users/me/old" }, sent);
+    const { container, unmount } = await mountControlled(
+      { ...repo, localPath: "/Users/me/old" },
+      sent,
+    );
     try {
       // A folder draft opens on the folder source.
       assert.equal(sourceCards(container)[2]!.getAttribute("aria-pressed"), "true");
@@ -587,7 +655,9 @@ void test("a cancelled folder pick changes nothing", async () => {
       )!;
       await React.act(async () => choose.click());
       assert.deepEqual(sent, []);
-      assert.ok(container.querySelector("#v2-repo-folder-path")?.textContent?.includes("/Users/me/old"));
+      assert.ok(
+        container.querySelector("#v2-repo-folder-path")?.textContent?.includes("/Users/me/old"),
+      );
     } finally {
       await unmount();
     }
@@ -623,7 +693,10 @@ void test("a folder draft without the folder card asks for a repository instead"
   try {
     assert.equal(sourceCards(container).length, 2);
     const status = container.querySelector('[role="status"]');
-    assert.ok(status?.textContent?.includes("Choose a repository"), status?.textContent ?? "no status");
+    assert.ok(
+      status?.textContent?.includes("Choose a repository"),
+      status?.textContent ?? "no status",
+    );
   } finally {
     await unmount();
   }
@@ -652,20 +725,31 @@ void test("a new folder hides the last folder's .env preview while its read wait
     }) as typeof fetch;
     await asDesktop(bridge, true, async () => {
       const sent: RepoDraft[] = [];
-      const { container, unmount } = await mountControlled({ ...repo, localPath: "/Users/me/a" }, sent);
+      const { container, unmount } = await mountControlled(
+        { ...repo, localPath: "/Users/me/a" },
+        sent,
+      );
       try {
         await React.act(async () => {
           await new Promise((resolve) => setTimeout(resolve, 0));
         });
-        assert.ok((container.textContent ?? "").includes("Skipped .env lines"), "no preview for folder A");
-        const choose = container.querySelector<HTMLButtonElement>('button[aria-describedby="v2-repo-folder-path"]');
+        assert.ok(
+          (container.textContent ?? "").includes("Skipped .env lines"),
+          "no preview for folder A",
+        );
+        const choose = container.querySelector<HTMLButtonElement>(
+          'button[aria-describedby="v2-repo-folder-path"]',
+        );
         assert.ok(choose, "no Choose folder button");
         await React.act(async () => {
           choose.click();
           await new Promise((resolve) => setTimeout(resolve, 0));
         });
         assert.equal(sent.at(-1)!.localPath, "/Users/me/b");
-        assert.ok(!(container.textContent ?? "").includes("Skipped .env lines"), `${second}: folder A preview stays`);
+        assert.ok(
+          !(container.textContent ?? "").includes("Skipped .env lines"),
+          `${second}: folder A preview stays`,
+        );
       } finally {
         await unmount();
         globalThis.fetch = linkedFetch;
@@ -695,7 +779,10 @@ void test("the folder card keeps a run-start .env clash pick when the preview fi
       await React.act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
-      assert.ok(!sent.some((draft) => (draft.envClashes ?? []).length === 0), "the preview dropped the clash");
+      assert.ok(
+        !sent.some((draft) => (draft.envClashes ?? []).length === 0),
+        "the preview dropped the clash",
+      );
       const text = container.textContent ?? "";
       assert.ok(text.includes("DB_URL"));
       assert.ok(buttonWithText(container, "Keep saved"), "no Keep saved choice");
@@ -723,12 +810,18 @@ void test("the folder card asks to pick a folder again when the app did not pick
     });
   }) as typeof fetch;
   await asDesktop(bridge, true, async () => {
-    const { container, unmount } = await mountControlled({ ...repo, localPath: "/Users/me/app" }, []);
+    const { container, unmount } = await mountControlled(
+      { ...repo, localPath: "/Users/me/app" },
+      [],
+    );
     try {
       await React.act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
-      assert.ok((container.textContent ?? "").includes("Pick the folder again."), "no pick-again notice");
+      assert.ok(
+        (container.textContent ?? "").includes("Pick the folder again."),
+        "no pick-again notice",
+      );
     } finally {
       await unmount();
       globalThis.fetch = linkedFetch;
@@ -758,7 +851,10 @@ void test("the folder card lists .env clashes and a pick goes into the draft (SK
   }) as typeof fetch;
   await asDesktop(bridge, true, async () => {
     const sent: RepoDraft[] = [];
-    const { container, unmount } = await mountControlled({ ...repo, localPath: "/Users/me/app" }, sent);
+    const { container, unmount } = await mountControlled(
+      { ...repo, localPath: "/Users/me/app" },
+      sent,
+    );
     try {
       await React.act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
@@ -791,11 +887,9 @@ void test("the folder card lists .env clashes and a pick goes into the draft (SK
   });
 });
 
-void test("the Mac app copies the hosted GitHub link, and helps the user link it first", async () => {
+void test("the Mac app copies the hosted GitHub link, and opens Settings on it when there is none", async () => {
   const linkedFetch = globalThis.fetch;
-  const openWindow = dom.window.open;
   const calls: string[] = [];
-  const opened: string[] = [];
   let hostedLinked = false;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -820,16 +914,6 @@ void test("the Mac app copies the hosted GitHub link, and helps the user link it
       headers: { "Content-Type": "application/json" },
     });
   }) as typeof fetch;
-  dom.window.open = ((url: string) => {
-    opened.push(url);
-    return null;
-  }) as typeof dom.window.open;
-  const info = toast.info;
-  const infos: string[] = [];
-  toast.info = ((text: unknown) => {
-    infos.push(String(text));
-    return "";
-  }) as typeof toast.info;
   const empty: RepoDraft = { ...repo, provider: undefined, repository: "" };
   const { container, unmount } = await mount(empty);
   try {
@@ -840,42 +924,24 @@ void test("the Mac app copies the hosted GitHub link, and helps the user link it
     await React.act(async () => hosts[0]!.click());
     assert.ok(calls.some((url) => url.endsWith("/local/hosted-link/connectors/github")));
     assert.ok(!calls.some((url) => url.endsWith("/oauth/start")));
-    // Nothing to copy yet, so a dialog says where to link GitHub.
-    const dialog = document.querySelector('[role="dialog"]');
-    assert.ok(dialog, "no help dialog");
-    const open = [...dialog.querySelectorAll("button")].find(
-      (b) => b.textContent === "Open the Skynet website",
-    );
-    assert.ok(open, "no website button");
-    // A focus before the website opens does not try the copy again.
-    const copies = () => calls.filter((url) => url.endsWith("/local/hosted-link/connectors/github")).length;
-    const before = copies();
-    await React.act(async () => {
-      dom.window.dispatchEvent(new dom.window.Event("focus"));
-    });
-    assert.equal(copies(), before);
-    // "Check again" before the website step tries the copy and keeps the dialog open.
-    const again = [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Check again");
-    assert.ok(again, "no check again button");
-    await React.act(async () => again.click());
-    assert.equal(copies(), before + 1);
-    assert.ok(document.querySelector('[role="dialog"]'), "dialog closed while unlinked");
-    assert.deepEqual(infos, ["Connect GitHub on the Skynet website, then come back to this app."]);
-    await React.act(async () => open.click());
-    assert.equal(opened.length, 1);
-    assert.match(opened[0]!, /settings=connectors/);
-    // Back in the app after linking on the website, the copy works and the dialog closes.
-    hostedLinked = true;
-    await React.act(async () => {
-      dom.window.dispatchEvent(new dom.window.Event("focus"));
-    });
+    // Nothing to copy yet: Settings opens on Connectors, focused on GitHub, with no dialog here.
     assert.equal(document.querySelector('[role="dialog"]'), null);
-    assert.ok(calls.filter((url) => url.endsWith("/connectors")).length >= 2, "no list refresh");
+    assert.equal(settings?.open, true);
+    assert.equal(settings?.targetTab, "connectors");
+    assert.equal(settings?.targetFocus, "github");
+    // Settings links GitHub and says so; the card reloads its list.
+    hostedLinked = true;
+    const before = calls.filter((url) => url.endsWith("/connectors")).length;
+    await React.act(async () => {
+      dom.window.dispatchEvent(new dom.window.Event("skynet:connectors-changed"));
+    });
+    assert.ok(
+      calls.filter((url) => url.endsWith("/connectors")).length > before,
+      "no list refresh",
+    );
   } finally {
     await unmount();
     globalThis.fetch = linkedFetch;
-    dom.window.open = openWindow;
-    toast.info = info;
   }
 });
 

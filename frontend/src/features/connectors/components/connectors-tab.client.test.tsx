@@ -55,7 +55,11 @@ Object.assign(globalThis, {
   HTMLStyleElement: dom.window.HTMLStyleElement,
   DocumentFragment: dom.window.DocumentFragment,
   ShadowRoot: dom.window.ShadowRoot,
+  // The spotlight mask animates an SVG cut-out.
+  SVGElement: dom.window.SVGElement,
 });
+// A focused card scrolls itself into view; jsdom has no layout to scroll.
+dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
   buildActiveCatalog("en");
 
@@ -101,13 +105,14 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const answer = deferred();
   if (path === "/connectors" && (init?.method ?? "GET") === "GET") gets.push(answer);
   else if (path === "/connectors/github/oauth/finish") finishes.push(answer);
-  else if (path === "/local/hosted-link/connectors/github" && init?.method === "POST") relays.push(answer);
+  else if (path === "/local/hosted-link/connectors/github" && init?.method === "POST")
+    relays.push(answer);
   else throw new Error(`unexpected request ${init?.method ?? "GET"} ${path}`);
   return answer.promise;
 }) as typeof fetch;
 
 const { createRoot } = await import("react-dom/client");
-const { SettingsModalProvider } = await import("@/features/settings");
+const { SettingsModalProvider, useSettingsModal } = await import("@/features/settings");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { ConnectorsTab } = await import("./ConnectorsTab");
 
@@ -135,8 +140,9 @@ void test("a mount GET that answers after the finish does not hide the new link"
     assert.equal(gets.length, 2);
 
     // The mount GET started before the link, so it answers with the old list.
+    // The tab keeps the linked card while it reloads, and the old list never replaces it.
     await React.act(async () => gets[0]!.resolve(list(false)));
-    assert.doesNotMatch(container.textContent ?? "", /octo-linked/);
+    assert.match(container.textContent ?? "", /octo-linked/);
     await React.act(async () => gets[1]!.resolve(list(true)));
     assert.match(container.textContent ?? "", /octo-linked/);
   } finally {
@@ -196,6 +202,49 @@ void test("the Mac app Connect button copies the hosted link, and opens hosted w
     await React.act(async () => gets[1]!.resolve(relayList(true)));
     assert.match(container.textContent ?? "", /octo-linked/);
     assert.equal(opened.length, 1);
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+void test("a sign-in deep link frames the connector and its sign-in button until the first press", async () => {
+  gets.length = 0;
+  let settings: ReturnType<typeof useSettingsModal> | null = null;
+  function Probe() {
+    settings = useSettingsModal();
+    return null;
+  }
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const tree = (showTab: boolean) => (
+    <SettingsModalProvider>
+      <Probe />
+      <TooltipProvider>{showTab && <ConnectorsTab />}</TooltipProvider>
+    </SettingsModalProvider>
+  );
+  try {
+    await React.act(async () => root.render(tree(false)));
+    // The run wizard asks Settings to open on GitHub, as it does for an unlinked host.
+    await React.act(async () => settings!.openTo("connectors", "github"));
+    await React.act(async () => root.render(tree(true)));
+    await React.act(async () => gets[0]!.resolve(relayList(false)));
+    await React.act(() => new Promise((done) => setTimeout(done, 50)));
+    const button = container.querySelector<HTMLButtonElement>(
+      `button[aria-label="${buildActiveCatalog("en")["connectors.github.oauth_button"]}"]`,
+    );
+    assert.ok(button, "the sign-in button shows, with no credentials form over it");
+    assert.match(button.className, /ring-2/);
+    const mask = () => document.body.querySelector(':scope > div[aria-hidden="true"].fixed');
+    assert.ok(mask(), "the spotlight dims the page");
+
+    // The first press ends the spotlight.
+    await React.act(async () => {
+      dom.window.dispatchEvent(new dom.window.Event("pointerdown"));
+    });
+    assert.equal(mask(), null);
+    assert.doesNotMatch(button.className, /ring-2/);
   } finally {
     await React.act(async () => root.unmount());
     container.remove();
