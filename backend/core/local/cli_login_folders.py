@@ -522,13 +522,13 @@ async def _run_once(
         True when the command exits 0 in time.
 
     Raises:
-        LoginFolderError: The VM cannot start, or the Mac app has no image.
+        LoginFolderError: The VM cannot start, or ``_helper`` cannot build it.
     """
     environment = _helper(cli, settings, home, hosts, seconds)
     try:
         await environment.start()
     except BaseException as error:
-        # A cancel during the readiness probe would otherwise leave a VM with no network running.
+        # A cancel during the readiness probe would otherwise leave the VM running.
         await environment.stop()
         if isinstance(error, SandboxError):
             raise LoginFolderError(f"The {cli} helper VM did not start.") from error
@@ -555,7 +555,10 @@ async def _signed_in(cli: CliProvider, settings: Settings) -> bool:
         settings: Settings with the image and state folder.
 
     Returns:
-        True when the CLI reports a login. For Claude Code, when the token file is there.
+        True when the status command exits 0. For Claude Code, when a non-empty token file is there.
+
+    Raises:
+        LoginFolderError: The state folder is not set, or the status VM cannot start.
     """
     if cli == "claude":
         return _claude_token_time(master_dir(cli, settings)) is not None
@@ -819,8 +822,9 @@ def start_login(cli: CliProvider, settings: Settings, *, url_wait: float = URL_W
     Returns:
         ``{status, url, user_code, seconds_left}``. ``status`` is ``started``
         while the sign-in runs, or ``error`` when the CLI is not installed,
-        no VM starts, or the sign-in ended with no URL. ``user_code`` is the
-        Codex device code to enter on the page, else ``None``.
+        no VM starts, or the sign-in ended with no URL. ``url`` is the vendor's
+        sign-in page: nothing opens a browser on the host, so the app opens it.
+        ``user_code`` is the Codex device code to enter on the page, else ``None``.
     """
     if cli not in VENDORS:
         return dict(_ERROR)
@@ -864,7 +868,8 @@ def submit_login_code(cli: CliProvider, code: str) -> dict[str, str]:
         code: The code that the user copied from the vendor's page.
 
     Returns:
-        ``{status}``: ``sent``, or ``error`` when no sign-in runs or the code is not one line of text.
+        ``{status}``: ``sent``, or ``error`` when no sign-in runs, the code is not one line of
+        text, or the write into the VM fails.
     """
     code = code.strip()
     if cli not in VENDORS or not code or len(code) > _MAX_CODE_LENGTH or not code.isprintable():
@@ -922,15 +927,20 @@ async def _sign_out(cli: CliProvider, settings: Settings) -> dict[str, str]:
 def sign_out(cli: CliProvider, settings: Settings) -> dict[str, str]:
     """Sign the CLI out of its master folder, and stop a running sign-in.
 
-    For Claude Code, the host deletes the token files. Other CLIs run their
-    sign-out command in a helper VM that reaches only the vendor's sign-in hosts.
+    For Claude Code, no command runs: the host deletes the token files, and the
+    token stays valid at Anthropic until the user revokes it there. Other CLIs
+    run their sign-out command in a helper VM that reaches only the vendor's
+    sign-in hosts.
 
     Args:
         cli: The vendor CLI.
         settings: Settings with the image and state folder.
 
     Returns:
-        ``{status}``: ``signed_out`` when the status check finds no login, else ``error``.
+        ``{status}``: ``signed_out`` when the CLI is not installed, or when the check
+        after the sign-out finds no login, else ``error``. For Claude Code the host
+        checks the token file; other CLIs run their status command in a separate
+        helper VM with no network.
     """
     if cli not in VENDORS:
         return {"status": "error"}
@@ -1329,7 +1339,9 @@ async def run_copy(cli: CliProvider, settings: Settings, *, lifetime_seconds: fl
 
     Raises:
         LoginFolderError: The login cannot last the sandbox, or has no token,
-            so the user must sign in again.
+            so the user must sign in again. Also when the state folder is not set, or
+            the caller is not on the bridge loop.
+        OSError: The copy fails.
     """
     master = master_dir(cli, settings)
     env = {"CLAUDE_CODE_OAUTH_TOKEN": _claude_token(master)} if cli == "claude" else {}
