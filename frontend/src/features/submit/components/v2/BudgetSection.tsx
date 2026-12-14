@@ -11,7 +11,7 @@ import { aggregateTokenSource } from "../../lib/run-floor";
 import { minScorerRuns, supportsIterationLimit } from "../../lib/engine-contract";
 import { Disclosure } from "../Disclosure";
 import { TotalBudgetCard } from "../TotalBudgetCard";
-import { Field, StepCard } from "../blackbox/shared";
+import { Field } from "../blackbox/shared";
 import { v2Msg } from "./ArtifactConfirmCard";
 
 /**
@@ -38,10 +38,7 @@ export function BudgetSection({ choice }: { choice: OptimizerChoice }) {
   const noMainLimit = ctx.budgetUncapped;
 
   return (
-    <StepCard
-      title={t("submit.v2.optimizer.budget.title")}
-      description={t("submit.v2.optimizer.budget.desc")}
-    >
+    <div className="relative space-y-5">
       <TotalBudgetCard w={ctx} mode={aggregateTokenSource(models)} />
 
       <Disclosure
@@ -100,6 +97,6 @@ export function BudgetSection({ choice }: { choice: OptimizerChoice }) {
           )}
         </div>
       </Disclosure>
-    </StepCard>
+    </div>
   );
 }

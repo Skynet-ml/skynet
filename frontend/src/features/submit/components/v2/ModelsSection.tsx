@@ -67,7 +67,7 @@ import { Disclosure } from "../Disclosure";
 import { ModelConfigModal } from "../ModelConfigModal";
 import { ModelRoleRow } from "../blackbox/ModelRoleRow";
 import { ShinkaSettingsPanel } from "../blackbox/ShinkaSettingsPanel";
-import { Field, StepCard } from "../blackbox/shared";
+import { Field } from "../blackbox/shared";
 import { v2Msg } from "./ArtifactConfirmCard";
 import { EconomySwitch } from "./EconomySwitch";
 
@@ -117,7 +117,14 @@ export function harnessPick(
  * and the proposer settings of the engines that drive a coding agent. The
  * metric model lives with the metric in step 4.
  */
-export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
+export function ModelsSection({
+  choice,
+  titled = false,
+}: {
+  choice: OptimizerChoice;
+  // On a screen whose title asks another question, the section asks its own.
+  titled?: boolean;
+}) {
   const { state, patchOptimizer, guided, runSource, sandboxProviders, proposerCommand } =
     useWizardV2Shell();
   const t = (key: string) => v2Msg(key, guided);
@@ -175,10 +182,12 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
   }, [limitingHarness, reflectionModel, patchOptimizer]);
 
   return (
-    <StepCard
-      title={t("submit.v2.optimizer.models.title")}
-      description={t("submit.v2.optimizer.models.desc")}
-    >
+    <div className="relative space-y-5">
+      {titled && (
+        <h4 className="text-base font-semibold tracking-tight text-foreground">
+          {t("submit.v2.optimizer.models.title")}
+        </h4>
+      )}
       <ModelRoleRow
         id="v2-task-model"
         role={taskLabel}
@@ -468,7 +477,7 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
           harnessEfforts={editing.harnessEfforts}
         />
       )}
-    </StepCard>
+    </div>
   );
 }
 

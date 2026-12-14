@@ -45,11 +45,11 @@ Kuralların tamamı için [Veri kümeleri ve bölmeler](/docs/concepts/datasets)
 
 ## 4. Optimize edici
 
-Üçüncü adım **Optimize edici**'dir ("Optimize edici, modeller ve bütçe").
+Üçüncü adım **Optimize edici**'dir ("Nasıl iyileştirilsin?").
 
 - Optimize ediciyi **Auto** olarak bırakın.
 - Bir **Yansıtma modeli** seçin. Optimize edici yeni sürümleri yazmak için bu modeli kullanır. Bu model zorunludur.
-- **Bütçe** altında **Maksimum puanlayıcı çalıştırması** alanını boş bırakın. Böylece çalıştırmayı toplam bütçe durdurur.
+- **Ne kadar harcayabilir?** altında **Maksimum puanlayıcı çalıştırması** alanını boş bırakın. Böylece çalıştırmayı toplam bütçe durdurur.
 
 Belirli bir motor seçmek için [Motorlar](/docs/concepts/engines) sayfasını okuyun.
 

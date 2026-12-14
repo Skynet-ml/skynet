@@ -38,7 +38,7 @@ const {
   workspacePathIssue,
   writeWorkspaceFile,
 } = await import("./wizard-v2.ts");
-const { optimizerHeaderKey, stepPages } = await import("./wizard-pages.ts");
+const { optimizerTitleKey, stepPages } = await import("./wizard-pages.ts");
 const { agentRepoFields, isLocalRepo, repoIssue, sandboxCatalogForRepo, withLocalFolder } = await import("./wizard-v2.ts");
 const { agentRepoCheckFields, repoCheckIssue, repoCheckRefused, repoCheckTarget } = await import("./wizard-v2.ts");
 
@@ -236,11 +236,11 @@ test("Optimizer screens: Standard sees the plan and budget screens, Expert and a
   ]);
 });
 
-test("the optimizer header copy follows the screen on view", () => {
-  assert.equal(optimizerHeaderKey("plan"), "submit.v2.optimizer.plan.desc");
-  assert.equal(optimizerHeaderKey("budget"), "submit.v2.optimizer.budget.header");
-  assert.equal(optimizerHeaderKey("optimizer"), "submit.v2.optimizer.desc");
-  assert.equal(optimizerHeaderKey("models"), "submit.v2.optimizer.desc");
+test("the optimizer step title follows the screen on view", () => {
+  assert.equal(optimizerTitleKey("plan"), "submit.v2.optimizer.title");
+  assert.equal(optimizerTitleKey("optimizer"), "submit.v2.optimizer.title");
+  assert.equal(optimizerTitleKey("models"), "submit.v2.optimizer.models.title");
+  assert.equal(optimizerTitleKey("budget"), "submit.v2.optimizer.budget.question");
 });
 
 test("switching to Guided on the Optimizer step moves on to the next step", () => {
