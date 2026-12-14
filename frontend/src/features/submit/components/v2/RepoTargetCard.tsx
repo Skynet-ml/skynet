@@ -92,7 +92,9 @@ function SearchPick({
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
+  // State, not a ref: the popup's portal mounts the list a render after `open`
+  // turns true, and the scroll must run again once the list exists.
+  const [list, setList] = useState<HTMLDivElement | null>(null);
   const q = query.trim().toLowerCase();
   const shown = q ? options.filter((o) => o.search.toLowerCase().includes(q)) : options;
 
@@ -102,10 +104,10 @@ function SearchPick({
   };
 
   useEffect(() => {
-    listRef.current
+    list
       ?.querySelector<HTMLElement>(`[data-index="${active}"]`)
       ?.scrollIntoView({ block: "nearest" });
-  }, [active]);
+  }, [active, list]);
 
   return (
     <Popover
@@ -160,6 +162,8 @@ function SearchPick({
               setActive(0);
             }}
             onKeyDown={(e) => {
+              // The Enter that confirms IME input (Japanese, Chinese, Korean) is not a pick.
+              if (e.nativeEvent.isComposing) return;
               if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setActive((i) => Math.min(i + 1, shown.length - 1));
@@ -178,7 +182,7 @@ function SearchPick({
           />
         </div>
         <div
-          ref={listRef}
+          ref={setList}
           id={`${id}-list`}
           role="listbox"
           aria-labelledby={`${id}-label`}

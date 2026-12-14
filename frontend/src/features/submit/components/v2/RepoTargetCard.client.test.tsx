@@ -243,6 +243,13 @@ void test("arrow keys move through the branch picker, and Enter picks the marked
     await React.act(async () => key(search!, "ArrowUp"));
     assert.equal(marked(), "dev");
     assert.equal(search.getAttribute("aria-activedescendant"), "v2-repo-branch-opt-1");
+    // The Enter that confirms IME input picks nothing.
+    await React.act(async () =>
+      search!.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }),
+      ),
+    );
+    assert.deepEqual(sent, []);
     await React.act(async () => key(search!, "Enter"));
     assert.deepEqual(sent, [{ ...repo, branch: "dev", commit: "" }]);
 
@@ -256,6 +263,33 @@ void test("arrow keys move through the branch picker, and Enter picks the marked
     assert.deepEqual(sent, [{ ...repo, branch: "dev", commit: "" }]);
   } finally {
     await unmount();
+    globalThis.fetch = plain;
+  }
+});
+
+void test("opening the branch picker scrolls the marked row into view", async () => {
+  const plain = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).includes("/branches?")
+      ? new Response(JSON.stringify({ default_branch: "main", branches: ["main", "dev"] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      : plain(input)) as typeof fetch;
+  const scroll = dom.window.HTMLElement.prototype.scrollIntoView;
+  const scrolled: Array<string | null> = [];
+  dom.window.HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+    scrolled.push(this.textContent);
+  };
+  const { container, unmount } = await mount(repo);
+  try {
+    const trigger = container.querySelector<HTMLButtonElement>("#v2-repo-branch");
+    assert.ok(trigger, "no picker #v2-repo-branch");
+    await React.act(async () => trigger.click());
+    assert.ok(scrolled.includes("main"), "the marked row did not scroll into view");
+  } finally {
+    await unmount();
+    dom.window.HTMLElement.prototype.scrollIntoView = scroll;
     globalThis.fetch = plain;
   }
 });
