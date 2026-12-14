@@ -6,7 +6,6 @@ import { ExpandableTextarea } from "@/shared/ui/expandable-textarea";
 import { PingDot } from "@/shared/ui/ping-dot";
 import { Label } from "@/shared/ui/primitives/label";
 import { TEXTAREA_SURFACE_CLASS } from "@/shared/ui/primitives/textarea";
-import { HelpTip } from "@/shared/ui/help-tip";
 import { useAgentFieldLock } from "@/features/agent-panel";
 import { takeLandingGoal } from "@/features/landing";
 
@@ -41,8 +40,8 @@ export function TaskStep({ page }: { page: number }) {
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-border/50 bg-card/80 backdrop-blur-xl">
       <div className="shrink-0 border-b border-border/30 px-4 py-3 sm:px-6">
-        <h3 className="inline-flex text-lg font-semibold tracking-tight text-foreground">
-          <HelpTip text={t("submit.v2.task.desc")}>{t("submit.v2.task.title")}</HelpTip>
+        <h3 className="text-lg font-semibold tracking-tight text-foreground">
+          {t("submit.v2.task.title")}
         </h3>
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">

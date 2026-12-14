@@ -156,6 +156,7 @@ import {
   setupChatGone,
   setupChatLedger,
   setupChatUnchanged,
+  setupTurnFollows,
   storedKickedScreens,
   trackAutoTurn,
   trackKickoffTurn,
@@ -968,13 +969,24 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const cloned = searchParams.has("clone");
   const userSpoke = agent.messages.some((m) => m.role === "user" && !m.hidden);
   const backgroundBusy = agent.backgroundBusyCount > 0;
+  // A setup pass that moves across screens runs one turn per screen. The
+  // chat shows it as one working turn, so it does not end and open again.
+  // A kickoff counts only when the effect below can send it once the turn ends.
+  // Both read this one gate, so the chat never shows a kickoff that never goes out.
+  const kickoffDropped = kickoffScreen !== framedScreen || (cloned && !userSpoke);
+  const kickoffReady = !kickoffDropped && panelDock !== null && !backgroundBusy && !compacting;
+  // Stop and a failed turn leave a held move in place. It may land when pricing
+  // loads, and the new screen's kickoff may follow, so the chat still shows it
+  // as working.
+  const turnFollows = setupTurnFollows({ kickoff: kickoffScreen, kickoffReady, moveHeld });
+  const shownStreaming = streaming || turnFollows;
   React.useEffect(() => {
     if (kickoffScreen === null) return;
-    if (kickoffScreen !== framedScreen || (cloned && !userSpoke)) {
+    if (kickoffDropped) {
       setKickoffScreen(null);
       return;
     }
-    if (!panelDock || activeBusy || backgroundBusy || compacting) return;
+    if (!kickoffReady || activeBusy) return;
     setKickoffScreen(null);
     kickedScreensRef.current.add(kickoffScreen);
     kickoffTurnRef.current = {
@@ -983,17 +995,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       started: false,
     };
     sendToAgent(SCREEN_KICKOFF, undefined, { hidden: true });
-  }, [
-    kickoffScreen,
-    framedScreen,
-    cloned,
-    userSpoke,
-    panelDock,
-    activeBusy,
-    backgroundBusy,
-    compacting,
-    sendToAgent,
-  ]);
+  }, [kickoffScreen, kickoffDropped, kickoffReady, activeBusy, sendToAgent]);
 
   // What the wizard tells the agent by itself (a failed setup check) goes out
   // as a turn once the chat is on view and the agent is free, so the user
@@ -1734,7 +1736,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         <AgentThread
           // The rail marks are 40px wide at the start edge; keep the text clear of them.
           className={cn("overscroll-contain", railItems.length >= RAIL_MIN_ITEMS && "ps-11")}
-          streaming={streaming}
+          streaming={shownStreaming}
           isEmpty={agent.messages.length === 0}
           emptyState={emptyState}
           followKey={agent.messages.filter((m) => m.role === "user" && !m.hidden).length}
@@ -1761,7 +1763,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                     <ChatTranscript
                       key={chatView.key}
                       messages={agent.messages}
-                      streaming={streaming}
+                      streaming={shownStreaming}
                       editAndResend={(index, content) => agent.editAndResend(index, content)}
                       renderBeforeUser={(index) => {
                         const change = changedModels.get(index);
@@ -1969,7 +1971,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         stopAriaLabel={msg("auto.features.agent.panel.components.generalistpanel.literal.7")}
       />
 
-      <PresenceStrip active={streaming} hue={hue} />
+      <PresenceStrip active={shownStreaming} hue={hue} />
     </div>
   );
 

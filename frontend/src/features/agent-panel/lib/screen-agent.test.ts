@@ -33,6 +33,7 @@ const {
   runScreenNav,
   SETUP_CHAT_MAX_CHARS,
   setupChatLedger,
+  setupTurnFollows,
   storedKickedScreens,
   trackAutoTurn,
   trackKickoffTurn,
@@ -325,4 +326,13 @@ test("the setup chat keeps the before-state of its own writes, and drops it when
   const cut = decodeSetupChat(encodeSetupChat({ id: "c1", kicked: [], messages, ledger: huge }));
   assert.equal(cut?.ledger, undefined);
   assert.equal(cut?.messages.length, 1);
+});
+
+test("the setup reads as one working turn while the wizard sends the next screen's turn", () => {
+  const idle = { kickoff: null, kickoffReady: true, moveHeld: false };
+  assert.equal(setupTurnFollows(idle), false);
+  assert.equal(setupTurnFollows({ ...idle, kickoff: "models" }), true);
+  assert.equal(setupTurnFollows({ ...idle, moveHeld: true }), true);
+  // A kickoff that waits on another chat's turn or a /compact sends no turn yet.
+  assert.equal(setupTurnFollows({ ...idle, kickoff: "models", kickoffReady: false }), false);
 });

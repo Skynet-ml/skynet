@@ -77,8 +77,9 @@ export function shownSandboxProvider(
 
 /**
  * Whether run setup shows the sandbox picker. A failed read shows the field
- * with its failure note; a list still loading, or empty, shows nothing.
+ * with its failure note; a list still loading, or with one provider or none,
+ * shows nothing, because there is nothing to choose.
  */
 export function showsSandboxPicker(sandboxes: SandboxProviders): boolean {
-  return sandboxes.status === "failed" || (sandboxes.catalog?.providers.length ?? 0) > 0;
+  return sandboxes.status === "failed" || (sandboxes.catalog?.providers.length ?? 0) > 1;
 }
