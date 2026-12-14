@@ -8,6 +8,7 @@ import { registerHooks } from "node:module";
 import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
+import { toast } from "react-toastify";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 
 import type { RepoDraft } from "../../lib/wizard-v2";
@@ -823,6 +824,12 @@ void test("the Mac app copies the hosted GitHub link, and helps the user link it
     opened.push(url);
     return null;
   }) as typeof dom.window.open;
+  const info = toast.info;
+  const infos: string[] = [];
+  toast.info = ((text: unknown) => {
+    infos.push(String(text));
+    return "";
+  }) as typeof toast.info;
   const empty: RepoDraft = { ...repo, provider: undefined, repository: "" };
   const { container, unmount } = await mount(empty);
   try {
@@ -847,6 +854,13 @@ void test("the Mac app copies the hosted GitHub link, and helps the user link it
       dom.window.dispatchEvent(new dom.window.Event("focus"));
     });
     assert.equal(copies(), before);
+    // "Check again" before the website step tries the copy and keeps the dialog open.
+    const again = [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Check again");
+    assert.ok(again, "no check again button");
+    await React.act(async () => again.click());
+    assert.equal(copies(), before + 1);
+    assert.ok(document.querySelector('[role="dialog"]'), "dialog closed while unlinked");
+    assert.deepEqual(infos, ["Connect GitHub on the Skynet website, then come back to this app."]);
     await React.act(async () => open.click());
     assert.equal(opened.length, 1);
     assert.match(opened[0]!, /settings=connectors/);
@@ -861,6 +875,7 @@ void test("the Mac app copies the hosted GitHub link, and helps the user link it
     await unmount();
     globalThis.fetch = linkedFetch;
     dom.window.open = openWindow;
+    toast.info = info;
   }
 });
 

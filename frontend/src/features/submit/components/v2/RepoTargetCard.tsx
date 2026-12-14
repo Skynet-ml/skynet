@@ -328,8 +328,9 @@ export function RepoTargetCard({
       : commits;
 
   // The Mac app has no OAuth app of its own (SKY-986): it copies the link
-  // that the user's Skynet account holds. True when the copy worked.
-  const copyHostedLink = async (target: RepoHost): Promise<boolean> => {
+  // that the user's Skynet account holds. True when the copy worked. A check
+  // after the website step says so when the account has no link yet.
+  const copyHostedLink = async (target: RepoHost, sayMissing = false): Promise<boolean> => {
     setConnecting(true);
     try {
       const { connected } = await connectLocalRelay(target);
@@ -337,6 +338,8 @@ export function RepoTargetCard({
         setRelayHost(null);
         toast.success(msg("submit.v2.repo.relay.connected", { host: HOST_NAMES[target] }));
         window.dispatchEvent(new Event(CONNECTORS_CHANGED_EVENT));
+      } else if (sayMissing) {
+        toast.info(msg("connectors.relay.connect_on_web", { provider: HOST_NAMES[target] }));
       }
       return connected;
     } catch (err) {
@@ -359,7 +362,7 @@ export function RepoTargetCard({
     const onFocus = () => {
       if (!relayRetry.current) return;
       relayRetry.current = false;
-      void latestCopy.current(relayHost);
+      void latestCopy.current(relayHost, true);
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
@@ -473,8 +476,8 @@ export function RepoTargetCard({
           <SourceCard
             selected={shown === "folder"}
             disabled={folderBusy}
-            // A look at this card keeps a picked repository and its draft files.
-            // Without one, the draft becomes a folder draft, so Continue asks for a folder.
+            // A look at this card keeps the draft; only a host with no picked
+            // repository goes, so Continue does not ask to link it.
             onSelect={() => {
               dropUnusedHost();
               setSource("folder");
@@ -845,7 +848,7 @@ export function RepoTargetCard({
                 variant="outline"
                 disabled={connecting}
                 aria-busy={connecting || undefined}
-                onClick={() => void copyHostedLink(relayHost)}
+                onClick={() => void copyHostedLink(relayHost, true)}
               >
                 {connecting && (
                   <CircleNotch className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
