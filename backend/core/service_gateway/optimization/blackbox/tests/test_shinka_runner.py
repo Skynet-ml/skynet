@@ -2229,6 +2229,7 @@ class _ProposalMailbox:
         """
         self.reply = reply
         self.requests: list[tuple[str, dict[str, Any]]] = []
+        self.records: list[dict[str, Any]] = []
 
     def ask(self, kind: str, fields: dict[str, Any]) -> dict[str, Any]:
         """Record one request and answer it.
@@ -2242,6 +2243,15 @@ class _ProposalMailbox:
         """
         self.requests.append((kind, fields))
         return self.reply
+
+    def emit(self, prefix: str, payload: dict[str, Any]) -> None:
+        """Keep one run-log record.
+
+        Args:
+            prefix: Event family, ignored.
+            payload: Record fields.
+        """
+        self.records.append(payload)
 
 
 def _install_command_editor(
@@ -2327,6 +2337,54 @@ def test_the_command_editor_reports_a_failed_attempt_for_a_failed_or_bad_version
     assert meta["last_error_msg"]
     assert str(tmp_path) not in str(meta["last_error_msg"])
     assert not (tmp_path / "results" / "gen_1").exists()
+
+
+def test_the_command_editor_names_an_oversize_or_nul_file_it_keeps_out_of_the_version(tmp_path: Path) -> None:
+    """A file with a NUL byte or above the size limit keeps the parent's text, and the run log says so (SKY-1170).
+
+    Args:
+        tmp_path: Run folder.
+    """
+    big = "x" * (shinka_bundle.MAX_FILE_BYTES + 1)
+    mailbox = _ProposalMailbox({"files": {"src/util.py": "SCALE = 5\n", "src/big.py": big, "src/nul.py": "a\0b"}})
+    runner = _install_command_editor(tmp_path, mailbox)
+    parent = SimpleNamespace(code=shinka_bundle.encode_bundle({"src/util.py": "SCALE = 3\n"}))
+
+    patch, _, success = asyncio.run(runner._run_patch_async(parent, [], [], 1))
+
+    assert success is True
+    assert "+SCALE = 5" in patch
+    [record] = mailbox.records
+    assert record["level"] == "WARNING"
+    assert "src/big.py, src/nul.py" in record["message"]
+    assert f"at most {shinka_bundle.MAX_FILE_BYTES} bytes" in record["message"]
+
+
+def test_a_version_with_only_dropped_files_names_them_in_its_error(tmp_path: Path) -> None:
+    """A version whose only change is an oversize file fails with a message that names the file and the limit.
+
+    Args:
+        tmp_path: Run folder.
+    """
+    big = "x" * (shinka_bundle.MAX_FILE_BYTES + 1)
+    runner = _install_command_editor(tmp_path, _ProposalMailbox({"files": {"src/big.py": big}}))
+    parent = SimpleNamespace(code=shinka_bundle.encode_bundle({}))
+
+    _, meta, success = asyncio.run(runner._run_patch_async(parent, [], [], 1))
+
+    assert success is False
+    assert "left every file as it was" in meta["last_error_msg"]
+    limit = shinka_bundle.MAX_FILE_BYTES
+    assert f"src/big.py: a version holds only UTF-8 text files of at most {limit}" in meta["last_error_msg"]
+
+
+def test_feedback_over_the_limit_ends_with_a_marker_that_states_the_limit() -> None:
+    """A long scorer feedback is cut, and the marker names the character limit (SKY-1170)."""
+    metrics = shinka_runner.summarize_scores([(0.5, {"feedback": "f" * (shinka_runner._FEEDBACK_CHARS + 50)})])
+
+    feedback = metrics["text_feedback"]
+    assert feedback.endswith(f"[feedback cut at its limit of {shinka_runner._FEEDBACK_CHARS} characters]")
+    assert len(feedback) == shinka_runner._FEEDBACK_CHARS + len(shinka_runner._FEEDBACK_CUT)
 
 
 @pytest.mark.parametrize("path", [".git/config", "a/.GIT/hooks/x", "src/.Git/hooks/post-commit"])
