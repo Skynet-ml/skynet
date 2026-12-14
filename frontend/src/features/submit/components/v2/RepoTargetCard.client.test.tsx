@@ -192,7 +192,9 @@ void test("the commit picker filters its list by the search text", async () => {
     const trigger = container.querySelector<HTMLButtonElement>("#v2-repo-commit");
     assert.ok(trigger, "no picker #v2-repo-commit");
     await React.act(async () => trigger.click());
-    const search = document.querySelector<HTMLInputElement>('[aria-controls="v2-repo-commit-list"]');
+    const search = document.querySelector<HTMLInputElement>(
+      '[aria-controls="v2-repo-commit-list"]',
+    );
     assert.ok(search, "the picker has no search box");
     const rows = () =>
       [...document.querySelectorAll('#v2-repo-commit-list [role="option"]')].map(
@@ -206,7 +208,9 @@ void test("the commit picker filters its list by the search text", async () => {
     assert.match(document.querySelector("#v2-repo-commit-list")?.textContent ?? "", /No match/);
     await React.act(async () => type(search, "aaaaaaa"));
     await React.act(async () =>
-      search.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+      search.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      ),
     );
     assert.deepEqual(sent, [{ ...repo, commit: shaA }]);
   } finally {
@@ -219,10 +223,13 @@ void test("arrow keys move through the branch picker, and Enter picks the marked
   const plain = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL) =>
     String(input).includes("/branches?")
-      ? new Response(JSON.stringify({ default_branch: "main", branches: ["main", "dev", "release"] }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        })
+      ? new Response(
+          JSON.stringify({ default_branch: "main", branches: ["main", "dev", "release"] }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        )
       : plain(input)) as typeof fetch;
   const sent: RepoDraft[] = [];
   const { container, unmount } = await mount(repo, (next) => sent.push(next));
@@ -301,6 +308,90 @@ void test("opening the branch picker scrolls the marked row into view", async ()
   }
 });
 
+void test("the closed branch picker opens on the arrow keys, and Home and End mark the ends", async () => {
+  const plain = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).includes("/branches?")
+      ? new Response(
+          JSON.stringify({ default_branch: "main", branches: ["main", "dev", "release"] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        )
+      : plain(input)) as typeof fetch;
+  const sent: RepoDraft[] = [];
+  const { container, unmount } = await mount(repo, (next) => sent.push(next));
+  try {
+    const trigger = container.querySelector<HTMLButtonElement>("#v2-repo-branch");
+    assert.ok(trigger, "no picker #v2-repo-branch");
+    const key = (target: HTMLElement, name: string) =>
+      target.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: name, bubbles: true }));
+    const search = () =>
+      document.querySelector<HTMLInputElement>('[aria-controls="v2-repo-branch-list"]');
+    const marked = () => document.querySelector("#v2-repo-branch-list .bg-accent")?.textContent;
+
+    await React.act(async () => key(trigger, "ArrowDown"));
+    assert.ok(search(), "ArrowDown did not open the picker");
+    await React.act(async () => key(search()!, "End"));
+    assert.equal(marked(), "release");
+    await React.act(async () => key(search()!, "Home"));
+    assert.equal(marked(), "main");
+    await React.act(async () => key(search()!, "End"));
+    await React.act(async () => key(search()!, "Enter"));
+    assert.deepEqual(sent, [{ ...repo, branch: "release", commit: "" }]);
+    assert.equal(search(), null, "Enter did not close the picker");
+
+    await React.act(async () => key(trigger, "ArrowUp"));
+    assert.ok(search(), "ArrowUp did not open the picker");
+  } finally {
+    await unmount();
+    globalThis.fetch = plain;
+  }
+});
+
+void test("a pointer hover marks a row without scrolling the list", async () => {
+  const plain = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).includes("/branches?")
+      ? new Response(
+          JSON.stringify({ default_branch: "main", branches: ["main", "dev", "release"] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        )
+      : plain(input)) as typeof fetch;
+  const scroll = dom.window.HTMLElement.prototype.scrollIntoView;
+  const scrolled: Array<string | null> = [];
+  dom.window.HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+    scrolled.push(this.textContent);
+  };
+  const { container, unmount } = await mount(repo);
+  try {
+    const trigger = container.querySelector<HTMLButtonElement>("#v2-repo-branch");
+    assert.ok(trigger, "no picker #v2-repo-branch");
+    await React.act(async () => trigger.click());
+    const marked = () => document.querySelector("#v2-repo-branch-list .bg-accent")?.textContent;
+    const row = document.querySelector<HTMLElement>('#v2-repo-branch-list [data-index="2"]');
+    assert.ok(row, "no third row");
+    scrolled.length = 0;
+    await React.act(async () =>
+      row.dispatchEvent(new dom.window.MouseEvent("mouseover", { bubbles: true })),
+    );
+    assert.equal(marked(), "release");
+    assert.deepEqual(scrolled, [], "a hover scrolled the list");
+    // The keys still scroll after a hover.
+    const search = document.querySelector<HTMLInputElement>(
+      '[aria-controls="v2-repo-branch-list"]',
+    );
+    await React.act(async () =>
+      search!.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }),
+      ),
+    );
+    assert.deepEqual(scrolled, ["dev"]);
+  } finally {
+    await unmount();
+    dom.window.HTMLElement.prototype.scrollIntoView = scroll;
+    globalThis.fetch = plain;
+  }
+});
+
 void test("picking the current branch again keeps the chosen commit", async () => {
   const plain = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL) =>
@@ -311,17 +402,22 @@ void test("picking the current branch again keeps the chosen commit", async () =
         })
       : plain(input)) as typeof fetch;
   const sent: RepoDraft[] = [];
-  const { container, unmount } = await mount({ ...repo, branch: "main", commit: "abc1234" }, (next) =>
-    sent.push(next),
+  const { container, unmount } = await mount(
+    { ...repo, branch: "main", commit: "abc1234" },
+    (next) => sent.push(next),
   );
   try {
     const trigger = container.querySelector<HTMLButtonElement>("#v2-repo-branch");
     assert.ok(trigger, "no picker #v2-repo-branch");
     await React.act(async () => trigger.click());
-    const search = document.querySelector<HTMLInputElement>('[aria-controls="v2-repo-branch-list"]');
+    const search = document.querySelector<HTMLInputElement>(
+      '[aria-controls="v2-repo-branch-list"]',
+    );
     assert.ok(search, "the picker has no search box");
     await React.act(async () =>
-      search.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+      search.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      ),
     );
     assert.deepEqual(sent, []);
   } finally {
@@ -348,8 +444,14 @@ void test("the branch picker's popup and list carry the field label as their nam
     assert.equal(trigger.getAttribute("aria-labelledby"), "v2-repo-branch-label v2-repo-branch");
     assert.ok(container.querySelector("#v2-repo-branch-label"), "no field label id");
     await React.act(async () => trigger.click());
-    assert.equal(document.querySelector('[role="dialog"]')?.getAttribute("aria-labelledby"), "v2-repo-branch-label");
-    assert.equal(document.querySelector("#v2-repo-branch-list")?.getAttribute("aria-labelledby"), "v2-repo-branch-label");
+    assert.equal(
+      document.querySelector('[role="dialog"]')?.getAttribute("aria-labelledby"),
+      "v2-repo-branch-label",
+    );
+    assert.equal(
+      document.querySelector("#v2-repo-branch-list")?.getAttribute("aria-labelledby"),
+      "v2-repo-branch-label",
+    );
   } finally {
     await unmount();
     globalThis.fetch = plain;
@@ -357,12 +459,17 @@ void test("the branch picker's popup and list carry the field label as their nam
 });
 
 void test("the secrets field waits for a repository, unless the draft already holds secrets", async () => {
-  const secretsToggle = (root: HTMLElement) => root.querySelector('button[aria-controls="v2-repo-secrets-panel"]');
+  const secretsToggle = (root: HTMLElement) =>
+    root.querySelector('button[aria-controls="v2-repo-secrets-panel"]');
   const secret = { name: "API_KEY", value: "", allowedHosts: "" };
   const cases: Array<[string, RepoDraft, boolean]> = [
     ["no repository and no secrets", { ...repo, repository: "" }, false],
     ["a picked repository", repo, true],
-    ["no repository but secrets in the draft", { ...repo, repository: "", secrets: [secret] }, true],
+    [
+      "no repository but secrets in the draft",
+      { ...repo, repository: "", secrets: [secret] },
+      true,
+    ],
   ];
   for (const [name, draft, shows] of cases) {
     const { container, unmount } = await mount(draft);
@@ -376,7 +483,11 @@ void test("the secrets field waits for a repository, unless the draft already ho
   const folderCases: Array<[string, RepoDraft, boolean]> = [
     ["no folder and no secrets", { ...repo, repository: "", localPath: "" }, false],
     ["a picked folder", { ...repo, repository: "", localPath: "/Users/me/app" }, true],
-    ["no folder but secrets in the draft", { ...repo, repository: "", localPath: "", secrets: [secret] }, true],
+    [
+      "no folder but secrets in the draft",
+      { ...repo, repository: "", localPath: "", secrets: [secret] },
+      true,
+    ],
   ];
   await asDesktop({ pickFolder: async () => null }, true, async () => {
     for (const [name, draft, shows] of folderCases) {

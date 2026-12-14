@@ -279,7 +279,9 @@ void test("a failed reload after a save keeps the cards, the new link too", asyn
     });
     await React.act(async () => gets[0]!.resolve(list(false)));
     const addKey = [
-      ...container.querySelectorAll<HTMLButtonElement>(`button[aria-label="${en["settings.keys.add"]}"]`),
+      ...container.querySelectorAll<HTMLButtonElement>(
+        `button[aria-label="${en["settings.keys.add"]}"]`,
+      ),
     ].find((b) => b.closest(".rounded-lg")?.textContent?.includes(en["connectors.github.name"]!));
     assert.ok(addKey, "the GitHub add-token button shows");
     await React.act(async () => addKey.click());
@@ -304,7 +306,10 @@ void test("a failed reload after a save keeps the cards, the new link too", asyn
     assert.equal(gets.length, 2);
     await React.act(async () => gets[1]!.resolve({ detail: "boom" }, 500));
     assert.match(container.textContent ?? "", /octo-linked/);
-    assert.ok(!(container.textContent ?? "").includes(en["connectors.error"]!), "the error row replaced the cards");
+    assert.ok(
+      !(container.textContent ?? "").includes(en["connectors.error"]!),
+      "the error row replaced the cards",
+    );
   } finally {
     await React.act(async () => root.unmount());
     container.remove();

@@ -95,8 +95,28 @@ function SearchPick({
   // State, not a ref: the popup's portal mounts the list a render after `open`
   // turns true, and the scroll must run again once the list exists.
   const [list, setList] = useState<HTMLDivElement | null>(null);
+  // A pointer hover marks a row but must not scroll the list under the pointer.
+  const hovered = useRef(false);
   const q = query.trim().toLowerCase();
   const shown = q ? options.filter((o) => o.search.toLowerCase().includes(q)) : options;
+
+  const openChange = (next: boolean) => {
+    setOpen(next);
+    if (next) {
+      setQuery("");
+      hovered.current = false;
+      setActive(
+        Math.max(
+          0,
+          options.findIndex((o) => o.value === value),
+        ),
+      );
+    }
+  };
+  const mark = (index: number) => {
+    hovered.current = false;
+    setActive(index);
+  };
 
   const choose = (next: string) => {
     // Picking the current value again keeps it as it is (a branch pick clears the commit).
@@ -105,28 +125,14 @@ function SearchPick({
   };
 
   useEffect(() => {
+    if (hovered.current) return;
     list
       ?.querySelector<HTMLElement>(`[data-index="${active}"]`)
       ?.scrollIntoView({ block: "nearest" });
   }, [active, list]);
 
   return (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (next) {
-          setQuery("");
-          setActive(
-            Math.max(
-              0,
-              options.findIndex((o) => o.value === value),
-            ),
-          );
-        }
-      }}
-      modal
-    >
+    <Popover open={open} onOpenChange={openChange} modal>
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -134,6 +140,13 @@ function SearchPick({
           // The label alone would hide the chosen value from a screen reader.
           aria-labelledby={`${id}-label ${id}`}
           dir="ltr"
+          // A select opens on the arrow keys too, not only on Enter and Space.
+          onKeyDown={(e) => {
+            if (!open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+              e.preventDefault();
+              openChange(true);
+            }
+          }}
           className={cn(selectTriggerClass, TOUCH_FIELD, "w-full", className)}
         >
           <span className="min-w-0 flex-1 truncate text-start">{display}</span>
@@ -167,7 +180,7 @@ function SearchPick({
             aria-label={msg("submit.v2.repo.search_placeholder")}
             onChange={(e) => {
               setQuery(e.target.value);
-              setActive(0);
+              mark(0);
             }}
             onKeyDown={(e) => {
               // The Enter that confirms IME input (Japanese, Chinese, Korean) is not a pick.
@@ -175,10 +188,13 @@ function SearchPick({
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "ArrowDown") {
                 e.preventDefault();
-                setActive((i) => Math.min(i + 1, shown.length - 1));
+                mark(Math.min(active + 1, shown.length - 1));
               } else if (e.key === "ArrowUp") {
                 e.preventDefault();
-                setActive((i) => Math.max(i - 1, 0));
+                mark(Math.max(active - 1, 0));
+              } else if (e.key === "Home" || e.key === "End") {
+                e.preventDefault();
+                mark(e.key === "Home" ? 0 : Math.max(shown.length - 1, 0));
               } else if (e.key === "Enter" && shown[active]) {
                 e.preventDefault();
                 choose(shown[active].value);
@@ -211,7 +227,10 @@ function SearchPick({
                 role="option"
                 aria-selected={o.value === value}
                 tabIndex={-1}
-                onMouseEnter={() => setActive(i)}
+                onMouseEnter={() => {
+                  hovered.current = true;
+                  setActive(i);
+                }}
                 onClick={() => choose(o.value)}
                 className={cn(
                   "flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 py-1.5 text-start text-sm lg:min-h-0",

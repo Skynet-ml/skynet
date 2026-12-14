@@ -220,7 +220,10 @@ void describe("RepoPicker in a DOM", () => {
       assert.equal(container.querySelector("a"), null, "the chosen card has a link");
       const buttons = container.querySelectorAll("button");
       assert.equal(buttons.length, 1);
-      assert.equal(buttons[0]!.getAttribute("aria-label"), buildActiveCatalog("en")["submit.blackbox.repo.change"]);
+      assert.equal(
+        buttons[0]!.getAttribute("aria-label"),
+        buildActiveCatalog("en")["submit.blackbox.repo.change"],
+      );
       assert.doesNotMatch(text, /A bot that sorts mail/);
       assert.doesNotMatch(text, /Python/);
       assert.doesNotMatch(text, /Private|Public/);
