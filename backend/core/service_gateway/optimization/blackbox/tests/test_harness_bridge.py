@@ -471,6 +471,94 @@ def _alive(pid: int) -> bool:
         return False
 
 
+def _pi_end(stop_reason: str, text: str = "half an answer") -> str:
+    """Build one Pi ``message_end`` line for an assistant reply.
+
+    Args:
+        stop_reason: The reply's ``stopReason``.
+        text: The reply text.
+
+    Returns:
+        The JSON line.
+    """
+    message = {"role": "assistant", "content": [{"type": "text", "text": text}], "stopReason": stop_reason}
+    return json.dumps({"type": "message_end", "message": message})
+
+
+def test_a_reply_cut_at_the_output_limit_fails_the_step(tmp_path: Path) -> None:
+    """A Pi reply that stopped at the output limit gives a failed outcome and an error result (SKY-1170).
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+    cut = {**_PLAIN, "output_format": "pi", "run_command": f"echo '{_pi_end('length')}'"}
+    outcome = run_session(cut, workspace=tmp_path / "w1", prompt="x", model="m", session_dir=tmp_path / "s1")
+    assert outcome.returncode == 0
+    assert outcome.cut is True
+    assert outcome.failed is True
+    document = result_document("sid", "m", outcome)
+    assert document["is_error"] is True
+    assert "cut at its output limit" in document["result"]
+    whole = {**_PLAIN, "output_format": "pi", "run_command": f"echo '{_pi_end('stop', 'done')}'"}
+    outcome = run_session(whole, workspace=tmp_path / "w2", prompt="x", model="m", session_dir=tmp_path / "s2")
+    assert (outcome.cut, outcome.failed, outcome.text) == (False, False, "done")
+
+
+def test_reply_cut_reads_the_stop_reason_of_each_streaming_format() -> None:
+    """Read the stop reason that Pi, OpenCode and Codex report, and only the last reply's."""
+    assert harness_bridge.reply_cut("pi", _pi_end("length")) is True
+    # A cut reply that the agent followed with a finished one is not a cut answer.
+    assert harness_bridge.reply_cut("pi", _pi_end("length") + "\n" + _pi_end("stop")) is False
+    assert harness_bridge.reply_cut("pi", _pi_end("toolUse")) is False
+
+    def step(reason: str) -> str:
+        """Build one OpenCode ``step_finish`` line.
+
+        Args:
+            reason: The AI SDK finish reason.
+
+        Returns:
+            The JSON line.
+        """
+        return json.dumps({"type": "step_finish", "part": {"reason": reason, "tokens": {"input": 1, "output": 1}}})
+
+    assert harness_bridge.reply_cut("opencode", step("tool-calls") + "\n" + step("length")) is True
+    assert harness_bridge.reply_cut("opencode", step("stop")) is False
+    failed = json.dumps(
+        {"type": "turn.failed", "error": {"message": "Incomplete response returned, reason: max_output_tokens"}}
+    )
+    other = json.dumps({"type": "turn.failed", "error": {"message": "stream disconnected"}})
+    assert harness_bridge.reply_cut("codex", failed) is True
+    assert harness_bridge.reply_cut("codex", other) is False
+    assert harness_bridge.reply_cut("codex", failed + "\n" + json.dumps({"type": "turn.completed"})) is False
+    assert harness_bridge.reply_cut("plain", _pi_end("length")) is False
+
+
+def test_the_step_prompt_states_its_limits_only_when_they_are_set(tmp_path: Path) -> None:
+    """Add one line with the cost limit and the time limit to the prompt file, and nothing without limits (SKY-1170).
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+    run_session(
+        _PLAIN,
+        workspace=tmp_path / "w1",
+        prompt="task",
+        model="m",
+        session_dir=tmp_path / "s1",
+        max_cost_usd=1.5,
+        timeout_seconds=600,
+    )
+    prompt = (tmp_path / "s1" / "prompt-1.md").read_text()
+    assert prompt.startswith("task\n\nStep limits: cost $1.50, time 600 seconds.")
+    run_session(_PLAIN, workspace=tmp_path / "w2", prompt="task", model="m", session_dir=tmp_path / "s2")
+    assert (tmp_path / "s2" / "prompt-1.md").read_text() == "task"
+    assert harness_bridge.step_limits_line(None, 90.4) == (
+        "\n\nStep limits: time 90 seconds. The step stops when it reaches a limit, so finish before that.\n"
+    )
+    assert harness_bridge.step_limits_line(0.25, None).startswith("\n\nStep limits: cost $0.25.")
+
+
 def test_result_document_and_transcript_match_what_upstream_reads(tmp_path: Path) -> None:
     """Emit a Claude-shaped result and a per-project transcript that ``collect_usage`` can price.
 
@@ -1347,13 +1435,35 @@ def test_guard_refuses_a_call_above_its_cost_caps_fast(tmp_path: Path, command: 
     session = tmp_path / "session"
     harness_bridge.install_guard(session, tmp_path / "work", harness_bridge.hidden_hashes(_HIDDEN))
     policy_file = session / harness_bridge.GUARD_DIR / "policy.json"
-    with pytest.raises(ValueError):
+    with pytest.raises(harness_bridge.GuardCostError):
         harness_bridge.guard_check(json.loads(policy_file.read_text()), "Bash", {"command": command})
     started = time.monotonic()
     denied = _guard("hook", policy_file, {"tool_name": "Bash", "tool_input": {"command": command}})
     assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
     # The hook timeout is 10 s; the CLI start-up is most of this time.
     assert time.monotonic() - started < 3
+    # The agent gets a reason it can act on, not the hidden-path text (SKY-1170).
+    assert denied["hookSpecificOutput"]["permissionDecisionReason"] == harness_bridge.GUARD_COST_REFUSAL
+    checked = _guard("check", policy_file, {"tool": "bash", "input": {"command": command}})
+    assert checked == {"reason": harness_bridge.GUARD_COST_REFUSAL}
+    assert "too large or too slow to check" in harness_bridge.GUARD_COST_REFUSAL
+    assert "Retry with a smaller call" in harness_bridge.GUARD_COST_REFUSAL
+
+
+def test_guard_cost_refusal_names_the_deadline_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse a call that runs past the guard deadline with the cost text, and a hidden path with the old text.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Sets the guard deadline to zero.
+    """
+    session = tmp_path / "session"
+    harness_bridge.install_guard(session, tmp_path / "work", harness_bridge.hidden_hashes(_HIDDEN))
+    policy = json.loads((session / harness_bridge.GUARD_DIR / "policy.json").read_text())
+    monkeypatch.setattr(harness_bridge, "_GUARD_DEADLINE_SECONDS", -1.0)
+    with pytest.raises(harness_bridge.GuardCostError, match="too long"):
+        harness_bridge.guard_check(policy, "read", {"path": "src/app.py"})
+    assert harness_bridge.GUARD_REFUSAL.startswith("Refused: this path is hidden from the agent.")
 
 
 _NODE = shutil.which("node")
