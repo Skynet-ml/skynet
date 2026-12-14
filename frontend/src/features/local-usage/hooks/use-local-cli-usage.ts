@@ -190,6 +190,9 @@ export interface CliSetup {
 
 const IDLE: CliSetup = { folder: null, step: "idle", url: null, userCode: null };
 
+/** The steps of a setup that is queued or runs. */
+export const RUNNING_STEPS: ReadonlySet<CliSetup["step"]> = new Set(["waiting", "installing", "signing_in"]);
+
 // While a sign-in runs, the setup reads the login folder this often.
 export const SETUP_POLL_MS = 3_000;
 
@@ -202,6 +205,7 @@ let running = false;
 // Each step change bumps its CLI's count, so a folder read that started before it is dropped.
 const stepChanges: Record<CliProvider, number> = { claude: 0, codex: 0, antigravity: 0 };
 let folderRead: Promise<void> | null = null;
+let readAgain = false;
 
 function setSetup(cli: CliProvider, change: Partial<CliSetup>) {
   if (change.step !== undefined) stepChanges[cli] += 1;
@@ -215,6 +219,7 @@ export function resetSetupsForTests() {
   queue = [];
   running = false;
   folderRead = null;
+  readAgain = false;
   setupListeners.forEach((listener) => listener());
 }
 
@@ -231,27 +236,36 @@ export const readSetups = () => setups;
  * Read each CLI's login folder again, except a CLI whose setup runs. A "done"
  * or "failed" result that the folder no longer matches (the user signed out
  * or in elsewhere) goes back to "idle", so the row shows the folder state.
- * A call while a read runs joins that read: each read can start the helper VM.
+ * Each read can start the helper VM, so calls never run reads side by side.
+ * A call while a read runs gets one more read after it, because the running
+ * read may have started before the change that the caller wants to see.
  */
 export function loadLoginFolders(): Promise<void> {
-  folderRead ??= Promise.all(
-    SETUP_CLIS.map(async (cli) => {
-      const before = stepChanges[cli];
-      const folder = await getLoginFolder(cli);
-      const { step } = setups[cli];
-      if (stepChanges[cli] !== before || ["waiting", "installing", "signing_in"].includes(step)) return;
-      const stale = (step === "done" && folder !== "signed_in") || (step === "failed" && folder === "signed_in");
-      setSetup(cli, stale ? { folder, step: "idle" } : { folder });
-    }),
-  ).then(
-    () => {
+  if (folderRead) {
+    readAgain = true;
+    return folderRead;
+  }
+  const read = async () => {
+    try {
+      do {
+        readAgain = false;
+        await Promise.all(SETUP_CLIS.map(readFolder));
+      } while (readAgain);
+    } finally {
       folderRead = null;
-    },
-    () => {
-      folderRead = null;
-    },
-  );
+    }
+  };
+  folderRead = read();
   return folderRead;
+}
+
+async function readFolder(cli: CliProvider): Promise<void> {
+  const before = stepChanges[cli];
+  const folder = await getLoginFolder(cli);
+  const { step } = setups[cli];
+  if (stepChanges[cli] !== before || RUNNING_STEPS.has(step)) return;
+  const stale = (step === "done" && folder !== "signed_in") || (step === "failed" && folder === "signed_in");
+  setSetup(cli, stale ? { folder, step: "idle" } : { folder });
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -285,7 +299,7 @@ async function setUpOne(cli: CliProvider): Promise<void> {
  */
 export async function setUpClis(clis: readonly CliProvider[]): Promise<void> {
   for (const cli of clis) {
-    if (queue.includes(cli) || ["waiting", "installing", "signing_in"].includes(setups[cli].step)) continue;
+    if (queue.includes(cli) || RUNNING_STEPS.has(setups[cli].step)) continue;
     queue.push(cli);
     setSetup(cli, { step: "waiting" });
   }

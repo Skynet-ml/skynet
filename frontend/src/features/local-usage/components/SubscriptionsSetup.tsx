@@ -9,6 +9,7 @@ import { CliLogo } from "@/shared/ui/cli-logo";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import {
+  RUNNING_STEPS,
   SETUP_CLIS,
   getFoundClis,
   loadLoginFolders,
@@ -18,8 +19,6 @@ import {
   subscribeSetups,
   type CliSetup,
 } from "../hooks/use-local-cli-usage";
-
-const RUNNING: ReadonlySet<CliSetup["step"]> = new Set(["waiting", "installing", "signing_in"]);
 
 const STEP_KEYS: Partial<Record<CliSetup["step"], MessageKey>> = {
   waiting: "localUsage.setup.step.waiting",
@@ -43,7 +42,7 @@ function statusKey(setup: CliSetup): MessageKey {
 
 /** The action a Settings row offers: add a CLI that is not in its folder, sign in a signed-out one, or try again. */
 function rowAction(setup: CliSetup): MessageKey | null {
-  if (RUNNING.has(setup.step) || setup.step === "done") return null;
+  if (RUNNING_STEPS.has(setup.step) || setup.step === "done") return null;
   if (setup.step === "failed" || setup.folder === "error") return "localUsage.setup.retry";
   if (setup.folder === "not_installed") return "localUsage.setup.add";
   if (setup.folder === "signed_out") return "localUsage.setup.signIn";
@@ -126,7 +125,7 @@ export function SubscriptionsSetup({ variant, onSkip }: { variant: "tour" | "set
   }, [variant]);
 
   const picked = checked ?? new Set<CliProvider>();
-  const busy = SETUP_CLIS.some((cli) => RUNNING.has(setups[cli].step));
+  const busy = SETUP_CLIS.some((cli) => RUNNING_STEPS.has(setups[cli].step));
   const toggle = (cli: CliProvider, on: boolean) => {
     const next = new Set(picked);
     if (on) next.add(cli);
@@ -150,7 +149,7 @@ export function SubscriptionsSetup({ variant, onSkip }: { variant: "tour" | "set
                       type="checkbox"
                       className="size-4 accent-primary"
                       checked={picked.has(cli)}
-                      disabled={RUNNING.has(setup.step)}
+                      disabled={RUNNING_STEPS.has(setup.step)}
                       onChange={(event) => toggle(cli, event.target.checked)}
                     />
                   )}

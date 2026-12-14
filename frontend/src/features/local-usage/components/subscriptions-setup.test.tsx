@@ -30,6 +30,8 @@ interface Backend {
   codes: string[];
   /** How many times the usage panel read `/local/cli-usage`. */
   usageReads: number;
+  /** While set, login-folder reads wait here, each answering with the state at its start. */
+  heldFolders: Array<() => void> | null;
 }
 
 interface Page {
@@ -64,6 +66,7 @@ async function withSetup(
     calls: [],
     codes: [],
     usageReads: 0,
+    heldFolders: null,
   };
   before?.(backend);
   const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
@@ -110,7 +113,12 @@ async function withSetup(
     }
     const [, cli, action] = /\/local\/cli-usage\/([a-z]+)\/(.+)$/.exec(url) ?? [];
     const id = cli as CliProvider;
-    if (action === "login-folder") return json({ status: backend.folders[id] });
+    if (action === "login-folder") {
+      const answer = json({ status: backend.folders[id] });
+      const held = backend.heldFolders;
+      if (held === null) return answer;
+      return new Promise<Response>((resolve) => held.push(() => void answer.then(resolve)));
+    }
     backend.calls.push(`${action} ${id}`);
     if (action === "install") {
       if (!backend.installWorks) return json({ status: "error" });
@@ -315,6 +323,33 @@ void describe("SubscriptionsSetup edge cases", () => {
       await click("localUsage.setup.sendCode");
       assert.match(container.innerHTML, /localUsage\.setup\.codeFailed/);
     });
+  });
+});
+
+void describe("loadLoginFolders", () => {
+  void it("reads again after a running read, so a sign-out during it shows", async () => {
+    await withSetup(
+      <SubscriptionsSetup variant="settings" />,
+      { claude: "signed_in" },
+      async ({ backend, statuses }) => {
+        const { act } = await import("react");
+        backend.heldFolders = [];
+        let first: Promise<void> = Promise.resolve();
+        await act(async () => {
+          first = loadLoginFolders();
+        });
+        backend.folders.claude = "signed_out";
+        const again = loadLoginFolders();
+        assert.equal(again, first, "a second call joins the running read");
+        const held = backend.heldFolders;
+        backend.heldFolders = null;
+        await act(async () => {
+          held.forEach((release) => release());
+          await again;
+        });
+        assert.equal(statuses()[0], "localUsage.setup.status.signed_out");
+      },
+    );
   });
 });
 
