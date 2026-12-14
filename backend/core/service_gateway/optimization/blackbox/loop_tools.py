@@ -30,6 +30,7 @@ from ....models.blackbox import (
     BLACKBOX_ENGINE_BEST_OF_N,
     BLACKBOX_ENGINE_GEPA,
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
+    BLACKBOX_HARNESS_ANTIGRAVITY_CLI,
     BLACKBOX_HARNESS_CUSTOM,
     BlackboxProposer,
 )
@@ -406,6 +407,8 @@ class FileProposer:
         self._lab = lab
         harness = options.proposer.harness
         effort = options.reasoning_effort
+        # A subscription harness calls the vendor with the box's login copy, so it needs no model route (SKY-1217).
+        subscription = harness == BLACKBOX_HARNESS_ANTIGRAVITY_CLI
         self._exports = [
             f"export {ENV_MODEL}={shlex.quote(str(options.model or ''))}",
             f'export {ENV_HARNESS_DIR}="$PWD/{lab}/{_HARNESS_DIR}"',
@@ -419,7 +422,7 @@ class FileProposer:
             spec = REGISTRY.get(harness)
             if spec is None:
                 raise ServiceError(f"The proposer harness '{harness}' is not a known harness.")
-            if options.budget_route is None or not options.gateway.api_key:
+            if not subscription and (options.budget_route is None or not options.gateway.api_key):
                 # The box gets ASCENT_MODEL_KEY only from the run's budget route, and a harness with no key fails
                 # each step after its box starts. A custom entry may call no model, so it still runs without one.
                 raise ServiceError(
@@ -442,7 +445,8 @@ class FileProposer:
         )
         # The scoped route key goes in the box's environment, not in the script: the step log keeps the script.
         # The model goes there too, so the box's model proxy sees it and refuses a request for another model.
-        protected = options.budget_route is not None and options.gateway.api_key
+        # A subscription box gets no key at all (SKY-1217).
+        protected = options.budget_route is not None and options.gateway.api_key and not subscription
         self._env = {ENV_API_KEY: options.gateway.api_key, ENV_MODEL: str(options.model or "")} if protected else None
         self._roots: list[str] | None = None
         # Each version's tree with the setup's output, so the next session from it gets that output back.

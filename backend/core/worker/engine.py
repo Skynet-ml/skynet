@@ -988,6 +988,13 @@ class BackgroundWorker:
                     image=sandbox_image,
                     provider=payload_dict.get("sandbox_provider"),
                     parent_hosts=(PACKAGE_REGISTRY_HOSTS if is_repo_payload(payload_dict) else ()),
+                    # Submit accepts a subscription only in local mode (SKY-1217).
+                    login_cli=(
+                        (payload_dict.get("proposer") or {}).get("subscription_cli")
+                        or payload_dict.get("task_subscription_cli")
+                    )
+                    if settings.local_mode
+                    else None,
                 )
                 checkpoint_tracker.update(sandbox_image=sandbox_image)
                 parent_payload = resolve_execution_credentials(

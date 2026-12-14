@@ -62,6 +62,8 @@ BLACKBOX_HARNESS_SWE_AGENT = "swe_agent"
 BLACKBOX_HARNESS_OPENHANDS = "openhands"
 BLACKBOX_HARNESS_OPENHANDS_SDK = "openhands_sdk"
 BLACKBOX_HARNESS_ANTIGRAVITY_SDK = "antigravity_sdk"
+# Runs the agy CLI of the user's own Antigravity subscription in a Mac app box, with no gateway key (SKY-1217).
+BLACKBOX_HARNESS_ANTIGRAVITY_CLI = "antigravity_cli"
 BLACKBOX_HARNESS_GROK_BUILD = "grok_build"
 BLACKBOX_HARNESS_DEERFLOW = "deerflow"
 BLACKBOX_HARNESS_CLINE = "cline"
@@ -89,6 +91,7 @@ BLACKBOX_HARNESSES = (
     BLACKBOX_HARNESS_OPENHANDS,
     BLACKBOX_HARNESS_OPENHANDS_SDK,
     BLACKBOX_HARNESS_QWEN_CODE,
+    BLACKBOX_HARNESS_ANTIGRAVITY_CLI,
     BLACKBOX_HARNESS_ANTIGRAVITY_SDK,
     BLACKBOX_HARNESS_FABRIC,
     BLACKBOX_HARNESS_TERMINUS,
@@ -745,6 +748,8 @@ class BlackboxProposer(BaseModel):
     ralph: bool = True
     host_cli: Literal["codex", "claude", "antigravity"] | None = None
     host_permission: Literal["workspace_only", "full_access"] = "workspace_only"
+    # The CLI subscription whose login the proposer box mounts (SKY-1217). It needs the antigravity_cli harness.
+    subscription_cli: Literal["antigravity"] | None = None
     # Input only: the serializer below writes the mark from ``model_fields_set``.
     host_cli_auto: bool = Field(
         default=False,
@@ -758,6 +763,29 @@ class BlackboxProposer(BaseModel):
     )
 
     _refuse_removed_cli = field_validator("host_cli", mode="before")(refuse_removed_cli)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _pair_subscription_harness(cls, data: Any) -> Any:
+        """Fill in the half of the Antigravity subscription pair that the client left out.
+
+        A subscription with no harness gets the antigravity_cli harness, and that
+        harness with no subscription gets the Antigravity subscription. A filled-in
+        harness counts as the client's choice, so a stored request keeps it.
+
+        Args:
+            data: The raw proposer before field validation.
+
+        Returns:
+            A copy with the missing half filled in, or the input unchanged.
+        """
+        if not isinstance(data, dict):
+            return data
+        if data.get("subscription_cli") and "harness" not in data:
+            return {**data, "harness": BLACKBOX_HARNESS_ANTIGRAVITY_CLI}
+        if data.get("harness") == BLACKBOX_HARNESS_ANTIGRAVITY_CLI and data.get("subscription_cli") is None:
+            return {**data, "subscription_cli": "antigravity"}
+        return data
 
     @model_validator(mode="wrap")
     @classmethod
@@ -784,8 +812,9 @@ class BlackboxProposer(BaseModel):
             The validated proposer instance.
 
         Raises:
-            ValueError: When the harness is unknown or retired, or a custom
-                harness has no run command.
+            ValueError: When the harness is unknown or retired, a custom
+                harness has no run command, or the subscription CLI does not
+                match the harness or comes with a host CLI.
         """
         if self.harness == BLACKBOX_HARNESS_CLAUDE_CODE:
             raise ValueError(CLAUDE_CODE_RETIRED)
@@ -795,6 +824,10 @@ class BlackboxProposer(BaseModel):
             )
         if self.harness == BLACKBOX_HARNESS_CUSTOM and not (self.run_command or "").strip():
             raise ValueError("A custom proposer harness needs a run_command.")
+        if (self.harness == BLACKBOX_HARNESS_ANTIGRAVITY_CLI) != (self.subscription_cli == "antigravity"):
+            raise ValueError("The antigravity_cli harness and an Antigravity subscription_cli go together.")
+        if self.subscription_cli is not None and self.host_cli is not None:
+            raise ValueError("A subscription proposer runs in a box, so it cannot also name a host_cli.")
         return self
 
     # No return annotation: with one, openapi.json would lose the model's own schema.
@@ -925,6 +958,10 @@ class BlackboxRunRequest(BaseModel):
     )
     proposer: BlackboxProposer = Field(default_factory=BlackboxProposer)
     task_model_settings: ModelConfig | None = Field(default=None, alias="task_model_config")
+    # A repository run's task model from a CLI subscription (SKY-1217): each candidate box mounts its login and the
+    # user's code calls the CLI. The request sends it as ``task_model_config.subscription_cli``; validation moves it
+    # here, so billing and model routing never see a model with no key.
+    task_subscription_cli: Literal["antigravity"] | None = None
     reflection_model_settings: ModelConfig = Field(alias="reflection_model_config")
     # More optimization models for ShinkaEvolve (alone or as an Auto lane),
     # which picks between all of them, the reflection model first, with a
@@ -1025,20 +1062,30 @@ class BlackboxRunRequest(BaseModel):
             The validated request instance.
 
         Raises:
-            ValueError: When a repository run sends a task model, or a local
+            ValueError: When a repository run sends a task model that is not a
+                CLI subscription, or a local
                 folder names a provider other than the local box provider
                 (``settings.local_sandbox_provider``); or when an iteration cap is
                 supplied outside a single ShinkaEvolve run; or when extra optimization models are sent
                 to a single run of another engine; or when a library dataset
-                comes with inline cases or a staged dataset.
+                comes with inline cases or a staged dataset; or when an
+                optimization model names a CLI subscription.
         """
         if self.source_dataset_id and (self.cases or self.staged_dataset_id):
             raise ValueError(ONE_DATASET)
+        if any(
+            config.subscription_cli is not None
+            for config in (self.reflection_model_settings, *self.extra_reflection_model_settings)
+        ):
+            raise ValueError("A CLI subscription runs only the proposer and the task model, not an optimization model.")
         if self.target.kind == BLACKBOX_TARGET_REPO:
             self._ensure_repo_run()
             local = self.target.repo is not None and self.target.repo.provider == LOCAL_REPO_PROVIDER
             if local and self.sandbox_provider not in (None, settings.local_sandbox_provider):
                 raise ValueError(LOCAL_FOLDER_ONLY_HERE)
+            if self.task_model_settings is not None and self.task_model_settings.subscription_cli is not None:
+                self.task_subscription_cli = self.task_model_settings.subscription_cli
+                self.task_model_settings = None
             if self.task_model_settings is not None:
                 raise ValueError("task_model_config does not apply to a repository run.")
         if self.budget.max_iterations is not None and (

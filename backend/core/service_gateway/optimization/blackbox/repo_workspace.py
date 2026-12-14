@@ -919,6 +919,7 @@ class RepoWorkspace:
         run_image: str | UserImage | None = None,
         metric_image: str | UserImage | None = None,
         metric_python: str | None = None,
+        candidate_login: bool = False,
     ) -> None:
         """Bind a snapshot to a runtime without opening anything yet.
 
@@ -949,6 +950,9 @@ class RepoWorkspace:
                 in the same form; ``None`` keeps ``spec.image``.
             metric_python: The trusted interpreter that ``ascent check --image
                 --role metric`` reported for ``metric_image``; ``None`` uses ``python3``.
+            candidate_login: Whether each candidate box mounts a private copy of
+                the run's CLI login, for a task model on a CLI subscription
+                (SKY-1217). The setup and metric boxes never do.
         """
         self._runtime = runtime
         self._spec = spec
@@ -971,6 +975,7 @@ class RepoWorkspace:
         self.user_run_image = self._run_user_image is not None
         self._metric_image = self._metric_user_image.reference if self._metric_user_image else spec.image
         self.metric_python = metric_python or "python3"
+        self._candidate_login = candidate_login
         self._secrets = dict(secrets)
         self._failure: BaseException | None = None
         self._setup_log = ""
@@ -1397,6 +1402,7 @@ class RepoWorkspace:
             vcpus=vcpus or self._spec.vcpus,
             services=self._spec.services if services else (),
             private=kind == "metric",
+            login=self._candidate_login and kind == "candidate",
             snapshot_id=None,
             snapshot_archive=None,
         )

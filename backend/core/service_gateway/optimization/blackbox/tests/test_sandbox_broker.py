@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import threading
+from collections.abc import Mapping
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -16,9 +18,13 @@ from core.billing.runtime import UsagePendingError
 from core.billing.signals import BudgetReached
 from core.billing.usage_tags import box_tag, current_tags, usage_scope
 from core.billing.vercel_usage import PACKAGE_REGISTRY_HOSTS, PROPOSER_REGISTRY_HOSTS
+from core.config import Settings
 from core.exceptions import InfrastructureInterruptionError, ServiceError
+from core.local.cli_login_folders import GUEST_HOME, VENDORS
+from core.sandbox.resources import HostMount
 from core.sandbox.snapshots import BuiltSnapshot, SnapshotCache
 
+from .. import sandbox_broker
 from ..remote_sandbox import RemoteSandboxRuntime, RemoteSandboxSession
 from ..repo_scorer import _STAGE_LAYOUT_SECONDS
 from ..sandbox import _CODEX_REQUIREMENTS_COMMAND, _CODEX_REQUIREMENTS_READBACK, CommandResult, SandboxSpec
@@ -38,7 +44,7 @@ class FakeSession:
         self.root_commands: list[str] = []
         self.readback = _CODEX_REQUIREMENTS_READBACK
 
-    def write_files(self, files: dict[str, str]) -> None:
+    def write_files(self, files: Mapping[str, str]) -> None:
         """Store guest files without writing on the host."""
         self.files.update(files)
 
@@ -615,3 +621,136 @@ def test_after_the_run_deadline_a_failed_snapshot_delete_runs_once_until_the_run
     with pytest.raises(RuntimeError):
         broker.close()
     assert calls == ["snap-1", "snap-1"]
+
+
+class _FakeCopies:
+    """Stand in for ``run_copy``: hand out one folder per box and record each delete."""
+
+    def __init__(self) -> None:
+        """Start with no copies."""
+        self.made: list[str] = []
+        self.deleted: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def __call__(self, cli: str, settings: Settings, *, lifetime_seconds: float = 0.0) -> Any:
+        """Yield the mount of a new copy and record its delete.
+
+        Args:
+            cli: The vendor CLI.
+            settings: Unused.
+            lifetime_seconds: The box lifetime.
+
+        Yields:
+            The copy's mount at the guest home.
+        """
+        folder = f"/copies/{cli}-{len(self.made)}-{int(lifetime_seconds)}"
+        self.made.append(folder)
+        try:
+            yield HostMount(folder, GUEST_HOME)
+        finally:
+            self.deleted.append(folder)
+
+
+@pytest.fixture
+def copies(monkeypatch: pytest.MonkeyPatch) -> _FakeCopies:
+    """Replace the login copy with a fake that touches no folder.
+
+    Args:
+        monkeypatch: Pytest's patch fixture.
+
+    Returns:
+        The fake, with its copies and deletes.
+    """
+    fake = _FakeCopies()
+    monkeypatch.setattr(sandbox_broker, "run_copy", fake)
+    return fake
+
+
+def test_a_login_box_gets_a_private_copy_the_login_hosts_and_home(copies: _FakeCopies) -> None:
+    """Mount a new copy for each login box, open the vendor hosts, and delete the copy when the box closes."""
+    runtime = FakeRuntime()
+    broker = SandboxBroker(runtime, image=IMAGE, max_lifetime_seconds=120)
+    broker.allow_guest_hosts(("pypi.org",))
+    broker.allow_login("antigravity", Settings())
+    first = broker.handle("open", _open_payload(login=True, allowed_hosts=["pypi.org"]))
+    broker.handle("open", {"request_id": "two", "spec": {"lifetime_seconds": 60, "login": True}})
+    spec = runtime.specs[0]
+    assert spec.mounts == (HostMount("/copies/antigravity-0-60", GUEST_HOME),)
+    assert set(spec.allowed_hosts) == {"pypi.org", *VENDORS["antigravity"].login_hosts}
+    assert spec.network_disabled is False
+    assert spec.env["HOME"] == GUEST_HOME
+    assert spec.env["PATH"].endswith(f":{GUEST_HOME}/.local/bin")
+    assert spec.env["PATH"].startswith("/usr/local/libexec/skynet-path-guard:")
+    assert runtime.specs[1].mounts == (HostMount("/copies/antigravity-1-60", GUEST_HOME),)
+    assert copies.deleted == []
+    broker.handle("close", first)
+    assert runtime.sessions[0].close_calls == 1
+    assert copies.deleted == ["/copies/antigravity-0-60"]
+    broker.close()
+    assert copies.deleted == ["/copies/antigravity-0-60", "/copies/antigravity-1-60"]
+
+
+def test_a_box_with_no_login_gets_no_mount_and_no_login_hosts(copies: _FakeCopies) -> None:
+    """Keep a box that does not ask for the login as it was, also when the run allows one."""
+    runtime = FakeRuntime()
+    broker = SandboxBroker(runtime, image=IMAGE, max_lifetime_seconds=120)
+    broker.allow_login("antigravity", Settings())
+    broker.handle("open", _open_payload())
+    broker.parent_runtime(()).open(SandboxSpec(lifetime_seconds=60, operation_key="metric", private=True))
+    for spec in runtime.specs:
+        assert spec.mounts == ()
+        assert spec.allowed_hosts == ()
+        assert spec.network_disabled is True
+        assert "HOME" not in spec.env
+    assert copies.made == []
+
+
+def test_a_login_box_is_refused_when_the_run_allows_no_login(copies: _FakeCopies) -> None:
+    """Refuse a guest's or the parent's login box before anything opens, and refuse a flag that is not a bool."""
+    runtime = FakeRuntime()
+    broker = SandboxBroker(runtime, image=IMAGE, max_lifetime_seconds=120)
+    with pytest.raises(ServiceError, match="CLI login"):
+        broker.handle("open", _open_payload(login=True))
+    with pytest.raises(ServiceError, match="CLI login"):
+        broker.parent_runtime(()).open(SandboxSpec(lifetime_seconds=60, operation_key="k", login=True))
+    broker.allow_login("antigravity", Settings())
+    with pytest.raises(ServiceError, match="true or false"):
+        broker.handle("open", _open_payload(login="yes"))
+    assert runtime.specs == []
+    assert copies.made == []
+
+
+def test_a_parent_candidate_box_mounts_the_login_and_a_failed_open_deletes_the_copy(copies: _FakeCopies) -> None:
+    """Give a parent box that asks for the login its copy, and delete the copy when the box does not open."""
+    runtime = FakeRuntime()
+    broker = SandboxBroker(runtime, image=IMAGE, max_lifetime_seconds=120)
+    broker.allow_login("antigravity", Settings())
+    parent = broker.parent_runtime(())
+    box = parent.open(SandboxSpec(lifetime_seconds=60, operation_key="candidate", login=True))
+    assert runtime.specs[0].mounts == (HostMount("/copies/antigravity-0-60", GUEST_HOME),)
+    assert set(runtime.specs[0].allowed_hosts) == set(VENDORS["antigravity"].login_hosts)
+    box.close()
+    assert copies.deleted == ["/copies/antigravity-0-60"]
+
+    def refuse(spec: SandboxSpec) -> FakeSession:
+        raise ServiceError("no box")
+
+    runtime.open = refuse  # type: ignore[method-assign]
+    with pytest.raises(ServiceError, match="no box"):
+        parent.open(SandboxSpec(lifetime_seconds=60, operation_key="candidate-2", login=True))
+    assert copies.deleted == ["/copies/antigravity-0-60", "/copies/antigravity-1-60"]
+
+
+def test_the_remote_runtime_sends_the_login_flag() -> None:
+    """Send the box's login flag to the broker, which alone resolves it."""
+    sent: list[dict[str, Any]] = []
+    runtime = RemoteSandboxRuntime.__new__(RemoteSandboxRuntime)
+
+    def request(action: str, payload: Mapping[str, Any], **_: Any) -> dict[str, Any]:
+        sent.append(dict(payload))
+        return {"sandbox_id": "box"}
+
+    runtime._request = request  # type: ignore[method-assign]
+    runtime.open(SandboxSpec(lifetime_seconds=60, login=True))
+    runtime.open(SandboxSpec(lifetime_seconds=60))
+    assert [payload["spec"]["login"] for payload in sent] == [True, False]
