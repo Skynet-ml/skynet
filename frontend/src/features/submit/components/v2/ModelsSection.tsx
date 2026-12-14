@@ -137,6 +137,8 @@ export function ModelsSection({
     state.optimizer;
   const resolved = resolveOptimizer(choice);
   const nativeProposer = usesNativeProposer(choice);
+  // With `titled`, the section's own title is the h4, so this heading nests one level below it.
+  const ProposerHeading = titled ? "h5" : "h4";
   const extraModels = takesExtraModels(choice);
   const showShinka = resolved === "shinka_evolve" || resolved === "auto";
   const taskLabel = t("submit.v2.optimizer.models.task.label");
@@ -324,9 +326,9 @@ export function ModelsSection({
 
       {nativeProposer && (
         <section aria-labelledby="v2-proposer-title" className="space-y-2">
-          <h4 id="v2-proposer-title" className="text-sm font-medium">
+          <ProposerHeading id="v2-proposer-title" className="text-sm font-medium">
             {t("submit.v2.optimizer.proposer.title")}
-          </h4>
+          </ProposerHeading>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field
               label={t("submit.v2.optimizer.proposer.harness")}

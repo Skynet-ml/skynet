@@ -95,7 +95,7 @@ void describe("harnessPick", () => {
   });
 });
 
-function renderSection(choice: OptimizerChoice): string {
+function renderSection(choice: OptimizerChoice, titled = false): string {
   setClientLocale("en");
   (globalThis as { __modelsWizard?: unknown }).__modelsWizard = {
     state: initialWizardV2State(),
@@ -107,7 +107,7 @@ function renderSection(choice: OptimizerChoice): string {
   };
   return renderToStaticMarkup(
     <TooltipProvider>
-      <ModelsSection choice={choice} />
+      <ModelsSection choice={choice} titled={titled} />
     </TooltipProvider>,
   );
 }
@@ -124,6 +124,14 @@ void describe("ModelsSection", () => {
     // The harness picker is a combobox with its own aria-expanded; no other control folds the section.
     assert.doesNotMatch(html, /<button(?![^>]*role="combobox")[^>]*aria-expanded/);
     assert.doesNotMatch(html, /\binert\b/);
+  });
+
+  void it("nests the coding agent heading under the section's own title", () => {
+    const html = renderSection("gepa", true);
+    assert.match(
+      html,
+      /<h5 id="v2-proposer-title"[^>]*>submit\.v2\.optimizer\.proposer\.title<\/h5>/,
+    );
   });
 
   void it("does not call the task model optional (SKY-1205)", () => {
