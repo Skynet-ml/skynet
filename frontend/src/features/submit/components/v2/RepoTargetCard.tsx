@@ -99,7 +99,8 @@ function SearchPick({
   const shown = q ? options.filter((o) => o.search.toLowerCase().includes(q)) : options;
 
   const choose = (next: string) => {
-    onPick(next);
+    // Picking the current value again keeps it as it is (a branch pick clears the commit).
+    if (next !== value) onPick(next);
     setOpen(false);
   };
 
@@ -116,7 +117,12 @@ function SearchPick({
         setOpen(next);
         if (next) {
           setQuery("");
-          setActive(Math.max(0, options.findIndex((o) => o.value === value)));
+          setActive(
+            Math.max(
+              0,
+              options.findIndex((o) => o.value === value),
+            ),
+          );
         }
       }}
       modal
@@ -125,6 +131,8 @@ function SearchPick({
         <button
           type="button"
           id={id}
+          // The label alone would hide the chosen value from a screen reader.
+          aria-labelledby={`${id}-label ${id}`}
           dir="ltr"
           className={cn(selectTriggerClass, TOUCH_FIELD, "w-full", className)}
         >
@@ -163,7 +171,8 @@ function SearchPick({
             }}
             onKeyDown={(e) => {
               // The Enter that confirms IME input (Japanese, Chinese, Korean) is not a pick.
-              if (e.nativeEvent.isComposing) return;
+              // Safari sends it with isComposing false and keyCode 229.
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setActive((i) => Math.min(i + 1, shown.length - 1));
@@ -929,7 +938,9 @@ export function RepoTargetCard({
                         )}
                       </div>
                       <div className="flex flex-col gap-1.5">
-                        <Label id="v2-repo-commit-label" htmlFor="v2-repo-commit">{t("submit.v2.repo.commit_label")}</Label>
+                        <Label id="v2-repo-commit-label" htmlFor="v2-repo-commit">
+                          {t("submit.v2.repo.commit_label")}
+                        </Label>
                         <SearchPick
                           id="v2-repo-commit"
                           value={repo.commit}

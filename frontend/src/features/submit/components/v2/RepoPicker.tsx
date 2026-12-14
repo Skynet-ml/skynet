@@ -299,7 +299,11 @@ export function RepoPicker({
                       : "border-border bg-background hover:border-[#C8A882] hover:bg-muted/30",
                   )}
                 >
-                  <HostMark host={host} size={16} className="size-4 shrink-0 text-muted-foreground" />
+                  <HostMark
+                    host={host}
+                    size={16}
+                    className="size-4 shrink-0 text-muted-foreground"
+                  />
                   <span
                     className="min-w-0 flex-1 truncate text-start font-mono text-sm font-semibold"
                     dir="ltr"

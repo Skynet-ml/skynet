@@ -250,6 +250,13 @@ void test("arrow keys move through the branch picker, and Enter picks the marked
       ),
     );
     assert.deepEqual(sent, []);
+    // Safari sends that Enter with isComposing false and keyCode 229.
+    await React.act(async () =>
+      search!.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true }),
+      ),
+    );
+    assert.deepEqual(sent, []);
     await React.act(async () => key(search!, "Enter"));
     assert.deepEqual(sent, [{ ...repo, branch: "dev", commit: "" }]);
 
@@ -294,6 +301,35 @@ void test("opening the branch picker scrolls the marked row into view", async ()
   }
 });
 
+void test("picking the current branch again keeps the chosen commit", async () => {
+  const plain = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).includes("/branches?")
+      ? new Response(JSON.stringify({ default_branch: "main", branches: ["main", "dev"] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      : plain(input)) as typeof fetch;
+  const sent: RepoDraft[] = [];
+  const { container, unmount } = await mount({ ...repo, branch: "main", commit: "abc1234" }, (next) =>
+    sent.push(next),
+  );
+  try {
+    const trigger = container.querySelector<HTMLButtonElement>("#v2-repo-branch");
+    assert.ok(trigger, "no picker #v2-repo-branch");
+    await React.act(async () => trigger.click());
+    const search = document.querySelector<HTMLInputElement>('[aria-controls="v2-repo-branch-list"]');
+    assert.ok(search, "the picker has no search box");
+    await React.act(async () =>
+      search.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+    );
+    assert.deepEqual(sent, []);
+  } finally {
+    await unmount();
+    globalThis.fetch = plain;
+  }
+});
+
 void test("the branch picker's popup and list carry the field label as their name", async () => {
   const plain = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL) =>
@@ -308,6 +344,8 @@ void test("the branch picker's popup and list carry the field label as their nam
     const trigger = container.querySelector<HTMLButtonElement>("#v2-repo-branch");
     assert.ok(trigger, "no picker #v2-repo-branch");
     assert.equal(trigger.getAttribute("aria-haspopup"), "dialog");
+    // The name reads the label, then the chosen value on the button.
+    assert.equal(trigger.getAttribute("aria-labelledby"), "v2-repo-branch-label v2-repo-branch");
     assert.ok(container.querySelector("#v2-repo-branch-label"), "no field label id");
     await React.act(async () => trigger.click());
     assert.equal(document.querySelector('[role="dialog"]')?.getAttribute("aria-labelledby"), "v2-repo-branch-label");
