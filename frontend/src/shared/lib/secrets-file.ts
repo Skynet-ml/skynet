@@ -10,18 +10,40 @@ import { readFileSync } from "node:fs";
  * so they keep the env vars.
  */
 
-/** Read the JSON object of strings in ``file``, or return no values when no file is named. */
+/**
+ * Read the string values of the JSON object in ``file``.
+ *
+ * A missing, unreadable or damaged file gives no values, and a value that is not
+ * a string is skipped, so the env vars still apply. This module loads with
+ * auth.ts, and a throw here would stop every page, sign-in included.
+ */
 export function readSecretsFile(file: string | undefined): Record<string, string> {
   if (!file) return {};
-  const data: unknown = JSON.parse(readFileSync(file, "utf8"));
-  if (!data || typeof data !== "object" || Array.isArray(data) || !Object.values(data).every((v) => typeof v === "string")) {
-    throw new Error(`APP_SECRETS_FILE ${file} is not a JSON object of strings`);
+  let data: unknown;
+  try {
+    data = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    console.error(`APP_SECRETS_FILE ${file} cannot be read as JSON: ${String(error)}`);
+    return {};
   }
-  return data as Record<string, string>;
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    console.error(`APP_SECRETS_FILE ${file} is not a JSON object`);
+    return {};
+  }
+  return Object.fromEntries(
+    Object.entries(data).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+  );
+}
+
+/** Pick the shared backend secret: the file, then the env, for BACKEND_AUTH_SECRET and then AUTH_SECRET. */
+export function pickBackendAuthSecret(
+  file: Record<string, string>,
+  env: Record<string, string | undefined>,
+): string | undefined {
+  return file.BACKEND_AUTH_SECRET ?? env.BACKEND_AUTH_SECRET ?? file.AUTH_SECRET ?? env.AUTH_SECRET;
 }
 
 export const fileSecrets = readSecretsFile(process.env.APP_SECRETS_FILE);
 
 /** The shared secret for backend bearer tokens and the internal /auth calls, or undefined when none is set. */
-export const backendAuthSecret =
-  fileSecrets.BACKEND_AUTH_SECRET ?? process.env.BACKEND_AUTH_SECRET ?? fileSecrets.AUTH_SECRET ?? process.env.AUTH_SECRET;
+export const backendAuthSecret = pickBackendAuthSecret(fileSecrets, process.env);
