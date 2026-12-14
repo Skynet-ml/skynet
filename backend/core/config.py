@@ -13,11 +13,12 @@ import subprocess
 from collections.abc import Mapping
 from functools import cached_property, lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic.fields import FieldInfo
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from .local.vault_key import load_or_create_vault_key
 
@@ -162,6 +163,65 @@ def _csv_lower_set(raw: str) -> frozenset[str]:
     return frozenset(s.strip().lower() for s in raw.split(",") if s.strip())
 
 
+# The Mac app passes its secrets in a 0600 file and puts only the file's path in
+# the environment. Any process of the same user can read another process's
+# environment through KERN_PROCARGS2, and no sandbox profile blocks that (SKY-1182).
+SECRETS_FILE_ENV = "APP_SECRETS_FILE"
+# The settings that the file may set. The Mac app's file also holds the web
+# app's AUTH_SECRET, which the backend does not read.
+SECRETS_FILE_KEYS = ("REMOTE_DB_URL", "BACKEND_AUTH_SECRET")
+
+
+def read_secrets_file(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Read the JSON secrets file that ``APP_SECRETS_FILE`` names.
+
+    The values stay in the returned mapping. They are never copied into
+    ``os.environ``, so the backend's child processes do not get them in their
+    own environment.
+
+    Args:
+        environ: Mapping to read instead of ``os.environ``.
+
+    Returns:
+        The file's names and values, or an empty mapping when the variable is unset.
+
+    Raises:
+        ValueError: The file is not a JSON object of string values.
+    """
+    path = app_env(SECRETS_FILE_ENV, environ=environ)
+    if not path:
+        return {}
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not all(isinstance(value, str) for value in data.values()):
+        raise ValueError(f"{SECRETS_FILE_ENV} {path} is not a JSON object of strings")
+    return data
+
+
+class _SecretsFileSource(PydanticBaseSettingsSource):
+    """Settings source for the secrets in the ``APP_SECRETS_FILE`` file."""
+
+    def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
+        """Satisfy the abstract method; ``__call__`` reads the whole file at once.
+
+        Args:
+            field: The field.
+            field_name: The field's name.
+
+        Returns:
+            No value for any single field.
+        """
+        return None, field_name, False
+
+    def __call__(self) -> dict[str, Any]:
+        """Return the file's values of the settings in ``SECRETS_FILE_KEYS``.
+
+        Returns:
+            Field names mapped to their values.
+        """
+        values = read_secrets_file()
+        return {name.lower(): values[name] for name in SECRETS_FILE_KEYS if values.get(name)}
+
+
 class Settings(BaseSettings):
     """Application configuration loaded from environment variables.
 
@@ -176,6 +236,29 @@ class Settings(BaseSettings):
         extra="ignore",
         populate_by_name=True,
     )
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Put the ``APP_SECRETS_FILE`` file after the init values and before the environment.
+
+        Args:
+            settings_cls: The settings class.
+            init_settings: Values passed to the constructor.
+            env_settings: The environment.
+            dotenv_settings: The ``.env`` file.
+            file_secret_settings: The pydantic secrets folder.
+
+        Returns:
+            The sources, first one wins.
+        """
+        return (init_settings, _SecretsFileSource(settings_cls), env_settings, dotenv_settings, file_secret_settings)
 
     remote_db_url: SecretStr | None = Field(default=None, description="PostgreSQL connection string for remote storage")
 

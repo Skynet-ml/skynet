@@ -7,14 +7,25 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
-from core.config import Settings, app_env, legacy_env_name, with_legacy_env
+from core.config import Settings, app_env, legacy_env_name, read_secrets_file, with_legacy_env
+
+_BACKEND_DIR = Path(__file__).resolve().parents[2]
 
 _SETTINGS_ENV_VARS = (
     "REMOTE_DB_URL",
+    "BACKEND_AUTH_SECRET",
+    "APP_SECRETS_FILE",
+    "SKYNET_SECRETS_FILE",
     "OPENAI_API_KEY",
     "WORKER_CONCURRENCY",
     "WORKER_POLL_INTERVAL",
@@ -937,3 +948,114 @@ def test_storage_quota_has_one_default(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.user_storage_quota_bytes == 500 * 1024 * 1024
     assert "pro_storage_quota_bytes" not in Settings.model_fields
     assert "stripe_price_pro_monthly" not in Settings.model_fields
+
+
+def _write_secrets(path: Path, values: dict[str, str]) -> Path:
+    """Write a secrets file as the Mac app does: JSON with mode 0600.
+
+    Args:
+        path: The file to write.
+        values: The secret names and values.
+
+    Returns:
+        The file.
+    """
+    path.write_text(json.dumps(values), encoding="utf-8")
+    path.chmod(0o600)
+    return path
+
+
+def test_settings_read_the_secrets_file_and_not_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read the database URL and the backend secret from the file, and leave os.environ without them (SKY-1182).
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Pytest monkeypatch.
+    """
+    file = _write_secrets(
+        tmp_path / "stack-secrets.json",
+        {"REMOTE_DB_URL": "postgresql://u:file@/db", "BACKEND_AUTH_SECRET": "b" * 64, "AUTH_SECRET": "a" * 64},
+    )
+    monkeypatch.setenv("APP_SECRETS_FILE", str(file))
+    monkeypatch.setenv("REMOTE_DB_URL", "postgresql://u:env@/db")
+    settings = Settings(_env_file=None)
+    assert settings.remote_db_url is not None
+    assert settings.remote_db_url.get_secret_value() == "postgresql://u:file@/db"
+    assert settings.backend_auth_secret is not None
+    assert settings.backend_auth_secret.get_secret_value() == "b" * 64
+    assert "BACKEND_AUTH_SECRET" not in os.environ
+    assert os.environ["REMOTE_DB_URL"] == "postgresql://u:env@/db"
+
+
+def test_settings_keep_the_environment_without_a_secrets_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read the secrets from the environment when no file is named, as the hosted services do.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setenv("BACKEND_AUTH_SECRET", "e" * 64)
+    assert read_secrets_file() == {}
+    settings = Settings(_env_file=None)
+    assert settings.backend_auth_secret is not None
+    assert settings.backend_auth_secret.get_secret_value() == "e" * 64
+
+
+@pytest.mark.parametrize("content", ["[]", '{"BACKEND_AUTH_SECRET": 1}', "not json"])
+def test_a_damaged_secrets_file_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str) -> None:
+    """Refuse a secrets file that is not a JSON object of strings.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Pytest monkeypatch.
+        content: The file's text.
+    """
+    file = tmp_path / "stack-secrets.json"
+    file.write_text(content, encoding="utf-8")
+    monkeypatch.setenv("APP_SECRETS_FILE", str(file))
+    with pytest.raises(ValueError):
+        read_secrets_file()
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("ps"), reason="needs macOS ps -E (KERN_PROCARGS2)")
+def test_a_backend_process_shows_no_secret_in_its_environment(tmp_path: Path) -> None:
+    """Start a process as the Mac app starts the backend, and read its environment as another process can.
+
+    ``ps -E`` reads ``KERN_PROCARGS2``, which no sandbox profile blocks. The
+    process shows the file's path, so the probe sees its environment, but no
+    secret value, although the process has loaded the secrets.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+    """
+    secret = "probe" + "c" * 59
+    db_url = "postgresql://skynet:probe-db-password@/skynet"
+    file = _write_secrets(tmp_path / "stack-secrets.json", {"REMOTE_DB_URL": db_url, "BACKEND_AUTH_SECRET": secret})
+    # The child prints a digest, so the secret is in neither its argv nor its environment.
+    code = (
+        "import hashlib, sys; from core.config import settings; "
+        "print(hashlib.sha256(settings.backend_auth_secret.get_secret_value().encode()).hexdigest(), flush=True); "
+        "sys.stdin.read()"
+    )
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "APP_SECRETS_FILE": str(file)}
+    child = subprocess.Popen(
+        [sys.executable, "-c", code],
+        cwd=_BACKEND_DIR,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert child.stdout is not None
+        assert child.stdout.readline().strip() == hashlib.sha256(secret.encode()).hexdigest()
+        seen = subprocess.run(
+            ["ps", "-E", "-ww", "-p", str(child.pid), "-o", "command="], capture_output=True, text=True, check=True
+        ).stdout
+    finally:
+        child.kill()
+        child.wait()
+    assert f"APP_SECRETS_FILE={file}" in seen
+    assert secret not in seen
+    assert "probe-db-password" not in seen

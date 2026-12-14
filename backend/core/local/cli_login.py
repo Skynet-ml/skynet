@@ -15,9 +15,14 @@ Sign-out runs ``claude auth logout``, ``codex logout``, or the ACP ``logout``
 method of ``agy acp`` (agy advertises it as ``agentCapabilities.auth.logout``).
 
 When the Mac app runs its boxes as Apple container VMs and the CLI is
-installed in its own login folder, sign-in and sign-out run in a helper VM on
-that folder instead, and never touch the host CLI's login
-(``cli_login_folders``, SKY-1215).
+installed in its own login folder ("helper VM mode"), ``cli_login_folders``
+does the work instead, and never touches the host CLI's login (SKY-1215).
+Sign-in runs ``claude setup-token``, ``codex login --device-auth`` or ``agy
+login --no-browser`` in a helper VM on that folder. Nothing opens a browser on
+the host: the app opens the returned URL. Sign-out runs no command for Claude
+Code: the host deletes its token files, and the token stays valid at Anthropic
+until the user revokes it there. Codex and Antigravity sign out in a helper VM.
+In each case a check after the sign-out decides the result.
 """
 
 from __future__ import annotations
@@ -188,13 +193,16 @@ def _started(state: dict[str, Any]) -> dict[str, Any]:
 def start_cli_login(cli: CliProvider, settings: Settings, *, url_wait: float = _URL_WAIT_SECONDS) -> dict[str, Any]:
     """Start the CLI's sign-in, or return the one that already runs.
 
+    In host mode, the host CLI opens the browser. In helper VM mode, nothing
+    opens a browser on the host, and the app must open the returned ``url``.
+
     Args:
         cli: The CLI to sign in.
-        settings: Settings with the ``*_bin`` overrides.
+        settings: Settings with the ``*_bin`` overrides, the sandbox provider and the state folder.
         url_wait: How long to wait for the CLI to print its URL.
 
     Returns:
-        ``{status, url, seconds_left}``. ``status`` is ``started``, or
+        In host mode, ``{status, url, seconds_left}``. ``status`` is ``started``, or
         ``error`` when the CLI did not start, or exited before it printed
         a sign-in page, whatever its exit code. agy that answers
         ``authenticate`` with a result is ``started`` even when it exited,
@@ -204,7 +212,7 @@ def start_cli_login(cli: CliProvider, settings: Settings, *, url_wait: float = _
         A second call while the first sign-in runs gets that sign-in's time
         left, so the app never waits past the real stop. A sign-in that agy
         refused does not run: the next call starts a new one. In helper VM
-        mode the answer also has ``user_code``; see ``cli_login_folders.start_login``.
+        mode, the answer of ``cli_login_folders.start_login``, which also has ``user_code``.
     """
     if cli_login_folders.uses_login_folder(cli, settings):
         return cli_login_folders.start_login(cli, settings, url_wait=url_wait)
@@ -319,10 +327,14 @@ def sign_out_cli(cli: CliProvider, settings: Settings) -> dict[str, str]:
 
     Args:
         cli: The CLI to sign out.
-        settings: Settings with the ``*_bin`` overrides.
+        settings: Settings with the ``*_bin`` overrides, the sandbox provider and the state folder.
 
     Returns:
-        ``{status}``: ``signed_out`` when the CLI confirms it, else ``error``.
+        ``{status}``: ``signed_out`` or ``error``. In host mode, ``signed_out``
+        when the CLI's sign-out command confirms it. In helper VM mode, the
+        answer of ``cli_login_folders.sign_out``: for Claude Code, ``signed_out``
+        when the token file is gone; for Codex and Antigravity, when a status
+        check in a separate helper VM finds no login.
     """
     if cli_login_folders.uses_login_folder(cli, settings):
         return cli_login_folders.sign_out(cli, settings)

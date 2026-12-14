@@ -14,10 +14,21 @@ Pi owns the loop; this module keeps the program's contract:
   ``tool_start`` / ``tool_end`` events and wizard writes are unchanged.
 * **Reply.** A ``submit`` the guard accepts ends the turn. A refusal is the
   tool result, as before. A ``submit`` beside another tool call is refused.
-  At the loop budget the next call forces ``submit`` with the guard off.
-  A program with several outputs whose turn ends in plain text gets one
-  more forced ``submit`` call, as ``dspy.ReActV2`` made, so every output
-  field is filled.
+  At the loop budget the next call asks for ``submit`` in a message and
+  turns the guard off. It does not force a named tool: Opus 5.5, Sonnet 5.5
+  and Fable 5.x reject a forced named tool (SKY-1165). Pi gets only the
+  ``submit`` calls of that reply, so a reply there with no ``submit`` ends
+  the turn in plain text. On the text route that plain text is the text
+  outside the protocol sections: free text before the first header and the
+  ``next_thought`` section. A program with several outputs whose turn ends in
+  plain text gets one more ``submit`` call, as ``dspy.ReActV2`` made, so
+  every output field is filled. A turn that reaches the step limit with no
+  text also gets one more ``submit`` call, so it has a reply. So does a turn
+  whose reply at the limit called another tool: its text is a plan, and it
+  stays the reply only when that ``submit`` call fails. Both routes make
+  that call.
+* **Call count.** Every model call ends with a line that tells the model
+  which call of the turn it is. The line is not part of the history.
 * **Steering.** A waiting steer joins the prompt as a user message before
   the next model call, from the second call on.
 * **Models without native tool calls.** Such a model answers in DSPy's
@@ -79,6 +90,13 @@ _SLICE_ABOVE = 1000
 _SLICE_CHARS = 200
 _MAX_SLICES = 8
 _SLICE_GAP_SECONDS = ARGS_PATCH_INTERVAL * 1.5
+# The count line tells the model how many calls are left, so it submits an
+# honest partial answer in time instead of at a forced call (SKY-1165).
+_CALL_COUNT = "Model call {call} of {calls} in this turn. The last call must be `submit`."
+_STEP_LIMIT = "The step limit is reached. Call `submit` now with your answer."
+# A forced submit before the step limit (a program with several outputs that
+# ended in plain text) must not claim the limit is reached (SKY-1165).
+_SUBMIT_NOW = "Call `submit` now with your answer."
 
 
 @dataclass
@@ -189,6 +207,30 @@ def _wire_call(index: int, call: Any) -> dict[str, Any]:
     }
 
 
+def _plain_text(text: str) -> str:
+    """Return the text of a text-protocol reply outside its protocol sections.
+
+    That is free text before the first field header and the
+    ``next_thought`` section. The step signature has no ``next_thought``
+    field, so a model may write either one, or none.
+
+    Args:
+        text: The raw reply.
+
+    Returns:
+        The parts without the whitespace around them, joined by a blank
+        line, or an empty string.
+    """
+    headers = list(_FIELD_HEADER.finditer(text))
+    parts = [text[: headers[0].start()] if headers else text]
+    ends = [header.start() for header in headers[1:]] + [len(text)]
+    # With no header, ``ends`` still holds the text end and the loop is empty.
+    for header, end in zip(headers, ends, strict=False):
+        if header.group(1) == "next_thought":
+            parts.append(text[header.end() : end])
+    return "\n\n".join(part.strip() for part in parts if part.strip())
+
+
 def output_chunk(output: Any) -> str:
     """Turn a whole LM output (a cache hit streams nothing) into one stream chunk.
 
@@ -238,7 +280,11 @@ def _delta_chunk(delta: dict[str, Any], finish_reason: str | None = None) -> str
 
 
 _THOUGHT_MARKER = "[[ ## next_thought ## ]]"
+# DSPy reads a field header only at the start of a line.
+_FIELD_HEADER = re.compile(r"^[ \t]*\[\[ ## (\w+) ## \]\]", re.MULTILINE)
 _CALLS_MARKER = "[[ ## tool_calls ## ]]"
+_LOOSE_CALLS_MARKER = re.compile(r"\[\[\s*#+\s*tool_calls")
+_LOOSE_MARKER = re.compile(r"\[\[\s*#")
 # Only a call whose name comes before its arguments can stream: its name
 # opens the call in Pi.
 _CALL_HEAD = re.compile(r'"name"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"args"\s*:\s*(?=\{)')
@@ -263,15 +309,21 @@ class _LiveTextReply:
     object from the growing text and hands them on as they come.
     """
 
-    def __init__(self, call_id: Callable[[int], str], keep: Callable[[str], bool]) -> None:
+    def __init__(
+        self, call_id: Callable[[int], str], keep: Callable[[str], bool], *, hold_thought: bool = False
+    ) -> None:
         """Start reading one reply.
 
         Args:
             call_id: Gives the id of the call at each index.
             keep: Tells whether a call with this name goes to Pi.
+            hold_thought: Keep the thought in :attr:`held` until a call
+                goes to Pi, instead of sending it as it arrives.
         """
         self._call_id = call_id
         self._keep = keep
+        self._hold = hold_thought
+        self.held = ""
         self._text = ""
         self._thought: int | None = None
         self._thought_done = False
@@ -293,6 +345,13 @@ class _LiveTextReply:
         """
         self._text += piece
         deltas = self._thought_deltas()
+        if self._hold:
+            # At the step limit a reply with no submit ends the turn with
+            # its thought as plain text (the fallback reply if a forced
+            # submit fails), so the thought must not also show as thinking
+            # (SKY-1165).
+            self.held += "".join(delta["reasoning_content"] for delta in deltas)
+            deltas = []
         if self._scan is None and (at := self._text.find(_CALLS_MARKER)) >= 0:
             self._scan = at + len(_CALLS_MARKER)
         while self._scan is not None and self._step(deltas):
@@ -361,6 +420,9 @@ class _LiveTextReply:
             self.calls.append(open_call)
             self._scan = head.end()
             if open_call.sent:
+                if self.held:
+                    deltas.append({"reasoning_content": self.held})
+                    self.held = ""
                 index = sum(call.sent for call in self.calls) - 1
                 start = {"index": index, "id": self._call_id(index), "type": "function"}
                 deltas.append({"tool_calls": [{**start, "function": {"name": name, "arguments": ""}}]})
@@ -475,6 +537,35 @@ async def _paced(chunk_json: str, names: dict[int, str], budget: _PaceBudget) ->
         yield json.dumps(piece)
 
 
+def _submit_only(chunk_json: str, names: dict[int, str]) -> str:
+    """Drop the tool calls other than ``submit`` from one native stream chunk.
+
+    Pi runs every call it gets, and no model call follows the step limit, so
+    another call there would run past the budget and end the turn with no
+    reply. A reply with no ``submit`` ends in plain text instead, and the
+    caller makes one forced ``submit`` call (SKY-1165).
+
+    Args:
+        chunk_json: One OpenAI stream chunk as JSON.
+        names: The tool name of each call index seen so far in this stream.
+
+    Returns:
+        The chunk as JSON, without those calls.
+    """
+    chunk = json.loads(chunk_json)
+    for choice in chunk.get("choices") or []:
+        delta = choice.get("delta") or {}
+        if delta.get("tool_calls"):
+            kept = [call for call in delta["tool_calls"] if names.get(call.get("index") or 0) == SUBMIT_TOOL]
+            if kept:
+                delta["tool_calls"] = kept
+            else:
+                del delta["tool_calls"]
+        if choice.get("finish_reason") == "tool_calls" and SUBMIT_TOOL not in names.values():
+            choice["finish_reason"] = "stop"
+    return json.dumps(chunk)
+
+
 def stop_chunk() -> str:
     """Return a chunk that ends Pi's run with no output.
 
@@ -537,6 +628,10 @@ class ReactOnPi:
         self._calls = 0
         self._forcing = False
         self._last_tools: list[str] = []
+        # Set when the reply at the step limit called a tool other than
+        # submit: its text is a plan, not an answer, so the turn gets the
+        # forced submit (SKY-1165).
+        self.dropped_call = False
         self._tail: list[dict[str, Any]] = []
         self._lock = asyncio.Lock()
         self.reply: str | None = None
@@ -652,7 +747,9 @@ class ReactOnPi:
 
         Returns:
             The chat messages for the model, with prompt-cache breakpoints on
-            a route that takes them.
+            a route that takes them. The last message carries the call count
+            and, on a forced call, the request to submit. Only a call past
+            ``max_iters`` says that the step limit is reached.
         """
         messages = list(self._prefix)
         steers = iter(self._steers)
@@ -663,21 +760,37 @@ class ReactOnPi:
                 pending = next(steers, None)
             if message is not None:
                 messages.append(message)
+        calls = self._react.max_iters + 1
+        # A forced submit after the limit call is past the budget; the count
+        # stops at the limit so the line never says "call 7 of 6".
+        note = _CALL_COUNT.format(call=min(self._calls, calls), calls=calls)
+        if self._forcing:
+            note = f"{note}\n\n{_STEP_LIMIT if self._calls > self._react.max_iters else _SUBMIT_NOW}"
         if self._reminder is not None:
             messages.append(self._reminder)
+        last = messages[-1]
+        # The note joins a last user message (the format reminder must stay
+        # last), so a call never sends two user messages in a row.
+        if last.get("role") != "user":
+            messages.append({"role": "user", "content": note})
+        elif isinstance(last.get("content"), list):
+            messages[-1] = {**last, "content": [*last["content"], {"type": "text", "text": note}]}
+        else:
+            messages[-1] = {**last, "content": f"{last.get('content') or ''}\n\n{note}"}
         return mark_lm_prompt_cache(str(getattr(self._lm, "model", "")), messages)
 
     def _call_kwargs(self) -> dict[str, Any]:
-        """Return the LM kwargs for the next call, forcing ``submit`` at the budget.
+        """Return the LM kwargs for the next call.
+
+        At the budget a native call gets ``tool_choice: auto``, never a named
+        tool, and keeps its effort: the step-limit message asks for ``submit``.
 
         Returns:
             The kwargs.
         """
         kwargs = dict(self._lm_kwargs)
-        if self._forcing:
-            kwargs.pop("parallel_tool_calls", None)
-            kwargs["tool_choice"] = {"type": "function", "function": {"name": SUBMIT_TOOL}}
-            kwargs["reasoning_effort"] = None
+        if self._forcing and self._native:
+            kwargs["tool_choice"] = "auto"
         return kwargs
 
     async def complete(self, body: dict[str, Any]) -> AsyncIterator[str]:
@@ -718,32 +831,43 @@ class ReactOnPi:
                     name = getattr(call_delta.function, "name", None) if call_delta.function else None
                     if name:
                         names[call_delta.index or 0] = name
-            async for piece in _paced(_chunk_json(chunk), names, budget):
+            chunk_json = _chunk_json(chunk)
+            async for piece in _paced(_submit_only(chunk_json, names) if self._forcing else chunk_json, names, budget):
                 yield piece
         (outputs,) = result
         if not streamed:
             output = outputs[0] if outputs else ""
-            for index, call in enumerate((output.get("tool_calls") or []) if isinstance(output, dict) else []):
+            calls = (output.get("tool_calls") or []) if isinstance(output, dict) else []
+            if self._forcing and isinstance(output, dict):
+                kept = [call for call in calls if _wire_call(0, call)["function"]["name"] == SUBMIT_TOOL]
+                self.dropped_call = len(kept) < len(calls)
+                calls = kept
+                output = {**output, "tool_calls": calls}
+            for index, call in enumerate(calls):
                 names[index] = _wire_call(index, call)["function"]["name"]
             async for piece in _paced(output_chunk(output), names, budget):
                 yield piece
-        self._last_tools = [names[index] for index in sorted(names)]
+        self._last_tools = [names[index] for index in sorted(names) if not self._forcing or names[index] == SUBMIT_TOOL]
+        if self._forcing and streamed:
+            self.dropped_call = any(name != SUBMIT_TOOL for name in names.values())
 
     async def force_submit(self, final_text: str) -> None:
         """Make one ``submit`` call with the guard off after a plain-text final message.
 
-        The call goes through the turn's metered LM with ``submit`` forced, as
-        ``dspy.ReActV2``'s forced submit did. A reply that still has no
-        ``submit``, or a ``submit`` whose arguments are not JSON, leaves
-        :attr:`outputs` unset. Only a native model can end in plain text: the
-        text protocol answers with tool calls or raises. A stopped parent turn
-        (a coding-agent hand-off) gets no forced call.
+        The call goes through the turn's metered LM with a message that asks
+        for ``submit``, as ``dspy.ReActV2``'s forced submit
+        did with a forced tool. A reply that still has no ``submit``, or a
+        ``submit`` whose arguments are not JSON, leaves :attr:`outputs`
+        unset. A text-protocol model answers in the text protocol, and its
+        reply is parsed the same way as in :meth:`complete`. A stopped parent
+        turn (a coding-agent hand-off) gets no forced call.
 
         Args:
             final_text: The text of the model's final message.
         """
-        if not self._native or turn_stopped():
+        if turn_stopped():
             return
+        self._calls += 1
         self._forcing = True
         tail = [*self._tail, {"role": "assistant", "content": final_text}] if final_text else self._tail
         try:
@@ -752,17 +876,32 @@ class ReactOnPi:
             logger.warning("Forced submit failed: %s", error)
             return
         output = outputs[0] if outputs else ""
-        calls = (output.get("tool_calls") or []) if isinstance(output, dict) else []
-        wire = [_wire_call(index, call)["function"] for index, call in enumerate(calls)]
-        submit = next((call for call in wire if call["name"] == SUBMIT_TOOL), None)
-        if submit is None:
-            logger.warning("Forced submit returned no submit call")
-            return
-        try:
-            args = json.loads(submit["arguments"] or "{}")
-        except ValueError:
-            logger.warning("Forced submit arguments are not JSON")
-            return
+        if self._native:
+            calls = (output.get("tool_calls") or []) if isinstance(output, dict) else []
+            wire = [_wire_call(index, call)["function"] for index, call in enumerate(calls)]
+            submit = next((call for call in wire if call["name"] == SUBMIT_TOOL), None)
+            if submit is None:
+                logger.warning("Forced submit returned no submit call")
+                return
+            try:
+                args = json.loads(submit["arguments"] or "{}")
+            except ValueError:
+                logger.warning("Forced submit arguments are not JSON")
+                return
+        else:
+            text = (output.get("text") if isinstance(output, dict) else output) or ""
+            try:
+                parsed = self._adapter.parse(self._signature, text)
+            except AdapterParseError:
+                logger.warning("Forced submit reply did not parse")
+                return
+            found = parsed.get(self._adapter._get_tool_call_output_field_name(self._signature))
+            calls = found.tool_calls if isinstance(found, ToolCalls) else []
+            text_submit = next((call for call in calls if call.name == SUBMIT_TOOL), None)
+            if text_submit is None:
+                logger.warning("Forced submit returned no submit call")
+                return
+            args = text_submit.args or {}
         self._last_tools = [SUBMIT_TOOL]
         await self._submit(args)
 
@@ -833,7 +972,12 @@ class ReactOnPi:
 
         Raises:
             AgentReplyFormatError: When no attempt yields a tool call, or a
-                streamed call is cut off.
+                streamed call is cut off. At the step limit a reply that
+                calls no ``submit``, or prose that does not parse, ends the
+                turn with its text outside the protocol sections as plain
+                text instead. A broken ``tool_calls`` section or marker there
+                is resampled; after the last attempt the turn ends with no
+                text, so the caller's forced ``submit`` answers.
         """
         field = self._adapter._get_tool_call_output_field_name(self._signature)
         attempts = PARSE_RETRY_ATTEMPTS + 1
@@ -845,6 +989,7 @@ class ReactOnPi:
             live = _LiveTextReply(
                 lambda index: f"call_{self._calls}_{index}",
                 lambda name: not self._forcing or name == SUBMIT_TOOL,
+                hold_thought=self._forcing,
             )
             async for chunk in self._streamed_call(messages, kwargs, result):
                 for choice in getattr(chunk, "choices", None) or []:
@@ -869,13 +1014,35 @@ class ReactOnPi:
             try:
                 parsed = self._adapter.parse(self._signature, text)
             except AdapterParseError as error:
+                if self._forcing:
+                    plain = _plain_text(text)
+                    # A tool_calls section, or a marker left after the whole
+                    # headers are gone, may hold a broken submit: resample it,
+                    # and never show it to the user. The loose patterns also
+                    # catch misspelled and cut-off markers. Prose ends the turn
+                    # at once; empty text gets the caller's forced submit (SKY-1165).
+                    broken = bool(_LOOSE_CALLS_MARKER.search(text) or _LOOSE_MARKER.search(plain))
+                    if not broken or attempt == attempts - 1:
+                        self._last_tools = []
+                        yield output_chunk({"text": "" if broken else plain})
+                        return
                 problem = str(error)
                 logger.warning("Agent text-protocol reply did not parse (attempt %d/%d)", attempt + 1, attempts)
                 continue
             calls = parsed.get(field)
             calls = calls.tool_calls if isinstance(calls, ToolCalls) else []
             if self._forcing:
-                calls = [call for call in calls if call.name == SUBMIT_TOOL]
+                kept = [call for call in calls if call.name == SUBMIT_TOOL]
+                self.dropped_call = len(kept) < len(calls)
+                calls = kept
+                if not calls:
+                    # The turn ends in plain text, which the caller takes as
+                    # the reply or hands to force_submit (SKY-1165). Text with
+                    # a leftover marker is never shown: the forced submit answers.
+                    self._last_tools = []
+                    plain = _plain_text(text)
+                    yield output_chunk({"text": "" if _LOOSE_MARKER.search(plain) else plain})
+                    return
             if calls:
                 self._last_tools = [call.name for call in calls]
                 wire = [
@@ -887,6 +1054,8 @@ class ReactOnPi:
                 ]
                 # Streamed thinking already reached Pi; a cache hit's did not.
                 reasoning = None if thought or not isinstance(output, dict) else output.get("reasoning_content")
+                if live.held:
+                    reasoning = f"{reasoning}\n\n{live.held}" if reasoning else live.held
                 yield output_chunk({"text": "", "reasoning_content": reasoning, "tool_calls": wire})
                 return
             problem = "the reply has no tool call"
@@ -921,8 +1090,9 @@ async def run_react_turn_on_pi(
         steer_inbox: The turn's steer inbox, or ``None``.
 
     Returns:
-        The accepted ``submit`` reply, else the text of the model's final
-        message, else an empty string.
+        The accepted ``submit`` reply (from a forced ``submit`` when the turn
+        reached the step limit with no text), else the text of the model's
+        final message, else an empty string.
     """
     handlers, translator = await _run_program(
         react,
@@ -1011,8 +1181,18 @@ async def _run_program(
         binary=binary, handlers=handlers, translator=translator, prompt=str(inputs.get(input_field) or "")
     )
     # A single output is the final text itself; with several, plain text would
-    # leave the other fields empty.
-    if handlers.outputs is None and len(react.signature.output_fields) > 1:
+    # leave the other fields empty. A turn that reaches the step limit with no
+    # text has no reply at all, so it also gets the forced submit. So does a
+    # turn whose last reply called another tool: its text is a plan, and the
+    # text stays the reply only when the forced submit fails (SKY-1165).
+    silent_at_limit = handlers._calls > react.max_iters and not translator.text_reply.strip()
+    if handlers.outputs is None and (
+        len(react.signature.output_fields) > 1 or silent_at_limit or handlers.dropped_call
+    ):
+        if handlers.dropped_call:
+            # Take the streamed plan off the screen while the forced submit
+            # runs; ``text_reply`` keeps it as the fallback reply.
+            translator.retract()
         await handlers.force_submit(translator.text_reply)
     return handlers, translator
 

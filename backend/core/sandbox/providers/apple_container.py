@@ -15,9 +15,10 @@ Adapted from Harbor 0.25.0 (Apache-2.0), apple_container.py. Changes:
 - Host mounts only from ``spec.mounts``. Harbor mounts log directories into
   the container; here job files move only through ``upload_files`` and
   ``download_file``. A spec mount is a virtiofs bind (``-v host:guest``),
-  which the Mac app uses for a CLI login folder (SKY-1215). The box gets the same tmpfs mounts, options and sizes as the Docker box:
-  ``/workspace`` (the working directory), ``/tmp``, ``/etc/codex`` and the
-  exec state directory ``/run/skynet-exec`` (SKY-877).
+  which the Mac app uses for a CLI login folder (SKY-1215). The box gets the
+  same tmpfs mounts, options and sizes as the Docker box: ``/workspace`` (the
+  working directory), ``/tmp``, ``/etc/codex`` and the exec state directory
+  ``/run/skynet-exec`` (SKY-877).
 - The VM always gets an explicit memory size, as the Docker box does. The
   CLI default (1 GiB) is too small for the tmpfs mounts and the harness.
 - The Mac app's own job image is loaded with ``container image load`` and is
@@ -367,8 +368,9 @@ def _check_mounts(spec: SandboxSpec) -> None:
             # The CLI splits the -v value on ":" and its options on ","; a path with them would change the mount.
             if any(char in path for char in ":,\x00"):
                 raise SandboxSpecError(f"A host mount path cannot hold ':', ',' or NUL: {path!r}")
-        # normpath folds "/tmp/../workspace" to the path the VM resolves.
-        guest = posixpath.normpath(mount.guest_path).rstrip("/")
+        # normpath folds "/tmp/../workspace" to the path the VM resolves. It keeps a leading "//" (POSIX leaves it
+        # implementation-defined), but Linux reads "//workspace" as "/workspace", so fold it too.
+        guest = posixpath.normpath("/" + mount.guest_path.lstrip("/")).rstrip("/")
         clashes = (
             guest == tmpfs or guest.startswith(f"{tmpfs}/") or tmpfs.startswith(f"{guest}/") for tmpfs in tmpfs_paths
         )
