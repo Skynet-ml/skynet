@@ -21,7 +21,13 @@ from core.connectors import registry
 from core.connectors.base import Entry
 from core.connectors.vault import ConnectorSecret
 from core.service_gateway.agents import connector_tools as tools_module
-from core.service_gateway.agents.connector_tools import BROWSE_MAX_ROWS, UNTRUSTED_NOTE, connector_tools
+from core.service_gateway.agents.connector_tools import (
+    BROWSE_MAX_ROWS,
+    HF_SEARCH_LIMIT,
+    SEARCH_MAX_CHARS,
+    UNTRUSTED_NOTE,
+    connector_tools,
+)
 from core.service_gateway.agents.generalist import _needs_approval
 from core.storage import JobStore
 from core.storage.models import Base, UserConnectorModel
@@ -331,7 +337,7 @@ def test_huggingface_browse_searches_then_lists_splits(monkeypatch: pytest.Monke
     top = browse(query="squad")
     splits = browse(path="owner/set")
 
-    assert searched == [("hf-tok", "squad", 30)]
+    assert searched == [("hf-tok", "squad", HF_SEARCH_LIMIT + 1)]
     assert top["rows"] == [{"ref": "owner/set", "name": "owner/set", "kind": "folder", "size": None, "modified": None}]
     assert (top["provider"], top["row_count"]) == ("Hugging Face", 1)
     assert splits["rows"] == [
@@ -374,13 +380,60 @@ def test_import_refuses_a_ref_outside_the_route_bounds(monkeypatch: pytest.Monke
     assert result["message"] == "That location isn't valid. Pick a file from the list."
 
 
-def test_provider_parse_error_returns_a_typed_error(drive: _Drive) -> None:
-    """A ValueError from the provider's ref or path parse gives invalid_ref, not an exception."""
-    drive.error = ValueError("bad ref")
+def test_provider_value_error_returns_a_provider_error(drive: _Drive) -> None:
+    """A bare ValueError from the provider gives provider_error, not invalid_ref and not an exception."""
+    drive.error = ValueError("bad data")
+    tools = _by_name(_engine("google_drive"))
+
+    for result in (tools["google_drive_browse"](path="root"), tools["google_drive_import"](ref="x.csv")):
+        assert (result["status"], result["code"], result["reconnect"]) == ("error", "connectors.provider_error", False)
+        assert result["message"].startswith("Google Drive returned an unexpected error")
+
+
+def test_provider_bad_ref_still_returns_invalid_ref(drive: _Drive) -> None:
+    """A provider that refuses a ref with invalid_ref still gives invalid_ref."""
+    drive.error = DomainError("connectors.invalid_ref", status=400)
     tools = _by_name(_engine("google_drive"))
 
     for result in (tools["google_drive_browse"](path="??"), tools["google_drive_import"](ref="??")):
         assert (result["status"], result["code"]) == ("error", "connectors.invalid_ref")
+
+
+def test_huggingface_search_marks_a_cut_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dataset search with more hits than the search limit returns the first ones, truncated, with a hint."""
+    monkeypatch.setattr(tools_module, "HF_SEARCH_LIMIT", 3)
+    monkeypatch.setattr(tools_module.hf, "current_token", lambda vault, username: "hf-tok")
+    monkeypatch.setattr(
+        tools_module.hf, "search_datasets", lambda token, search, limit: [{"id": f"o/{i}"} for i in range(limit)]
+    )
+    browse = _by_name(_engine("huggingface"))["huggingface_browse"]
+
+    cut = browse(query="squad")
+    monkeypatch.setattr(tools_module.hf, "search_datasets", lambda token, search, limit: [{"id": "o/0"}])
+    whole = browse(query="squad")
+
+    assert [row["ref"] for row in cut["rows"]] == ["o/0", "o/1", "o/2"]
+    assert (cut["row_count"], cut["truncated"]) == (3, True)
+    assert "first 3 rows" in cut["hint"]
+    assert "truncated" not in whole
+
+
+def test_the_tool_texts_state_the_limits_from_their_constants(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The browse and import texts state the return shape and each limit from its constant."""
+    monkeypatch.setattr(tools_module, "BROWSE_MAX_ROWS", 101)
+    monkeypatch.setattr(tools_module, "HF_SEARCH_LIMIT", 31)
+    monkeypatch.setattr(tools_module, "SEARCH_MAX_CHARS", 201)
+    tools = {tool.name: tool for tool in connector_tools(_engine("huggingface"), "bob", quota_store=_QUOTA_STORE)}
+    browse, import_text = tools["huggingface_browse"].desc or "", tools["huggingface_import"].desc or ""
+
+    assert "at most 101 rows, and the dataset search at most 31;" in browse
+    assert "truncated: true" in browse
+    assert "rows: [{ref, name, kind, size, modified}]" in browse
+    assert "first 201 characters" in (tools["huggingface_browse"].arg_desc or {})["query"]
+    assert '{status: "queued", tab, dataset_id, name, provider, row_count, deduplicated, untrusted}' in import_text
+    for text in (browse, import_text):
+        assert '{status: "error", code, provider, message, reconnect}' in text
+    assert (BROWSE_MAX_ROWS, HF_SEARCH_LIMIT, SEARCH_MAX_CHARS) == (100, 30, 200)
 
 
 def test_browse_caps_the_rows_and_hints_at_query(drive: _Drive) -> None:
