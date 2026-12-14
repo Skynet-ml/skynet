@@ -304,7 +304,7 @@ def test_a_state_folder_the_mount_cannot_carry_is_an_error(tmp_path: Path, monke
 
 
 def test_sign_in_goes_to_the_login_folder_only_when_the_cli_is_installed_there(tmp_path: Path) -> None:
-    """The host CLI path stays until the setup step installs the CLI in its login folder."""
+    """Sign-in goes to the login folder only on Apple container VMs, after the setup step installs the CLI there."""
     settings = _settings(tmp_path)
     assert cli_login_folders.uses_login_folder("claude", settings) is False
     _install(settings)
@@ -978,7 +978,9 @@ async def test_read_with_login_does_not_wait_for_a_held_lock(tmp_path: Path) -> 
     lock = cli_login_folders._lock("codex")
     await lock.acquire()
     try:
-        assert await cli_login_folders._read_with_login("codex", settings, "codex usage", 5, None) is None
+        # A read that waits for the lock would hang; the time limit turns that into a failure.
+        read = cli_login_folders._read_with_login("codex", settings, "codex usage", 5, None)
+        assert await asyncio.wait_for(read, timeout=2) is None
     finally:
         lock.release()
     assert FakeEnvironment.instances == []
