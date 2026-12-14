@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from ..constants import PROGRESS_CANDIDATE
+from ..service_gateway.optimization.unified.split import legacy_case_splits
 
 GEPA_REVISION = "0632cdb5dcc052e690eab439e1b4a7e3e9cfe407"
 GEPA_SCHEMA = 7
@@ -296,6 +297,42 @@ def checkpoint_manifest(
     }
 
 
+def _selection_scope(payload: dict[str, Any]) -> str:
+    """Name the split a run selects its winner on, as the run itself decides it.
+
+    Args:
+        payload: The run's request.
+
+    Returns:
+        ``"validation"`` when the run has validation cases, else ``"training"``.
+    """
+    cases = payload.get("cases")
+    if isinstance(cases, list) and cases:
+        # The same split the repository run makes, so a one-case or single-mode
+        # run that reuses its case as validation also says "validation" (SKY-1196).
+        try:
+            splits = legacy_case_splits(cases, payload.get("seed"), payload.get("split"))
+        except ValueError:
+            splits = None
+        if splits is not None:
+            return "validation" if splits.val else "training"
+    split = payload.get("split")
+    if split is None:
+        split = payload.get("split_fractions")
+    data = payload.get("data")
+    if split is None and isinstance(data, dict):
+        split = data.get("split")
+    if isinstance(split, dict):
+        # With no cases to split, the fractions decide: split_cases moves the
+        # validation (or test) cases into train when train is zero, so a zero
+        # train or val part leaves validation empty (SKY-1196).
+        for part in ("train", "val"):
+            fraction = split.get(part)
+            if isinstance(fraction, int | float) and not isinstance(fraction, bool) and float(fraction) <= 0:
+                return "training"
+    return "validation"
+
+
 def evaluated_incumbent_from_progress(
     event_name: Any,
     metrics: Any,
@@ -337,15 +374,7 @@ def evaluated_incumbent_from_progress(
     iteration = metrics.get("iteration")
     if not isinstance(iteration, int) or isinstance(iteration, bool):
         iteration = None
-    split = payload.get("split_fractions")
-    data = payload.get("data")
-    if split is None and isinstance(data, dict):
-        split = data.get("split")
-    selection_scope = "validation"
-    if isinstance(split, dict):
-        val_fraction = split.get("val")
-        if isinstance(val_fraction, int | float) and not isinstance(val_fraction, bool) and float(val_fraction) <= 0:
-            selection_scope = "training"
+    selection_scope = _selection_scope(payload)
     incumbent = {
         "candidate_id": str(candidate_id),
         "candidate_origin": "seed" if str(candidate_id) == "0" else "optimized",

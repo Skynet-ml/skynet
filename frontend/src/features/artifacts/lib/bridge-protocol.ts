@@ -66,10 +66,10 @@ const MAX_JOB_SECONDS = 21_600;
 export const JOB_TOOLS = ["run_command", "read_file", "write_file"] as const;
 export type JobTool = (typeof JOB_TOOLS)[number];
 /** The read tools of a connector that an artifact may run (SKY-1052). */
-export const CONNECTOR_TOOLS = ["browse", "preview"] as const;
+const CONNECTOR_TOOLS = ["browse", "preview"] as const;
 export type ConnectorTool = (typeof CONNECTOR_TOOLS)[number];
 
-export const BRIDGE_METHODS = [
+const BRIDGE_METHODS = [
   "data.read",
   "data.write_columns",
   "storage.get",
@@ -279,7 +279,7 @@ function isText(value: unknown, min: number, max: number): value is string {
  *   True for null, booleans, finite numbers, strings, arrays and plain objects of these,
  *   within the depth and the budget.
  */
-export function isJsonValue(value: unknown, depth = 0, budget: Budget = newBudget()): boolean {
+function isJsonValue(value: unknown, depth = 0, budget: Budget = newBudget()): boolean {
   if (depth > MAX_JSON_DEPTH || --budget.nodes < 0) return false;
   if (typeof value === "string") return (budget.chars -= value.length) >= 0;
   if (value === null || typeof value === "boolean") return true;

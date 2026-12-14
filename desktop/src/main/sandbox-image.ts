@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { deleteImages, imageDigest, listImages, loadImage, type RuntimeCtx } from "./container-runtime";
 
-export const SANDBOX_REPO = "skynet-local-sandbox";
+const SANDBOX_REPO = "skynet-local-sandbox";
 
 /**
  * What scripts/build-sandbox-image.mjs writes next to the image tar. CI builds
@@ -22,7 +22,7 @@ export function sandboxImageDir(resourcesDir: string): string {
   return path.join(resourcesDir, "sandbox-image");
 }
 
-export function readImageInfo(dir: string): SandboxImageInfo | null {
+function readImageInfo(dir: string): SandboxImageInfo | null {
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(dir, "image.json"), "utf8")) as Record<string, unknown>;
     const { reference, digest } = raw;

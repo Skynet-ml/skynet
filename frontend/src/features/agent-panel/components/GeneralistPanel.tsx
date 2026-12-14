@@ -70,8 +70,8 @@ import {
 } from "@/shared/lib/model-provider";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import type { CatalogModel } from "@/shared/types/api";
-import { QuestionChoices } from "@/shared/ui/agent/question-choices";
-import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
+import { AskQuestions } from "@/shared/ui/agent/question-choices";
+import type { AgentMessage, AgentToolCall, AskAnswer } from "@/shared/ui/agent/types";
 import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 import { cn } from "@/shared/lib/utils";
 import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
@@ -175,7 +175,15 @@ import {
   mergedPatch,
   writingFields,
 } from "../lib/wizard-write";
-import { ASK_USER_TOOL, answeredQuestion, askedChoices } from "../lib/ask-user";
+import {
+  ASK_USER_TOOL,
+  DECLINED_ANSWER,
+  answeredQuestion,
+  answersMessage,
+  askedQuestions,
+  emptyAnswers,
+  withAnswersSoFar,
+} from "../lib/ask-user";
 import type { ToolEndPayload, WizardState } from "../lib/types";
 import { stageDatasetForAgent } from "@/shared/lib/api";
 import { DATASET_UPLOAD_EXTENSIONS } from "@/shared/lib/parse-dataset";
@@ -546,10 +554,22 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     busy: false,
   });
   const streaming = agent.status === "streaming";
-  const choices = askedChoices(agent.messages);
+  const asked = React.useMemo(() => askedQuestions(agent.messages), [agent.messages]);
+  // The answers belong to the questions on view; new questions, or another
+  // chat, start empty. The composer reads them too, to send them with its text.
+  const askedKey = asked ? `${agent.conversationId}:${agent.messages.length}` : null;
+  const [askState, setAskState] = React.useState<{ key: string | null; answers: AskAnswer[] }>({
+    key: null,
+    answers: [],
+  });
+  const askCount = asked?.questions.length ?? 0;
+  const askAnswers = React.useMemo(
+    () => (askState.key === askedKey ? askState.answers : emptyAnswers(askCount)),
+    [askState, askedKey, askCount],
+  );
   // A minimized floating chat hides its thread, so a turn that ends in an
   // error, a question or an approval request opens it again.
-  const needsUser = !!agent.error || !!agent.pendingApproval || (!!choices && !streaming);
+  const needsUser = !!agent.error || !!agent.pendingApproval || (!!asked && !streaming);
   const neededUser = React.useRef(needsUser);
   React.useEffect(() => {
     expandOnAttention(neededUser.current, needsUser, chatFloat);
@@ -1184,7 +1204,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     if (!trimmed && lineComments.length === 0 && media.length === 0) return;
     // Each file card names its stored file's path, where the agent reads it (SKY-781).
     const paths = chatMedia.filePaths(splitPastes(trimmed).files);
-    const message = joinLineComments(withFilePaths(trimmed, paths), lineComments);
+    const typed = joinLineComments(withFilePaths(trimmed, paths), lineComments);
+    // Text typed while questions show carries the answers picked so far.
+    const message = asked && !streaming ? withAnswersSoFar(asked.questions, askAnswers, typed) : typed;
     const options = media.length ? { media } : undefined;
     // A manual /compact holds text only, so a turn with files waits in the
     // composer; check it here, as the dataset's send goes after a render.
@@ -1216,6 +1238,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     datasetDraft,
     compacting,
     sendAfterRender,
+    asked,
+    askAnswers,
+    streaming,
   ]);
   // A draft with the pending dataset card skips the mid-turn queue: only
   // handleSubmit applies the dataset, and its send stops the running reply.
@@ -1793,16 +1818,22 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                               onClose={closeSessionCard}
                             />
                           )}
-                          {choices &&
+                          {asked &&
                             !isEditingAny &&
                             !streaming &&
                             !agent.pendingApproval &&
                             !agent.error && (
-                              <QuestionChoices
-                                options={choices}
-                                onSelect={(label) => agent.send(label)}
+                              <AskQuestions
+                                key={askedKey}
+                                title={asked.title}
+                                questions={asked.questions}
+                                answers={askAnswers}
+                                onAnswersChange={(answers) => setAskState({ key: askedKey, answers })}
+                                onSubmit={(answers) =>
+                                  agent.send(answersMessage(asked.questions, answers))
+                                }
+                                onDecline={() => agent.send(DECLINED_ANSWER)}
                                 hint={msg("agent.choices.hint")}
-                                ariaLabel={msg("agent.choices.label")}
                               />
                             )}
                           {agent.pendingApproval && (

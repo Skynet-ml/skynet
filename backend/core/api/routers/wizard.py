@@ -19,6 +19,7 @@ Hidden from the public Scalar reference (not in ``_SCALAR_PUBLIC_PATHS``).
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from typing import Any, Literal, get_args
 
@@ -85,7 +86,10 @@ class WizardUpdateRequest(BaseModel):
     )
     split_fractions: dict[str, float] | None = Field(
         default=None,
-        description="Inputs step: train/val/test fractions. Must sum to 1.0 and be non-negative.",
+        description=(
+            "Inputs step: train/val/test fractions. Must sum to 1.0 and be non-negative. "
+            'A missing key counts as 0, so {"train": 1.0} is a train-only split.'
+        ),
     )
     shuffle: bool | None = Field(default=None)
     seed: int | None = Field(default=None, description="Shuffle/split seed.")
@@ -432,11 +436,14 @@ def create_wizard_router() -> APIRouter:
             if not isinstance(sf, dict):
                 raise DomainError("wizard.split_fractions_not_object", status=422)
             try:
-                train = float(sf.get("train", 0.7))
-                val = float(sf.get("val", 0.15))
-                test = float(sf.get("test", 0.15))
+                train = float(sf.get("train", 0))
+                val = float(sf.get("val", 0))
+                test = float(sf.get("test", 0))
             except (TypeError, ValueError) as exc:
                 raise DomainError("wizard.split_fractions_not_number", status=422, error=str(exc)) from exc
+            # float() accepts "NaN" and "inf", and NaN passes every comparison below (SKY-1196).
+            if not all(math.isfinite(v) for v in (train, val, test)):
+                raise DomainError("wizard.split_fractions_not_number", status=422, error="not a finite number")
             if any(v < 0 for v in (train, val, test)):
                 raise DomainError("wizard.split_fractions_negative", status=422)
             total = train + val + test

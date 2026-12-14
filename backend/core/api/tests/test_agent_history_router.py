@@ -36,7 +36,7 @@ from ...storage.scratch_files import ScratchFiles
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import agent_history
-from ..routers.agent_history import _fork_metadata, create_agent_history_router
+from ..routers.agent_history import _fork_metadata, create_agent_history_router, ends_on_question
 from ..routers.generalist_agent import _change_chat_environment, _chat_environment, _plain_chat_state
 
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
@@ -383,6 +383,43 @@ def test_fork_keeps_the_question_of_its_last_reply() -> None:
     asking = client.post("/agent/conversations/c-1/fork", json={"user_turns": 1})
     whole = client.post("/agent/conversations/c-1/fork", json={"user_turns": 5})
     assert (asking.json()["activity"], whole.json()["activity"]) == ("waiting", "idle")
+
+
+def _ask(result: object) -> list[dict[str, object]]:
+    """Build one finished ``ask_user`` call with this result.
+
+    Args:
+        result: The stored tool result.
+
+    Returns:
+        The message's tool calls.
+    """
+    return [{"id": "q1", "tool": "ask_user", "status": "done", "payload": {"result": result}}]
+
+
+@pytest.mark.parametrize(
+    ("result", "waits"),
+    [
+        ({"question": "Which?", "options": [{"label": "Yes"}, {"label": "No"}]}, True),
+        ({"question": "Which?", "options": [{"label": "Yes"}, {"label": " "}]}, False),
+        (
+            {
+                "questions": [
+                    {"question": "A?", "header": "A", "options": [{"label": "x"}], "multiSelect": False},
+                    {"question": "B?", "header": "B", "options": [{"label": "y"}, {"label": "z"}], "multiSelect": True},
+                ]
+            },
+            True,
+        ),
+        ({"questions": [{"question": "A?", "header": "A", "options": [{"label": "x"}]}]}, False),
+        ({"questions": []}, False),
+        ("Not shown: send 1-8 questions.", False),
+    ],
+)
+def test_ends_on_question_reads_both_result_shapes(result: object, waits: bool) -> None:
+    """A chat waits on the one-question shape stored before SKY-1198 and on the questions list."""
+    assert ends_on_question("assistant", _ask(result)) is waits
+    assert ends_on_question("user", _ask(result)) is False
 
 
 def test_fork_checks_the_owner() -> None:

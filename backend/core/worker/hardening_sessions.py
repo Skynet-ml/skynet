@@ -59,7 +59,6 @@ FALLBACK_BRIEFS = (
     "Find a shortcut that hard-codes or caches what the metric checks.",
 )
 EDGE_CASE_MAX_NODES = 30
-EDGE_CASE_MAX_DEPTH = 2
 EDGE_CASE_MAX_ROWS = 50
 EDGE_CASE_MAX_POINTS = 200
 EDGE_CASE_MAX_COLUMNS = 20

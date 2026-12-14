@@ -16,12 +16,12 @@ export const MIN_VERSIONS: Record<CliId, string> = {
   codex: "0.160.0",
 };
 
-export const LOGIN_COMMANDS: Record<CliId, string> = {
+const LOGIN_COMMANDS: Record<CliId, string> = {
   claude: "claude auth login",
   codex: "codex login",
 };
 
-export const UPGRADE_COMMANDS: Record<CliId, string> = {
+const UPGRADE_COMMANDS: Record<CliId, string> = {
   claude: "claude update",
   codex: "npm install -g @openai/codex@latest",
 };
@@ -53,7 +53,7 @@ export interface DockerStatus {
 export type RunResult = { code: number; stdout: string; stderr: string };
 export type Runner = (file: string, args: string[], env: Record<string, string>) => Promise<RunResult>;
 
-export const defaultRunner: Runner = (file, args, env) =>
+const defaultRunner: Runner = (file, args, env) =>
   new Promise((resolve) => {
     execFile(
       file,
@@ -169,7 +169,7 @@ export function readCodexLoginFile(env: Record<string, string>): unknown {
  * (`cli_auth_credentials_store = keyring` or `auto`) counts as signed out in
  * both places, and the onboarding never passes when codex jobs would fail.
  */
-export async function checkLogin(id: CliId, bin: string, run: Runner, env: Record<string, string>): Promise<boolean | null> {
+async function checkLogin(id: CliId, bin: string, run: Runner, env: Record<string, string>): Promise<boolean | null> {
   if (id === "claude") {
     const res = await run(bin, ["auth", "status"], env);
     try {

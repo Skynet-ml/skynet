@@ -147,7 +147,9 @@ export function inputsWithRoles(
 /**
  * How the server will split the cases (`unified/split.py`): single mode scores
  * its one case everywhere, and pairs below MIN_PAIRS_FOR_HELD_OUT keep no test
- * cases, sharing train and validation in their own proportion.
+ * cases, sharing train and validation in their own proportion. Train is never
+ * empty: with no train cases the validation cases, else the test cases, search.
+ * The split is first scaled to sum to 1, as submit sends it.
  */
 export function heldOutCounts(
   total: number,
@@ -157,13 +159,18 @@ export function heldOutCounts(
   if (mode !== "pairs" || total <= 0) {
     return { train: total, val: 0, test: 0, heldOut: false };
   }
-  if (total < MIN_PAIRS_FOR_HELD_OUT) {
-    const kept = split.train + split.val;
-    const train = kept > 0 ? split.train / kept : 1;
-    const counts = splitExampleCounts(total, { train, val: 1 - train, test: 0 });
-    return { ...counts, test: 0, heldOut: false };
+  const sent = normalizedSplit(split);
+  const kept = sent.train + sent.val;
+  const train = kept > 0 ? sent.train / kept : 1;
+  const counts =
+    total < MIN_PAIRS_FOR_HELD_OUT
+      ? splitExampleCounts(total, { train, val: 1 - train, test: 0 })
+      : splitExampleCounts(total, sent);
+  if (counts.train === 0) {
+    return counts.val > 0
+      ? { train: counts.val, val: 0, test: counts.test, heldOut: counts.test > 0 }
+      : { train: counts.test, val: 0, test: 0, heldOut: false };
   }
-  const counts = splitExampleCounts(total, split);
   return { ...counts, heldOut: counts.test > 0 };
 }
 
@@ -175,6 +182,19 @@ export function tooFewToHoldOut(total: number, mode: DataMode | null): boolean {
 /** Sum of the split fractions, rounded the way the split editor shows it. */
 export function splitSum(split: SplitFractions): number {
   return Math.round((split.train + split.val + split.test) * 100) / 100;
+}
+
+/**
+ * The split scaled to sum to exactly 1. The editor accepts a sum that rounds
+ * to 1.00, but the server allows only 1e-6 (SKY-1196). A split that already
+ * sums to 1 stays as is, and so does an all-zero one, which the server rejects.
+ */
+export function normalizedSplit(split: SplitFractions): SplitFractions {
+  const sum = split.train + split.val + split.test;
+  if (sum <= 0 || Math.abs(sum - 1) < 1e-9) return split;
+  // Each part on its own, so a zero part stays exactly zero: 1 - train - val
+  // can leave a tiny test share that the server turns into a whole row.
+  return { train: split.train / sum, val: split.val / sum, test: split.test / sum };
 }
 
 export interface InputsCheck {

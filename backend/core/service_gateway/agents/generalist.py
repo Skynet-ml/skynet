@@ -87,7 +87,6 @@ from ..language_models import (
 from ..optimization.blackbox.repo_constraints import ERROR
 from ..optimization.training_ground.registry import hash_tool_schema
 from .agent_program import AgentProgram, history_from_turns
-from .answer_options import normalize_options
 from .approval_choices import declined_result, take_approval_choice
 from .artifact_manage import DELETE_ARTIFACTS_TOOL, delete_artifacts_tool
 from .attachment_sandbox import (
@@ -2622,60 +2621,167 @@ def screen_turn_guard(
     return guard
 
 
-def ask_user_tool(turn: _TurnAuthoringFlag) -> dspy.Tool:
-    """Build ``ask_user``: one question with two to four answers the user can click.
+# A preview is a fragment the panel draws inside the chat, never a page, and
+# never code or styles: the panel's sanitizer drops those too.
+_PREVIEW_PAGE_TAG = re.compile(r"<\s*(?:!doctype|html|body)\b", re.IGNORECASE)
+_PREVIEW_CODE_TAG = re.compile(r"<\s*(?:script|style)\b", re.IGNORECASE)
+_ASK_USER_MAX_QUESTIONS = 8
 
-    Every chat gets it, with or without a wizard screen. It runs in-process
-    and never needs approval: it only shows the question in the panel.
+
+def _ask_option(raw: Any, where: str) -> dict[str, str] | str:
+    """Check one ``ask_user`` option.
 
     Args:
-        turn: The turn's shared flag; ``asked`` allows one question a turn.
+        raw: The option as the model sent it.
+        where: The option's place, for the refusal, e.g. ``question 2, option 1``.
+
+    Returns:
+        The cleaned ``{"label", "description"[, "preview"]}``, or the problem as text.
+    """
+    if not isinstance(raw, dict):
+        return f"{where} is not an object"
+    label = raw.get("label")
+    if not isinstance(label, str) or not label.strip():
+        return f"{where} has no label"
+    # Models often send JSON null for an empty optional field.
+    description = raw.get("description") or ""
+    preview = raw.get("preview") or ""
+    if not isinstance(description, str) or not isinstance(preview, str):
+        return f"{where} has a description or preview that is not text"
+    if _PREVIEW_PAGE_TAG.search(preview):
+        return f"{where} preview is a full page; send an HTML fragment with no <html>, <body> or <!DOCTYPE>"
+    if _PREVIEW_CODE_TAG.search(preview):
+        return f"{where} preview has a <script> or <style> tag"
+    option = {"label": label.strip(), "description": description.strip()}
+    if preview.strip():
+        option["preview"] = preview.strip()
+    return option
+
+
+def _ask_question(raw: Any, number: int) -> dict[str, Any] | str:
+    """Check one ``ask_user`` question.
+
+    Args:
+        raw: The question as the model sent it.
+        number: The question's 1-based place, for the refusal.
+
+    Returns:
+        The cleaned ``{"question", "header", "options", "multiSelect"}``, or the problem as text.
+    """
+    where = f"question {number}"
+    if not isinstance(raw, dict):
+        return f"{where} is not an object"
+    question, header = raw.get("question"), raw.get("header")
+    if not isinstance(question, str) or not question.strip():
+        return f"{where} has no question text"
+    if not isinstance(header, str) or not header.strip():
+        return f"{where} has no header"
+    # A JSON null means the default, as for the option fields.
+    multi = raw.get("multiSelect")
+    if multi is None:
+        multi = False
+    if not isinstance(multi, bool):
+        return f"{where} multiSelect is not true or false"
+    raw_options = raw.get("options")
+    if not isinstance(raw_options, list) or not 2 <= len(raw_options) <= 4:
+        return f"{where} needs 2-4 options"
+    options: list[dict[str, str]] = []
+    for index, item in enumerate(raw_options, 1):
+        option = _ask_option(item, f"{where}, option {index}")
+        if isinstance(option, str):
+            return option
+        options.append(option)
+    if len({option["label"] for option in options}) < len(options):
+        return f"{where} repeats an option label"
+    return {"question": question.strip(), "header": header.strip(), "options": options, "multiSelect": multi}
+
+
+def _ask_questions(questions_json: str) -> dict[str, Any] | str:
+    """Parse and check an ``ask_user`` call's questions.
+
+    Args:
+        questions_json: A JSON object ``{"title"?, "questions": [...]}``, or the bare list.
+
+    Returns:
+        The cleaned ``{"questions": [...]}`` (with ``title`` when one is sent), or the problem as text.
+    """
+    try:
+        raw = json.loads(questions_json) if questions_json and questions_json.strip() else None
+    except (json.JSONDecodeError, TypeError):
+        return "questions_json is not valid JSON"
+    # The model sometimes drops the wrapper object; the bare list means the same.
+    body = {"questions": raw} if isinstance(raw, list) else raw
+    if not isinstance(body, dict):
+        return 'questions_json is not a {"questions": [...]} object'
+    title = body.get("title") or ""
+    if not isinstance(title, str):
+        return "title is not text"
+    raw_questions = body.get("questions")
+    if not isinstance(raw_questions, list) or not 1 <= len(raw_questions) <= _ASK_USER_MAX_QUESTIONS:
+        return f"send 1-{_ASK_USER_MAX_QUESTIONS} questions"
+    questions: list[dict[str, Any]] = []
+    for number, item in enumerate(raw_questions, 1):
+        question = _ask_question(item, number)
+        if isinstance(question, str):
+            return question
+        questions.append(question)
+    if len({question["question"] for question in questions}) < len(questions):
+        return "two questions have the same text"
+    result: dict[str, Any] = {"questions": questions}
+    if title.strip():
+        result["title"] = title.strip()
+    return result
+
+
+def ask_user_tool(turn: _TurnAuthoringFlag) -> dspy.Tool:
+    """Build ``ask_user``: one to eight choice questions the user answers by clicking.
+
+    Every chat gets it, with or without a wizard screen. It runs in-process
+    and never needs approval: it only shows the questions in the panel.
+
+    Args:
+        turn: The turn's shared flag; ``asked`` allows one call a turn.
 
     Returns:
         The tool, unwrapped.
     """
 
-    async def ask_user(question: str, options_json: str) -> Any:
-        """Show the user one question with two to four answers to click.
+    async def ask_user(questions_json: str) -> Any:
+        """Show the user one to eight questions, each with two to four answers to pick.
 
         Args:
-            question: The question to show.
-            options_json: A JSON array of 2-4 ``{"label", "description"}`` objects.
+            questions_json: A JSON object ``{"title"?, "questions": [...]}``; see the tool's arg description.
 
         Returns:
-            The cleaned ``{"question", "options"}`` to show, or a refusal string
+            The cleaned ``{"questions": [...]}`` to show, or a refusal string
             when this turn already asked or the input is not valid.
         """
         if turn.asked:
-            return "A question is already shown this turn. Call submit now with that same question."
-        try:
-            raw = json.loads(options_json) if options_json and options_json.strip() else []
-        except (json.JSONDecodeError, TypeError):
-            raw = None
-        options = normalize_options(raw)
-        if not question.strip() or len(options) < 2:
-            return (
-                "Not shown: send one question and options_json as a JSON array of 2-4 "
-                '{"label", "description"} objects. Nothing is shown to the user.'
-            )
+            return "Questions are already shown this turn. Call submit now."
+        result = _ask_questions(questions_json)
+        if isinstance(result, str):
+            return f"Not shown: {result}. Fix questions_json and call ask_user again. Nothing is shown to the user."
         turn.asked = True
-        return {"question": question.strip(), "options": options}
+        return result
 
     return dspy.Tool(
         ask_user,
         name=ASK_USER_TOOL,
         desc=(
-            "Show the user ONE question with 2-4 answers they can click; the picked label arrives as "
-            "their next message, and they can still type their own answer. Use it when a click can "
-            "settle the question. Call it once, right before submit, and end assistant_message with "
-            "the same question."
+            "Ask the user 1-8 multiple-choice questions in one call when you are blocked on decisions "
+            "that are theirs to make. Each question has 2-4 options; the user picks one (or several "
+            "when multiSelect is true), or picks Other and types their own answer. Their answers "
+            "arrive as their next message. Call it once, right before submit."
         ),
         arg_desc={
-            "question": "The question, in the reply language.",
-            "options_json": (
-                'JSON array of 2-4 {"label": <an answer the user could send as is, at most 6 words>, '
-                '"description": <what picking it means, one short line>} objects, built from what the '
-                "user said and what is on view."
+            "questions_json": (
+                'JSON object {"title": <optional short title>, "questions": [1-8 of {"question": <the full '
+                'question, ending with "?">, "header": <short chip label, at most 12 characters>, '
+                '"multiSelect": <true when several answers can apply, else false>, "options": [2-4 of '
+                '{"label": <the answer, 1-5 words>, "description": <what picking it means>, "preview": '
+                "<optional HTML fragment that shows the option, no <html>, <body>, <script> or <style>>}]}]}. "
+                'Put the recommended option first and append " (Recommended)" to its label. Never add an '
+                '"Other" option: the panel adds it. Question texts and the labels within a question are unique.'
             ),
         },
     )
@@ -3274,13 +3380,16 @@ How a turn works:
   ``share_plan`` first, once: one or two short sentences in
   ``reply_language`` on what you will do this turn. A turn that only
   replies skips it.
-* When your question has a few likely answers (pick one of a few
-  options, approve a default or change it, choose between two readings of
-  what the user said), call ``ask_user`` once, right before ``submit``,
-  with 2-4 options, and end ``assistant_message`` with the same question.
-  Each label is an answer the user could send as is. Never add an "Other"
-  option: the user can always type. Ask open questions in plain text,
-  without ``ask_user``.
+* When you are blocked on decisions that are the user's to make and each
+  has a few likely answers (pick one of a few options, approve a default or
+  change it, choose between two readings of what the user said), call
+  ``ask_user`` once, right before ``submit``. Group every related question
+  into that one call (up to 8), each with 2-4 options; set ``multiSelect``
+  when several answers can apply. Put the option you recommend first and
+  append " (Recommended)" to its label. Never add an "Other" option: the
+  panel adds one, where the user types their own answer. Ask open questions
+  in plain text, without ``ask_user``. The cards carry the questions, so
+  end ``assistant_message`` with one short line that leads into them.
 * Some calls show the user an approval card first. A ``User declined``
   result means they refused that action: do not call that tool again this
   turn. When the result also quotes what the user said instead, follow that.
@@ -3869,14 +3978,18 @@ This screen:
   question. A reply that only states what you did leaves the user with
   nothing to do, and the runtime refuses it once. On a complete screen you
   may end on a statement; do not add a filler question.
-* When the question has a few likely answers (pick one of a few
+* When the questions have a few likely answers (pick one of a few
   measures, approve a default or change it, choose between two readings
-  of what the user said), call ``ask_user`` with 2-4 options right before
-  ``submit``, and end the reply with the same question. Build the options
-  from what the user told you and what this screen shows; each label is an
-  answer the user could send as is. Never add an "Other" option: the user
-  can always type. Ask open questions (the task in their words, their own
-  data, a number only they know) in plain text, without ``ask_user``.
+  of what the user said), call ``ask_user`` once, right before ``submit``.
+  Group every related question into that one call (up to 8), each with 2-4
+  options; set ``multiSelect`` when several answers can apply. Build the
+  options from what the user told you and what this screen shows. Put the
+  option you recommend first and append " (Recommended)" to its label.
+  Never add an "Other" option: the panel adds one, where the user types
+  their own answer. Ask open questions (the task in their words, their own
+  data, a number only they know) in plain text, without ``ask_user``. The
+  cards carry the questions, so end the reply with one short line that
+  leads into them.
 * Send only the fields you change. Write the user's task in their words:
   add no formula, number or detail they did not give. When you set a value
   the user did not name (a default, or your own wording for a field), say

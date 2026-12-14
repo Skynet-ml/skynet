@@ -236,22 +236,38 @@ def _utc(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
+def _offers_choices(question: Any) -> bool:
+    """Tell whether one asked question offers two or more labelled options.
+
+    Args:
+        question: One ``{"question", "options", ...}`` entry of an ``ask_user`` result.
+
+    Returns:
+        Whether the user can pick an answer for it.
+    """
+    options = question.get("options") if isinstance(question, dict) else None
+    if not isinstance(options, list):
+        return False
+    labels = [o.get("label") for o in options if isinstance(o, dict)]
+    return sum(1 for label in labels if isinstance(label, str) and label.strip()) >= 2
+
+
 def _asked_question(calls: list[dict[str, Any]]) -> bool:
-    """Tell whether a turn ends on a question with answers to pick; mirrors the frontend ``askedChoices``.
+    """Tell whether a turn ends on questions with answers to pick; mirrors the frontend ``askedQuestions``.
 
     Args:
         calls: The turn's tool calls, in order.
 
     Returns:
-        Whether the latest finished ``ask_user`` call offers two or more labelled options.
+        Whether the latest finished ``ask_user`` call offers a question with two or more labelled options.
     """
     call = next((c for c in reversed(calls) if c.get("tool") == ASK_USER_TOOL and c.get("status") == "done"), None)
     result = (call.get("payload") or {}).get("result") if call else None
-    options = result.get("options") if isinstance(result, dict) else None
-    if not isinstance(options, list):
+    if not isinstance(result, dict):
         return False
-    labels = [o.get("label") for o in options if isinstance(o, dict)]
-    return sum(1 for label in labels if isinstance(label, str) and label.strip()) >= 2
+    # Results stored before SKY-1198 hold one ``{"question", "options"}``.
+    questions = result.get("questions")
+    return any(_offers_choices(q) for q in (questions if isinstance(questions, list) else [result]))
 
 
 def ends_on_question(role: str, tool_calls: list[dict[str, Any]] | None) -> bool:

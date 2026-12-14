@@ -71,7 +71,7 @@ export function artifactInfo({
 const ICON_BUTTON_CLASS = "text-muted-foreground hover:text-foreground";
 
 /** The app's info icon: a quiet `i` button whose tooltip lists the facts. */
-export function InfoTip({ rows }: { rows: readonly InfoRow[] }) {
+function InfoTip({ rows }: { rows: readonly InfoRow[] }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -105,7 +105,7 @@ export function InfoTip({ rows }: { rows: readonly InfoRow[] }) {
  * Returns:
  *   The share start, its pending state, and the dialog to render.
  */
-export function useArtifactShare(entry: () => Promise<string | null>) {
+function useArtifactShare(entry: () => Promise<string | null>) {
   const [entryId, setEntryId] = React.useState<string | null>(null);
   const [open, setOpen] = React.useState(false);
   const [pending, setPending] = React.useState(false);

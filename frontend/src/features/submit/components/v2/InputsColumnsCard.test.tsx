@@ -24,12 +24,17 @@ registerHooks({
 const { SettingsModalProvider } = await import("@/features/settings");
 const { InputsColumnsCard } = await import("./InputsColumnsCard");
 
-function render(mode: InputsSlice["mode"], caseCount: number): string {
+function render(
+  mode: InputsSlice["mode"],
+  caseCount: number,
+  extra: Partial<InputsSlice> = {},
+): string {
   setClientLocale("en");
   const inputs: InputsSlice = {
     ...initialWizardV2State("expert").inputs,
     mode,
     cases: Array.from({ length: caseCount }, (_, i) => ({ input: { q: `q${i}` }, expected: `a${i}` })),
+    ...extra,
   };
   const data = {
     rows: [],
@@ -62,5 +67,33 @@ void describe("InputsColumnsCard", () => {
       assert.doesNotMatch(html, /not-held-out/, `${mode} with ${count} cases`);
       assert.doesNotMatch(html, /not_held_out/, `${mode} with ${count} cases`);
     }
+  });
+
+  // A library pick is a reference: no cases, only its id, columns and row count (SKY-1197).
+  const reference = (rowCount: number, sampleRows: InputsSlice["sampleRows"] = []) => ({
+    sourceDatasetId: "ds-1",
+    datasetLabel: null,
+    columns: ["q", "answer"],
+    rowCount,
+    sampleRows,
+  });
+
+  void it("counts a reference's rows for the split and the held-out check (SKY-1197)", () => {
+    const html = render("pairs", 0, reference(40));
+    assert.doesNotMatch(html, /not-held-out/);
+    // The split editor shows only with rows to split.
+    assert.match(html, /data-tutorial="wizard-step-6"/);
+    assert.doesNotMatch(render("pairs", 0), /data-tutorial="wizard-step-6"/);
+    assert.match(render("pairs", 0, reference(3)), /data-notice="not-held-out"/);
+  });
+
+  void it("shows a reference's columns, and its first rows once they load (SKY-1197)", () => {
+    const columnsOnly = render("pairs", 0, reference(40));
+    assert.match(columnsOnly, />q</);
+    assert.match(columnsOnly, />answer</);
+    assert.doesNotMatch(columnsOnly, /data-preview="reference"/);
+    const withRows = render("pairs", 0, reference(40, [{ q: "first question", answer: "yes" }]));
+    assert.match(withRows, /data-preview="reference"/);
+    assert.match(withRows, /first question/);
   });
 });

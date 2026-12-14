@@ -100,22 +100,6 @@ MCP_HARNESSES = (
 )
 
 
-def mcp_unsupported(name: str) -> str:
-    """Explain that a proposer cannot load the ``[proposer] mcp`` servers.
-
-    Args:
-        name: The proposer, such as ``custom`` or ``host CLI codex``.
-
-    Returns:
-        The message, which names the cause and the fix.
-    """
-    return (
-        f"The {name} proposer harness cannot load the [proposer] mcp servers yet. "
-        f"Use one of these harnesses: {', '.join(MCP_HARNESSES)}, "
-        "or remove [proposer] mcp from ascent.toml."
-    )
-
-
 def harness_step_mcp_unsupported(name: str) -> str:
     """Explain that a harness proposer step cannot load the ``[proposer] mcp`` servers in v1 (SKY-1090).
 

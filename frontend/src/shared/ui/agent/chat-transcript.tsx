@@ -50,8 +50,10 @@ interface ChatTranscriptProps {
   compacting?: React.ReactNode;
   /** A line drawn before a turn's user message, such as a model change; given the message's index. */
   renderBeforeUser?: (userIndex: number) => React.ReactNode;
-  /** The question a user message answers by a picked answer; that message then shows as the answered card. */
-  answeredQuestion?: (userIndex: number) => { question: string; answer: string } | null;
+  /** The questions a user message answers through the picker; that message then shows as the answered card. */
+  answeredQuestion?: (
+    userIndex: number,
+  ) => { answers: Array<{ question: string; answer: string }>; note: string; declined?: boolean } | null;
 }
 
 // The server and the hydrating client both see a time of 0, so no
@@ -224,8 +226,10 @@ export function ChatTranscript({
             />
           ) : answered ? (
             <AnsweredQuestion
-              question={answered.question}
-              answer={answered.answer}
+              answers={answered.answers}
+              note={answered.note}
+              declined={answered.declined}
+              text={pair.user.msg.content}
               editable={!streaming}
               onEdit={() => pair.user && startEdit(pair.user.index, pair.user.msg.content)}
               onFork={onFork && (() => pair.user && onFork(pair.user.index))}

@@ -14,6 +14,7 @@ import { cn } from "@/shared/lib/utils";
 
 import { useInputsData } from "../../hooks/use-inputs-data";
 import { useWizardV2 } from "../../hooks/use-unified-wizard";
+import { inputsRowCount } from "../../lib/wizard-v2";
 import { AgentFieldLock } from "./AgentFieldLock";
 import { v2Msg } from "./ArtifactConfirmCard";
 import { InputsColumnsCard } from "./InputsColumnsCard";
@@ -46,8 +47,8 @@ export function InputsStep() {
   const t = (key: string, params?: MessageParams) => v2Msg(key, guided, params);
   const fmt = (n: number) => new Intl.NumberFormat(getActiveIntlLocale()).format(n);
 
-  const hasData = inputs.cases.length > 0;
-  const fromTable = inputs.datasetLabel !== null;
+  const hasData = inputsRowCount(inputs) > 0;
+  const fromTable = inputs.datasetLabel !== null || !!inputs.sourceDatasetId;
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto rounded-2xl border border-border/50 bg-card/80 backdrop-blur-xl">

@@ -17,7 +17,6 @@ export {
   localCliModels,
   hostCliPatch,
   isCliProvider,
-  isLocalModelRefusal,
   RETIRED_AUTO_MODEL,
   subscriptionAgentModel,
   withSupportedHostCli,

@@ -240,9 +240,9 @@ export function BlackboxConfigCard({
   const reflectionCard = toModelCard(payload.reflection_model_config);
   const taskCard = toModelCard(payload.task_model_config);
   const scorerModelCard = toModelCard(scorer.model);
-  // Only runs submitted before cases stopped being split carry a split or a
-  // shuffle flag; newer runs score every case.
-  const split = (payload.split_fractions ?? null) as {
+  // A run stores the split it chose as ``split`` (SKY-1196); older runs stored
+  // ``split_fractions``. A run with neither splits 70/15/15 and shows no row.
+  const split = (payload.split ?? payload.split_fractions ?? null) as {
     train: number;
     val: number;
     test: number;

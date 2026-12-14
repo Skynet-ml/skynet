@@ -58,7 +58,7 @@ from ..models.blackbox import (
     BlackboxRepoSource,
     BlackboxRunRequest,
 )
-from ..models.common import PROVIDER_SORTS, ModelConfig, ProviderRouting
+from ..models.common import PROVIDER_SORTS, ModelConfig, ProviderRouting, SplitFractions
 from ..service_gateway.agents.workspace_tools import (
     ASCENT_TOML_EXAMPLE,
     METRIC_GUIDE,
@@ -847,6 +847,8 @@ def build_request(spec: dict[str, Any]) -> BlackboxRunRequest:
         "staged_dataset_id": data.get("staged_dataset_id"),
         "input_fields": data.get("input_fields") or [],
         "expected_field": data.get("expected_field"),
+        # A draft without a split, or from before SKY-1196, keeps the 70/15/15 default.
+        "split": data.get("split"),
         "budget": spec.get("budget") or {},
         "strategy": {"mode": "single", "engine": spec["engine"]["engine"]},
         "target": {
@@ -1607,6 +1609,13 @@ def register_repo_tools(mcp: FastMCP, http_client: Callable[[], httpx.Client], *
         ] = None,
         input_fields: Annotated[list[str] | None, Field(description="Staged columns that form a case.")] = None,
         expected_field: Annotated[str | None, Field(description="Staged column with the expected answer.")] = None,
+        split: Annotated[
+            SplitFractions | None,
+            Field(
+                description="Train/validation/test fractions that sum to 1.0. Unset keeps 70/15/15;"
+                ' {"train": 1.0, "val": 0.0, "test": 0.0} holds nothing out.'
+            ),
+        ] = None,
     ) -> dict[str, Any]:
         """Set the cases the scorer runs on. Optional: skip it when the scorer needs no cases.
 
@@ -1620,6 +1629,7 @@ def register_repo_tools(mcp: FastMCP, http_client: Callable[[], httpx.Client], *
                 "staged_dataset_id": staged_dataset_id,
                 "input_fields": input_fields or [],
                 "expected_field": expected_field,
+                "split": split.model_dump() if split else None,
             }
             if cases or staged_dataset_id
             else None

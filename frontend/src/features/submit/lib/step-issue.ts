@@ -8,6 +8,7 @@ import { optimizersFor, type OptimizerCatalogResponse } from "@/shared/types/uni
 import { inputsIssue } from "./inputs-mode";
 import {
   WIZARD_V2_STEPS,
+  inputsRowCount,
   repoCheckIssue,
   taskIssue,
   type RepoCheck,
@@ -49,15 +50,9 @@ export function computeStepIssue(
     case "inputs": {
       // A repository run takes inputs only when the interview found it needs them.
       if (!task.needsData) return null;
-      const caseCount =
-        inputs.cases.length > 0
-          ? inputs.cases.length
-          : inputs.stagedDatasetId || inputs.sourceDatasetId
-            ? inputs.rowCount
-            : 0;
       return inputsIssue({
         mode: inputs.mode,
-        caseCount,
+        caseCount: inputsRowCount(inputs),
         inputFields: inputs.inputFields,
         expectedField: inputs.expectedField,
         split: inputs.split,

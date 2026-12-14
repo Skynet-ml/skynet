@@ -185,13 +185,13 @@ export type ModelRanking = "best_value" | "smartest" | "fastest";
  * without both prices. One price alone misranks models: a cheap input with a
  * dear output looked like the best value.
  */
-export function blendedPricePerToken(m: CatalogModel): number | null {
+function blendedPricePerToken(m: CatalogModel): number | null {
   if (m.input_cost_per_token == null || m.output_cost_per_token == null) return null;
   return (3 * m.input_cost_per_token + m.output_cost_per_token) / 4;
 }
 
 /** Benchmark points per blended dollar (infinite when free), or null without both a score and a price. */
-export function scorePerDollar(m: CatalogModel): number | null {
+function scorePerDollar(m: CatalogModel): number | null {
   const price = blendedPricePerToken(m);
   if (m.intelligence_index == null || price == null) return null;
   if (price === 0) return Number.POSITIVE_INFINITY;

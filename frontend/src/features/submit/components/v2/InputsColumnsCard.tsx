@@ -8,7 +8,7 @@ import type { SplitFractions, SplitPlan } from "@/shared/types/api";
 
 import type { InputsDataState } from "../../hooks/use-inputs-data";
 import { splitSum, tooFewToHoldOut } from "../../lib/inputs-mode";
-import { DEFAULT_UNIFIED_SPLIT, type InputsSlice } from "../../lib/wizard-v2";
+import { DEFAULT_UNIFIED_SPLIT, inputsRowCount, type InputsSlice } from "../../lib/wizard-v2";
 import { SplitSection } from "../steps/SplitSection";
 import { v2Msg } from "./ArtifactConfirmCard";
 
@@ -20,6 +20,12 @@ function sameSplit(a: SplitFractions, b: SplitFractions): boolean {
     Math.abs(a.val - b.val) < 1e-6 &&
     Math.abs(a.test - b.test) < 1e-6
   );
+}
+
+/** One preview cell as text: strings as they are, other values as JSON. */
+function cellText(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  return typeof value === "string" ? value : JSON.stringify(value);
 }
 
 /**
@@ -44,7 +50,10 @@ export function InputsColumnsCard({
 }) {
   const t = (key: string, params?: MessageParams) => v2Msg(key, guided, params);
   const { heldOut } = data;
-  const fromTable = inputs.datasetLabel !== null;
+  const fromTable = inputs.datasetLabel !== null || !!inputs.sourceDatasetId;
+  const total = inputsRowCount(inputs);
+  // A reference dataset has no cases here; its first rows stand in as the preview.
+  const preview = inputs.cases.length === 0 ? inputs.sampleRows : [];
 
   const suggested = DEFAULT_UNIFIED_SPLIT;
   const [manual, setManual] = React.useState(() => !sameSplit(inputs.split, suggested));
@@ -107,6 +116,38 @@ export function InputsColumnsCard({
                 </pre>
               )}
 
+          {fromTable && preview.length > 0 && (
+            <div className="flex flex-col gap-1.5">
+              <p className="text-xs text-muted-foreground">
+                {t("submit.v2.inputs.preview.first_rows", { count: preview.length })}
+              </p>
+              <div className="max-h-48 overflow-auto rounded-xl border border-border bg-muted/30">
+                <table data-preview="reference" className="w-full text-xs">
+                  <thead>
+                    <tr>
+                      {inputs.columns.map((col) => (
+                        <th key={col} dir="auto" className="px-2 py-1 text-start font-medium">
+                          {col}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {preview.map((row, i) => (
+                      <tr key={i} className="border-t border-border/40">
+                        {inputs.columns.map((col) => (
+                          <td key={col} dir="auto" className="px-2 py-1 font-mono text-start">
+                            <div className="max-w-48 truncate">{cellText(row[col])}</div>
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
           {issue && (
             <p className="text-xs text-amber-700 dark:text-amber-400" aria-live="polite">
               {t(issue)}
@@ -115,7 +156,7 @@ export function InputsColumnsCard({
         </div>
       </section>
 
-      {tooFewToHoldOut(inputs.cases.length, inputs.mode) && (
+      {tooFewToHoldOut(total, inputs.mode) && (
         <p
           role="note"
           data-notice="not-held-out"
@@ -126,8 +167,8 @@ export function InputsColumnsCard({
         </p>
       )}
 
-      {inputs.mode === "pairs" && inputs.cases.length > 0 && (
-        <SplitSection w={splitControls} totalRows={inputs.cases.length} />
+      {inputs.mode === "pairs" && total > 0 && (
+        <SplitSection w={splitControls} totalRows={total} />
       )}
     </div>
   );

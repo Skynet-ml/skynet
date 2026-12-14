@@ -483,7 +483,7 @@ def _repo_held_out_fingerprint(payload: dict[str, Any]) -> str | None:
     cases = payload.get("cases")
     if not repo.get("commit") or not cases:
         return None
-    test = legacy_case_splits(list(cases), payload.get("seed")).test
+    test = legacy_case_splits(list(cases), payload.get("seed"), payload.get("split")).test
     if not test:
         return None
     scorer = payload.get("scorer") or {}
@@ -517,7 +517,7 @@ def has_held_out(job: dict[str, Any]) -> bool:
     if not is_repo_payload(payload):
         return False
     cases = payload.get("cases")
-    return bool(cases) and bool(legacy_case_splits(list(cases), payload.get("seed")).test)
+    return bool(cases) and bool(legacy_case_splits(list(cases), payload.get("seed"), payload.get("split")).test)
 
 
 def _incumbent(job_store: Any, optimization_id: str) -> dict[str, Any]:

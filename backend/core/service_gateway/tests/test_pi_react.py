@@ -1201,7 +1201,11 @@ async def test_each_screen_tool_runs_through_the_bridge(monkeypatch: pytest.Monk
     state = {**_READY, "wizard_screen": "budget"}
     args = {
         "go_back_to_screen": {"screen_id": "brief", "request": "Change the goal"},
-        "ask_user": {"question": "Which model?", "options_json": json.dumps([{"label": "A"}, {"label": "B"}])},
+        "ask_user": {
+            "questions_json": json.dumps(
+                [{"question": "Which model?", "header": "Model", "options": [{"label": "A"}, {"label": "B"}]}]
+            )
+        },
     }.get(tool, {"note": "cheap"})
     reply, events, lm = await _setup_turn(monkeypatch, state, tool, args)
 
