@@ -699,6 +699,58 @@ def test_a_model_error_fails_the_agent_job(engine: Engine) -> None:
     assert jobs.get(_OWNER, job_id).reason == "model_failed"
 
 
+def _chat_with_answer(monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any]) -> Callable[[dict[str, Any]], Any]:
+    """Make the job's model call on a dispatcher that gives one fixed answer.
+
+    Args:
+        monkeypatch: Replaces the dispatcher.
+        answer: The provider's response body.
+
+    Returns:
+        The job's model call.
+    """
+    result = type("Result", (), {"status": 200, "body": json.dumps(answer).encode()})()
+    dispatcher = type("Dispatcher", (), {"dispatch": lambda *_a: result})()
+    monkeypatch.setattr(artifact_job, "OpenRouterDispatcher", lambda *_a, **_k: dispatcher)
+    route = type("Route", (), {"api_key": "k", "policy": None, "data_policy": None})()
+    return artifact_job._job_chat(None, route, "m", None)  # ty: ignore[invalid-argument-type]
+
+
+@pytest.mark.parametrize(
+    ("finish_reason", "cause"), [("length", "output limit of 4000 tokens"), ("content_filter", "content filter")]
+)
+def test_a_cut_reply_with_no_tool_call_fails_the_model_call_and_names_the_cause(
+    monkeypatch: pytest.MonkeyPatch, finish_reason: str, cause: str
+) -> None:
+    """A reply cut at the output limit or by the filter is not a finished answer (SKY-1168)."""
+    chat = _chat_with_answer(
+        monkeypatch,
+        {"choices": [{"finish_reason": finish_reason, "message": {"role": "assistant", "content": "half an"}}]},
+    )
+    with pytest.raises(artifact_job.ModelCallError, match=cause):
+        chat({})
+
+
+def test_a_stopped_reply_and_a_cut_reply_with_a_tool_call_come_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A normal stop returns the message as before; a cut tool call goes back to the loop (SKY-1168)."""
+    message = {"role": "assistant", "content": "all done"}
+    assert _chat_with_answer(monkeypatch, {"choices": [{"finish_reason": "stop", "message": message}]})({}) == message
+    call = {"role": "assistant", "tool_calls": [{"id": "a", "function": {"name": "finish", "arguments": '{"su'}}]}
+    assert _chat_with_answer(monkeypatch, {"choices": [{"finish_reason": "length", "message": call}]})({}) == call
+
+
+def test_a_cut_reply_ends_the_job_as_model_failed_with_the_cause(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The job of a cut reply ends as model_failed, not completed, and its summary names the cause (SKY-1168)."""
+    jobs, job_id = _job(engine, _AGENT)
+    answer = {"choices": [{"finish_reason": "length", "message": {"role": "assistant", "content": "half an"}}]}
+    _run(engine, make_box(FakeSession(), _chat_with_answer(monkeypatch, answer)))
+    job = jobs.get(_OWNER, job_id)
+    assert (job.status, job.reason) == ("failed", "model_failed")
+    assert job.summary == "The model reply reached the output limit of 4000 tokens before a tool call."
+
+
 def test_the_opener_gets_the_running_job_and_its_token(engine: Engine) -> None:
     """The box opens with the claimed job and a scoped token that opens that job only."""
     jobs, job_id = _job(engine, _SCRIPT)

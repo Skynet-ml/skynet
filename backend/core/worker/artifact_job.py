@@ -562,7 +562,10 @@ def run_claimed_job(
     except DomainError as error:
         # The reason is the last part of the code, such as ``budget_needed``.
         status, reason = "failed", error.code.rsplit(".", 1)[-1]
-    except (ModelCallError, ProviderFailedError):
+    except ModelCallError as error:
+        # The summary names the cause, such as a reply cut at the output limit.
+        status, reason, summary = "failed", "model_failed", str(error)
+    except ProviderFailedError:
         status, reason = "failed", "model_failed"
     except UsagePendingError as error:
         # Other work, such as another job's box, holds the cap's headroom past the wait.
@@ -755,17 +758,29 @@ def _job_chat(
             The assistant message.
 
         Raises:
-            ModelCallError: When the provider answers with an error or no message.
+            ModelCallError: When the provider answers with an error or no
+                message, its filter stops the reply, or the reply reaches the
+                output limit before a tool call.
         """
         result = dispatcher.dispatch("/chat/completions", body)
         if result.status >= 400:
             raise ModelCallError(f"The model answered {result.status}.")
         try:
-            message = json.loads(result.body)["choices"][0]["message"]
+            choice = json.loads(result.body)["choices"][0]
+            message = choice["message"]
         except (ValueError, KeyError, IndexError, TypeError) as error:
             raise ModelCallError("The model answer has no message.") from error
         if not isinstance(message, dict):
             raise ModelCallError("The model answer has no message.")
+        finish_reason = choice.get("finish_reason")
+        if finish_reason == "content_filter":
+            raise ModelCallError("The provider's content filter stopped the model reply.")
+        # A cut reply with no tool call would end the job as completed with a partial answer.
+        # A cut reply with tool calls goes on: a cut argument goes back to the model as an error.
+        if finish_reason == "length" and not message.get("tool_calls"):
+            raise ModelCallError(
+                f"The model reply reached the output limit of {AGENT_MAX_TOKENS} tokens before a tool call."
+            )
         return message
 
     return chat
