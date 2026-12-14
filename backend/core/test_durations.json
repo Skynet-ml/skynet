@@ -138,7 +138,6 @@
   "core/connectors/tests/test_github_publish.py": 0.13767205394105986,
   "core/connectors/tests/test_github_repo.py": 0.26501569885294884,
   "core/local/tests/test_cli_catalog.py": 0.02669077948667109,
-  "core/local/tests/test_cli_isolation.py": 0.3267384595819749,
   "core/local/tests/test_cli_probe.py": 0.20634586812229827,
   "core/local/tests/test_hosted_dns.py": 0.21441135584609583,
   "core/local/tests/test_hosted_link.py": 1.1674259006395005,

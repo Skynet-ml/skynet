@@ -20,10 +20,8 @@ type Folder = "not_installed" | "signed_out" | "signed_in" | "signing_in" | "err
 /** A fake backend: each CLI's login folder, and the calls the setup made, in order. */
 interface Backend {
   folders: Record<CliProvider, Folder>;
-  found: CliProvider[];
   installWorks: boolean;
   codeWorks: boolean;
-  statusWorks: boolean;
   /** The sign-in time the backend gives, in seconds. */
   loginSeconds: number;
   calls: string[];
@@ -51,6 +49,8 @@ interface Page {
   /** The status text of each CLI row, in the listed order. */
   statuses: () => string[];
   checked: () => boolean[];
+  /** Untick the check box of `cli`. */
+  untick: (cli: CliProvider) => Promise<void>;
   type: (value: string) => Promise<void>;
 }
 
@@ -66,10 +66,8 @@ async function withSetup(
 ) {
   const backend: Backend = {
     folders: { claude: "signed_out", codex: "signed_out", antigravity: "signed_out", ...folders },
-    found: ["claude", "codex"],
     installWorks: true,
     codeWorks: true,
-    statusWorks: true,
     loginSeconds: 600,
     calls: [],
     codes: [],
@@ -105,10 +103,6 @@ async function withSetup(
   const json = (body: unknown) => Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
   globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    if (url.endsWith("/local/status")) {
-      if (!backend.statusWorks) return Promise.resolve(new Response("", { status: 500 }));
-      return json({ clis: CLIS.map((id) => ({ id, path: backend.found.includes(id) ? `/bin/${id}` : null })) });
-    }
     if (url.endsWith("/local/cli-usage")) {
       backend.usageReads += 1;
       return json({
@@ -190,6 +184,12 @@ async function withSetup(
       },
       statuses: () => [...container.querySelectorAll("li [aria-live]")].map((item) => item.textContent ?? ""),
       checked: () => [...container.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].map((box) => box.checked),
+      untick: async (cli) => {
+        const box = container.querySelectorAll<HTMLInputElement>("input[type=checkbox]")[CLIS.indexOf(cli)];
+        assert.ok(box?.checked, `${cli} is not checked`);
+        await act(async () => box.click());
+        await settle();
+      },
       type: async (value) => {
         const input = container.querySelector<HTMLInputElement>("input:not([type=checkbox])");
         assert.ok(input, "no code box");
@@ -215,10 +215,10 @@ const { LocalCliUsagePanel } = await import("./LocalCliUsagePanel");
 const { loadLoginFolders } = await import("../hooks/use-local-cli-usage");
 
 void describe("SubscriptionsSetup in the tour", () => {
-  void it("checks the CLIs found on the Mac, and Skip moves on with no install or sign-in", async () => {
+  void it("starts with all three CLIs checked, and Skip moves on with no install or sign-in", async () => {
     let skipped = 0;
     await withSetup(<SubscriptionsSetup variant="tour" onSkip={() => skipped++} />, {}, async (page) => {
-      assert.deepEqual(page.checked(), [true, true, false]);
+      assert.deepEqual(page.checked(), [true, true, true]);
       await page.click("localUsage.setup.skip");
       assert.equal(skipped, 1);
       assert.deepEqual(page.backend.calls, []);
@@ -229,7 +229,9 @@ void describe("SubscriptionsSetup in the tour", () => {
     await withSetup(
       <SubscriptionsSetup variant="tour" />,
       { claude: "not_installed" },
-      async ({ backend, click, poll, statuses, container }) => {
+      async ({ backend, click, poll, statuses, container, untick, checked }) => {
+        await untick("antigravity");
+        assert.deepEqual(checked(), [true, true, false]);
         await click("localUsage.setup.start");
         // Claude installs and signs in first; Codex waits its turn.
         assert.deepEqual(backend.calls, ["install claude", "login claude"]);
@@ -255,7 +257,7 @@ void describe("SubscriptionsSetup in the tour", () => {
           "localUsage.setup.status.signed_in",
           "localUsage.setup.status.signed_in",
         ]);
-        // Antigravity was not checked, so it never started.
+        // The user unticked Antigravity, so it never started.
         assert.ok(!backend.calls.some((call) => call.endsWith("antigravity")));
       },
     );
@@ -265,7 +267,8 @@ void describe("SubscriptionsSetup in the tour", () => {
     await withSetup(
       <SubscriptionsSetup variant="tour" />,
       { claude: "not_installed", codex: "signed_in" },
-      async ({ backend, click, poll, statuses }) => {
+      async ({ backend, click, poll, statuses, untick }) => {
+        await untick("antigravity");
         backend.installWorks = false;
         await click("localUsage.setup.start");
         assert.deepEqual(statuses().slice(0, 2), [
@@ -294,19 +297,6 @@ void describe("SubscriptionsSetup in the tour", () => {
 });
 
 void describe("SubscriptionsSetup edge cases", () => {
-  void it("checks no CLI when the Mac status read fails", async () => {
-    await withSetup(
-      <SubscriptionsSetup variant="tour" />,
-      {},
-      async ({ checked }) => {
-        assert.deepEqual(checked(), [false, false, false]);
-      },
-      (backend) => {
-        backend.statusWorks = false;
-      },
-    );
-  });
-
   void it("fails a sign-in whose time runs out, then goes on to the next CLI", async () => {
     await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, poll, statuses }) => {
       backend.loginSeconds = 0;
@@ -371,7 +361,8 @@ void describe("SubscriptionsSetup edge cases", () => {
   });
 
   void it("does not start a new sign-in when the one with no URL ended", async () => {
-    await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, poll, statuses }) => {
+    await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, poll, statuses, untick }) => {
+      await untick("antigravity");
       backend.lateUrls = 1;
       await click("localUsage.setup.start");
       backend.folders.claude = "signed_out";
@@ -399,7 +390,8 @@ void describe("SubscriptionsSetup edge cases", () => {
     await withSetup(
       <SubscriptionsSetup variant="tour" />,
       { claude: "not_installed" },
-      async ({ backend, click, statuses }) => {
+      async ({ backend, click, statuses, untick }) => {
+        await untick("antigravity");
         backend.installHangs = true;
         await click("localUsage.setup.start");
         assert.deepEqual(statuses().slice(0, 2), ["localUsage.setup.step.installing", "localUsage.setup.step.waiting"]);

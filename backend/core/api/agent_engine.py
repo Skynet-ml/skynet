@@ -1,75 +1,22 @@
-"""The agent engine: which engine runs a local optimization proposer.
+"""The agent engine: the model pick of agent turns, and the CLI subscription check of runs.
 
-Hosted mode always runs on OpenRouter. Agent turns always keep their own
-pick, and the model router runs it on an available OpenRouter route or
-refuses it. In local mode an optimization proposer with no CLI pick runs on
-the first ready engine CLI. A proposer or task model on a CLI subscription
-runs only in the Mac app's Apple container boxes, with a signed-in login
-folder (SKY-1217).
+Agent turns always keep their own pick, and the model router runs it on an
+available OpenRouter route or refuses it. A proposer or task model on a CLI
+subscription runs only in the Mac app's Apple container boxes, with a
+signed-in login folder (SKY-1217).
 """
 
 from __future__ import annotations
 
-from typing import Any, Literal, get_args
+from typing import Any
 
 from ..config import settings
 from ..exceptions import AppError
 from ..local.cli_login_folders import login_state
-from ..local.cli_probe import CliStatus, probe_clis
 from ..sandbox.bridge import default_provider
 
-# Droid has no flag that skips the user's own config, hooks and MCP servers,
-# so it cannot run like the hosted setup and is never an engine.
-AgentEngine = Literal["openrouter", "codex", "claude", "antigravity"]
-AGENT_ENGINES: tuple[AgentEngine, ...] = get_args(AgentEngine)
-OPENROUTER_ENGINE: AgentEngine = "openrouter"
 # The one provider whose boxes can mount a login folder (SKY-1215).
 SUBSCRIPTION_PROVIDER = "apple_container"
-
-
-def _ready(status: CliStatus) -> bool:
-    """Return whether a CLI can take an agent turn now.
-
-    Args:
-        status: The CLI's probe result.
-
-    Returns:
-        ``True`` when it is installed, new enough, not signed out and not capped.
-    """
-    return (
-        status.path is not None
-        and status.version_ok
-        and status.logged_in is not False
-        and status.rate_limited_until is None
-    )
-
-
-def default_agent_engine() -> AgentEngine | None:
-    """Return the engine that runs agent turns.
-
-    Returns:
-        ``openrouter`` in hosted mode; in local mode the first ready engine
-        CLI, or ``None`` when none is ready.
-    """
-    if not settings.local_mode:
-        return OPENROUTER_ENGINE
-    return next(
-        (status.id for status in probe_clis(settings) if status.id in AGENT_ENGINES and _ready(status)),
-        None,
-    )
-
-
-def effective_agent_engine(job_store: object | None, username: str) -> AgentEngine | None:
-    """Return the engine the caller's agent turns run on.
-
-    Args:
-        job_store: Unused; old stored engine rows no longer apply.
-        username: Unused; the engine is the same for every caller.
-
-    Returns:
-        The automatic pick (see :func:`default_agent_engine`).
-    """
-    return default_agent_engine()
 
 
 def engine_agent_model(job_store: object | None, username: str, model: str | None) -> str | None:

@@ -1,4 +1,4 @@
-"""Tests for the agent engine: the automatic pick, account data and routing."""
+"""Tests for the agent engine: agent picks, account data, routing and the subscription check."""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ from sqlalchemy.pool import StaticPool
 from ... import config
 from ...config import Settings
 from ...exceptions import AppError
-from ...local.cli_probe import CliStatus
 from ...models.blackbox import BlackboxProposer
 from ...service_gateway import language_models
 from ...storage.models import AgentEnginePreferenceModel, Base, UserModel
@@ -41,7 +40,7 @@ _OTHER = "bob@example.com"
 
 
 def local_settings(tmp_path: Path, **overrides: Any) -> Settings:
-    """Return local-mode settings whose CLIs are paths in ``tmp_path``.
+    """Return local-mode settings with a state folder in ``tmp_path``.
 
     Args:
         tmp_path: The test's directory.
@@ -54,37 +53,9 @@ def local_settings(tmp_path: Path, **overrides: Any) -> Settings:
         update={
             "local_mode": True,
             "local_state_dir": str(tmp_path / "state"),
-            "claude_bin": str(tmp_path / "claude"),
-            "codex_bin": str(tmp_path / "codex"),
-            "antigravity_bin": str(tmp_path / "agy"),
             **overrides,
         }
     )
-
-
-def _status(cli: str, **overrides: Any) -> CliStatus:
-    """Build a ready CLI status, with fields overridden.
-
-    Args:
-        cli: The CLI id.
-        **overrides: Fields that make it not ready.
-
-    Returns:
-        The probe result.
-    """
-    fields: dict[str, Any] = {
-        "id": cli,
-        "path": f"/usr/local/bin/{cli}",
-        "version": "9.9.9",
-        "min_version": "0.0.0",
-        "version_ok": True,
-        "logged_in": True,
-        "login_hint": "",
-        "rate_limited_until": None,
-        "models": [],
-        **overrides,
-    }
-    return CliStatus(**fields)
 
 
 def _engine() -> Engine:
@@ -105,93 +76,34 @@ class _NoDatabase:
 
 @pytest.fixture
 def hosted(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep local mode off, and fail if anything probes a CLI."""
+    """Keep local mode off."""
     current = config.settings.model_copy(update={"local_mode": False})
     for module in (config, agent_engine, model_router):
         monkeypatch.setattr(module, "settings", current)
 
-    def no_probe(_settings: object) -> list[CliStatus]:
-        """Fail the test if hosted mode probes a CLI."""
-        raise AssertionError("hosted mode probed a CLI")
-
-    monkeypatch.setattr(agent_engine, "probe_clis", no_probe)
-
 
 @pytest.fixture
-def local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[CliStatus]:
-    """Turn local mode on everywhere.
-
-    Returns:
-        The probe results the engine default reads; tests replace its items.
-    """
+def local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turn local mode on everywhere."""
     current = local_settings(tmp_path)
     for module in (config, agent_engine, model_router, language_models):
         monkeypatch.setattr(module, "settings", current)
-    statuses = [_status("codex"), _status("claude")]
-    monkeypatch.setattr(agent_engine, "probe_clis", lambda _settings: list(statuses))
-    return statuses
 
 
 @pytest.mark.usefixtures("hosted")
-def test_hosted_default_is_openrouter_without_a_database_read() -> None:
-    """Answer ``openrouter`` in hosted mode, and leave an agent pick untouched, with no DB read."""
-    assert agent_engine.effective_agent_engine(_NoDatabase(), _USER) == "openrouter"
+def test_hosted_agent_pick_stays_without_a_database_read() -> None:
+    """Leave an agent pick untouched in hosted mode, with no DB read."""
     assert agent_engine.engine_agent_model(_NoDatabase(), _USER, None) is None
     assert agent_engine.engine_agent_model(_NoDatabase(), _USER, "openai/gpt-5.5") == "openai/gpt-5.5"
 
 
-def test_local_default_is_the_first_ready_cli(local: list[CliStatus]) -> None:
-    """Skip a missing, old, signed-out or capped CLI; with none ready, answer null and refuse the turn.
-
-    Args:
-        local: The probe results, edited in place.
-    """
-    store = SimpleNamespace(engine=_engine())
-    assert agent_engine.effective_agent_engine(store, _USER) == "codex"
-    local[0] = _status("codex", logged_in=False)
-    local[1] = _status("claude", rate_limited_until="2099-01-01T00:00:00Z")
-    assert agent_engine.effective_agent_engine(store, _USER) is None
-    local[1] = _status("claude")
-    assert agent_engine.effective_agent_engine(store, _USER) == "claude"
-    local[1] = _status("claude", version_ok=False)
-    assert agent_engine.effective_agent_engine(store, _USER) is None
+@pytest.mark.usefixtures("local")
+def test_local_empty_agent_pick_is_refused() -> None:
+    """Keep an empty agent pick empty in local mode, and let the model router refuse it."""
     assert agent_engine.engine_agent_model(None, _USER, None) is None
     with pytest.raises(DomainError) as caught:
         model_router.route_agent_model(agent_engine.engine_agent_model(None, _USER, None))
     assert caught.value.code == "models.managed_unavailable_local"
-
-
-def test_droid_is_never_the_engine(local: list[CliStatus]) -> None:
-    """Skip a ready droid CLI: it cannot skip the user's config, hooks and MCP servers.
-
-    Args:
-        local: The probe results, edited in place.
-    """
-    local[:] = [_status("droid"), _status("claude")]
-    assert agent_engine.effective_agent_engine(None, _USER) == "claude"
-    local[:] = [_status("droid")]
-    assert agent_engine.effective_agent_engine(None, _USER) is None
-    assert agent_engine.engine_agent_model(None, _USER, None) is None
-
-
-@pytest.mark.parametrize("stored", ["claude", "openrouter", "droid"])
-def test_stored_engine_rows_are_ignored(local: list[CliStatus], stored: str) -> None:
-    """Run on the first ready CLI for every caller, whatever engine an old row names.
-
-    Args:
-        local: The probe results, edited in place.
-        stored: The engine an old ``agent_engine_preferences`` row names.
-    """
-    engine = _engine()
-    with Session(engine) as session:
-        session.add(AgentEnginePreferenceModel(username=_USER, engine=stored))
-        session.commit()
-    store = SimpleNamespace(engine=engine)
-    for username in (_USER, _OTHER):
-        assert agent_engine.effective_agent_engine(store, username) == "codex"
-    local[0] = _status("codex", path=None)
-    local[1] = _status("claude", logged_in=False)
-    assert agent_engine.effective_agent_engine(store, _USER) is None
 
 
 @pytest.mark.usefixtures("local")
@@ -201,7 +113,7 @@ def test_stored_engine_rows_are_ignored(local: list[CliStatus], stored: str) -> 
     ids=["none", "empty", "retired_sentinel", "explicit_managed", "removed_subscription"],
 )
 def test_engine_never_fills_an_agent_pick(model: str | None) -> None:
-    """Keep every agent pick as it is, with a ready CLI: no turn runs on a CLI login (SKY-1208).
+    """Keep every agent pick as it is: no turn runs on a CLI login (SKY-1208).
 
     Args:
         model: The request's model value.
@@ -312,7 +224,7 @@ _AGENT_ROUTES = [
 def test_agent_route_with_no_model_routes_the_empty_pick(
     path: str, module: Any, router_fn: str, body: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Send the empty pick to the model router on each agent route, even with a ready CLI.
+    """Send the empty pick to the model router on each agent route.
 
     The balance gates and the session load are stubbed, and the model router
     records its input and stops the turn, so no agent runs and nothing is
@@ -406,11 +318,11 @@ def test_a_hosted_run_refuses_a_subscription(monkeypatch: pytest.MonkeyPatch, pr
     assert checked == []
 
 
-def test_a_subscription_needs_apple_container_boxes(local: list[CliStatus], monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.usefixtures("local")
+def test_a_subscription_needs_apple_container_boxes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Refuse a subscription on any other local provider, named or the default.
 
     Args:
-        local: The local probe results.
         monkeypatch: Pytest's patch fixture.
     """
     _logins(monkeypatch, "signed_in")
@@ -422,13 +334,11 @@ def test_a_subscription_needs_apple_container_boxes(local: list[CliStatus], monk
 
 
 @pytest.mark.parametrize("status", ["signed_out", "not_installed", "signing_in", "error"])
-def test_a_subscription_needs_a_signed_in_login(
-    local: list[CliStatus], monkeypatch: pytest.MonkeyPatch, status: str
-) -> None:
+@pytest.mark.usefixtures("local")
+def test_a_subscription_needs_a_signed_in_login(monkeypatch: pytest.MonkeyPatch, status: str) -> None:
     """Refuse a subscription whose login folder is not signed in, and tell the user to sign in.
 
     Args:
-        local: The local probe results.
         monkeypatch: Pytest's patch fixture.
         status: The login folder's state.
     """
@@ -441,11 +351,11 @@ def test_a_subscription_needs_a_signed_in_login(
     assert checked == ["antigravity"]
 
 
-def test_a_signed_in_subscription_proposer_is_accepted(local: list[CliStatus], monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.usefixtures("local")
+def test_a_signed_in_subscription_proposer_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
     """Accept a signed-in subscription in apple_container boxes, and keep its proposer on its harness.
 
     Args:
-        local: The local probe results.
         monkeypatch: Pytest's patch fixture.
     """
     checked = _logins(monkeypatch, "signed_in")

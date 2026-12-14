@@ -11,7 +11,6 @@ import { Input } from "@/shared/ui/primitives/input";
 import {
   RUNNING_STEPS,
   SETUP_CLIS,
-  getFoundClis,
   loadLoginFolders,
   postCliLoginCode,
   readSetups,
@@ -104,33 +103,25 @@ function SignInDetails({ cli, setup }: { cli: CliProvider; setup: CliSetup }) {
 
 /**
  * Add and sign in the user's coding CLIs, so runs use their own subscriptions.
- * The tour card ("tour") checks the CLIs found on the Mac and sets up the
- * checked ones one after the other; Skip moves on and stores nothing.
+ * The tour card ("tour") starts with all three CLIs checked, so the user
+ * unticks the ones they do not use, then sets up the checked ones one after
+ * the other; Skip moves on and stores nothing.
  * Settings ("settings") lists the three CLIs with their state and one action each.
  */
 export function SubscriptionsSetup({ variant, onSkip }: { variant: "tour" | "settings"; onSkip?: () => void }) {
   const setups = useSyncExternalStore(subscribeSetups, readSetups, readSetups);
-  const [checked, setChecked] = useState<ReadonlySet<CliProvider> | null>(null);
+  const [picked, setPicked] = useState<ReadonlySet<CliProvider>>(() => new Set(SETUP_CLIS));
 
   useEffect(() => {
     void loadLoginFolders();
-    if (variant !== "tour") return;
-    let live = true;
-    void getFoundClis().then((found) => {
-      if (live) setChecked((current) => current ?? new Set(found));
-    });
-    return () => {
-      live = false;
-    };
-  }, [variant]);
+  }, []);
 
-  const picked = checked ?? new Set<CliProvider>();
   const busy = SETUP_CLIS.some((cli) => RUNNING_STEPS.has(setups[cli].step));
   const toggle = (cli: CliProvider, on: boolean) => {
     const next = new Set(picked);
     if (on) next.add(cli);
     else next.delete(cli);
-    setChecked(next);
+    setPicked(next);
   };
 
   return (

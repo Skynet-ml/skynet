@@ -15,9 +15,7 @@ from fastapi.testclient import TestClient
 
 from ...billing.operation_pricing import ChargePolicy
 from ...billing.vercel_usage import sandbox_hold_cents
-from ...local.cli_probe import clear_probe_cache
-from ...local.tests.test_cli_probe import CLAUDE_SUBSCRIPTION, _fake_cli
-from ...local.tests.test_cli_probe import _settings as _probe_settings
+from ...config import Settings
 from ...service_gateway.optimization.blackbox.runner import DEFAULT_MAX_TOKENS
 from ...service_gateway.optimization.blackbox.sandbox import COVERAGE_SLICE_SECONDS
 from .. import model_router
@@ -311,23 +309,20 @@ def test_call_holds_report_the_boxes_open_before_the_first_call() -> None:
 
 
 def _local_agent_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
-    """Build a local-mode models router: a signed-in claude and a signed-out codex.
+    """Build a local-mode models router.
 
     Args:
-        tmp_path: Where the fake CLIs and the state folder go.
+        tmp_path: Where the state folder goes.
         monkeypatch: Turns local mode on for the router and the model router.
 
     Returns:
         A ``TestClient`` over the models router with auth bypassed.
     """
-    claude = _fake_cli(tmp_path, "claude", version="2.1.306 (Claude Code)", login_out=CLAUDE_SUBSCRIPTION)
-    codex = _fake_cli(tmp_path, "codex", version="codex-cli 0.163.0", login_exit=1, login_out="Not logged in")
-    local = _probe_settings(tmp_path, claude_bin=str(claude), codex_bin=str(codex)).model_copy(
-        update={"local_mode": True}
+    local = Settings(_env_file=None).model_copy(  # type: ignore[call-arg]
+        update={"local_mode": True, "local_state_dir": str(tmp_path / "state")}
     )
     monkeypatch.setattr(models_router_module, "settings", local)
     monkeypatch.setattr(model_router, "settings", local)
-    clear_probe_cache()
     app = FastAPI()
     app.include_router(create_models_router())
     bypass_auth(app)
@@ -337,7 +332,7 @@ def _local_agent_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Test
 def test_agent_models_in_local_mode_list_no_cli_subscription_ids(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """List the catalog in local mode too, never a ``subscription/<cli>/`` id of a signed-in CLI (SKY-1208)."""
+    """List the catalog in local mode too, never a ``subscription/<cli>/`` id (SKY-1208)."""
     client = _local_agent_client(tmp_path, monkeypatch)
     catalog = _make_catalog("openai/gpt-4o-mini")
     with patch("core.api.routers.models.get_catalog_cached", return_value=catalog):

@@ -10423,20 +10423,6 @@
         "lineCount": 1
       }
     ],
-    "core/local/cli_isolation.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 1,
-        "endColumn": 26,
-        "lineCount": 1
-      },
-      {
-        "rule": "deprecated",
-        "startColumn": 1,
-        "endColumn": 26,
-        "lineCount": 1
-      }
-    ],
     "core/local/cli_quota.py": [
       {
         "rule": "missing-union-attribute",
@@ -10494,20 +10480,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 22,
         "endColumn": 29,
-        "lineCount": 1
-      }
-    ],
-    "core/local/tests/test_cli_isolation.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 64,
-        "endColumn": 71,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 22,
-        "endColumn": 25,
         "lineCount": 1
       }
     ],

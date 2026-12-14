@@ -264,8 +264,8 @@ def uses_login_folder(cli: CliProvider, settings: Settings) -> bool:
     """Return True when sign-in and sign-out for ``cli`` go to its login folder.
 
     That is when the Mac app uses Apple container VMs and the CLI is installed
-    in its login folder. Until the setup step installs it, the host CLI path
-    stays, so the current sign-in keeps working.
+    in its login folder. Otherwise sign-in and sign-out answer ``error``:
+    no CLI runs on the host (SKY-1219).
 
     Args:
         cli: The vendor CLI.

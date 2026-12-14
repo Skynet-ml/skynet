@@ -171,14 +171,6 @@ export async function postCliLoginCode(cli: CliProvider, code: string): Promise<
 /** The CLIs the subscriptions setup offers, in the order it lists them. */
 export const SETUP_CLIS: readonly CliProvider[] = ["claude", "codex", "antigravity"];
 
-/** The CLIs that `GET /local/status` found on the Mac, in any order. Empty when the read fails. */
-export async function getFoundClis(): Promise<CliProvider[]> {
-  const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/status`, { method: "GET" }).catch(() => null);
-  if (!res?.ok) return [];
-  const body = (await res.json().catch(() => ({}))) as { clis?: Array<{ id?: unknown; path?: unknown }> };
-  return (body.clis ?? []).flatMap((item) => (SETUP_CLIS.includes(item.id as CliProvider) && item.path ? [item.id as CliProvider] : []));
-}
-
 /**
  * Where one CLI's setup is. `step` is the run the app started: "installing",
  * "signing_in" (with the sign-in page `url`, and Codex's `userCode`), then

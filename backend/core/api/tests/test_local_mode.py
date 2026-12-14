@@ -18,7 +18,6 @@ from sqlalchemy.pool import StaticPool
 
 from ...billing.service import GRANT_CENTS, grant_cents
 from ...config import settings
-from ...local.cli_probe import clear_probe_cache
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...models.blackbox import BlackboxProposer
 from ...registry.core import ServiceRegistry
@@ -40,7 +39,6 @@ from ..routers import wizard_preflight
 from ..routers.accounts import create_accounts_router
 from ..routers.local_runtime import create_local_runtime_router
 from .conftest import bypass_auth
-from .test_agent_engine import _status
 from .test_protected_submissions import _payload
 from .test_submissions_router import (
     _billing_engine,
@@ -89,16 +87,14 @@ def local_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Build a client for the account and local-status routers.
 
     Args:
-        monkeypatch: Pytest fixture used to set the shared secret and CLI paths.
+        monkeypatch: Pytest fixture used to set the shared secret and the Docker path.
 
     Returns:
         A ``TestClient`` over in-memory SQLite. Local mode stays off until a
         test turns it on.
     """
     monkeypatch.setattr(settings, "backend_auth_secret", SecretStr(_SECRET))
-    for name in ("codex_bin", "claude_bin", "docker_bin"):
-        monkeypatch.setattr(settings, name, "/nonexistent/skynet-test-binary")
-    clear_probe_cache()
+    monkeypatch.setattr(settings, "docker_bin", "/nonexistent/skynet-test-binary")
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     UserModel.__table__.create(engine)
     UserIdentityModel.__table__.create(engine)
@@ -190,7 +186,7 @@ def test_local_session_rejects_a_wrong_secret(local_client: TestClient, monkeypa
     assert missing.status_code == 403
 
 
-def test_local_status_reports_docker_and_clis(local_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_local_status_reports_docker(local_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     """In local mode the status route reports each dependency.
 
     Args:
@@ -205,8 +201,7 @@ def test_local_status_reports_docker_and_clis(local_client: TestClient, monkeypa
     assert body["docker"]["available"] is False
     assert "Docker CLI not found" in body["docker"]["error"]
     assert body["sandbox_image"] is None
-    assert [cli["id"] for cli in body["clis"]] == ["codex", "claude", "antigravity"]
-    assert all(cli["path"] is None for cli in body["clis"])
+    assert "clis" not in body
 
 
 def test_app_hides_local_routes_from_openapi() -> None:
@@ -303,8 +298,6 @@ def _local_submit_client(
     client = make_client(store, monkeypatch=monkeypatch)
     monkeypatch.setattr(_sub_mod.settings, "local_mode", local_mode)
     monkeypatch.setattr(_sub_mod, "_ensure_api_budget", _REAL_ENSURE_API_BUDGET)
-    # No CLI is ready unless a test says so, so the host's own CLIs never fill the proposer.
-    monkeypatch.setattr(agent_engine, "probe_clis", lambda _settings: [])
     monkeypatch.setattr(
         _sub_mod,
         "run_preflight",
@@ -616,17 +609,14 @@ def test_local_wizard_check_passes_the_raw_gate(monkeypatch: pytest.MonkeyPatch)
     enforce_raw_local_mode_sources({"token_source": "byok", "proposer": {"harness": "codex"}})
 
 
-def _engine_setup(monkeypatch: pytest.MonkeyPatch, store: Any, *, ready: tuple[str, ...], stored: str | None) -> None:
-    """Make CLIs look ready and write an old engine row for the caller.
+def _engine_setup(store: Any, *, stored: str | None) -> None:
+    """Write an old engine row for the caller.
 
     Args:
-        monkeypatch: Pytest fixture used to replace the CLI probe.
         store: Job store whose database receives the row.
-        ready: The CLIs the probe reports as ready, in probe order.
         stored: The engine an old ``alice`` row names, or ``None`` for no row.
             The engine ignores these rows.
     """
-    monkeypatch.setattr(agent_engine, "probe_clis", lambda _settings: [_status(cli) for cli in ready])
     if stored is not None:
         with Session(store.engine) as session:
             session.add(AgentEnginePreferenceModel(username="alice", engine=stored))
@@ -666,42 +656,40 @@ def _save_openrouter_key(monkeypatch: pytest.MonkeyPatch, store: Any, status: st
 
 @pytest.mark.parametrize("key", [None, "unverified", "verified"])
 def test_local_agent_turn_with_no_model_stays_empty(monkeypatch: pytest.MonkeyPatch, key: str | None) -> None:
-    """A ready CLI never fills an empty agent pick; the router runs it on a verified key or refuses it (SKY-1208).
+    """An old engine row never fills an empty agent pick; the router runs it on a verified key or refuses it (SKY-1208).
 
     Args:
-        monkeypatch: Pytest fixture used to set local mode and the probe.
+        monkeypatch: Pytest fixture used to set local mode.
         key: The status of the caller's saved OpenRouter key, or ``None`` for no key.
     """
     _client, store = _local_submit_client(monkeypatch, local_mode=True, key=key)
-    _engine_setup(monkeypatch, store, ready=("codex", "claude"), stored="openrouter")
+    _engine_setup(store, stored="openrouter")
 
     assert agent_engine.engine_agent_model(store, "alice", None) is None
 
 
 @pytest.mark.parametrize(
-    ("ready", "stored", "proposer"),
+    ("stored", "proposer"),
     [
-        (("codex", "claude"), "openrouter", {}),
-        ((), None, {}),
-        (("codex",), None, {"harness": "custom", "run_command": "my-agent --model {model}"}),
+        ("openrouter", {}),
+        (None, {}),
+        (None, {"harness": "custom", "run_command": "my-agent --model {model}"}),
     ],
 )
 def test_local_proposer_gets_no_cli_from_the_agent_engine(
     monkeypatch: pytest.MonkeyPatch,
-    ready: tuple[str, ...],
     stored: str | None,
     proposer: dict[str, Any],
 ) -> None:
-    """A ready CLI, an old engine row or a custom harness adds no field to the stored proposer (SKY-1219).
+    """An old engine row or a custom harness adds no field to the stored proposer (SKY-1219).
 
     Args:
-        monkeypatch: Pytest fixture used to set local mode and the probe.
-        ready: The CLIs the probe reports as ready.
+        monkeypatch: Pytest fixture used to set local mode.
         stored: The engine an old row names, if any; it must not apply.
         proposer: The run's proposer settings.
     """
     client, store = _local_submit_client(monkeypatch, local_mode=True)
-    _engine_setup(monkeypatch, store, ready=ready, stored=stored)
+    _engine_setup(store, stored=stored)
 
     resp = client.post("/blackbox/run", json=_run_payload(**_LOCAL_RUN, proposer=proposer))
 
@@ -709,7 +697,7 @@ def test_local_proposer_gets_no_cli_from_the_agent_engine(
 
 
 def test_hosted_proposer_ignores_the_agent_engine(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Hosted mode never probes a CLI for a proposer.
+    """Hosted mode stores only proposer fields.
 
     Args:
         monkeypatch: Pytest fixture used to keep local mode off.
@@ -717,12 +705,6 @@ def test_hosted_proposer_ignores_the_agent_engine(monkeypatch: pytest.MonkeyPatc
     store = _FakeJobStore()
     client = make_client(store, monkeypatch=monkeypatch)
     monkeypatch.setattr(settings, "local_mode", False)
-
-    def _no_probe(_settings: Any) -> list[Any]:
-        """Fail the test if hosted mode probes a CLI."""
-        raise AssertionError("hosted mode probed a CLI")
-
-    monkeypatch.setattr(agent_engine, "probe_clis", _no_probe)
 
     resp = client.post("/blackbox/run", json=_run_payload())
 

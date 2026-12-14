@@ -11,14 +11,6 @@ from typing import Literal
 
 CliProvider = Literal["codex", "claude", "antigravity"]
 
-MIN_VERSIONS: dict[CliProvider, str] = {
-    "claude": "2.1.226",
-    "codex": "0.160.0",
-    # Checked against agy 1.5.25: inline ``--settings``, ``--input-format
-    # stream-json``, ``--json-schema``, ``agy usage`` and PreToolUse hooks.
-    "antigravity": "1.5.25",
-}
-
 # Model ids come from Codex's own model list (``codex debug models``) and the
 # Claude API model ids that ``claude --model`` accepts. The Antigravity ids are
 # the families in ``agy models`` (agy 1.5.25) without the effort suffix: agy

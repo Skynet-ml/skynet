@@ -394,21 +394,6 @@ class Settings(BaseSettings):
         validation_alias="APP_CONTAINER_BIN",
         description="Apple container CLI used by local mode when the provider is apple_container.",
     )
-    codex_bin: str = Field(
-        default="codex",
-        validation_alias=AliasChoices("APP_CODEX_BIN", "SKYNET_CODEX_BIN"),
-        description="Codex CLI used in local mode.",
-    )
-    claude_bin: str = Field(
-        default="claude",
-        validation_alias=AliasChoices("APP_CLAUDE_BIN", "SKYNET_CLAUDE_BIN"),
-        description="Claude Code CLI used in local mode.",
-    )
-    antigravity_bin: str = Field(
-        default="agy",
-        validation_alias=AliasChoices("APP_ANTIGRAVITY_BIN", "SKYNET_ANTIGRAVITY_BIN"),
-        description="Antigravity CLI (agy) used in local mode.",
-    )
     smtp_host: str | None = Field(
         default=None,
         alias="SMTP_HOST",
