@@ -22,6 +22,7 @@ from ....local.cli_login_folders import GUEST_HOME, VENDORS, run_copy
 from ....sandbox.snapshots import SnapshotCache
 from ....sandbox.sync_bridge import run as bridge_run
 from . import runner
+from .harnesses.base import ENV_API_KEY
 from .sandbox_contract import (
     CommandResult,
     OutputSink,
@@ -34,11 +35,13 @@ from .sandbox_runtime import write_codex_requirements
 logger = logging.getLogger(__name__)
 
 _MAX_FILE_BYTES = 16 * 1024 * 1024
-# The PATH of Skynet's box image (backend/Dockerfile), with the login copy's bin folder last, so the CLI is on
-# PATH and never shadows a box command or the path guard. A user image keeps its own PATH (SKY-1217).
+# What backend/Dockerfile puts before the base image's PATH; a test keeps the two the same.
+_IMAGE_PATH_PREFIX = "/usr/local/libexec/skynet-path-guard:/app/.venv/bin"
+# The PATH of Skynet's box image, with the login copy's bin folder last, so the CLI is on PATH and never
+# shadows a box command or the path guard. A box env replaces the image PATH, so it must spell it out. A user
+# image keeps its own PATH (SKY-1217).
 _LOGIN_PATH = (
-    "/usr/local/libexec/skynet-path-guard:/app/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-    f":{GUEST_HOME}/.local/bin"
+    f"{_IMAGE_PATH_PREFIX}:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin:{GUEST_HOME}/.local/bin"
 )
 
 
@@ -117,6 +120,22 @@ def _environment(value: Any) -> dict[str, str]:
     ):
         raise ServiceError("Sandbox environment must contain string keys and values.")
     return dict(value)
+
+
+def _refuse_gateway_key(env: Mapping[str, str]) -> None:
+    """Keep the Skynet gateway key out of a box that mounts a CLI login (SKY-1217).
+
+    The CLI in that box reaches its model through the login, so a gateway key
+    there could only leak to code the run does not trust.
+
+    Args:
+        env: The box or command environment the child asked for.
+
+    Raises:
+        ServiceError: When the environment carries the gateway key.
+    """
+    if ENV_API_KEY in env:
+        raise ServiceError("A box with a CLI login must not carry the gateway key.")
 
 
 def _relative_path(value: Any) -> str:
@@ -544,9 +563,12 @@ class SandboxBroker:
             raise ServiceError("This run cannot open network access from its sandbox.")
         if login and not login_allowed:
             raise ServiceError("This run cannot mount a CLI login in its sandbox.")
+        env = _environment(spec.get("env"))
+        if login:
+            _refuse_gateway_key(env)
         requested = {
             "lifetime_seconds": lifetime,
-            "env": _environment(spec.get("env")),
+            "env": env,
             "allowed_hosts": hosts,
             "login": login,
         }
@@ -857,7 +879,10 @@ class SandboxBroker:
             raise ServiceError("Sandbox commands must be nonempty strings.")
         timeout = payload.get("timeout_seconds")
         timeout = owned.lifetime_seconds if timeout is None else _duration(timeout, owned.lifetime_seconds)
-        options = {"env": _environment(payload.get("env")), "timeout_seconds": timeout, "on_output": on_output}
+        env = _environment(payload.get("env"))
+        if isinstance(owned.session, _LoginCopySession):
+            _refuse_gateway_key(env)
+        options = {"env": env, "timeout_seconds": timeout, "on_output": on_output}
         if self._command_runner is not None:
             # The mailbox sends its caller's tags over the guest's, so a guest
             # cannot name another box for its calls.

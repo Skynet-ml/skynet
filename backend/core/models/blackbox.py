@@ -1069,7 +1069,7 @@ class BlackboxRunRequest(BaseModel):
                 supplied outside a single ShinkaEvolve run; or when extra optimization models are sent
                 to a single run of another engine; or when a library dataset
                 comes with inline cases or a staged dataset; or when an
-                optimization model names a CLI subscription.
+                optimization model or the scorer's model names a CLI subscription.
         """
         if self.source_dataset_id and (self.cases or self.staged_dataset_id):
             raise ValueError(ONE_DATASET)
@@ -1078,6 +1078,8 @@ class BlackboxRunRequest(BaseModel):
             for config in (self.reflection_model_settings, *self.extra_reflection_model_settings)
         ):
             raise ValueError("A CLI subscription runs only the proposer and the task model, not an optimization model.")
+        if self.scorer.model is not None and self.scorer.model.subscription_cli is not None:
+            raise ValueError("A CLI subscription runs only the proposer and the task model, not the scorer's model.")
         if self.target.kind == BLACKBOX_TARGET_REPO:
             self._ensure_repo_run()
             local = self.target.repo is not None and self.target.repo.provider == LOCAL_REPO_PROVIDER

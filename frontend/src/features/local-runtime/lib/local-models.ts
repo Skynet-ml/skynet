@@ -4,6 +4,12 @@
  * whole catalog, the Local side its OpenRouter rows, which the Mac's own
  * backend runs.
  */
+import {
+  SUBSCRIPTION_CLIS,
+  type SubscriptionCli,
+  subscriptionFromPick,
+  subscriptionPick,
+} from "@/shared/lib/cli-providers";
 import { effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
 import type { BlackboxHarness, BlackboxProposer, CatalogModel } from "@/shared/types/api";
 import type { RunUsageRow } from "@/shared/types/run-usage";
@@ -179,31 +185,8 @@ export const MENU_GROUP_LABELS = {
   subscriptions: "agent.model_menu.group_subscriptions",
 } as const satisfies Record<MenuModelGroup, string>;
 
-/** A CLI whose subscription a Mac app run can use in its boxes (SKY-1217). */
-export type SubscriptionCli = "antigravity";
-
-/** Every CLI subscription a run can use; the backend's `subscription_cli` values. */
-export const SUBSCRIPTION_CLIS: readonly SubscriptionCli[] = ["antigravity"];
-
 /** The harness that runs a subscription proposer; the backend pairs the two. */
 export const SUBSCRIPTION_HARNESS = "antigravity_cli" satisfies BlackboxHarness;
-
-// Radix Select needs one string per item, so a subscription item in the host
-// CLI menu carries this prefix.
-const SUBSCRIPTION_PICK_PREFIX = "subscription:";
-
-/** The host CLI menu value of a subscription item. */
-export function subscriptionPick(cli: SubscriptionCli): string {
-  return `${SUBSCRIPTION_PICK_PREFIX}${cli}`;
-}
-
-/** The subscription a host CLI menu value or a model name names, or null for none. */
-export function subscriptionFromPick(value: string | null | undefined): SubscriptionCli | null {
-  const cli = value?.startsWith(SUBSCRIPTION_PICK_PREFIX)
-    ? value.slice(SUBSCRIPTION_PICK_PREFIX.length)
-    : null;
-  return SUBSCRIPTION_CLIS.find((known) => known === cli) ?? null;
-}
 
 /**
  * The picker rows of the signed-in subscriptions. A row's value is its

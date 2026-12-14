@@ -634,7 +634,8 @@ export function aggregateTokenSource(configs: ModelConfig[]): TokenSourceMode {
 /**
  * The models a run calls: the task and reflection models, ShinkaEvolve's
  * extra reflection models, and the reflection model for a calling metric.
- * Roles without a model are left out.
+ * Roles without a model are left out, and so is a model on a CLI
+ * subscription: the user's own login pays for it, so it needs no call hold.
  */
 export function runModels(
   optimizer: Pick<
@@ -665,5 +666,8 @@ export function runModels(
     optimizer.reflectionModel,
     ...extraReflectionModels,
     metricCallsModel ? metric : null,
-  ].filter((config): config is ModelConfig => !!config && !PYTHON_WHITESPACE.test(config.name));
+  ].filter(
+    (config): config is ModelConfig =>
+      !!config && !config.subscription_cli && !PYTHON_WHITESPACE.test(config.name),
+  );
 }

@@ -6037,10 +6037,11 @@ def test_a_candidate_box_with_the_cli_login_gets_no_model_key(
 
     monkeypatch.setattr(LocalSubprocessSession, "run", recorded)
     archive = _archive(tmp_path, {"src/app.py": "x = 1\n", "eval/metric.sh": _MODEL_BASH_METRIC})
+    runtime = RecordingRuntime()
     with FakeGateway(reply="judged") as fake:
         scorer = RepoScorer(
             RepoWorkspace(
-                runtime=LocalSubprocessRuntime(),
+                runtime=runtime,
                 spec=SandboxSpec(lifetime_seconds=120, network_disabled=True),
                 archive=archive,
                 editable_paths=["src"],
@@ -6063,6 +6064,35 @@ def test_a_candidate_box_with_the_cli_login_gets_no_model_key(
 
     assert result["feedback"] == "keys=0 status=200"
     assert any("sk-metric-key" in json.dumps(env) for env in envs) is not login
+    assert (False, login) in {(spec.private, spec.login) for spec in runtime.specs}
+    assert [spec.login for spec in runtime.specs if spec.private] == [False]
+
+
+def test_a_staged_repository_refuses_a_cli_login_for_its_candidates(tmp_path: Path) -> None:
+    """Refuse a CLI login for the candidates when the repository has stages, whose boxes mount none (SKY-1217).
+
+    Args:
+        tmp_path: Folder for the archive.
+    """
+    archive = _archive(tmp_path, {"src/app.py": "x = 1\n"})
+    with pytest.raises(ServiceError, match="CLI subscription"):
+        RepoScorer(
+            RepoWorkspace(
+                runtime=LocalSubprocessRuntime(),
+                spec=SandboxSpec(lifetime_seconds=120, network_disabled=True),
+                archive=archive,
+                editable_paths=["src"],
+                readonly_paths=[],
+                setup_command=None,
+                secrets={},
+                candidate_login=True,
+            ),
+            "",
+            timeout_seconds=60,
+            stages=STAGES,
+            stage_runtime=RecordingRuntime(),
+            stage_archive=archive,
+        )
 
 
 def _case_file(path: str) -> str | None:

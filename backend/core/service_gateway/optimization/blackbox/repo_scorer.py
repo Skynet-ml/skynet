@@ -90,6 +90,7 @@ from ....billing.operation_pricing import UnpricedOperationError
 from ....billing.runtime import BudgetRuntime, UsagePendingError
 from ....billing.signals import BudgetReached
 from ....billing.usage_tags import LANE_KEY, box_tag, current_tags
+from ....exceptions import ServiceError
 from ....sandbox import SandboxSpecError
 from ....sandbox.errors import is_temporary_provider_error
 from ....sandbox.snapshots import snapshot_cache_key
@@ -388,9 +389,17 @@ class RepoScorer:
 
         Raises:
             ValueError: When stages are given without a runtime or a tree.
+            ServiceError: When the repository has stages and its candidates use a CLI login.
         """
         if stages and (stage_runtime is None or stage_archive is None):
             raise ValueError("Target stages need a runtime and a tree to open their boxes with.")
+        if stages and workspace.candidate_login:
+            # Stage boxes run the repository's code too, but they mount no CLI login, so a task model on a CLI
+            # subscription would fail in each of them (SKY-1217).
+            raise ServiceError(
+                "A task model on a CLI subscription cannot run a repository with [target.<name>] stages."
+                " Pick another task model."
+            )
         self._stages = dict(stages or {})
         self._stage_runtime = stage_runtime
         self._stage_archive = stage_archive
