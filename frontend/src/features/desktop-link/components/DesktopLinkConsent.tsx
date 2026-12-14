@@ -45,6 +45,13 @@ export function DesktopLinkConsent({ query }: { query: string }) {
       void signIn(provider, { callbackUrl: appSignInReturnPath(`/desktop/link?${query}`) }, appSignInParams(provider));
       return;
     }
+    // The Mac app opens this page with no opener. A page that opened this
+    // window could reload it again and again, and each load would use up one
+    // of the account's hourly link codes.
+    if (window.opener) {
+      setError({ key: "desktop_link.error.invalid_redirect" });
+      return;
+    }
     const request = parsed.request;
     // Effects run child-before-parent, so the root token bridge may not have set the bearer yet.
     setApiAuthToken(token);
