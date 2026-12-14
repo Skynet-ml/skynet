@@ -70,3 +70,47 @@ def test_unknown_cli_reset_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_use_cli_reset_is_unsupported_for_claude() -> None:
     """``use_cli_reset("claude")`` answers ``unsupported`` without any CLI call."""
     assert cli_quota.use_cli_reset("claude", Settings()) == "unsupported"
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [("get", "/local/cli-usage/claude/login-folder"), ("post", "/local/cli-usage/claude/install")],
+)
+def test_login_folder_routes_are_404_outside_local_mode(
+    method: str, path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hosted deployments answer 404 and keep the login folder routes out of the schema (SKY-1215)."""
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(local_cli_usage_router, "login_state", lambda *_a: pytest.fail("state ran"))
+    monkeypatch.setattr(local_cli_usage_router, "install_cli", lambda *_a: pytest.fail("install ran"))
+    monkeypatch.setattr(local_cli_usage_router, "submit_login_code", lambda *_a: pytest.fail("code sent"))
+    client = _client()
+    assert getattr(client, method)(path).status_code == 404
+    assert client.post("/local/cli-usage/claude/login/code", json={"code": "x"}).status_code == 404
+    app = client.app
+    assert isinstance(app, FastAPI)
+    paths = app.openapi()["paths"]
+    for route in ("login-folder", "install", "login/code"):
+        assert f"/local/cli-usage/{{cli}}/{route}" not in paths
+
+
+def test_login_folder_routes_pass_the_cli_and_the_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In local mode the routes give the CLI id and the pasted code to the login folders, and answer their result."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        local_cli_usage_router, "login_state", lambda cli, _s: calls.append(("state", cli)) or {"status": "signed_in"}
+    )
+    monkeypatch.setattr(
+        local_cli_usage_router, "install_cli", lambda cli, _s: calls.append(("install", cli)) or {"status": "installed"}
+    )
+    monkeypatch.setattr(
+        local_cli_usage_router, "submit_login_code", lambda cli, code: calls.append((cli, code)) or {"status": "sent"}
+    )
+    client = _client()
+    assert client.get("/local/cli-usage/codex/login-folder").json() == {"status": "signed_in"}
+    assert client.post("/local/cli-usage/antigravity/install").json() == {"status": "installed"}
+    response = client.post("/local/cli-usage/claude/login/code", json={"code": "abc#1"})
+    assert response.json() == {"status": "sent"}
+    assert calls == [("state", "codex"), ("install", "antigravity"), ("claude", "abc#1")]
+    assert client.get("/local/cli-usage/gemini/login-folder").status_code == 422
