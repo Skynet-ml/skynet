@@ -34,7 +34,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from ...constants import TOKEN_SOURCE_MANAGED, TOKEN_SOURCE_SUBSCRIPTION
+from ...constants import TOKEN_SOURCE_MANAGED
 from ...models import ModelConfig
 from ...service_gateway.agents.feedback import FEEDBACK_NOT_SENT, send_feedback_tool
 from ...service_gateway.agents.generalist import ApprovalRegistry, approval_key
@@ -1992,21 +1992,14 @@ def test_turn_refuses_another_users_media(
 
 
 @pytest.mark.parametrize(
-    ("token_source", "vision", "expected"),
-    [
-        (TOKEN_SOURCE_MANAGED, True, True),
-        (TOKEN_SOURCE_MANAGED, False, False),
-        (TOKEN_SOURCE_SUBSCRIPTION, True, False),
-    ],
+    ("vision", "expected"),
+    [(True, True), (False, False)],
 )
-def test_sees_images_follows_the_catalog_and_the_route(
-    monkeypatch: pytest.MonkeyPatch, token_source: str, vision: bool, expected: bool
-) -> None:
-    """Only a catalog vision model on a native route gets image input."""
+def test_sees_images_follows_the_catalog(monkeypatch: pytest.MonkeyPatch, vision: bool, expected: bool) -> None:
+    """Only a catalog vision model gets image input."""
     entry = SimpleNamespace(value="openai/gpt-test", supports_vision=vision)
     monkeypatch.setattr(agent_mod, "catalog_snapshot", lambda: SimpleNamespace(models=[entry]))
-    cli = {"cli_provider": "claude"} if token_source == TOKEN_SOURCE_SUBSCRIPTION else {}
-    config = ModelConfig(name="openai/gpt-test", token_source=token_source, **cli)
+    config = ModelConfig(name="openai/gpt-test", token_source=TOKEN_SOURCE_MANAGED)
 
     assert agent_mod._sees_images(config) is expected
 

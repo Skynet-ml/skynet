@@ -38,12 +38,11 @@ from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
 from ...billing.byok_vault import refuse_managed_under_byok_only
-from ...billing.cli_dispatch import CHAT_TITLE_ROLE, NEXT_PROMPT_ROLE
 from ...billing.metering import estimate_run_cents, meter_llm_run
 from ...config import settings
 from ...connectors import github
 from ...connectors.vault import ConnectorVault
-from ...constants import TOKEN_SOURCE_MANAGED, TOKEN_SOURCE_SUBSCRIPTION
+from ...constants import TOKEN_SOURCE_MANAGED
 from ...local.cli_catalog import RetiredEffort
 from ...models import ModelConfig
 from ...service_gateway.agents import compaction
@@ -474,9 +473,7 @@ class NextPromptResponse(BaseModel):
     suggestion: str
 
 
-def _next_prompt_lm(
-    job_store, username: str, model: str | None, role: str = NEXT_PROMPT_ROLE
-) -> tuple[Any | None, str]:
+def _next_prompt_lm(job_store, username: str, model: str | None) -> tuple[Any | None, str]:
     """Build the small model a suggestion runs on; never the composer, interview or agent model.
 
     Hosted, it is the scored suggestion model (see
@@ -488,8 +485,6 @@ def _next_prompt_lm(
         job_store: Job store whose engine holds the caller's engine setting and saved keys.
         username: The caller.
         model: The composer's model pick.
-        role: The CLI side-call role in the Mac app. The chat title passes
-            :data:`CHAT_TITLE_ROLE`, so it does not share the suggestion's pool.
 
     Returns:
         ``(lm, token_source)``; ``lm`` is ``None`` when no model can run it.
@@ -506,7 +501,7 @@ def _next_prompt_lm(
         return lm, TOKEN_SOURCE_MANAGED
     picked = engine_agent_model(job_store, username, model)
     config = route_local_byok_model(picked, job_store=job_store, username=username) or route_agent_model(picked)
-    return build_local_suggest_lm(config, _SUGGEST_TIMEOUT_SECONDS, role), metering_token_source(config)
+    return build_local_suggest_lm(config, _SUGGEST_TIMEOUT_SECONDS), metering_token_source(config)
 
 
 def next_prompt_suggestion(job_store, username: str, req: NextPromptRequest) -> str:
@@ -536,10 +531,7 @@ def next_prompt_suggestion(job_store, username: str, req: NextPromptRequest) -> 
     if lm is None:
         logger.info("next-message suggestion skipped: the engine has no model to run it")
         return ""
-    # Subscription calls are metered under the legacy "managed" source at zero
-    # cost; the log names who really pays.
-    payer = "subscription" if getattr(lm, "subscription", False) else token_source
-    logger.info("next-message suggestion on %s (%s)", getattr(lm, "model", "?"), payer)
+    logger.info("next-message suggestion on %s (%s)", getattr(lm, "model", "?"), token_source)
     try:
         return suggest_next_prompt(
             lm,
@@ -1002,7 +994,7 @@ def _ai_title(
         return ""
     try:
         enforce_llm_balance(job_store, username)
-        lm, token_source = _next_prompt_lm(job_store, username, model, CHAT_TITLE_ROLE)
+        lm, token_source = _next_prompt_lm(job_store, username, model)
     except DomainError:
         return ""
     except Exception:
@@ -1809,11 +1801,8 @@ def _sees_images(model_config: ModelConfig) -> bool:
         model_config: The turn's resolved model config.
 
     Returns:
-        ``True`` when the catalog marks the model as a vision model and the
-        route is not a local CLI subscription, whose text protocol drops images.
+        ``True`` when the catalog marks the model as a vision model.
     """
-    if model_config.token_source == TOKEN_SOURCE_SUBSCRIPTION:
-        return False
     catalog = catalog_snapshot()
     entry = next((m for m in catalog.models if m.value == model_config.name), None) if catalog else None
     return bool(entry and entry.supports_vision)
@@ -1898,10 +1887,9 @@ def _auto_review_sender(
     """Choose whether a turn's auto-safe calls get the paid Jev review.
 
     The review is a managed call that reserves on the wallet before it runs.
-    A BYOK, CLI or local turn has no managed wallet route, so it gets no
+    A BYOK or local turn has no managed wallet route, so it gets no
     review. Auto-safe then runs safe mutations with no prompt, and asks for
-    Mac host commands and saved-secret changes. A CLI turn needs its own
-    check: :func:`metering_token_source` counts it as managed.
+    Mac host commands and saved-secret changes.
 
     Args:
         model_config: The turn's resolved model.
@@ -1914,7 +1902,6 @@ def _auto_review_sender(
     if (
         metering_token_source(model_config) != TOKEN_SOURCE_MANAGED
         or model_config.token_source not in (None, TOKEN_SOURCE_MANAGED)
-        or model_config.cli_provider is not None
         or settings.local_mode
         or settings.openrouter_api_key is None
         or engine is None
@@ -2101,7 +2088,7 @@ async def _compaction_events(
 
     The summary runs on the turn's own model, and its LM joins the turn's
     usage sink, so ``stream_with_llm_metering`` reserves, debits and reports
-    it with the turn, under the same BYOK and subscription rules.
+    it with the turn, under the same BYOK rules.
 
     Args:
         model_config: The turn's resolved model config.
@@ -2265,20 +2252,12 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         model_config = await asyncio.to_thread(
             route_local_byok_model, picked, job_store=job_store, username=username
         ) or await asyncio.to_thread(route_agent_model, picked)
-        if model_config.token_source in (None, TOKEN_SOURCE_MANAGED) and model_config.cli_provider is None:
+        if model_config.token_source in (None, TOKEN_SOURCE_MANAGED):
             # A hosted turn has no route through the user's own key, so BYOK only refuses it (SKY-960).
             await asyncio.to_thread(
                 refuse_managed_under_byok_only, getattr(job_store, "engine", None), username, [model_config.name]
             )
-        # A CLI takes its own effort ladder, not the catalog's, and with no
-        # pick it runs its own default. The CLI dispatcher drops a level or
-        # fast mode the model does not take.
-        on_cli = model_config.token_source == "subscription"
-        effort = (
-            reasoning_effort
-            if on_cli
-            else await asyncio.to_thread(effective_reasoning_effort, model_config.name, reasoning_effort)
-        )
+        effort = await asyncio.to_thread(effective_reasoning_effort, model_config.name, reasoning_effort)
         if effort:
             model_config = model_config.model_copy(update={"extra": {**model_config.extra, "reasoning_effort": effort}})
         return await asyncio.to_thread(with_fast_mode, model_config, fast_mode)

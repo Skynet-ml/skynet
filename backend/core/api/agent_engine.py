@@ -1,10 +1,9 @@
-"""The agent engine: which engine runs an agent turn that picks no model.
+"""The agent engine: which engine runs a local optimization proposer.
 
-Hosted mode always runs on OpenRouter. Local mode runs agent turns on the
-first ready subscription CLI. With no ready CLI, the turn keeps its empty
+Hosted mode always runs on OpenRouter. Agent turns always keep their own
 pick, and the model router runs it on an available OpenRouter route or
-refuses it. A CLI engine never falls back to OpenRouter. In local mode an
-optimization proposer with no CLI pick follows the same engine CLI.
+refuses it. In local mode an optimization proposer with no CLI pick runs on
+the first ready engine CLI.
 """
 
 from __future__ import annotations
@@ -12,11 +11,8 @@ from __future__ import annotations
 from typing import Any, Literal, get_args
 
 from ..config import settings
-from ..local.cli_catalog import CLI_MODELS, CliProvider, parse_subscription_model_id
 from ..local.cli_probe import CliStatus, probe_clis
 from ..models.blackbox import BLACKBOX_HARNESS_CUSTOM
-from .model_catalog import is_removed_model
-from .model_router import _RETIRED_AUTO_ID
 
 # Droid has no flag that skips the user's own config, hooks and MCP servers,
 # so it cannot run like the hosted setup and is never an engine.
@@ -84,31 +80,20 @@ def _turn_engine(job_store: object | None, username: str) -> AgentEngine | None:
 
 
 def engine_agent_model(job_store: object | None, username: str, model: str | None) -> str | None:
-    """Fill an agent turn's empty model pick from the caller's engine.
+    """Return an agent turn's model pick; no engine CLI fills an empty one.
+
+    A turn no longer runs on a CLI login (SKY-1208), so the model router
+    routes the pick as it is.
 
     Args:
-        job_store: Passed to :func:`effective_agent_engine`.
-        username: The caller.
+        job_store: Unused; kept for the callers' signature.
+        username: Unused; kept for the callers' signature.
         model: The request's raw ``model`` value.
 
     Returns:
-        ``model`` unchanged when it names a model, in hosted mode, or when no
-        engine CLI is ready (in local mode the model router then runs it on
-        the saved key or signed-in account, or refuses it). Otherwise
-        ``subscription/<cli>/<slug>`` on the engine CLI's first catalog model.
+        ``model`` unchanged.
     """
-    name = str(model or "").strip()
-    if not settings.local_mode or parse_subscription_model_id(name) is not None:
-        return model
-    # The removed-model pattern is unanchored and also matches valid
-    # subscription slugs, so it runs only after the subscription check.
-    if name and name != _RETIRED_AUTO_ID and not is_removed_model(name):
-        return model
-    engine = _turn_engine(job_store, username)
-    if engine is None or engine == OPENROUTER_ENGINE:
-        return model
-    cli: CliProvider = engine
-    return f"subscription/{cli}/{next(iter(CLI_MODELS[cli]))}"
+    return model
 
 
 def fill_proposer_host_cli(job_store: object | None, username: str, payload: Any) -> None:

@@ -39,6 +39,21 @@ def refuse_removed_cli(value: Any) -> Any:
     return value
 
 
+def is_subscription_model_id(name: str) -> bool:
+    """Tell whether ``name`` is a removed ``subscription/<cli>/<model>`` id (SKY-1208).
+
+    Slashes are stripped the way :meth:`ModelConfig.normalized_identifier` strips
+    them, so ``/subscription/...`` counts too.
+
+    Args:
+        name: The model name.
+
+    Returns:
+        True when the name starts with ``subscription/`` in any case.
+    """
+    return name.strip().strip("/").lower().startswith("subscription/")
+
+
 class ColumnMapping(BaseModel):
     """Describe how dataframe columns map onto DSPy signature fields.
 
@@ -90,31 +105,31 @@ class ModelConfig(BaseModel):
     """Configuration block for language-model/backbone selection."""
 
     name: str
-    token_source: Literal["managed", "byok", "subscription"] | None = None
+    token_source: Literal["managed", "byok"] | None = None
     byok_provider: str | None = None
-    cli_provider: Literal["codex", "claude", "antigravity"] | None = None
     base_url: str | None = None
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     max_tokens: int | None = Field(default=None, ge=1)
     extra: dict[str, Any] = Field(default_factory=dict)
     provider_routing: ProviderRouting | None = None
 
-    _refuse_removed_cli = field_validator("cli_provider", mode="before")(refuse_removed_cli)
+    @field_validator("name")
+    @classmethod
+    def _refuse_subscription_id(cls, value: str) -> str:
+        """Refuse a ``subscription/<cli>/<model>`` id, whose CLI relay is removed (SKY-1208).
 
-    @model_validator(mode="after")
-    def _require_cli_for_subscription(self) -> ModelConfig:
-        """Reject a subscription model that names no CLI to run it.
+        Args:
+            value: The model name.
 
         Returns:
-            The validated model config.
+            ``value`` unchanged.
 
         Raises:
-            ValueError: When ``token_source`` is ``"subscription"`` and
-                ``cli_provider`` is unset.
+            ValueError: When ``value`` starts with ``subscription/``, also after a leading ``/``.
         """
-        if self.token_source == "subscription" and self.cli_provider is None:
-            raise ValueError("A subscription model needs cli_provider (codex, claude or antigravity).")
-        return self
+        if is_subscription_model_id(value):
+            raise ValueError("CLI subscription models are no longer supported. Pick a managed or BYOK model.")
+        return value
 
     def normalized_identifier(self) -> str:
         """Return the LiteLLM identifier with any leading or trailing slashes stripped.

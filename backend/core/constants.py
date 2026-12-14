@@ -112,9 +112,6 @@ COMPOSITION_SINGLE = "single"
 # own provider key and is never billed.
 TOKEN_SOURCE_MANAGED = "managed"
 TOKEN_SOURCE_BYOK = "byok"
-# "subscription" runs on the user's own logged-in coding CLI (local mode only)
-# and is never billed.
-TOKEN_SOURCE_SUBSCRIPTION = "subscription"
 
 
 TQDM_TOTAL_KEY = "tqdm_total"

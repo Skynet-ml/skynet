@@ -19,7 +19,6 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from ...billing.cli_dispatch import CHAT_TITLE_ROLE
 from ...models import ModelConfig
 from ...service_gateway.agents.chat_title import build_messages, with_title_event
 from ...storage.models import AgentConversationModel, Base
@@ -338,45 +337,27 @@ def test_mac_app_title_runs_on_the_engine_and_meters_its_key(
     config = ModelConfig(name="openrouter/acme/big", token_source="byok")
     monkeypatch.setattr(agent_mod, "route_local_byok_model", lambda picked, **kwargs: config)
     lm = _TitleLM("Fix the CSV upload")
-    seen: list[tuple[ModelConfig, str]] = []
+    seen: list[ModelConfig] = []
 
-    def build(turn_config: ModelConfig, timeout: float, role: str) -> _TitleLM:
-        """Record the turn config and role and return the title LM.
+    def build(turn_config: ModelConfig, timeout: float) -> _TitleLM:
+        """Record the turn config and return the title LM.
 
         Args:
             turn_config: The routed turn config.
             timeout: Unused.
-            role: The CLI side-call role.
 
         Returns:
             The title LM.
         """
-        seen.append((turn_config, role))
+        seen.append(turn_config)
         return lm
 
     monkeypatch.setattr(agent_mod, "build_local_suggest_lm", build)
     metas = _post(engine, "fix my csv upload")
     assert [m["title"] for m in metas] == ["fix my csv upload", "Fix the CSV upload"]
-    assert seen == [(config, CHAT_TITLE_ROLE)]
+    assert seen == [config]
     title_meters = [m for m in metered if m["description"] == "Agent chat title"]
     assert [m["token_source"] for m in title_meters] == [agent_mod.metering_token_source(config)] == ["byok"]
-
-
-def test_mac_app_chat_title_uses_its_own_cli_role(monkeypatch: pytest.MonkeyPatch) -> None:
-    """On a CLI engine the chat title builds its model in the title role, so a suggestion cannot stop it."""
-    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
-    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda store, user: None)
-    monkeypatch.setattr(agent_mod, "engine_agent_model", lambda store, user, model: model)
-    monkeypatch.setattr(agent_mod, "route_local_byok_model", lambda *a, **k: None)
-    config = ModelConfig(name="claude-sonnet-4.5", token_source="subscription", cli_provider="claude")
-    monkeypatch.setattr(agent_mod, "route_agent_model", lambda picked: config)
-    seen: list[str] = []
-    monkeypatch.setattr(agent_mod, "build_local_suggest_lm", lambda config, timeout, role: seen.append(role))
-
-    title = _REAL_AI_TITLE(None, _USER, "subscription/claude/claude-sonnet-4.5", "c1", "Help me", "Help me")
-
-    assert title == ""
-    assert seen == [CHAT_TITLE_ROLE]
 
 
 async def _turn_events() -> AsyncIterator[dict[str, Any]]:

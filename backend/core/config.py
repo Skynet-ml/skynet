@@ -314,35 +314,17 @@ class Settings(BaseSettings):
     codex_bin: str = Field(
         default="codex",
         validation_alias=AliasChoices("APP_CODEX_BIN", "SKYNET_CODEX_BIN"),
-        description="Codex CLI used for subscription calls in local mode.",
+        description="Codex CLI used in local mode.",
     )
     claude_bin: str = Field(
         default="claude",
         validation_alias=AliasChoices("APP_CLAUDE_BIN", "SKYNET_CLAUDE_BIN"),
-        description="Claude Code CLI used for subscription calls in local mode.",
+        description="Claude Code CLI used in local mode.",
     )
     antigravity_bin: str = Field(
         default="agy",
         validation_alias=AliasChoices("APP_ANTIGRAVITY_BIN", "SKYNET_ANTIGRAVITY_BIN"),
-        description="Antigravity CLI (agy) used for subscription calls in local mode.",
-    )
-    cli_max_concurrency: int = Field(
-        default=2,
-        ge=1,
-        le=16,
-        validation_alias=AliasChoices("APP_CLI_MAX_CONCURRENCY", "SKYNET_CLI_MAX_CONCURRENCY"),
-        description="Most CLI subscription calls that run at the same time in local mode.",
-    )
-    cli_fallback_order: str = Field(
-        default="",
-        validation_alias=AliasChoices("APP_CLI_FALLBACK", "SKYNET_CLI_FALLBACK"),
-        description="Comma-separated CLIs to try, in order, when a CLI is rate limited. Empty disables fallback.",
-    )
-    cli_call_timeout_seconds: float = Field(
-        default=600.0,
-        gt=0,
-        validation_alias=AliasChoices("APP_CLI_CALL_TIMEOUT", "SKYNET_CLI_CALL_TIMEOUT"),
-        description="Wall-clock limit for one CLI subscription model call.",
+        description="Antigravity CLI (agy) used in local mode.",
     )
     host_agent_timeout_seconds: float = Field(
         default=3600.0,

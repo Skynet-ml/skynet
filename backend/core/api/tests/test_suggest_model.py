@@ -10,7 +10,6 @@ from .. import suggest_model
 from ..model_catalog import CatalogModel, ModelCatalogResponse
 from ..suggest_model import (
     byok_suggest_model,
-    cli_suggest_model,
     hosted_suggest_model,
     score_models,
 )
@@ -184,62 +183,23 @@ def test_byok_pick_scores_models_the_platform_cannot_route(monkeypatch: pytest.M
     assert hosted_suggest_model() == FAST_CHEAP_WEAK.value
 
 
-def test_cli_pick_scores_only_that_clis_models(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each CLI picks among its own models, by the same score, and gets its slug back."""
-    monkeypatch.setattr(
-        suggest_model,
-        "CLI_MODELS",
-        {"claude": {"acme/large": "large", "acme/small": "small"}, "codex": {"acme/tiny": "tiny"}},
-    )
-    _use_catalog(monkeypatch, [FAST_CHEAP_WEAK, BALANCED, SLOW_DEAR_SMART], SPEEDS)
-    assert cli_suggest_model("claude") == "acme/small"
-    assert cli_suggest_model("codex") == "acme/tiny"
-
-
 def test_each_route_has_its_own_cache_entry(monkeypatch: pytest.MonkeyPatch) -> None:
     """A cached pick for one route never answers for another route."""
-    monkeypatch.setattr(suggest_model, "CLI_MODELS", {"claude": {"acme/large": "large"}, "codex": {}})
     _use_catalog(monkeypatch, [BALANCED, SLOW_DEAR_SMART], SPEEDS)
     assert hosted_suggest_model() == BALANCED.value
-    assert cli_suggest_model("claude") == "acme/large"
-    assert set(suggest_model._picks) == {suggest_model.HOSTED_ROUTE, "claude"}
+    assert set(suggest_model._picks) == {suggest_model.HOSTED_ROUTE}
     _use_catalog(monkeypatch, [], {})
     assert hosted_suggest_model() == BALANCED.value
     assert byok_suggest_model() == "openrouter/anthropic/claude-haiku-5.5"
     assert suggest_model._picks[suggest_model.HOSTED_ROUTE][0] == BALANCED.value
 
 
-def test_cli_without_benchmarks_falls_back_to_its_cheapest_model(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A CLI with no benchmarked model still suggests, on its cheapest priced model."""
-    monkeypatch.setattr(
-        suggest_model, "CLI_MODELS", {"claude": {"acme/dear": "dear", "acme/cheap": "cheap"}, "codex": {}}
-    )
-    dear = _model("openrouter/acme/dear", price_in=5e-6, price_out=2e-5, intelligence=None)
-    cheap = _model("openrouter/acme/cheap", price_in=1e-7, price_out=5e-7, intelligence=None)
-    _use_catalog(monkeypatch, [dear, cheap], {})
-    with caplog.at_level(logging.INFO, logger=suggest_model.__name__):
-        assert cli_suggest_model("claude") == "acme/cheap"
-        assert cli_suggest_model("codex") == "openai/gpt-6-luna"
-    assert "Artificial Analysis" in caplog.text
-
-
 @pytest.mark.parametrize("catalog", [ModelCatalogResponse(providers=[], models=[]), None])
 def test_mac_app_catalog_still_gives_each_engine_a_model(
     monkeypatch: pytest.MonkeyPatch, catalog: ModelCatalogResponse | None
 ) -> None:
-    """The Mac app's catalog is empty (no platform key) or not built; a CLI or a key still suggests."""
+    """The Mac app's catalog is empty (no platform key) or not built; a saved key still suggests."""
     monkeypatch.setattr(suggest_model, "catalog_snapshot", lambda: catalog)
     monkeypatch.setattr(suggest_model, "measured_speeds", dict)
-    assert cli_suggest_model("claude") == "anthropic/claude-haiku-5.5"
-    assert cli_suggest_model("codex") == "openai/gpt-6-luna"
     assert byok_suggest_model() == "openrouter/anthropic/claude-haiku-5.5"
     assert hosted_suggest_model() is None
-
-
-def test_fixed_cli_fallbacks_are_models_the_cli_runs() -> None:
-    """Each CLI's fixed fallback is a model in that CLI's own list."""
-    for cli in ("claude", "codex"):
-        slug = suggest_model._FIXED_FALLBACKS[cli].removeprefix("openrouter/")
-        assert slug in suggest_model.CLI_MODELS[cli]

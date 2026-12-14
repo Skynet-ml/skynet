@@ -14,12 +14,12 @@ from typing import get_args
 
 from ..billing.byok_bridge import resolve_byok_model_config
 from ..billing.byok_vault import ProviderKeyVault
-from ..billing.cli_dispatch import CLI_FAST_KEY
 from ..config import settings
 from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
-from ..local.cli_catalog import RetiredEffort, current_cli_slug, parse_subscription_model_id
+from ..local.cli_catalog import RetiredEffort
 from ..local.managed_models import hosted_model_config
 from ..models import ModelConfig
+from ..models.common import is_subscription_model_id
 from .errors import DomainError
 from .interview_model import interview_model_id
 from .model_catalog import (
@@ -81,35 +81,10 @@ def route_agent_model(model: str | None) -> ModelConfig:
 
     Raises:
         DomainError: 422 when an explicit id is not a catalog model, or in
-            local mode for any pick that is not a subscription model.
+            local mode for any pick.
     """
     name = route_menu_model(model)
-    subscription = parse_subscription_model_id(name or "")
-    if subscription is not None:
-        cli, slug = subscription
-        return ModelConfig(name=slug, token_source="subscription", cli_provider=cli)
     return ModelConfig(name=name or agent_model_id(settings.generalist_agent_model))
-
-
-def cli_fast_config(model: str | None, fast_mode: bool) -> ModelConfig | None:
-    """Build the config that runs a local CLI turn in the CLI's fast mode.
-
-    Args:
-        model: The id the turn runs on, after routing.
-        fast_mode: Whether the composer asked for fast mode.
-
-    Returns:
-        A subscription config that carries :data:`CLI_FAST_KEY`, or ``None``
-        when fast mode is off or ``model`` is not a local CLI model. The CLI
-        dispatcher drops the flag for a model that does not take fast mode.
-    """
-    subscription = parse_subscription_model_id(model or "") if fast_mode and settings.local_mode else None
-    if subscription is None:
-        return None
-    cli, slug = subscription
-    return ModelConfig(
-        name=slug, token_source="subscription", cli_provider=cli, extra={"extra_body": {CLI_FAST_KEY: True}}
-    )
 
 
 def effective_reasoning_effort(model: str | None, requested: str | None) -> str | None:
@@ -136,9 +111,8 @@ def effective_reasoning_effort(model: str | None, requested: str | None) -> str 
         (its default effort, or low for an opt-in thinker).
     """
     # A retired level (``ultra`` / ``ultracode``) from an old pick runs at the
-    # top level: the CLI dispatcher maps it for a local CLI model, and "max"
-    # snaps onto any other model's ladder below.
-    if requested in get_args(RetiredEffort) and parse_subscription_model_id(model or "") is None:
+    # top level: "max" snaps onto the model's ladder below.
+    if requested in get_args(RetiredEffort):
         requested = "max"
     if not model:
         return requested
@@ -176,6 +150,22 @@ def _nearest_effort(requested: str, ladder: list[str] | None) -> str:
     return min(known, key=lambda e: (abs(REASONING_EFFORTS.index(e) - rank), -REASONING_EFFORTS.index(e)))
 
 
+def _refuse_subscription_model(name: str) -> None:
+    """Refuse a removed ``subscription/<cli>/<model>`` id with a 422 (SKY-1208).
+
+    The removed-model pattern also matches valid slugs such as gpt-5.6-terra,
+    so without this check a subscription id would quietly run the default.
+
+    Args:
+        name: The stripped model name.
+
+    Raises:
+        DomainError: 422 ``models.unknown_model`` for a subscription id.
+    """
+    if is_subscription_model_id(name):
+        raise DomainError("models.unknown_model", status=422)
+
+
 def route_menu_model(model: str | None) -> str | None:
     """Resolve the composer menu's model field to the id an engine runs on.
 
@@ -185,24 +175,14 @@ def route_menu_model(model: str | None) -> str | None:
     Returns:
         The validated catalog id, the catalog default when none was picked
         (or a retired / withdrawn id was sent), or ``None`` when the catalog flags no default (the engine's
-        configured default runs). In local mode a ``subscription/<cli>/<slug>``
-        id is returned as is, or on the CLI's default model when its slug was
-        removed from the CLI catalog.
+        configured default runs).
 
     Raises:
-        DomainError: 422 when an explicit id is not a catalog model, or names
-            a subscription model its CLI cannot run; 422
-            ``models.managed_unavailable_local`` in local mode for any pick
-            that is not a subscription model.
+        DomainError: 422 when an explicit id is not a catalog model; 422
+            ``models.managed_unavailable_local`` in local mode for any pick.
     """
     name = str(model or "").strip()
-    subscription = parse_subscription_model_id(name) if settings.local_mode else None
-    if subscription is not None:
-        cli, slug = subscription
-        current = current_cli_slug(cli, slug)
-        if current is None:
-            raise DomainError("billing.subscription_unmapped_model", status=422, provider=cli)
-        return f"subscription/{cli}/{current}"
+    _refuse_subscription_model(name)
     _refuse_local_managed()
     # Saved prefs and stored conversations may still name a withdrawn model;
     # run the default instead of failing every turn with a 422.
@@ -224,14 +204,10 @@ def route_interview_model(model: str | None) -> str | None:
 
     Raises:
         DomainError: 422 when an explicit id is not a catalog model; 422
-            ``models.managed_unavailable_local`` in local mode for any pick
-            that is not a subscription model.
+            ``models.managed_unavailable_local`` in local mode for any pick.
     """
     name = str(model or "").strip()
-    # The removed-model pattern also matches valid subscription slugs such as
-    # gpt-5.6-terra, so a subscription pick skips it.
-    if settings.local_mode and parse_subscription_model_id(name) is not None:
-        return route_menu_model(name)
+    _refuse_subscription_model(name)
     if name and name != _RETIRED_AUTO_ID and not is_removed_model(name):
         return route_menu_model(name)
     _refuse_local_managed()
@@ -259,8 +235,8 @@ def route_local_byok_model(
 
     Returns:
         A BYOK config, or a scoped hosted config when no verified key exists.
-        None outside local mode, for a subscription pick, with no store, or
-        without a saved key or account link.
+        None outside local mode, with no store, or without a saved key or
+        account link.
 
     Raises:
         DomainError: 422 ``models.unknown_model`` when an explicit id is not
@@ -275,8 +251,7 @@ def route_local_byok_model(
     if not settings.local_mode:
         return None
     name = str(model or "").strip()
-    if parse_subscription_model_id(name) is not None:
-        return None
+    _refuse_subscription_model(name)
     engine = getattr(job_store, "engine", None)
     if engine is None or not username:
         return None
@@ -323,8 +298,7 @@ def metering_token_source(model_config: ModelConfig | None) -> str:
         model_config: The turn's resolved config, or ``None`` off the BYOK route.
 
     Returns:
-        ``byok`` for a BYOK config; else ``managed``, which is how every other
-        composer turn (subscription turns included) was metered before.
+        ``byok`` for a BYOK config; else ``managed``.
     """
     if model_config is not None and model_config.token_source == TOKEN_SOURCE_BYOK:
         return TOKEN_SOURCE_BYOK

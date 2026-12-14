@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -31,9 +30,8 @@ from ...storage.models import Base, McpGrantModel, McpTokenModel, UserModel
 from .. import remote_mcp, remote_mcp_repo
 from ..auth import hash_api_token
 from ..errors import DomainError
-from ..model_billing import enforce_local_mode_sources, normalize_model_token_sources, request_model_configs
+from ..model_billing import normalize_model_token_sources, request_model_configs
 from ..remote_mcp import mount_remote_mcp
-from ..remote_mcp_repo import register_repo_tools
 from ..routers import _helpers as routers_helpers
 from ..sharing_access import ShareRole
 from .test_connectors_router import vault_key  # noqa: F401 - fixture re-export
@@ -421,29 +419,6 @@ def test_blackbox_submission_rejects_mixed_model_declarations() -> None:
     assert exc.value.code == "contract.metric_model_declaration"
 
 
-def test_unmatched_metric_model_is_managed_in_subscription_local_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Reject a managed scorer model in local mode rather than assigning it a CLI plan."""
-    monkeypatch.setattr(settings, "local_mode", True)
-    spec = _spec(
-        {
-            "objective": "optimize",
-            "token_source": "subscription",
-            "reflection_model_config": {
-                "name": "subscription/codex/model",
-                "token_source": "subscription",
-                "cli_provider": "codex",
-            },
-            "scorer": {"kind": "python", "metric_code": "from openascent import llm\nllm(model='openai/judge')"},
-        }
-    )
-    configs, _ = normalize_model_token_sources(spec)
-    assert spec.scorer.model.token_source == "managed"
-    assert spec.scorer.model.cli_provider is None
-    with pytest.raises(DomainError) as exc:
-        enforce_local_mode_sources(spec, "subscription", configs)
-    assert exc.value.code == "models.managed_unavailable_local"
-
-
 def test_get_run_is_owner_scoped(harness: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """Load the run through the owner check and return its budget."""
     client, _store, calls = harness
@@ -796,9 +771,9 @@ def test_mcp_provider_routing_is_validated_and_lists_the_sorts() -> None:
 def test_mcp_provider_routing_reaches_the_request() -> None:
     """Carry a draft model's routing into its run config, where the gateway route sends it."""
     models = {"provider_routing": {"openai/gpt-4o-mini": {"only": ["azure"]}}}
-    config = remote_mcp_repo._model_config(("openai/gpt-4o-mini", "managed", None), models)
+    config = remote_mcp_repo._model_config(("openai/gpt-4o-mini", "managed"), models)
     assert config == {"name": "openai/gpt-4o-mini", "token_source": "managed", "provider_routing": {"only": ["azure"]}}
-    assert "provider_routing" not in remote_mcp_repo._model_config(("anthropic/claude-x", "managed", None), models)
+    assert "provider_routing" not in remote_mcp_repo._model_config(("anthropic/claude-x", "managed"), models)
     spec = _spec(
         {
             "objective": "optimize",
@@ -816,7 +791,7 @@ def test_mcp_drops_a_defaults_only_routing() -> None:
     names = ["openai/gpt-4o-mini"]
     assert remote_mcp_repo.parse_provider_routing({"openai/gpt-4o-mini": {"allow_fallbacks": True}}, names) == {}
     models = {"provider_routing": {"openai/gpt-4o-mini": {}}}
-    assert "provider_routing" not in remote_mcp_repo._model_config(("openai/gpt-4o-mini", "managed", None), models)
+    assert "provider_routing" not in remote_mcp_repo._model_config(("openai/gpt-4o-mini", "managed"), models)
 
 
 @pytest.mark.parametrize(
@@ -825,11 +800,10 @@ def test_mcp_drops_a_defaults_only_routing() -> None:
         ({"reflection_model": "openai/gpt-4o-mini", "token_source": "managed"}, False),
         ({"reflection_model": "openrouter/deepseek/deepseek-v4", "token_source": "byok"}, False),
         ({"reflection_model": "anthropic/claude-x", "token_source": "byok"}, True),
-        ({"reflection_model": "subscription/claude/claude-x", "token_source": "subscription"}, True),
     ],
 )
 def test_mcp_models_step_reports_routing_that_cannot_reach_openrouter(models: dict[str, Any], flagged: bool) -> None:
-    """Report routing on a subscription model or a non-OpenRouter key at the step, not only at submit.
+    """Report routing on a non-OpenRouter key at the step, not only at submit.
 
     Args:
         models: The draft's models part, without its routing.
@@ -839,46 +813,3 @@ def test_mcp_models_step_reports_routing_that_cannot_reach_openrouter(models: di
     issues = remote_mcp_repo.routing_issues({**models, "provider_routing": {name: {"only": ["azure"]}}})
     assert bool(issues) is flagged
     assert remote_mcp_repo.routing_issues(models) == []
-
-
-def test_server_subscription_routing_is_an_issue_not_a_crash(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Report routing on a server subscription model with no CLI, so the step and later checks do not raise.
-
-    Args:
-        monkeypatch: Pytest monkeypatch fixture.
-    """
-    monkeypatch.setattr(settings, "local_mode", False)
-    monkeypatch.setattr(settings, "mcp_resource_url", RESOURCE)
-    name = "anthropic/claude-sonnet-4.5"
-    models = {"reflection_model": name, "token_source": "subscription", "provider_routing": {name: {"only": ["x"]}}}
-    assert remote_mcp_repo.routing_issues(models) == [
-        f"provider_routing applies only to managed models or an OpenRouter key. Remove it from '{name}'."
-    ]
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    Base.metadata.create_all(engine)
-    with Session(engine) as session:
-        session.add(UserModel(email=USER, name="Alice Example", password_hash="x"))
-        session.commit()
-    _seed_token(engine, WRITE_TOKEN, "runs:read runs:write", "mg_write")
-    app = FastAPI()
-    mount_remote_mcp(
-        app,
-        job_store=_Store(engine),
-        get_worker=object,
-        extensions=[partial(register_repo_tools, job_store=_Store(engine))],
-    )
-    with TestClient(app) as client:
-        draft_id = _payload(_call(client, "repo_draft_start", {"objective": "x"}))["draft_id"]
-        body = _payload(
-            _call(
-                client,
-                "repo_draft_set_models",
-                {
-                    "draft_id": draft_id,
-                    "reflection_model": name,
-                    "token_source": "subscription",
-                    "provider_routing": {name: {"only": ["x"]}},
-                },
-            )
-        )
-    assert any("provider_routing applies only" in issue for issue in body["issues"])

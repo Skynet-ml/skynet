@@ -522,24 +522,6 @@ def test_managed_scoped_refusal_keeps_unpriced_reason(gateway: ModelGateway) -> 
     )
 
 
-def test_subscription_scoped_refusal_keeps_unpriced_reason(
-    gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Keep the original unpriced error for a subscription model mismatch."""
-    monkeypatch.setattr(settings, "local_mode", True)
-    route = gateway.register_subscription("anthropic/claude-sonnet-4.6", "claude", "task")
-    response = httpx.post(
-        f"{gateway.url}/chat/completions",
-        headers={"Authorization": f"Bearer {route['token']}"},
-        json={"model": "other/model"},
-    )
-    assert response.status_code == 422
-    assert response.json()["error"]["code"] == "unpriced_operation"
-    assert (
-        response.json()["error"]["message"] == "This scoped route cannot dispatch a different model or API operation."
-    )
-
-
 def test_byok_refusal_uses_structured_code_not_reason(gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch) -> None:
     """Localize a coded BYOK refusal even if its English reason changes."""
     route = gateway.register(model="fixture/text", api_key="private", role="task", policy=ChargePolicy("byok_model"))

@@ -171,7 +171,6 @@ def test_bad_icon_responses_are_404_and_cached(response: httpx.Response) -> None
         ("openrouter/meta-llama/llama-4", "meta"),
         ("openrouter/x-ai/grok-4", "xai"),
         ("anthropic/claude-haiku-5-5", "anthropic"),
-        ("subscription/codex/openai/gpt-5", "openai"),
         ("openrouter/auto", "openrouter"),
     ],
 )
