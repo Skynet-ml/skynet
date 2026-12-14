@@ -18,6 +18,7 @@ from .....models.blackbox import BLACKBOX_HARNESS_EVE
 from ..harness_bridge import parse_pi_output
 from . import HarnessSpec, register
 from .base import ENV_HARNESS_DIR, PROVIDER, GatewayConfig, HarnessLaunch, _base_env, _npm_install, _temp_root
+from .pi import model_limits
 
 EVE_VERSION = "1.0.0-rc.6"
 # eve takes ``ai`` as a peer dependency, and the gateway provider needs zod as
@@ -473,7 +474,8 @@ def _agent_source(model: str, gateway: GatewayConfig, reasoning: str | None = No
     """
     # The gateway's model ids are not in the AI Gateway catalog that ``eve
     # build`` reads, so the build fails unless the agent states a context window.
-    options = f"model: gateway({json.dumps(model)}), modelContextWindowTokens: 200_000"
+    context_window, _ = model_limits(model)
+    options = f"model: gateway({json.dumps(model)}), modelContextWindowTokens: {context_window}"
     if reasoning:
         options += f", reasoning: {json.dumps(reasoning)}"
     return (
