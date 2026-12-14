@@ -14,10 +14,14 @@ Pi owns the loop; this module keeps the program's contract:
   ``tool_start`` / ``tool_end`` events and wizard writes are unchanged.
 * **Reply.** A ``submit`` the guard accepts ends the turn. A refusal is the
   tool result, as before. A ``submit`` beside another tool call is refused.
-  At the loop budget the next call forces ``submit`` with the guard off.
-  A program with several outputs whose turn ends in plain text gets one
-  more forced ``submit`` call, as ``dspy.ReActV2`` made, so every output
-  field is filled.
+  At the loop budget the next call asks for ``submit`` in a message and
+  turns the guard off. It does not force a named tool: Opus 5.5, Sonnet 5.5
+  and Fable 5.x reject a forced named tool (SKY-1165). A reply there with no
+  ``submit`` ends the turn in plain text. A program with several outputs
+  whose turn ends in plain text gets one more ``submit`` call, as
+  ``dspy.ReActV2`` made, so every output field is filled.
+* **Call count.** Every model call ends with a line that tells the model
+  which call of the turn it is. The line is not part of the history.
 * **Steering.** A waiting steer joins the prompt as a user message before
   the next model call, from the second call on.
 * **Models without native tool calls.** Such a model answers in DSPy's
@@ -79,6 +83,10 @@ _SLICE_ABOVE = 1000
 _SLICE_CHARS = 200
 _MAX_SLICES = 8
 _SLICE_GAP_SECONDS = ARGS_PATCH_INTERVAL * 1.5
+# The count line tells the model how many calls are left, so it submits an
+# honest partial answer in time instead of at a forced call (SKY-1165).
+_CALL_COUNT = "Model call {call} of {calls} in this turn. The last call must be `submit`."
+_STEP_LIMIT = "The step limit is reached. Call `submit` now with your answer."
 
 
 @dataclass
@@ -187,6 +195,23 @@ def _wire_call(index: int, call: Any) -> dict[str, Any]:
         "type": "function",
         "function": {"name": name, "arguments": arguments or "{}"},
     }
+
+
+def _thought_text(text: str) -> str:
+    """Return the ``next_thought`` text of a text-protocol reply.
+
+    Args:
+        text: The raw reply.
+
+    Returns:
+        The thought without the whitespace around it, or an empty string.
+    """
+    at = text.find(_THOUGHT_MARKER)
+    if at < 0:
+        return ""
+    start = at + len(_THOUGHT_MARKER)
+    end = text.find("[[", start)
+    return text[start : end if end >= 0 else len(text)].strip()
 
 
 def output_chunk(output: Any) -> str:
@@ -652,7 +677,8 @@ class ReactOnPi:
 
         Returns:
             The chat messages for the model, with prompt-cache breakpoints on
-            a route that takes them.
+            a route that takes them. The last message carries the call count
+            and, at the step limit, the request to submit.
         """
         messages = list(self._prefix)
         steers = iter(self._steers)
@@ -663,21 +689,35 @@ class ReactOnPi:
                 pending = next(steers, None)
             if message is not None:
                 messages.append(message)
+        calls = self._react.max_iters + 1
+        note = _CALL_COUNT.format(call=calls if self._forcing else self._calls, calls=calls)
+        if self._forcing:
+            note = f"{note}\n\n{_STEP_LIMIT}"
         if self._reminder is not None:
             messages.append(self._reminder)
+        last = messages[-1]
+        # The note joins a last user message (the format reminder must stay
+        # last), so a call never sends two user messages in a row.
+        if last.get("role") != "user":
+            messages.append({"role": "user", "content": note})
+        elif isinstance(last.get("content"), list):
+            messages[-1] = {**last, "content": [*last["content"], {"type": "text", "text": note}]}
+        else:
+            messages[-1] = {**last, "content": f"{last.get('content') or ''}\n\n{note}"}
         return mark_lm_prompt_cache(str(getattr(self._lm, "model", "")), messages)
 
     def _call_kwargs(self) -> dict[str, Any]:
-        """Return the LM kwargs for the next call, forcing ``submit`` at the budget.
+        """Return the LM kwargs for the next call.
+
+        At the budget a native call gets ``tool_choice: auto``, never a named
+        tool, and keeps its effort: the step-limit message asks for ``submit``.
 
         Returns:
             The kwargs.
         """
         kwargs = dict(self._lm_kwargs)
-        if self._forcing:
-            kwargs.pop("parallel_tool_calls", None)
-            kwargs["tool_choice"] = {"type": "function", "function": {"name": SUBMIT_TOOL}}
-            kwargs["reasoning_effort"] = None
+        if self._forcing and self._native:
+            kwargs["tool_choice"] = "auto"
         return kwargs
 
     async def complete(self, body: dict[str, Any]) -> AsyncIterator[str]:
@@ -732,12 +772,13 @@ class ReactOnPi:
     async def force_submit(self, final_text: str) -> None:
         """Make one ``submit`` call with the guard off after a plain-text final message.
 
-        The call goes through the turn's metered LM with ``submit`` forced, as
-        ``dspy.ReActV2``'s forced submit did. A reply that still has no
-        ``submit``, or a ``submit`` whose arguments are not JSON, leaves
-        :attr:`outputs` unset. Only a native model can end in plain text: the
-        text protocol answers with tool calls or raises. A stopped parent turn
-        (a coding-agent hand-off) gets no forced call.
+        The call goes through the turn's metered LM with the step-limit
+        message that asks for ``submit``, as ``dspy.ReActV2``'s forced submit
+        did with a forced tool. A reply that still has no ``submit``, or a
+        ``submit`` whose arguments are not JSON, leaves :attr:`outputs`
+        unset. A text-protocol model gets no extra call: it ends in plain text
+        only at the step limit, where it already had the request to submit.
+        A stopped parent turn (a coding-agent hand-off) gets no forced call.
 
         Args:
             final_text: The text of the model's final message.
@@ -833,7 +874,9 @@ class ReactOnPi:
 
         Raises:
             AgentReplyFormatError: When no attempt yields a tool call, or a
-                streamed call is cut off.
+                streamed call is cut off. At the step limit a reply that
+                parses but calls no ``submit`` ends the turn with its thought
+                as plain text instead.
         """
         field = self._adapter._get_tool_call_output_field_name(self._signature)
         attempts = PARSE_RETRY_ATTEMPTS + 1
@@ -876,6 +919,12 @@ class ReactOnPi:
             calls = calls.tool_calls if isinstance(calls, ToolCalls) else []
             if self._forcing:
                 calls = [call for call in calls if call.name == SUBMIT_TOOL]
+                if not calls:
+                    # The turn ends in plain text, which the caller takes as
+                    # the reply or hands to force_submit (SKY-1165).
+                    self._last_tools = []
+                    yield output_chunk({"text": _thought_text(text)})
+                    return
             if calls:
                 self._last_tools = [call.name for call in calls]
                 wire = [

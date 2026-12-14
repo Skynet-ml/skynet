@@ -45,6 +45,21 @@ from core.service_gateway.language_models import MeteredLM
 _REPLY = "assistant_message"
 
 
+def _note(call: int, calls: int, *, limit: bool = False) -> str:
+    """Build the text that ends every model call's prompt.
+
+    Args:
+        call: The call's number in the turn.
+        calls: The turn's call limit, ``max_iters + 1``.
+        limit: Whether the call is the one at the step limit.
+
+    Returns:
+        The call count line, and the step-limit message at the limit.
+    """
+    count = pi_react._CALL_COUNT.format(call=call, calls=calls)
+    return f"{count}\n\n{pi_react._STEP_LIMIT}" if limit else count
+
+
 def _tool_message(name: str, args: dict[str, Any] | str, index: int) -> dict[str, Any]:
     """Build an assistant message that calls one tool.
 
@@ -301,9 +316,9 @@ async def test_prompt_is_the_programs_own_with_pis_tail_and_tools() -> None:
     first, second = lm.requests
     assert [message["role"] for message in first["messages"]] == ["system", "user"]
     assert "Be helpful." in first["messages"][0]["content"]
-    assert first["messages"][1]["content"] == "[[ ## user_message ## ]]\nhi"
-    assert second["messages"][:2] == first["messages"]
-    assert [message["role"] for message in second["messages"][2:]] == ["assistant", "tool"]
+    assert first["messages"][1]["content"] == f"[[ ## user_message ## ]]\nhi\n\n{_note(1, 6)}"
+    assert second["messages"][:2] == [first["messages"][0], {"role": "user", "content": "[[ ## user_message ## ]]\nhi"}]
+    assert [message["role"] for message in second["messages"][2:]] == ["assistant", "tool", "user"]
     assert second["messages"][3]["content"] == "value of a"
     assert {tool["function"]["name"] for tool in first["tools"]} == {"_lookup", "_explode", "_as_dict", "submit"}
     assert first["parallel_tool_calls"] is False
@@ -537,9 +552,9 @@ async def test_refused_submit_is_taken_back_and_the_turn_goes_on() -> None:
     handlers, events = await _run(lm, program=_program(guard=lambda outputs: next(refusals)))
 
     assert handlers.reply == "ready"
-    assert lm.requests[1]["messages"][-1] == {
+    assert lm.requests[1]["messages"][-2] == {
         "role": "tool",
-        "tool_call_id": lm.requests[1]["messages"][-2]["tool_calls"][0]["id"],
+        "tool_call_id": lm.requests[1]["messages"][-3]["tool_calls"][0]["id"],
         "content": "Fill the run name first.",
     }
     kinds = [event["event"] for event in events if event["event"].startswith("message_")]
@@ -556,18 +571,33 @@ async def test_submit_beside_other_calls_is_refused() -> None:
     assert tool_results == ["value of a", pi_react._SUBMIT_NOT_ALONE]
 
 
-async def test_budget_forces_submit_with_the_guard_off_then_stops() -> None:
-    """The call after the budget forces ``submit``, which the guard cannot refuse; later calls get a stop."""
+async def test_every_call_carries_its_count_and_the_history_keeps_none() -> None:
+    """Each call ends with its own count line; earlier count lines never reach a later prompt (SKY-1165)."""
+    lm = _ScriptedLM([("_lookup", {"name": "a"}), ("_lookup", {"name": "b"}), ("submit", {_REPLY: "done"})])
+    handlers, _ = await _run(lm)
+
+    assert handlers.reply == "done"
+    for number, request in enumerate(lm.requests, start=1):
+        assert request["messages"][-1]["content"].endswith(_note(number, 6))
+        assert json.dumps(request["messages"]).count("Model call ") == 1
+    assert lm.requests[1]["messages"][-1] == {"role": "user", "content": _note(2, 6)}
+
+
+async def test_budget_asks_for_submit_with_the_guard_off_then_stops() -> None:
+    """The call after the budget asks for ``submit`` with auto tool choice; the guard is off; later calls stop."""
     program = _program(guard=lambda outputs: "never", max_iters=2)
     lm = _ScriptedLM([("_lookup", {"name": "a"}), ("_lookup", {"name": "b"}), ("submit", {_REPLY: "forced"})])
     handlers, _ = await _run(lm, program=program)
 
     assert handlers.reply == "forced"
     assert len(lm.requests) == 3
+    assert all("tool_choice" not in request for request in lm.requests[:2])
     forced = lm.requests[2]
-    assert forced["tool_choice"] == {"type": "function", "function": {"name": "submit"}}
-    assert "parallel_tool_calls" not in forced
-    assert forced["reasoning_effort"] is None
+    assert forced["tool_choice"] == "auto"
+    assert forced["parallel_tool_calls"] is False
+    assert "reasoning_effort" not in forced
+    assert forced["messages"][-1] == {"role": "user", "content": _note(3, 3, limit=True)}
+    assert forced["messages"][-1]["content"].endswith(pi_react._STEP_LIMIT)
     assert program._forcing is False
     after = [json.loads(chunk) async for chunk in handlers.complete({"messages": []})]
     assert after == [json.loads(pi_react.stop_chunk())]
@@ -618,6 +648,18 @@ async def test_forced_call_answered_in_plain_text_gives_the_text_reply(monkeypat
     lm = _ScriptedLM(["I wrote it.", "Here is the summary again."])
     assert await _run_coder(lm, monkeypatch) == "I wrote it."
     assert len(lm.requests) == 2
+
+
+async def test_reply_without_submit_at_the_limit_ends_the_turn_in_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A plain-text reply at the step limit ends the turn; the extra submit call gets its text, no error."""
+    done = {"summary": "s", "run_code": "c"}
+    lm = _ScriptedLM([("_lookup", {"name": "a"}), "Partial: found a.", ("submit", done)])
+    assert await _run_coder(lm, monkeypatch, max_iters=1) == done
+    assert len(lm.requests) == 3
+    for request in lm.requests[1:]:
+        assert request["tool_choice"] == "auto"
+        assert request["messages"][-1] == {"role": "user", "content": _note(2, 2, limit=True)}
+    assert lm.requests[2]["messages"][-2] == {"role": "assistant", "content": "Partial: found a."}
 
 
 async def test_forced_submit_after_the_step_limit_sees_the_last_step(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -802,10 +844,11 @@ async def test_plain_text_end_forces_one_metered_submit_that_fills_every_output(
     assert outputs == forced_args
     assert len(requests) == 2
     forced = requests[1]
-    assert forced["tool_choice"] == {"type": "function", "function": {"name": "submit"}}
-    assert "parallel_tool_calls" not in forced
-    assert forced["reasoning_effort"] is None
-    assert forced["messages"][-1] == {"role": "assistant", "content": "I wrote it."}
+    assert forced["tool_choice"] == "auto"
+    assert forced["parallel_tool_calls"] is False
+    assert "reasoning_effort" not in forced
+    assert forced["messages"][-2] == {"role": "assistant", "content": "I wrote it."}
+    assert forced["messages"][-1] == {"role": "user", "content": _note(6, 6, limit=True)}
     assert lm.usage_totals.calls == 2
     assert program._forcing is False
 
@@ -902,7 +945,7 @@ async def test_steer_joins_the_prompt_from_the_second_call() -> None:
     assert len(lm.requests[0]["messages"]) == 2
     second = lm.requests[1]["messages"]
     assert [message["role"] for message in second[2:]] == ["assistant", "tool", "user"]
-    assert second[-1]["content"] == "[[ ## user_message ## ]]\nUse the cheaper model."
+    assert second[-1]["content"] == f"[[ ## user_message ## ]]\nUse the cheaper model.\n\n{_note(2, 6)}"
     assert store.delivered == [("s1", "Use the cheaper model.")]
     assert events == [{"event": STEER_APPLIED_EVENT, "data": {"ids": ["s1"], "text": "Use the cheaper model."}}]
 
@@ -936,7 +979,7 @@ async def test_steer_hook_runs_before_the_steer_reaches_the_prompt() -> None:
 
     assert handlers.reply == "ok"
     assert calls == [("Use the cheaper model.", 1)]
-    assert lm.requests[1]["messages"][-1]["content"] == "[[ ## user_message ## ]]\nUse the cheaper model."
+    assert lm.requests[1]["messages"][-1]["content"].startswith("[[ ## user_message ## ]]\nUse the cheaper model.")
 
 
 def _stream_chunks(tool: str, args: dict[str, Any]) -> list[ModelResponseStream]:
@@ -997,7 +1040,7 @@ async def test_relay_streams_through_the_metered_lm(monkeypatch: pytest.MonkeyPa
     assert handlers.reply == "metered"
     assert len(requests) == 2
     assert all(request["stream"] for request in requests)
-    assert requests[1]["messages"][-1]["content"] == "value of a"
+    assert requests[1]["messages"][-2]["content"] == "value of a"
     assert lm.usage_totals.calls == 2
     assert lm.usage_totals.input_tokens == 22
     assert lm.usage_totals.output_tokens == 14
@@ -1183,7 +1226,7 @@ async def test_each_mcp_tool_runs_through_the_bridge(monkeypatch: pytest.MonkeyP
     assert ends == [(tool, "ok")]
     assert [event["data"] for event in events if event["event"] == "tool_pending"] == [{"index": 0, "tool": tool}]
     # The samples listing adds a language note around the result, as on the DSPy loop.
-    assert json.dumps({"called": tool}) in lm.requests[1]["messages"][-1]["content"]
+    assert json.dumps({"called": tool}) in lm.requests[1]["messages"][-2]["content"]
 
 
 def _nav_roster() -> list[str]:
@@ -1213,7 +1256,7 @@ async def test_each_screen_tool_runs_through_the_bridge(monkeypatch: pytest.Monk
     assert reply == _SETUP_REPLY
     ends = [event["data"] for event in events if event["event"] == "tool_end"]
     assert [end["tool"] for end in ends] == [tool]
-    assert lm.requests[1]["messages"][-1]["role"] == "tool"
+    assert lm.requests[1]["messages"][-2]["role"] == "tool"
 
 
 async def test_plan_tool_runs_through_the_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1323,6 +1366,7 @@ async def test_cli_reply_becomes_one_native_tool_call_chunk() -> None:
     request = cast(_TextLM, handlers._lm).requests[0]
     assert "tools" not in request
     assert "tool_calls" in request["messages"][-1]["content"]
+    assert request["messages"][-1]["content"].endswith(_note(1, 6))
 
 
 async def test_cli_reply_hands_pi_the_model_reasoning() -> None:
@@ -1506,6 +1550,33 @@ async def test_bad_cli_reply_raises_a_clear_error_after_the_retries() -> None:
         [chunk async for chunk in handlers.complete({"messages": [], "tools": []})]
 
     assert [request.get("rollout_id") for request in lm.requests] == [None, *range(1, attempts)]
+
+
+async def test_cli_call_at_the_limit_asks_for_submit_after_the_format_reminder() -> None:
+    """On the text protocol the step-limit message ends the format reminder, which stays the last message."""
+    program = _program(max_iters=1)
+    lm = _TextLM([_text_calls(("_lookup", {"name": "a"})), _text_calls(("submit", {_REPLY: "Done."}))])
+
+    handlers, _ = await _run(lm, program=program)
+
+    assert handlers.reply == "Done."
+    last = lm.requests[1]["messages"][-1]
+    assert last["role"] == "user"
+    assert "tool_calls" in last["content"]
+    assert last["content"].endswith(_note(2, 2, limit=True))
+    assert "tool_choice" not in lm.requests[1]
+
+
+async def test_cli_non_submit_call_at_the_limit_ends_the_turn_with_its_thought() -> None:
+    """A text-protocol reply at the limit that calls another tool ends the turn in text, with no format error."""
+    program = _program(max_iters=1)
+    thought = "[[ ## next_thought ## ]]\nI found a, but b is still open.\n\n"
+    lm = _TextLM([_text_calls(("_lookup", {"name": "a"})), thought + _text_calls(("_lookup", {"name": "b"}))])
+    handlers, _ = await _run(lm, program=program)
+
+    assert len(lm.requests) == 2
+    assert handlers.reply is None
+    assert handlers._translator.text_reply == "I found a, but b is still open."
 
 
 async def test_native_model_does_not_take_the_text_path() -> None:
