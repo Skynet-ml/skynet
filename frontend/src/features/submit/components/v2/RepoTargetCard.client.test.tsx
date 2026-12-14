@@ -879,6 +879,49 @@ void test("the Mac app copies the hosted GitHub link, and helps the user link it
   }
 });
 
+void test("the Mac app shows no website help when the link copy fails", async () => {
+  const linkedFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    const ok = url.endsWith("/connectors");
+    const body = ok
+      ? {
+          connectors: [
+            {
+              provider: "github",
+              connected: false,
+              status: "missing",
+              oauth_available: false,
+              relay_available: true,
+            },
+          ],
+        }
+      : { detail: "down" };
+    return new Response(JSON.stringify(body), {
+      status: ok ? 200 : 500,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+  const error = toast.error;
+  const errors: string[] = [];
+  toast.error = ((text: unknown) => {
+    errors.push(String(text));
+    return "";
+  }) as typeof toast.error;
+  const { container, unmount } = await mount({ ...repo, provider: undefined, repository: "" });
+  try {
+    await React.act(async () => sourceCards(container)[0]!.click());
+    const hosts = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    await React.act(async () => hosts[0]!.click());
+    assert.equal(errors.length, 1);
+    assert.equal(document.querySelector('[role="dialog"]'), null);
+  } finally {
+    await unmount();
+    globalThis.fetch = linkedFetch;
+    toast.error = error;
+  }
+});
+
 void test("the Continue toast names only a picked host that has no linked account", () => {
   const issue = "submit.v2.repo.issue.repository";
   const status = { github: { connected: true, status: "ok" }, gitlab: { connected: false, status: "ok" } };
@@ -933,10 +976,10 @@ void test("under Create new, a look at another host keeps a picked repository", 
   }
 });
 
-void test("a folder card forgets a host with no picked repository and keeps the draft a git draft", async () => {
+void test("Create new and the folder cards forget a host with no picked repository and keep a git draft", async () => {
   const bridge: Bridge = { pickFolder: async () => null, createFolder: async () => null };
   await asDesktop(bridge, true, async () => {
-    for (const card of [2, 3]) {
+    for (const card of [1, 2, 3]) {
       const sent: RepoDraft[] = [];
       const { container, unmount } = await mountControlled(
         { ...repo, provider: "github", repository: "" },
