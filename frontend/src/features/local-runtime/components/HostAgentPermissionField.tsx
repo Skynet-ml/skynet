@@ -31,19 +31,17 @@ export function HostAgentPermissionField({
             value: "workspace_only",
             label: msg("host_agent.permission.workspace_only"),
             icon: <Folder className="size-3.5" aria-hidden="true" />,
+            tip: msg("host_agent.permission.workspace_hint"),
           },
           {
             value: "full_access",
             label: msg("host_agent.permission.full_access"),
             icon: <Desktop className="size-3.5" aria-hidden="true" />,
+            tip: msg("host_agent.permission.full_warning"),
           },
         ]}
       />
-      {current === "workspace_only" ? (
-        <p className="text-xs text-muted-foreground">
-          {msg("host_agent.permission.workspace_hint")}
-        </p>
-      ) : (
+      {current === "full_access" && (
         <p className="flex items-start gap-2 text-xs text-[var(--warning)]" role="alert">
           <Warning className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span dir="auto">{msg("host_agent.permission.full_warning")}</span>

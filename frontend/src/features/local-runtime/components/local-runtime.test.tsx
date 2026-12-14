@@ -17,6 +17,7 @@ const { HostCliChoice, hostCliChoices, hostCliValue } = await import("./Subscrip
 const { MagicWand } = await import("@/shared/ui/icons");
 const { CliLogo } = await import("@/shared/ui/cli-logo");
 const { HostAgentPermissionField } = await import("./HostAgentPermissionField");
+const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 
 void describe("proposer host CLI picker", () => {
   void it("lists the agent engine default, off, Codex, Claude Code and Antigravity", () => {
@@ -77,12 +78,18 @@ void describe("proposer host CLI picker", () => {
 
 void describe("HostAgentPermissionField", () => {
   const field = (value: "workspace_only" | "full_access" | undefined) =>
-    renderToStaticMarkup(<HostAgentPermissionField value={value} onChange={() => {}} />);
+    renderToStaticMarkup(
+      <TooltipProvider>
+        <HostAgentPermissionField value={value} onChange={() => {}} />
+      </TooltipProvider>,
+    );
 
-  void it("defaults to workspace only, with no warning", () => {
+  // Each option explains itself in a tooltip, so the workspace hint takes no line.
+  void it("defaults to workspace only, with no warning and no hint line", () => {
     const html = field(undefined);
-    assert.match(html, /host_agent\.permission\.workspace_hint/);
+    assert.match(html, /aria-checked="true"[^>]*>.*host_agent\.permission\.workspace_only/s);
     assert.doesNotMatch(html, /role="alert"/);
+    assert.doesNotMatch(html, /host_agent\.permission\.workspace_hint/);
   });
 
   void it("always warns on full access", () => {
