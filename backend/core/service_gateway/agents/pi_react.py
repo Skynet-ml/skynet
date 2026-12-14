@@ -806,6 +806,10 @@ class ReactOnPi:
                 return await anyio.to_thread.run_sync(call)
 
         task = asyncio.ensure_future(run())
+        # A turn that stops mid-stream closes the receive end, so the LM
+        # thread's next send fails and nobody awaits the task. Read its error
+        # here so asyncio does not log it as never retrieved.
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())
         async with receive:
             async for chunk in receive:
                 yield chunk
