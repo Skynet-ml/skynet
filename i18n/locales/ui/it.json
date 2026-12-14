@@ -100,7 +100,6 @@
   "submit.v2.optimizer.models.task.desc.guided": "Il modello che risponde a ogni esempio. Serve solo se la tua attività usa un modello di IA.",
   "submit.v2.optimizer.models.task.label": "Modello dell'attività",
   "submit.v2.optimizer.models.task.label.guided": "Modello che svolge l'attività",
-  "submit.v2.optimizer.models.task.optional": "facoltativo",
   "submit.v2.optimizer.models.title": "Modelli",
   "submit.v2.optimizer.needs_setup": "Completa prima i passaggi Attività e Input; gli ottimizzatori dipendono da essi.",
   "submit.v2.optimizer.needs_setup.guided": "Torna indietro, completa i primi due passaggi e poi torna qui.",

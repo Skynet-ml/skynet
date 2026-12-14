@@ -100,7 +100,6 @@
   "submit.v2.optimizer.models.task.desc.guided": "النموذج الذي يجيب عن كل مثال. مطلوب فقط إذا كانت مهمتك تستخدم نموذج ذكاء اصطناعي.",
   "submit.v2.optimizer.models.task.label": "نموذج المهمة",
   "submit.v2.optimizer.models.task.label.guided": "النموذج الذي يؤدي المهمة",
-  "submit.v2.optimizer.models.task.optional": "اختياري",
   "submit.v2.optimizer.models.title": "النماذج",
   "submit.v2.optimizer.needs_setup": "أكمل خطوتي المهمة والمُدخلات أولًا؛ فالمُحسِّنات تعتمد عليهما.",
   "submit.v2.optimizer.needs_setup.guided": "ارجع وأكمل الخطوتين الأوليين، ثم عُد إلى هنا.",

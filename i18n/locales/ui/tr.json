@@ -100,7 +100,6 @@
   "submit.v2.optimizer.models.task.desc.guided": "Her örneği yanıtlayan model. Yalnızca göreviniz bir yapay zekâ modeli kullanıyorsa gerekir.",
   "submit.v2.optimizer.models.task.label": "Görev modeli",
   "submit.v2.optimizer.models.task.label.guided": "Görevi yapan model",
-  "submit.v2.optimizer.models.task.optional": "isteğe bağlı",
   "submit.v2.optimizer.models.title": "Modeller",
   "submit.v2.optimizer.needs_setup": "Önce Görev ve Girdiler adımlarını tamamlayın; optimize ediciler bunlara bağlıdır.",
   "submit.v2.optimizer.needs_setup.guided": "Geri dönün, ilk iki adımı tamamlayın, sonra buraya gelin.",

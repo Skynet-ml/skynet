@@ -33,14 +33,29 @@ const PARENT_SELECTIONS: ReadonlyArray<{
   { value: "beam_search", icon: <Funnel className="size-3.5" aria-hidden="true" /> },
 ];
 
-function Group({ title, children }: { title: string; children: ReactNode }) {
+// One column track for every group, so the steppers line up down the whole
+// panel; groups with one or three fields no longer leave half a row empty.
+const FIELDS = "grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] items-end gap-x-4 gap-y-3";
+
+function Group({
+  title,
+  spacious = false,
+  children,
+}: {
+  title: string;
+  // Switch rows with their own fields need more air between them.
+  spacious?: boolean;
+  children: ReactNode;
+}) {
+  // The rule sits on a wrapper: on the fieldset itself the legend would cut
+  // through the border line.
   return (
-    <fieldset className="space-y-3">
-      <legend className="mb-3 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-        {title}
-      </legend>
-      {children}
-    </fieldset>
+    <div className="border-t border-border/60 pt-4 first:border-t-0 first:pt-0">
+      <fieldset>
+        <legend className="mb-3 text-sm font-medium text-foreground">{title}</legend>
+        <div className={spacious ? "space-y-5" : "space-y-3"}>{children}</div>
+      </fieldset>
+    </div>
   );
 }
 
@@ -113,9 +128,9 @@ export function ShinkaSettingsPanel({
       open={open}
       onOpenChange={onOpenChange}
     >
-      <div className="space-y-6 pt-2 pb-1">
+      <div className="space-y-5 pt-2 pb-1">
         <Group title={msg("submit.blackbox.shinka.group.search")}>
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className={FIELDS}>
             {numberField("num_islands")}
             {numberField("migration_interval")}
             {numberField("migration_rate")}
@@ -136,19 +151,19 @@ export function ShinkaSettingsPanel({
               }))}
             />
           </Field>
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className={FIELDS}>
             {PARENT_SELECTION_FIELDS[s.parent_selection].map(numberField)}
           </div>
         </Group>
 
         <Group title={msg("submit.blackbox.shinka.group.changes")}>
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className={FIELDS}>
             {numberField("max_patch_resamples")}
           </div>
         </Group>
 
         <Group title={msg("submit.blackbox.shinka.group.archive")}>
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className={FIELDS}>
             {numberField("archive_size")}
             {numberField("elite_selection_ratio")}
             {numberField("num_archive_inspirations")}
@@ -156,26 +171,30 @@ export function ShinkaSettingsPanel({
           </div>
         </Group>
 
-        <Group title={msg("submit.blackbox.shinka.group.extras")}>
+        <Group title={msg("submit.blackbox.shinka.group.extras")} spacious>
           {toggle("use_text_feedback")}
-          {toggle("novelty")}
-          {s.novelty && (
-            <div className="grid gap-4 rounded-lg bg-muted/40 p-3 sm:grid-cols-2">
-              {numberField("code_embed_sim_threshold")}
-              {numberField("max_novelty_attempts")}
-            </div>
-          )}
-          {toggle("meta_notes")}
-          {s.meta_notes && (
-            <div className="grid gap-4 rounded-lg bg-muted/40 p-3 sm:grid-cols-2">
-              {numberField("meta_rec_interval")}
-              {numberField("meta_max_recommendations")}
-            </div>
-          )}
+          <div className="space-y-3">
+            {toggle("novelty")}
+            {s.novelty && (
+              <div className={FIELDS}>
+                {numberField("code_embed_sim_threshold")}
+                {numberField("max_novelty_attempts")}
+              </div>
+            )}
+          </div>
+          <div className="space-y-3">
+            {toggle("meta_notes")}
+            {s.meta_notes && (
+              <div className={FIELDS}>
+                {numberField("meta_rec_interval")}
+                {numberField("meta_max_recommendations")}
+              </div>
+            )}
+          </div>
         </Group>
 
         <Group title={msg("submit.blackbox.shinka.group.parallelism")}>
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className={FIELDS}>
             {numberField("max_parallel_evaluations")}
             {numberField("max_parallel_proposals")}
           </div>

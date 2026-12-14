@@ -3691,7 +3691,6 @@
   "submit.v2.optimizer.models.desc.guided": "Pick which AI models do the work.",
   "submit.v2.optimizer.models.task.label": "Task model",
   "submit.v2.optimizer.models.task.label.guided": "Model that does the task",
-  "submit.v2.optimizer.models.task.optional": "optional",
   "submit.v2.optimizer.models.task.desc": "The model `from openascent import llm` calls inside your run code. Leave it empty if the run code doesn't call a model.",
   "submit.v2.optimizer.models.task.desc.guided": "The model that answers each example. Only needed if your task uses an AI model.",
   "submit.v2.optimizer.models.reflection.label": "Reflection model",

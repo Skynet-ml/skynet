@@ -52,7 +52,6 @@ import {
   HARNESS_DEFAULT_PICK,
   harnessPickerValue,
   pickHarness,
-  proposerHeader,
   usesNativeProposer,
 } from "../../lib/engine-contract";
 import { keepEconomy } from "../../lib/model-config";
@@ -124,9 +123,6 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
   const level = useExperienceLevel();
   const catalog = useModelCatalog(runSource);
   const [editing, setEditing] = React.useState<Editing | null>(null);
-  const [proposerOpen, setProposerOpen] = React.useState(() =>
-    defaultOpen("wizard.optimizer_settings", level),
-  );
   const [shinkaOpen, setShinkaOpen] = React.useState(() =>
     defaultOpen("wizard.shinka_settings", level),
   );
@@ -154,7 +150,6 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
         { ...proposer, harness: proposer.harness ?? DEFAULT_PROPOSER.harness },
         nativeProposer,
       );
-  const header = proposerHeader(proposer);
   // An unset harness still sends none, so the server default runs: Pi from SKY-1090 on.
   const showsDefaultAgent = showsDefaultHarness(proposer, proposerCommand);
   const defaultAgent = (logoSize: number) => (
@@ -182,7 +177,6 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
       <ModelRoleRow
         id="v2-task-model"
         role={taskLabel}
-        binding={t("submit.v2.optimizer.models.task.optional")}
         description={t("submit.v2.optimizer.models.task.desc")}
       >
         <ModelChip
@@ -329,29 +323,10 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
       )}
 
       {nativeProposer && (
-        <Disclosure
-          id="v2-proposer"
-          label={t("submit.v2.optimizer.proposer.title")}
-          open={proposerOpen}
-          onOpenChange={setProposerOpen}
-          trailing={
-            <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              {fileCommand ? (
-                t("submit.v2.optimizer.proposer.from_file")
-              ) : "harness" in header ? (
-                <>
-                  <HarnessLogo harness={header.harness} size={14} />
-                  {harnessLabel(header.harness)}
-                </>
-              ) : showsDefaultAgent ? (
-                defaultAgent(14)
-              ) : (
-                t(header.labelKey)
-              )}
-            </span>
-          }
-          alwaysShowTrailing
-        >
+        <section aria-labelledby="v2-proposer-title" className="space-y-2">
+          <h5 id="v2-proposer-title" className="text-sm font-medium">
+            {t("submit.v2.optimizer.proposer.title")}
+          </h5>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field
               label={t("submit.v2.optimizer.proposer.harness")}
@@ -433,7 +408,7 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
               />
             )}
           </div>
-        </Disclosure>
+        </section>
       )}
 
       {showShinka && (

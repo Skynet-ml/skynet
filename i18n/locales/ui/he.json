@@ -3691,7 +3691,6 @@
   "submit.v2.optimizer.models.desc.guided": "בוחרים אילו מודלי AI עושים את העבודה.",
   "submit.v2.optimizer.models.task.label": "מודל המשימה",
   "submit.v2.optimizer.models.task.label.guided": "המודל שמבצע את המשימה",
-  "submit.v2.optimizer.models.task.optional": "אופציונלי",
   "submit.v2.optimizer.models.task.desc": "המודל ש-`from openascent import llm` קורא לו בתוך קוד ההרצה. משאירים ריק אם קוד ההרצה לא קורא למודל.",
   "submit.v2.optimizer.models.task.desc.guided": "המודל שעונה על כל דוגמה. נדרש רק אם המשימה משתמשת במודל AI.",
   "submit.v2.optimizer.models.reflection.label": "מודל רפלקציה",

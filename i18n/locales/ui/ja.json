@@ -100,7 +100,6 @@
   "submit.v2.optimizer.models.task.desc.guided": "各例に答えるモデルです。タスクで AI モデルを使う場合にのみ必要です。",
   "submit.v2.optimizer.models.task.label": "タスクモデル",
   "submit.v2.optimizer.models.task.label.guided": "タスクを行うモデル",
-  "submit.v2.optimizer.models.task.optional": "任意",
   "submit.v2.optimizer.models.title": "モデル",
   "submit.v2.optimizer.needs_setup": "先に「タスク」と「入力」のステップを完了してください。オプティマイザーはそれらに依存します。",
   "submit.v2.optimizer.needs_setup.guided": "戻って最初の 2 つのステップを完了してから、ここに戻ってください。",
