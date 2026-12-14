@@ -45,11 +45,11 @@ Leggi [Dataset e suddivisioni](/docs/concepts/datasets) per tutte le regole.
 
 ## 4. Ottimizzatore
 
-Il terzo passaggio è **Ottimizzatore** («Ottimizzatore, modelli e budget»).
+Il terzo passaggio è **Ottimizzatore** («Come deve migliorare?»).
 
 - Lascia l'ottimizzatore su **Auto**.
 - Seleziona un **Modello di riflessione**. L'ottimizzatore lo usa per scrivere nuove versioni. Questo modello è obbligatorio.
-- In **Budget**, lascia vuoto **Esecuzioni dello scorer max**. Così il budget totale ferma l'esecuzione.
+- In **Quanto può spendere?**, lascia vuoto **Esecuzioni dello scorer max**. Così il budget totale ferma l'esecuzione.
 
 Leggi [Motori](/docs/concepts/engines) per scegliere un motore specifico.
 

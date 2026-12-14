@@ -2,6 +2,7 @@
 
 import { LoadingState } from "@/shared/ui/loading-state";
 import * as React from "react";
+import { createPortal } from "react-dom";
 import { toast } from "react-toastify";
 import {
   ArrowSquareOut,
@@ -25,7 +26,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/
 import {
   connectLocalRelay,
   finishOAuth,
-  getConnectors,
   type ConnectorProvider,
   type ConnectorStatus,
 } from "@/shared/lib/api";
@@ -35,8 +35,9 @@ import { forgetOAuthReturn, takeOAuthReturn } from "@/shared/lib/oauth-return";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
+import { SpotlightMask } from "@/features/experience/spotlight";
 import { useSettingsModal } from "@/features/settings";
-import { useConnectors } from "../hooks/use-connectors";
+import { CONNECTORS_CHANGED_EVENT, useConnectors } from "../hooks/use-connectors";
 import {
   PROVIDER_GROUPS,
   categoryLabel,
@@ -53,6 +54,74 @@ import { Textarea } from "@/shared/ui/primitives/textarea";
 // bottom-right corner where the app's toasts stack; top-center only overlaps
 // the modal's title, which has nothing to click.
 const TOAST_OPTIONS = { position: "top-center" } as const;
+
+// Above the Settings modal, like the setup tour's mask.
+const SPOTLIGHT_Z = 60;
+
+// Other views that list links (the run wizard's host picker) reload on this event.
+const notifyConnectorsChanged = () => window.dispatchEvent(new Event(CONNECTORS_CHANGED_EVENT));
+
+/**
+ * Dims everything but one connector card, in the setup tour's style, until the
+ * user's first click or key press. The dim never takes the click itself.
+ */
+function CardSpotlight({
+  target,
+  onDone,
+}: {
+  target: React.RefObject<HTMLDivElement | null>;
+  onDone: () => void;
+}) {
+  const [rect, setRect] = React.useState<DOMRect | null>(null);
+  React.useEffect(() => {
+    let raf = 0;
+    let last = "";
+    let still = 0;
+    // Polled while the modal opens and scrolls the card into view; it stops once the
+    // card holds still, and a scroll or resize measures it again.
+    const tick = () => {
+      const r = target.current?.getBoundingClientRect();
+      const key = r ? `${r.x}|${r.y}|${r.width}|${r.height}` : "";
+      if (r && key !== last) {
+        last = key;
+        still = 0;
+        setRect(r);
+      } else if (++still > 30) {
+        raf = 0;
+        return;
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    const remeasure = () => {
+      still = 0;
+      if (!raf) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    // Capture phase, so the press that ends the spotlight still reaches its target.
+    window.addEventListener("pointerdown", onDone, true);
+    window.addEventListener("keydown", onDone, true);
+    window.addEventListener("scroll", remeasure, true);
+    window.addEventListener("resize", remeasure);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("pointerdown", onDone, true);
+      window.removeEventListener("keydown", onDone, true);
+      window.removeEventListener("scroll", remeasure, true);
+      window.removeEventListener("resize", remeasure);
+    };
+  }, [target, onDone]);
+  if (!rect) return null;
+  return createPortal(
+    <div
+      aria-hidden="true"
+      className="pointer-events-none fixed inset-0 [&_*]:!pointer-events-none"
+      style={{ zIndex: SPOTLIGHT_Z }}
+    >
+      <SpotlightMask targetRect={rect} />
+    </div>,
+    document.body,
+  );
+}
 
 const CATEGORY_ICONS: Record<ProviderCategory, React.ElementType> = {
   hubs: Storefront,
@@ -240,6 +309,14 @@ function ProviderCard({
   const [removing, setRemoving] = React.useState(false);
   // Set after the hosted connectors page opened; the next window focus tries one copy.
   const [awaitingHosted, setAwaitingHosted] = React.useState(false);
+  // Deep-linked to sign in: the card is framed and its sign-in button marked.
+  const [spotlight, setSpotlight] = React.useState(false);
+  const endSpotlight = React.useCallback(() => setSpotlight(false), []);
+  const signInRef = React.useRef<HTMLButtonElement>(null);
+  // Keyboard users start on the marked button; Enter signs in, Tab moves on.
+  React.useEffect(() => {
+    if (spotlight) signInRef.current?.focus({ preventScroll: true });
+  }, [spotlight]);
 
   const connected = status?.connected ?? false;
   const relay = !status?.oauth_available && (status?.relay_available ?? false);
@@ -267,9 +344,10 @@ function ProviderCard({
     if (!focused) return;
     cardRef.current?.scrollIntoView({ block: "center" });
     if (connected) return;
-    // A bare OAuth provider has nothing to fill in; its sign-in button is the next step.
-    if (status?.oauth_available && meta.oauthButton) {
-      if (meta.oauthFields) openForm("oauth");
+    // A bare OAuth or website-link provider has nothing to fill in; its sign-in button is the next step.
+    if ((status?.oauth_available || relay) && meta.oauthButton) {
+      if (status?.oauth_available && meta.oauthFields) openForm("oauth");
+      else setSpotlight(true);
     } else if (meta.fields.length > 0) {
       openForm("credentials");
     }
@@ -296,11 +374,8 @@ function ProviderCard({
         if (copied) {
           setAwaitingHosted(false);
           toast.success(meta.toastConnected, TOAST_OPTIONS);
-          // The copy is saved; a failed refresh only leaves the card stale until the next list load.
-          await getConnectors().then(
-            ({ connectors }) => onChange(connectors),
-            () => undefined,
-          );
+          // The tab reloads its list on this event, like every other view.
+          notifyConnectorsChanged();
           return;
         }
         if (!openHosted) return;
@@ -318,7 +393,7 @@ function ProviderCard({
         setStarting(false);
       }
     },
-    [meta, onChange],
+    [meta],
   );
 
   React.useEffect(() => {
@@ -343,6 +418,7 @@ function ProviderCard({
       onChange(res.connectors);
       closeForm();
       toast.success(meta.toastConnected, TOAST_OPTIONS);
+      notifyConnectorsChanged();
     } catch (err) {
       toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
     } finally {
@@ -357,6 +433,7 @@ function ProviderCard({
       const res = await meta.remove();
       onChange(res.connectors);
       toast.success(meta.toastDisconnected, TOAST_OPTIONS);
+      notifyConnectorsChanged();
     } catch (err) {
       toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
     } finally {
@@ -372,6 +449,7 @@ function ProviderCard({
         focused && "border-primary-fill ring-[3px] ring-primary/25",
       )}
     >
+      {spotlight && !connected && <CardSpotlight target={cardRef} onDone={endSpotlight} />}
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
           <span className="relative inline-flex shrink-0">
@@ -387,16 +465,21 @@ function ProviderCard({
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+          {/* The spotlight focuses the sign-in button; its tooltip would open under the mask. */}
           {!connected && !formOpen && meta.oauthButton && status?.oauth_available && (
-            <Tooltip>
+            <Tooltip open={spotlight ? false : undefined}>
               <TooltipTrigger asChild>
                 <Button
                   variant="ghost"
                   size="icon-sm"
                   onClick={() => (meta.oauthFields ? openForm("oauth") : void handleOAuth())}
                   disabled={starting}
-                  className="text-muted-foreground hover:text-foreground"
+                  className={cn(
+                    "text-muted-foreground hover:text-foreground",
+                    spotlight && "text-foreground ring-2 ring-primary motion-safe:animate-pulse",
+                  )}
                   aria-label={meta.oauthButton}
+                  ref={signInRef}
                 >
                   {starting ? (
                     <CircleNotch
@@ -412,15 +495,19 @@ function ProviderCard({
             </Tooltip>
           )}
           {!connected && !formOpen && meta.oauthButton && relay && (
-            <Tooltip>
+            <Tooltip open={spotlight ? false : undefined}>
               <TooltipTrigger asChild>
                 <Button
                   variant="ghost"
                   size="icon-sm"
                   onClick={() => void handleRelay(true)}
                   disabled={starting}
-                  className="text-muted-foreground hover:text-foreground"
+                  className={cn(
+                    "text-muted-foreground hover:text-foreground",
+                    spotlight && "text-foreground ring-2 ring-primary motion-safe:animate-pulse",
+                  )}
                   aria-label={meta.oauthButton}
+                  ref={signInRef}
                 >
                   {starting ? (
                     <CircleNotch
@@ -553,7 +640,7 @@ function ProviderCard({
  * fallback; the secrets go straight to the backend vault.
  */
 export function ConnectorsTab() {
-  const { byProvider, loading, error, setConnectors, refetch } = useConnectors();
+  const { connectors, byProvider, loading, error, setConnectors, refetch } = useConnectors();
   const { targetFocus, clearFocus } = useSettingsModal();
   // Held locally so the highlight outlives the context value, which is cleared
   // right away so a later manual open of Settings doesn't re-focus it.
@@ -568,9 +655,10 @@ export function ConnectorsTab() {
     <div data-setup="connectors" className="space-y-4">
       <p className="text-xs text-muted-foreground">{msg("connectors.subtitle")}</p>
 
-      {loading || finishing ? (
+      {/* A reload after a link change keeps the cards, also when it fails, so the list does not flash. */}
+      {(loading && connectors.length === 0) || finishing ? (
         <LoadingState />
-      ) : error ? (
+      ) : error && connectors.length === 0 ? (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5">
           <p className="text-sm text-muted-foreground">{msg("connectors.error")}</p>
           <RetryIconButton label={msg("connectors.retry")} onClick={refetch} />

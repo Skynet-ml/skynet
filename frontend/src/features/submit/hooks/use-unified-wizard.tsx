@@ -44,6 +44,7 @@ import {
   listGithubBranches,
   listSavedSecrets,
   SAVED_SECRETS_CHANGED_EVENT,
+  REPO_HOST_NAMES,
   type RepoHost,
   type SavedSecret,
 } from "@/shared/lib/api";
@@ -74,6 +75,7 @@ import {
 } from "../lib/budget-limit";
 import { cloneToSlices } from "../lib/clone-payload";
 import { shortfallToast } from "../components/v2/shortfall-toast";
+import { unlinkedRepoHost } from "../components/v2/RepoTargetCard";
 import {
   aggregateTokenSource,
   callHoldKey,
@@ -870,17 +872,32 @@ export function WizardV2Provider({
     },
     [busy, canEnter],
   );
+  const wizardCtx = useWizardStateOptional();
+  // The setup agent picks a repository only from a linked account's list.
+  const connectors = useConnectors(wizardCtx !== null);
+  const githubStatus = connectors.byProvider("github");
+  const githubConnected =
+    connectors.loading || connectors.error
+      ? undefined
+      : githubStatus?.connected === true && githubStatus.status !== "invalid";
   const goNext = useCallback(() => {
     const next = steps[steps.indexOf(state.step) + 1];
     if (!next) return;
     if (!canEnter(next)) {
       const inputsBlock = stepIssue("inputs");
       const issue = canMoveForward(state.step, inputsBlock) ? stepIssue(state.step) : inputsBlock;
-      if (issue) toast.error(v2Text(issue, guided));
+      // No repository yet, because the host has no linked account: say that.
+      const host = unlinkedRepoHost(issue, state.task.repo, {
+        byProvider: connectors.byProvider,
+        loading: connectors.loading,
+        error: connectors.error,
+      });
+      if (host) toast.error(msg("submit.v2.repo.issue.connect_host", { host: REPO_HOST_NAMES[host] }));
+      else if (issue) toast.error(v2Text(issue, guided));
       return;
     }
     goTo(next);
-  }, [steps, state.step, stepIssue, canEnter, goTo, guided]);
+  }, [steps, state.step, stepIssue, canEnter, goTo, guided, state.task.repo, connectors.byProvider, connectors.loading, connectors.error]);
   const goPrev = useCallback(() => {
     const prev = steps[steps.indexOf(state.step) - 1];
     if (prev) goTo(prev);
@@ -1080,7 +1097,6 @@ export function WizardV2Provider({
   }, []);
   const submittingRef = useRef(false);
   const submittedRef = useRef(false);
-  const wizardCtx = useWizardStateOptional();
   // The chat's draft (SKY-1148) lives on the server; the page keeps no copy in the browser.
   const draft = useChatDraft({
     server: setupDraftApi,
@@ -1105,13 +1121,6 @@ export function WizardV2Provider({
     prepareLaunch,
   } = draft;
   const wizardCtxRef = useRef(wizardCtx);
-  // The setup agent picks a repository only from a linked account's list.
-  const connectors = useConnectors(wizardCtx !== null);
-  const githubStatus = connectors.byProvider("github");
-  const githubConnected =
-    connectors.loading || connectors.error
-      ? undefined
-      : githubStatus?.connected === true && githubStatus.status !== "invalid";
   useEffect(() => {
     wizardCtxRef.current = wizardCtx;
   }, [wizardCtx]);

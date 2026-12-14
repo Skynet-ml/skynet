@@ -11,6 +11,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { setClientLocale } from "@/shared/lib/runtime-locale";
 import { TooltipProvider } from "@/shared/ui/primitives/tooltip";
+import { SettingsModalProvider } from "@/features/settings";
 
 import type { RepoDraft } from "../../lib/wizard-v2";
 
@@ -43,15 +44,17 @@ const repo: RepoDraft = {
 const render = (draft: RepoDraft) =>
   renderToStaticMarkup(
     // The app mounts this provider once at the root; the secrets header needs it.
-    <TooltipProvider>
-      <RepoTargetCard
-        repo={draft}
-        onChange={() => {}}
-        issue={null}
-        guided={false}
-        seed={{ objective: "", scorerCode: "", cases: [] }}
-      />
-    </TooltipProvider>,
+    <SettingsModalProvider>
+      <TooltipProvider>
+        <RepoTargetCard
+          repo={draft}
+          onChange={() => {}}
+          issue={null}
+          guided={false}
+          seed={{ objective: "", scorerCode: "", cases: [] }}
+        />
+      </TooltipProvider>
+    </SettingsModalProvider>,
   );
 
 void describe("RepoTargetCard before a host account is linked", () => {

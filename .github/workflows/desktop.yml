@@ -8,7 +8,8 @@ on:
     paths: ["desktop/**", "backend/**", "frontend/**", ".github/workflows/desktop.yml"]
   pull_request:
     branches: [main]
-    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+    # The renderer imports the shared letter file, so a change there must run the desktop checks.
+    paths: ["desktop/**", "frontend/src/shared/ui/wordmark-alphabet.ts", ".github/workflows/desktop.yml"]
   workflow_dispatch:
 
 permissions:

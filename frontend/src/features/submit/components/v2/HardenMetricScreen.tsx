@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { createPortal } from "react-dom";
 import { useWizardStateOptional } from "@/features/agent-panel";
 import { HardeningVerdictBar } from "@/features/artifacts";
 import { useLocalStatus } from "@/features/local-runtime";
@@ -46,6 +47,7 @@ import {
   treeRounds,
   type TreeRound,
 } from "./HardenTree";
+import { useStepFrameLayer } from "./StepFrame";
 
 const DEFAULT_ROUNDS = 5;
 const DEFAULT_CAP_USD = 2;
@@ -96,7 +98,7 @@ function FixPanel({ fix, h, bar, t }: { fix: HardeningFix; h: HardeningState; ba
   return (
     <section className="space-y-3">
       <div>
-        <h3 className="text-base font-semibold">{t("submit.v2.harden.fix.title")}</h3>
+        <h4 className="text-base font-semibold">{t("submit.v2.harden.fix.title")}</h4>
         <p className="text-sm text-muted-foreground">{t("submit.v2.harden.fix.desc")}</p>
       </div>
       <DiffBlock diff={fix.diff} label="metric.py" />
@@ -471,6 +473,9 @@ export function HardenMetricScreen({
   // Hidden wizard screens stay mounted, so the drawer and its keys live only on view.
   const drawerNode = active ? node : null;
   const openedNode = React.useRef<number | null>(null);
+  // The step frame's backdrop blur would trap the fixed drawer inside the card.
+  const layer = useStepFrameLayer();
+  const portal = (drawer: React.ReactNode) => (layer ? createPortal(drawer, layer) : drawer);
 
   // Esc or the close button drops focus to the body with the drawer; give it
   // back to the tree node that opened it. A round tab click or a key typed in
@@ -487,17 +492,9 @@ export function HardenMetricScreen({
     openedNode.current = drawerNode;
   }, [drawerNode, active]);
 
-  const header = (
-    <header className="space-y-1">
-      <h2 className="text-lg font-semibold tracking-tight">{t("submit.v2.harden.title")}</h2>
-      <p className="text-sm text-muted-foreground">{t("submit.v2.harden.desc")}</p>
-    </header>
-  );
-
   if (h.loading || !job) {
     return (
       <div className="mx-auto w-full max-w-5xl space-y-5 py-2">
-        {header}
         {h.loading ? (
           <CircleNotch className="size-5 animate-spin text-muted-foreground" aria-hidden />
         ) : (
@@ -575,7 +572,6 @@ export function HardenMetricScreen({
         drawerNode !== null && "lg:max-w-none lg:pe-[31rem]",
       )}
     >
-      {header}
       <LiveBar job={job} h={h} t={t} usd={usd} />
       {(job.status === "preflight" || job.status === "running") && (
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -591,7 +587,7 @@ export function HardenMetricScreen({
       )}
       {job.status === "preflight_failed" && (
         <section className="space-y-2">
-          <h3 className="text-base font-semibold">{t("submit.v2.harden.preflight_failed")}</h3>
+          <h4 className="text-base font-semibold">{t("submit.v2.harden.preflight_failed")}</h4>
           <ul className="list-disc space-y-1 ps-5 text-sm">
             {job.preflight_failures.map((f, i) => (
               <li key={i}>{f}</li>
@@ -656,9 +652,9 @@ export function HardenMetricScreen({
       )}
       {(job.status === "failed" || job.status === "stale") && (
         <section className="space-y-2">
-          <h3 className="text-base font-semibold">
+          <h4 className="text-base font-semibold">
             {t(job.status === "stale" ? "submit.v2.harden.stale_title" : "submit.v2.harden.failed")}
-          </h3>
+          </h4>
           {job.status === "stale" ? (
             <p className="text-sm">{t("submit.v2.harden.stale")}</p>
           ) : (
@@ -690,22 +686,23 @@ export function HardenMetricScreen({
           </div>
         </section>
       )}
-      {drawerNode !== null && (
-        <HardenSessionDrawer
-          node={drawerNode}
-          round={round}
-          canReview={reviewing}
-          busy={h.busy}
-          toReview={pending.length}
-          focusCard={focusCard}
-          onFocusCard={setFocusCard}
-          onVerdict={(id, confirmed) => void h.verdict(id, confirmed)}
-          onNextCard={nextCard}
-          onClose={close}
-          artifact={artifact}
-          t={t}
-        />
-      )}
+      {drawerNode !== null &&
+        portal(
+          <HardenSessionDrawer
+            node={drawerNode}
+            round={round}
+            canReview={reviewing}
+            busy={h.busy}
+            toReview={pending.length}
+            focusCard={focusCard}
+            onFocusCard={setFocusCard}
+            onVerdict={(id, confirmed) => void h.verdict(id, confirmed)}
+            onNextCard={nextCard}
+            onClose={close}
+            artifact={artifact}
+            t={t}
+          />,
+        )}
     </div>
   );
 }

@@ -6,28 +6,28 @@ import { toast } from "react-toastify";
 
 import { cn } from "@/shared/lib/utils";
 import {
+  CaretDown,
+  Check,
   CircleNotch,
-  Desktop,
   FolderOpen,
   FolderPlus,
+  GitBranch,
   Globe,
   Lock,
+  MagnifyingGlass,
   Plus,
 } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/shared/ui/primitives/select";
+import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
+import { selectTriggerClass } from "@/shared/ui/primitives/select";
 import { Segmented } from "@/shared/ui/segmented";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
-import { useConnectors } from "@/features/connectors";
+import { CONNECTORS_CHANGED_EVENT, useConnectors } from "@/features/connectors";
+import { useSettingsModal } from "@/features/settings";
 import {
+  connectLocalRelay,
   createGithubRepository,
   listGithubBranches,
   previewLocalEnvSecrets,
@@ -55,10 +55,239 @@ import { InfoTip, RepoSecretsField } from "./RepoSecretsField";
 /** GitHub's repository-name rule, the same one the create route checks. */
 const REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
 
-/** The commit picker's value for "latest on the branch"; Radix Select items cannot use "". */
-const LATEST = "__latest__";
 // Session key that carries the "Create new" host pick across a sign-in redirect.
 const NEW_HOST_KEY = "skynet.submit.repo-new-host.v1";
+
+/** One row of a {@link SearchPick} list. */
+type PickOption = { value: string; label: ReactNode; search: string };
+
+/**
+ * A dropdown with a search box on top. Repositories can have hundreds of
+ * branches and commits, so a plain list is too long to scan.
+ *
+ * Args:
+ *   id: The trigger's id, for its label. The label's id is ``{id}-label``; it
+ *     also names the popup and its list.
+ *   value: The picked option's value.
+ *   display: What the closed trigger shows.
+ *   options: The rows, filtered by their ``search`` text.
+ *   onPick: Called with the picked row's value.
+ */
+function SearchPick({
+  id,
+  value,
+  display,
+  options,
+  onPick,
+}: {
+  id: string;
+  value: string;
+  display: ReactNode;
+  options: PickOption[];
+  onPick: (value: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  // State, not a ref: the popup's portal mounts the list a render after `open`
+  // turns true, and the scroll must run again once the list exists.
+  const [list, setList] = useState<HTMLDivElement | null>(null);
+  // A status that mounts with its text is not announced. A typed letter can open
+  // the popup with no match, so the text comes one frame after the popup opens.
+  const [live, setLive] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const frame = requestAnimationFrame(() => setLive(true));
+    return () => {
+      cancelAnimationFrame(frame);
+      setLive(false);
+    };
+  }, [open]);
+  // A pointer hover marks a row but must not scroll the list under the pointer.
+  const hovered = useRef(false);
+  const q = query.trim().toLowerCase();
+  const shown = q ? options.filter((o) => o.search.toLowerCase().includes(q)) : options;
+
+  const openChange = (next: boolean) => {
+    setOpen(next);
+    if (next) {
+      setQuery("");
+      hovered.current = false;
+      setActive(
+        Math.max(
+          0,
+          options.findIndex((o) => o.value === value),
+        ),
+      );
+    }
+  };
+  const mark = (index: number) => {
+    hovered.current = false;
+    setActive(index);
+  };
+
+  const choose = (next: string) => {
+    // Picking the current value again keeps it as it is (a branch pick clears the commit).
+    if (next !== value) onPick(next);
+    setOpen(false);
+  };
+
+  // The search text is a dependency too: a new filter keeps row 0 marked, and
+  // the list must still scroll back to it after a wheel scroll.
+  useEffect(() => {
+    if (hovered.current) return;
+    list
+      ?.querySelector<HTMLElement>(`[data-index="${active}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [active, list, q]);
+
+  return (
+    <Popover open={open} onOpenChange={openChange} modal>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          id={id}
+          // The label alone would hide the chosen value from a screen reader.
+          aria-labelledby={`${id}-label ${id}`}
+          dir="ltr"
+          // A select opens on the arrow keys too, not only on Enter and Space.
+          // A typed letter opens it with that letter as the search text.
+          onKeyDown={(e) => {
+            if (open) return;
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              openChange(true);
+            } else if (
+              e.key.length === 1 &&
+              e.key !== " " &&
+              !e.ctrlKey &&
+              !e.metaKey &&
+              !e.altKey
+            ) {
+              e.preventDefault();
+              openChange(true);
+              setQuery(e.key);
+              mark(0);
+            }
+          }}
+          className={cn(selectTriggerClass, TOUCH_FIELD, "w-full")}
+        >
+          <span className="min-w-0 flex-1 truncate text-start">{display}</span>
+          <CaretDown
+            className={cn(
+              "size-4 shrink-0 opacity-50 transition-transform duration-150",
+              open && "rotate-180",
+            )}
+          />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        sideOffset={4}
+        aria-labelledby={`${id}-label`}
+        className="flex w-(--radix-popover-trigger-width) min-w-64 flex-col overflow-hidden p-0"
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          inputRef.current?.focus();
+        }}
+      >
+        <div className="flex shrink-0 items-center gap-2 border-b border-border/50 px-3 py-2">
+          <MagnifyingGlass className="size-4 shrink-0 text-muted-foreground" />
+          <input
+            ref={inputRef}
+            value={query}
+            role="combobox"
+            aria-expanded
+            aria-controls={`${id}-list`}
+            aria-activedescendant={shown[active] ? `${id}-opt-${active}` : undefined}
+            aria-label={msg("submit.v2.repo.search_placeholder")}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              mark(0);
+            }}
+            onKeyDown={(e) => {
+              // The Enter that confirms IME input (Japanese, Chinese, Korean) is not a pick.
+              // Safari sends it with isComposing false and keyCode 229.
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                mark(Math.min(active + 1, shown.length - 1));
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                mark(Math.max(active - 1, 0));
+              } else if (e.key === "Home" || e.key === "End") {
+                e.preventDefault();
+                mark(e.key === "Home" ? 0 : Math.max(shown.length - 1, 0));
+              } else if (e.key === "Enter" && shown[active]) {
+                e.preventDefault();
+                choose(shown[active].value);
+              } else if (e.key === "Tab") {
+                // The modal popover traps Tab, so Tab closes it, as a select does.
+                // The focus goes back to the trigger; the next Tab moves on.
+                e.preventDefault();
+                openChange(false);
+              }
+            }}
+            placeholder={msg("submit.v2.repo.search_placeholder")}
+            autoComplete="off"
+            spellCheck={false}
+            className="min-h-[44px] flex-1 bg-transparent text-start text-base outline-none placeholder:text-muted-foreground/90 lg:min-h-0 lg:text-sm"
+          />
+        </div>
+        <div
+          ref={setList}
+          id={`${id}-list`}
+          role="listbox"
+          aria-labelledby={`${id}-label`}
+          className="max-h-60 min-h-0 overflow-y-auto p-1"
+        >
+          {shown.map((o, i) => (
+            <button
+              key={o.value}
+              id={`${id}-opt-${i}`}
+              data-index={i}
+              type="button"
+              role="option"
+              aria-selected={o.value === value}
+              tabIndex={-1}
+              // Pointer moves only: the browser fires mouseenter when the list
+              // scrolls under a still pointer, which would steal the key mark.
+              onPointerMove={() => {
+                if (i === active) return;
+                hovered.current = true;
+                setActive(i);
+              }}
+              onClick={() => choose(o.value)}
+              className={cn(
+                "flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 py-1.5 text-start text-sm lg:min-h-0",
+                i === active && "bg-accent text-accent-foreground",
+              )}
+            >
+              <span className="min-w-0 flex-1 truncate">{o.label}</span>
+              <Check
+                className={cn(
+                  "size-4 shrink-0 text-primary",
+                  o.value === value ? "opacity-100" : "opacity-0",
+                )}
+              />
+            </button>
+          ))}
+        </div>
+        {/* A listbox holds only options, so the empty result is a status that a
+            screen reader announces. */}
+        <div
+          role="status"
+          className={cn(
+            shown.length === 0 && "px-3 py-6 text-center text-xs text-muted-foreground",
+          )}
+        >
+          {live && shown.length === 0 && msg("submit.v2.repo.no_match")}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
 
 /**
  * Monospace for a typed branch or SHA only. An empty field shows its translated
@@ -86,6 +315,37 @@ declare global {
 /** Whether this page can offer a folder on this computer as the run source. */
 export function desktopFolderBridge(): boolean {
   return isLocalMode() && typeof window.skynetDesktop?.pickFolder === "function";
+}
+
+/**
+ * The host to name in the Continue toast: the draft's host, when no repository
+ * is picked yet and that host has no linked account. Null when the toast names
+ * what is missing instead, also while the accounts load or fail to load.
+ */
+export function unlinkedRepoHost(
+  issue: string | null,
+  repo: RepoDraft,
+  accounts: Pick<ReturnType<typeof useConnectors>, "byProvider" | "loading" | "error">,
+): RepoHost | null {
+  if (issue !== "submit.v2.repo.issue.repository" || isLocalRepo(repo) || !repo.provider) return null;
+  if (accounts.loading || accounts.error) return null;
+  const account = accounts.byProvider(repo.provider);
+  return account?.connected === true && account.status !== "invalid" ? null : repo.provider;
+}
+
+/** A commit row: its short SHA, then its title. */
+function CommitLabel({ commit }: { commit: RepoCommit }) {
+  return (
+    // Left to right in the RTL list too, so a row reads as the closed trigger does.
+    <span dir="ltr" className="inline-flex max-w-full min-w-0 items-center gap-2 align-middle">
+      <span className="font-mono text-xs text-muted-foreground">{commit.sha.slice(0, 7)}</span>
+      {commit.title && (
+        <span dir="auto" className="truncate">
+          {commit.title}
+        </span>
+      )}
+    </span>
+  );
 }
 
 /** What a new repository's first commit holds: the task, the scorer and the cases. */
@@ -120,13 +380,14 @@ export function RepoTargetCard({
 }) {
   const t = (key: string, params?: Record<string, string | number>) => v2Msg(key, guided, params);
   const { byProvider, loading } = useConnectors();
+  const { openTo: openSettingsTo } = useSettingsModal();
   const isLinked = (target: RepoHost) => {
     const account = byProvider(target);
     return account?.connected === true && account.status !== "invalid";
   };
   // Nothing is preselected: the user (or the agent, through the draft) picks the
   // source and then the host. A draft that already names one opens on it.
-  const [source, setSource] = useState<"existing" | "new" | "folder" | null>(
+  const [source, setSource] = useState<"existing" | "new" | "folder" | "new-folder" | null>(
     isLocalRepo(repo) ? "folder" : repo.repository || repo.provider ? "existing" : null,
   );
   // The bridge exists only in the browser, so the first render matches the server's.
@@ -135,7 +396,11 @@ export function RepoTargetCard({
   const offerFolder = localFolders && hasBridge;
   // A folder source stays in the draft when the run moves to the web, so the
   // run-place block can say why; the card shows no folder panel then.
-  const shown = source === "folder" && !offerFolder ? null : source;
+  const shown =
+    (source === "folder" || source === "new-folder") && !offerFolder ? null : source;
+  const folderShown = shown === "folder" || shown === "new-folder";
+  // offerFolder is false on the server, so window is read only in the browser.
+  const canCreateFolder = offerFolder && typeof window.skynetDesktop?.createFolder === "function";
   const [folderName, setFolderName] = useState("");
   const [folderBusy, setFolderBusy] = useState(false);
   const [hostPicked, setHostPicked] = useState<RepoHost | null>(
@@ -161,10 +426,24 @@ export function RepoTargetCard({
     const { localPath: _localPath, envClashes: _clashes, envChoices: _choices, ...rest } = repo;
     return rest;
   };
+  /** Forget a host with no picked repository, so Continue does not ask to link it. */
+  const dropUnusedHost = () => {
+    if (isLocalRepo(repo) || repo.repository.trim() || !repo.provider) return;
+    const { provider: _host, ...rest } = repo;
+    onChange(rest);
+  };
 
   // The names in the folder's .env, read again when the folder or the saved
   // secrets change, so the clashes match what the run start imports (SKY-994).
   const folderPath = isLocalRepo(repo) ? (repo.localPath ?? "").trim() : "";
+  // A restored or loaded draft can hold secrets with no repository or folder. The
+  // field then stays, also after its last secret goes, until a target is picked.
+  const hasTarget = Boolean(folderPath || repo.repository.trim());
+  const [keepSecrets, setKeepSecrets] = useState(false);
+  if (keepSecrets === hasTarget) {
+    if (hasTarget) setKeepSecrets(false);
+    else if ((repo.secrets?.length ?? 0) > 0) setKeepSecrets(true);
+  }
   const [envPreview, setEnvPreview] = useState<LocalEnvPreview | null>(null);
   useEffect(() => {
     if (!folderPath || !offerFolder) {
@@ -232,6 +511,8 @@ export function RepoTargetCard({
       if (!path) throw new Error("folder refused");
       onChange(withLocalFolder(latestRepo.current, path));
       setFolderName("");
+      // The pick panel shows the new folder's path.
+      setSource("folder");
     } catch {
       toast.error(t("submit.v2.repo.folder.create_failed"));
     } finally {
@@ -239,8 +520,8 @@ export function RepoTargetCard({
     }
   };
 
-  // The draft keeps no host for "Create new", so a sign-in started there saves
-  // the pick and the card reopens on it after the redirect.
+  // The card opens on "existing" whenever the draft has a host, so a sign-in
+  // started under "Create new" saves that view and the card reopens on it.
   useEffect(() => {
     let saved: string | null = null;
     try {
@@ -293,9 +574,36 @@ export function RepoTargetCard({
       ? [{ sha: repo.commit, title: "", date: null }, ...commits]
       : commits;
 
+  // The Mac app has no OAuth app of its own (SKY-986): it copies the link
+  // that the user's Skynet account holds. True when the copy worked, false when
+  // the account has no link yet, null when the request failed.
+  const copyHostedLink = async (target: RepoHost): Promise<boolean | null> => {
+    setConnecting(true);
+    try {
+      const { connected } = await connectLocalRelay(target);
+      if (connected) {
+        toast.success(msg("submit.v2.repo.relay.connected", { host: HOST_NAMES[target] }));
+        window.dispatchEvent(new Event(CONNECTORS_CHANGED_EVENT));
+      }
+      return connected;
+    } catch (err) {
+      toast.error(
+        userErrorMessage(err, msg("submit.v2.repo.host.connect_failed", { host: HOST_NAMES[target] })),
+      );
+      return null;
+    } finally {
+      setConnecting(false);
+    }
+  };
   // Picking a host that has no linked account starts its sign-in; there is no separate connect card.
   const connect = async (target: RepoHost) => {
     if (loading || connecting || isLinked(target)) return;
+    const status = byProvider(target);
+    if (status && !status.oauth_available && status.relay_available) {
+      // Only a missing link opens Settings on this host's sign-in; a failed request has its own toast.
+      if ((await copyHostedLink(target)) === false) openSettingsTo("connectors", target);
+      return;
+    }
     setConnecting(true);
     try {
       const { authorize_url } = await startConnectorOAuth(target);
@@ -358,16 +666,8 @@ export function RepoTargetCard({
   };
 
   return (
-    // Before a pick, the two source rows share the height the screen has left,
-    // so they line up with the agent chat beside them. A pick lets them settle
-    // to their content height and makes room for the host picker below.
-    <div className="flex flex-1 flex-col gap-5">
-      <div
-        role="group"
-        aria-label={t("submit.v2.repo.repository_label")}
-        className="flex flex-col gap-3 transition-[flex-grow] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
-        style={{ flexGrow: shown ? 0 : 1 }}
-      >
+    <div className="flex flex-col gap-5">
+      <div role="group" aria-label={t("submit.v2.repo.repository_label")} className="flex flex-col gap-3">
         <SourceCard
           selected={shown === "existing"}
           disabled={folderBusy}
@@ -380,7 +680,7 @@ export function RepoTargetCard({
           desc={t("submit.v2.repo.source.existing_desc")}
           gesture="open"
           icon={
-            <FolderOpen
+            <GitBranch
               className="size-5 transition-transform duration-300 ease-out motion-safe:group-hover:-rotate-12 motion-safe:group-hover:scale-110 motion-reduce:transition-none"
               aria-hidden="true"
             />
@@ -391,6 +691,7 @@ export function RepoTargetCard({
           disabled={folderBusy}
           onSelect={() => {
             if (isLocalRepo(repo)) onChange(gitRepo());
+            else dropUnusedHost();
             setSource("new");
             // The user picks the host next; picking the card starts no sign-in.
             setHostPicked(null);
@@ -398,25 +699,42 @@ export function RepoTargetCard({
           title={t("submit.v2.repo.source.new")}
           desc={t("submit.v2.repo.source.new_desc")}
           gesture="add"
-          icon={
-            <Plus
-              className="size-5 transition-transform duration-300 ease-out motion-safe:group-hover:rotate-90 motion-safe:group-hover:scale-110 motion-reduce:transition-none"
-              aria-hidden="true"
-            />
-          }
+          icon={<NewRepoIcon className="size-5" />}
         />
         {offerFolder && (
           <SourceCard
             selected={shown === "folder"}
             disabled={folderBusy}
-            // The draft changes only when the user picks or creates a folder, so
-            // a look at this card keeps the repository and its draft files.
-            onSelect={() => setSource("folder")}
+            // A look at this card keeps the draft; only a host with no picked
+            // repository goes, so Continue does not ask to link it.
+            onSelect={() => {
+              dropUnusedHost();
+              setSource("folder");
+            }}
             title={t("submit.v2.repo.source.folder")}
             desc={t("submit.v2.repo.source.folder_desc")}
-            gesture="boot"
+            gesture="open"
             icon={
-              <Desktop
+              <FolderOpen
+                className="size-5 transition-transform duration-300 ease-out motion-safe:group-hover:-rotate-12 motion-safe:group-hover:scale-110 motion-reduce:transition-none"
+                aria-hidden="true"
+              />
+            }
+          />
+        )}
+        {canCreateFolder && (
+          <SourceCard
+            selected={shown === "new-folder"}
+            disabled={folderBusy}
+            onSelect={() => {
+              dropUnusedHost();
+              setSource("new-folder");
+            }}
+            title={t("submit.v2.repo.source.new_folder")}
+            desc={t("submit.v2.repo.source.new_folder_desc")}
+            gesture="add"
+            icon={
+              <FolderPlus
                 className="size-5 transition-transform duration-300 ease-out motion-safe:group-hover:scale-110 motion-reduce:transition-none"
                 aria-hidden="true"
               />
@@ -425,7 +743,7 @@ export function RepoTargetCard({
         )}
       </div>
 
-      {shown === "folder" && (
+      {folderShown && (
         <motion.div
           key="folder"
           initial={reduceMotion ? false : { opacity: 0, y: 6 }}
@@ -433,32 +751,35 @@ export function RepoTargetCard({
           transition={{ duration: 0.22, ease: [0.2, 0.8, 0.2, 1] }}
           className="flex flex-col gap-5"
         >
-          <div className="flex flex-col gap-3 rounded-xl border border-border p-4">
-            <span className="text-sm font-medium text-foreground">
-              {t("submit.v2.repo.folder.label")}
-            </span>
-            <div id="v2-repo-folder-path" aria-live="polite">
-              {repo.localPath?.trim() ? (
-                <p dir="ltr" className="break-all text-start font-mono text-sm text-foreground">
-                  {repo.localPath}
-                </p>
-              ) : (
-                <p className="text-xs text-muted-foreground">{t("submit.v2.repo.folder.none")}</p>
-              )}
+          {/* The picked folder stays in view: Continue runs on it until a new folder replaces it. */}
+          {(shown === "folder" || folderPath) && (
+            <div className="flex flex-col gap-3 rounded-xl border border-border p-4">
+              <span className="text-sm font-medium text-foreground">
+                {t("submit.v2.repo.folder.label")}
+              </span>
+              <div id="v2-repo-folder-path" aria-live="polite">
+                {repo.localPath?.trim() ? (
+                  <p dir="ltr" className="break-all text-start font-mono text-sm text-foreground">
+                    {repo.localPath}
+                  </p>
+                ) : (
+                  <p className="text-xs text-muted-foreground">{t("submit.v2.repo.folder.none")}</p>
+                )}
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void pickFolder()}
+                disabled={folderBusy}
+                aria-describedby="v2-repo-folder-path"
+                className="min-h-11 w-full gap-2"
+              >
+                <FolderOpen className="size-4" aria-hidden="true" />
+                {t("submit.v2.repo.folder.choose")}
+              </Button>
             </div>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => void pickFolder()}
-              disabled={folderBusy}
-              aria-describedby="v2-repo-folder-path"
-              className="min-h-11 w-full gap-2"
-            >
-              <FolderOpen className="size-4" aria-hidden="true" />
-              {t("submit.v2.repo.folder.choose")}
-            </Button>
-          </div>
-          {typeof window.skynetDesktop?.createFolder === "function" && (
+          )}
+          {shown === "new-folder" && (
             <div className="flex flex-col gap-3 rounded-xl border border-border p-4">
               <span className="text-sm font-medium text-foreground">
                 {t("submit.v2.repo.folder.new")}
@@ -500,15 +821,19 @@ export function RepoTargetCard({
               t={t}
             />
           )}
-          <RepoSecretsField
-            secrets={repo.secrets ?? []}
-            onChange={(secrets) => patch({ secrets })}
-            t={t}
-          />
+          {/* Secrets belong to a chosen folder. A restored draft can hold secrets with no
+              folder; the field stays so the user can see and remove them. */}
+          {(folderPath || keepSecrets) && (
+            <RepoSecretsField
+              secrets={repo.secrets ?? []}
+              onChange={(secrets) => patch({ secrets })}
+              t={t}
+            />
+          )}
         </motion.div>
       )}
 
-      {shown && shown !== "folder" && (
+      {shown && !folderShown && (
         <motion.div
           key={shown}
           initial={reduceMotion ? false : { opacity: 0, y: 6 }}
@@ -521,7 +846,9 @@ export function RepoTargetCard({
             value={hostPicked}
             onChange={(next) => {
               setHostPicked(next);
-              if (source === "existing" && next !== repo.provider)
+              // A host pick goes into the draft, so Continue names the host to link.
+              // Under "Create new" a look at another host keeps a picked repository.
+              if (next !== repo.provider && (source === "existing" || !repo.repository.trim()))
                 onChange({
                   ...repo,
                   provider: next,
@@ -636,31 +963,33 @@ export function RepoTargetCard({
                   {repository && (
                     <div className="grid gap-4 sm:grid-cols-2">
                       <div className="flex flex-col gap-1.5">
-                        <Label htmlFor="v2-repo-branch">
+                        <Label id="v2-repo-branch-label" htmlFor="v2-repo-branch">
                           {msg("submit.blackbox.repo.branch_label")}
                         </Label>
                         {branchOptions.length > 0 ? (
-                          <Select
+                          <SearchPick
+                            id="v2-repo-branch"
                             value={repo.branch}
-                            onValueChange={(next) => patch({ branch: next, commit: "" })}
-                          >
-                            <SelectTrigger
-                              id="v2-repo-branch"
-                              dir="ltr"
-                              className={`${TOUCH_FIELD} w-full ${monoWhenSet(repo.branch)}`}
-                            >
-                              <SelectValue
-                                placeholder={msg("submit.blackbox.repo.branch_default")}
-                              />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {branchOptions.map((name) => (
-                                <SelectItem key={name} value={name} className="font-mono">
+                            display={
+                              <span className={monoWhenSet(repo.branch)}>
+                                {repo.branch || (
+                                  <span className="text-muted-foreground">
+                                    {msg("submit.blackbox.repo.branch_default")}
+                                  </span>
+                                )}
+                              </span>
+                            }
+                            options={branchOptions.map((name) => ({
+                              value: name,
+                              label: (
+                                <span dir="ltr" className="font-mono">
                                   {name}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
+                                </span>
+                              ),
+                              search: name,
+                            }))}
+                            onPick={(next) => patch({ branch: next, commit: "" })}
+                          />
                         ) : (
                           <Input
                             // Uncontrolled until blur: each patch of another branch drops
@@ -681,41 +1010,50 @@ export function RepoTargetCard({
                         )}
                       </div>
                       <div className="flex flex-col gap-1.5">
-                        <Label htmlFor="v2-repo-commit">{t("submit.v2.repo.commit_label")}</Label>
-                        <Select
-                          value={repo.commit || LATEST}
-                          onValueChange={(next) => patch({ commit: next === LATEST ? "" : next })}
-                        >
-                          <SelectTrigger
-                            id="v2-repo-commit"
-                            dir="ltr"
-                            className={`${TOUCH_FIELD} w-full`}
-                          >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent className="max-w-sm">
-                            <SelectItem value={LATEST}>
-                              {t("submit.v2.repo.commit_placeholder")}
-                            </SelectItem>
-                            {commitOptions.map((c) => (
-                              <SelectItem key={c.sha} value={c.sha}>
-                                <span className="flex min-w-0 items-center gap-2">
-                                  <span className="font-mono text-xs text-muted-foreground">
-                                    {c.sha.slice(0, 7)}
-                                  </span>
-                                  {c.title && <span className="truncate">{c.title}</span>}
-                                </span>
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                        <Label id="v2-repo-commit-label" htmlFor="v2-repo-commit">
+                          {t("submit.v2.repo.commit_label")}
+                        </Label>
+                        <SearchPick
+                          id="v2-repo-commit"
+                          value={repo.commit}
+                          display={
+                            repo.commit ? (
+                              <CommitLabel
+                                commit={
+                                  commitOptions.find((c) => c.sha === repo.commit) ?? {
+                                    sha: repo.commit,
+                                    title: "",
+                                    date: null,
+                                  }
+                                }
+                              />
+                            ) : (
+                              t("submit.v2.repo.commit_placeholder")
+                            )
+                          }
+                          options={[
+                            {
+                              value: "",
+                              label: t("submit.v2.repo.commit_placeholder"),
+                              search: t("submit.v2.repo.commit_placeholder"),
+                            },
+                            ...commitOptions.map((c) => ({
+                              value: c.sha,
+                              label: <CommitLabel commit={c} />,
+                              search: `${c.sha} ${c.title}`,
+                            })),
+                          ]}
+                          onPick={(next) => patch({ commit: next })}
+                        />
                       </div>
                     </div>
                   )}
                 </>
               )}
 
-          {linked && (
+          {/* Secrets belong to a chosen repository. A restored draft can hold secrets with no
+              repository; the field stays so the user can see and remove them. */}
+          {linked && (repository || keepSecrets) && (
             <RepoSecretsField
               secrets={repo.secrets ?? []}
               onChange={(secrets) => patch({ secrets })}
@@ -827,7 +1165,27 @@ function EnvSecrets({
 }
 
 /**
- * One of the two ways to start: a wide pressable row. Hover lifts it, lights a
+ * The "Create a new repository" icon: the app's repository icon with a plus
+ * badge, so it pairs with the repository card as FolderPlus pairs with FolderOpen.
+ */
+function NewRepoIcon({ className }: { className?: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "relative inline-flex transition-transform duration-300 ease-out motion-safe:group-hover:scale-110 motion-reduce:transition-none",
+        className,
+      )}
+    >
+      <GitBranch className="size-full" />
+      {/* GitBranch keeps its bottom-right corner empty and does not mirror in RTL. */}
+      <Plus weight="bold" className="absolute right-0 bottom-0 size-[45%]" />
+    </span>
+  );
+}
+
+/**
+ * One way to start: a wide pressable row. Hover lifts it, lights a
  * glow under the cursor side and animates its icon; the chosen card keeps a primary
  * border, and its icon tile pops and sends out one ring.
  */

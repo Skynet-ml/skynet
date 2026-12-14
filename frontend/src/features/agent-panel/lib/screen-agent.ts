@@ -527,6 +527,28 @@ export function autoFeedbackAction(input: {
   return "send";
 }
 
+/**
+ * Whether the wizard may still give the agent its next turn.
+ * Each screen the agent moves to runs as a turn of its own, so the chat shows
+ * the setup as still working between them instead of a turn that ended.
+ * A kickoff counts only when it can go out as soon as the current turn ends.
+ *
+ * Args:
+ *   input.kickoff: The screen whose kickoff waits for the turn to end, or null.
+ *   input.kickoffReady: Nothing but the current turn holds the kickoff back.
+ *   input.moveHeld: The wizard holds the agent's Continue while pricing loads.
+ *
+ * Returns:
+ *   True while the wizard may still give the agent its next turn.
+ */
+export function setupTurnFollows(input: {
+  kickoff: string | null;
+  kickoffReady: boolean;
+  moveHeld: boolean;
+}): boolean {
+  return (input.kickoff !== null && input.kickoffReady) || input.moveHeld;
+}
+
 /** An automatic turn the panel sent, until the agent finishes it. */
 export interface AutoTurn {
   id: number;

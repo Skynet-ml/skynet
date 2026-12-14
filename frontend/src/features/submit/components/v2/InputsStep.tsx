@@ -18,6 +18,7 @@ import { inputsRowCount } from "../../lib/wizard-v2";
 import { AgentFieldLock } from "./AgentFieldLock";
 import { v2Msg } from "./ArtifactConfirmCard";
 import { InputsColumnsCard } from "./InputsColumnsCard";
+import { StepFrame } from "./StepFrame";
 import { WizardScreen } from "./WizardScreen";
 
 type MessageParams = Record<string, string | number>;
@@ -51,13 +52,8 @@ export function InputsStep() {
   const fromTable = inputs.datasetLabel !== null || !!inputs.sourceDatasetId;
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-y-auto rounded-2xl border border-border/50 bg-card/80 backdrop-blur-xl">
-      <div className="flex min-h-0 flex-1 flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6">
-        <header className="flex shrink-0 flex-col gap-1">
-          <h3 className="text-base font-semibold text-foreground">{t("submit.v2.inputs.title")}</h3>
-          <p className="text-sm text-muted-foreground">{t("submit.v2.inputs.desc")}</p>
-        </header>
-
+    <StepFrame title={t("submit.v2.inputs.title")}>
+      <div className="flex flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6">
         <WizardScreen active className="flex flex-col gap-4">
           <section
             aria-labelledby="v2-inputs-source-title"
@@ -153,6 +149,6 @@ export function InputsStep() {
           onPick={(dataset) => void data.handlePickDataset(dataset)}
         />
       </div>
-    </div>
+    </StepFrame>
   );
 }
