@@ -821,6 +821,8 @@ def test_bad_tool_arguments_go_back_to_the_agent_and_the_job_goes_on(engine: Eng
     assert jobs.output(_OWNER, job_id, 0, 10_000)[0] == "> run_command (invalid arguments)\n> finish\n"
     results = {item["tool_call_id"]: item["content"] for item in bodies[1]["messages"] if item["role"] == "tool"}
     assert results["a"].startswith("The tool arguments are not a valid JSON object.")
+    sent = [call for item in bodies[1]["messages"] for call in item.get("tool_calls") or () if call["id"] == "a"]
+    assert [call["function"]["arguments"] for call in sent] == ["{}"]
 
 
 @pytest.mark.parametrize("arguments", ["null", None])
@@ -1265,6 +1267,40 @@ def test_report_problem_writes_one_cut_masked_line_and_the_job_goes_on(
     assert re.fullmatch(rf"Artifact job {job_id} problem report \(\d+ in this worker\)", logged[0])
     assert "python3" not in logged[0]
     assert all(not record.args or "python3" not in str(record.args) for record in caplog.records)
+
+
+@pytest.mark.parametrize("arguments", ["{}", '{"text": "  "}'])
+def test_an_empty_problem_report_is_an_error_and_is_not_recorded(
+    engine: Engine, caplog: pytest.LogCaptureFixture, arguments: str
+) -> None:
+    """A problem report with no text gets an error result, no output line and no count (SKY-1168)."""
+    jobs, job_id = _job(engine, _AGENT)
+    bodies: list[dict[str, Any]] = []
+    replies = iter(
+        [
+            {
+                "role": "assistant",
+                "tool_calls": [{"id": "a", "function": {"name": "report_problem", "arguments": arguments}}],
+            },
+            {
+                "role": "assistant",
+                "tool_calls": [{"id": "b", "function": {"name": "finish", "arguments": '{"summary": "done"}'}}],
+            },
+        ]
+    )
+
+    def chat(body: dict[str, Any]) -> dict[str, Any]:
+        """Keep the request and play the next reply."""
+        bodies.append(json.loads(json.dumps(body)))
+        return next(replies)
+
+    with caplog.at_level("WARNING", logger=artifact_job.logger.name):
+        _run(engine, make_box(FakeSession(), chat))
+    assert jobs.get(_OWNER, job_id).status == "completed"
+    assert jobs.output(_OWNER, job_id, 0, 10_000)[0] == "> finish\n"
+    results = {item["tool_call_id"]: item["content"] for item in bodies[1]["messages"] if item["role"] == "tool"}
+    assert results["a"] == "The problem text is empty."
+    assert not [record for record in caplog.records if "problem report" in record.getMessage()]
 
 
 def test_report_problem_states_when_to_use_it_and_its_length_limit() -> None:

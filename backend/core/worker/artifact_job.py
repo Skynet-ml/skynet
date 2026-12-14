@@ -449,6 +449,8 @@ def _tool_call(
         # The text is data from the model: one masked line in the owner's job output only.
         # The operator log gets the job and the count, never the text.
         text = _SECRET.sub("[hidden]", " ".join(str(args.get("text") or "").split()))[:PROBLEM_CHARS]
+        if not text:
+            return "The problem text is empty."
         jobs.append_output(record.id, f"> report_problem {text}\n")
         logger.warning("Artifact job %s problem report (%d in this worker)", record.id, next(_PROBLEM_REPORTS))
         return "The problem is recorded. Go on with the task."
@@ -547,6 +549,8 @@ def _run_agent(
                 args = {}
             if not isinstance(args, dict):
                 # A reply cut at the output limit can cut the arguments; the model can send the call again.
+                # Some providers reject a request whose history has invalid JSON arguments.
+                function["arguments"] = "{}"
                 jobs.append_output(record.id, tool_line(name, {}).rstrip("\n") + " (invalid arguments)\n")
                 result = "The tool arguments are not a valid JSON object. Send the call again with valid arguments."
                 messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": result})
