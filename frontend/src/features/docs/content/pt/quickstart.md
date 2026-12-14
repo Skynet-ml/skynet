@@ -45,11 +45,11 @@ Leia [Conjuntos de dados e divisões](/docs/concepts/datasets) para ver as regra
 
 ## 4. Otimizador
 
-A terceira etapa é **Otimizador** ("Otimizador, modelos e orçamento").
+A terceira etapa é **Otimizador** ("Como deve melhorar?").
 
 - Mantenha o otimizador em **Auto**.
 - Selecione um **Modelo de reflexão**. O otimizador o usa para escrever novas versões. Este modelo é obrigatório.
-- Em **Orçamento**, deixe **Máx. de execuções do avaliador** vazio. Assim, o orçamento total interrompe a execução.
+- Em **Quanto pode gastar?**, deixe **Máx. de execuções do avaliador** vazio. Assim, o orçamento total interrompe a execução.
 
 Leia [Motores](/docs/concepts/engines) para escolher um motor específico.
 

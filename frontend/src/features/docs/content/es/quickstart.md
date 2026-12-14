@@ -45,11 +45,11 @@ Lee [Conjuntos de datos y divisiones](/docs/concepts/datasets) para conocer toda
 
 ## 4. Optimizador
 
-El tercer paso es **Optimizador** («Optimizador, modelos y presupuesto»).
+El tercer paso es **Optimizador** («¿Cómo debe mejorar?»).
 
 - Deja el optimizador en **Auto**.
 - Selecciona un **Modelo de reflexión**. El optimizador lo usa para escribir versiones nuevas. Este modelo es obligatorio.
-- En **Presupuesto**, deja **Máximo de ejecuciones del evaluador** vacío. Así, el presupuesto total detiene la ejecución.
+- En **¿Cuánto puede gastar?**, deja **Máximo de ejecuciones del evaluador** vacío. Así, el presupuesto total detiene la ejecución.
 
 Lee [Motores](/docs/concepts/engines) para elegir un motor concreto.
 

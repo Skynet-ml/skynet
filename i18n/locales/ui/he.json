@@ -3717,7 +3717,7 @@
   "submit.v2.optimizer.budget.min_runs.guided": "צריך לאפשר לפחות {p1} ניסיונות.",
   "submit.v2.optimizer.budget.max_iterations": "מקסימום איטרציות",
   "submit.v2.optimizer.budget.max_iterations.guided": "מקסימום סבבים",
-  "submit.v2.metric.title": "איך זה רץ ואיך מקבל ציון?",
+  "submit.v2.metric.title": "איך זה רץ ואיך זה מקבל ציון?",
   "submit.v2.metric.code_by_agent": "סוכן ההגדרה כותב את run.py ואת metric.py.",
   "submit.v2.metric.code_in_changes": "סוכן ההגדרה כותב את run.py ואת metric.py. פתחו את לשונית הקבצים כדי לקרוא ולערוך אותם.",
   "submit.v2.metric.open_changes": "פתיחת הקבצים",

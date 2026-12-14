@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { createPortal } from "react-dom";
 import { useWizardStateOptional } from "@/features/agent-panel";
 import { HardeningVerdictBar } from "@/features/artifacts";
 import { useLocalStatus } from "@/features/local-runtime";
@@ -96,7 +97,7 @@ function FixPanel({ fix, h, bar, t }: { fix: HardeningFix; h: HardeningState; ba
   return (
     <section className="space-y-3">
       <div>
-        <h3 className="text-base font-semibold">{t("submit.v2.harden.fix.title")}</h3>
+        <h4 className="text-base font-semibold">{t("submit.v2.harden.fix.title")}</h4>
         <p className="text-sm text-muted-foreground">{t("submit.v2.harden.fix.desc")}</p>
       </div>
       <DiffBlock diff={fix.diff} label="metric.py" />
@@ -582,7 +583,7 @@ export function HardenMetricScreen({
       )}
       {job.status === "preflight_failed" && (
         <section className="space-y-2">
-          <h3 className="text-base font-semibold">{t("submit.v2.harden.preflight_failed")}</h3>
+          <h4 className="text-base font-semibold">{t("submit.v2.harden.preflight_failed")}</h4>
           <ul className="list-disc space-y-1 ps-5 text-sm">
             {job.preflight_failures.map((f, i) => (
               <li key={i}>{f}</li>
@@ -647,9 +648,9 @@ export function HardenMetricScreen({
       )}
       {(job.status === "failed" || job.status === "stale") && (
         <section className="space-y-2">
-          <h3 className="text-base font-semibold">
+          <h4 className="text-base font-semibold">
             {t(job.status === "stale" ? "submit.v2.harden.stale_title" : "submit.v2.harden.failed")}
-          </h3>
+          </h4>
           {job.status === "stale" ? (
             <p className="text-sm">{t("submit.v2.harden.stale")}</p>
           ) : (
@@ -681,22 +682,25 @@ export function HardenMetricScreen({
           </div>
         </section>
       )}
-      {drawerNode !== null && (
-        <HardenSessionDrawer
-          node={drawerNode}
-          round={round}
-          canReview={reviewing}
-          busy={h.busy}
-          toReview={pending.length}
-          focusCard={focusCard}
-          onFocusCard={setFocusCard}
-          onVerdict={(id, confirmed) => void h.verdict(id, confirmed)}
-          onNextCard={nextCard}
-          onClose={close}
-          artifact={artifact}
-          t={t}
-        />
-      )}
+      {/* The step frame's backdrop blur would trap a fixed drawer inside the card. */}
+      {drawerNode !== null &&
+        createPortal(
+          <HardenSessionDrawer
+            node={drawerNode}
+            round={round}
+            canReview={reviewing}
+            busy={h.busy}
+            toReview={pending.length}
+            focusCard={focusCard}
+            onFocusCard={setFocusCard}
+            onVerdict={(id, confirmed) => void h.verdict(id, confirmed)}
+            onNextCard={nextCard}
+            onClose={close}
+            artifact={artifact}
+            t={t}
+          />,
+          document.body,
+        )}
     </div>
   );
 }

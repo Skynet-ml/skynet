@@ -8917,7 +8917,7 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "submit.v2.metric.issue.metric_code": "חסר קוד מדד.",
   "submit.v2.metric.issue.metric_code.guided": "עדיין אין קוד שנותן ציון לתוצאות. בקשו מהעוזר לכתוב אותו.",
   "submit.v2.metric.open_changes": "פתיחת הקבצים",
-  "submit.v2.metric.title": "איך זה רץ ואיך מקבל ציון?",
+  "submit.v2.metric.title": "איך זה רץ ואיך זה מקבל ציון?",
   "submit.v2.optimizer.budget.max_iterations": "מקסימום איטרציות",
   "submit.v2.optimizer.budget.max_iterations.guided": "מקסימום סבבים",
   "submit.v2.optimizer.budget.max_runs": "מקסימום הרצות ניקוד",
