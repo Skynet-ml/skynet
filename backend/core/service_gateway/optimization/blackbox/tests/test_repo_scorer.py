@@ -6013,6 +6013,88 @@ def test_a_command_metric_gets_the_model_key_by_file_and_not_in_its_box_command_
     assert "sk-metric-key" not in json.dumps(metric_envs[0])
 
 
+@pytest.mark.skipif(shutil.which("curl") is None, reason="the metric calls the model with curl")
+@pytest.mark.parametrize("login", [False, True])
+def test_a_candidate_box_with_the_cli_login_gets_no_model_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, login: bool
+) -> None:
+    """Keep the route key out of a candidate box that mounts the CLI login; the metric keeps its judge (SKY-1217).
+
+    Args:
+        tmp_path: Folder for the archive.
+        monkeypatch: Records the box commands.
+        login: Whether the candidate boxes mount the CLI login.
+    """
+    monkeypatch.setenv("PATH", f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}")
+    envs: list[dict[str, str]] = []
+    run = LocalSubprocessSession.run
+
+    def recorded(self: LocalSubprocessSession, command: str, **kwargs: Any) -> Any:
+        """Record the env of each command that is not the metric's, then run it."""
+        if repo_scorer.METRIC_RUNNER_PATH not in command:
+            envs.append(dict(kwargs.get("env") or {}))
+        return run(self, command, **kwargs)
+
+    monkeypatch.setattr(LocalSubprocessSession, "run", recorded)
+    archive = _archive(tmp_path, {"src/app.py": "x = 1\n", "eval/metric.sh": _MODEL_BASH_METRIC})
+    runtime = RecordingRuntime()
+    with FakeGateway(reply="judged") as fake:
+        scorer = RepoScorer(
+            RepoWorkspace(
+                runtime=runtime,
+                spec=SandboxSpec(lifetime_seconds=120, network_disabled=True),
+                archive=archive,
+                editable_paths=["src"],
+                readonly_paths=[],
+                setup_command=None,
+                secrets={},
+                hidden_paths=["eval"],
+                candidate_login=login,
+            ),
+            "",
+            timeout_seconds=60,
+            gateway=ScorerGateway(url=fake.url, model="judge-model", api_key="sk-metric-key", billing_model="judge"),
+            run_entry=("sh", "-c", 'printf \'{"output": 1}\' > "$ASCENT_OUTPUT"'),
+            metric_entry=("bash", "eval/metric.sh"),
+        )
+        try:
+            result = scorer.score("")
+        finally:
+            scorer.close()
+
+    assert result["feedback"] == "keys=0 status=200"
+    assert any("sk-metric-key" in json.dumps(env) for env in envs) is not login
+    assert (False, login) in {(spec.private, spec.login) for spec in runtime.specs}
+    assert [spec.login for spec in runtime.specs if spec.private] == [False]
+
+
+def test_a_staged_repository_refuses_a_cli_login_for_its_candidates(tmp_path: Path) -> None:
+    """Refuse a CLI login for the candidates when the repository has stages, whose boxes mount none (SKY-1217).
+
+    Args:
+        tmp_path: Folder for the archive.
+    """
+    archive = _archive(tmp_path, {"src/app.py": "x = 1\n"})
+    with pytest.raises(ServiceError, match="CLI subscription"):
+        RepoScorer(
+            RepoWorkspace(
+                runtime=LocalSubprocessRuntime(),
+                spec=SandboxSpec(lifetime_seconds=120, network_disabled=True),
+                archive=archive,
+                editable_paths=["src"],
+                readonly_paths=[],
+                setup_command=None,
+                secrets={},
+                candidate_login=True,
+            ),
+            "",
+            timeout_seconds=60,
+            stages=STAGES,
+            stage_runtime=RecordingRuntime(),
+            stage_archive=archive,
+        )
+
+
 def _case_file(path: str) -> str | None:
     """Name the kind of a per-case file that the scorer writes into a box, or ``None`` for any other file.
 

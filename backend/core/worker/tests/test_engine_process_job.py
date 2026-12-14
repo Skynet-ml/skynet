@@ -2334,3 +2334,25 @@ def test_a_failing_hardening_pass_does_not_stop_the_worker(worker: BackgroundWor
     store.engine = MagicMock()  # type: ignore[attr-defined]
     with patch.object(engine_module, "process_next_hardening_job", side_effect=RuntimeError("boom")):
         assert worker._run_hardening_job(0) is False
+
+
+@pytest.mark.parametrize(
+    ("payload", "local_mode", "expected"),
+    [
+        ({"proposer": {"subscription_cli": "antigravity"}}, True, "antigravity"),
+        ({"proposer": {}, "task_subscription_cli": "antigravity"}, True, "antigravity"),
+        ({"proposer": None}, True, None),
+        ({"proposer": {"subscription_cli": "antigravity"}, "task_subscription_cli": "antigravity"}, False, None),
+    ],
+)
+def test_the_login_cli_comes_from_the_proposer_or_the_task_model_only_in_the_mac_app(
+    payload: dict[str, Any], local_mode: bool, expected: str | None
+) -> None:
+    """Mount the proposer's or the task model's CLI login in local mode, and never in a hosted worker (SKY-1217).
+
+    Args:
+        payload: The run's payload.
+        local_mode: Whether the worker runs in the Mac app.
+        expected: The CLI whose login the boxes mount.
+    """
+    assert engine_module._login_cli(payload, local_mode=local_mode) == expected

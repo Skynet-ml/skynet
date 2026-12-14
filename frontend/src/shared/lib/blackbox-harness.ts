@@ -3,6 +3,8 @@ import type { BlackboxHarness, BlackboxProposer, ModelConfig } from "@/shared/ty
 
 // The backend's BLACKBOX_HARNESSES in the same order, minus "custom": the
 // wizard only offers the built-in harnesses, though the API still accepts it.
+// It also leaves out "antigravity_cli": a subscription pick in the host CLI
+// menu sets that harness (SKY-1217).
 export const BLACKBOX_HARNESSES: readonly BlackboxHarness[] = [
   "pi",
   "codex",

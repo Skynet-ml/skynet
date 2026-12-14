@@ -15,17 +15,17 @@ export {
   usageChargedKey,
   usageCostNoteKey,
   RETIRED_AUTO_MODEL,
-  SUBSCRIPTION_CLIS,
-  type SubscriptionCli,
-  subscriptionFromPick,
   subscriptionModels,
-  subscriptionPick,
   subscriptionProposer,
 } from "./lib/local-models";
 export {
   hostCliPatch,
   hostCliValue,
   isCliProvider,
+  SUBSCRIPTION_CLIS,
+  type SubscriptionCli,
+  subscriptionFromPick,
+  subscriptionPick,
   withSupportedHostCli,
 } from "@/shared/lib/cli-providers";
 export { cliLabel, HostCliChoice, hostCliChoices } from "@/shared/ui/cli-logo";

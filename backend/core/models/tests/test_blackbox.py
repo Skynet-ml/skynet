@@ -839,3 +839,14 @@ def test_the_proposer_and_the_task_model_share_one_subscription(monkeypatch: pyt
     with pytest.raises(ValidationError) as refused:
         BlackboxRunRequest.model_validate(mixed)
     assert [error["msg"] for error in refused.value.errors()] == [f"Value error, {MIXED_SUBSCRIPTIONS}"]
+
+
+def test_the_scorer_model_cannot_be_a_subscription() -> None:
+    """Refuse a subscription as the scorer's model, because the metric box never mounts the login (SKY-1217)."""
+    scorer = {
+        "kind": "python",
+        "metric_code": "def score(repo_path):\n    return 1.0\n",
+        "model": {"name": "antigravity", "subscription_cli": "antigravity"},
+    }
+    with pytest.raises(ValidationError, match="not the scorer's model"):
+        BlackboxRunRequest.model_validate(_repo_request(scorer=scorer))

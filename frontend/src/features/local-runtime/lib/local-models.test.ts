@@ -29,17 +29,22 @@ const {
   isOpenRouterModelId,
   replacedPickEffort,
   RETIRED_AUTO_MODEL,
-  SUBSCRIPTION_CLIS,
   SUBSCRIPTION_HARNESSES,
-  subscriptionFromPick,
   subscriptionModels,
-  subscriptionPick,
   subscriptionProposer,
   webAgentModel,
   webMenuModels,
 } = await import("./local-models.ts");
-const { CLI_PROVIDERS, hostCliPatch, hostCliValue, isCliProvider, withSupportedHostCli } =
-  await import("../../../shared/lib/cli-providers.ts");
+const {
+  CLI_PROVIDERS,
+  hostCliPatch,
+  hostCliValue,
+  isCliProvider,
+  SUBSCRIPTION_CLIS,
+  subscriptionFromPick,
+  subscriptionPick,
+  withSupportedHostCli,
+} = await import("../../../shared/lib/cli-providers.ts");
 
 test("Droid is not a CLI choice, even when an older backend still reports it", () => {
   assert.deepEqual(CLI_PROVIDERS, ["codex", "claude", "antigravity"]);
