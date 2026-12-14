@@ -384,7 +384,7 @@ def test_clone_slices_maps_a_stored_run() -> None:
     }
     assert optimizer["choice"] == "gepa"
     assert optimizer["maxCostCents"] == 500
-    # A host CLI the server picked is dropped with the knobs no run reads.
+    # A key the proposer model does not define is dropped with the knobs no run reads.
     assert optimizer["proposer"] == {"ralph": False}
     # The metric model equals the reflection model's name, so the code's use of it decides.
     assert slices["workspace"]["metricCode"] == "def metric(): return 1"
