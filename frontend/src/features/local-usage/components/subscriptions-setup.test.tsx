@@ -1,0 +1,267 @@
+/*
+ * Runs through jiti, as the last import of local-usage.test.tsx (which
+ * local-usage.render.test.ts spawns inside `npm run test:unit`). To run it by hand from frontend/:
+ * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
+ */
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+
+import type { CliProvider } from "@/shared/lib/cli-providers";
+import { setClientLocale } from "@/shared/lib/runtime-locale";
+import { SETUP_POLL_MS, resetSetupsForTests } from "../hooks/use-local-cli-usage";
+
+(globalThis as { React?: typeof React }).React = React;
+setClientLocale("en");
+
+type Folder = "not_installed" | "signed_out" | "signed_in" | "signing_in" | "error";
+
+/** A fake backend: each CLI's login folder, and the calls the setup made, in order. */
+interface Backend {
+  folders: Record<CliProvider, Folder>;
+  found: CliProvider[];
+  installWorks: boolean;
+  calls: string[];
+  codes: string[];
+}
+
+interface Page {
+  backend: Backend;
+  container: HTMLElement;
+  click: (text: string) => Promise<void>;
+  /** Let the poll timer run once, and the reads it starts answer. */
+  poll: () => Promise<void>;
+  /** The status text of each CLI row, in the listed order. */
+  statuses: () => string[];
+  checked: () => boolean[];
+  type: (value: string) => Promise<void>;
+}
+
+const CLIS: readonly CliProvider[] = ["claude", "codex", "antigravity"];
+
+/** Mount `node` in a jsdom page over the fake backend, run the steps, then restore the globals. */
+async function withSetup(
+  node: React.ReactNode,
+  folders: Partial<Record<CliProvider, Folder>>,
+  steps: (page: Page) => Promise<void>,
+) {
+  const backend: Backend = {
+    folders: { claude: "signed_out", codex: "signed_out", antigravity: "signed_out", ...folders },
+    found: ["claude", "codex"],
+    installWorks: true,
+    calls: [],
+    codes: [],
+  };
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
+  Object.assign(dom.window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
+  const globals = {
+    window: dom.window,
+    document: dom.window.document,
+    HTMLElement: dom.window.HTMLElement,
+    Node: dom.window.Node,
+    Event: dom.window.Event,
+    MouseEvent: dom.window.MouseEvent,
+    IS_REACT_ACT_ENVIRONMENT: true,
+    ResizeObserver: class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  };
+  const saved = Object.fromEntries(
+    Object.keys(globals).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]),
+  );
+  Object.assign(globalThis, globals);
+  const realFetch = globalThis.fetch;
+  const json = (body: unknown) => Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+  globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/local/status")) {
+      return json({ clis: CLIS.map((id) => ({ id, path: backend.found.includes(id) ? `/bin/${id}` : null })) });
+    }
+    const [, cli, action] = /\/local\/cli-usage\/([a-z]+)\/(.+)$/.exec(url) ?? [];
+    const id = cli as CliProvider;
+    if (action === "login-folder") return json({ status: backend.folders[id] });
+    backend.calls.push(`${action} ${id}`);
+    if (action === "install") {
+      if (!backend.installWorks) return json({ status: "error" });
+      backend.folders[id] = "signed_out";
+      return json({ status: "installed" });
+    }
+    if (action === "login") {
+      backend.folders[id] = "signing_in";
+      return json({
+        status: "started",
+        url: `https://example.test/${id}`,
+        user_code: id === "codex" ? "ABCD-1234" : null,
+        seconds_left: 600,
+      });
+    }
+    if (action === "login/code") {
+      backend.codes.push((JSON.parse(String(init?.body)) as { code: string }).code);
+      return json({ status: "sent" });
+    }
+    return json({});
+  };
+  mock.timers.enable({ apis: ["setTimeout"] });
+  resetSetupsForTests();
+  const { createRoot } = await import("react-dom/client");
+  const { act } = await import("react");
+  const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const settle = () => act(async () => {});
+  try {
+    await act(async () => {
+      root.render(<TooltipProvider>{node}</TooltipProvider>);
+    });
+    await settle();
+    await steps({
+      backend,
+      container,
+      click: async (text) => {
+        const target = [...container.querySelectorAll("button")].find(
+          (item) => item.textContent === text && !item.disabled,
+        );
+        assert.ok(target, `no enabled ${text} button`);
+        await act(async () => target.click());
+        await settle();
+      },
+      poll: async () => {
+        await act(async () => mock.timers.tick(SETUP_POLL_MS));
+        await settle();
+        await settle();
+      },
+      statuses: () => [...container.querySelectorAll("li [aria-live]")].map((item) => item.textContent ?? ""),
+      checked: () => [...container.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].map((box) => box.checked),
+      type: async (value) => {
+        const input = container.querySelector<HTMLInputElement>("input:not([type=checkbox])");
+        assert.ok(input, "no code box");
+        await act(async () => {
+          input.value = value;
+        });
+      },
+    });
+  } finally {
+    act(() => root.unmount());
+    mock.timers.reset();
+    globalThis.fetch = realFetch;
+    resetSetupsForTests();
+    for (const [name, descriptor] of Object.entries(saved)) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete (globalThis as Record<string, unknown>)[name];
+    }
+  }
+}
+
+const { SubscriptionsSetup } = await import("./SubscriptionsSetup");
+
+void describe("SubscriptionsSetup in the tour", () => {
+  void it("checks the CLIs found on the Mac, and Skip moves on with no install or sign-in", async () => {
+    let skipped = 0;
+    await withSetup(<SubscriptionsSetup variant="tour" onSkip={() => skipped++} />, {}, async (page) => {
+      assert.deepEqual(page.checked(), [true, true, false]);
+      await page.click("localUsage.setup.skip");
+      assert.equal(skipped, 1);
+      assert.deepEqual(page.backend.calls, []);
+    });
+  });
+
+  void it("installs and signs in the checked CLIs one after the other, with each one's progress", async () => {
+    await withSetup(
+      <SubscriptionsSetup variant="tour" />,
+      { claude: "not_installed" },
+      async ({ backend, click, poll, statuses, container }) => {
+        await click("localUsage.setup.start");
+        // Claude installs and signs in first; Codex waits its turn.
+        assert.deepEqual(backend.calls, ["install claude", "login claude"]);
+        assert.deepEqual(statuses(), [
+          "localUsage.setup.step.signing_in",
+          "localUsage.setup.step.waiting",
+          "localUsage.setup.status.signed_out",
+        ]);
+        assert.ok(container.querySelector('a[href="https://example.test/claude"][target="_blank"]'));
+        assert.ok(container.querySelector("input:not([type=checkbox])"), "Claude asks for the page's code");
+        backend.folders.claude = "signed_in";
+        await poll();
+        assert.deepEqual(backend.calls, ["install claude", "login claude", "login codex"]);
+        assert.equal(statuses()[0], "localUsage.setup.status.signed_in");
+        // Codex shows its device code left to right, and needs no code box.
+        const code = container.querySelector("code");
+        assert.equal(code?.textContent, "ABCD-1234");
+        assert.equal(code?.getAttribute("dir"), "ltr");
+        assert.equal(container.querySelector("input:not([type=checkbox])"), null);
+        backend.folders.codex = "signed_in";
+        await poll();
+        assert.deepEqual(statuses().slice(0, 2), [
+          "localUsage.setup.status.signed_in",
+          "localUsage.setup.status.signed_in",
+        ]);
+        // Antigravity was not checked, so it never started.
+        assert.ok(!backend.calls.some((call) => call.endsWith("antigravity")));
+      },
+    );
+  });
+
+  void it("goes on to the next CLI when one fails, and tries the failed one again", async () => {
+    await withSetup(
+      <SubscriptionsSetup variant="tour" />,
+      { claude: "not_installed", codex: "signed_in" },
+      async ({ backend, click, poll, statuses }) => {
+        backend.installWorks = false;
+        await click("localUsage.setup.start");
+        assert.deepEqual(statuses().slice(0, 2), [
+          "localUsage.setup.step.failed",
+          "localUsage.setup.status.signed_in",
+        ]);
+        backend.installWorks = true;
+        await click("localUsage.setup.retry");
+        assert.deepEqual(backend.calls, ["install claude", "install claude", "login claude"]);
+        backend.folders.claude = "signed_in";
+        await poll();
+        assert.equal(statuses()[0], "localUsage.setup.status.signed_in");
+      },
+    );
+  });
+
+  void it("sends the code from the vendor's page to the running sign-in", async () => {
+    await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, type, container }) => {
+      await click("localUsage.setup.start");
+      await type(" 123-abc ");
+      await click("localUsage.setup.sendCode");
+      assert.deepEqual(backend.codes, ["123-abc"]);
+      assert.match(container.innerHTML, /localUsage\.setup\.codeSent/);
+    });
+  });
+});
+
+void describe("SubscriptionsSetup in Settings", () => {
+  void it("offers one action per CLI state, with no check boxes", async () => {
+    await withSetup(
+      <SubscriptionsSetup variant="settings" />,
+      { claude: "not_installed", codex: "signed_out", antigravity: "signed_in" },
+      async ({ container, statuses, click, backend }) => {
+        assert.equal(container.querySelectorAll("input[type=checkbox]").length, 0);
+        assert.deepEqual(statuses(), [
+          "localUsage.setup.status.not_installed",
+          "localUsage.setup.status.signed_out",
+          "localUsage.setup.status.signed_in",
+        ]);
+        const actions = [...container.querySelectorAll("li")].map(
+          (row) => row.querySelector("button")?.textContent ?? null,
+        );
+        assert.deepEqual(actions, ["localUsage.setup.add", "localUsage.setup.signIn", null]);
+        await click("localUsage.setup.signIn");
+        assert.deepEqual(backend.calls, ["login codex"]);
+      },
+    );
+  });
+
+  void it("offers a retry when the folder read fails", async () => {
+    await withSetup(<SubscriptionsSetup variant="settings" />, { claude: "error" }, async ({ container }) => {
+      assert.equal(container.querySelector("li button")?.textContent, "localUsage.setup.retry");
+    });
+  });
+});

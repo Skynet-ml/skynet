@@ -966,3 +966,6 @@ void describe("LocalCliUsagePanel sign-out", () => {
     });
   });
 });
+
+// node --test cannot load .tsx, and the jiti runner spawns only this file, so the setup tests load from here.
+await import("./subscriptions-setup.test");

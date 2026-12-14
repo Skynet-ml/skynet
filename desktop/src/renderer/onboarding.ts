@@ -11,10 +11,6 @@ type Kind =
   | "copy_docker_missing"
   | "copy_ask"
   | "copy_failed"
-  | "no_cli"
-  | "cli_too_old"
-  | "not_logged_in"
-  | "rate_capped"
   | "starting"
   | "sign_in"
   | "ready"
@@ -35,8 +31,6 @@ interface State {
   kind: Kind;
   clis: Cli[];
   runtime: { macos: string; macosOk: boolean; path: string | null; running: boolean; error: string | null } | null;
-  resetAt?: string;
-  limitMessage?: string;
   step?: string;
   timeline?: Timeline;
   error?: string;
@@ -49,7 +43,6 @@ type EmailResult = { ok: true } | { ok: false; code: string };
 interface Bridge {
   getState(): Promise<State>;
   recheck(): Promise<void>;
-  continueAnyway(): Promise<void>;
   chooseCopy(choice: "keep" | "replace" | "empty"): Promise<void>;
   copy(text: string): Promise<void>;
   fit(height: number): Promise<void>;
@@ -66,12 +59,6 @@ declare global {
     skynetDesktop: Bridge;
   }
 }
-
-const CLI_NAMES: Record<Cli["id"], string> = { claude: "Claude Code", codex: "Codex CLI" };
-const INSTALL_COMMANDS: Record<Cli["id"], string> = {
-  claude: "npm install -g @anthropic-ai/claude-code",
-  codex: "npm install -g @openai/codex",
-};
 
 // The whole startup window is English in every system language, like the Claude
 // app. The web app inside the window still follows the user's language.
@@ -106,18 +93,6 @@ function button(label: string, variant: "primary" | "secondary", onClick: () => 
   b.type = "button";
   b.addEventListener("click", onClick);
   return b;
-}
-
-/** A shell command with a copy button. Commands stay left-to-right in Hebrew too. */
-function command(text: string, label?: string): HTMLElement {
-  const copy = button(t("action.copy"), "secondary", () => {
-    void window.skynetDesktop.copy(text);
-    copy.textContent = t("action.copied");
-    setTimeout(() => (copy.textContent = t("action.copy")), 1500);
-  });
-  copy.classList.add("btn-small");
-  const row = el("div", { className: "cmd" }, [el("code", { text, dir: "ltr" }), copy]);
-  return label ? el("div", { className: "cmd-group" }, [el("div", { className: "cmd-label", text: label }), row]) : row;
 }
 
 const ICONS = {
@@ -179,14 +154,11 @@ type RowStatus = "ok" | "fail" | "active" | "pending";
 
 const CHECK_ORDER: Kind[][] = [
   ["macos_too_old", "runtime_stopped"],
-  ["no_cli", "cli_too_old"],
-  ["not_logged_in"],
-  ["rate_capped"],
   ["starting", "error", "image_missing", "copy_docker_stopped", "copy_docker_missing", "copy_ask", "copy_failed"],
 ];
 
 function rowStatuses(state: State): { key: string; status: RowStatus }[] {
-  const keys = ["check.runtime", "check.cli", "check.login", "check.limits", "check.stack"];
+  const keys = ["check.runtime", "check.stack"];
   // The checklist covers only the build; the account has its own sign-in screen.
   const built = state.kind === "sign_in" || state.kind === "ready";
   const at = CHECK_ORDER.findIndex((kinds) => kinds.includes(state.kind));
@@ -324,12 +296,6 @@ function timelinePanel(timeline: Timeline): HTMLElement {
   return card;
 }
 
-function formatReset(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short" }).format(date);
-}
-
 function panelBody(state: State): Node[] {
   const bridge = window.skynetDesktop;
   const recheck = button(t("action.recheck"), "primary", () => void bridge.recheck());
@@ -372,29 +338,6 @@ function panelBody(state: State): Node[] {
           button(t("copy_failed.start_empty"), "secondary", () => void bridge.chooseCopy("empty")),
         ),
       );
-      break;
-    case "no_cli":
-      for (const id of ["claude", "codex"] as const) nodes.push(command(INSTALL_COMMANDS[id], CLI_NAMES[id]));
-      nodes.push(actions(recheck));
-      break;
-    case "cli_too_old":
-      for (const cli of state.clis.filter((c) => c.path && !c.versionOk)) {
-        const found = t("cli_too_old.found", { cli: CLI_NAMES[cli.id], version: cli.version ?? "?", min: cli.minVersion });
-        nodes.push(command(cli.upgradeCommand, found));
-      }
-      nodes.push(actions(recheck));
-      break;
-    case "not_logged_in":
-      for (const cli of state.clis.filter((c) => c.versionOk && c.loggedIn !== true)) {
-        const label = cli.id === "codex" ? t("not_logged_in.codex", { cli: CLI_NAMES.codex }) : CLI_NAMES[cli.id];
-        nodes.push(command(cli.loginCommand, label));
-      }
-      nodes.push(actions(recheck));
-      break;
-    case "rate_capped":
-      if (state.resetAt) nodes.push(el("p", { className: "reset", text: t("rate_capped.reset", { time: formatReset(state.resetAt) }) }));
-      if (state.limitMessage) nodes.push(el("pre", { className: "detail", text: state.limitMessage, dir: "auto" }));
-      nodes.push(actions(button(t("rate_capped.continue"), "primary", () => void bridge.continueAnyway()), button(t("action.recheck"), "secondary", () => void bridge.recheck())));
       break;
     case "starting":
       if (state.timeline) nodes.push(timelinePanel(state.timeline));

@@ -2056,6 +2056,8 @@ export type MessageKey =
   | "experience.setup.runs.title"
   | "experience.setup.start.body"
   | "experience.setup.start.title"
+  | "experience.setup.subscriptions.body"
+  | "experience.setup.subscriptions.title"
   | "experience.setup.theme.dark_description"
   | "experience.setup.theme.light_description"
   | "experience.setup.theme.system_description"
@@ -2412,6 +2414,25 @@ export type MessageKey =
   | "localUsage.reset.unsupported"
   | "localUsage.reset.use"
   | "localUsage.resets"
+  | "localUsage.setup.add"
+  | "localUsage.setup.codeFailed"
+  | "localUsage.setup.codePlaceholder"
+  | "localUsage.setup.codeSent"
+  | "localUsage.setup.retry"
+  | "localUsage.setup.sendCode"
+  | "localUsage.setup.signIn"
+  | "localUsage.setup.skip"
+  | "localUsage.setup.start"
+  | "localUsage.setup.status.checking"
+  | "localUsage.setup.status.error"
+  | "localUsage.setup.status.not_installed"
+  | "localUsage.setup.status.signed_in"
+  | "localUsage.setup.status.signed_out"
+  | "localUsage.setup.step.failed"
+  | "localUsage.setup.step.installing"
+  | "localUsage.setup.step.signing_in"
+  | "localUsage.setup.step.waiting"
+  | "localUsage.setup.userCode"
   | "localUsage.signIn"
   | "localUsage.signInFailed"
   | "localUsage.signInLink"
@@ -6802,6 +6823,8 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "experience.setup.runs.title": "כאן נמצאות האופטימיזציות שלכם",
   "experience.setup.start.body": "מכאן מתחילה כל אופטימיזציה חדשה. המשיכו ונפתח לכם אחת.",
   "experience.setup.start.title": "התחילו את האופטימיזציה הראשונה",
+  "experience.setup.subscriptions.body": "Skynet יכול לרוץ על התוכניות שלכם ב-Claude Code, Codex ו-Antigravity. בחרו אילו כלים להוסיף ולחבר. זה לא חובה.",
+  "experience.setup.subscriptions.title": "להשתמש במינויים שלכם?",
   "experience.setup.theme.dark_description": "רקע כהה עם טקסט בהיר.",
   "experience.setup.theme.light_description": "רקע בהיר עם טקסט כהה.",
   "experience.setup.theme.system_description": "לפי ההגדרה של המחשב שלכם.",
@@ -7158,6 +7181,25 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "localUsage.reset.unsupported": "ל-{cli} אין איפוסי מגבלה.",
   "localUsage.reset.use": "שימוש באיפוס",
   "localUsage.resets": "מתאפס {time}",
+  "localUsage.setup.add": "הוספה",
+  "localUsage.setup.codeFailed": "הקוד לא התקבל. נסו שוב.",
+  "localUsage.setup.codePlaceholder": "הקוד מדף ההתחברות",
+  "localUsage.setup.codeSent": "הקוד נשלח. ההתחברות תסתיים בעוד רגע.",
+  "localUsage.setup.retry": "ניסיון נוסף",
+  "localUsage.setup.sendCode": "שליחת הקוד",
+  "localUsage.setup.signIn": "התחברות",
+  "localUsage.setup.skip": "דילוג",
+  "localUsage.setup.start": "הגדרה",
+  "localUsage.setup.status.checking": "בבדיקה…",
+  "localUsage.setup.status.error": "לא ניתן לבדוק",
+  "localUsage.setup.status.not_installed": "לא מותקן",
+  "localUsage.setup.status.signed_in": "מחובר",
+  "localUsage.setup.status.signed_out": "לא מחובר",
+  "localUsage.setup.step.failed": "נכשל",
+  "localUsage.setup.step.installing": "בהתקנה…",
+  "localUsage.setup.step.signing_in": "בהתחברות…",
+  "localUsage.setup.step.waiting": "בהמתנה",
+  "localUsage.setup.userCode": "הזינו את הקוד הזה בדף ההתחברות:",
   "localUsage.signIn": "התחברות",
   "localUsage.signInFailed": "לא ניתן להתחיל את ההתחברות. הריצו את {command} בטרמינל.",
   "localUsage.signInLink": "פתיחת דף ההתחברות",
@@ -21127,6 +21169,8 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "experience.setup.runs.title": "Your optimizations live here",
   "experience.setup.start.body": "Every new optimization begins here. Continue and we'll open one for you.",
   "experience.setup.start.title": "Start your first optimization",
+  "experience.setup.subscriptions.body": "Skynet can run on your Claude Code, Codex and Antigravity plans. Pick the tools to add and sign in. This is optional.",
+  "experience.setup.subscriptions.title": "Use your subscriptions?",
   "experience.setup.theme.dark_description": "Dark background with light text.",
   "experience.setup.theme.light_description": "Light background with dark text.",
   "experience.setup.theme.system_description": "Follows the setting of your computer.",
@@ -21483,6 +21527,25 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "localUsage.reset.unsupported": "{cli} has no limit resets.",
   "localUsage.reset.use": "Use a reset",
   "localUsage.resets": "Resets {time}",
+  "localUsage.setup.add": "Add",
+  "localUsage.setup.codeFailed": "The code did not go through. Try again.",
+  "localUsage.setup.codePlaceholder": "Code from the sign-in page",
+  "localUsage.setup.codeSent": "Code sent. The sign-in finishes in a moment.",
+  "localUsage.setup.retry": "Try again",
+  "localUsage.setup.sendCode": "Send code",
+  "localUsage.setup.signIn": "Sign in",
+  "localUsage.setup.skip": "Skip",
+  "localUsage.setup.start": "Set up",
+  "localUsage.setup.status.checking": "Checking…",
+  "localUsage.setup.status.error": "Could not check",
+  "localUsage.setup.status.not_installed": "Not installed",
+  "localUsage.setup.status.signed_in": "Signed in",
+  "localUsage.setup.status.signed_out": "Signed out",
+  "localUsage.setup.step.failed": "Failed",
+  "localUsage.setup.step.installing": "Installing…",
+  "localUsage.setup.step.signing_in": "Signing in…",
+  "localUsage.setup.step.waiting": "Waiting",
+  "localUsage.setup.userCode": "Enter this code on the sign-in page:",
   "localUsage.signIn": "Sign in",
   "localUsage.signInFailed": "Could not start the sign-in. Run {command} in a terminal.",
   "localUsage.signInLink": "Open the sign-in page",

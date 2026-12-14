@@ -18,7 +18,15 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { ProgressBar } from "@/shared/ui/progress-bar";
 import { Segmented } from "@/shared/ui/segmented";
-import { postCliLogin, postCliLogout, postCliReset, useLocalCliUsage } from "../hooks/use-local-cli-usage";
+import {
+  SETUP_CLIS,
+  postCliLogin,
+  postCliLogout,
+  postCliReset,
+  readSetups,
+  subscribeSetups,
+  useLocalCliUsage,
+} from "../hooks/use-local-cli-usage";
 import {
   CLI_USAGE_WINDOWS,
   RESET_RESULT_KEYS,
@@ -51,6 +59,7 @@ import {
   setRunningLogout,
   subscribeLogouts,
 } from "../lib/logout-store";
+import { SubscriptionsSetup } from "./SubscriptionsSetup";
 
 const CLI_ORDER: readonly CliProvider[] = ["claude", "codex", "antigravity"];
 
@@ -593,6 +602,12 @@ export function LocalCliUsagePanel() {
       window.clearTimeout(stop);
     };
   }, [report, signIn, reload]);
+  // A CLI that the setup signed in has usage to show: read it at once.
+  const setups = useSyncExternalStore(subscribeSetups, readSetups, readSetups);
+  const ready = SETUP_CLIS.filter((cli) => setups[cli].step === "done").join(",");
+  useEffect(() => {
+    if (ready) reload();
+  }, [ready, reload]);
   if (!isLocalMode()) return null;
   const onCodexReset = async () => {
     const outcome = await postCliReset("codex");
@@ -621,13 +636,16 @@ export function LocalCliUsagePanel() {
     return status;
   };
   return (
-    <LocalCliUsageView
-      report={report}
-      loading={loading}
-      failed={failed}
-      onCodexReset={onCodexReset}
-      onSignIn={onSignIn}
-      onSignOut={onSignOut}
-    />
+    <div className="flex flex-col gap-4" data-setup="cli-subscriptions">
+      <SubscriptionsSetup variant="settings" />
+      <LocalCliUsageView
+        report={report}
+        loading={loading}
+        failed={failed}
+        onCodexReset={onCodexReset}
+        onSignIn={onSignIn}
+        onSignOut={onSignOut}
+      />
+    </div>
   );
 }

@@ -6,7 +6,6 @@ if (window.location.protocol === "file:") {
   contextBridge.exposeInMainWorld("skynetDesktop", {
     getState: () => ipcRenderer.invoke("onboarding:get-state"),
     recheck: () => ipcRenderer.invoke("onboarding:recheck"),
-    continueAnyway: () => ipcRenderer.invoke("onboarding:continue"),
     chooseCopy: (choice: "keep" | "replace" | "empty") => ipcRenderer.invoke("onboarding:copy-choice", choice),
     copy: (text: string) => ipcRenderer.invoke("onboarding:copy", text),
     fit: (height: number) => ipcRenderer.invoke("onboarding:fit", height),

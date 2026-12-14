@@ -5,6 +5,7 @@ import { AnimatePresence, motion, useReducedMotion, type Transition } from "moti
 import { usePathname, useRouter } from "next/navigation";
 import { Dialog as DialogPrimitive } from "radix-ui";
 
+import { SubscriptionsSetup } from "@/features/local-usage";
 import { useSettingsModal, useUserPrefs } from "@/features/settings";
 import {
   getSetupBilling,
@@ -537,7 +538,8 @@ function IntakeSurface() {
         );
       }
       default:
-        return null;
+        // Skip here moves to the next stop and stores no choice; the X still leaves the whole setup.
+        return stop.id === "subscriptions" ? <SubscriptionsSetup variant="tour" onSkip={goNext} /> : null;
     }
   };
 
