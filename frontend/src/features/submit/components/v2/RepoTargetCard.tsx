@@ -122,12 +122,14 @@ function SearchPick({
     setOpen(false);
   };
 
+  // The search text is a dependency too: a new filter keeps row 0 marked, and
+  // the list must still scroll back to it after a wheel scroll.
   useEffect(() => {
     if (hovered.current) return;
     list
       ?.querySelector<HTMLElement>(`[data-index="${active}"]`)
       ?.scrollIntoView({ block: "nearest" });
-  }, [active, list]);
+  }, [active, list, q]);
 
   return (
     <Popover open={open} onOpenChange={openChange} modal>
@@ -224,43 +226,47 @@ function SearchPick({
           aria-labelledby={`${id}-label`}
           className="max-h-60 min-h-0 overflow-y-auto p-1"
         >
-          {shown.length === 0 ? (
-            <div className="px-3 py-6 text-center text-xs text-muted-foreground">
-              {msg("submit.v2.repo.no_match")}
-            </div>
-          ) : (
-            shown.map((o, i) => (
-              <button
-                key={o.value}
-                id={`${id}-opt-${i}`}
-                data-index={i}
-                type="button"
-                role="option"
-                aria-selected={o.value === value}
-                tabIndex={-1}
-                // Pointer moves only: the browser fires mouseenter when the list
-                // scrolls under a still pointer, which would steal the key mark.
-                onPointerMove={() => {
-                  if (i === active) return;
-                  hovered.current = true;
-                  setActive(i);
-                }}
-                onClick={() => choose(o.value)}
+          {shown.map((o, i) => (
+            <button
+              key={o.value}
+              id={`${id}-opt-${i}`}
+              data-index={i}
+              type="button"
+              role="option"
+              aria-selected={o.value === value}
+              tabIndex={-1}
+              // Pointer moves only: the browser fires mouseenter when the list
+              // scrolls under a still pointer, which would steal the key mark.
+              onPointerMove={() => {
+                if (i === active) return;
+                hovered.current = true;
+                setActive(i);
+              }}
+              onClick={() => choose(o.value)}
+              className={cn(
+                "flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 py-1.5 text-start text-sm lg:min-h-0",
+                i === active && "bg-accent text-accent-foreground",
+              )}
+            >
+              <span className="min-w-0 flex-1 truncate">{o.label}</span>
+              <Check
                 className={cn(
-                  "flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 py-1.5 text-start text-sm lg:min-h-0",
-                  i === active && "bg-accent text-accent-foreground",
+                  "size-4 shrink-0 text-primary",
+                  o.value === value ? "opacity-100" : "opacity-0",
                 )}
-              >
-                <span className="min-w-0 flex-1 truncate">{o.label}</span>
-                <Check
-                  className={cn(
-                    "size-4 shrink-0 text-primary",
-                    o.value === value ? "opacity-100" : "opacity-0",
-                  )}
-                />
-              </button>
-            ))
+              />
+            </button>
+          ))}
+        </div>
+        {/* A listbox holds only options, so the empty result is a status that a
+            screen reader announces. It stays mounted for the announcement to fire. */}
+        <div
+          role="status"
+          className={cn(
+            shown.length === 0 && "px-3 py-6 text-center text-xs text-muted-foreground",
           )}
+        >
+          {shown.length === 0 && msg("submit.v2.repo.no_match")}
         </div>
       </PopoverContent>
     </Popover>
@@ -314,9 +320,14 @@ export function unlinkedRepoHost(
 /** A commit row: its short SHA, then its title. */
 function CommitLabel({ commit }: { commit: RepoCommit }) {
   return (
-    <span className="flex min-w-0 items-center gap-2">
+    // Left to right in the RTL list too, so a row reads as the closed trigger does.
+    <span dir="ltr" className="inline-flex max-w-full min-w-0 items-center gap-2 align-middle">
       <span className="font-mono text-xs text-muted-foreground">{commit.sha.slice(0, 7)}</span>
-      {commit.title && <span className="truncate">{commit.title}</span>}
+      {commit.title && (
+        <span dir="auto" className="truncate">
+          {commit.title}
+        </span>
+      )}
     </span>
   );
 }
@@ -946,7 +957,11 @@ export function RepoTargetCard({
                             }
                             options={branchOptions.map((name) => ({
                               value: name,
-                              label: <span className="font-mono">{name}</span>,
+                              label: (
+                                <span dir="ltr" className="font-mono">
+                                  {name}
+                                </span>
+                              ),
                               search: name,
                             }))}
                             onPick={(next) => patch({ branch: next, commit: "" })}

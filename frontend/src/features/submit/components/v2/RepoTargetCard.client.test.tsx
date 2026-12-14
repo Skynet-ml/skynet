@@ -205,7 +205,16 @@ void test("the commit picker filters its list by the search text", async () => {
     assert.deepEqual(rows(), ["bbbbbbbAdd the scorer"]);
     await React.act(async () => type(search, "zzz"));
     assert.deepEqual(rows(), []);
-    assert.match(document.querySelector("#v2-repo-commit-list")?.textContent ?? "", /No match/);
+    // A listbox holds only options: the empty result is a status after it.
+    assert.equal(document.querySelector("#v2-repo-commit-list")?.textContent, "");
+    assert.match(
+      document.querySelector('#v2-repo-commit-list + [role="status"]')?.textContent ?? "",
+      /No match/,
+    );
+    // A commit row reads left to right in the RTL list too, as the trigger does.
+    await React.act(async () => type(search, ""));
+    const row = document.querySelector('#v2-repo-commit-list [data-index="1"] [dir="ltr"]');
+    assert.ok(row, "a commit row sets no direction");
     await React.act(async () => type(search, "aaaaaaa"));
     await React.act(async () =>
       search.dispatchEvent(
@@ -396,6 +405,15 @@ void test("a pointer hover marks a row without scrolling the list", async () => 
         new dom.window.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }),
       ),
     );
+    assert.deepEqual(scrolled, ["dev"]);
+    // A new filter keeps row 0 marked; the list still scrolls back to it.
+    await React.act(async () =>
+      search!.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Home", bubbles: true }),
+      ),
+    );
+    scrolled.length = 0;
+    await React.act(async () => type(search!, "e"));
     assert.deepEqual(scrolled, ["dev"]);
   } finally {
     await unmount();
