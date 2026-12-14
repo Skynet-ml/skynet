@@ -665,6 +665,21 @@ def test_claude_code_proposer_runs_only_in_the_mac_app(monkeypatch: pytest.Monke
     assert f"Value error, {CLAUDE_CODE_LOCAL_ONLY}" in [error["msg"] for error in refused.value.errors()]
 
 
+def test_a_stored_claude_code_proposer_loads_outside_the_mac_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Accept a stored Claude Code request outside local mode, as the guest's preflight reads it (SKY-1218).
+
+    Args:
+        monkeypatch: Pytest fixture for the server mode.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", False)
+
+    request = BlackboxRunRequest.model_validate(
+        _payload(proposer={"harness": "claude_code"}), context=blackbox_models.STORED_PAYLOAD_CONTEXT
+    )
+
+    assert request.proposer.harness == "claude_code"
+
+
 def test_claude_code_proposer_refuses_an_effort_level_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
     """Name the harness when it gets an effort level, and show no empty list of levels (SKY-1218).
 

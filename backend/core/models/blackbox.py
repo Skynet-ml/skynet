@@ -707,13 +707,17 @@ class BlackboxRepoSource(BaseModel):
         return self
 
 
-def _ensure_claude_code_is_local() -> None:
+def _ensure_claude_code_is_local(info: ValidationInfo) -> None:
     """Refuse Claude Code outside the Mac app, the only place with the user's Claude sign-in.
+
+    Args:
+        info: Validation context of the calling validator.
 
     Raises:
         ValueError: When the server does not run in local mode.
     """
-    if not settings.local_mode:
+    # The guest's preflight and stored history load outside local mode; the parent checked the mode first.
+    if not (info.context or {}).get(STORED_PAYLOAD_KEY) and not settings.local_mode:
         raise ValueError(CLAUDE_CODE_LOCAL_ONLY)
 
 
@@ -738,8 +742,11 @@ class BlackboxTarget(BaseModel):
     repo: BlackboxRepoSource | None = None
 
     @model_validator(mode="after")
-    def _ensure_agent_fields(self) -> BlackboxTarget:
+    def _ensure_agent_fields(self, info: ValidationInfo) -> BlackboxTarget:
         """Require what an agent or repository target needs to launch.
+
+        Args:
+            info: Validation context; a stored payload skips the Mac app check.
 
         Returns:
             The validated target instance.
@@ -757,7 +764,7 @@ class BlackboxTarget(BaseModel):
         if not (self.model or "").strip():
             raise ValueError("An agent target needs a model.")
         if self.harness in BLACKBOX_LOCAL_HARNESSES:
-            _ensure_claude_code_is_local()
+            _ensure_claude_code_is_local(info)
         elif self.harness not in BLACKBOX_HARNESSES:
             raise ValueError(f"Unknown harness '{self.harness}'. Known harnesses: {', '.join(BLACKBOX_HARNESSES)}.")
         if self.harness == BLACKBOX_HARNESS_CUSTOM and not (self.run_command or "").strip():
@@ -841,8 +848,11 @@ class BlackboxProposer(BaseModel):
         return proposer
 
     @model_validator(mode="after")
-    def _ensure_launchable(self) -> BlackboxProposer:
+    def _ensure_launchable(self, info: ValidationInfo) -> BlackboxProposer:
         """Require a known harness and a run command for a custom one.
+
+        Args:
+            info: Validation context; a stored payload skips the Mac app check.
 
         Returns:
             The validated proposer instance.
@@ -854,7 +864,7 @@ class BlackboxProposer(BaseModel):
                 with a host CLI.
         """
         if self.harness in BLACKBOX_LOCAL_HARNESSES:
-            _ensure_claude_code_is_local()
+            _ensure_claude_code_is_local(info)
         elif self.harness not in BLACKBOX_HARNESSES:
             raise ValueError(
                 f"Unknown proposer harness '{self.harness}'. Known harnesses: {', '.join(BLACKBOX_HARNESSES)}."

@@ -131,5 +131,6 @@ def test_submit_accepts_a_local_only_harness_only_in_the_mac_app(
     assert unsupported_proposer_settings(payload.proposer) == []
 
     monkeypatch.setattr(blackbox_models.settings, "local_mode", False)
+    # ``_payload`` loads a stored payload, which skips the mode check, so a new proposer is validated here.
     with pytest.raises(ValueError, match=re.escape(CLAUDE_CODE_LOCAL_ONLY)):
-        _payload(**fields)
+        BlackboxProposer.model_validate(fields["proposer"])
