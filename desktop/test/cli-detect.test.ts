@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   childPath,
   CLI_IDS,
-  codexSubscriptionLogin,
   compareVersions,
   containerBin,
   FAKE_CLI_DIR_ENV,
@@ -16,7 +15,6 @@ import {
   probeCli,
   probeClis,
   probeDocker,
-  readCodexLoginFile,
   searchDirs,
   type Runner,
 } from "../src/main/cli-detect";
@@ -99,90 +97,14 @@ describe("search paths", () => {
 describe("probeCli with fake binaries", () => {
   it("reports a missing CLI", async () => {
     const status = await probeCli("codex", [dir], {});
-    expect(status).toMatchObject({ path: null, version: null, versionOk: false, loggedIn: null });
+    expect(status).toMatchObject({ path: null, version: null, versionOk: false });
   });
 
-  it("reports a CLI below its floor without a login check", async () => {
+  it("reports a CLI below and at its floor", async () => {
     fake("codex", 'echo "codex-cli 0.157.0"');
-    const status = await probeCli("codex", [dir], {});
-    expect(status).toMatchObject({ version: "0.157.0", versionOk: false, loggedIn: null });
-    expect(status.upgradeCommand).toContain("@openai/codex");
-  });
-
-  it("reads claude auth status JSON", async () => {
-    fake("claude", 'if [ "$1" = "--version" ]; then echo "2.1.306 (Claude Code)"; else echo \'{"loggedIn": false}\'; fi');
-    expect(await probeCli("claude", [dir], {})).toMatchObject({ versionOk: true, loggedIn: false });
-    fake("claude", 'if [ "$1" = "--version" ]; then echo "2.1.306"; else echo \'{"loggedIn": true, "authMethod": "claude.ai"}\'; fi');
-    expect(await probeCli("claude", [dir], {})).toMatchObject({ versionOk: true, loggedIn: true });
-    for (const method of ["api_key_helper", "oauth_token", "api_key", "third_party", "none"]) {
-      fake("claude", `if [ "$1" = "--version" ]; then echo "2.1.306"; else echo '{"loggedIn": true, "authMethod": "${method}"}'; fi`);
-      expect(await probeCli("claude", [dir], {})).toMatchObject({ versionOk: true, loggedIn: false });
-    }
-    fake("claude", 'if [ "$1" = "--version" ]; then echo "2.1.306"; else echo \'{"loggedIn": true}\'; fi');
-    expect(await probeCli("claude", [dir], {})).toMatchObject({ versionOk: true, loggedIn: false });
-    fake("claude", 'if [ "$1" = "--version" ]; then echo "2.1.306"; else echo \'{"loggedIn": false, "authMethod": "claude.ai"}\'; fi');
-    expect(await probeCli("claude", [dir], {})).toMatchObject({ versionOk: true, loggedIn: false });
-    fake("claude", 'if [ "$1" = "--version" ]; then echo "2.1.306"; else echo "Logged in"; fi');
-    expect(await probeCli("claude", [dir], {})).toMatchObject({ versionOk: true, loggedIn: false });
-    fake("claude", 'if [ "$1" = "--version" ]; then echo "2.1.306"; else echo \'{"loggedIn": "yes"}\'; fi');
-    expect(await probeCli("claude", [dir], {})).toMatchObject({ versionOk: true, loggedIn: false });
-  });
-
-  it("needs exit 0 and a non-API-key 'logged in' from codex login status", async () => {
-    const codexHome = path.join(dir, "codex-home");
-    fs.mkdirSync(codexHome);
-    fs.writeFileSync(path.join(codexHome, "auth.json"), JSON.stringify({ auth_mode: "chatgpt", tokens: { access_token: "a" } }));
-    const env = { CODEX_HOME: codexHome };
-    fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.160.1"; else echo "Not logged in" >&2; exit 1; fi');
-    expect(await probeCli("codex", [dir], env)).toMatchObject({ version: "0.160.1", versionOk: true, loggedIn: false });
-    fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.160.1"; else echo "Logged in using ChatGPT"; exit 1; fi');
-    expect(await probeCli("codex", [dir], env)).toMatchObject({ loggedIn: false });
-    fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.160.1"; else echo "something else"; fi');
-    expect(await probeCli("codex", [dir], env)).toMatchObject({ loggedIn: false });
-    fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.160.1"; else echo "Logged in using ChatGPT" >&2; fi');
-    expect(await probeCli("codex", [dir], env)).toMatchObject({ loggedIn: true });
-    fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.160.1"; else echo "Logged in using an API key - sk-proj-***ABCDE" >&2; fi');
-    expect(await probeCli("codex", [dir], env)).toMatchObject({ loggedIn: false });
-    fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.160.1"; else echo "Logged in using API KEY"; fi');
-    expect(await probeCli("codex", [dir], env)).toMatchObject({ loggedIn: false });
-  });
-
-  it("needs a ChatGPT login file in the codex home that runs use", async () => {
-    const home = path.join(dir, "home");
-    fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
-    const file = path.join(home, ".codex", "auth.json");
-    fake("codex", 'if [ "$1" = "--version" ]; then echo "codex-cli 0.163.0"; else echo "Logged in using ChatGPT"; fi');
-    const loggedIn = async (env: Record<string, string> = { HOME: home }) => (await probeCli("codex", [dir], env)).loggedIn;
-    // Keychain store: codex login status says signed in, but codex keeps no file for runs to copy.
-    expect(await loggedIn()).toBe(false);
-    fs.mkdirSync(file);
-    expect(await loggedIn()).toBe(false);
-    fs.rmdirSync(file);
-    fs.writeFileSync(file, "{}");
-    expect(await loggedIn()).toBe(false);
-    fs.writeFileSync(file, JSON.stringify({ OPENAI_API_KEY: "sk-x", tokens: { access_token: "a" } }));
-    expect(await loggedIn()).toBe(false);
-    fs.writeFileSync(file, JSON.stringify({ auth_mode: "chatgpt", tokens: { access_token: "a" } }));
-    expect(await loggedIn()).toBe(true);
-    // CODEX_HOME wins over HOME/.codex, as in the runs.
-    expect(await loggedIn({ HOME: home, CODEX_HOME: path.join(dir, "empty") })).toBe(false);
-    expect(readCodexLoginFile({ HOME: home })).toMatchObject({ auth_mode: "chatgpt" });
-  });
-
-  it("counts a codex auth.json only as a ChatGPT login with an access token, like the backend", () => {
-    expect(codexSubscriptionLogin({ auth_mode: "chatgpt", tokens: { access_token: "a" } })).toBe(true);
-    expect(codexSubscriptionLogin({ tokens: { access_token: "a" } })).toBe(true);
-    expect(codexSubscriptionLogin({ OPENAI_API_KEY: "", tokens: { access_token: "a" } })).toBe(true);
-    expect(codexSubscriptionLogin({ auth_mode: "chatgpt", OPENAI_API_KEY: "sk-x", tokens: { access_token: "a" } })).toBe(true);
-    expect(codexSubscriptionLogin({ auth_mode: "chatgpt" })).toBe(false);
-    expect(codexSubscriptionLogin({ auth_mode: "chatgpt", tokens: null })).toBe(false);
-    expect(codexSubscriptionLogin({ auth_mode: "chatgpt", tokens: { access_token: "" } })).toBe(false);
-    expect(codexSubscriptionLogin({ auth_mode: "chatgpt", tokens: { access_token: {} } })).toBe(false);
-    expect(codexSubscriptionLogin({ auth_mode: "apikey", tokens: { access_token: "a" } })).toBe(false);
-    expect(codexSubscriptionLogin({ OPENAI_API_KEY: "sk-x", tokens: { access_token: "a" } })).toBe(false);
-    expect(codexSubscriptionLogin({})).toBe(false);
-    expect(codexSubscriptionLogin([])).toBe(false);
-    expect(codexSubscriptionLogin(null)).toBe(false);
+    expect(await probeCli("codex", [dir], {})).toMatchObject({ version: "0.157.0", versionOk: false });
+    fake("claude", 'echo "2.1.306 (Claude Code)"');
+    expect(await probeCli("claude", [dir], {})).toMatchObject({ path: path.join(dir, "claude"), version: "2.1.306", versionOk: true });
   });
 
   it("probes only claude and codex, never droid", async () => {
@@ -200,9 +122,9 @@ describe("probeCli with fake binaries", () => {
   it("probes with only the allowed environment", async () => {
     fake("claude", "echo 2.1.300");
     const seen: Record<string, string>[] = [];
-    const runner: Runner = async (_file, args, env) => {
+    const runner: Runner = async (_file, _args, env) => {
       seen.push(env);
-      return { code: 0, stdout: args[0] === "--version" ? "2.1.300" : '{"loggedIn":true,"authMethod":"claude.ai"}', stderr: "" };
+      return { code: 0, stdout: "2.1.300", stderr: "" };
     };
     await probeClis(
       [dir],

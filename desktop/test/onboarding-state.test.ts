@@ -16,14 +16,11 @@ function cli(id: CliStatus["id"], over: Partial<CliStatus> = {}): CliStatus {
     version: "9.9.9",
     minVersion: "0.0.0",
     versionOk: true,
-    loggedIn: true,
-    loginCommand: `${id} login`,
-    upgradeCommand: `${id} update`,
     ...over,
   };
 }
 
-const MISSING = { path: null, version: null, versionOk: false, loggedIn: null };
+const MISSING = { path: null, version: null, versionOk: false };
 
 function state(over: Partial<Inputs>) {
   return computeOnboardingState({
@@ -45,9 +42,8 @@ describe("computeOnboardingState", () => {
     expect(state({ clis: [] }).kind).toBe("starting");
   });
 
-  it("does not gate on CLI version or sign-in", () => {
-    expect(state({ clis: [cli("codex", { version: "0.157.0", versionOk: false, loggedIn: null })] }).kind).toBe("starting");
-    expect(state({ clis: [cli("claude", { loggedIn: false }), cli("codex", { loggedIn: null })] }).kind).toBe("starting");
+  it("does not gate on the CLI version", () => {
+    expect(state({ clis: [cli("codex", { version: "0.157.0", versionOk: false })] }).kind).toBe("starting");
   });
 });
 

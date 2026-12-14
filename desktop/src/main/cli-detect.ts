@@ -1,6 +1,5 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { buildChildEnv } from "./shell-env";
 
@@ -16,16 +15,6 @@ export const MIN_VERSIONS: Record<CliId, string> = {
   codex: "0.160.0",
 };
 
-const LOGIN_COMMANDS: Record<CliId, string> = {
-  claude: "claude auth login",
-  codex: "codex login",
-};
-
-const UPGRADE_COMMANDS: Record<CliId, string> = {
-  claude: "claude update",
-  codex: "npm install -g @openai/codex@latest",
-};
-
 /** When set, every binary (container, docker and the CLIs) is looked up only in this directory. */
 export const FAKE_CLI_DIR_ENV = "SKYNET_DESKTOP_FAKE_CLI_DIR";
 
@@ -37,10 +26,6 @@ export interface CliStatus {
   version: string | null;
   minVersion: string;
   versionOk: boolean;
-  /** null means the login check gave no readable answer; the readiness gate treats it as signed out. */
-  loggedIn: boolean | null;
-  loginCommand: string;
-  upgradeCommand: string;
 }
 
 /** Docker is optional now: the app uses it only for the one-time copy of the old database. */
@@ -126,92 +111,20 @@ export function childPath(loginPath: string, env: NodeJS.ProcessEnv = process.en
   return fake ? `${fake}:${loginPath}` : loginPath;
 }
 
-/**
- * Login checks. The backend's `core/local/cli_probe.py` stays the authority.
- * For codex `codex login status` must report a ChatGPT login, and
- * `auth.json` must hold a ChatGPT login (SKY-1210): codex runs copy only that
- * file, and host turns refuse a file without one, so a login kept only in the
- * macOS Keychain would fail every run.
- */
-async function checkLogin(id: CliId, bin: string, run: Runner, env: Record<string, string>): Promise<boolean | null> {
-  if (id === "claude") {
-    const res = await run(bin, ["auth", "status"], env);
-    try {
-      const parsed = JSON.parse(res.stdout) as { loggedIn?: unknown; authMethod?: unknown } | null;
-      // Only a stored claude.ai login runs on the subscription. api_key,
-      // api_key_helper, oauth_token, third_party, none or a missing method do not.
-      return parsed?.loggedIn === true && parsed.authMethod === "claude.ai";
-    } catch {
-      // Not JSON: fail closed.
-    }
-    return false;
-  }
-  const res = await run(bin, ["login", "status"], env);
-  const out = `${res.stdout}\n${res.stderr}`;
-  // "Not logged in" also contains "logged in"; the exit code rules that case out.
-  // "Logged in using an API key" bills the key, not the ChatGPT subscription.
-  if (!(res.code === 0 && /logged in/i.test(out) && !/api key/i.test(out))) return false;
-  return codexSubscriptionLogin(readCodexLoginFile(env));
-}
-
-/** Python truthiness of a JSON value, so the rule below matches the backend's `bool()` exactly. */
-function pyTruthy(value: unknown): boolean {
-  if (Array.isArray(value)) return value.length > 0;
-  if (typeof value === "object" && value !== null) return Object.keys(value).length > 0;
-  return Boolean(value);
-}
-
-/**
- * Tell whether a codex `auth.json` is a ChatGPT subscription login, by the
- * backend's rule (`codex_subscription_login` in `core/local/cli_probe.py`):
- * an explicit `auth_mode` wins; without one, a non-empty `OPENAI_API_KEY`
- * means an API-key login, else ChatGPT. Only `chatgpt` with a non-empty
- * `tokens.access_token` counts.
- */
-export function codexSubscriptionLogin(document: unknown): boolean {
-  if (typeof document !== "object" || document === null || Array.isArray(document)) return false;
-  const doc = document as Record<string, unknown>;
-  let mode = doc.auth_mode;
-  if (mode === undefined || mode === null) mode = pyTruthy(doc.OPENAI_API_KEY) ? "apikey" : "chatgpt";
-  const tokens = doc.tokens;
-  if (typeof tokens !== "object" || tokens === null || Array.isArray(tokens)) return false;
-  return mode === "chatgpt" && pyTruthy((tokens as Record<string, unknown>).access_token);
-}
-
-/**
- * Read the codex login file that runs copy: `$CODEX_HOME/auth.json`, else
- * `~/.codex/auth.json`. Null when it is missing, a directory, or not JSON.
- */
-export function readCodexLoginFile(env: Record<string, string>): unknown {
-  const home = env.CODEX_HOME || path.join(env.HOME || os.homedir(), ".codex");
-  try {
-    return JSON.parse(fs.readFileSync(path.join(home, "auth.json"), "utf8")) as unknown;
-  } catch {
-    return null;
-  }
-}
-
-/** Probe one CLI: location, version against its floor, and login state. */
+/** Probe one CLI: location and version against its floor. */
 export async function probeCli(
   id: CliId,
   dirs: string[],
   env: Record<string, string>,
   run: Runner = defaultRunner,
 ): Promise<CliStatus> {
-  const base = {
-    id,
-    minVersion: MIN_VERSIONS[id],
-    loginCommand: LOGIN_COMMANDS[id],
-    upgradeCommand: UPGRADE_COMMANDS[id],
-  };
+  const base = { id, minVersion: MIN_VERSIONS[id] };
   const bin = findExecutable(id, dirs);
-  if (!bin) return { ...base, path: null, version: null, versionOk: false, loggedIn: null };
-  const probeEnv = buildChildEnv(env);
-  const res = await run(bin, ["--version"], probeEnv);
+  if (!bin) return { ...base, path: null, version: null, versionOk: false };
+  const res = await run(bin, ["--version"], buildChildEnv(env));
   const version = parseVersion(`${res.stdout}\n${res.stderr}`);
   const versionOk = meetsFloor(version, MIN_VERSIONS[id]);
-  const loggedIn = versionOk ? await checkLogin(id, bin, run, probeEnv) : null;
-  return { ...base, path: bin, version, versionOk, loggedIn };
+  return { ...base, path: bin, version, versionOk };
 }
 
 export async function probeClis(dirs: string[], env: Record<string, string>, run: Runner = defaultRunner): Promise<CliStatus[]> {
