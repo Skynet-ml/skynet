@@ -73,7 +73,7 @@ globalThis.fetch = (async (input: RequestInfo | URL) =>
     : new Response("{}", { status: 500 })) as typeof fetch;
 
 const { createRoot } = await import("react-dom/client");
-const { RepoTargetCard, unlinkedRepoHost } = await import("./RepoTargetCard");
+const { RepoTargetCard, agentRepository, unlinkedRepoHost } = await import("./RepoTargetCard");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 
 after(() => dom.window.close());
@@ -840,6 +840,13 @@ void test("the Mac app copies the hosted GitHub link, and helps the user link it
       (b) => b.textContent === "Open the Skynet website",
     );
     assert.ok(open, "no website button");
+    // A focus before the website opens does not try the copy again.
+    const copies = () => calls.filter((url) => url.endsWith("/local/hosted-link/connectors/github")).length;
+    const before = copies();
+    await React.act(async () => {
+      dom.window.dispatchEvent(new dom.window.Event("focus"));
+    });
+    assert.equal(copies(), before);
     await React.act(async () => open.click());
     assert.equal(opened.length, 1);
     assert.match(opened[0]!, /settings=connectors/);
@@ -894,6 +901,36 @@ void test("a host pick under Create new goes into the draft", async () => {
   } finally {
     await unmount();
   }
+});
+
+void test("under Create new, a look at another host keeps a picked repository", async () => {
+  const picked: RepoDraft = { ...repo, provider: undefined, repository: "acme/app" };
+  const sent: RepoDraft[] = [];
+  const { container, unmount } = await mount(picked, (next) => sent.push(next));
+  try {
+    await React.act(async () => sourceCards(container)[1]!.click());
+    const hosts = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    await React.act(async () => hosts[0]!.click());
+    await React.act(async () => hosts[1]!.click());
+    assert.equal(sent.some((next) => next.repository !== "acme/app"), false);
+  } finally {
+    await unmount();
+  }
+});
+
+void test("the setup agent's repository replaces only a folder card with no folder yet", () => {
+  const git: RepoDraft = { ...repo, provider: "github", repository: "" };
+  assert.equal(agentRepository(git, "acme/app")?.repository, "acme/app");
+  assert.equal(agentRepository(git, ""), null);
+  assert.equal(agentRepository({ ...git, localPath: "/Users/me/app" }, "acme/app"), null);
+  const looked = agentRepository(
+    { ...git, provider: undefined, localPath: "", envClashes: ["KEY"], envChoices: { KEY: "keep" } },
+    "acme/app",
+  );
+  assert.equal(looked?.repository, "acme/app");
+  assert.equal(looked && "localPath" in looked, false);
+  assert.equal(looked && "envClashes" in looked, false);
+  assert.equal(looked && "envChoices" in looked, false);
 });
 
 void test("a folder card without a picked repository makes the draft a folder draft", async () => {

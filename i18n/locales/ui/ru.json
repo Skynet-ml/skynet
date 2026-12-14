@@ -363,8 +363,6 @@
   "submit.v2.task.background_label": "Контекст",
   "submit.v2.task.background_label.guided": "Дополнительный контекст",
   "submit.v2.task.background_placeholder": "Контекст, ограничения и каким должен быть хороший результат",
-  "submit.v2.task.desc": "Опишите задачу в чате. Ассистент напишет цель и контекст и определит, что будет оптимизироваться.",
-  "submit.v2.task.desc.guided": "Расскажите ассистенту, что вы хотите улучшить. Он заполнит эту страницу за вас.",
   "submit.v2.task.objective_label": "Цель",
   "submit.v2.task.objective_label.guided": "Задача",
   "submit.v2.task.objective_placeholder": "Что оптимизированный артефакт должен делать хорошо",

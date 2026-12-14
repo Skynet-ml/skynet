@@ -50,7 +50,7 @@ import type { UnifiedCase } from "@/shared/types/unified-run";
 import { rememberOAuthReturn } from "@/shared/lib/oauth-return";
 import { userErrorMessage } from "@/shared/lib/user-error";
 
-import { isLocalRepo, withLocalFolder, type RepoDraft } from "../../lib/wizard-v2";
+import { isLocalRepo, withLocalFolder, withRepository, type RepoDraft } from "../../lib/wizard-v2";
 import { v2Msg } from "./ArtifactConfirmCard";
 import { ChoiceIconTile, type ChoiceIconGesture } from "./ChoiceIconTile";
 import { HostMark, RepoPicker } from "./RepoPicker";
@@ -90,6 +90,26 @@ declare global {
 /** Whether this page can offer a folder on this computer as the run source. */
 export function desktopFolderBridge(): boolean {
   return isLocalMode() && typeof window.skynetDesktop?.pickFolder === "function";
+}
+
+/**
+ * Apply the setup agent's repository pick to the draft.
+ *
+ * A picked folder wins: the agent cannot swap it for a repository. A folder
+ * card the user only looked at has no path yet, so it gives way.
+ *
+ * Args:
+ *   repo: The current draft.
+ *   repository: The repository the agent wrote, such as "acme/app".
+ *
+ * Returns:
+ *   The new draft, or null when the draft must not change.
+ */
+export function agentRepository(repo: RepoDraft, repository: string): RepoDraft | null {
+  if (!repository || repo.localPath?.trim()) return null;
+  if (!isLocalRepo(repo)) return withRepository(repo, repository);
+  const { localPath: _path, envClashes: _clashes, envChoices: _choices, ...git } = repo;
+  return withRepository(git, repository);
 }
 
 /**
@@ -267,8 +287,8 @@ export function RepoTargetCard({
     }
   };
 
-  // The draft keeps no host for "Create new", so a sign-in started there saves
-  // the pick and the card reopens on it after the redirect.
+  // The card opens on "existing" whenever the draft has a host, so a sign-in
+  // started under "Create new" saves that view and the card reopens on it.
   useEffect(() => {
     let saved: string | null = null;
     try {
@@ -346,10 +366,15 @@ export function RepoTargetCard({
   useEffect(() => {
     latestCopy.current = copyHostedLink;
   });
-  // Back from the Skynet website, the app tries the copy again.
+  // Back from the Skynet website, the app tries the copy once, as the connectors tab does.
+  const relayRetry = useRef(false);
   useEffect(() => {
     if (relayHost === null) return;
-    const onFocus = () => void latestCopy.current(relayHost);
+    const onFocus = () => {
+      if (!relayRetry.current) return;
+      relayRetry.current = false;
+      void latestCopy.current(relayHost);
+    };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [relayHost]);
@@ -424,16 +449,8 @@ export function RepoTargetCard({
   };
 
   return (
-    // Before a pick, the two source rows share the height the screen has left,
-    // so they line up with the agent chat beside them. A pick lets them settle
-    // to their content height and makes room for the host picker below.
-    <div className="flex flex-1 flex-col gap-5">
-      <div
-        role="group"
-        aria-label={t("submit.v2.repo.repository_label")}
-        className="flex flex-col gap-3 transition-[flex-grow] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
-        style={{ flexGrow: shown ? 0 : 1 }}
-      >
+    <div className="flex flex-col gap-5">
+      <div role="group" aria-label={t("submit.v2.repo.repository_label")} className="flex flex-col gap-3">
         <SourceCard
           selected={shown === "existing"}
           disabled={folderBusy}
@@ -518,31 +535,31 @@ export function RepoTargetCard({
         >
           {/* The picked folder stays in view: Continue runs on it until a new folder replaces it. */}
           {(shown === "folder" || folderPath) && (
-          <div className="flex flex-col gap-3 rounded-xl border border-border p-4">
-            <span className="text-sm font-medium text-foreground">
-              {t("submit.v2.repo.folder.label")}
-            </span>
-            <div id="v2-repo-folder-path" aria-live="polite">
-              {repo.localPath?.trim() ? (
-                <p dir="ltr" className="break-all text-start font-mono text-sm text-foreground">
-                  {repo.localPath}
-                </p>
-              ) : (
-                <p className="text-xs text-muted-foreground">{t("submit.v2.repo.folder.none")}</p>
-              )}
+            <div className="flex flex-col gap-3 rounded-xl border border-border p-4">
+              <span className="text-sm font-medium text-foreground">
+                {t("submit.v2.repo.folder.label")}
+              </span>
+              <div id="v2-repo-folder-path" aria-live="polite">
+                {repo.localPath?.trim() ? (
+                  <p dir="ltr" className="break-all text-start font-mono text-sm text-foreground">
+                    {repo.localPath}
+                  </p>
+                ) : (
+                  <p className="text-xs text-muted-foreground">{t("submit.v2.repo.folder.none")}</p>
+                )}
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void pickFolder()}
+                disabled={folderBusy}
+                aria-describedby="v2-repo-folder-path"
+                className="min-h-11 w-full gap-2"
+              >
+                <FolderOpen className="size-4" aria-hidden="true" />
+                {t("submit.v2.repo.folder.choose")}
+              </Button>
             </div>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => void pickFolder()}
-              disabled={folderBusy}
-              aria-describedby="v2-repo-folder-path"
-              className="min-h-11 w-full gap-2"
-            >
-              <FolderOpen className="size-4" aria-hidden="true" />
-              {t("submit.v2.repo.folder.choose")}
-            </Button>
-          </div>
           )}
           {shown === "new-folder" && (
             <div className="flex flex-col gap-3 rounded-xl border border-border p-4">
@@ -607,8 +624,9 @@ export function RepoTargetCard({
             value={hostPicked}
             onChange={(next) => {
               setHostPicked(next);
-              // Every host pick goes into the draft, so Continue names the host to link.
-              if (next !== repo.provider)
+              // A host pick goes into the draft, so Continue names the host to link.
+              // Under "Create new" a look at another host keeps a picked repository.
+              if (next !== repo.provider && (source === "existing" || !repo.repository.trim()))
                 onChange({
                   ...repo,
                   provider: next,
@@ -817,7 +835,7 @@ export function RepoTargetCard({
       {issue &&
         issue !== "submit.v2.repo.issue.repository" &&
         // The folder panel's empty state already asks for a folder.
-        !(folderShown && issue === "submit.v2.repo.issue.local_path") && (
+        !(shown === "folder" && issue === "submit.v2.repo.issue.local_path") && (
         <p role="status" className="text-xs text-muted-foreground">
           {/* With no folder card on offer, the user can only go back to a repository. */}
           {t(
@@ -852,7 +870,12 @@ export function RepoTargetCard({
                 type="button"
                 onClick={() => {
                   const url = hostedAppUrl("/?settings=connectors");
-                  if (url) window.open(url, "_blank", "noopener,noreferrer");
+                  if (!url) {
+                    toast.error(msg("connectors.toast.failed"));
+                    return;
+                  }
+                  relayRetry.current = true;
+                  window.open(url, "_blank", "noopener,noreferrer");
                 }}
               >
                 {msg("submit.v2.repo.relay.open")}

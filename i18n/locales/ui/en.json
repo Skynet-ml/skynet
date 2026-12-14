@@ -3542,8 +3542,6 @@
   "submit.v2.metric.issue.metric_code.guided": "There's no code that scores the results yet. Ask the assistant to write it.",
   "submit.v2.task.title": "What do you want to optimize?",
   "submit.v2.task.title.guided": "What should get better?",
-  "submit.v2.task.desc": "Describe the task in the chat. The assistant writes the objective and background and works out what will be optimized.",
-  "submit.v2.task.desc.guided": "Chat with the assistant about what you want to improve. It fills in this page for you.",
   "submit.v2.task.objective_label": "Objective",
   "submit.v2.task.objective_label.guided": "Goal",
   "submit.v2.task.objective_placeholder": "What the optimized artifact should do well",
