@@ -952,13 +952,15 @@ class ReactOnPi:
         Raises:
             AgentReplyFormatError: When no attempt yields a tool call, or a
                 streamed call is cut off. At the step limit a reply that
-                calls no ``submit``, or prose that does not parse, ends the
-                turn with its text outside the protocol sections as plain
-                text instead.
+                calls no ``submit``, or prose with no protocol marker, ends
+                the turn with its text outside the protocol sections as plain
+                text instead. So does the last failed attempt there, even
+                with no text.
         """
         field = self._adapter._get_tool_call_output_field_name(self._signature)
         attempts = PARSE_RETRY_ATTEMPTS + 1
         problem = ""
+        text = ""
         for attempt in range(attempts):
             kwargs = {"rollout_id": attempt} if attempt else {}
             result: list[Any] = []
@@ -991,11 +993,12 @@ class ReactOnPi:
             try:
                 parsed = self._adapter.parse(self._signature, text)
             except AdapterParseError as error:
-                if self._forcing and (plain := _plain_text(text)):
-                    # Prose with no protocol header at the limit is a plain-text
-                    # end of the turn, not a format error worth a resample (SKY-1165).
+                if self._forcing and "[[ ##" not in text and text.strip():
+                    # Prose with no protocol marker at all at the limit is a
+                    # plain-text end of the turn. Text with any marker may hold
+                    # a broken submit, so it is resampled (SKY-1165).
                     self._last_tools = []
-                    yield output_chunk({"text": plain})
+                    yield output_chunk({"text": text.strip()})
                     return
                 problem = str(error)
                 logger.warning("Agent text-protocol reply did not parse (attempt %d/%d)", attempt + 1, attempts)
@@ -1026,6 +1029,12 @@ class ReactOnPi:
                 yield output_chunk({"text": "", "reasoning_content": reasoning, "tool_calls": wire})
                 return
             problem = "the reply has no tool call"
+        if self._forcing:
+            # At the limit the turn ends in plain text, even empty text, so the
+            # caller makes its one forced submit instead of a format error (SKY-1165).
+            self._last_tools = []
+            yield output_chunk({"text": _plain_text(text)})
+            return
         raise AgentReplyFormatError(
             f"The model did not answer in the tool-call text protocol after {attempts} attempts: {problem}"
         )

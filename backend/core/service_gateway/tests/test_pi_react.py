@@ -1728,6 +1728,67 @@ async def test_cli_prose_only_at_the_limit_is_the_reply(monkeypatch: pytest.Monk
     assert len(lm.requests) == 2
 
 
+_UNPARSEABLE_CALLS = "[[ ## tool_calls ## ]]\nsubmit(assistant_message='The answer is 42.')\n\n[[ ## completed ## ]]"
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "I have the answer. Submitting now.\n\n" + _UNPARSEABLE_CALLS,
+        "I found a.\n[[ ## tool_calls",
+        'Done. [[ ## tool_calls ## ]] {"tool_calls": [{"name": "submit", "args": {"' + _REPLY + '": "x"}}]}',
+    ],
+    ids=["prose-then-unparseable-calls", "cut-off-header", "mid-line-header"],
+)
+async def test_cli_protocol_text_at_the_limit_is_resampled(broken: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reply at the limit with any protocol marker that does not parse is resampled, not taken as prose."""
+    lm = _TextLM(
+        [_text_calls(("_lookup", {"name": "a"})), broken, _text_calls(("submit", {_REPLY: "The answer is 42."}))]
+    )
+    reply = await _cli_turn(lm, monkeypatch)
+
+    assert reply == "The answer is 42."
+    assert len(lm.requests) == 3
+
+
+@pytest.mark.parametrize("broken", ["   \n  ", _UNPARSEABLE_CALLS], ids=["whitespace", "header-only"])
+async def test_cli_unparseable_reply_at_the_limit_gets_a_forced_submit(
+    broken: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At the limit, the last failed attempt ends the turn with no error, and the one forced submit answers."""
+    attempts = pi_react.PARSE_RETRY_ATTEMPTS + 1
+    lm = _TextLM(
+        [
+            _text_calls(("_lookup", {"name": "a"})),
+            *[broken] * attempts,
+            _text_calls(("submit", {_REPLY: "The answer is 42."})),
+        ]
+    )
+    reply = await _cli_turn(lm, monkeypatch)
+
+    assert reply == "The answer is 42."
+    assert len(lm.requests) == 1 + attempts + 1
+
+
+async def test_cli_prose_before_the_limit_is_still_a_format_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Before the step limit, prose that does not parse is resampled and then raises, as before."""
+    attempts = pi_react.PARSE_RETRY_ATTEMPTS + 1
+    monkeypatch.setattr(pi_react, "run_pi_turn", _simulated_pi)
+    lm = _TextLM(["Just prose."] * attempts)
+    with pytest.raises(AgentReplyFormatError):
+        await pi_react.run_react_turn_on_pi(
+            _program(max_iters=3),
+            {"user_message": "hi"},
+            cast(dspy.LM, lm),
+            emit=lambda _event: None,
+            output_field=_REPLY,
+            input_field="user_message",
+            binary="pi",
+            pending_skip=frozenset(),
+        )
+    assert len(lm.requests) == attempts
+
+
 def test_header_text_inside_a_line_does_not_end_the_thought() -> None:
     """Only a header at the start of a line ends the thought, as in DSPy's parser."""
     text = "[[ ## next_thought ## ]]\nUse the `[[ ## x ## ]]` marker here.\n[[ ## tool_calls ## ]]\n{}"
