@@ -2,7 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ensurePrivateDir, LEGACY_SECRETS_FILE, loadOrCreateSecrets, SECRETS_FILE } from "../src/main/secrets";
+import { execFileSync, spawn } from "node:child_process";
+import { ensurePrivateDir, LEGACY_SECRETS_FILE, loadOrCreateSecrets, SECRETS_FILE, STACK_SECRETS_FILE, writeStackSecrets } from "../src/main/secrets";
+import { buildChildEnv } from "../src/main/shell-env";
 import { PG_PASSWORD_VAR, PG_VOLUME, pgVolume, setPasswordArgs } from "../src/main/postgres";
 
 let dir: string;
@@ -134,6 +136,38 @@ describe("pgVolume", () => {
   it("refuses a path, so no host folder is bind-mounted", () => {
     for (const bad of ["/etc", "./data", "../x", "a/b", "-v"]) {
       expect(() => pgVolume({ SKYNET_DESKTOP_PG_VOLUME: bad })).toThrow(/not a Docker volume name/);
+    }
+  });
+});
+
+describe("writeStackSecrets", () => {
+  const values = { REMOTE_DB_URL: "postgresql://skynet:pg-probe@/skynet", BACKEND_AUTH_SECRET: "b".repeat(64), AUTH_SECRET: "a".repeat(64) };
+
+  it("writes the stack's secrets to a 0600 file and replaces it on the next start", () => {
+    const data = path.join(dir, "Skynet");
+    const file = writeStackSecrets(data, values);
+    expect(file).toBe(path.join(data, STACK_SECRETS_FILE));
+    expect(mode(file)).toBe(0o600);
+    expect(mode(data)).toBe(0o700);
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(values);
+    writeStackSecrets(data, { ...values, AUTH_SECRET: "c".repeat(64) });
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).AUTH_SECRET).toBe("c".repeat(64));
+    expect(fs.readdirSync(data)).toEqual([STACK_SECRETS_FILE]);
+  });
+
+  it.skipIf(process.platform !== "darwin")("leaves no secret in a child's environment as ps -E (KERN_PROCARGS2) shows it", async () => {
+    const file = writeStackSecrets(dir, values);
+    const env = buildChildEnv({ PATH: "/usr/bin:/bin", HOME: dir }, { APP_SECRETS_FILE: file });
+    // Node, not /bin/sleep: ps -E shows no environment for a platform binary.
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { env, stdio: "ignore" });
+    try {
+      await new Promise((resolve) => child.once("spawn", resolve));
+      const seen = execFileSync("ps", ["-E", "-ww", "-p", String(child.pid), "-o", "command="], { encoding: "utf8" });
+      expect(seen).toContain(`APP_SECRETS_FILE=${file}`);
+      for (const value of Object.values(values)) expect(seen).not.toContain(value);
+      expect(seen).not.toContain("pg-probe");
+    } finally {
+      child.kill();
     }
   });
 });

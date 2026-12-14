@@ -2,8 +2,10 @@
 
 Reads the database URL from the ``REMOTE_DB_URL`` env var (the same env
 the application uses) so the same secret feeds both the migrate Job and
-the running pods. Falls back to the value in ``alembic.ini`` if the env
-var is unset (useful for local ``alembic revision --autogenerate``).
+the running pods. The Mac app puts it in the ``APP_SECRETS_FILE`` file
+instead, so it is not in the process environment (SKY-1182). Falls back to
+the value in ``alembic.ini`` if neither sets it (useful for local
+``alembic revision --autogenerate``).
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from sqlalchemy import engine_from_config, pool
 
 import core.storage.preflights  # noqa: F401  # registers WizardPreflightModel on Base.metadata
 from alembic import context
+from core.config import read_secrets_file
 from core.storage.migrate import cli_upgrades_shards, upgrade_step_log_shards
 from core.storage.models import Base
 
@@ -33,7 +36,7 @@ if config.config_file_name is not None and config.attributes.get("configure_logg
     # ``alembic`` CLI still configures logging from the ini file.
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-env_url = os.environ.get("REMOTE_DB_URL")
+env_url = os.environ.get("REMOTE_DB_URL") or read_secrets_file().get("REMOTE_DB_URL")
 if env_url:
     config.set_main_option("sqlalchemy.url", env_url)
 

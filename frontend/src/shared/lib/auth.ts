@@ -4,6 +4,7 @@ import Credentials from "next-auth/providers/credentials";
 import Google from "next-auth/providers/google";
 import GitHub from "next-auth/providers/github";
 import { createHmac, randomUUID } from "crypto";
+import { readFileSync } from "node:fs";
 import { cookies } from "next/headers";
 import { ACCOUNT_LINK_COOKIE, LEGACY_ACCOUNT_LINK_COOKIE, decodeAccountLink } from "./account-link";
 import { clientAddress } from "./client-address";
@@ -27,6 +28,11 @@ import { saveSessionPicture, savablePicture } from "./session-picture";
  *   API_URL               — backend base URL the credentials provider calls
  *   AUTH_COOKIE_PREFIX    — renames every Auth.js cookie (local dev only; see
  *                           authCookies)
+ *   APP_SECRETS_FILE      — a JSON file with AUTH_SECRET and BACKEND_AUTH_SECRET.
+ *                           The Mac app uses it, because any process of the same
+ *                           user can read another process's environment
+ *                           (KERN_PROCARGS2). Its values win over the env vars and
+ *                           stay out of process.env (SKY-1182).
  */
 
 // A deploy can set AUTH_ADMINS="" explicitly, and `??` would never reach the
@@ -42,7 +48,18 @@ const ADMIN_LIST = new Set(
     .filter(Boolean),
 );
 
-const backendAuthSecret = process.env.BACKEND_AUTH_SECRET ?? process.env.AUTH_SECRET;
+function readSecretsFile(file: string | undefined): Record<string, string> {
+  if (!file) return {};
+  const data: unknown = JSON.parse(readFileSync(file, "utf8"));
+  if (!data || typeof data !== "object" || Array.isArray(data) || !Object.values(data).every((v) => typeof v === "string")) {
+    throw new Error(`APP_SECRETS_FILE ${file} is not a JSON object of strings`);
+  }
+  return data as Record<string, string>;
+}
+
+const fileSecrets = readSecretsFile(process.env.APP_SECRETS_FILE);
+const backendAuthSecret =
+  fileSecrets.BACKEND_AUTH_SECRET ?? process.env.BACKEND_AUTH_SECRET ?? fileSecrets.AUTH_SECRET ?? process.env.AUTH_SECRET;
 const backendTokenTtlSeconds = Number.parseInt(
   process.env.BACKEND_AUTH_TOKEN_TTL_SECONDS ?? "900",
   10,
@@ -473,6 +490,8 @@ function authCookies(prefix: string | undefined) {
 }
 
 export const { handlers, auth } = NextAuth({
+  // Unset, Auth.js reads AUTH_SECRET from process.env.
+  secret: fileSecrets.AUTH_SECRET,
   providers,
   session: { strategy: "jwt" },
   cookies: authCookies(process.env.AUTH_COOKIE_PREFIX),
