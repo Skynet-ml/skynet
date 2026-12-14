@@ -36,6 +36,7 @@ from core.models.blackbox import (
 )
 from core.service_gateway.optimization.blackbox.registry import ENGINES
 from core.service_gateway.optimization.blackbox.repo_tree import REPO_SNAPSHOT_KEY
+from core.service_gateway.optimization.blackbox.sandbox_broker import login_cli
 from core.storage.base import JobStore
 
 from .. import engine as engine_module
@@ -2379,4 +2380,4 @@ def test_the_login_cli_comes_from_the_proposer_or_the_task_model_only_in_the_mac
         local_mode: Whether the worker runs in the Mac app.
         expected: The CLI whose login the boxes mount.
     """
-    assert engine_module._login_cli(payload, local_mode=local_mode) == expected
+    assert login_cli(payload, local_mode=local_mode) == expected

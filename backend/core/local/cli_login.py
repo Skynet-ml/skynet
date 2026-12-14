@@ -6,13 +6,15 @@ Skynet never sees a token. The module returns the printed URL, so the app
 can show it when the browser does not open, and it drops the cached quotas
 when the CLI exits, so the next read shows the new sign-in.
 
-``agy`` has no sign-in command, and its own sign-in screen needs a real
-terminal. Its ACP server (``agy acp``) has an ``authenticate`` method, so the
-module asks it for the Google sign-in, which agy opens in the browser. The
-answer to ``authenticate`` ends that sign-in.
+On the host, the module signs agy in through its ACP server (``agy acp``),
+which also works on agy versions before 1.5.28 that have no ``agy login``
+command, and needs no real terminal. ``authenticate`` asks for the Google
+sign-in, which agy opens in the browser. The answer to ``authenticate`` ends
+that sign-in.
 
-Sign-out runs ``claude auth logout``, ``codex logout``, or the ACP ``logout``
-method of ``agy acp`` (agy advertises it as ``agentCapabilities.auth.logout``).
+On the host, sign-out runs ``claude auth logout``, ``codex logout``, or the
+ACP ``logout`` method of ``agy acp`` (agy advertises it as
+``agentCapabilities.auth.logout``).
 
 When the Mac app runs its boxes as Apple container VMs and the CLI is
 installed in its own login folder ("helper VM mode"), ``cli_login_folders``

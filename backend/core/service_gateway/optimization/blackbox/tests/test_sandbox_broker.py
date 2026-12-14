@@ -25,14 +25,16 @@ from core.local.cli_login_folders import GUEST_HOME, VENDORS, RunLogin
 from core.sandbox.resources import HostMount
 from core.sandbox.snapshots import BuiltSnapshot, SnapshotCache
 
-from .. import sandbox_broker
+from .. import runner, sandbox_broker
 from ..harness import ENV_API_KEY
 from ..remote_sandbox import RemoteSandboxRuntime, RemoteSandboxSession
 from ..repo_scorer import _STAGE_LAYOUT_SECONDS
 from ..sandbox import _CODEX_REQUIREMENTS_COMMAND, _CODEX_REQUIREMENTS_READBACK, CommandResult, SandboxSpec
 from ..sandbox_broker import SandboxBroker
+from ..sandbox_contract import UserImage
 
 IMAGE = "vcr.example/skynet/optimizer@sha256:" + "a" * 64
+LOGIN_MOUNT = sandbox_broker._LOGIN_MOUNT
 
 
 class FakeSession:
@@ -59,6 +61,8 @@ class FakeSession:
         if kwargs.get("sudo"):
             self.root_commands.append(command)
             return CommandResult(exit_code=0, stdout=self.readback)
+        if command == "id -u && id -g":
+            return CommandResult(exit_code=0, stdout="1001\n1002\n")
         if kwargs.get("on_output"):
             kwargs["on_output"]("stdout", command)
         return CommandResult(exit_code=0, stdout=command)
@@ -691,13 +695,13 @@ def test_a_login_box_gets_a_private_copy_the_login_hosts_and_home(copies: _FakeC
     first = broker.handle("open", _open_payload(login=True, allowed_hosts=["pypi.org"]))
     broker.handle("open", {"request_id": "two", "spec": {"lifetime_seconds": 60, "login": True}})
     spec = runtime.specs[0]
-    assert spec.mounts == (HostMount("/copies/antigravity-0-60", GUEST_HOME),)
+    assert spec.mounts == (HostMount("/copies/antigravity-0-60", LOGIN_MOUNT),)
     assert set(spec.allowed_hosts) == {"pypi.org", *VENDORS["antigravity"].login_hosts}
     assert spec.network_disabled is False
     assert spec.env["HOME"] == GUEST_HOME
     assert spec.env["PATH"].endswith(f":{GUEST_HOME}/.local/bin")
     assert spec.env["PATH"].startswith("/usr/local/libexec/skynet-path-guard:")
-    assert runtime.specs[1].mounts == (HostMount("/copies/antigravity-1-60", GUEST_HOME),)
+    assert runtime.specs[1].mounts == (HostMount("/copies/antigravity-1-60", LOGIN_MOUNT),)
     assert copies.deleted == []
     broker.handle("close", first)
     assert runtime.sessions[0].close_calls == 1
@@ -717,9 +721,9 @@ def test_proposer_and_candidate_boxes_get_the_login_env_and_a_metric_box_gets_no
     parent.open(SandboxSpec(lifetime_seconds=60, operation_key="metric", private=True))
     proposer, candidate, metric = runtime.specs
     assert proposer.env["CLAUDE_CODE_OAUTH_TOKEN"] == "fake-token-1"
-    assert proposer.mounts == (HostMount("/copies/claude-0-60", GUEST_HOME),)
+    assert proposer.mounts == (HostMount("/copies/claude-0-60", LOGIN_MOUNT),)
     assert candidate.env["CLAUDE_CODE_OAUTH_TOKEN"] == "fake-token-2"
-    assert candidate.mounts == (HostMount("/copies/claude-1-60", GUEST_HOME),)
+    assert candidate.mounts == (HostMount("/copies/claude-1-60", LOGIN_MOUNT),)
     assert metric.mounts == ()
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in metric.env
     assert copies.made == ["/copies/claude-0-60", "/copies/claude-1-60"]
@@ -738,6 +742,7 @@ def test_a_box_with_no_login_gets_no_mount_and_no_login_hosts(copies: _FakeCopie
         assert spec.allowed_hosts == ()
         assert spec.network_disabled is True
         assert "HOME" not in spec.env
+        assert runner.ENV_LOGIN_HOME not in spec.env
     assert copies.made == []
 
 
@@ -763,7 +768,7 @@ def test_a_parent_candidate_box_mounts_the_login_and_a_failed_open_deletes_the_c
     broker.allow_login("antigravity", Settings())
     parent = broker.parent_runtime(())
     box = parent.open(SandboxSpec(lifetime_seconds=60, operation_key="candidate", login=True))
-    assert runtime.specs[0].mounts == (HostMount("/copies/antigravity-0-60", GUEST_HOME),)
+    assert runtime.specs[0].mounts == (HostMount("/copies/antigravity-0-60", LOGIN_MOUNT),)
     assert set(runtime.specs[0].allowed_hosts) == set(VENDORS["antigravity"].login_hosts)
     box.close()
     assert copies.deleted == ["/copies/antigravity-0-60"]
@@ -872,6 +877,110 @@ def test_a_login_box_whose_close_fails_still_deletes_its_copy(copies: _FakeCopie
     with pytest.raises(UsagePendingError):
         box.close()
     assert copies.deleted == ["/copies/antigravity-0-60"]
+
+
+def test_a_login_box_gives_its_user_an_own_copy_of_the_login_before_any_command(copies: _FakeCopies) -> None:
+    """Copy the mounted login to the guest home as root, owned by the box user, who runs the CLI and the entry.
+
+    The mount keeps the host's owner and mode 0700, so only a copy that the box user owns lets it read the
+    login (SKY-1217). A metric box mounts and copies nothing.
+    """
+    runtime = FakeRuntime()
+    broker = SandboxBroker(runtime, image=IMAGE, max_lifetime_seconds=120)
+    broker.allow_login("antigravity", Settings())
+    parent = broker.parent_runtime(())
+    parent.open(SandboxSpec(lifetime_seconds=60, operation_key="candidate", login=True))
+    parent.open(SandboxSpec(lifetime_seconds=60, operation_key="metric", private=True))
+
+    assert runtime.specs[0].mounts == (HostMount("/copies/antigravity-0-60", LOGIN_MOUNT),)
+    assert runtime.sessions[0].root_commands == [
+        f"rm -rf {GUEST_HOME} && mkdir -p -m 700 {GUEST_HOME} && cp -a {LOGIN_MOUNT}/. {GUEST_HOME}/"
+        f" && chown -R -h 1001:1002 {GUEST_HOME}"
+    ]
+    assert runtime.specs[1].mounts == ()
+    assert runtime.sessions[1].root_commands == []
+    broker.close()
+
+
+@pytest.mark.parametrize(
+    ("ids", "copy_exit"),
+    [("root\n", 0), ("\u0661\u0660\n1002\n", 0), ("1001\n1002\n", 1)],
+    ids=["no-user", "not-ascii", "copy-fails"],
+)
+def test_a_login_box_that_cannot_own_its_login_closes_and_deletes_the_copy(
+    copies: _FakeCopies, ids: str, copy_exit: int
+) -> None:
+    """Close the box and delete the copy when the box names no user or the root copy fails.
+
+    Args:
+        copies: The fake login copies.
+        ids: What ``id -u && id -g`` prints.
+        copy_exit: The root copy's exit code.
+    """
+
+    class Session(FakeSession):
+        """Answer the user ids and the root copy as the test asks."""
+
+        def run(self, command: str, **kwargs: Any) -> CommandResult:
+            """Answer the ids command and the root copy with the test's values.
+
+            Args:
+                command: The command.
+                **kwargs: The run options.
+
+            Returns:
+                The test's result.
+            """
+            if kwargs.get("sudo"):
+                return CommandResult(exit_code=copy_exit)
+            return CommandResult(exit_code=0, stdout=ids)
+
+    runtime = FakeRuntime()
+    sessions: list[Session] = []
+
+    def open_box(spec: SandboxSpec) -> Session:
+        """Open one test box.
+
+        Args:
+            spec: The box's spec.
+
+        Returns:
+            The box.
+        """
+        sessions.append(Session())
+        return sessions[-1]
+
+    runtime.open = open_box  # type: ignore[method-assign]
+    broker = SandboxBroker(runtime, image=IMAGE, max_lifetime_seconds=120)
+    broker.allow_login("antigravity", Settings())
+    with pytest.raises(ServiceError, match="CLI login"):
+        broker.parent_runtime(()).open(SandboxSpec(lifetime_seconds=60, operation_key="candidate", login=True))
+    assert sessions[0].close_calls == 1
+    assert copies.deleted == ["/copies/antigravity-0-60"]
+
+
+def test_a_user_image_login_box_keeps_the_image_path_first_and_adds_the_login_bin_last(copies: _FakeCopies) -> None:
+    """Keep a user image's own PATH, add the copy's bin folder after it in each box user command, and not as root.
+
+    Both box kinds name the login home, so the root supervisor gives the [run] entry that HOME and bin (SKY-1217).
+    """
+    runtime = FakeRuntime()
+    broker = SandboxBroker(runtime, image=IMAGE, max_lifetime_seconds=120)
+    broker.allow_login("antigravity", Settings())
+    box = broker.parent_runtime(()).open(
+        SandboxSpec(lifetime_seconds=60, operation_key="candidate", login=True, user_image=UserImage("user@sha256:b"))
+    )
+    skynet_image = broker.parent_runtime(()).open(SandboxSpec(lifetime_seconds=60, operation_key="k", login=True))
+    assert runtime.specs[0].env == {"HOME": GUEST_HOME, runner.ENV_LOGIN_HOME: GUEST_HOME}
+    assert runtime.specs[1].env[runner.ENV_LOGIN_HOME] == GUEST_HOME
+    login_bin = f'export PATH="${{PATH:+$PATH:}}{GUEST_HOME}/.local/bin"\n'
+    assert box.run("agy --version").stdout == f"{login_bin}agy --version"
+    box.run("supervise", sudo=True)
+    assert len(runtime.sessions[0].root_commands) == 2
+    assert runtime.sessions[0].root_commands[0].startswith(f"rm -rf {GUEST_HOME} && ")
+    assert runtime.sessions[0].root_commands[1] == "supervise"
+    assert skynet_image.run("agy --version").stdout == "agy --version"
+    broker.close()
 
 
 def test_the_login_path_starts_with_the_box_image_path() -> None:
