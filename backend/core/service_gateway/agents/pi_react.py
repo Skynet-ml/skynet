@@ -18,9 +18,10 @@ Pi owns the loop; this module keeps the program's contract:
   turns the guard off. It does not force a named tool: Opus 5.5, Sonnet 5.5
   and Fable 5.x reject a forced named tool (SKY-1165). Pi gets only the
   ``submit`` calls of that reply, so a reply there with no ``submit`` ends
-  the turn in plain text. A program with several outputs
-  whose turn ends in plain text gets one more ``submit`` call, as
-  ``dspy.ReActV2`` made, so every output field is filled.
+  the turn in plain text. A program with several outputs whose turn ends in
+  plain text gets one more ``submit`` call, as ``dspy.ReActV2`` made, so
+  every output field is filled. A turn that reaches the step limit with no
+  text also gets one more ``submit`` call, so it has a reply.
 * **Call count.** Every model call ends with a line that tells the model
   which call of the turn it is. The line is not part of the history.
 * **Steering.** A waiting steer joins the prompt as a user message before
@@ -201,6 +202,9 @@ def _wire_call(index: int, call: Any) -> dict[str, Any]:
 def _thought_text(text: str) -> str:
     """Return the ``next_thought`` text of a text-protocol reply.
 
+    The thought ends at the next ``[[ ## field ## ]]`` header, not at any
+    ``[[``, because thoughts often hold code such as ``df[['a', 'b']]``.
+
     Args:
         text: The raw reply.
 
@@ -211,8 +215,8 @@ def _thought_text(text: str) -> str:
     if at < 0:
         return ""
     start = at + len(_THOUGHT_MARKER)
-    end = text.find("[[", start)
-    return text[start : end if end >= 0 else len(text)].strip()
+    header = _FIELD_HEADER.search(text, start)
+    return text[start : header.start() if header else len(text)].strip()
 
 
 def output_chunk(output: Any) -> str:
@@ -264,6 +268,7 @@ def _delta_chunk(delta: dict[str, Any], finish_reason: str | None = None) -> str
 
 
 _THOUGHT_MARKER = "[[ ## next_thought ## ]]"
+_FIELD_HEADER = re.compile(r"\[\[ ## \w+ ## \]\]")
 _CALLS_MARKER = "[[ ## tool_calls ## ]]"
 # Only a call whose name comes before its arguments can stream: its name
 # opens the call in Pi.

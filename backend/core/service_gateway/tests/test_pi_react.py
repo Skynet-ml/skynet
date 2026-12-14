@@ -1655,6 +1655,17 @@ async def test_cli_non_submit_call_at_the_limit_ends_the_turn_with_its_thought()
     assert handlers._translator.text_reply == "I found a, but b is still open."
 
 
+async def test_cli_thought_with_brackets_at_the_limit_is_the_whole_reply() -> None:
+    """A thought that holds ``[[`` (for example pandas code) reaches the reply whole at the step limit."""
+    text = "Select columns with df[['a', 'b']], then plot them."
+    thought = f"[[ ## next_thought ## ]]\n{text}\n\n"
+    lm = _TextLM([thought + _text_calls(("_lookup", {"name": "b"}))])
+    handlers, _ = await _run(lm, program=_program(max_iters=0))
+
+    assert handlers.reply is None
+    assert handlers._translator.text_reply == text
+
+
 async def test_cli_thought_at_the_limit_shows_once_as_the_reply() -> None:
     """A streamed text reply at the limit with no submit shows its thought only as the reply text."""
     thought = "[[ ## next_thought ## ]]\nI found a, but b is still open.\n\n"
