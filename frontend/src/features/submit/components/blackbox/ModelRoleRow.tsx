@@ -32,9 +32,7 @@ export function ModelRoleRow({
       className="space-y-2 rounded-lg outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
     >
       {role && (
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-          <span className="font-medium">{roleNode}</span>
-        </div>
+        <div className="text-sm font-medium">{roleNode}</div>
       )}
       {children}
       {actions ? <div className="flex flex-wrap gap-2">{actions}</div> : null}
