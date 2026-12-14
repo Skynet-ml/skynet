@@ -23,7 +23,9 @@ export function readSecretsFile(file: string | undefined): Record<string, string
   try {
     data = JSON.parse(readFileSync(file, "utf8"));
   } catch (error) {
-    console.error(`APP_SECRETS_FILE ${file} cannot be read as JSON: ${String(error)}`);
+    // Never log the parser's message: V8 quotes the text near the error, which can be part of a secret.
+    const reason = error instanceof SyntaxError ? "invalid JSON" : ((error as NodeJS.ErrnoException).code ?? "read error");
+    console.error(`APP_SECRETS_FILE ${file} cannot be read: ${reason}`);
     return {};
   }
   if (!data || typeof data !== "object" || Array.isArray(data)) {

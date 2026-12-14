@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -43,4 +43,31 @@ test("a damaged file or a bad entry does not throw", () => {
   const file = readSecretsFile(secretsFile(JSON.stringify({ BACKEND_AUTH_SECRET: 42, AUTH_SECRET: "file-auth" })));
   assert.deepEqual(file, { AUTH_SECRET: "file-auth" });
   assert.equal(pickBackendAuthSecret(file, {}), "file-auth");
+});
+
+test("a damaged file logs no part of a secret", () => {
+  const secret = "abcdefsecretvalue0123456789";
+  const logged = mock.method(console, "error", () => {});
+  try {
+    assert.deepEqual(readSecretsFile(secretsFile(`{"AUTH_SECRET": ${secret}}`)), {});
+    assert.deepEqual(readSecretsFile(secretsFile(`{"AUTH_SECRET": "${secret}" ${secret}}`)), {});
+    assert.equal(logged.mock.callCount(), 2);
+    for (const call of logged.mock.calls) {
+      const text = call.arguments.map(String).join(" ");
+      assert.match(text, /invalid JSON/);
+      assert.ok(!text.includes(secret.slice(0, 6)), text);
+    }
+  } finally {
+    logged.mock.restore();
+  }
+});
+
+test("an unreadable file logs only its errno code", () => {
+  const logged = mock.method(console, "error", () => {});
+  try {
+    readSecretsFile(join(tmpdir(), "no-such-dir-sky-1182", "stack-secrets.json"));
+    assert.match(String(logged.mock.calls[0]?.arguments[0]), /cannot be read: ENOENT$/);
+  } finally {
+    logged.mock.restore();
+  }
 });
