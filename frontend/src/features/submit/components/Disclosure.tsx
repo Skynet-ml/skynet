@@ -27,7 +27,7 @@ export function Disclosure({
 }) {
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex">
         <button
           type="button"
           onClick={() => onOpenChange(!open)}
