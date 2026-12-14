@@ -54,19 +54,36 @@ def test_no_effort_keeps_the_pi_default(effort: str | None) -> None:
 
 
 def test_known_model_gets_its_limits_from_the_model_table(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A model that the table knows gets its own context window and output limit in models.json (SKY-1170).
+    """A model that the table knows gets its own context window in models.json (SKY-1170).
 
     Args:
         monkeypatch: Puts one model into LiteLLM's table.
     """
     monkeypatch.setitem(
-        litellm.model_cost, "openrouter/lab/big-window", {"max_input_tokens": 1_000_000, "max_output_tokens": 64_000}
+        litellm.model_cost, "openrouter/lab/big-window", {"max_input_tokens": 1_000_000, "max_output_tokens": 8_000}
     )
 
     launch = SPEC.launch("lab/big-window", _GATEWAY, reasoning_effort=None)
 
     entry = json.loads(launch.files[_MODELS_FILE])["providers"]["app"]["models"][0]
-    assert (entry["contextWindow"], entry["maxTokens"]) == (1_000_000, 64_000)
+    assert (entry["contextWindow"], entry["maxTokens"]) == (1_000_000, 8_000)
+
+
+def test_output_limit_above_the_cap_keeps_max_tokens_at_32000(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A table output limit above 32,000 keeps ``maxTokens`` at 32,000, so the gateway keeps its providers.
+
+    Args:
+        monkeypatch: Puts one model with a large output limit into LiteLLM's table.
+    """
+    monkeypatch.setitem(
+        litellm.model_cost, "openrouter/lab/long-reply", {"max_input_tokens": 262_144, "max_output_tokens": 235_929}
+    )
+
+    launch = SPEC.launch("lab/long-reply", _GATEWAY, reasoning_effort=None)
+
+    entry = json.loads(launch.files[_MODELS_FILE])["providers"]["app"]["models"][0]
+    assert (entry["contextWindow"], entry["maxTokens"]) == (262_144, DEFAULT_MAX_TOKENS)
+    assert DEFAULT_MAX_TOKENS == 32_000
 
 
 def test_openrouter_entry_wins_over_the_direct_provider_entry(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -77,11 +94,11 @@ def test_openrouter_entry_wins_over_the_direct_provider_entry(monkeypatch: pytes
     """
     monkeypatch.setitem(litellm.model_cost, "lab/both", {"max_input_tokens": 100_000, "max_output_tokens": 100_000})
     monkeypatch.setitem(
-        litellm.model_cost, "openrouter/lab/both", {"max_input_tokens": 160_000, "max_output_tokens": 65_536}
+        litellm.model_cost, "openrouter/lab/both", {"max_input_tokens": 160_000, "max_output_tokens": 16_384}
     )
 
-    assert model_limits("lab/both") == (160_000, 65_536)
-    assert model_limits("openrouter/lab/both") == (160_000, 65_536)
+    assert model_limits("lab/both") == (160_000, 16_384)
+    assert model_limits("openrouter/lab/both") == (160_000, 16_384)
 
 
 def test_unknown_model_keeps_the_old_limits(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -58,7 +58,7 @@ def test_no_effort_keeps_the_prime_agent_default(effort: str | None) -> None:
 
 
 def test_prime_gets_the_same_model_limits_as_pi(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Prime Agent reuses Pi's models.json entry, so a known model gets its own limits there too (SKY-1170).
+    """Prime Agent reuses Pi's models.json entry, with the same window and the same 32,000 cap (SKY-1170).
 
     Args:
         monkeypatch: Puts one model into LiteLLM's table.
@@ -70,7 +70,7 @@ def test_prime_gets_the_same_model_limits_as_pi(monkeypatch: pytest.MonkeyPatch)
     known = json.loads(SPEC.launch("lab/big-window", _GATEWAY).files[_MODELS_FILE])["providers"]["app"]["models"][0]
     unknown = json.loads(SPEC.launch("lab/unknown", _GATEWAY).files[_MODELS_FILE])["providers"]["app"]["models"][0]
 
-    assert (known["contextWindow"], known["maxTokens"]) == (1_000_000, 64_000)
+    assert (known["contextWindow"], known["maxTokens"]) == (1_000_000, 32_000)
     assert (unknown["contextWindow"], unknown["maxTokens"]) == (200_000, 32_000)
 
 

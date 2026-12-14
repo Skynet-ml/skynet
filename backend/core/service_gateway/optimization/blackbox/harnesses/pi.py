@@ -51,6 +51,11 @@ def model_limits(model: str) -> tuple[int, int]:
     is not used, because the worker does not build it and it changes between resumes. A managed
     route names an OpenRouter slug, so the OpenRouter entry is read first.
 
+    The output limit never goes above :data:`DEFAULT_MAX_TOKENS`. Pi sends ``maxTokens`` as
+    ``max_tokens`` on every call, and the gateway drops each OpenRouter provider whose own output
+    limit is below the request. A larger value leaves fewer providers, a larger hold, or no
+    provider at all, so the call is refused.
+
     Args:
         model: Target model id.
 
@@ -65,7 +70,7 @@ def model_limits(model: str) -> tuple[int, int]:
         window, output = meta.get("max_input_tokens"), meta.get("max_output_tokens")
         if isinstance(window, int) and not isinstance(window, bool) and window > 0:
             valid_output = isinstance(output, int) and not isinstance(output, bool) and output > 0
-            return window, output if valid_output else DEFAULT_MAX_TOKENS
+            return window, min(output, DEFAULT_MAX_TOKENS) if valid_output else DEFAULT_MAX_TOKENS
     return DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS
 
 
