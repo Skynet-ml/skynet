@@ -975,7 +975,7 @@ class RepoWorkspace:
         self.user_run_image = self._run_user_image is not None
         self._metric_image = self._metric_user_image.reference if self._metric_user_image else spec.image
         self.metric_python = metric_python or "python3"
-        self._candidate_login = candidate_login
+        self.candidate_login = candidate_login
         self._secrets = dict(secrets)
         self._failure: BaseException | None = None
         self._setup_log = ""
@@ -1402,7 +1402,7 @@ class RepoWorkspace:
             vcpus=vcpus or self._spec.vcpus,
             services=self._spec.services if services else (),
             private=kind == "metric",
-            login=self._candidate_login and kind == "candidate",
+            login=self.candidate_login and kind == "candidate",
             snapshot_id=None,
             snapshot_archive=None,
         )

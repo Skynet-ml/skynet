@@ -475,7 +475,14 @@ class RepoScorer:
             metric_box = opener.submit(contextvars.copy_context().run, self._open_parked_metric)
             try:
                 try:
-                    ran = self._run_candidate(opened, call, case, env, secrets) if self._run_entry is not None else None
+                    # A candidate box with the CLI login reaches its model through that login, so it gets no
+                    # route key; the metric box keeps the route for its judge (SKY-1217).
+                    run_env = {"PYTHONDONTWRITEBYTECODE": "1"} if self._workspace.candidate_login else env
+                    ran = (
+                        self._run_candidate(opened, call, case, run_env, secrets)
+                        if self._run_entry is not None
+                        else None
+                    )
                 finally:
                     # A budget error from the close must not leave the metric box parked.
                     try:

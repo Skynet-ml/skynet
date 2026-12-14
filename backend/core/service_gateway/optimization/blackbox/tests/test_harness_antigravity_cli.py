@@ -6,15 +6,22 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
-from core.models.blackbox import BLACKBOX_HARNESS_ANTIGRAVITY_CLI
+from core.models.blackbox import BLACKBOX_HARNESS_ANTIGRAVITY_CLI, BlackboxProposer
+from core.sandbox.grants import Grant
 
-from ..harness import GatewayConfig, harness_entry, reads_harness_dir
+from .. import loop_tools
+from ..harness import ENV_API_KEY, GatewayConfig, harness_entry, reads_harness_dir
 from ..harness_bridge import parse_plain_output
 from ..harnesses import REGISTRY
 from ..harnesses.antigravity_cli import HARNESS_ID, INPUT_FILE, LOGIN_HOME, OUTPUT_FILE, SETTINGS_FILE, SPEC
 from ..harnesses.base import ENV_HARNESS_DIR
+from ..protocol import RepoSeed
+from ..sandbox_contract import CommandResult
 
 # A subscription run has no gateway key; the URL is only the entry's fallback, which agy never reads.
 _GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="")
@@ -119,3 +126,48 @@ def test_a_failed_turn_keeps_the_exit_status_and_shows_the_stream(tmp_path: Path
 
     assert result.returncode == 3
     assert "agy: not signed in" in result.stdout
+
+
+def test_a_protected_subscription_proposer_step_gets_no_gateway_key() -> None:
+    """Give the proposer box no route key in its env or script, also when the run has a budget route."""
+    calls: list[tuple[str, Mapping[str, str] | None]] = []
+
+    def run_command(
+        tree: str,
+        command: str,
+        grants: tuple[Grant, ...] = (),
+        *,
+        timeout_seconds: float | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> tuple[CommandResult, str]:
+        """Record the step's script and env.
+
+        Args:
+            tree: The tree the step starts from.
+            command: The step's script.
+            grants: The box's grants.
+            timeout_seconds: The step's time limit.
+            env: The step's extra environment.
+
+        Returns:
+            A passed step and its tree.
+        """
+        calls.append((command, env))
+        return CommandResult(0), "after"
+
+    ctx: Any = SimpleNamespace(repo_seed=RepoSeed(tree_id="seed"), run_command=run_command)
+    options: Any = SimpleNamespace(
+        model="any-model",
+        proposer=BlackboxProposer(subscription_cli="antigravity"),
+        reasoning_effort=None,
+        gateway=SimpleNamespace(url="https://gw.example/v1", api_key="route-key"),
+        budget_route={"token": "route-key"},
+        repo={"file_proposer": True},
+    )
+    proposer = loop_tools.FileProposer(ctx, options, ".lab")
+
+    assert proposer.run("start") == ("after", None)
+    [(script, env)] = calls
+    assert "route-key" not in script
+    assert ENV_API_KEY not in (env or {})
+    assert "route-key" not in json.dumps(env)
