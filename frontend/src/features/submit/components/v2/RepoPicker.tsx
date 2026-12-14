@@ -217,7 +217,10 @@ export function RepoPicker({
     return (
       <div className="flex items-center gap-3 rounded-xl border border-border bg-background p-3">
         <HostMark host={host} size={20} className="size-5 shrink-0 text-[#3D2E22]" />
-        <span className="min-w-0 flex-1 truncate font-mono text-sm font-semibold" dir="ltr">
+        <span
+          className="min-w-0 flex-1 truncate text-start font-mono text-sm font-semibold rtl:text-right"
+          dir="ltr"
+        >
           {value}
         </span>
         <TooltipButton tooltip={msg("submit.blackbox.repo.change")}>
@@ -305,7 +308,7 @@ export function RepoPicker({
                     className="size-4 shrink-0 text-muted-foreground"
                   />
                   <span
-                    className="min-w-0 flex-1 truncate text-start font-mono text-sm font-semibold"
+                    className="min-w-0 flex-1 truncate text-start font-mono text-sm font-semibold rtl:text-right"
                     dir="ltr"
                   >
                     {repo.full_name}

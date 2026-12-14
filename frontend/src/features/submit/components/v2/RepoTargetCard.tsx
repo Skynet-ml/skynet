@@ -79,14 +79,12 @@ function SearchPick({
   display,
   options,
   onPick,
-  className,
 }: {
   id: string;
   value: string;
   display: ReactNode;
   options: PickOption[];
   onPick: (value: string) => void;
-  className?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -141,13 +139,26 @@ function SearchPick({
           aria-labelledby={`${id}-label ${id}`}
           dir="ltr"
           // A select opens on the arrow keys too, not only on Enter and Space.
+          // A typed letter opens it with that letter as the search text.
           onKeyDown={(e) => {
-            if (!open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+            if (open) return;
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
               openChange(true);
+            } else if (
+              e.key.length === 1 &&
+              e.key !== " " &&
+              !e.ctrlKey &&
+              !e.metaKey &&
+              !e.altKey
+            ) {
+              e.preventDefault();
+              openChange(true);
+              setQuery(e.key);
+              mark(0);
             }
           }}
-          className={cn(selectTriggerClass, TOUCH_FIELD, "w-full", className)}
+          className={cn(selectTriggerClass, TOUCH_FIELD, "w-full")}
         >
           <span className="min-w-0 flex-1 truncate text-start">{display}</span>
           <CaretDown
@@ -227,7 +238,10 @@ function SearchPick({
                 role="option"
                 aria-selected={o.value === value}
                 tabIndex={-1}
-                onMouseEnter={() => {
+                // Pointer moves only: the browser fires mouseenter when the list
+                // scrolls under a still pointer, which would steal the key mark.
+                onPointerMove={() => {
+                  if (i === active) return;
                   hovered.current = true;
                   setActive(i);
                 }}

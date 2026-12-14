@@ -341,6 +341,13 @@ void test("the closed branch picker opens on the arrow keys, and Home and End ma
 
     await React.act(async () => key(trigger, "ArrowUp"));
     assert.ok(search(), "ArrowUp did not open the picker");
+    await React.act(async () => key(search()!, "Escape"));
+    assert.equal(search(), null, "Escape did not close the picker");
+
+    // A typed letter opens the picker and searches for it, as a select jumps to it.
+    await React.act(async () => key(trigger, "d"));
+    assert.equal(search()?.value, "d");
+    assert.equal(marked(), "dev");
   } finally {
     await unmount();
     globalThis.fetch = plain;
@@ -370,8 +377,13 @@ void test("a pointer hover marks a row without scrolling the list", async () => 
     const row = document.querySelector<HTMLElement>('#v2-repo-branch-list [data-index="2"]');
     assert.ok(row, "no third row");
     scrolled.length = 0;
+    // A list that scrolls under a still pointer fires mouseover; it must not move the mark.
     await React.act(async () =>
       row.dispatchEvent(new dom.window.MouseEvent("mouseover", { bubbles: true })),
+    );
+    assert.equal(marked(), "main");
+    await React.act(async () =>
+      row.dispatchEvent(new dom.window.MouseEvent("pointermove", { bubbles: true })),
     );
     assert.equal(marked(), "release");
     assert.deepEqual(scrolled, [], "a hover scrolled the list");
