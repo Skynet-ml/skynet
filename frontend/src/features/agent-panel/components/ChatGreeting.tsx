@@ -1,6 +1,7 @@
 "use client";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { canMorphPhrase, MorphPhrase } from "@/shared/ui/morph-phrase";
 
 /** Return the first word of a display name, or "" when there is no usable name. */
 function firstName(name: string | null | undefined): string {
@@ -10,7 +11,8 @@ function firstName(name: string | null | undefined): string {
 }
 
 /**
- * The empty chat's greeting: a welcome line, centered in the empty thread.
+ * The empty chat's greeting: a welcome line, and the question below it, centered in the empty thread.
+ * The question uses the morphing wordmark letters when they can draw it (English), else plain text.
  *
  * Args:
  *   name: The session's display name.
@@ -20,6 +22,7 @@ export function ChatGreeting({ name }: { name: string | null | undefined }) {
   const text = who
     ? formatMsg("agent.greeting.welcome_name", { name: who })
     : msg("agent.greeting.welcome");
+  const question = msg("agent.greeting.next");
   return (
     // The thread's space-y gap would push this full-height block 20px past the scroller
     // (a hidden live region follows it), so an empty chat could scroll; mb-0 cancels it.
@@ -30,6 +33,16 @@ export function ChatGreeting({ name }: { name: string | null | undefined }) {
       >
         {text}
       </p>
+      {canMorphPhrase(question) ? (
+        <MorphPhrase text={question} height={30} className="mt-4 text-foreground" />
+      ) : (
+        <p
+          className="mt-3 text-balance text-center [font-family:var(--font-display)] [font-optical-sizing:auto] text-[clamp(1.5rem,3.2vw,2.25rem)] font-medium leading-tight tracking-tight text-muted-foreground"
+          dir="auto"
+        >
+          {question}
+        </p>
+      )}
     </div>
   );
 }
