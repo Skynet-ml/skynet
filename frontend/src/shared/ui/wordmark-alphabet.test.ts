@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { ALPHABET, KERNING, LETTERS, VARIANT_NAMES, canMorphPhrase, layoutPhrase } from "./wordmark-alphabet.ts";
 
-const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../../..");
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const catalogs = path.join(repo, "i18n/locales/ui");
 
 /** Read one key from a UI catalog, or undefined when the catalog has no value of its own. */
