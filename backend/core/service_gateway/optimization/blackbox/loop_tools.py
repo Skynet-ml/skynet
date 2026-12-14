@@ -30,7 +30,6 @@ from ....models.blackbox import (
     BLACKBOX_ENGINE_BEST_OF_N,
     BLACKBOX_ENGINE_GEPA,
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
-    BLACKBOX_HARNESS_ANTIGRAVITY_CLI,
     BLACKBOX_HARNESS_CUSTOM,
     BlackboxProposer,
 )
@@ -407,8 +406,10 @@ class FileProposer:
         self._lab = lab
         harness = options.proposer.harness
         effort = options.reasoning_effort
-        # A subscription harness calls the vendor with the box's login copy, so it needs no model route (SKY-1217).
-        subscription = harness == BLACKBOX_HARNESS_ANTIGRAVITY_CLI
+        # A subscription proposer calls the vendor with the box's login copy, so it needs no model route (SKY-1217,
+        # SKY-1218). Codex runs with a route or a subscription, so the proposer's subscription decides, not the harness.
+        subscription_cli = options.proposer.subscription_cli
+        subscription = subscription_cli is not None
         self._exports = [
             f"export {ENV_MODEL}={shlex.quote(str(options.model or ''))}",
             f'export {ENV_HARNESS_DIR}="$PWD/{lab}/{_HARNESS_DIR}"',
@@ -430,7 +431,7 @@ class FileProposer:
                     " Start a new run."
                 )
             try:
-                self._entry = harness_entry(spec, str(options.model or ""), options.gateway, effort)
+                self._entry = harness_entry(spec, str(options.model or ""), options.gateway, effort, subscription_cli)
             except ValueError as error:
                 raise ServiceError(str(error)) from error
             self._name = f"{harness} proposer harness"
@@ -445,7 +446,7 @@ class FileProposer:
         )
         # The scoped route key goes in the box's environment, not in the script: the step log keeps the script.
         # The model goes there too, so the box's model proxy sees it and refuses a request for another model.
-        # A subscription box gets no key at all (SKY-1217).
+        # A subscription box gets no key at all (SKY-1217, SKY-1218).
         protected = options.budget_route is not None and options.gateway.api_key and not subscription
         self._env = {ENV_API_KEY: options.gateway.api_key, ENV_MODEL: str(options.model or "")} if protected else None
         self._roots: list[str] | None = None
