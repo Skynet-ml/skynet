@@ -4,14 +4,17 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
+import Module, { createRequire, registerHooks } from "node:module";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { setClientLocale } from "@/shared/lib/runtime-locale";
 import type { SandboxProviders } from "@/shared/lib/sandbox-provider";
+import type { OptimizerChoice } from "@/shared/types/unified-run";
 import { TooltipProvider } from "@/shared/ui/primitives/tooltip";
+import { initialWizardV2State } from "../../lib/wizard-v2";
 
 registerHooks({
   load: (url, context, next) =>
@@ -19,9 +22,19 @@ registerHooks({
       ? { format: "module", source: "", shortCircuit: true }
       : next(url, context),
 });
+// The section reads the wizard through its context hook. jiti shares Node's module cache, so a cache entry
+// for the hook's file hands the section a plain state without the whole wizard provider.
+const wizardHook = fileURLToPath(new URL("../../hooks/use-unified-wizard.tsx", import.meta.url));
+const fakeHook = new Module(wizardHook);
+fakeHook.filename = wizardHook;
+fakeHook.loaded = true;
+fakeHook.exports = {
+  useWizardV2Shell: () => (globalThis as { __modelsWizard?: unknown }).__modelsWizard,
+};
+createRequire(import.meta.url).cache[wizardHook] = fakeHook;
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
-const { SandboxProviderField, harnessPick } = await import("./ModelsSection");
+const { ModelsSection, SandboxProviderField, harnessPick } = await import("./ModelsSection");
 
 function render(sandboxProviders: SandboxProviders): string {
   setClientLocale("en");
@@ -79,5 +92,47 @@ void describe("harnessPick", () => {
       defaultItem: true,
     });
     assert.deepEqual(harnessPick({}, command, "auto"), { value: "", defaultItem: true });
+  });
+});
+
+function renderSection(choice: OptimizerChoice): string {
+  setClientLocale("en");
+  (globalThis as { __modelsWizard?: unknown }).__modelsWizard = {
+    state: initialWizardV2State("guided"),
+    patchOptimizer: () => {},
+    guided: false,
+    runSource: "local",
+    sandboxProviders: { status: "ready", catalog: null },
+    proposerCommand: null,
+  };
+  return renderToStaticMarkup(
+    <TooltipProvider>
+      <ModelsSection choice={choice} />
+    </TooltipProvider>,
+  );
+}
+
+void describe("ModelsSection", () => {
+  void it("shows the coding agent settings open, with no toggle, at every level (SKY-1205)", () => {
+    const html = renderSection("gepa");
+    // The UI catalog does not load under jiti, so its strings render as their keys.
+    assert.match(
+      html,
+      /<h4 id="v2-proposer-title"[^>]*>submit\.v2\.optimizer\.proposer\.title<\/h4>/,
+    );
+    assert.match(html, /id="v2-proposer-harness"/);
+    // The harness picker is a combobox with its own aria-expanded; no other control folds the section.
+    assert.doesNotMatch(html, /<button(?![^>]*role="combobox")[^>]*aria-expanded/);
+    assert.doesNotMatch(html, /\binert\b/);
+  });
+
+  void it("does not call the task model optional (SKY-1205)", () => {
+    const html = renderSection("gepa");
+    const taskRow = html.slice(
+      html.indexOf('id="v2-task-model"'),
+      html.indexOf('id="v2-reflection-model"'),
+    );
+    assert.match(taskRow, /submit\.v2\.optimizer\.models\.task\.label/);
+    assert.doesNotMatch(taskRow, /optional/i);
   });
 });

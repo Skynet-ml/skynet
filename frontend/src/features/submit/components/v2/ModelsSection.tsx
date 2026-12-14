@@ -62,7 +62,6 @@ import {
   takesExtraModels,
 } from "../../lib/shinka-settings";
 import { fileProposerCommand } from "../../lib/wizard-v2";
-import { Disclosure } from "../Disclosure";
 import { ModelConfigModal } from "../ModelConfigModal";
 import { ModelRoleRow } from "../blackbox/ModelRoleRow";
 import { ShinkaSettingsPanel } from "../blackbox/ShinkaSettingsPanel";
@@ -150,14 +149,6 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
         { ...proposer, harness: proposer.harness ?? DEFAULT_PROPOSER.harness },
         nativeProposer,
       );
-  // An unset harness still sends none, so the server default runs: Pi from SKY-1090 on.
-  const showsDefaultAgent = showsDefaultHarness(proposer, proposerCommand);
-  const defaultAgent = (logoSize: number) => (
-    <>
-      <HarnessLogo harness={DEFAULT_PROPOSER.harness} size={logoSize} />
-      <span>{harnessLabel(DEFAULT_PROPOSER.harness)}</span>
-    </>
-  );
   const picker = harnessPick(proposer, proposerCommand, choice);
   const fitHarness = (config: ModelConfig) =>
     limitingHarness ? keepHarnessEffort(config, limitingHarness) : config;
@@ -324,9 +315,9 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
 
       {nativeProposer && (
         <section aria-labelledby="v2-proposer-title" className="space-y-2">
-          <h5 id="v2-proposer-title" className="text-sm font-medium">
+          <h4 id="v2-proposer-title" className="text-sm font-medium">
             {t("submit.v2.optimizer.proposer.title")}
-          </h5>
+          </h4>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field
               label={t("submit.v2.optimizer.proposer.harness")}

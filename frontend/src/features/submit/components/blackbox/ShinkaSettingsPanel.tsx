@@ -33,8 +33,8 @@ const PARENT_SELECTIONS: ReadonlyArray<{
   { value: "beam_search", icon: <Funnel className="size-3.5" aria-hidden="true" /> },
 ];
 
-// One column track for every group, so the steppers line up down the whole
-// panel; groups with one or three fields no longer leave half a row empty.
+// One shared column track, so the steppers line up across groups and a group
+// with an odd field count leaves no half row.
 const FIELDS = "grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] items-end gap-x-4 gap-y-3";
 
 function Group({

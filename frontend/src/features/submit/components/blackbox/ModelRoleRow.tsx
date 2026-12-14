@@ -4,14 +4,13 @@ import type { ReactNode } from "react";
 import { HelpTip } from "@/shared/ui/help-tip";
 
 /**
- * One model role as the wizard explains it: "Role · binding" as a label above
- * the picker, with what the role does in the label's tooltip, and the chip or
+ * One model role as the wizard explains it: the role as a label above the
+ * picker, with what the role does in the label's tooltip, and the chip or
  * the actions that change it below. The chip names the model.
  */
 export function ModelRoleRow({
   id,
   role,
-  binding,
   description,
   tip,
   actions,
@@ -19,7 +18,6 @@ export function ModelRoleRow({
 }: {
   id?: string;
   role?: ReactNode;
-  binding?: ReactNode;
   description?: string;
   tip?: string;
   actions?: ReactNode;
@@ -33,17 +31,9 @@ export function ModelRoleRow({
       tabIndex={-1}
       className="space-y-2 rounded-lg outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
     >
-      {(role || binding) && (
+      {role && (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
           <span className="font-medium">{roleNode}</span>
-          {binding ? (
-            <>
-              <span className="text-muted-foreground/60" aria-hidden="true">
-                ·
-              </span>
-              <span className="text-xs text-muted-foreground">{binding}</span>
-            </>
-          ) : null}
         </div>
       )}
       {children}

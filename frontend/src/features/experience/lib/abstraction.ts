@@ -28,7 +28,6 @@ export function normalizeLevel(value: unknown): ExperienceLevel {
 export type Surface =
   // Submission wizard
   | "wizard.split"
-  | "wizard.optimizer_settings"
   | "wizard.model_params"
   | "wizard.shinka_settings"
   // Run page tabs
@@ -46,7 +45,6 @@ export type Surface =
 /** Surfaces Guided takes off screen. Standard and Expert show everything. */
 const HIDDEN_IN_GUIDED: ReadonlySet<Surface> = new Set<Surface>([
   "wizard.split",
-  "wizard.optimizer_settings",
   "wizard.model_params",
   "wizard.shinka_settings",
   "run.tab.data",
@@ -60,7 +58,6 @@ const HIDDEN_IN_GUIDED: ReadonlySet<Surface> = new Set<Surface>([
 
 /** Disclosures (and defaults) Expert starts open; Standard starts them closed. */
 const OPEN_IN_EXPERT: ReadonlySet<Surface> = new Set<Surface>([
-  "wizard.optimizer_settings",
   "wizard.model_params",
   "wizard.shinka_settings",
   "logs.verbose",
