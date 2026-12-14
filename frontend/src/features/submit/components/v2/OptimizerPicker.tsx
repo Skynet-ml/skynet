@@ -17,7 +17,6 @@ import {
 } from "../../lib/optimizer-options";
 import { optimizerSources } from "../../lib/optimizer-sources";
 import { EngineCard } from "../blackbox/EngineCard";
-import { StepCard } from "../blackbox/shared";
 import { v2Msg } from "./ArtifactConfirmCard";
 import { OptimizerSourceLinks } from "./OptimizerSourceLinks";
 
@@ -97,7 +96,7 @@ export function OptimizerPicker({
   };
 
   return (
-    <StepCard title={t("submit.v2.optimizer.picker.title")} description={t("submit.v2.optimizer.picker.desc")}>
+    <div className="relative space-y-5">
       <div id="v2-optimizers" tabIndex={-1} className="space-y-2 outline-none">
         <Label>{t("submit.v2.optimizer.picker.label")}</Label>
         <div
@@ -176,6 +175,6 @@ export function OptimizerPicker({
           </span>
         </p>
       )}
-    </StepCard>
+    </div>
   );
 }

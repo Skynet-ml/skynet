@@ -45,11 +45,11 @@ Lisez [Jeux de données et répartitions](/docs/concepts/datasets) pour les règ
 
 ## 4. Optimiseur
 
-La troisième étape est **Optimiseur** (« Optimiseur, modèles et budget »).
+La troisième étape est **Optimiseur** (« Comment doit-il s'améliorer ? »).
 
 - Laissez l'optimiseur sur **Auto**.
 - Sélectionnez un **Modèle de réflexion**. L'optimiseur l'utilise pour écrire les nouvelles versions. Ce modèle est obligatoire.
-- Sous **Budget**, laissez **Exécutions du scoreur max.** vide. Le budget total arrête alors l'exécution.
+- Sous **Combien peut-il dépenser ?**, laissez **Exécutions du scoreur max.** vide. Le budget total arrête alors l'exécution.
 
 Lisez [Moteurs](/docs/concepts/engines) pour choisir un moteur précis.
 

@@ -6,13 +6,14 @@ import { useSettingsModal } from "@/features/settings";
 import { Warning } from "@/shared/ui/icons";
 
 import { useWizardV2 } from "../../hooks/use-unified-wizard";
-import { optimizerHeaderKey, stepPages } from "../../lib/wizard-pages";
+import { optimizerTitleKey, stepPages } from "../../lib/wizard-pages";
 import { optimizerModelsReady } from "../../lib/wizard-v2";
 import { AgentFieldLock } from "./AgentFieldLock";
 import { v2Msg } from "./ArtifactConfirmCard";
 import { BudgetSection } from "./BudgetSection";
 import { ModelsSection } from "./ModelsSection";
 import { OptimizerPicker } from "./OptimizerPicker";
+import { StepFrame } from "./StepFrame";
 import { WizardScreen } from "./WizardScreen";
 
 // The wizard fields the setup agent writes on each section.
@@ -43,29 +44,8 @@ export function OptimizerStep({ page }: { page: number }) {
   if (!askModels && mode && !optimizerModelsReady(state)) setAskModels(true);
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-y-auto rounded-2xl border border-border/50 bg-card/80 backdrop-blur-xl">
-      <div className="flex min-h-0 flex-1 flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6">
-        <header className="flex shrink-0 flex-col gap-1">
-          <h3 className="text-base font-semibold text-foreground">
-            {t("submit.v2.optimizer.title")}
-          </h3>
-          <p className="text-sm text-muted-foreground">
-            {t(optimizerHeaderKey(shown))}
-            {shown === "plan" && (
-              <>
-                {" "}
-                <button
-                  type="button"
-                  onClick={() => openTo("wizard")}
-                  className="rounded-sm font-medium text-foreground underline decoration-border underline-offset-2 hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
-                >
-                  {t("submit.v2.optimizer.plan.settings")}
-                </button>
-              </>
-            )}
-          </p>
-        </header>
-
+    <StepFrame title={t(optimizerTitleKey(shown))}>
+      <div className="flex flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6">
         {mode ? (
           <>
             {pages.includes("plan") ? (
@@ -75,9 +55,16 @@ export function OptimizerStep({ page }: { page: number }) {
                 </AgentFieldLock>
                 {askModels && (
                   <AgentFieldLock fields={MODEL_FIELDS}>
-                    <ModelsSection choice={choice} />
+                    <ModelsSection choice={choice} titled />
                   </AgentFieldLock>
                 )}
+                <button
+                  type="button"
+                  onClick={() => openTo("wizard")}
+                  className="self-start rounded-sm text-sm font-medium text-muted-foreground underline decoration-border underline-offset-2 hover:text-foreground hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+                >
+                  {t("submit.v2.optimizer.plan.settings")}
+                </button>
               </WizardScreen>
             ) : (
               <>
@@ -106,6 +93,6 @@ export function OptimizerStep({ page }: { page: number }) {
           </p>
         )}
       </div>
-    </div>
+    </StepFrame>
   );
 }

@@ -34,8 +34,6 @@ Object.assign(globalThis, {
   HTMLInputElement: dom.window.HTMLInputElement,
   Element: dom.window.Element,
   Node: dom.window.Node,
-  // The commit select renders its closed list into a fragment.
-  DocumentFragment: dom.window.DocumentFragment,
   Event: dom.window.Event,
   MouseEvent: dom.window.MouseEvent,
   CustomEvent: dom.window.CustomEvent,
@@ -61,6 +59,8 @@ const matchMedia = () => ({
 });
 Object.assign(globalThis, { matchMedia });
 Object.assign(dom.window, { matchMedia });
+// The pickers scroll the marked row into view; jsdom has no layout to scroll.
+dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
   buildActiveCatalog("en");
 
@@ -76,6 +76,14 @@ globalThis.fetch = (async (input: RequestInfo | URL) =>
 const { createRoot } = await import("react-dom/client");
 const { RepoTargetCard, unlinkedRepoHost } = await import("./RepoTargetCard");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+const { SettingsModalProvider, useSettingsModal } = await import("@/features/settings");
+
+// The latest Settings modal state, so a test can see what the card asked it to open.
+let settings: ReturnType<typeof useSettingsModal> | null = null;
+function SettingsProbe() {
+  settings = useSettingsModal();
+  return null;
+}
 
 after(() => dom.window.close());
 
@@ -117,16 +125,19 @@ async function mount(
   await React.act(async () => {
     root.render(
       // The app mounts this provider once at the root; the secrets header needs it.
-      <TooltipProvider>
-        <RepoTargetCard
-          repo={draft}
-          onChange={onChange}
-          issue={issue}
-          guided={false}
-          seed={{ objective, scorerCode: "", cases: [] }}
-          localFolders={localFolders}
-        />
-      </TooltipProvider>,
+      <SettingsModalProvider>
+        <SettingsProbe />
+        <TooltipProvider>
+          <RepoTargetCard
+            repo={draft}
+            onChange={onChange}
+            issue={issue}
+            guided={false}
+            seed={{ objective, scorerCode: "", cases: [] }}
+            localFolders={localFolders}
+          />
+        </TooltipProvider>
+      </SettingsModalProvider>,
     );
   });
   const unmount = async () => {
@@ -157,6 +168,389 @@ void test("a typed branch reaches the draft only on blur, and only when it chang
   } finally {
     await unmount();
   }
+});
+
+void test("the commit picker filters its list by the search text", async () => {
+  const shaA = "a".repeat(40);
+  const shaB = "b".repeat(40);
+  const plain = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).includes("/commits?")
+      ? new Response(
+          JSON.stringify({
+            commits: [
+              { sha: shaA, title: "Fix the parser", date: null },
+              { sha: shaB, title: "Add the scorer", date: null },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        )
+      : plain(input)) as typeof fetch;
+  const sent: RepoDraft[] = [];
+  const { container, unmount } = await mount(repo, (next) => sent.push(next));
+  try {
+    const trigger = container.querySelector<HTMLButtonElement>("#v2-repo-commit");
+    assert.ok(trigger, "no picker #v2-repo-commit");
+    await React.act(async () => trigger.click());
+    const search = document.querySelector<HTMLInputElement>(
+      '[aria-controls="v2-repo-commit-list"]',
+    );
+    assert.ok(search, "the picker has no search box");
+    const rows = () =>
+      [...document.querySelectorAll('#v2-repo-commit-list [role="option"]')].map(
+        (o) => o.textContent,
+      );
+    assert.equal(rows().length, 3);
+    await React.act(async () => type(search, "scorer"));
+    assert.deepEqual(rows(), ["bbbbbbbAdd the scorer"]);
+    await React.act(async () => type(search, "zzz"));
+    assert.deepEqual(rows(), []);
+    // A listbox holds only options: the empty result is a status after it.
+    assert.equal(document.querySelector("#v2-repo-commit-list")?.textContent, "");
+    assert.match(
+      document.querySelector('#v2-repo-commit-list + [role="status"]')?.textContent ?? "",
+      /No match/,
+    );
+    // A commit row reads left to right in the RTL list too, as the trigger does.
+    await React.act(async () => type(search, ""));
+    const row = document.querySelector('#v2-repo-commit-list [data-index="1"] [dir="ltr"]');
+    assert.ok(row, "a commit row sets no direction");
+    await React.act(async () => type(search, "aaaaaaa"));
+    await React.act(async () =>
+      search.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      ),
+    );
+    assert.deepEqual(sent, [{ ...repo, commit: shaA }]);
+  } finally {
+    await unmount();
+    globalThis.fetch = plain;
+  }
+});
+
+void test("arrow keys move through the branch picker, and Enter picks the marked row", async () => {
+  const plain = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).includes("/branches?")
+      ? new Response(
+          JSON.stringify({ default_branch: "main", branches: ["main", "dev", "release"] }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        )
+      : plain(input)) as typeof fetch;
+  const sent: RepoDraft[] = [];
+  const { container, unmount } = await mount(repo, (next) => sent.push(next));
+  try {
+    const trigger = container.querySelector<HTMLButtonElement>("#v2-repo-branch");
+    assert.ok(trigger, "no picker #v2-repo-branch");
+    const key = (input: HTMLInputElement, name: string) =>
+      input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: name, bubbles: true }));
+    const marked = () => document.querySelector("#v2-repo-branch-list .bg-accent")?.textContent;
+
+    await React.act(async () => trigger.click());
+    let search = document.querySelector<HTMLInputElement>('[aria-controls="v2-repo-branch-list"]');
+    assert.ok(search, "the picker has no search box");
+    assert.equal(marked(), "main");
+    await React.act(async () => key(search!, "ArrowDown"));
+    await React.act(async () => key(search!, "ArrowDown"));
+    assert.equal(marked(), "release");
+    await React.act(async () => key(search!, "ArrowUp"));
+    assert.equal(marked(), "dev");
+    assert.equal(search.getAttribute("aria-activedescendant"), "v2-repo-branch-opt-1");
+    // The Enter that confirms IME input picks nothing.
+    await React.act(async () =>
+      search!.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }),
+      ),
+    );
+    assert.deepEqual(sent, []);
+    // Safari sends that Enter with isComposing false and keyCode 229.
+    await React.act(async () =>
+      search!.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true }),
+      ),
+    );
+    assert.deepEqual(sent, []);
+    await React.act(async () => key(search!, "Enter"));
+    assert.deepEqual(sent, [{ ...repo, branch: "dev", commit: "" }]);
+
+    // ArrowDown then Enter picks the second row.
+    sent.length = 0;
+    await React.act(async () => trigger.click());
+    search = document.querySelector<HTMLInputElement>('[aria-controls="v2-repo-branch-list"]');
+    assert.ok(search, "the picker did not open again");
+    await React.act(async () => key(search!, "ArrowDown"));
+    await React.act(async () => key(search!, "Enter"));
+    assert.deepEqual(sent, [{ ...repo, branch: "dev", commit: "" }]);
+  } finally {
+    await unmount();
+    globalThis.fetch = plain;
+  }
+});
+
+void test("opening the branch picker scrolls the marked row into view", async () => {
+  const plain = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).includes("/branches?")
+      ? new Response(JSON.stringify({ default_branch: "main", branches: ["main", "dev"] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      : plain(input)) as typeof fetch;
+  const scroll = dom.window.HTMLElement.prototype.scrollIntoView;
+  const scrolled: Array<string | null> = [];
+  dom.window.HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+    scrolled.push(this.textContent);
+  };
+  const { container, unmount } = await mount(repo);
+  try {
+    const trigger = container.querySelector<HTMLButtonElement>("#v2-repo-branch");
+    assert.ok(trigger, "no picker #v2-repo-branch");
+    await React.act(async () => trigger.click());
+    assert.ok(scrolled.includes("main"), "the marked row did not scroll into view");
+  } finally {
+    await unmount();
+    dom.window.HTMLElement.prototype.scrollIntoView = scroll;
+    globalThis.fetch = plain;
+  }
+});
+
+void test("the closed branch picker opens on the arrow keys, and Home and End mark the ends", async () => {
+  const plain = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).includes("/branches?")
+      ? new Response(
+          JSON.stringify({ default_branch: "main", branches: ["main", "dev", "release"] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        )
+      : plain(input)) as typeof fetch;
+  const sent: RepoDraft[] = [];
+  const { container, unmount } = await mount(repo, (next) => sent.push(next));
+  try {
+    const trigger = container.querySelector<HTMLButtonElement>("#v2-repo-branch");
+    assert.ok(trigger, "no picker #v2-repo-branch");
+    const key = (target: HTMLElement, name: string) =>
+      target.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: name, bubbles: true }));
+    const search = () =>
+      document.querySelector<HTMLInputElement>('[aria-controls="v2-repo-branch-list"]');
+    const marked = () => document.querySelector("#v2-repo-branch-list .bg-accent")?.textContent;
+
+    await React.act(async () => key(trigger, "ArrowDown"));
+    assert.ok(search(), "ArrowDown did not open the picker");
+    await React.act(async () => key(search()!, "End"));
+    assert.equal(marked(), "release");
+    await React.act(async () => key(search()!, "Home"));
+    assert.equal(marked(), "main");
+    await React.act(async () => key(search()!, "End"));
+    await React.act(async () => key(search()!, "Enter"));
+    assert.deepEqual(sent, [{ ...repo, branch: "release", commit: "" }]);
+    assert.equal(search(), null, "Enter did not close the picker");
+
+    await React.act(async () => key(trigger, "ArrowUp"));
+    assert.ok(search(), "ArrowUp did not open the picker");
+    await React.act(async () => key(search()!, "Escape"));
+    assert.equal(search(), null, "Escape did not close the picker");
+    await React.act(async () => key(trigger, "ArrowDown"));
+    await React.act(async () => key(search()!, "Tab"));
+    // A boolean check: a failed equal on a jsdom node prints its tree and does not finish.
+    assert.ok(!search(), "Tab did not close the picker");
+
+    // A typed letter opens the picker and searches for it, as a select jumps to it.
+    await React.act(async () => key(trigger, "d"));
+    assert.equal(search()?.value, "d");
+    assert.equal(marked(), "dev");
+
+    // A letter with no match: the status fills one frame after the popup opens, or a
+    // screen reader would not announce it.
+    await React.act(async () => key(search()!, "Escape"));
+    const frames: FrameRequestCallback[] = [];
+    const raf = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = (cb) => frames.push(cb);
+    try {
+      await React.act(async () => key(trigger, "z"));
+    } finally {
+      globalThis.requestAnimationFrame = raf;
+    }
+    const status = () =>
+      document.querySelector('#v2-repo-branch-list + [role="status"]')?.textContent;
+    assert.equal(status(), "");
+    await React.act(async () => frames.forEach((cb) => cb(0)));
+    assert.match(status() ?? "", /No match/);
+  } finally {
+    await unmount();
+    globalThis.fetch = plain;
+  }
+});
+
+void test("a pointer hover marks a row without scrolling the list", async () => {
+  const plain = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).includes("/branches?")
+      ? new Response(
+          JSON.stringify({ default_branch: "main", branches: ["main", "dev", "release"] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        )
+      : plain(input)) as typeof fetch;
+  const scroll = dom.window.HTMLElement.prototype.scrollIntoView;
+  const scrolled: Array<string | null> = [];
+  dom.window.HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+    scrolled.push(this.textContent);
+  };
+  const { container, unmount } = await mount(repo);
+  try {
+    const trigger = container.querySelector<HTMLButtonElement>("#v2-repo-branch");
+    assert.ok(trigger, "no picker #v2-repo-branch");
+    await React.act(async () => trigger.click());
+    const marked = () => document.querySelector("#v2-repo-branch-list .bg-accent")?.textContent;
+    const row = document.querySelector<HTMLElement>('#v2-repo-branch-list [data-index="2"]');
+    assert.ok(row, "no third row");
+    scrolled.length = 0;
+    // A list that scrolls under a still pointer fires mouseover; it must not move the mark.
+    await React.act(async () =>
+      row.dispatchEvent(new dom.window.MouseEvent("mouseover", { bubbles: true })),
+    );
+    assert.equal(marked(), "main");
+    await React.act(async () =>
+      row.dispatchEvent(new dom.window.MouseEvent("pointermove", { bubbles: true })),
+    );
+    assert.equal(marked(), "release");
+    assert.deepEqual(scrolled, [], "a hover scrolled the list");
+    // The keys still scroll after a hover.
+    const search = document.querySelector<HTMLInputElement>(
+      '[aria-controls="v2-repo-branch-list"]',
+    );
+    await React.act(async () =>
+      search!.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }),
+      ),
+    );
+    assert.deepEqual(scrolled, ["dev"]);
+    // A new filter keeps row 0 marked; the list still scrolls back to it.
+    await React.act(async () =>
+      search!.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Home", bubbles: true }),
+      ),
+    );
+    scrolled.length = 0;
+    await React.act(async () => type(search!, "e"));
+    assert.deepEqual(scrolled, ["dev"]);
+  } finally {
+    await unmount();
+    dom.window.HTMLElement.prototype.scrollIntoView = scroll;
+    globalThis.fetch = plain;
+  }
+});
+
+void test("picking the current branch again keeps the chosen commit", async () => {
+  const plain = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).includes("/branches?")
+      ? new Response(JSON.stringify({ default_branch: "main", branches: ["main", "dev"] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      : plain(input)) as typeof fetch;
+  const sent: RepoDraft[] = [];
+  const { container, unmount } = await mount(
+    { ...repo, branch: "main", commit: "abc1234" },
+    (next) => sent.push(next),
+  );
+  try {
+    const trigger = container.querySelector<HTMLButtonElement>("#v2-repo-branch");
+    assert.ok(trigger, "no picker #v2-repo-branch");
+    await React.act(async () => trigger.click());
+    const search = document.querySelector<HTMLInputElement>(
+      '[aria-controls="v2-repo-branch-list"]',
+    );
+    assert.ok(search, "the picker has no search box");
+    await React.act(async () =>
+      search.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      ),
+    );
+    assert.deepEqual(sent, []);
+  } finally {
+    await unmount();
+    globalThis.fetch = plain;
+  }
+});
+
+void test("the branch picker's popup and list carry the field label as their name", async () => {
+  const plain = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) =>
+    String(input).includes("/branches?")
+      ? new Response(JSON.stringify({ default_branch: "main", branches: ["main"] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      : plain(input)) as typeof fetch;
+  const { container, unmount } = await mount(repo);
+  try {
+    const trigger = container.querySelector<HTMLButtonElement>("#v2-repo-branch");
+    assert.ok(trigger, "no picker #v2-repo-branch");
+    assert.equal(trigger.getAttribute("aria-haspopup"), "dialog");
+    // The name reads the label, then the chosen value on the button.
+    assert.equal(trigger.getAttribute("aria-labelledby"), "v2-repo-branch-label v2-repo-branch");
+    assert.ok(container.querySelector("#v2-repo-branch-label"), "no field label id");
+    await React.act(async () => trigger.click());
+    assert.equal(
+      document.querySelector('[role="dialog"]')?.getAttribute("aria-labelledby"),
+      "v2-repo-branch-label",
+    );
+    assert.equal(
+      document.querySelector("#v2-repo-branch-list")?.getAttribute("aria-labelledby"),
+      "v2-repo-branch-label",
+    );
+  } finally {
+    await unmount();
+    globalThis.fetch = plain;
+  }
+});
+
+void test("the secrets field waits for a repository, unless the draft already holds secrets", async () => {
+  const secretsToggle = (root: HTMLElement) =>
+    root.querySelector('button[aria-controls="v2-repo-secrets-panel"]');
+  const secret = { name: "API_KEY", value: "", allowedHosts: "" };
+  const cases: Array<[string, RepoDraft, boolean]> = [
+    ["no repository and no secrets", { ...repo, repository: "" }, false],
+    ["a picked repository", repo, true],
+    [
+      "no repository but secrets in the draft",
+      { ...repo, repository: "", secrets: [secret] },
+      true,
+    ],
+  ];
+  for (const [name, draft, shows] of cases) {
+    const { container, unmount } = await mount(draft);
+    try {
+      assert.equal(Boolean(secretsToggle(container)), shows, name);
+    } finally {
+      await unmount();
+    }
+  }
+  // The folder card: the field waits for a picked folder in the same way.
+  const folderCases: Array<[string, RepoDraft, boolean]> = [
+    ["no folder and no secrets", { ...repo, repository: "", localPath: "" }, false],
+    ["a picked folder", { ...repo, repository: "", localPath: "/Users/me/app" }, true],
+    [
+      "no folder but secrets in the draft",
+      { ...repo, repository: "", localPath: "", secrets: [secret] },
+      true,
+    ],
+  ];
+  await asDesktop({ pickFolder: async () => null }, true, async () => {
+    for (const [name, draft, shows] of folderCases) {
+      const { container, unmount } = await mount(draft, () => {}, "", true);
+      try {
+        assert.ok(container.querySelector("#v2-repo-folder-path"), `${name}: no folder card`);
+        assert.equal(Boolean(secretsToggle(container)), shows, name);
+      } finally {
+        await unmount();
+      }
+    }
+  });
 });
 
 void test("branch and commit wait until a repository is picked", async () => {
@@ -426,21 +820,87 @@ async function asDesktop(bridge: Bridge | undefined, localMode: boolean, body: (
 function Controlled({ start, sent }: { start: RepoDraft; sent: RepoDraft[] }) {
   const [draft, setDraft] = React.useState(start);
   return (
-    <TooltipProvider>
-      <RepoTargetCard
-        repo={draft}
-        onChange={(next) => {
-          sent.push(next);
-          setDraft(next);
-        }}
-        issue={null}
-        guided={false}
-        seed={{ objective: "", scorerCode: "", cases: [] }}
-        localFolders
-      />
-    </TooltipProvider>
+    <SettingsModalProvider>
+      <SettingsProbe />
+      <TooltipProvider>
+        <RepoTargetCard
+          repo={draft}
+          onChange={(next) => {
+            sent.push(next);
+            setDraft(next);
+          }}
+          issue={null}
+          guided={false}
+          seed={{ objective: "", scorerCode: "", cases: [] }}
+          localFolders
+        />
+      </TooltipProvider>
+    </SettingsModalProvider>
   );
 }
+
+void test("removing a restored draft's last secret keeps the field", async () => {
+  const secret = { name: "API_KEY", value: "", allowedHosts: "" };
+  const sent: RepoDraft[] = [];
+  const { container, unmount } = await mountControlled(
+    { ...repo, repository: "", secrets: [secret] },
+    sent,
+  );
+  try {
+    const remove = container.querySelector<HTMLButtonElement>('button[aria-label="Remove secret"]');
+    assert.ok(remove, "no remove button");
+    await React.act(async () => remove.click());
+    assert.deepEqual(sent.at(-1)?.secrets, []);
+    assert.ok(
+      container.querySelector('button[aria-controls="v2-repo-secrets-panel"]'),
+      "the field unmounted",
+    );
+  } finally {
+    await unmount();
+  }
+});
+
+void test("only a draft's secrets with no repository keep the field, until a repository is picked", async () => {
+  const secret = { name: "API_KEY", value: "", allowedHosts: "" };
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const render = (draft: RepoDraft) =>
+    React.act(async () =>
+      root.render(
+        <SettingsModalProvider>
+          <TooltipProvider>
+            <RepoTargetCard
+              repo={draft}
+              onChange={() => {}}
+              issue={null}
+              guided={false}
+              seed={{ objective: "", scorerCode: "", cases: [] }}
+              localFolders={false}
+            />
+          </TooltipProvider>
+        </SettingsModalProvider>,
+      ),
+    );
+  const field = () => container.querySelector('button[aria-controls="v2-repo-secrets-panel"]');
+  try {
+    // A secret added with a repository picked does not keep the field.
+    await render({ ...repo, secrets: [secret] });
+    await render({ ...repo, secrets: [] });
+    await render({ ...repo, repository: "", secrets: [] });
+    assert.ok(!field(), "an added secret kept the field");
+    // A draft's secrets with no repository keep it until a repository is picked.
+    await render({ ...repo, repository: "", secrets: [secret] });
+    await render({ ...repo, repository: "", secrets: [] });
+    assert.ok(field(), "the field went with the draft's last secret");
+    await render({ ...repo, secrets: [] });
+    await render({ ...repo, repository: "", secrets: [] });
+    assert.ok(!field(), "the field stayed after a repository was picked");
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
 
 async function mountControlled(start: RepoDraft, sent: RepoDraft[]) {
   const container = document.createElement("div");
@@ -791,11 +1251,9 @@ void test("the folder card lists .env clashes and a pick goes into the draft (SK
   });
 });
 
-void test("the Mac app copies the hosted GitHub link, and helps the user link it first", async () => {
+void test("the Mac app copies the hosted GitHub link, and opens Settings on it when there is none", async () => {
   const linkedFetch = globalThis.fetch;
-  const openWindow = dom.window.open;
   const calls: string[] = [];
-  const opened: string[] = [];
   let hostedLinked = false;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -820,16 +1278,6 @@ void test("the Mac app copies the hosted GitHub link, and helps the user link it
       headers: { "Content-Type": "application/json" },
     });
   }) as typeof fetch;
-  dom.window.open = ((url: string) => {
-    opened.push(url);
-    return null;
-  }) as typeof dom.window.open;
-  const info = toast.info;
-  const infos: string[] = [];
-  toast.info = ((text: unknown) => {
-    infos.push(String(text));
-    return "";
-  }) as typeof toast.info;
   const empty: RepoDraft = { ...repo, provider: undefined, repository: "" };
   const { container, unmount } = await mount(empty);
   try {
@@ -840,42 +1288,24 @@ void test("the Mac app copies the hosted GitHub link, and helps the user link it
     await React.act(async () => hosts[0]!.click());
     assert.ok(calls.some((url) => url.endsWith("/local/hosted-link/connectors/github")));
     assert.ok(!calls.some((url) => url.endsWith("/oauth/start")));
-    // Nothing to copy yet, so a dialog says where to link GitHub.
-    const dialog = document.querySelector('[role="dialog"]');
-    assert.ok(dialog, "no help dialog");
-    const open = [...dialog.querySelectorAll("button")].find(
-      (b) => b.textContent === "Open the Skynet website",
-    );
-    assert.ok(open, "no website button");
-    // A focus before the website opens does not try the copy again.
-    const copies = () => calls.filter((url) => url.endsWith("/local/hosted-link/connectors/github")).length;
-    const before = copies();
-    await React.act(async () => {
-      dom.window.dispatchEvent(new dom.window.Event("focus"));
-    });
-    assert.equal(copies(), before);
-    // "Check again" before the website step tries the copy and keeps the dialog open.
-    const again = [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Check again");
-    assert.ok(again, "no check again button");
-    await React.act(async () => again.click());
-    assert.equal(copies(), before + 1);
-    assert.ok(document.querySelector('[role="dialog"]'), "dialog closed while unlinked");
-    assert.deepEqual(infos, ["Connect GitHub on the Skynet website, then come back to this app."]);
-    await React.act(async () => open.click());
-    assert.equal(opened.length, 1);
-    assert.match(opened[0]!, /settings=connectors/);
-    // Back in the app after linking on the website, the copy works and the dialog closes.
-    hostedLinked = true;
-    await React.act(async () => {
-      dom.window.dispatchEvent(new dom.window.Event("focus"));
-    });
+    // Nothing to copy yet: Settings opens on Connectors, focused on GitHub, with no dialog here.
     assert.equal(document.querySelector('[role="dialog"]'), null);
-    assert.ok(calls.filter((url) => url.endsWith("/connectors")).length >= 2, "no list refresh");
+    assert.equal(settings?.open, true);
+    assert.equal(settings?.targetTab, "connectors");
+    assert.equal(settings?.targetFocus, "github");
+    // Settings links GitHub and says so; the card reloads its list.
+    hostedLinked = true;
+    const before = calls.filter((url) => url.endsWith("/connectors")).length;
+    await React.act(async () => {
+      dom.window.dispatchEvent(new dom.window.Event("skynet:connectors-changed"));
+    });
+    assert.ok(
+      calls.filter((url) => url.endsWith("/connectors")).length > before,
+      "no list refresh",
+    );
   } finally {
     await unmount();
     globalThis.fetch = linkedFetch;
-    dom.window.open = openWindow;
-    toast.info = info;
   }
 });
 
@@ -915,6 +1345,9 @@ void test("the Mac app shows no website help when the link copy fails", async ()
     await React.act(async () => hosts[0]!.click());
     assert.equal(errors.length, 1);
     assert.equal(document.querySelector('[role="dialog"]'), null);
+    // A failed request is not a missing link: Settings stays closed.
+    assert.notEqual(settings?.open, true);
+    assert.equal(settings?.targetFocus ?? null, null);
   } finally {
     await unmount();
     globalThis.fetch = linkedFetch;
