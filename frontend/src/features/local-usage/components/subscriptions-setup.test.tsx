@@ -370,6 +370,18 @@ void describe("SubscriptionsSetup edge cases", () => {
     });
   });
 
+  void it("does not start a new sign-in when the one with no URL ended", async () => {
+    await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, poll, statuses }) => {
+      backend.lateUrls = 1;
+      await click("localUsage.setup.start");
+      backend.folders.claude = "signed_out";
+      backend.folders.codex = "signed_in";
+      await poll();
+      assert.equal(statuses()[0], "localUsage.setup.step.failed");
+      assert.deepEqual(backend.calls, ["login claude"]);
+    });
+  });
+
   void it("reads each folder once when the tour card and the Usage panel mount together", async () => {
     await withSetup(
       <>
@@ -402,8 +414,10 @@ void describe("SubscriptionsSetup edge cases", () => {
     await withSetup(<SubscriptionsSetup variant="settings" />, { claude: "signing_in" }, async ({ backend, poll, statuses }) => {
       assert.equal(statuses()[0], "localUsage.setup.step.signing_in");
       backend.folders.claude = "signed_out";
+      backend.folderReads = [];
       await poll();
       assert.equal(statuses()[0], "localUsage.setup.status.signed_out");
+      assert.deepEqual(backend.folderReads, ["claude"], "only the CLI that signs in is read again");
       const reads = backend.folderReads.length;
       await poll();
       assert.equal(backend.folderReads.length, reads);

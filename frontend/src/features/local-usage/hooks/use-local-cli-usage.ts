@@ -210,7 +210,8 @@ let running = false;
 // Each step change bumps its CLI's count, so a folder read that started before it is dropped.
 const stepChanges: Record<CliProvider, number> = { claude: 0, codex: 0, antigravity: 0 };
 let folderRead: Promise<void> | null = null;
-let readAgain = false;
+// The CLIs that the running read must read once more after it ends.
+const readAgain = new Set<CliProvider>();
 let recheck: ReturnType<typeof setTimeout> | null = null;
 
 function setSetup(cli: CliProvider, change: Partial<CliSetup>) {
@@ -225,7 +226,7 @@ export function resetSetupsForTests() {
   queue = [];
   running = false;
   folderRead = null;
-  readAgain = false;
+  readAgain.clear();
   if (recheck !== null) clearTimeout(recheck);
   recheck = null;
   setupListeners.forEach((listener) => listener());
@@ -246,19 +247,22 @@ export const readSetups = () => setups;
  * or in elsewhere) goes back to "idle", so the row shows the folder state.
  * Each read can start the helper VM, so calls never run reads side by side:
  * a call while a read runs joins it. With `changed`, the caller knows of a
- * change that the running read may have missed, so one more read follows it.
+ * change that the running read may have missed, so one more read of `clis`
+ * follows it.
  */
-export function loadLoginFolders(changed = false): Promise<void> {
+export function loadLoginFolders(changed = false, clis: readonly CliProvider[] = SETUP_CLIS): Promise<void> {
   if (folderRead) {
-    if (changed) readAgain = true;
+    if (changed) clis.forEach((cli) => readAgain.add(cli));
     return folderRead;
   }
   const read = async () => {
     try {
+      let round = clis;
       do {
-        readAgain = false;
-        await Promise.all(SETUP_CLIS.map(readFolder));
-      } while (readAgain);
+        readAgain.clear();
+        await Promise.all(round.map(readFolder));
+        round = SETUP_CLIS.filter((cli) => readAgain.has(cli));
+      } while (round.length > 0);
     } finally {
       folderRead = null;
     }
@@ -277,10 +281,14 @@ async function readFolder(cli: CliProvider): Promise<void> {
   const stale = (step === "done" && folder !== "signed_in") || (step === "failed" && folder === "signed_in");
   setSetup(cli, stale ? { folder, step: "idle" } : { folder });
   // A sign-in that the usage row started: read again until it ends, so the row never stays "signing in".
+  // Only the CLIs still signing in: a read of another CLI can start a helper VM.
   if (folder === "signing_in" && recheck === null) {
     recheck = setTimeout(() => {
       recheck = null;
-      void loadLoginFolders(true);
+      void loadLoginFolders(
+        true,
+        SETUP_CLIS.filter((each) => setups[each].folder === "signing_in"),
+      );
     }, SETUP_POLL_MS);
   }
 }
@@ -308,16 +316,16 @@ async function setUpOne(cli: CliProvider): Promise<void> {
   let errors = 0;
   do {
     await sleep(SETUP_POLL_MS);
+    folder = await getLoginFolder(cli);
     // The backend answers "started" before the CLI prints its URL or Codex code when they come late.
-    // Asking again returns the sign-in that runs, now with them.
-    if (!started.url || (cli === "codex" && !started.user_code)) {
+    // While that sign-in still runs, asking again returns it with them; after it ends, asking would start a new one.
+    if (folder === "signing_in" && (!started.url || (cli === "codex" && !started.user_code))) {
       const again = await postCliLogin(cli).catch(() => null);
       if (again?.status === "started") {
         started = again;
         setSetup(cli, { url: again.url, userCode: again.user_code ?? null });
       }
     }
-    folder = await getLoginFolder(cli);
     errors = folder === "error" ? errors + 1 : 0;
   } while ((folder === "signing_in" || (folder === "error" && errors < SETUP_READ_ERRORS)) && Date.now() < endsAt);
   setSetup(cli, { folder, step: folder === "signed_in" ? "done" : "failed", url: null, userCode: null });
