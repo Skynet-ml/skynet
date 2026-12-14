@@ -972,24 +972,18 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // A setup pass that moves across screens runs one turn per screen. The
   // chat shows it as one working turn, so it does not end and open again.
   // A kickoff counts only when the effect below can send it once the turn ends.
-  const turnFollows = setupTurnFollows({
-    kickoff: kickoffScreen,
-    kickoffReady:
-      kickoffScreen === framedScreen &&
-      !(cloned && !userSpoke) &&
-      panelDock !== null &&
-      !backgroundBusy &&
-      !compacting,
-    moveHeld,
-  });
+  // Both read this one gate, so the chat never shows a kickoff that never goes out.
+  const kickoffDropped = kickoffScreen !== framedScreen || (cloned && !userSpoke);
+  const kickoffReady = !kickoffDropped && panelDock !== null && !backgroundBusy && !compacting;
+  const turnFollows = setupTurnFollows({ kickoff: kickoffScreen, kickoffReady, moveHeld });
   const shownStreaming = streaming || turnFollows;
   React.useEffect(() => {
     if (kickoffScreen === null) return;
-    if (kickoffScreen !== framedScreen || (cloned && !userSpoke)) {
+    if (kickoffDropped) {
       setKickoffScreen(null);
       return;
     }
-    if (!panelDock || activeBusy || backgroundBusy || compacting) return;
+    if (!kickoffReady || activeBusy) return;
     setKickoffScreen(null);
     kickedScreensRef.current.add(kickoffScreen);
     kickoffTurnRef.current = {
@@ -998,17 +992,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       started: false,
     };
     sendToAgent(SCREEN_KICKOFF, undefined, { hidden: true });
-  }, [
-    kickoffScreen,
-    framedScreen,
-    cloned,
-    userSpoke,
-    panelDock,
-    activeBusy,
-    backgroundBusy,
-    compacting,
-    sendToAgent,
-  ]);
+  }, [kickoffScreen, kickoffDropped, kickoffReady, activeBusy, sendToAgent]);
 
   // What the wizard tells the agent by itself (a failed setup check) goes out
   // as a turn once the chat is on view and the agent is free, so the user

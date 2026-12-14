@@ -1129,6 +1129,13 @@ function runEffect(marker: string, context: Record<string, unknown>) {
   new Function(...Object.keys(context), `return ${code}`)(...Object.values(context))();
 }
 
+// The kickoff effect's scope: the raw values, and the panel's own kickoff gate
+// computed from them, as the panel computes it for ``turnFollows`` too.
+function kickoffScope(raw: Record<string, unknown>): Record<string, unknown> {
+  const kickoffDropped = expression(panel, "kickoffDropped", raw);
+  return { ...raw, kickoffDropped, kickoffReady: expression(panel, "kickoffReady", { ...raw, kickoffDropped }) };
+}
+
 function paneMove(options: {
   from: string;
   to: string;
@@ -1280,7 +1287,13 @@ test("the kickoff for a screen of a chat's Setup tab goes out, though no /submit
     kickoffTurnRef: { current: null }, liveChatRef: { current: { messages: [] } }, SCREEN_KICKOFF,
     sendToAgent: (text: string, _files: unknown, opts: unknown) => sent.push([text, opts]),
   };
-  runEffect("sendToAgent(SCREEN_KICKOFF", context);
+  // With the chat out of view the kickoff waits: nothing goes out, and it stays pending.
+  let cleared = false;
+  runEffect("sendToAgent(SCREEN_KICKOFF", kickoffScope({
+    ...context, panelDock: null, setKickoffScreen: () => (cleared = true),
+  }));
+  assert.deepEqual([sent, cleared], [[], false]);
+  runEffect("sendToAgent(SCREEN_KICKOFF", kickoffScope(context));
   assert.deepEqual(sent, [[SCREEN_KICKOFF, { hidden: true }]]);
 });
 
@@ -1301,14 +1314,14 @@ test("a closed Setup tab's screen scopes the agent but gets no kickoff or move t
   // A pending kickoff whose tab closed is dropped, not sent.
   const sent: unknown[] = [];
   const cleared: unknown[] = [];
-  runEffect("sendToAgent(SCREEN_KICKOFF", {
+  runEffect("sendToAgent(SCREEN_KICKOFF", kickoffScope({
     kickoffScreen: "brief", framedScreen: framed(closed),
     cloned: false, userSpoke: false, panelDock: "side", activeBusy: false, backgroundBusy: false,
     compacting: false, setKickoffScreen: (v: unknown) => cleared.push(v),
     kickedScreensRef: { current: new Set() }, kickoffTurnRef: { current: null },
     liveChatRef: { current: { messages: [] } }, SCREEN_KICKOFF,
     sendToAgent: (text: string) => sent.push(text),
-  });
+  }));
   assert.deepEqual([sent, cleared], [[], [null]]);
 });
 
