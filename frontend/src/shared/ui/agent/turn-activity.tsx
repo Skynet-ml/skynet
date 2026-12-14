@@ -121,7 +121,7 @@ export function TurnActivity({
   const [clockTurns, setClockTurns] = React.useState(earlier.length);
   if (clockTurns !== earlier.length) setClockTurns(earlier.length);
   const turnJoined = earlier.length > clockTurns;
-  const nextClock = nextTurnClock(clock, computedStart, streaming, turnJoined ? nowTs : null);
+  const nextClock = nextTurnClock(clock, computedStart, streaming, turnJoined);
   if (nextClock !== clock) setClock(nextClock);
   const { start } = nextClock;
 
@@ -316,10 +316,14 @@ export function TurnActivity({
   // Codex shows no header until the turn has history to show.
   if (isLive && !hasHistory) return thinkingLine || null;
 
+  // Between a wizard screen's turns the panel keeps the block live after the
+  // turn ended (its measured duration is in). Counting on there showed the
+  // wait, then dropped back when the next turn joined, so it holds instead.
+  const held = streaming && durationMs != null;
   const workedMs = blockWorkMs(
     earlier,
     { thinking, steps, durationMs, start: isLive ? (start ?? mountedAt) : start },
-    isLive ? nowTs : null,
+    isLive && !held ? nowTs : null,
   );
   const label = !isLive
     ? formatMsg("shared.agent.worked_for", { duration: formatSpan(workedMs) })

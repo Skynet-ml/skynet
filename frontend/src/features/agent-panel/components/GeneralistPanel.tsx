@@ -1935,7 +1935,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         }
         mentions={wizardCtx?.repoPaths ?? undefined}
         skills={localSkills}
-        streaming={activeBusy || turnFollows}
+        streaming={activeBusy}
         midTurn={midTurn}
         acceptsMidTurn={acceptsMidTurn}
         slash={slash}

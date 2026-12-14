@@ -100,9 +100,16 @@ test("a wizard screen's turn that joins the live block starts its own clock", ()
   // The block stays live between screens, so ``streaming`` never drops. The
   // screen before took 20s; the new turn's live timer must not count it again.
   const clock = { start: 1_000, streaming: true };
-  const joined = nextTurnClock(clock, null, true, 21_000);
+  const realNow = Date.now;
+  Date.now = () => 21_000;
+  let joined;
+  try {
+    joined = nextTurnClock(clock, null, true, true);
+    assert.deepEqual(nextTurnClock(clock, 21_200, true, true), { start: 21_200, streaming: true });
+  } finally {
+    Date.now = realNow;
+  }
   assert.deepEqual(joined, { start: 21_000, streaming: true });
-  assert.deepEqual(nextTurnClock(clock, 21_200, true, 21_500), { start: 21_200, streaming: true });
   const earlier = { thinking: [], steps: [{ call: { startedAt: 1_000, endedAt: 21_000 } }] };
   const live = { thinking: [], steps: [], start: joined.start };
   assert.equal(blockWorkMs([earlier], live, 24_000), 23_000);

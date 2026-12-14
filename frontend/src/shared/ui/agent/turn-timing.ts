@@ -155,8 +155,9 @@ export interface TurnClock {
  *   clock: The clock so far.
  *   next: The turn's start computed now, or null.
  *   streaming: Whether the turn is running now.
- *   newTurnAt: The time now, when a later turn just joined the live block;
- *     null otherwise.
+ *   turnJoined: Whether a later turn just joined the block. A joined turn
+ *     with no start yet takes the time now: the header's last tick can be
+ *     an hour old when the block sat idle before the join.
  *
  * Returns:
  *   The next clock; the same object when nothing changed.
@@ -165,9 +166,9 @@ export function nextTurnClock(
   clock: TurnClock,
   next: number | null,
   streaming: boolean,
-  newTurnAt: number | null = null,
+  turnJoined = false,
 ): TurnClock {
-  if (streaming && newTurnAt !== null) return { start: next ?? newTurnAt, streaming };
+  if (streaming && turnJoined) return { start: next ?? Date.now(), streaming };
   if (streaming && !clock.streaming) return { start: next, streaming };
   const start = earliestStart(clock.start, next);
   if (start === clock.start && streaming === clock.streaming) return clock;

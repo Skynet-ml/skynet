@@ -768,10 +768,13 @@ void it("shows an earlier turn's finished segment as a row", async () => {
 
 // SKY-1206: a wizard screen's turn joins the live block of the screen before
 // it, and ``streaming`` stays true across the join. The earlier turn's start
-// must not stay on the clock, or the live time counts that turn twice.
+// must not stay on the clock, or the live time counts that turn twice. Between
+// the turns the block stays live with no turn running: the header holds there,
+// and it never drops back.
 void it("counts an earlier turn once when the next turn joins the live block", async () => {
   const realNow = Date.now;
-  Date.now = () => 40_000;
+  let now = 40_000;
+  Date.now = () => now;
   // The test loads no catalog; this one key shows the time.
   Object.assign(window, { __APP_MESSAGES__: { "shared.agent.working_for": "working_for {duration}" } });
   const host = document.createElement("div");
@@ -784,7 +787,7 @@ void it("counts an earlier turn once when the next turn joins the live block", a
   });
   const first = { thinking: [], steps: [timed("read-a", 1_000, 11_000)], answer: null };
   const second = timed("read-b", 20_000, 30_000);
-  const render = (earlier: Props["earlier"], steps: Props["steps"]) =>
+  const render = (earlier: Props["earlier"], steps: Props["steps"], durationMs?: number) =>
     act(async () => {
       root.render(
         <TurnActivity
@@ -792,17 +795,72 @@ void it("counts an earlier turn once when the next turn joins the live block", a
           streaming
           steps={steps}
           earlier={earlier}
+          durationMs={durationMs}
+          renderStep={(c) => <span data-step={c.id}>{c.id}</span>}
+        />,
+      );
+    });
+  const tick = () => act(() => new Promise((done) => setTimeout(done, 1_100)));
+  const shown: number[] = [];
+  const read = () => {
+    const text = turnRow(host, "working_for").textContent ?? "";
+    shown.push(Number(/(\d+)s/.exec(text)?.[1]));
+    return text;
+  };
+  try {
+    // 10s for the first screen's turn, and 20s so far for the second.
+    await render([first], [second]);
+    assert.match(read(), /working_for 30s/, host.innerHTML);
+    // The second turn ends after 20s, and the move to the next screen waits.
+    await render([first], [second], 20_000);
+    now = 44_000;
+    await tick();
+    assert.match(read(), /working_for 30s/, host.innerHTML);
+    // The third screen's turn joins the block and counts from the join.
+    await render([first, { thinking: [], steps: [second], answer: null, durationMs: 20_000 }], []);
+    assert.match(read(), /working_for 30s/, host.innerHTML);
+    now = 47_000;
+    await tick();
+    assert.match(read(), /working_for 33s/, host.innerHTML);
+    assert.deepEqual(shown, [...shown].sort((a, b) => a - b), "the time never goes down");
+  } finally {
+    await act(async () => root.unmount());
+    Date.now = realNow;
+    Object.assign(window, { __APP_MESSAGES__: {} });
+  }
+});
+
+// SKY-1206: a turn can join a block that sat idle for an hour. A joined turn
+// with no start yet counts from the join, not from the header's last tick.
+void it("leaves the idle wait out when a turn joins a finished block", async () => {
+  const realNow = Date.now;
+  let now = 40_000;
+  Date.now = () => now;
+  Object.assign(window, { __APP_MESSAGES__: { "shared.agent.working_for": "working_for {duration}" } });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const first = { call: { ...call("read-a"), startedAt: 1_000, endedAt: 11_000 }, isRetry: false, index: 0 };
+  const render = (streaming: boolean, earlier: Props["earlier"], steps: Props["steps"]) =>
+    act(async () => {
+      root.render(
+        <TurnActivity
+          thinking={[]}
+          streaming={streaming}
+          steps={steps}
+          earlier={earlier}
           renderStep={(c) => <span data-step={c.id}>{c.id}</span>}
         />,
       );
     });
   try {
-    // 10s for the first screen's turn, and 20s so far for the second.
-    await render([first], [second]);
-    assert.match(turnRow(host, "working_for").textContent ?? "", /30s/, host.innerHTML);
-    // The second turn ends and the third screen's turn joins the block.
-    await render([first, { thinking: [], steps: [second], answer: null }], []);
-    assert.match(turnRow(host, "working_for").textContent ?? "", /20s/, host.innerHTML);
+    await render(false, [], [first]);
+    // The user works on the screen for an hour before the next turn joins.
+    now = 40_000 + 3_600_000;
+    await render(true, [{ thinking: [], steps: [first], answer: null }], []);
+    now += 5_000;
+    await act(() => new Promise((done) => setTimeout(done, 1_100)));
+    assert.match(turnRow(host, "working_for").textContent ?? "", /working_for 15s/, host.innerHTML);
   } finally {
     await act(async () => root.unmount());
     Date.now = realNow;
