@@ -31,9 +31,7 @@ export function ModelRoleRow({
       tabIndex={-1}
       className="space-y-2 rounded-lg outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
     >
-      {role && (
-        <div className="text-sm font-medium">{roleNode}</div>
-      )}
+      {role && <div className="text-sm font-medium">{roleNode}</div>}
       {children}
       {actions ? <div className="flex flex-wrap gap-2">{actions}</div> : null}
     </div>

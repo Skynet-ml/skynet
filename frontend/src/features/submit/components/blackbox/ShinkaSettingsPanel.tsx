@@ -157,9 +157,7 @@ export function ShinkaSettingsPanel({
         </Group>
 
         <Group title={msg("submit.blackbox.shinka.group.changes")}>
-          <div className={FIELDS}>
-            {numberField("max_patch_resamples")}
-          </div>
+          <div className={FIELDS}>{numberField("max_patch_resamples")}</div>
         </Group>
 
         <Group title={msg("submit.blackbox.shinka.group.archive")}>

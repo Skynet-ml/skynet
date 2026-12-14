@@ -9,15 +9,13 @@ import { cn } from "@/shared/lib/utils";
 import { cnGrid } from "./blackbox/shared";
 
 // Optional controls fold behind a caret: closed, the panel is out of the tab
-// order as well as out of sight; open, `trailing` sits at the row's end.
+// order as well as out of sight.
 export function Disclosure({
   id,
   label,
   tip,
   open,
   onOpenChange,
-  trailing,
-  alwaysShowTrailing = false,
   children,
 }: {
   id: string;
@@ -25,8 +23,6 @@ export function Disclosure({
   tip?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  trailing?: ReactNode;
-  alwaysShowTrailing?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -51,7 +47,6 @@ export function Disclosure({
             <span>{label}</span>
           )}
         </button>
-        {(open || alwaysShowTrailing) && trailing}
       </div>
       <div id={id} className={cnGrid(open)} inert={open ? undefined : true}>
         <div className="overflow-hidden">{children}</div>
