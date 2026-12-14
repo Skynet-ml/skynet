@@ -18,7 +18,16 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { ProgressBar } from "@/shared/ui/progress-bar";
 import { Segmented } from "@/shared/ui/segmented";
-import { postCliLogin, postCliLogout, postCliReset, useLocalCliUsage } from "../hooks/use-local-cli-usage";
+import {
+  SETUP_CLIS,
+  loadLoginFolders,
+  postCliLogin,
+  postCliLogout,
+  postCliReset,
+  readSetups,
+  subscribeSetups,
+  useLocalCliUsage,
+} from "../hooks/use-local-cli-usage";
 import {
   CLI_USAGE_WINDOWS,
   RESET_RESULT_KEYS,
@@ -51,6 +60,7 @@ import {
   setRunningLogout,
   subscribeLogouts,
 } from "../lib/logout-store";
+import { SubscriptionsSetup } from "./SubscriptionsSetup";
 
 const CLI_ORDER: readonly CliProvider[] = ["claude", "codex", "antigravity"];
 
@@ -593,6 +603,25 @@ export function LocalCliUsagePanel() {
       window.clearTimeout(stop);
     };
   }, [report, signIn, reload]);
+  // A CLI that the setup signed in has usage to show: read it at once.
+  const setups = useSyncExternalStore(subscribeSetups, readSetups, readSetups);
+  const ready = SETUP_CLIS.filter((cli) => setups[cli].step === "done").join(",");
+  const lastReady = useRef(ready);
+  useEffect(() => {
+    // The hook reads usage on mount; only a CLI that becomes ready later needs a new read.
+    const before = lastReady.current;
+    lastReady.current = ready;
+    if (ready && ready !== before) reload();
+  }, [ready, reload]);
+  // The usage rows sign in and out too: when an account state changes, read the setup rows again.
+  // The setup reads the folders when it mounts, so the first report needs no read of its own.
+  const accounts = report?.clis.map((entry) => `${entry.cli}:${entry.quota.status === "reconnect"}`).join(",");
+  const lastAccounts = useRef(accounts);
+  useEffect(() => {
+    const before = lastAccounts.current;
+    lastAccounts.current = accounts;
+    if (before !== undefined && accounts !== undefined && accounts !== before) void loadLoginFolders(true);
+  }, [accounts]);
   if (!isLocalMode()) return null;
   const onCodexReset = async () => {
     const outcome = await postCliReset("codex");
@@ -621,13 +650,16 @@ export function LocalCliUsagePanel() {
     return status;
   };
   return (
-    <LocalCliUsageView
-      report={report}
-      loading={loading}
-      failed={failed}
-      onCodexReset={onCodexReset}
-      onSignIn={onSignIn}
-      onSignOut={onSignOut}
-    />
+    <div className="flex flex-col gap-4" data-setup="cli-subscriptions">
+      <SubscriptionsSetup variant="settings" />
+      <LocalCliUsageView
+        report={report}
+        loading={loading}
+        failed={failed}
+        onCodexReset={onCodexReset}
+        onSignIn={onSignIn}
+        onSignOut={onSignOut}
+      />
+    </div>
   );
 }

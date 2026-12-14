@@ -37,8 +37,15 @@ export async function postCliReset(cli: CliProvider): Promise<CliResetOutcome> {
   return body.outcome ?? "error";
 }
 
-/** Start the CLI's own sign-in, which opens the browser. */
-export async function postCliLogin(cli: CliProvider): Promise<CliLoginResult> {
+/** A sign-in answer, with the Codex device code that the login-folder sign-in adds. */
+export type FolderLoginResult = CliLoginResult & { user_code?: string | null };
+
+/**
+ * Start the CLI's own sign-in, which opens the browser. When the CLI is in its
+ * login folder (the Mac app), the answer also has `user_code`: the Codex device
+ * code to enter on the vendor's page, else null.
+ */
+export async function postCliLogin(cli: CliProvider): Promise<FolderLoginResult> {
   const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage/${cli}/login`, {
     method: "POST",
   });
@@ -126,4 +133,224 @@ export function useLocalCliUsage(): {
   );
 
   return { report, loading, failed, reload: load, patch };
+}
+
+/** What `GET /local/cli-usage/{cli}/login-folder` answers about the CLI in its Mac login folder. */
+export type LoginFolderStatus = "not_installed" | "signed_out" | "signed_in" | "signing_in" | "error";
+
+const FOLDER_STATUSES: readonly LoginFolderStatus[] = ["not_installed", "signed_out", "signed_in", "signing_in", "error"];
+
+async function requestStatus(path: string, init: RequestInit = { method: "POST" }): Promise<string> {
+  const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage/${path}`, init).catch(() => null);
+  if (!res?.ok) return "error";
+  const body = (await res.json().catch(() => ({}))) as { status?: unknown };
+  return typeof body.status === "string" ? body.status : "error";
+}
+
+/** Read whether the CLI is installed in its login folder, and signed in. */
+export async function getLoginFolder(cli: CliProvider): Promise<LoginFolderStatus> {
+  const status = await requestStatus(`${cli}/login-folder`, { method: "GET" });
+  return FOLDER_STATUSES.find((item) => item === status) ?? "error";
+}
+
+/** Install the CLI into its login folder. True when the install worked. */
+export async function postCliInstall(cli: CliProvider): Promise<boolean> {
+  return (await requestStatus(`${cli}/install`)) === "installed";
+}
+
+/** Send the code the vendor's page showed to the running sign-in (Claude Code, Antigravity). True when sent. */
+export async function postCliLoginCode(cli: CliProvider, code: string): Promise<boolean> {
+  const status = await requestStatus(`${cli}/login/code`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code }),
+  });
+  return status === "sent";
+}
+
+/** The CLIs the subscriptions setup offers, in the order it lists them. */
+export const SETUP_CLIS: readonly CliProvider[] = ["claude", "codex", "antigravity"];
+
+/** The CLIs that `GET /local/status` found on the Mac, in any order. Empty when the read fails. */
+export async function getFoundClis(): Promise<CliProvider[]> {
+  const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/status`, { method: "GET" }).catch(() => null);
+  if (!res?.ok) return [];
+  const body = (await res.json().catch(() => ({}))) as { clis?: Array<{ id?: unknown; path?: unknown }> };
+  return (body.clis ?? []).flatMap((item) => (SETUP_CLIS.includes(item.id as CliProvider) && item.path ? [item.id as CliProvider] : []));
+}
+
+/**
+ * Where one CLI's setup is. `step` is the run the app started: "installing",
+ * "signing_in" (with the sign-in page `url`, and Codex's `userCode`), then
+ * "done" or "failed". `folder` is the last login-folder read.
+ */
+export interface CliSetup {
+  folder: LoginFolderStatus | null;
+  step: "idle" | "waiting" | "installing" | "signing_in" | "done" | "failed";
+  url: string | null;
+  userCode: string | null;
+}
+
+const IDLE: CliSetup = { folder: null, step: "idle", url: null, userCode: null };
+
+/** The steps of a setup that is queued or runs. */
+export const RUNNING_STEPS: ReadonlySet<CliSetup["step"]> = new Set(["waiting", "installing", "signing_in"]);
+
+// While a sign-in runs, the setup reads the login folder this often.
+export const SETUP_POLL_MS = 3_000;
+// This many failed login-folder reads in a row end a sign-in wait.
+const SETUP_READ_ERRORS = 3;
+
+// The setup state lives outside the components, so the tour card and the
+// Settings panel it frames show the same run, and a run outlives a closed panel.
+let setups: Readonly<Record<CliProvider, CliSetup>> = { claude: IDLE, codex: IDLE, antigravity: IDLE };
+const setupListeners = new Set<() => void>();
+let queue: CliProvider[] = [];
+let running = false;
+// Each step change bumps its CLI's count, so a folder read that started before it is dropped.
+const stepChanges: Record<CliProvider, number> = { claude: 0, codex: 0, antigravity: 0 };
+let folderRead: Promise<void> | null = null;
+// The CLIs that the running read must read once more after it ends.
+const readAgain = new Set<CliProvider>();
+let recheck: ReturnType<typeof setTimeout> | null = null;
+
+function setSetup(cli: CliProvider, change: Partial<CliSetup>) {
+  if (change.step !== undefined) stepChanges[cli] += 1;
+  setups = { ...setups, [cli]: { ...setups[cli], ...change } };
+  setupListeners.forEach((listener) => listener());
+}
+
+/** Empty the store. Each test starts with an empty store, because the store outlives one mounted view. */
+export function resetSetupsForTests() {
+  setups = { claude: IDLE, codex: IDLE, antigravity: IDLE };
+  queue = [];
+  running = false;
+  folderRead = null;
+  readAgain.clear();
+  if (recheck !== null) clearTimeout(recheck);
+  recheck = null;
+  setupListeners.forEach((listener) => listener());
+}
+
+/** Subscribe to setup changes, for `useSyncExternalStore`. Returns the unsubscribe function. */
+export function subscribeSetups(listener: () => void) {
+  setupListeners.add(listener);
+  return () => setupListeners.delete(listener);
+}
+
+/** Read every CLI's setup. */
+export const readSetups = () => setups;
+
+/**
+ * Read each CLI's login folder again, except a CLI whose setup runs. A "done"
+ * or "failed" result that the folder no longer matches (the user signed out
+ * or in elsewhere) goes back to "idle", so the row shows the folder state.
+ * Each read can start the helper VM, so calls never run reads side by side:
+ * a call while a read runs joins it. With `changed`, the caller knows of a
+ * change that the running read may have missed, so one more read of `clis`
+ * follows it.
+ */
+export function loadLoginFolders(changed = false, clis: readonly CliProvider[] = SETUP_CLIS): Promise<void> {
+  if (folderRead) {
+    if (changed) clis.forEach((cli) => readAgain.add(cli));
+    return folderRead;
+  }
+  const read = async () => {
+    try {
+      let round = clis;
+      do {
+        readAgain.clear();
+        await Promise.all(round.map(readFolder));
+        round = SETUP_CLIS.filter((cli) => readAgain.has(cli));
+      } while (round.length > 0);
+    } finally {
+      folderRead = null;
+    }
+  };
+  folderRead = read();
+  return folderRead;
+}
+
+async function readFolder(cli: CliProvider): Promise<void> {
+  // The backend holds a CLI's lock while it installs or signs in, so a read then would wait minutes.
+  if (RUNNING_STEPS.has(setups[cli].step)) return;
+  const before = stepChanges[cli];
+  const folder = await getLoginFolder(cli);
+  const { step } = setups[cli];
+  if (stepChanges[cli] !== before || RUNNING_STEPS.has(step)) return;
+  const stale = (step === "done" && folder !== "signed_in") || (step === "failed" && folder === "signed_in");
+  setSetup(cli, stale ? { folder, step: "idle" } : { folder });
+  // A sign-in that the usage row started: read again until it ends, so the row never stays "signing in".
+  // Only the CLIs still signing in: a read of another CLI can start a helper VM.
+  if (folder === "signing_in" && recheck === null) {
+    recheck = setTimeout(() => {
+      recheck = null;
+      void loadLoginFolders(
+        true,
+        SETUP_CLIS.filter((each) => setups[each].folder === "signing_in"),
+      );
+    }, SETUP_POLL_MS);
+  }
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Install `cli` when its folder has none, start its sign-in, and wait until it is signed in. */
+async function setUpOne(cli: CliProvider): Promise<void> {
+  let folder = await getLoginFolder(cli);
+  setSetup(cli, { folder });
+  if (folder === "signed_in") return setSetup(cli, { step: "done" });
+  if (folder === "error") return setSetup(cli, { step: "failed" });
+  if (folder === "not_installed") {
+    setSetup(cli, { step: "installing" });
+    if (!(await postCliInstall(cli))) return setSetup(cli, { step: "failed" });
+  }
+  setSetup(cli, { step: "signing_in", url: null, userCode: null });
+  const login = await postCliLogin(cli).catch(() => null);
+  if (login?.status !== "started") return setSetup(cli, { step: "failed" });
+  let started: FolderLoginResult = login;
+  setSetup(cli, { url: started.url, userCode: started.user_code ?? null });
+  const endsAt = Date.now() + login.seconds_left * 1_000;
+  // The backend reads "signing_in" until its sign-in ends; then the folder says whether it worked.
+  // The sign-in goes on in the backend, so a few failed reads in a row do not end the wait.
+  let errors = 0;
+  do {
+    await sleep(SETUP_POLL_MS);
+    folder = await getLoginFolder(cli);
+    // The backend answers "started" before the CLI prints its URL or Codex code when they come late.
+    // While that sign-in still runs, asking again returns it with them; after it ends, asking would start a new one.
+    if (folder === "signing_in" && (!started.url || (cli === "codex" && !started.user_code))) {
+      const again = await postCliLogin(cli).catch(() => null);
+      if (again?.status === "started") {
+        started = again;
+        setSetup(cli, { url: again.url, userCode: again.user_code ?? null });
+      }
+    }
+    errors = folder === "error" ? errors + 1 : 0;
+  } while ((folder === "signing_in" || (folder === "error" && errors < SETUP_READ_ERRORS)) && Date.now() < endsAt);
+  setSetup(cli, { folder, step: folder === "signed_in" ? "done" : "failed", url: null, userCode: null });
+}
+
+/**
+ * Set up the CLIs one after the other, in the order given. A CLI already in
+ * the queue or running is not added twice; a call during a run joins its queue.
+ */
+export async function setUpClis(clis: readonly CliProvider[]): Promise<void> {
+  for (const cli of clis) {
+    if (queue.includes(cli) || RUNNING_STEPS.has(setups[cli].step)) continue;
+    queue.push(cli);
+    setSetup(cli, { step: "waiting" });
+  }
+  if (running) return;
+  running = true;
+  try {
+    let cli = queue.shift();
+    while (cli !== undefined) {
+      const current = cli;
+      await setUpOne(current).catch(() => setSetup(current, { step: "failed" }));
+      cli = queue.shift();
+    }
+  } finally {
+    running = false;
+  }
 }
