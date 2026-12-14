@@ -77,7 +77,6 @@ from ..constants import (
 )
 from ..exceptions import INFRASTRUCTURE_INTERRUPTION, InfrastructureInterruptionError
 from ..i18n import CANCELLATION_REASON, SAMPLE_DATASETS
-from ..local.cli_catalog import CliProvider
 from ..models import BlackboxRunRequest, ModelConfig, OptimizationStatus
 from ..models.blackbox import BLACKBOX_TARGET_REPO, HOST_CLI_AUTO_KEY, STORED_PAYLOAD_CONTEXT, TARGET_RETIRED
 from ..models.results import TerminalOutcome, result_scores
@@ -89,6 +88,7 @@ from ..sandbox.sweep import remove_idle_sandbox_networks, remove_orphan_containe
 from ..service_gateway.embedding_pipeline import embed_finished_job
 from ..service_gateway.optimization.blackbox.loop_tools import runs_harness_step
 from ..service_gateway.optimization.blackbox.repo_tree import REPO_SNAPSHOT_KEY
+from ..service_gateway.optimization.blackbox.sandbox_broker import login_cli
 from ..service_gateway.optimization.blackbox.service import has_loop_route, validate_blackbox_payload
 from ..service_gateway.optimization.trajectory import GEPA_STATE_FILENAME
 from ..storage import JobStore
@@ -217,23 +217,6 @@ def _raise_if_cancelled(cancel_event: threading.Event | None, optimization_id: s
     """
     if cancel_event and cancel_event.is_set():
         raise CancellationError(f"Optimization {optimization_id} cancelled by user")
-
-
-def _login_cli(payload: dict[str, Any], *, local_mode: bool) -> CliProvider | None:
-    """Name the CLI whose login the run's proposer and candidate boxes mount (SKY-1217).
-
-    Args:
-        payload: The run's payload.
-        local_mode: Whether the worker runs in the Mac app.
-
-    Returns:
-        The proposer's or the task model's CLI subscription, or ``None`` when
-        the run has none or the worker is hosted.
-    """
-    # Submit accepts a subscription only in local mode; a hosted worker never mounts a login.
-    if not local_mode:
-        return None
-    return (payload.get("proposer") or {}).get("subscription_cli") or payload.get("task_subscription_cli")
 
 
 def _reflection_api_bases(
@@ -1006,7 +989,7 @@ class BackgroundWorker:
                     image=sandbox_image,
                     provider=payload_dict.get("sandbox_provider"),
                     parent_hosts=(PACKAGE_REGISTRY_HOSTS if is_repo_payload(payload_dict) else ()),
-                    login_cli=_login_cli(payload_dict, local_mode=settings.local_mode),
+                    login_cli=login_cli(payload_dict, local_mode=settings.local_mode),
                 )
                 checkpoint_tracker.update(sandbox_image=sandbox_image)
                 parent_payload = resolve_execution_credentials(

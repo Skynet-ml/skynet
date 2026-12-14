@@ -1,15 +1,23 @@
 """Bind the setup check's sandbox for the time its own checks need, not the run's ceiling."""
 
+import contextlib
+from collections.abc import AsyncGenerator
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from core.api import preflight_execution
 from core.api.preflight_execution import WizardPreflightRequest, _perform_preflight
 from core.api.routers.execution_budgets import CHUNK_CENTS
+from core.local.cli_login_folders import GUEST_HOME, RunLogin
+from core.sandbox.resources import HostMount
+from core.service_gateway.optimization.blackbox import sandbox_broker
+from core.service_gateway.optimization.blackbox.sandbox import SandboxSpec
+from core.service_gateway.optimization.blackbox.sandbox_broker import SandboxBroker
 
 SCORER = {"kind": "python", "metric_code": "def metric(candidate, case):\n    return 1.0\n"}
+IMAGE = "vcr.example/skynet/optimizer@sha256:" + "a" * 64
 PASSED = {"checks": [{"key": "scorer.readiness", "status": "succeeded"}]}
 
 
@@ -107,3 +115,109 @@ def test_only_a_setup_in_total_check_keeps_one_lease(
 
     assert runtime_kwargs["phase"] == "setup"
     assert runtime_kwargs["keep_cents"] == kept
+
+
+class _Runtime:
+    """Record each box spec the broker opens, with no provider behind it."""
+
+    injects_headers = False
+
+    def __init__(self) -> None:
+        """Start with no boxes."""
+        self.specs: list[SandboxSpec] = []
+
+    def open(self, spec: SandboxSpec) -> SimpleNamespace:
+        """Record the spec and hand back a box that closes with no work.
+
+        Args:
+            spec: The box the broker asks for.
+
+        Returns:
+            A stand-in box.
+        """
+        self.specs.append(spec)
+        return SimpleNamespace(close=lambda: None)
+
+
+@contextlib.asynccontextmanager
+async def _copy(cli: str, settings: Any, *, lifetime_seconds: float = 0.0) -> AsyncGenerator[RunLogin]:
+    """Stand in for ``run_copy`` with a folder that never exists.
+
+    Args:
+        cli: The vendor CLI.
+        settings: Unused.
+        lifetime_seconds: Unused.
+
+    Yields:
+        The copy's mount at the guest home, with no login env.
+    """
+    yield RunLogin(HostMount(f"/copies/{cli}", GUEST_HOME), {})
+
+
+def test_a_task_subscription_check_opens_its_candidate_box_with_the_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bind the task model's CLI login in the Mac app, so the check's candidate box opens with it (SKY-1217)."""
+    runtime = _Runtime()
+    brokers: list[SandboxBroker] = []
+    budgets: Any = object()
+
+    def bind(gateway: Any, settings: Any, **kwargs: Any) -> dict[str, Any]:
+        """Build the broker as the real bind does, and let it mount the login it is given.
+
+        Args:
+            gateway: Unused.
+            settings: The deployment settings the login copy reads.
+            **kwargs: What the preflight asks the broker for.
+
+        Returns:
+            The non-secret deployment identity.
+        """
+        broker = SandboxBroker(cast(Any, runtime), image=IMAGE, max_lifetime_seconds=kwargs["lifetime_seconds"])
+        if kwargs["login_cli"] is not None:
+            broker.allow_login(kwargs["login_cli"], settings)
+        brokers.append(broker)
+        return {"image": "image", "lifetime_seconds": kwargs["lifetime_seconds"]}
+
+    def verify(gateway: Any, payload: dict[str, Any], *, scope: str, identity: str, unchecked: Any) -> dict[str, Any]:
+        """Open a candidate box as ``bind_repo_scorer`` asks for one when the task model has a subscription.
+
+        Args:
+            gateway: Unused.
+            payload: Unused.
+            scope: Unused.
+            identity: Unused.
+            unchecked: Unused.
+
+        Returns:
+            Passed readiness checks.
+        """
+        brokers[0].parent_runtime(()).open(SandboxSpec(lifetime_seconds=60, operation_key="candidate", login=True))
+        return dict(PASSED)
+
+    monkeypatch.setattr(preflight_execution.settings, "local_mode", True)
+    monkeypatch.setattr(sandbox_broker, "run_copy", _copy)
+    monkeypatch.setattr(preflight_execution, "ModelGateway", _Gateway)
+    monkeypatch.setattr(preflight_execution, "BudgetRuntime", lambda *args, **kwargs: object())
+    monkeypatch.setattr(preflight_execution, "bind_protected_sandbox", bind)
+    monkeypatch.setattr(preflight_execution, "payload_uses_token_source", lambda *args, **kwargs: False)
+    monkeypatch.setattr(preflight_execution, "_verify_anything", verify)
+    request = WizardPreflightRequest(
+        scope="evaluation",
+        workflow="anything",
+        payload={"scorer": SCORER, "task_subscription_cli": "antigravity"},
+        execution_budget_id="draft",
+        execution_budget_revision=1,
+    )
+
+    status, _ = _perform_preflight(
+        request,
+        SimpleNamespace(username="alice"),
+        budgets,
+        SimpleNamespace(id="budget", generation=1, setup_in_total=False),
+        {"id": "setup"},
+        attempt=1,
+        engine=object(),
+    )
+
+    assert status == "succeeded"
+    assert runtime.specs[0].mounts == (HostMount("/copies/antigravity", GUEST_HOME),)
+    brokers[0].close()

@@ -38,11 +38,13 @@ _MAX_FILE_BYTES = 16 * 1024 * 1024
 # What backend/Dockerfile puts before the base image's PATH; a test keeps the two the same.
 _IMAGE_PATH_PREFIX = "/usr/local/libexec/skynet-path-guard:/app/.venv/bin"
 # The PATH of Skynet's box image, with the login copy's bin folder last, so the CLI is on PATH and never
-# shadows a box command or the path guard. A box env replaces the image PATH, so it must spell it out. A user
-# image keeps its own PATH (SKY-1217).
+# shadows a box command or the path guard. A box env replaces the image PATH, so it must spell it out. The broker
+# does not know a user image's PATH, so that box keeps it and each command adds _LOGIN_BIN last (SKY-1217).
 _LOGIN_PATH = (
     f"{_IMAGE_PATH_PREFIX}:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin:{GUEST_HOME}/.local/bin"
 )
+# An image with no PATH gets no empty entry, which would mean the current folder.
+_LOGIN_BIN = f'export PATH="${{PATH:+$PATH:}}{GUEST_HOME}/.local/bin"\n'
 
 
 class SandboxCommandRunner(Protocol):
@@ -138,6 +140,23 @@ def _refuse_gateway_key(env: Mapping[str, str]) -> None:
         raise ServiceError("A box with a CLI login must not carry the gateway key.")
 
 
+def login_cli(payload: dict[str, Any], *, local_mode: bool) -> CliProvider | None:
+    """Name the CLI whose login the run's proposer and candidate boxes mount (SKY-1217).
+
+    Args:
+        payload: The run's payload.
+        local_mode: Whether the worker runs in the Mac app.
+
+    Returns:
+        The proposer's or the task model's CLI subscription, or ``None`` when
+        the run has none or the worker is hosted.
+    """
+    # Submit accepts a subscription only in local mode; a hosted worker never mounts a login.
+    if not local_mode:
+        return None
+    return (payload.get("proposer") or {}).get("subscription_cli") or payload.get("task_subscription_cli")
+
+
 def _relative_path(value: Any) -> str:
     """Keep file actions inside the guest work directory.
 
@@ -158,15 +177,18 @@ def _relative_path(value: Any) -> str:
 class _LoginCopySession:
     """Delete a box's private login copy when the box closes (SKY-1217)."""
 
-    def __init__(self, session: SandboxSession, release: Callable[[], None]) -> None:
+    def __init__(self, session: SandboxSession, release: Callable[[], None], *, add_login_bin: bool = False) -> None:
         """Wrap a box that mounts a login copy.
 
         Args:
             session: The box.
             release: Deletes the copy; a second call does nothing.
+            add_login_bin: Whether each command adds the copy's bin folder
+                last to the image's own PATH (a user image's box).
         """
         self._session = session
         self._release = release
+        self._add_login_bin = add_login_bin
 
     def __getattr__(self, name: str) -> Any:
         """Pass every attribute the session protocol does not name to the box.
@@ -208,6 +230,10 @@ class _LoginCopySession:
         Returns:
             The box's command result.
         """
+        # Root commands get it too: the root supervisor hands this PATH to the candidate when the user image
+        # names no APP_ENTRY_PATH. A Skynet image box has the same folder last in its env PATH.
+        if self._add_login_bin:
+            command = _LOGIN_BIN + command
         return self._session.run(command, env=env, timeout_seconds=timeout_seconds, on_output=on_output, sudo=sudo)
 
     def read_file(self, path: str) -> str | None:
@@ -684,7 +710,7 @@ class SandboxBroker:
         except BaseException:
             bridge_run(copy.aclose)
             raise
-        return _LoginCopySession(session, lambda: bridge_run(copy.aclose))
+        return _LoginCopySession(session, lambda: bridge_run(copy.aclose), add_login_bin=spec.user_image is not None)
 
     def parent_runtime(self, allowed_hosts: tuple[str, ...]) -> _ParentSandboxRuntime:
         """Return a runtime only the trusted parent holds, for its own scoring box.

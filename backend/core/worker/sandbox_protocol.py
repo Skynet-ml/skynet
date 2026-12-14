@@ -114,8 +114,9 @@ SANDBOX_PROTOCOL = 38
 # ``cli_provider``. An image at 36 still accepts them, so the worker reads no
 # image before 37.
 # Protocol 38 (SKY-1217) added ``subscription_cli`` to each model config and to
-# the proposer: a Mac app run's CLI login. An image at 37 silently drops the
-# field, so the worker reads no image before 38.
+# the proposer, and ``task_subscription_cli`` to the request: a Mac app run's
+# CLI login. An image at 37 silently drops the fields, so the worker reads no
+# image before 38.
 READABLE_PROTOCOLS = frozenset({SANDBOX_PROTOCOL})
 
 # The first protocol whose image writes the run end verdict of ``[outcome]``.

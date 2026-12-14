@@ -31,6 +31,7 @@ from ..remote_sandbox import RemoteSandboxRuntime, RemoteSandboxSession
 from ..repo_scorer import _STAGE_LAYOUT_SECONDS
 from ..sandbox import _CODEX_REQUIREMENTS_COMMAND, _CODEX_REQUIREMENTS_READBACK, CommandResult, SandboxSpec
 from ..sandbox_broker import SandboxBroker
+from ..sandbox_contract import UserImage
 
 IMAGE = "vcr.example/skynet/optimizer@sha256:" + "a" * 64
 
@@ -872,6 +873,25 @@ def test_a_login_box_whose_close_fails_still_deletes_its_copy(copies: _FakeCopie
     with pytest.raises(UsagePendingError):
         box.close()
     assert copies.deleted == ["/copies/antigravity-0-60"]
+
+
+def test_a_user_image_login_box_keeps_the_image_path_first_and_adds_the_login_bin_last(copies: _FakeCopies) -> None:
+    """Keep a user image's own PATH, and add the copy's bin folder after it in each command (SKY-1217)."""
+    runtime = FakeRuntime()
+    broker = SandboxBroker(runtime, image=IMAGE, max_lifetime_seconds=120)
+    broker.allow_login("antigravity", Settings())
+    box = broker.parent_runtime(()).open(
+        SandboxSpec(lifetime_seconds=60, operation_key="candidate", login=True, user_image=UserImage("user@sha256:b"))
+    )
+    skynet_image = broker.parent_runtime(()).open(SandboxSpec(lifetime_seconds=60, operation_key="k", login=True))
+    assert runtime.specs[0].env == {"HOME": GUEST_HOME}
+    login_bin = f'export PATH="${{PATH:+$PATH:}}{GUEST_HOME}/.local/bin"\n'
+    assert box.run("agy --version").stdout == f"{login_bin}agy --version"
+    assert runtime.sessions[0].root_commands == []
+    box.run("supervise", sudo=True)
+    assert runtime.sessions[0].root_commands == [f"{login_bin}supervise"]
+    assert skynet_image.run("agy --version").stdout == "agy --version"
+    broker.close()
 
 
 def test_the_login_path_starts_with_the_box_image_path() -> None:
