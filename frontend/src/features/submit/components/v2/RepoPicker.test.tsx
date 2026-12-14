@@ -204,7 +204,7 @@ void describe("RepoPicker in a DOM", () => {
         assert.equal(link.getAttribute("href"), href);
         assert.equal(link.getAttribute("target"), "_blank");
         assert.equal(link.getAttribute("rel"), "noopener noreferrer");
-        assert.match(link.getAttribute("aria-label") ?? "", new RegExp(name));
+        assert.match(link.getAttribute("aria-label") ?? "", new RegExp(`${name}: owner/repo`));
       } finally {
         await unmount();
       }

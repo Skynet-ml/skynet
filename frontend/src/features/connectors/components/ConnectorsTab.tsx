@@ -465,8 +465,9 @@ function ProviderCard({
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+          {/* The spotlight focuses the sign-in button; its tooltip would open under the mask. */}
           {!connected && !formOpen && meta.oauthButton && status?.oauth_available && (
-            <Tooltip>
+            <Tooltip open={spotlight ? false : undefined}>
               <TooltipTrigger asChild>
                 <Button
                   variant="ghost"
@@ -494,7 +495,7 @@ function ProviderCard({
             </Tooltip>
           )}
           {!connected && !formOpen && meta.oauthButton && relay && (
-            <Tooltip>
+            <Tooltip open={spotlight ? false : undefined}>
               <TooltipTrigger asChild>
                 <Button
                   variant="ghost"

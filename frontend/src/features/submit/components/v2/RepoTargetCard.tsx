@@ -211,6 +211,11 @@ function SearchPick({
               } else if (e.key === "Enter" && shown[active]) {
                 e.preventDefault();
                 choose(shown[active].value);
+              } else if (e.key === "Tab") {
+                // The modal popover traps Tab, so Tab closes it, as a select does.
+                // The focus goes back to the trigger; the next Tab moves on.
+                e.preventDefault();
+                openChange(false);
               }
             }}
             placeholder={msg("submit.v2.repo.search_placeholder")}

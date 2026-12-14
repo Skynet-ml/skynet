@@ -107,7 +107,8 @@ function RepoLink({
         asChild
         variant="ghost"
         size="icon-sm"
-        aria-label={label}
+        // Each row has one: the name tells the links apart in a list of links.
+        aria-label={`${label}: ${fullName}`}
         className={cn("size-11 shrink-0 lg:size-8", className)}
       >
         <a

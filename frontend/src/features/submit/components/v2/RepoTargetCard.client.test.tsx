@@ -352,6 +352,10 @@ void test("the closed branch picker opens on the arrow keys, and Home and End ma
     assert.ok(search(), "ArrowUp did not open the picker");
     await React.act(async () => key(search()!, "Escape"));
     assert.equal(search(), null, "Escape did not close the picker");
+    await React.act(async () => key(trigger, "ArrowDown"));
+    await React.act(async () => key(search()!, "Tab"));
+    // A boolean check: a failed equal on a jsdom node prints its tree and does not finish.
+    assert.ok(!search(), "Tab did not close the picker");
 
     // A typed letter opens the picker and searches for it, as a select jumps to it.
     await React.act(async () => key(trigger, "d"));

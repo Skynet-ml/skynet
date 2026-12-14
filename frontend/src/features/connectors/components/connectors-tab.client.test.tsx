@@ -243,6 +243,8 @@ void test("a sign-in deep link frames the connector and its sign-in button until
       // Keyboard users start on the marked sign-in button. A boolean check: a failed
       // equal on two jsdom nodes prints both trees and does not finish.
       assert.ok(document.activeElement === button, "focus is not on the sign-in button");
+      // That focus opens no tooltip: the mask would dim it. A boolean check, as above.
+      assert.ok(!document.querySelector('[role="tooltip"]'), "a tooltip opens under the mask");
 
       // The first press, a pointer or a key, ends the spotlight.
       await React.act(async () => {
