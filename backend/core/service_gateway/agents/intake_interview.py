@@ -236,7 +236,7 @@ def _transcript_json(turns: list[dict[str, str]]) -> str:
                 "role": "system",
                 "content": (
                     f"Questions asked in this phase: {asked} of at most {MAX_PHASE_QUESTIONS}."
-                    " If the limit is reached you MUST finish now."
+                    " At the limit, finish the phase now."
                 ),
             }
         )

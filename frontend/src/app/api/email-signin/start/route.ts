@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { backendAuthSecret } from "@/shared/lib/secrets-file";
 
 /**
  * Server-side proxy for "email me a sign-in code" on the login screen. The
@@ -13,7 +14,6 @@ export const runtime = "nodejs";
 
 const backendBaseUrl =
   process.env.API_URL ?? process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
-const backendAuthSecret = process.env.BACKEND_AUTH_SECRET ?? process.env.AUTH_SECRET;
 
 export async function POST(request: Request): Promise<NextResponse> {
   if (!backendAuthSecret) {

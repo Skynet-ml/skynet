@@ -471,8 +471,42 @@ def test_the_scratch_profile_denies_what_it_does_not_allow() -> None:
 
 
 def test_a_chat_with_no_folder_gets_no_scratch_shell() -> None:
-    """Check that the scratch shell is off, because a sandboxed command can read the backend's environment."""
+    """Check that the scratch shell is off, because a sandboxed command can read other processes' environment."""
     assert host_shell.SCRATCH_SHELL_ENABLED is False
+
+
+def test_the_scratch_profile_denies_the_secrets_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that the profile closes the Mac app's secrets file under both names of the data volume."""
+    secrets = tmp_path / "stack-secrets.json"
+    monkeypatch.setenv("APP_SECRETS_FILE", str(secrets))
+    real = os.path.realpath(secrets)
+    closed = next(line for line in scratch_profile().splitlines() if f'(literal "{real}")' in line)
+    assert closed.startswith("(deny file-read-data file-read-xattr file-write* ")
+    assert f'(literal "/System/Volumes/Data{real}")' in closed
+
+
+@pytest.mark.skipif(not SANDBOX_EXEC.exists() or not Path("/bin/zsh").exists(), reason="needs macOS sandbox-exec")
+def test_a_scratch_command_cannot_read_the_secrets_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check that a scratch command cannot read the Mac app's secrets file."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    # The gh login folder is a tool setup folder that a later rule opens, so only the secrets rule closes the file.
+    folder = home / ".config" / "gh"
+    folder.mkdir(parents=True)
+    secrets = folder / "stack-secrets.json"
+    secrets.write_text(json.dumps({"BACKEND_AUTH_SECRET": "probe-secret-value"}), encoding="utf-8")
+    secrets.chmod(0o600)
+    monkeypatch.setenv("APP_SECRETS_FILE", str(secrets))
+    runner = HostCommandRunner(home / "state" / "chat" / "shell", scratch=True)
+    runner.workspace.mkdir(parents=True)
+    try:
+        out = runner.exec_command(f"cat {secrets}", None, 10000, None)
+    finally:
+        runner.close()
+    assert "not permitted" in out
+    assert "probe-secret-value" not in out
 
 
 @pytest.mark.skipif(not SANDBOX_EXEC.exists() or not Path("/bin/zsh").exists(), reason="needs macOS sandbox-exec")

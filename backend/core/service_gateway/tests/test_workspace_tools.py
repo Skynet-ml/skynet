@@ -2954,14 +2954,54 @@ def test_scratch_writes_and_environment_changes_ask_only_in_ask_mode(name: str) 
 
 @pytest.mark.asyncio
 async def test_the_read_tool_reads_a_long_file_in_parts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """On the Repository screen the read tool takes ``start_line``, so the agent reaches the lines after 400."""
+    """On the Repository screen the read tool takes ``start_line`` and ``limit``, so the agent reaches the lines after 400."""
     state = {**_local_folder(monkeypatch, tmp_path), "wizard_screen": "artifact"}
     (tmp_path / "long.py").write_text("".join(f"v{n} = {n}\n" for n in range(1, 421)), encoding="utf-8")
     tools = _tools(state, _TurnAuthoringFlag())
 
     assert list(tools) == [LIST_REPO_TOOL, READ_REPO_TOOL]
-    assert "start_line" in (tools[READ_REPO_TOOL].args or {})
+    assert {"start_line", "limit"} <= set(tools[READ_REPO_TOOL].args or {})
     first = await tools[READ_REPO_TOOL].acall(path="long.py")
-    assert first.endswith("... (file cut here; call read_repo_file with start_line=401 for the next part)")
+    assert first.endswith(
+        "... (file cut here; lines 1-400 came back; call read_repo_file with start_line=401 for the next part)"
+    )
     rest = await tools[READ_REPO_TOOL].acall(path="long.py", start_line=401)
     assert rest == "\n".join(f" {n} v{n} = {n}" for n in range(401, 421))
+    part = await tools[READ_REPO_TOOL].acall(path="long.py", start_line=410, limit=2)
+    assert part == (
+        " 410 v410 = 410\n 411 v411 = 411\n"
+        "... (file cut here; lines 410-411 came back; call read_repo_file with start_line=412 for the next part)"
+    )
+
+
+def test_the_tool_texts_state_the_limits_from_their_constants(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Each limit a tool text states comes from its constant, so a new value changes the text too."""
+    state = _local_folder(monkeypatch, tmp_path)
+    limits = {
+        "READS_PER_TURN": 11,
+        "FILE_LINES": 401,
+        "FILE_BYTES": 40_001,
+        "FILES_PER_FOLDER": 13,
+        "TREE_LINE_BUDGET": 161,
+        "TREE_DEPTH": 4,
+        "FOLDER_DEPTH": 5,
+        "DRAFT_FILE_BYTES": 200_001,
+        "DRAFT_FILES_TOTAL_BYTES": 1_000_001,
+        "DRAFT_FILES_MAX": 52,
+    }
+    for name, value in limits.items():
+        monkeypatch.setattr(workspace_tools, name, value)
+    tools = _shell_tools(state, _TurnAuthoringFlag())
+
+    listing = tools[LIST_REPO_TOOL].desc or ""
+    for part in ("5 levels deep", "4 levels deep", "13 files", "161 lines", "11 reads", "a failed read counts"):
+        assert part in listing
+    read = tools[READ_REPO_TOOL].desc or ""
+    for part in ("401 lines", "40001 bytes", "11 reads", "never your changes from this chat"):
+        assert part in read
+    assert "at most 401" in (tools[READ_REPO_TOOL].arg_desc or {})["limit"]
+    for name in (WRITE_FILE_TOOL, EDIT_FILE_TOOL):
+        text = tools[name].desc or ""
+        for part in ("200001 bytes", "1000001 bytes", "at most 50 changed files"):
+            assert part in text
+    assert EDIT_FILE_TOOL in (tools["apply_patch"].desc or "")

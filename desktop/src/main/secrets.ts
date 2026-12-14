@@ -92,3 +92,36 @@ export function loadOrCreateSecrets(dataDir: string): { secrets: LocalSecrets; c
   if (replacedLegacy) fs.rmSync(legacy, { force: true });
   return { secrets, created: true, replacedLegacy };
 }
+
+/** The file that hands the backend and the web app their secrets (SKY-1182). */
+export const STACK_SECRETS_FILE = "stack-secrets.json";
+
+/**
+ * The variables that hold a secret. The stack reads them from STACK_SECRETS_FILE,
+ * never from its environment: any process of the same user can read another
+ * process's environment (KERN_PROCARGS2), and no sandbox profile blocks that.
+ */
+export const SECRET_ENV_KEYS = ["REMOTE_DB_URL", "BACKEND_AUTH_SECRET", "AUTH_SECRET"] as const;
+
+export type StackSecrets = Record<(typeof SECRET_ENV_KEYS)[number], string>;
+
+/**
+ * Write the stack's secrets to a 0600 JSON file in the private data folder, and
+ * return its path. The children get only the path, in APP_SECRETS_FILE.
+ * The file is written again on every start, so it follows the current secrets.
+ */
+export function writeStackSecrets(dataDir: string, values: StackSecrets): string {
+  ensurePrivateDir(dataDir);
+  const file = path.join(dataDir, STACK_SECRETS_FILE);
+  const tmp = `${file}.tmp`;
+  fs.rmSync(tmp, { force: true });
+  const fd = fs.openSync(tmp, "wx", 0o600);
+  try {
+    fs.writeFileSync(fd, JSON.stringify(values));
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmp, file);
+  return file;
+}
