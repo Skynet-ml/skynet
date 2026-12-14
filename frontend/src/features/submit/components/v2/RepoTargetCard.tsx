@@ -494,8 +494,9 @@ export function RepoTargetCard({
       : commits;
 
   // The Mac app has no OAuth app of its own (SKY-986): it copies the link
-  // that the user's Skynet account holds. True when the copy worked.
-  const copyHostedLink = async (target: RepoHost): Promise<boolean> => {
+  // that the user's Skynet account holds. True when the copy worked, false when
+  // the account has no link yet, null when the request failed.
+  const copyHostedLink = async (target: RepoHost): Promise<boolean | null> => {
     setConnecting(true);
     try {
       const { connected } = await connectLocalRelay(target);
@@ -508,7 +509,7 @@ export function RepoTargetCard({
       toast.error(
         userErrorMessage(err, msg("submit.v2.repo.host.connect_failed", { host: HOST_NAMES[target] })),
       );
-      return false;
+      return null;
     } finally {
       setConnecting(false);
     }
@@ -518,8 +519,8 @@ export function RepoTargetCard({
     if (loading || connecting || isLinked(target)) return;
     const status = byProvider(target);
     if (status && !status.oauth_available && status.relay_available) {
-      // Not linked on the website yet: Settings frames this host's sign-in.
-      if (!(await copyHostedLink(target))) openSettingsTo("connectors", target);
+      // Only a missing link opens Settings on this host's sign-in; a failed request has its own toast.
+      if ((await copyHostedLink(target)) === false) openSettingsTo("connectors", target);
       return;
     }
     setConnecting(true);
@@ -609,6 +610,7 @@ export function RepoTargetCard({
           disabled={folderBusy}
           onSelect={() => {
             if (isLocalRepo(repo)) onChange(gitRepo());
+            else dropUnusedHost();
             setSource("new");
             // The user picks the host next; picking the card starts no sign-in.
             setHostPicked(null);
