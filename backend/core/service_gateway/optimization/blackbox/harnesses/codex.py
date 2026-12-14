@@ -154,7 +154,8 @@ def _codex_subscription_launch(
     ChatGPT login only.
 
     Args:
-        model: The model id that the ChatGPT plan offers, such as ``gpt-5-codex``.
+        model: The run's model id. The launch passes it only as ``ASCENT_MODEL``: it is the run's routed
+            optimization model, which a ChatGPT plan does not offer, so Codex uses its own default model.
         reasoning_effort: The checked effort level, or ``None`` for Codex's default.
         mcp_servers: Must be empty. The MCP relay is a gateway path, and this mode has no gateway.
 
@@ -170,7 +171,6 @@ def _codex_subscription_launch(
             "Remove [proposer] mcp from ascent.toml, or use a managed or BYOK model."
         )
     overrides = [
-        f"model={json.dumps(model)}",
         'forced_login_method="chatgpt"',
         'web_search="disabled"',
         "features.multi_agent=false",

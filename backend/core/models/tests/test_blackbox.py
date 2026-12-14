@@ -680,16 +680,11 @@ def test_claude_code_proposer_refuses_an_effort_level_by_name(monkeypatch: pytes
     assert [error["msg"] for error in refused.value.errors()] == [f"Value error, {CLAUDE_CODE_NO_EFFORT}"]
 
 
-@pytest.mark.parametrize("local_mode", [True, False], ids=["mac-app", "cloud"])
-def test_claude_code_stays_out_of_the_cloud_harness_list(monkeypatch: pytest.MonkeyPatch, local_mode: bool) -> None:
-    """Keep Claude Code out of the harness list that the web wizard offers, in both modes.
+def test_claude_code_stays_out_of_the_cloud_harness_list() -> None:
+    """Keep Claude Code out of the harness list that the web wizard offers, and accept no alias for it.
 
-    Args:
-        monkeypatch: Pytest fixture for the server mode.
-        local_mode: Whether the server runs as the Mac app.
+    :func:`test_claude_code_proposer_runs_only_in_the_mac_app` checks the mode refusal.
     """
-    monkeypatch.setattr(blackbox_models.settings, "local_mode", local_mode)
-
     assert "claude_code" not in blackbox_models.BLACKBOX_HARNESSES
     with pytest.raises(ValidationError, match="Unknown proposer harness 'claude-code'"):
         BlackboxProposer(harness="claude-code")

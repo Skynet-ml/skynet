@@ -151,7 +151,7 @@ def test_hermes_launch_reads_the_harness_folder_and_keeps_the_key_out_of_its_fil
 def test_protected_env_blanks_the_claude_code_token() -> None:
     """Blank the Claude Code token in a protected run (SKY-1218).
 
-    A Mac-app run with a Claude subscription gets the token in its sandbox env, so Hermes must not inherit it.
+    Hermes must never sign in with a Claude token that a sandbox env could hold.
     """
     assert SPEC.protected_env["CLAUDE_CODE_OAUTH_TOKEN"] == ""
     assert {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN"} <= set(SPEC.protected_env)

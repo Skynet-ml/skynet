@@ -133,7 +133,7 @@ def test_run_reads_the_login_folder_and_skips_repository_settings(tmp_path: Path
     args = (record / "args").read_text().splitlines()
     assert args[0] == "-p"
     assert args[-1] == "Make the tests pass."
-    assert args[args.index("--model") + 1] == "sonnet"
+    assert "--model" not in args
     assert args[args.index("--setting-sources") + 1] == "user"
     assert args[args.index("--mcp-config") + 1] == str(tmp_path / "harness" / MCP_CONFIG_FILE)
     assert {"--strict-mcp-config", "--dangerously-skip-permissions"} <= set(args)
@@ -160,20 +160,23 @@ def test_entry_stops_with_a_clear_message_when_no_login_folder_is_mounted(tmp_pa
     assert not (tmp_path / "record" / "args").exists()
 
 
-def test_model_name_is_quoted_in_the_run_command(tmp_path: Path) -> None:
-    """Pass a model name with shell characters as one argument, so it cannot run a command.
+def test_routed_model_id_stays_out_of_the_run_command(tmp_path: Path) -> None:
+    """Keep the run's routed model id out of ``claude``'s arguments, so a plan CLI uses its own model.
+
+    A model id with shell characters also runs no command.
 
     Args:
         tmp_path: Pytest's temporary folder.
     """
     env, home = _box(tmp_path)
-    launch = SPEC.launch("x; touch pwned", _GATEWAY)
+    launch = SPEC.launch("anthropic/claude-sonnet-4.5; touch pwned", _GATEWAY)
     (tmp_path / "harness" / ".app" / "claude").mkdir(parents=True)
 
     _run(launch.run_command, tmp_path, env, home)
 
     args = (tmp_path / "record" / "args").read_text().splitlines()
-    assert args[args.index("--model") + 1] == "x; touch pwned"
+    assert "--model" not in args
+    assert not any("claude-sonnet-4.5" in arg for arg in args)
     assert not (tmp_path / "repo" / "pwned").exists()
 
 
@@ -189,8 +192,8 @@ def test_proposer_mcp_servers_are_refused() -> None:
         SPEC.launch("sonnet", _GATEWAY, mcp_servers=("docs",))
 
 
-def test_run_keeps_the_token_that_the_login_folder_path_puts_in_the_sandbox_env(tmp_path: Path) -> None:
-    """Pass the sandbox's own Claude token to ``claude``: the launch neither adds nor removes it (SKY-1215).
+def test_run_passes_the_sandbox_env_through_unchanged(tmp_path: Path) -> None:
+    """Neither add nor remove a Claude token in the sandbox env; the launch sets no credential (SKY-1218).
 
     Args:
         tmp_path: Pytest's temporary folder.

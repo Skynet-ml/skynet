@@ -235,7 +235,7 @@ def _subscription_box(tmp_path: Path) -> tuple[str, dict[str, str], Path]:
     home = tmp_path / "guest"
     (home / ".codex").mkdir(parents=True)
     (home / ".codex" / "auth.json").write_text("{}")
-    launch = SPEC.launch("gpt-5-codex", _GATEWAY, reasoning_effort="high", subscription=True)
+    launch = SPEC.launch("openrouter/openai/gpt-5", _GATEWAY, reasoning_effort="high", subscription=True)
     return launch.run_command.replace(GUEST_HOME, str(home)), env, home
 
 
@@ -294,6 +294,8 @@ def test_build_launch_refuses_the_codex_subscription_on_another_harness() -> Non
 def test_subscription_run_uses_the_login_folder_home(tmp_path: Path, guarded: bool) -> None:
     """Run Codex with its home on the login folder, the settings as ``-c`` overrides, and no credential env.
 
+    The run's routed model id never reaches Codex, so the ChatGPT plan uses its own default model.
+
     With the guard set, the refusal hook lands in the login-folder copy and Codex gets the hook trust flag.
 
     Args:
@@ -312,8 +314,8 @@ def test_subscription_run_uses_the_login_folder_home(tmp_path: Path, guarded: bo
     assert (record / "home").read_text().strip() == str(home / ".codex")
     args = (record / "args").read_text().splitlines()
     assert args[-1] == "Make the tests pass."
+    assert not any(arg.startswith("model=") or "gpt-5" in arg for arg in args)
     for override in (
-        'model="gpt-5-codex"',
         'forced_login_method="chatgpt"',
         'web_search="disabled"',
         "features.multi_agent=false",

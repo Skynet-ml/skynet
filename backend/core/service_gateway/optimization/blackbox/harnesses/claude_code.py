@@ -2,12 +2,11 @@
 
 Claude Code is closed source, so Skynet does not install it. The Mac app
 mounts a private copy of the user's Claude login folder
-(``core.local.cli_login_folders``) at ``/home/user`` in the proposer and
-candidate sandboxes. The copy holds the ``claude`` binary and the user's
-settings, and no credentials file. The login-folder module, not this
-harness, puts the user's ``claude setup-token`` token into the env of those
-sandboxes only, never into a metric sandbox. The launch adds no gateway key
-and no token, and the user's subscription pays for the model calls.
+(``core.local.cli_login_folders``, SKY-1215) at ``/home/user`` in the proposer
+and candidate sandboxes, never in a metric sandbox. The copy holds the
+``claude`` binary, the user's settings and the sign-in. Claude Code signs in
+with only what that login-folder path gives the sandbox. The launch adds no
+gateway key and no token, and the user's subscription pays for the model calls.
 """
 
 from __future__ import annotations
@@ -72,7 +71,8 @@ def _claude_code_launch(
     ``--settings`` loads it.
 
     Args:
-        model: The Claude model id or alias, such as ``sonnet``.
+        model: The run's model id. The launch passes it only as ``ASCENT_MODEL``: it is the run's routed
+            optimization model, which a Claude plan does not offer, so Claude Code uses its own default model.
         gateway: Not used. The model calls go to Anthropic on the user's subscription, not through the gateway.
         reasoning_effort: Must be empty. The harness declares no effort level.
         mcp_servers: Must be empty. The MCP relay is a gateway path, and this harness has no gateway.
@@ -95,7 +95,7 @@ def _claude_code_launch(
         install_command=f"[ -x {CLAUDE_BIN_DIR}/claude ] || {{ echo {shlex.quote(_MISSING_BINARY)} >&2; exit 1; }}",
         run_command=(
             f'PATH="{CLAUDE_BIN_DIR}:$PATH" CLAUDE_CONFIG_DIR={CLAUDE_CONFIG_DIR} '
-            f"claude -p --model {shlex.quote(model)} --output-format text --setting-sources user "
+            "claude -p --output-format text --setting-sources user "
             "--dangerously-skip-permissions --strict-mcp-config "
             f'--mcp-config "${ENV_HARNESS_DIR}/{MCP_CONFIG_FILE}" '
             '${APP_GUARD_CODEX:+--settings "$APP_GUARD_CODEX"} '

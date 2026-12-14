@@ -756,7 +756,7 @@ class BlackboxTarget(BaseModel):
             return self
         if not (self.model or "").strip():
             raise ValueError("An agent target needs a model.")
-        if self.harness == BLACKBOX_HARNESS_CLAUDE_CODE:
+        if self.harness in BLACKBOX_LOCAL_HARNESSES:
             _ensure_claude_code_is_local()
         elif self.harness not in BLACKBOX_HARNESSES:
             raise ValueError(f"Unknown harness '{self.harness}'. Known harnesses: {', '.join(BLACKBOX_HARNESSES)}.")
@@ -853,7 +853,7 @@ class BlackboxProposer(BaseModel):
                 or the subscription CLI does not match the harness or comes
                 with a host CLI.
         """
-        if self.harness == BLACKBOX_HARNESS_CLAUDE_CODE:
+        if self.harness in BLACKBOX_LOCAL_HARNESSES:
             _ensure_claude_code_is_local()
         elif self.harness not in BLACKBOX_HARNESSES:
             raise ValueError(
