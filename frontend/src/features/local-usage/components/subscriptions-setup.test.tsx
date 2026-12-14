@@ -32,6 +32,12 @@ interface Backend {
   usageReads: number;
   /** While set, login-folder reads wait here, each answering with the state at its start. */
   heldFolders: Array<() => void> | null;
+  /** The CLIs whose login folder the backend read, in order. */
+  folderReads: string[];
+  /** While true, an install never answers, as one that runs for minutes. */
+  installHangs: boolean;
+  /** Login-folder reads that answer "error" before the real state, per CLI. */
+  folderErrors: Partial<Record<CliProvider, number>>;
 }
 
 interface Page {
@@ -67,6 +73,9 @@ async function withSetup(
     codes: [],
     usageReads: 0,
     heldFolders: null,
+    folderReads: [],
+    installHangs: false,
+    folderErrors: {},
   };
   before?.(backend);
   const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
@@ -114,13 +123,17 @@ async function withSetup(
     const [, cli, action] = /\/local\/cli-usage\/([a-z]+)\/(.+)$/.exec(url) ?? [];
     const id = cli as CliProvider;
     if (action === "login-folder") {
-      const answer = json({ status: backend.folders[id] });
+      backend.folderReads.push(id);
+      const errors = backend.folderErrors[id] ?? 0;
+      if (errors > 0) backend.folderErrors[id] = errors - 1;
+      const answer = json({ status: errors > 0 ? "error" : backend.folders[id] });
       const held = backend.heldFolders;
       if (held === null) return answer;
       return new Promise<Response>((resolve) => held.push(() => void answer.then(resolve)));
     }
     backend.calls.push(`${action} ${id}`);
     if (action === "install") {
+      if (backend.installHangs) return new Promise<Response>(() => {});
       if (!backend.installWorks) return json({ status: "error" });
       backend.folders[id] = "signed_out";
       return json({ status: "installed" });
@@ -313,6 +326,33 @@ void describe("SubscriptionsSetup edge cases", () => {
       }
       assert.deepEqual(backend.calls, ["login claude", "login codex", "login antigravity"]);
     });
+  });
+
+  void it("waits through a failed read while a sign-in runs", async () => {
+    await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, poll, statuses }) => {
+      await click("localUsage.setup.start");
+      backend.folderErrors.claude = 1;
+      await poll();
+      assert.equal(statuses()[0], "localUsage.setup.step.signing_in");
+      backend.folders.claude = "signed_in";
+      await poll();
+      assert.equal(statuses()[0], "localUsage.setup.status.signed_in");
+    });
+  });
+
+  void it("does not read the folder of a CLI whose setup runs", async () => {
+    await withSetup(
+      <SubscriptionsSetup variant="tour" />,
+      { claude: "not_installed" },
+      async ({ backend, click, statuses }) => {
+        backend.installHangs = true;
+        await click("localUsage.setup.start");
+        assert.deepEqual(statuses().slice(0, 2), ["localUsage.setup.step.installing", "localUsage.setup.step.waiting"]);
+        backend.folderReads = [];
+        await loadLoginFolders();
+        assert.deepEqual(backend.folderReads, ["antigravity"]);
+      },
+    );
   });
 
   void it("says so when the backend does not take the code", async () => {

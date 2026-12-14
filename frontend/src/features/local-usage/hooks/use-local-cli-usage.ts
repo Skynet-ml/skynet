@@ -195,6 +195,8 @@ export const RUNNING_STEPS: ReadonlySet<CliSetup["step"]> = new Set(["waiting", 
 
 // While a sign-in runs, the setup reads the login folder this often.
 export const SETUP_POLL_MS = 3_000;
+// This many failed login-folder reads in a row end a sign-in wait.
+const SETUP_READ_ERRORS = 3;
 
 // The setup state lives outside the components, so the tour card and the
 // Settings panel it frames show the same run, and a run outlives a closed panel.
@@ -260,6 +262,8 @@ export function loadLoginFolders(): Promise<void> {
 }
 
 async function readFolder(cli: CliProvider): Promise<void> {
+  // The backend holds a CLI's lock while it installs or signs in, so a read then would wait minutes.
+  if (RUNNING_STEPS.has(setups[cli].step)) return;
   const before = stepChanges[cli];
   const folder = await getLoginFolder(cli);
   const { step } = setups[cli];
@@ -286,10 +290,13 @@ async function setUpOne(cli: CliProvider): Promise<void> {
   setSetup(cli, { url: login.url, userCode: login.user_code ?? null });
   const endsAt = Date.now() + login.seconds_left * 1_000;
   // The backend reads "signing_in" until its sign-in ends; then the folder says whether it worked.
+  // The sign-in goes on in the backend, so a few failed reads in a row do not end the wait.
+  let errors = 0;
   do {
     await sleep(SETUP_POLL_MS);
     folder = await getLoginFolder(cli);
-  } while (folder === "signing_in" && Date.now() < endsAt);
+    errors = folder === "error" ? errors + 1 : 0;
+  } while ((folder === "signing_in" || (folder === "error" && errors < SETUP_READ_ERRORS)) && Date.now() < endsAt);
   setSetup(cli, { folder, step: folder === "signed_in" ? "done" : "failed", url: null, userCode: null });
 }
 

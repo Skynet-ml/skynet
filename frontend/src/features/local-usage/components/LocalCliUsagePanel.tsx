@@ -610,9 +610,13 @@ export function LocalCliUsagePanel() {
     if (ready) reload();
   }, [ready, reload]);
   // The usage rows sign in and out too: when an account state changes, read the setup rows again.
+  // The setup reads the folders when it mounts, so the first report needs no read of its own.
   const accounts = report?.clis.map((entry) => `${entry.cli}:${entry.quota.status}`).join(",");
+  const lastAccounts = useRef(accounts);
   useEffect(() => {
-    if (accounts !== undefined) void loadLoginFolders();
+    const before = lastAccounts.current;
+    lastAccounts.current = accounts;
+    if (before !== undefined && accounts !== undefined && accounts !== before) void loadLoginFolders();
   }, [accounts]);
   if (!isLocalMode()) return null;
   const onCodexReset = async () => {
