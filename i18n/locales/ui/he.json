@@ -3389,7 +3389,7 @@
   "experience.setup.connectors.title": "חברו את הנתונים שלכם",
   "experience.setup.connectors.body": "קשרו את המקומות שבהם נמצאים הנתונים והקוד שלכם, כמו GitHub או Google Drive. זה לא חובה. חברו מה שתרצו והמשיכו.",
   "experience.setup.subscriptions.title": "להשתמש במינויים שלכם?",
-  "experience.setup.subscriptions.body": "Skynet יכול לרוץ על התוכניות שלכם ב-Claude Code, Codex ו-Antigravity. בחרו אילו כלים להוסיף ולחבר. זה לא חובה.",
+  "experience.setup.subscriptions.body": "{term.appName} יכול לרוץ על התוכניות שלכם ב-Claude Code, Codex ו-Antigravity. בחרו אילו כלים להוסיף ולחבר. זה לא חובה.",
   "experience.setup.notifications.title": "בחרו לאן עדכונים יגיעו",
   "experience.setup.notifications.body": "כל שורה היא סוג עדכון, וכל עמודה מקום שבו הוא יכול להגיע אליכם. שנו מה שתרצו, ואז המשיכו.",
   "experience.setup.start.title": "התחילו את האופטימיזציה הראשונה",

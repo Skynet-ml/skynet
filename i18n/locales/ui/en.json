@@ -3389,7 +3389,7 @@
   "experience.setup.connectors.title": "Connect your data",
   "experience.setup.connectors.body": "Link the places where your data and code live, like GitHub or Google Drive. This is optional. Connect any you want, then continue.",
   "experience.setup.subscriptions.title": "Use your subscriptions?",
-  "experience.setup.subscriptions.body": "Skynet can run on your Claude Code, Codex and Antigravity plans. Pick the tools to add and sign in. This is optional.",
+  "experience.setup.subscriptions.body": "{term.appName} can run on your Claude Code, Codex and Antigravity plans. Pick the tools to add and sign in. This is optional.",
   "experience.setup.notifications.title": "Choose where updates reach you",
   "experience.setup.notifications.body": "Each row is a kind of update, each column a place it can reach you. Change anything here, then continue.",
   "experience.setup.start.title": "Start your first optimization",
