@@ -81,6 +81,8 @@ REQUEST_SHAPES: dict[int, dict[str, str]] = {
     37: {"blackbox": "d1f6d3ca2ccb3a44"},
     # subscription_cli on model configs and the proposer: a Mac app run's CLI login (SKY-1217).
     38: {"blackbox": "6645724ed92669f3"},
+    # The claude_code harness and the claude and codex subscription_cli values (SKY-1218).
+    39: {"blackbox": "877317cf5b627e89"},
 }
 
 

@@ -8,7 +8,7 @@ bare ``python3 -c`` before it sends the image a request it might not understand.
 # carries the optimizer itself, so this is the only contract the two share; bump
 # it whenever either shape changes, even by an added field: the image silently
 # drops a field its models do not know (``test_sandbox_protocol`` pins the shapes).
-SANDBOX_PROTOCOL = 38
+SANDBOX_PROTOCOL = 39
 
 # Only the current protocol is readable: every older image must be rebuilt. The
 # notes below record what each older protocol added. Protocol 13 added
@@ -116,6 +116,9 @@ SANDBOX_PROTOCOL = 38
 # Protocol 38 (SKY-1217) added ``subscription_cli`` to each model config and to
 # the proposer: a Mac app run's CLI login. An image at 37 silently drops the
 # field, so the worker reads no image before 38.
+# Protocol 39 (SKY-1218) added the ``claude_code`` harness and the ``claude`` and
+# ``codex`` values of ``subscription_cli``. An image at 38 refuses them, so the
+# worker reads no image before 39.
 READABLE_PROTOCOLS = frozenset({SANDBOX_PROTOCOL})
 
 # The first protocol whose image writes the run end verdict of ``[outcome]``.

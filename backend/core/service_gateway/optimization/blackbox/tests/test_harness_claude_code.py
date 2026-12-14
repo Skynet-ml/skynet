@@ -2,22 +2,30 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
+from collections.abc import AsyncGenerator
 from pathlib import Path
 
 import pytest
 
+from core.config import Settings
 from core.exceptions import ServiceError
 from core.local import cli_login_folders
+from core.local.cli_login_folders import RunLogin
 from core.models.blackbox import BLACKBOX_HARNESS_CLAUDE_CODE, BlackboxProposer
+from core.sandbox.resources import HostMount
 
+from .. import sandbox_broker
 from ..harness import GatewayConfig, harness_entry, reads_harness_dir
 from ..harnesses import REGISTRY
 from ..harnesses.base import ENV_HARNESS_DIR
 from ..harnesses.claude_code import GUEST_HOME, MCP_CONFIG_FILE, SPEC
+from ..sandbox_broker import SandboxBroker
 from ..service import _check_proposer_effort
+from .test_sandbox_broker import IMAGE, FakeRuntime
 
 _GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="secret-key")
 # A stand-in ``claude`` binary: it records its home folder, its arguments and the names of the credential
@@ -26,6 +34,7 @@ _FAKE_CLAUDE = """#!/bin/sh
 printf '%s\\n' "$HOME" > "$RECORD/home"
 printf '%s\\n' "$@" > "$RECORD/args"
 env | cut -d= -f1 | grep -E 'KEY|TOKEN|ANTHROPIC|CLAUDE_CODE_USE' > "$RECORD/secret_names"
+[ -n "${EXPECTED_LOGIN-}" ] && [ "${CLAUDE_CODE_OAUTH_TOKEN-}" = "$EXPECTED_LOGIN" ] && touch "$RECORD/login_matches"
 echo done
 """
 
@@ -249,3 +258,48 @@ def test_effort_check_says_the_harness_takes_no_effort_level() -> None:
     assert str(raised.value) == (
         "The claude_code proposer does not support the 'high' effort level. It takes no effort level."
     )
+
+
+def test_a_proposer_box_from_the_broker_gives_claude_the_login_folder_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Carry the login copy's token from ``run_copy`` through the broker's box env to ``claude`` (SKY-1215, SKY-1218).
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Pytest's patch fixture.
+    """
+    token = "fixture-login-token"
+
+    @contextlib.asynccontextmanager
+    async def fake_copy(cli: str, settings: Settings, *, lifetime_seconds: float = 0.0) -> AsyncGenerator[RunLogin]:
+        """Yield a login like the real Claude copy: a mount and the token env.
+
+        Args:
+            cli: The vendor CLI.
+            settings: Unused.
+            lifetime_seconds: Unused.
+
+        Yields:
+            The login of the copy.
+        """
+        yield RunLogin(HostMount("/copies/claude", GUEST_HOME), {"CLAUDE_CODE_OAUTH_TOKEN": token})
+
+    monkeypatch.setattr(sandbox_broker, "run_copy", fake_copy)
+    runtime = FakeRuntime()
+    broker = SandboxBroker(runtime, image=IMAGE, max_lifetime_seconds=120)
+    broker.allow_login("claude", Settings())
+    broker.handle("open", {"request_id": "proposer", "spec": {"lifetime_seconds": 60, "login": True}})
+    broker.close()
+    # The box's own HOME and PATH name guest folders; the stand-in run keeps the host's.
+    box_env = {name: value for name, value in runtime.specs[0].env.items() if name not in {"HOME", "PATH"}}
+    env, home = _box(tmp_path)
+    env.update(box_env, EXPECTED_LOGIN=token)
+    launch = SPEC.launch("sonnet", _GATEWAY)
+    (tmp_path / "harness" / ".app" / "claude").mkdir(parents=True)
+
+    result = _run(launch.run_command, tmp_path, env, home)
+
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "record" / "login_matches").exists()
+    assert (tmp_path / "record" / "secret_names").read_text().split() == ["CLAUDE_CODE_OAUTH_TOKEN"]
