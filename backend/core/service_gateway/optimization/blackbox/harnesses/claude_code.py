@@ -4,9 +4,10 @@ Claude Code is closed source, so Skynet does not install it. The Mac app
 mounts a private copy of the user's Claude login folder
 (``core.local.cli_login_folders``, SKY-1215) at ``/home/user`` in the proposer
 and candidate sandboxes, never in a metric sandbox. The copy holds the
-``claude`` binary, the user's settings and the sign-in. Claude Code signs in
-with only what that login-folder path gives the sandbox. The launch adds no
-gateway key and no token, and the user's subscription pays for the model calls.
+``claude`` binary and the user's settings. The same path gives the sandbox
+the user's setup-token as ``CLAUDE_CODE_OAUTH_TOKEN``, and Claude Code signs
+in with only that token. The launch adds no gateway key and no token, and the
+user's subscription pays for the model calls.
 """
 
 from __future__ import annotations
@@ -52,13 +53,13 @@ _ENV = {
     "DISABLE_AUTOUPDATER": "1",
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
 }
-# Claude Code prefers these over the login copy's sign-in. The run removes
-# them, so it never bills a key or sends the sign-in to another host.
+# Claude Code prefers these over the login-folder token. The run removes
+# them, so it never bills a key or sends the token to another host. The
+# token itself (``CLAUDE_CODE_OAUTH_TOKEN``) stays: it is the sign-in.
 _LOGIN_OVERRIDES = (
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_BASE_URL",
-    "CLAUDE_CODE_OAUTH_TOKEN",
     "CLAUDE_CODE_USE_BEDROCK",
     "CLAUDE_CODE_USE_VERTEX",
 )

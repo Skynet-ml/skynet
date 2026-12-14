@@ -20,7 +20,7 @@ OptimizationType = Literal["blackbox"]
 Composition = Literal["single"]
 ProviderSort = Literal["price", "throughput", "latency"]
 # The CLIs whose subscription login a Mac app box can mount (SKY-1217, SKY-1218).
-SubscriptionCli = Literal["antigravity", "claude", "codex"]
+SubscriptionCli = Literal["codex", "claude", "antigravity"]
 PROVIDER_SORTS: tuple[str, ...] = get_args(ProviderSort)
 
 

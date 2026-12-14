@@ -11,12 +11,13 @@ import pytest
 
 from core.exceptions import ServiceError
 from core.local import cli_login_folders
-from core.models.blackbox import BLACKBOX_HARNESS_CLAUDE_CODE
+from core.models.blackbox import BLACKBOX_HARNESS_CLAUDE_CODE, BlackboxProposer
 
 from ..harness import GatewayConfig, harness_entry, reads_harness_dir
 from ..harnesses import REGISTRY
 from ..harnesses.base import ENV_HARNESS_DIR
 from ..harnesses.claude_code import GUEST_HOME, MCP_CONFIG_FILE, SPEC
+from ..service import _check_proposer_effort
 
 _GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="secret-key")
 # A stand-in ``claude`` binary: it records its home folder, its arguments and the names of the credential
@@ -198,13 +199,12 @@ def test_proposer_mcp_servers_are_refused() -> None:
         "ANTHROPIC_API_KEY",
         "ANTHROPIC_AUTH_TOKEN",
         "ANTHROPIC_BASE_URL",
-        "CLAUDE_CODE_OAUTH_TOKEN",
         "CLAUDE_CODE_USE_BEDROCK",
         "CLAUDE_CODE_USE_VERTEX",
     ],
 )
-def test_run_removes_env_that_overrides_the_login_copy_sign_in(tmp_path: Path, name: str) -> None:
-    """Remove each env name that Claude Code prefers over the login copy's sign-in (SKY-1218).
+def test_run_removes_env_that_overrides_the_login_folder_token(tmp_path: Path, name: str) -> None:
+    """Remove each env name that Claude Code prefers over the login-folder token (SKY-1218).
 
     Args:
         tmp_path: Pytest's temporary folder.
@@ -219,3 +219,33 @@ def test_run_removes_env_that_overrides_the_login_copy_sign_in(tmp_path: Path, n
 
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "record" / "secret_names").read_text().split() == []
+
+
+def test_run_keeps_the_login_folder_token(tmp_path: Path) -> None:
+    """Keep ``CLAUDE_CODE_OAUTH_TOKEN``: the login-folder copy gives the box its sign-in only this way (SKY-1215).
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+    env, home = _box(tmp_path)
+    env["CLAUDE_CODE_OAUTH_TOKEN"] = "fixture-not-a-token"
+    launch = SPEC.launch("sonnet", _GATEWAY)
+    (tmp_path / "harness" / ".app" / "claude").mkdir(parents=True)
+
+    result = _run(launch.run_command, tmp_path, env, home)
+
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "record" / "secret_names").read_text().split() == ["CLAUDE_CODE_OAUTH_TOKEN"]
+
+
+def test_effort_check_says_the_harness_takes_no_effort_level() -> None:
+    """Say that Claude Code takes no effort level, not an empty list of levels."""
+    # ``model_construct`` skips the local-mode check, which this test does not cover.
+    proposer = BlackboxProposer.model_construct(harness=BLACKBOX_HARNESS_CLAUDE_CODE, host_cli=None)
+
+    with pytest.raises(ServiceError) as raised:
+        _check_proposer_effort(proposer, "high")
+
+    assert str(raised.value) == (
+        "The claude_code proposer does not support the 'high' effort level. It takes no effort level."
+    )
