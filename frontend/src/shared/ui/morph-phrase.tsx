@@ -3,27 +3,11 @@
 import { useEffect, useState } from "react";
 
 import { pickRandom, randomOtherVariant, VariantGroup, type VariantName } from "@/shared/ui/animated-wordmark";
-import { ALPHABET, KERNING, LETTER_GAP, type LetterDef, VARIANT_NAMES, WORD_GAP } from "./wordmark-alphabet";
+import { layoutPhrase, VARIANT_NAMES } from "./wordmark-alphabet";
 
 const MORPH_MS = 250;
 const MORPH_FOR_MS = 10_000;
 const MAX_GLYPHS = 2;
-
-/** Lay the phrase out left to right; return its letters at their offsets and the total width. */
-function layout(text: string): { letters: LetterDef[]; width: number } {
-  const letters: LetterDef[] = [];
-  let x = 0;
-  for (const [w, word] of text.toUpperCase().replaceAll("’", "'").split(/\s+/).filter(Boolean).entries()) {
-    if (w > 0) x += WORD_GAP - LETTER_GAP;
-    for (let i = 0; i < word.length; i++) {
-      const char = word[i]!;
-      const letter = ALPHABET[char]!;
-      letters.push({ offset: x, variants: letter.variants });
-      x += letter.width + LETTER_GAP + (KERNING[word.slice(i, i + 2)] ?? 0);
-    }
-  }
-  return { letters, width: Math.max(0, x - LETTER_GAP) };
-}
 
 /**
  * Draw `text` in the wordmark letters at `height` px and morph 2 or 3 letters every
@@ -44,7 +28,7 @@ export function MorphPhrase({
   height: number;
   className?: string;
 }) {
-  const { letters, width } = layout(text);
+  const { letters, width } = layoutPhrase(text);
   const [active, setActive] = useState<VariantName[]>(() => letters.map(() => "default"));
 
   useEffect(() => {

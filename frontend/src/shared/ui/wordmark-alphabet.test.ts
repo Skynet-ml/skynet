@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
-import { ALPHABET, KERNING, LETTERS, VARIANT_NAMES, canMorphPhrase } from "./wordmark-alphabet.ts";
+import { ALPHABET, KERNING, LETTERS, VARIANT_NAMES, canMorphPhrase, layoutPhrase } from "./wordmark-alphabet.ts";
 
 const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../../..");
 const catalogs = path.join(repo, "i18n/locales/ui");
@@ -55,7 +55,7 @@ test("the Mac app's wordmark phrases use only letters the alphabet has", () => {
     readFileSync(path.join(repo, "desktop/src/renderer/locales/en.json"), "utf8"),
   ) as Record<string, string>;
   for (const phrase of [starting["starting.title"]!, "SIGN IN TO SKYNET"])
-    assert.ok(canMorphPhrase(phrase, "en"), phrase);
+    assert.ok(layoutPhrase(phrase).width > 0, phrase);
 });
 
 test("the API docs logo copies the app's logo letters", () => {
@@ -64,4 +64,12 @@ test("the API docs logo copies the app's logo letters", () => {
   assert.ok(literal, "no LETTERS in wordmark.js");
   const copy = new Function(`return ${literal};`)() as unknown;
   assert.deepEqual(copy, JSON.parse(JSON.stringify(LETTERS)));
+});
+
+test("the phrase layout reads any case and both apostrophes, and refuses a missing letter", () => {
+  const straight = layoutPhrase("what's next?");
+  assert.deepEqual(layoutPhrase("WHAT’S NEXT?"), straight);
+  assert.equal(straight.letters.length, "WHAT'SNEXT?".length);
+  assert.ok(straight.width > 0);
+  assert.throws(() => layoutPhrase("NEXT ✨"));
 });

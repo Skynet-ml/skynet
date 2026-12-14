@@ -5,14 +5,11 @@
  */
 
 import {
-  ALPHABET,
-  KERNING,
-  LETTER_GAP,
+  layoutPhrase,
   LETTERS,
   type LetterVariants,
   TOTAL_WIDTH,
   VARIANT_NAMES as VARIANTS,
-  WORD_GAP,
 } from "../../../frontend/src/shared/ui/wordmark-alphabet";
 
 type Variant = (typeof VARIANTS)[number];
@@ -99,25 +96,18 @@ export function mountWordmark(host: HTMLElement, morph = true): void {
 }
 
 /**
- * Draw an uppercase phrase in the wordmark letters (for example "SIGN IN TO SKYNET").
+ * Draw a phrase in the wordmark letters (for example "SIGN IN TO SKYNET").
  * The letters morph like the wordmark for the first 5 seconds that the phrase shows.
  */
 export function mountWordmarkPhrase(host: HTMLElement, phrase: string): void {
   const root = svg("svg", { fill: "currentColor", "aria-hidden": "true" });
-  const letters: MorphLetter[] = [];
-  let x = 0;
-  for (const [w, word] of phrase.split(" ").entries()) {
-    if (w > 0) x += WORD_GAP - LETTER_GAP;
-    for (let i = 0; i < word.length; i++) {
-      const char = word[i]!;
-      const letter = ALPHABET[char]!;
-      const group = svg("g", { transform: `translate(${x}, 0)` });
-      letters.push(letterNodes(group, letter.variants));
-      root.append(group);
-      x += letter.width + LETTER_GAP + (KERNING[word.slice(i, i + 2)] ?? 0);
-    }
-  }
-  root.setAttribute("viewBox", `0 0 ${x - LETTER_GAP} 92`);
+  const layout = layoutPhrase(phrase);
+  const letters: MorphLetter[] = layout.letters.map((letter) => {
+    const group = svg("g", { transform: `translate(${letter.offset}, 0)` });
+    root.append(group);
+    return letterNodes(group, letter.variants);
+  });
+  root.setAttribute("viewBox", `0 0 ${layout.width} 92`);
   host.replaceChildren(root);
   morphLetters(host, letters);
 }

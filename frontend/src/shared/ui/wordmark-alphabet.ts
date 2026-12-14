@@ -703,8 +703,8 @@ export const LETTERS: LetterDef[] = [
   },
 ];
 export const TOTAL_WIDTH = 475;
-export const LETTER_GAP = 6;
-export const WORD_GAP = 30;
+const LETTER_GAP = 6;
+const WORD_GAP = 30;
 export const VARIANT_NAMES = ["default", "glyph", "serif", "sans"] as const;
 
 // Keep the letter origins fixed during a morph. Leave room for the low square of T after A.
@@ -731,4 +731,29 @@ export function canMorphPhrase(text: string, locale: string): boolean {
   if (locale !== "en" && !locale.startsWith("en-")) return false;
   const upper = text.toUpperCase().replaceAll("’", "'");
   return upper.trim() !== "" && [...upper].every((c) => c === " " || Object.hasOwn(ALPHABET, c));
+}
+
+/**
+ * Lay a phrase out left to right in the wordmark letters, for the web and the Mac app.
+ * Check `canMorphPhrase` first: a character with no letter throws.
+ *
+ * Args:
+ *   text: The phrase; its case does not matter.
+ *
+ * Returns:
+ *   The letters at their offsets, and the total width in viewBox units.
+ */
+export function layoutPhrase(text: string): { letters: LetterDef[]; width: number } {
+  const letters: LetterDef[] = [];
+  let x = 0;
+  for (const [w, word] of text.toUpperCase().replaceAll("’", "'").split(/\s+/).filter(Boolean).entries()) {
+    if (w > 0) x += WORD_GAP - LETTER_GAP;
+    for (let i = 0; i < word.length; i++) {
+      const letter = ALPHABET[word[i]!];
+      if (!letter) throw new Error(`No wordmark letter for "${word[i]}"`);
+      letters.push({ offset: x, variants: letter.variants });
+      x += letter.width + LETTER_GAP + (KERNING[word.slice(i, i + 2)] ?? 0);
+    }
+  }
+  return { letters, width: Math.max(0, x - LETTER_GAP) };
 }
