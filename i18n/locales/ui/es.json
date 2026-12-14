@@ -4246,6 +4246,7 @@
   "settings.setup_billing.label": "Cobrar la configuración de mi saldo",
   "settings.setup_billing.save_error": "No se pudo guardar el ajuste de cobro de la configuración",
   "shared.model_chip.billing": "Facturación",
+  "shared.model_chip.billing_cli": "CLI",
   "shared.model_chip.details": "Detalles del modelo",
   "submit.budget.explainer.setup_in_limit": "Cubre la optimización y sus comprobaciones de configuración. Las comprobaciones de configuración cuentan para este límite.",
   "submit.budget.advanced": "Avanzado",

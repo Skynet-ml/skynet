@@ -4246,6 +4246,7 @@
   "settings.setup_billing.label": "هزینه راه‌اندازی از کیف پول من",
   "settings.setup_billing.save_error": "تنظیم پرداخت هزینه راه‌اندازی ذخیره نشد",
   "shared.model_chip.billing": "صورتحساب",
+  "shared.model_chip.billing_cli": "CLI",
   "shared.model_chip.details": "جزئیات مدل",
   "submit.budget.explainer.setup_in_limit": "بهینه‌سازی و بررسی‌های راه‌اندازی آن را پوشش می‌دهد. بررسی‌های راه‌اندازی در این سقف حساب می‌شوند.",
   "submit.budget.advanced": "پیشرفته",

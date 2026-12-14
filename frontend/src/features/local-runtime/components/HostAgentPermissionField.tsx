@@ -37,7 +37,8 @@ export function HostAgentPermissionField({
             value: "full_access",
             label: msg("host_agent.permission.full_access"),
             icon: <Desktop className="size-3.5" aria-hidden="true" />,
-            tip: msg("host_agent.permission.full_warning"),
+            // Selected, the alert below shows this text, so the tip would repeat it.
+            tip: current === "full_access" ? undefined : msg("host_agent.permission.full_warning"),
           },
         ]}
       />

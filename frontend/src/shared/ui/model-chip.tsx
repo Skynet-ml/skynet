@@ -49,6 +49,27 @@ function reasoningEffortLabel(value: string | null | undefined): string | null {
   return effortLabel(value.toLowerCase());
 }
 
+/**
+ * The billing row of a model's details.
+ *
+ * Args:
+ *   tokenSource: Who pays for the model's tokens.
+ *   local: Whether this is the Mac app, which runs models through the user's
+ *     CLI, so Skynet never bills them there.
+ *
+ * Returns:
+ *   The label, or null when the config names no token source.
+ */
+export function billingLabel(
+  tokenSource: ModelConfig["token_source"],
+  local: boolean,
+): string | null {
+  if (!tokenSource) return null;
+  if (tokenSource === "byok") return msg("billing.mode.byok");
+  if (local) return msg("shared.model_chip.billing_cli");
+  return tokenSource === "managed" ? APP_NAME : msg("subscription.mode");
+}
+
 /** Tiny model capability pill (reasoning, token source, vision). */
 export function MicroPill({
   tone = "muted",
@@ -105,17 +126,7 @@ export function ModelChip({
   const supportsVision = !!catalogModels?.find((m) => m.value === config.name)?.supports_vision;
 
   const effortText = reasoningEffortLabel(effort);
-  // The Mac app runs models through the user's CLI, so Skynet never bills them there.
-  const billingText =
-    config.token_source === "byok"
-      ? msg("billing.mode.byok")
-      : isLocalMode() && config.token_source
-        ? msg("localUsage.cliToggle")
-        : config.token_source === "managed"
-          ? APP_NAME
-          : config.token_source
-            ? msg("subscription.mode")
-            : null;
+  const billingText = billingLabel(config.token_source, isLocalMode());
   // A config that carries only a model id
   // lists no parameters: a made-up temperature would read as a real setting.
   const details = (

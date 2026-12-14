@@ -4246,6 +4246,7 @@
   "settings.setup_billing.label": "Оплачувати налаштування з мого гаманця",
   "settings.setup_billing.save_error": "Не вдалося зберегти параметр оплати налаштування",
   "shared.model_chip.billing": "Оплата",
+  "shared.model_chip.billing_cli": "CLI",
   "shared.model_chip.details": "Відомості про модель",
   "submit.budget.explainer.setup_in_limit": "Покриває оптимізацію та її перевірки налаштування. Перевірки налаштування враховуються в цьому ліміті.",
   "submit.budget.advanced": "Додатково",

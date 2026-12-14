@@ -4266,6 +4266,7 @@
   "settings.setup_billing.label": "Bill setup from my wallet",
   "settings.setup_billing.save_error": "Could not save your setup billing setting",
   "shared.model_chip.billing": "Billing",
+  "shared.model_chip.billing_cli": "CLI",
   "shared.model_chip.details": "Model details",
   "replay.step_of": "Step {current} of {total}",
   "replay.elapsed": "Time since the candidate started",

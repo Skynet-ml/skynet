@@ -84,17 +84,33 @@ void describe("HostAgentPermissionField", () => {
       </TooltipProvider>,
     );
 
+  // aria-checked of each radio segment, and whether it is a tooltip trigger.
+  const segments = (html: string) =>
+    [...html.matchAll(/<button[^>]*role="radio"[^>]*>/g)].map(([tag]) => [
+      /aria-checked="true"/.test(tag),
+      /data-slot="tooltip-trigger"/.test(tag),
+    ]);
+
   // Each option explains itself in a tooltip, so the workspace hint takes no line.
   void it("defaults to workspace only, with no warning and no hint line", () => {
     const html = field(undefined);
     assert.match(html, /aria-checked="true"[^>]*>.*host_agent\.permission\.workspace_only/s);
     assert.doesNotMatch(html, /role="alert"/);
     assert.doesNotMatch(html, /host_agent\.permission\.workspace_hint/);
+    assert.deepEqual(segments(html), [
+      [true, true],
+      [false, true],
+    ]);
   });
 
   void it("always warns on full access", () => {
     const html = field("full_access");
     assert.match(html, /role="alert"[^>]*>.*host_agent\.permission\.full_warning/s);
     assert.doesNotMatch(html, /host_agent\.permission\.workspace_hint/);
+    // The alert already shows the warning, so the selected segment has no tooltip.
+    assert.deepEqual(segments(html), [
+      [false, true],
+      [true, false],
+    ]);
   });
 });

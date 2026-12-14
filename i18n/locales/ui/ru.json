@@ -4246,6 +4246,7 @@
   "settings.setup_billing.label": "Оплачивать настройку с моего кошелька",
   "settings.setup_billing.save_error": "Не удалось сохранить настройку оплаты настройки",
   "shared.model_chip.billing": "Оплата",
+  "shared.model_chip.billing_cli": "CLI",
   "shared.model_chip.details": "Сведения о модели",
   "submit.budget.explainer.setup_in_limit": "Покрывает оптимизацию и её проверки настройки. Проверки настройки учитываются в этом лимите.",
   "submit.budget.advanced": "Дополнительно",
