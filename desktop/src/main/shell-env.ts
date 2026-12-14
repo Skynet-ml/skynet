@@ -1,12 +1,13 @@
 import { spawn } from "node:child_process";
 import os from "node:os";
+import { SECRET_ENV_KEYS } from "./secrets";
 
 /**
  * The only variables a child inherits from the app's environment (§1.7). Every
  * other variable is dropped, so no provider key, base URL, profile, federation
  * id, socket or config switch reaches claude, codex or the stack. The
- * stack gets its settings (APP_*, REMOTE_DB_URL, ports, secrets) as explicit
- * overrides from index.ts, never from the user's shell.
+ * stack gets its settings (APP_*, ports) as explicit overrides from index.ts,
+ * never from the user's shell. Its secrets are in a file (writeStackSecrets).
  * The DOCKER_* keys select the Docker daemon (Colima, remote contexts); they
  * carry no provider credential.
  */
@@ -160,7 +161,9 @@ export async function loginShellPath(
  * env, plus explicit overrides. CLI checks pass only PATH; the stack passes its
  * own settings. ELECTRON_RUN_AS_NODE is not allowed, so a stray inherited copy
  * (it turns every spawned Electron binary into plain Node) is dropped, while an
- * explicit override still sets it for the bundled web server.
+ * explicit override still sets it for the bundled web server. A secret
+ * override throws: the stack reads its secrets from the file that
+ * APP_SECRETS_FILE names (SKY-1182).
  */
 export function buildChildEnv(
   base: NodeJS.ProcessEnv,
@@ -171,6 +174,7 @@ export function buildChildEnv(
     if (value !== undefined && isAllowedEnvKey(key)) env[key] = value;
   }
   for (const [key, value] of Object.entries(overrides)) {
+    if ((SECRET_ENV_KEYS as readonly string[]).includes(key)) throw new Error(`${key} goes in the secrets file, not in the environment`);
     if (value === undefined) delete env[key];
     else env[key] = value;
   }
