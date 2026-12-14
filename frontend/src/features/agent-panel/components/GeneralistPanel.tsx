@@ -156,6 +156,7 @@ import {
   setupChatGone,
   setupChatLedger,
   setupChatUnchanged,
+  setupTurnFollows,
   storedKickedScreens,
   trackAutoTurn,
   trackKickoffTurn,
@@ -953,6 +954,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // the wizard still holds while pricing loads keeps its mark: it may land
   // after the turn ends.
   const moveHeld = wizardCtx?.moveHeld ?? false;
+  // A setup pass that moves across screens runs one turn per screen. The
+  // chat shows it as one working turn, so it does not end and open again.
+  const turnFollows = setupTurnFollows({
+    kickoff: kickoffScreen,
+    moveHeld,
+  });
+  const shownStreaming = streaming || turnFollows;
   React.useEffect(() => {
     if (activeBusy || moveHeld || !paneMoveRef.current) return;
     paneMoveRef.current = null;
@@ -1734,7 +1742,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         <AgentThread
           // The rail marks are 40px wide at the start edge; keep the text clear of them.
           className={cn("overscroll-contain", railItems.length >= RAIL_MIN_ITEMS && "ps-11")}
-          streaming={streaming}
+          streaming={shownStreaming}
           isEmpty={agent.messages.length === 0}
           emptyState={emptyState}
           followKey={agent.messages.filter((m) => m.role === "user" && !m.hidden).length}
@@ -1761,7 +1769,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                     <ChatTranscript
                       key={chatView.key}
                       messages={agent.messages}
-                      streaming={streaming}
+                      streaming={shownStreaming}
                       editAndResend={(index, content) => agent.editAndResend(index, content)}
                       renderBeforeUser={(index) => {
                         const change = changedModels.get(index);
@@ -1920,7 +1928,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         }
         mentions={wizardCtx?.repoPaths ?? undefined}
         skills={localSkills}
-        streaming={activeBusy}
+        streaming={activeBusy || turnFollows}
         midTurn={midTurn}
         acceptsMidTurn={acceptsMidTurn}
         slash={slash}
@@ -1969,7 +1977,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         stopAriaLabel={msg("auto.features.agent.panel.components.generalistpanel.literal.7")}
       />
 
-      <PresenceStrip active={streaming} hue={hue} />
+      <PresenceStrip active={shownStreaming} hue={hue} />
     </div>
   );
 

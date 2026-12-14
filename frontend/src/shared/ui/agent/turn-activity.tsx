@@ -118,7 +118,10 @@ export function TurnActivity({
   // turn never counts.
   const computedStart = earliestStart(startedAt, turnStart(thinking, steps));
   const [clock, setClock] = React.useState<TurnClock>(() => ({ start: computedStart, streaming }));
-  const nextClock = nextTurnClock(clock, computedStart, streaming);
+  const [clockTurns, setClockTurns] = React.useState(earlier.length);
+  if (clockTurns !== earlier.length) setClockTurns(earlier.length);
+  const turnJoined = earlier.length > clockTurns;
+  const nextClock = nextTurnClock(clock, computedStart, streaming, turnJoined ? nowTs : null);
   if (nextClock !== clock) setClock(nextClock);
   const { start } = nextClock;
 

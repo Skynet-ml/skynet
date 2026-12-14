@@ -147,10 +147,16 @@ export interface TurnClock {
  * that made a 20s retry read "Worked for 5m 45s", counted from the first
  * attempt. A turn that starts streaming again is a new turn and starts over.
  *
+ * A wizard screen's turn joins the block of the screen before it, and the
+ * block stays live between them, so ``streaming`` never drops there. The
+ * earlier turn's start kept with it counted that turn's work twice.
+ *
  * Args:
  *   clock: The clock so far.
  *   next: The turn's start computed now, or null.
  *   streaming: Whether the turn is running now.
+ *   newTurnAt: The time now, when a later turn just joined the live block;
+ *     null otherwise.
  *
  * Returns:
  *   The next clock; the same object when nothing changed.
@@ -159,7 +165,9 @@ export function nextTurnClock(
   clock: TurnClock,
   next: number | null,
   streaming: boolean,
+  newTurnAt: number | null = null,
 ): TurnClock {
+  if (streaming && newTurnAt !== null) return { start: next ?? newTurnAt, streaming };
   if (streaming && !clock.streaming) return { start: next, streaming };
   const start = earliestStart(clock.start, next);
   if (start === clock.start && streaming === clock.streaming) return clock;
