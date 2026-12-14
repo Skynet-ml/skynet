@@ -50,7 +50,7 @@ import type { UnifiedCase } from "@/shared/types/unified-run";
 import { rememberOAuthReturn } from "@/shared/lib/oauth-return";
 import { userErrorMessage } from "@/shared/lib/user-error";
 
-import { isLocalRepo, withLocalFolder, withRepository, type RepoDraft } from "../../lib/wizard-v2";
+import { isLocalRepo, withLocalFolder, type RepoDraft } from "../../lib/wizard-v2";
 import { v2Msg } from "./ArtifactConfirmCard";
 import { ChoiceIconTile, type ChoiceIconGesture } from "./ChoiceIconTile";
 import { HostMark, RepoPicker } from "./RepoPicker";
@@ -90,26 +90,6 @@ declare global {
 /** Whether this page can offer a folder on this computer as the run source. */
 export function desktopFolderBridge(): boolean {
   return isLocalMode() && typeof window.skynetDesktop?.pickFolder === "function";
-}
-
-/**
- * Apply the setup agent's repository pick to the draft.
- *
- * A picked folder wins: the agent cannot swap it for a repository. A folder
- * card the user only looked at has no path yet, so it gives way.
- *
- * Args:
- *   repo: The current draft.
- *   repository: The repository the agent wrote, such as "acme/app".
- *
- * Returns:
- *   The new draft, or null when the draft must not change.
- */
-export function agentRepository(repo: RepoDraft, repository: string): RepoDraft | null {
-  if (!repository || repo.localPath?.trim()) return null;
-  if (!isLocalRepo(repo)) return withRepository(repo, repository);
-  const { localPath: _path, envClashes: _clashes, envChoices: _choices, ...git } = repo;
-  return withRepository(git, repository);
 }
 
 /**
@@ -206,6 +186,12 @@ export function RepoTargetCard({
   const gitRepo = (): RepoDraft => {
     const { localPath: _localPath, envClashes: _clashes, envChoices: _choices, ...rest } = repo;
     return rest;
+  };
+  /** Forget a host with no picked repository, so Continue does not ask to link it. */
+  const dropUnusedHost = () => {
+    if (isLocalRepo(repo) || repo.repository.trim() || !repo.provider) return;
+    const { provider: _host, ...rest } = repo;
+    onChange(rest);
   };
 
   // The names in the folder's .env, read again when the folder or the saved
@@ -490,7 +476,7 @@ export function RepoTargetCard({
             // A look at this card keeps a picked repository and its draft files.
             // Without one, the draft becomes a folder draft, so Continue asks for a folder.
             onSelect={() => {
-              if (!isLocalRepo(repo) && !repo.repository.trim()) onChange(withLocalFolder(repo, ""));
+              dropUnusedHost();
               setSource("folder");
             }}
             title={t("submit.v2.repo.source.folder")}
@@ -509,7 +495,7 @@ export function RepoTargetCard({
             selected={shown === "new-folder"}
             disabled={folderBusy}
             onSelect={() => {
-              if (!isLocalRepo(repo) && !repo.repository.trim()) onChange(withLocalFolder(repo, ""));
+              dropUnusedHost();
               setSource("new-folder");
             }}
             title={t("submit.v2.repo.source.new_folder")}

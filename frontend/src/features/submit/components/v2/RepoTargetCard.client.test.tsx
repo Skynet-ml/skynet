@@ -73,7 +73,7 @@ globalThis.fetch = (async (input: RequestInfo | URL) =>
     : new Response("{}", { status: 500 })) as typeof fetch;
 
 const { createRoot } = await import("react-dom/client");
-const { RepoTargetCard, agentRepository, unlinkedRepoHost } = await import("./RepoTargetCard");
+const { RepoTargetCard, unlinkedRepoHost } = await import("./RepoTargetCard");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 
 after(() => dom.window.close());
@@ -918,22 +918,7 @@ void test("under Create new, a look at another host keeps a picked repository", 
   }
 });
 
-void test("the setup agent's repository replaces only a folder card with no folder yet", () => {
-  const git: RepoDraft = { ...repo, provider: "github", repository: "" };
-  assert.equal(agentRepository(git, "acme/app")?.repository, "acme/app");
-  assert.equal(agentRepository(git, ""), null);
-  assert.equal(agentRepository({ ...git, localPath: "/Users/me/app" }, "acme/app"), null);
-  const looked = agentRepository(
-    { ...git, provider: undefined, localPath: "", envClashes: ["KEY"], envChoices: { KEY: "keep" } },
-    "acme/app",
-  );
-  assert.equal(looked?.repository, "acme/app");
-  assert.equal(looked && "localPath" in looked, false);
-  assert.equal(looked && "envClashes" in looked, false);
-  assert.equal(looked && "envChoices" in looked, false);
-});
-
-void test("a folder card without a picked repository makes the draft a folder draft", async () => {
+void test("a folder card forgets a host with no picked repository and keeps the draft a git draft", async () => {
   const bridge: Bridge = { pickFolder: async () => null, createFolder: async () => null };
   await asDesktop(bridge, true, async () => {
     for (const card of [2, 3]) {
@@ -944,8 +929,9 @@ void test("a folder card without a picked repository makes the draft a folder dr
       );
       try {
         await React.act(async () => sourceCards(container)[card]!.click());
-        assert.equal(sent.at(-1)?.localPath, "", `card ${card}`);
-        assert.equal("provider" in sent.at(-1)!, false, `card ${card}`);
+        assert.equal(sent.length, 1, `card ${card}`);
+        assert.equal("localPath" in sent[0]!, false, `card ${card}`);
+        assert.equal("provider" in sent[0]!, false, `card ${card}`);
       } finally {
         await unmount();
       }

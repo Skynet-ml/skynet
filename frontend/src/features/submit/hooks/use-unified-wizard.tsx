@@ -75,7 +75,7 @@ import {
 } from "../lib/budget-limit";
 import { cloneToSlices } from "../lib/clone-payload";
 import { shortfallToast } from "../components/v2/shortfall-toast";
-import { agentRepository, unlinkedRepoHost } from "../components/v2/RepoTargetCard";
+import { unlinkedRepoHost } from "../components/v2/RepoTargetCard";
 import {
   aggregateTokenSource,
   callHoldKey,
@@ -125,10 +125,12 @@ import {
   deleteWorkspaceFile,
   initialWizardV2State,
   inputsRowCount,
+  isLocalRepo,
   presetEngine,
   repoCheckRefused,
   repoCheckTarget,
   sandboxCatalogForRepo,
+  withRepository,
   withTaskPatch,
   type InputsSlice,
   type MetaSlice,
@@ -1074,10 +1076,9 @@ export function WizardV2Provider({
     metricCommand,
   ]);
   const exposedCatalog = optimizerCatalog && optimizerCatalog.data_mode === mode ? optimizerCatalog : null;
-  // A folder card the user only looked at has no path yet, so it blocks no hosted run.
   const hostedBlock =
     runOn === "hosted"
-      ? state.task.repo.localPath?.trim()
+      ? isLocalRepo(state.task.repo)
         ? "submit.v2.run_on.blocked.local_folder"
         : hostedRunBlock({
           request: repoRequest,
@@ -1454,9 +1455,9 @@ export function WizardV2Provider({
             patchTask({ background: shared.task_background });
           break;
         case "repository": {
-          const next = typeof shared.repository === "string" ? agentRepository(repo, shared.repository) : null;
-          if (!next) break;
-          repo = next;
+          // The user picked a folder; the agent cannot swap it for a repository.
+          if (typeof shared.repository !== "string" || !shared.repository || isLocalRepo(repo)) break;
+          repo = withRepository(repo, shared.repository);
           patchTask({ repo });
           break;
         }
