@@ -15,6 +15,7 @@ from core.sandbox.resources import HostMount
 from core.service_gateway.optimization.blackbox import sandbox_broker
 from core.service_gateway.optimization.blackbox.sandbox import SandboxSpec
 from core.service_gateway.optimization.blackbox.sandbox_broker import SandboxBroker
+from core.service_gateway.optimization.blackbox.sandbox_contract import CommandResult
 
 SCORER = {"kind": "python", "metric_code": "def metric(candidate, case):\n    return 1.0\n"}
 IMAGE = "vcr.example/skynet/optimizer@sha256:" + "a" * 64
@@ -127,7 +128,7 @@ class _Runtime:
         self.specs: list[SandboxSpec] = []
 
     def open(self, spec: SandboxSpec) -> SimpleNamespace:
-        """Record the spec and hand back a box that closes with no work.
+        """Record the spec and hand back a box that names its user and closes with no work.
 
         Args:
             spec: The box the broker asks for.
@@ -136,7 +137,7 @@ class _Runtime:
             A stand-in box.
         """
         self.specs.append(spec)
-        return SimpleNamespace(close=lambda: None)
+        return SimpleNamespace(close=lambda: None, run=lambda command, **kwargs: CommandResult(0, "1001\n1001\n"))
 
 
 @contextlib.asynccontextmanager
@@ -219,5 +220,5 @@ def test_a_task_subscription_check_opens_its_candidate_box_with_the_login(monkey
     )
 
     assert status == "succeeded"
-    assert runtime.specs[0].mounts == (HostMount("/copies/antigravity", GUEST_HOME),)
+    assert runtime.specs[0].mounts == (HostMount("/copies/antigravity", sandbox_broker._LOGIN_MOUNT),)
     brokers[0].close()

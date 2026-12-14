@@ -137,6 +137,10 @@ ENV_BUDGET_RELAY_URL = "APP_BUDGET_RELAY_URL"
 # sudo gives a root supervisor a secure PATH without the venv, so the entry
 # gets this one after the user switch.
 ENV_ENTRY_PATH = "APP_ENTRY_PATH"
+# The guest home of a box's CLI login copy (SKY-1217). The user switch would
+# replace HOME with the owner's passwd home and PATH with the image's, so the
+# supervisor gives the entry this HOME and its bin folder last on PATH.
+ENV_LOGIN_HOME = "APP_LOGIN_HOME"
 # This file runs alone in the box, without ``core.config``; boxes started by an
 # older control plane still carry only the pre-rename spellings.
 _LEGACY_ENV_PREFIX = "SKYNET_"
@@ -2287,7 +2291,9 @@ def _entry_user(env: dict[str, str]) -> dict[str, Any]:
 
     Args:
         env: The entry's environment; on a user switch it gets ``HOME``,
-            ``USER``, ``LOGNAME``, and ``PATH`` from ``ENV_ENTRY_PATH``.
+            ``USER``, ``LOGNAME``, and ``PATH`` from ``ENV_ENTRY_PATH``. With
+            ``ENV_LOGIN_HOME``, ``HOME`` is the login copy instead, and its
+            bin folder goes last on ``PATH``.
 
     Returns:
         The ``subprocess.Popen`` arguments that switch the user, or none.
@@ -2306,6 +2312,13 @@ def _entry_user(env: dict[str, str]) -> dict[str, Any]:
     env.update(HOME=home, USER=name, LOGNAME=name)
     if env.get(ENV_ENTRY_PATH):
         env["PATH"] = env[ENV_ENTRY_PATH]
+    login_home = env.get(ENV_LOGIN_HOME)
+    if login_home:
+        env["HOME"] = login_home
+        login_bin = f"{login_home}/.local/bin"
+        path = env.get("PATH", "")
+        if login_bin not in path.split(":"):
+            env["PATH"] = f"{path}:{login_bin}" if path else login_bin
     _block_privilege_gain()
     return {"user": owner.st_uid, "group": owner.st_gid, "extra_groups": []}
 

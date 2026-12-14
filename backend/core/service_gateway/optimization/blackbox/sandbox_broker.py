@@ -39,12 +39,17 @@ _MAX_FILE_BYTES = 16 * 1024 * 1024
 _IMAGE_PATH_PREFIX = "/usr/local/libexec/skynet-path-guard:/app/.venv/bin"
 # The PATH of Skynet's box image, with the login copy's bin folder last, so the CLI is on PATH and never
 # shadows a box command or the path guard. A box env replaces the image PATH, so it must spell it out. The broker
-# does not know a user image's PATH, so that box keeps it and each command adds _LOGIN_BIN last (SKY-1217).
+# does not know a user image's PATH, so that box keeps it and each box user command adds _LOGIN_BIN last. The
+# [run] entry gets neither PATH: the root supervisor reads runner.ENV_LOGIN_HOME instead (SKY-1217).
 _LOGIN_PATH = (
     f"{_IMAGE_PATH_PREFIX}:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin:{GUEST_HOME}/.local/bin"
 )
 # An image with no PATH gets no empty entry, which would mean the current folder.
 _LOGIN_BIN = f'export PATH="${{PATH:+$PATH:}}{GUEST_HOME}/.local/bin"\n'
+# The login copy mounts here, and root copies it to GUEST_HOME for the box user. The mount shows the host's
+# owner with mode 0700, so the box user, who runs the CLI and owns the candidate tree, may not read it (SKY-1217).
+_LOGIN_MOUNT = "/mnt/skynet-login"
+_LOGIN_OWN_SECONDS = 300
 
 
 class SandboxCommandRunner(Protocol):
@@ -174,6 +179,30 @@ def _relative_path(value: Any) -> str:
     return str(path)
 
 
+def _own_login_copy(session: SandboxSession) -> None:
+    """Copy the mounted login to ``GUEST_HOME``, owned by the user that runs the box's commands.
+
+    Args:
+        session: A box that mounts a login copy at ``_LOGIN_MOUNT``.
+
+    Raises:
+        ServiceError: When the box names no user or the copy fails.
+    """
+    owner = session.run("id -u && id -g", timeout_seconds=30)
+    ids = owner.stdout.split()
+    if not owner.ok or len(ids) != 2 or not all(part.isascii() and part.isdigit() for part in ids):
+        raise ServiceError("The sandbox did not name its user, so it cannot own the CLI login.")
+    home = shlex.quote(GUEST_HOME)
+    copied = session.run(
+        f"rm -rf {home} && mkdir -p -m 700 {home} && cp -a {_LOGIN_MOUNT}/. {home}/"
+        f" && chown -R -h {ids[0]}:{ids[1]} {home}",
+        sudo=True,
+        timeout_seconds=_LOGIN_OWN_SECONDS,
+    )
+    if not copied.ok:
+        raise ServiceError("The sandbox could not copy the CLI login for its user.")
+
+
 class _LoginCopySession:
     """Delete a box's private login copy when the box closes (SKY-1217)."""
 
@@ -230,9 +259,9 @@ class _LoginCopySession:
         Returns:
             The box's command result.
         """
-        # Root commands get it too: the root supervisor hands this PATH to the candidate when the user image
-        # names no APP_ENTRY_PATH. A Skynet image box has the same folder last in its env PATH.
-        if self._add_login_bin:
+        # A user image's root commands do not get this folder, which the box user writes: the supervisor adds
+        # it for the [run] entry alone. A Skynet image's env PATH still names it last, after every system folder.
+        if self._add_login_bin and not sudo:
             command = _LOGIN_BIN + command
         return self._session.run(command, env=env, timeout_seconds=timeout_seconds, on_output=on_output, sudo=sudo)
 
@@ -682,7 +711,8 @@ class SandboxBroker:
             The box; a login box deletes its copy when it closes.
 
         Raises:
-            ServiceError: When the spec asks for a login and the run allows none.
+            ServiceError: When the spec asks for a login and the run allows none, or the box cannot give its
+                user a copy of the login.
         """
         if not spec.login:
             return self._runtime.open(spec)
@@ -695,7 +725,9 @@ class SandboxBroker:
         run_login = bridge_run(
             copy.enter_async_context, run_copy(cli, settings, lifetime_seconds=spec.lifetime_seconds)
         )
-        env = {"HOME": GUEST_HOME} if spec.user_image is not None else {"HOME": GUEST_HOME, "PATH": _LOGIN_PATH}
+        env = {"HOME": GUEST_HOME, runner.ENV_LOGIN_HOME: GUEST_HOME}
+        if spec.user_image is None:
+            env["PATH"] = _LOGIN_PATH
         hosts = tuple(sorted({*spec.allowed_hosts, *VENDORS[cli].login_hosts}))
         try:
             session = self._runtime.open(
@@ -704,11 +736,19 @@ class SandboxBroker:
                     env={**env, **spec.env, **run_login.env},
                     network_disabled=False,
                     allowed_hosts=hosts,
-                    mounts=(*spec.mounts, run_login.mount),
+                    mounts=(*spec.mounts, replace(run_login.mount, guest_path=_LOGIN_MOUNT)),
                 )
             )
         except BaseException:
             bridge_run(copy.aclose)
+            raise
+        try:
+            _own_login_copy(session)
+        except BaseException:
+            try:
+                session.close()
+            finally:
+                bridge_run(copy.aclose)
             raise
         return _LoginCopySession(session, lambda: bridge_run(copy.aclose), add_login_bin=spec.user_image is not None)
 
