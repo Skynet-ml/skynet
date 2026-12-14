@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from core.models import blackbox as blackbox_models
 from core.models.blackbox import (
     CLAUDE_CODE_LOCAL_ONLY,
+    CLAUDE_CODE_NO_EFFORT,
     TARGET_RETIRED,
     BlackboxProposer,
     BlackboxRepoSecret,
@@ -661,6 +662,21 @@ def test_claude_code_proposer_runs_only_in_the_mac_app(monkeypatch: pytest.Monke
     with pytest.raises(ValidationError, match="runs only in the Mac app") as refused:
         BlackboxRunRequest.model_validate(_payload(**proposer))
     assert f"Value error, {CLAUDE_CODE_LOCAL_ONLY}" in [error["msg"] for error in refused.value.errors()]
+
+
+def test_claude_code_proposer_refuses_an_effort_level_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Name the harness when it gets an effort level, and show no empty list of levels (SKY-1218).
+
+    Args:
+        monkeypatch: Pytest fixture for the server mode.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    payload = _payload(proposer={"harness": "claude_code"})
+    payload["reflection_model_config"] = {**payload["reflection_model_config"], "extra": {"reasoning_effort": "high"}}
+
+    with pytest.raises(ValidationError) as refused:
+        BlackboxRunRequest.model_validate(payload)
+    assert [error["msg"] for error in refused.value.errors()] == [f"Value error, {CLAUDE_CODE_NO_EFFORT}"]
 
 
 @pytest.mark.parametrize("local_mode", [True, False], ids=["mac-app", "cloud"])

@@ -3,10 +3,11 @@
 Claude Code is closed source, so Skynet does not install it. The Mac app
 mounts a private copy of the user's Claude login folder
 (``core.local.cli_login_folders``) at ``/home/user`` in the proposer and
-candidate sandboxes. The copy holds the ``claude`` binary and the claude.ai
-sign-in. The launch has no gateway key and no token: Claude Code reads its
-sign-in from ``CLAUDE_CONFIG_DIR``, and the user's subscription pays for the
-model calls.
+candidate sandboxes. The copy holds the ``claude`` binary and the user's
+settings, and no credentials file. The login-folder module, not this
+harness, puts the user's ``claude setup-token`` token into the env of those
+sandboxes only, never into a metric sandbox. The launch adds no gateway key
+and no token, and the user's subscription pays for the model calls.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import shlex
 
 from .....config import with_legacy_env
 from .....exceptions import ServiceError
-from .....models.blackbox import BLACKBOX_HARNESS_CLAUDE_CODE
+from .....models.blackbox import BLACKBOX_HARNESS_CLAUDE_CODE, CLAUDE_CODE_NO_EFFORT
 from ..harness_bridge import parse_plain_output
 from . import HarnessSpec, register
 from .base import (
@@ -62,7 +63,7 @@ def _claude_code_launch(
     reasoning_effort: str | None = None,
     mcp_servers: tuple[str, ...] = (),
 ) -> HarnessLaunch:
-    """Build the launch for Claude Code with the user's Claude sign-in from the login folder.
+    """Build the launch for Claude Code with the user's Claude sign-in from the login-folder path.
 
     ``--setting-sources user`` reads settings only from the login folder, so
     a repository's ``.claude/settings.json`` cannot add hooks or change
@@ -84,9 +85,7 @@ def _claude_code_launch(
     """
     del gateway
     if reasoning_effort:
-        raise ServiceError(
-            f"The Claude Code harness does not support the effort level {reasoning_effort!r}. Leave the effort empty."
-        )
+        raise ServiceError(CLAUDE_CODE_NO_EFFORT)
     if mcp_servers:
         raise ServiceError(
             "The Claude Code harness cannot load [proposer] mcp servers. Remove [proposer] mcp from ascent.toml."

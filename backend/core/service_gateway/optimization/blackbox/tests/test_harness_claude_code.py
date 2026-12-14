@@ -179,7 +179,7 @@ def test_model_name_is_quoted_in_the_run_command(tmp_path: Path) -> None:
 
 def test_an_effort_level_is_refused() -> None:
     """Refuse any effort level: the harness declares none."""
-    with pytest.raises(ServiceError, match="does not support the effort level"):
+    with pytest.raises(ServiceError, match=r"^claude_code does not take an effort level"):
         SPEC.launch("sonnet", _GATEWAY, reasoning_effort="high")
 
 
@@ -187,3 +187,20 @@ def test_proposer_mcp_servers_are_refused() -> None:
     """Refuse [proposer] MCP servers: their relay is a gateway path, and this harness has no gateway."""
     with pytest.raises(ServiceError, match="cannot load \\[proposer\\] mcp servers"):
         SPEC.launch("sonnet", _GATEWAY, mcp_servers=("docs",))
+
+
+def test_run_keeps_the_token_that_the_login_folder_path_puts_in_the_sandbox_env(tmp_path: Path) -> None:
+    """Pass the sandbox's own Claude token to ``claude``: the launch neither adds nor removes it (SKY-1215).
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+    env, home = _box(tmp_path)
+    env["CLAUDE_CODE_OAUTH_TOKEN"] = "fixture-not-a-token"
+    launch = SPEC.launch("sonnet", _GATEWAY)
+    (tmp_path / "harness" / ".app" / "claude").mkdir(parents=True)
+
+    result = _run(launch.run_command, tmp_path, env, home)
+
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "record" / "secret_names").read_text().split() == ["CLAUDE_CODE_OAUTH_TOKEN"]

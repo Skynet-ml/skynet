@@ -65,6 +65,7 @@ from core.models.blackbox import (
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
     BLACKBOX_HARNESS_CUSTOM,
     BLACKBOX_HARNESS_PI,
+    BLACKBOX_LOCAL_HARNESSES,
     HOST_CLI_AUTO_KEY,
     BlackboxProposer,
 )
@@ -914,13 +915,15 @@ def test_staging_accepts_a_registered_harness_only_when_its_launch_reads_the_har
 
     Args:
         harness: A registered harness id.
-        monkeypatch: Pytest fixture for the fake fetch.
+        monkeypatch: Pytest fixture for the fake fetch and the server mode.
     """
     payload = {
         **_payload("c" * 40),
         "strategy": {"mode": "single", "engine": BLACKBOX_ENGINE_AUTORESEARCH},
         "proposer": {"harness": harness},
     }
+    # A local-only harness is valid only in the Mac app, so stage it there (SKY-1218).
+    monkeypatch.setattr(repo_staging.settings, "local_mode", harness in BLACKBOX_LOCAL_HARNESSES)
 
     if reads_harness_dir(REGISTRY[harness]):
         _, staged = _stage_with({"ascent.toml": _RUN_ONLY}, monkeypatch, payload=payload)

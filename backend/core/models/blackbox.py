@@ -54,6 +54,9 @@ BLACKBOX_HARNESS_CODEX = "codex"
 # runs it, with the user's own Claude sign-in from the login folder (SKY-1218).
 # It stays out of ``BLACKBOX_HARNESSES``: the web wizard does not offer it.
 BLACKBOX_HARNESS_CLAUDE_CODE = "claude_code"
+# Registered harnesses that run only in the Mac app, with the user's own CLI
+# sign-in. They are not in ``BLACKBOX_HARNESSES``, and the cloud refuses them.
+BLACKBOX_LOCAL_HARNESSES = (BLACKBOX_HARNESS_CLAUDE_CODE,)
 BLACKBOX_HARNESS_OPENCODE = "opencode"
 BLACKBOX_HARNESS_OPENCODE_V2 = "opencode_v2"
 BLACKBOX_HARNESS_PRIME = "prime"
@@ -126,6 +129,7 @@ CLAUDE_CODE_LOCAL_ONLY = (
     "Claude Code is no longer available as a cloud agent harness. It runs only in the Mac app, with your Claude "
     "subscription. Choose another harness, such as codex."
 )
+CLAUDE_CODE_NO_EFFORT = "claude_code does not take an effort level. Leave the effort empty."
 # Every run optimizes a repository (SKY-834). A stored text or agent run still
 # loads for its history, but nothing starts or resumes it.
 TARGET_RETIRED = (
@@ -1045,7 +1049,8 @@ class BlackboxRunRequest(BaseModel):
                 (``settings.local_sandbox_provider``); or when an iteration cap is
                 supplied outside a single ShinkaEvolve run; or when extra optimization models are sent
                 to a single run of another engine; or when a library dataset
-                comes with inline cases or a staged dataset.
+                comes with inline cases or a staged dataset; or when a Claude
+                Code proposer gets an effort level, which it does not take.
         """
         if self.source_dataset_id and (self.cases or self.staged_dataset_id):
             raise ValueError(ONE_DATASET)
@@ -1066,6 +1071,12 @@ class BlackboxRunRequest(BaseModel):
             and self.strategy.engine != BLACKBOX_ENGINE_SHINKA_EVOLVE
         ):
             raise ValueError("Extra optimization models are only used by ShinkaEvolve and Auto runs.")
+        if (
+            self.proposer.harness == BLACKBOX_HARNESS_CLAUDE_CODE
+            and self.proposer.host_cli is None
+            and self.reflection_model_settings.extra.get("reasoning_effort")
+        ):
+            raise ValueError(CLAUDE_CODE_NO_EFFORT)
         return self
 
     def _ensure_repo_run(self) -> None:
