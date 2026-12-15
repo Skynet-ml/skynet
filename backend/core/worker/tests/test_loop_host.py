@@ -13,7 +13,7 @@ import json
 import logging
 import queue
 import tarfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -24,6 +24,7 @@ import httpx
 import pytest
 from sqlalchemy import create_engine, select, update
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from core.billing import mcp_broker
@@ -2975,3 +2976,144 @@ def test_a_cli_call_row_shows_its_model_in_the_run_usage_at_no_charge(
     [row] = aggregate(records, proposer=True)
     assert (row.role, row.model, row.billing) == (ROLE_PROPOSER, "openai/gpt-5.1-codex", BILLING_SUBSCRIPTION)
     assert (row.calls, row.input_tokens, row.output_tokens, row.charged_units) == (1, 120, 30, 0)
+
+
+@pytest.mark.parametrize("duplicate", [True, False])
+def test_an_integrity_error_is_quiet_only_when_the_call_row_exists(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    duplicate: bool,
+) -> None:
+    """A lost race on the same call is quiet; any other integrity error logs a warning (SKY-1227).
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+        caplog: Pytest's log capture.
+        duplicate: Whether another writer recorded the same call first.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", True)
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    record = cli_call_recorder(loop._run, {"proposer": {"subscription_cli": "codex"}})
+    assert record is not None
+    evidence = {"status": "ok", "model": "m", "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+    if duplicate:
+        # The other writer commits between this writer's check and its insert, so the insert hits the unique key.
+        record("a" * 64, evidence)
+        real = loop_host._cli_call_recorded
+        checks: list[bool] = []
+
+        def late(session: Session, budget_id: str, key: str) -> bool:
+            """Miss the row on the first check, as a writer that checks before the other commits would.
+
+            Args:
+                session: The open session.
+                budget_id: The run's budget.
+                key: The call's operation key.
+
+            Returns:
+                False first, then whether the row exists.
+            """
+            checks.append(True)
+            return len(checks) > 1 and real(session, budget_id, key)
+
+        monkeypatch.setattr(loop_host, "_cli_call_recorded", late)
+    else:
+
+        def broken(**fields: Any) -> Any:
+            """Fail the flush as a broken constraint would.
+
+            Args:
+                fields: The usage row's columns.
+
+            Raises:
+                IntegrityError: Always.
+            """
+            raise IntegrityError("INSERT", {}, Exception("NOT NULL constraint failed"))
+
+        monkeypatch.setattr(loop_host, "ExecutionUsageEvidenceModel", broken)
+    with caplog.at_level(logging.WARNING, logger=loop_host.logger.name):
+        record("a" * 64, evidence)
+
+    warned = [entry for entry in caplog.records if "not recorded" in entry.getMessage()]
+    assert len(warned) == (0 if duplicate else 1)
+    if duplicate:
+        # The second check ran only after the insert hit the unique key.
+        assert len(checks) == 2
+    with Session(engine) as session:
+        rows = session.scalars(
+            select(ExecutionOperationModel).where(ExecutionOperationModel.operation_key.startswith("cli-call:"))
+        ).all()
+    assert len(rows) == (1 if duplicate else 0)
+
+
+def test_the_binding_puts_the_recorder_on_the_context(
+    owner: tuple[User, str, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+) -> None:
+    """The engine context that the binding gives carries its CLI call recorder, or none (SKY-1227).
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+    """
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+
+    def recorder(key: str, evidence: Mapping[str, Any]) -> None:
+        """Take a call and keep nothing.
+
+        Args:
+            key: The call key.
+            evidence: The call's evidence.
+        """
+
+    assert _LoopBinding(loop, trees, RUN_ID, _seed(trees), record_cli_call=recorder).context().record_cli_call is (
+        recorder
+    )
+    assert _LoopBinding(loop, trees, RUN_ID, _seed(trees)).context().record_cli_call is None
+
+
+@pytest.mark.parametrize(("local_mode", "recorded"), [(True, True), (False, False)])
+def test_the_host_gives_the_job_a_recorder_only_in_local_mode(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    local_mode: bool,
+    recorded: bool,
+) -> None:
+    """The host binds a subscription run to a CLI call recorder in the Mac app, and to none when hosted.
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+        local_mode: Whether the worker runs in the Mac app.
+        recorded: Whether the job's context gets a recorder.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", local_mode)
+    recorders: list[Any] = []
+    # The job's own context, taken while the loop is open.
+    monkeypatch.setattr(
+        loop_host,
+        "run_service_in_subprocess",
+        lambda payload, artifact, events, loop: recorders.append(loop.context().record_cli_call),
+    )
+    payload = {**_host_payload(owner, tmp_path, monkeypatch), "proposer": {"subscription_cli": "codex"}}
+
+    assert _host(payload, owner, engine, tmp_path, generation=1, model=_Model()) == []
+
+    [recorder] = recorders
+    assert (recorder is not None) is recorded

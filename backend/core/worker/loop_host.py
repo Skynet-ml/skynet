@@ -851,6 +851,23 @@ def host_loop_job(
             shutil.rmtree(folder, ignore_errors=True)
 
 
+def _cli_call_recorded(session: Session, budget_id: str, key: str) -> bool:
+    """Return whether the budget already holds the CLI call's operation.
+
+    Args:
+        session: The open session.
+        budget_id: The run's budget.
+        key: The call's operation key.
+
+    Returns:
+        Whether the operation exists.
+    """
+    known = select(ExecutionOperationModel.id).where(
+        ExecutionOperationModel.budget_id == budget_id, ExecutionOperationModel.operation_key == key
+    )
+    return session.scalar(known) is not None
+
+
 def cli_call_recorder(run: Run, payload: Mapping[str, Any]) -> Callable[[str, Mapping[str, Any]], None] | None:
     """Return the recorder of the proposer's subscription CLI calls, for Settings → Usage (SKY-1227).
 
@@ -888,13 +905,7 @@ def cli_call_recorder(run: Run, payload: Mapping[str, Any]) -> Callable[[str, Ma
         operation_id = str(uuid4())
         try:
             with Session(engine) as session, session.begin():
-                known = session.scalar(
-                    select(ExecutionOperationModel.id).where(
-                        ExecutionOperationModel.budget_id == run.budget_id,
-                        ExecutionOperationModel.operation_key == key,
-                    )
-                )
-                if known is not None:
+                if _cli_call_recorded(session, run.budget_id, key):
                     return
                 session.add(
                     ExecutionOperationModel(
@@ -936,8 +947,14 @@ def cli_call_recorder(run: Run, payload: Mapping[str, Any]) -> Callable[[str, Ma
                     )
                 )
         except IntegrityError:
-            # Another thread wrote the same call first.
-            return
+            try:
+                with Session(engine) as session:
+                    # Another thread wrote the same call first: the call is recorded.
+                    if _cli_call_recorded(session, run.budget_id, key):
+                        return
+            except Exception:
+                logger.debug("The check for a CLI call row failed.", exc_info=True)
+            logger.warning("The %s CLI call of run %s was not recorded.", cli, run.run_id, exc_info=True)
         except Exception:
             logger.warning("The %s CLI call of run %s was not recorded.", cli, run.run_id, exc_info=True)
 
