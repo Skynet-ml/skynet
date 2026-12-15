@@ -3736,6 +3736,8 @@
   "subscription.cli.claude": "Claude Code",
   "subscription.cli.antigravity": "Antigravity",
   "subscription.proposer.label": "제안자를 내 CLI에서 실행",
+  "subscription.proposer.model_default": "CLI 기본값",
+  "subscription.proposer.model_label": "CLI 모델",
   "subscription.proposer.off": "끔 (샌드박스 제안자)",
   "submit.budget.local_note": "각 모델 호출 비용은 CLI 요금제가 부담합니다. {term.appName}은(는) 요금을 청구하지 않습니다.",
   "submit.budget.local_note_limit": "한도는 호출을 API 가격으로 계산합니다.",

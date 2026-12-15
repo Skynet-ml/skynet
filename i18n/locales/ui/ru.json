@@ -3736,6 +3736,8 @@
   "subscription.cli.claude": "Claude Code",
   "subscription.cli.antigravity": "Antigravity",
   "subscription.proposer.label": "Запускать генератор предложений в моём CLI",
+  "subscription.proposer.model_default": "По умолчанию в CLI",
+  "subscription.proposer.model_label": "Модель CLI",
   "subscription.proposer.off": "Выкл. (изолированный генератор)",
   "submit.budget.local_note": "Каждый вызов модели оплачивает ваш тариф CLI. {term.appName} ничего не взимает.",
   "submit.budget.local_note_limit": "Лимит считает вызовы по их цене API.",

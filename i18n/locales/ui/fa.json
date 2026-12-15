@@ -3736,6 +3736,8 @@
   "subscription.cli.claude": "Claude Code",
   "subscription.cli.antigravity": "Antigravity",
   "subscription.proposer.label": "اجرای پیشنهاددهنده روی CLI من",
+  "subscription.proposer.model_default": "پیش‌فرض CLI",
+  "subscription.proposer.model_label": "مدل CLI",
   "subscription.proposer.off": "خاموش (پیشنهاددهندهٔ ایزوله)",
   "submit.budget.local_note": "طرح CLI شما هزینهٔ هر فراخوانی مدل را می‌پردازد. {term.appName} هیچ هزینه‌ای نمی‌گیرد.",
   "submit.budget.local_note_limit": "سقف، فراخوانی‌ها را با قیمت API آن‌ها حساب می‌کند.",

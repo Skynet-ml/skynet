@@ -22,6 +22,7 @@ from .base import (
     _GUARD_CODEX_COPY,
     _PROMPT_ARG,
     ANSWER_FILE,
+    CLI_MODEL_ARG,
     ENV_ANSWER_FILE,
     ENV_API_KEY,
     ENV_MODEL,
@@ -161,7 +162,8 @@ def _codex_subscription_launch(
 
     Args:
         model: The run's model id. The launch passes it only as ``ASCENT_MODEL``: it is the run's routed
-            optimization model, which a ChatGPT plan does not offer, so Codex uses its own default model.
+            optimization model, which a ChatGPT plan does not offer. Codex runs the proposer's picked
+            ``APP_CLI_MODEL``, or its own default model with no pick (SKY-1190).
         reasoning_effort: The checked effort level, or ``None`` for Codex's default.
         mcp_servers: Must be empty. The MCP relay is a gateway path, and this mode has no gateway.
 
@@ -193,7 +195,7 @@ def _codex_subscription_launch(
             f'[ -z "$APP_GUARD_CODEX" ] || cp "$APP_GUARD_CODEX" {CODEX_LOGIN_HOME}/hooks.json || exit 1; '
             # The login copy's bin folder goes last on PATH, so it never shadows the box's own commands.
             f'CODEX_HOME={CODEX_LOGIN_HOME} PATH="$PATH:{CODEX_LOGIN_BIN_DIR}" '
-            f"{CODEX_LOGIN_BIN_DIR}/codex exec --skip-git-repo-check {flags} "
+            f"{CODEX_LOGIN_BIN_DIR}/codex exec --skip-git-repo-check {flags} {CLI_MODEL_ARG} "
             "${APP_GUARD_CODEX:+--dangerously-bypass-hook-trust} "
             f"--dangerously-bypass-approvals-and-sandbox --json {_PROMPT_ARG}"
         ),

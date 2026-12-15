@@ -90,6 +90,8 @@ REQUEST_SHAPES: dict[int, dict[str, str]] = {
     41: {"blackbox": "6e060370fd3a0e10"},
     # The same request; the proposer's MCP route lists the account connectors (SKY-1236).
     42: {"blackbox": "6e060370fd3a0e10"},
+    # The proposer's subscription_model, the CLI's own --model (SKY-1190).
+    43: {"blackbox": "83dbcf0a7c9956dd"},
 }
 
 

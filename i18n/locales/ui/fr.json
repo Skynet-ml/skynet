@@ -3736,6 +3736,8 @@
   "subscription.cli.claude": "Claude Code",
   "subscription.cli.antigravity": "Antigravity",
   "subscription.proposer.label": "Exécuter le proposeur sur ma CLI",
+  "subscription.proposer.model_default": "Par défaut de la CLI",
+  "subscription.proposer.model_label": "Modèle de la CLI",
   "subscription.proposer.off": "Désactivé (proposeur isolé)",
   "submit.budget.local_note": "Votre forfait CLI paie chaque appel au modèle. {term.appName} ne facture rien.",
   "submit.budget.local_note_limit": "La limite compte les appels à leur prix API.",

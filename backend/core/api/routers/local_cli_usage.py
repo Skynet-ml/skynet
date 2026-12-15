@@ -16,6 +16,10 @@ metadata. ``POST /local/cli-usage/{cli}/install`` installs the CLI into that
 folder in a helper VM, and ``POST /local/cli-usage/{cli}/login/code`` sends
 the code from the vendor's sign-in page to the helper VM of the running
 sign-in (SKY-1215).
+
+``GET /local/cli-usage/{cli}/models`` lists the models that the CLI offers,
+for the proposer's model picker. The CLI lists them in a helper VM; Claude
+Code has no list command, so its list is static (SKY-1190).
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from ...config import settings
 from ...local.cli_catalog import CliProvider
 from ...local.cli_login import sign_out_cli, start_cli_login
 from ...local.cli_login_folders import install_cli, login_state, submit_login_code
+from ...local.cli_models import read_cli_models
 from ...local.cli_quota import read_cli_quotas, use_cli_reset
 from ...local.cli_usage import local_cli_usage
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -46,7 +51,8 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         A FastAPI ``APIRouter`` exposing ``GET /local/cli-usage``,
         ``POST /local/cli-usage/{cli}/reset``, ``POST /local/cli-usage/{cli}/login``,
         ``POST /local/cli-usage/{cli}/logout``, ``GET /local/cli-usage/{cli}/login-folder``,
-        ``POST /local/cli-usage/{cli}/install`` and ``POST /local/cli-usage/{cli}/login/code``.
+        ``POST /local/cli-usage/{cli}/install``, ``POST /local/cli-usage/{cli}/login/code``
+        and ``GET /local/cli-usage/{cli}/models``.
     """
     router = APIRouter()
 
@@ -168,5 +174,19 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         """
         del user
         return submit_login_code(cli, code)
+
+    @router.get("/local/cli-usage/{cli}/models", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    def cli_models(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """List the models that the CLI offers, in its own picker order.
+
+        Args:
+            cli: The CLI.
+            user: The signed-in local user.
+
+        Returns:
+            ``{source, models: [{id, label}]}`` from :func:`read_cli_models`.
+        """
+        del user
+        return read_cli_models(cli, settings)
 
     return router

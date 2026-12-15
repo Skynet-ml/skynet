@@ -838,6 +838,43 @@ def test_a_claude_or_codex_subscription_refuses_another_harness(
         BlackboxRunRequest.model_validate(_repo_request(proposer=proposer))
 
 
+def test_a_subscription_proposer_keeps_its_cli_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A subscription proposer may name the CLI's own model, and a stored request keeps it (SKY-1190)."""
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    proposer = {"subscription_cli": "codex", "subscription_model": "gpt-6.3-astra"}
+    request = BlackboxRunRequest.model_validate(_repo_request(proposer=proposer))
+
+    assert request.proposer.subscription_model == "gpt-6.3-astra"
+    again = BlackboxRunRequest.model_validate(request.model_dump(by_alias=True), context=STORED_PAYLOAD_CONTEXT)
+    assert again.proposer.subscription_model == "gpt-6.3-astra"
+    plain = BlackboxRunRequest.model_validate(_repo_request(proposer={"subscription_cli": "claude"}))
+    assert plain.proposer.subscription_model is None
+
+
+@pytest.mark.parametrize(
+    ("proposer", "message"),
+    [
+        ({"harness": "pi", "subscription_model": "gpt-6-sol"}, "subscription_model needs a subscription_cli"),
+        ({"subscription_cli": "codex", "subscription_model": "gpt-6 --yolo"}, "String should match pattern"),
+        ({"subscription_cli": "codex", "subscription_model": "-gpt"}, "String should match pattern"),
+        ({"subscription_cli": "claude", "subscription_model": "a" * 81}, "at most 80 characters"),
+    ],
+)
+def test_a_cli_model_needs_a_subscription_and_a_safe_name(
+    monkeypatch: pytest.MonkeyPatch, proposer: dict[str, str], message: str
+) -> None:
+    """Refuse a CLI model with no subscription, or a name that is not one ``--model`` argument (SKY-1190).
+
+    Args:
+        monkeypatch: Pytest fixture for the server mode.
+        proposer: The proposer the client sends.
+        message: The refusal text.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    with pytest.raises(ValidationError, match=message):
+        BlackboxRunRequest.model_validate(_repo_request(proposer=proposer))
+
+
 def test_the_scorer_model_cannot_be_a_subscription() -> None:
     """Refuse a subscription as the scorer's model, because the metric box never mounts the login (SKY-1247)."""
     scorer = {

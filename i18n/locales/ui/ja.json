@@ -3736,6 +3736,8 @@
   "subscription.cli.claude": "Claude Code",
   "subscription.cli.antigravity": "Antigravity",
   "subscription.proposer.label": "提案エージェントを自分の CLI で実行",
+  "subscription.proposer.model_default": "CLI のデフォルト",
+  "subscription.proposer.model_label": "CLI のモデル",
   "subscription.proposer.off": "オフ（サンドボックスの提案エージェント）",
   "submit.budget.local_note": "各モデル呼び出しの料金は、ご自身の CLI プランが支払います。{term.appName} は料金を請求しません。",
   "submit.budget.local_note_limit": "上限は呼び出しを API 価格で計算します。",

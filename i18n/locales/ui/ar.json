@@ -3736,6 +3736,8 @@
   "subscription.cli.claude": "Claude Code",
   "subscription.cli.antigravity": "Antigravity",
   "subscription.proposer.label": "تشغيل المقترِح على أداة CLI الخاصة بي",
+  "subscription.proposer.model_default": "الافتراضي في CLI",
+  "subscription.proposer.model_label": "نموذج CLI",
   "subscription.proposer.off": "متوقف (مقترِح معزول)",
   "submit.budget.local_note": "تدفع خطة CLI الخاصة بك ثمن كل استدعاء للنموذج. لا يفرض {term.appName} أي رسوم.",
   "submit.budget.local_note_limit": "يحسب الحد الاستدعاءات بسعر API الخاص بها.",

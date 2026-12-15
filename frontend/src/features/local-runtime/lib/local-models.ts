@@ -192,8 +192,8 @@ export const SUBSCRIPTION_HARNESSES = {
   codex: "codex",
 } as const satisfies Record<SubscriptionCli, BlackboxHarness>;
 
-// The picker row of each subscription. The CLI runs its own default model, so
-// a row names the CLI, not a model.
+// The picker row of each subscription. A row names the CLI; the CLI model
+// menu below it picks the model (SKY-1190).
 const SUBSCRIPTION_ROWS = {
   antigravity: { label: "Antigravity", provider: "google" },
   claude: { label: "Claude Code", provider: "anthropic" },
@@ -202,8 +202,7 @@ const SUBSCRIPTION_ROWS = {
 
 /**
  * The proposer menu's rows of the signed-in subscriptions. A row's value is
- * its subscription pick, which runs the proposer on that subscription; the
- * CLI uses its own default model.
+ * its subscription pick, which runs the proposer on that subscription.
  */
 export function subscriptionModels(signedIn: readonly SubscriptionCli[]): CatalogModel[] {
   return SUBSCRIPTION_CLIS.filter((cli) => signedIn.includes(cli)).map((cli) => ({
@@ -236,12 +235,45 @@ function subscriptionHarness(proposer: BlackboxProposer): boolean {
  */
 export function subscriptionProposer(proposer: BlackboxProposer, value: string): BlackboxProposer {
   const cli = subscriptionFromPick(value);
-  if (cli) return { ...proposer, harness: SUBSCRIPTION_HARNESSES[cli], subscription_cli: cli };
+  // A model belongs to one CLI, and the server refuses a model with no subscription.
+  const model = cli && cli === proposer.subscription_cli ? proposer.subscription_model : undefined;
+  if (cli) {
+    return {
+      ...proposer,
+      harness: SUBSCRIPTION_HARNESSES[cli],
+      subscription_cli: cli,
+      subscription_model: model,
+    };
+  }
   return {
     ...proposer,
     subscription_cli: undefined,
+    subscription_model: undefined,
     ...(subscriptionHarness(proposer) && { harness: undefined }),
   };
+}
+
+/** The CLI model menu item that runs the CLI's own default model. */
+export const CLI_MODEL_DEFAULT = "cli-default";
+
+/** One row of a CLI's model list, from `GET /local/cli-usage/{cli}/models`. */
+export type CliModel = { id: string; label: string };
+
+/** The proposer after a CLI model menu pick (SKY-1190). The default item sends no model. */
+export function cliModelProposer(proposer: BlackboxProposer, value: string): BlackboxProposer {
+  return { ...proposer, subscription_model: value === CLI_MODEL_DEFAULT ? undefined : value };
+}
+
+/**
+ * The CLI model menu's rows. A saved model that the CLI no longer lists stays
+ * listed, so the menu still shows it; the CLI refuses it at run time.
+ */
+export function cliModelOptions(
+  models: readonly CliModel[],
+  saved: string | null | undefined,
+): CliModel[] {
+  if (!saved || models.some((model) => model.id === saved)) return [...models];
+  return [...models, { id: saved, label: saved }];
 }
 
 /** The model picker group a listed model belongs to. */

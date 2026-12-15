@@ -17,6 +17,10 @@ export {
   RETIRED_AUTO_MODEL,
   subscriptionModels,
   subscriptionProposer,
+  CLI_MODEL_DEFAULT,
+  type CliModel,
+  cliModelOptions,
+  cliModelProposer,
 } from "./lib/local-models";
 export {
   isCliProvider,

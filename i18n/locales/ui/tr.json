@@ -3736,6 +3736,8 @@
   "subscription.cli.claude": "Claude Code",
   "subscription.cli.antigravity": "Antigravity",
   "subscription.proposer.label": "Önericiyi kendi CLI'ımda çalıştır",
+  "subscription.proposer.model_default": "CLI varsayılanı",
+  "subscription.proposer.model_label": "CLI modeli",
   "subscription.proposer.off": "Kapalı (yalıtılmış önerici)",
   "submit.budget.local_note": "Her model çağrısını CLI planınız öder. {term.appName} hiçbir ücret almaz.",
   "submit.budget.local_note_limit": "Limit, çağrıları API fiyatlarıyla sayar.",

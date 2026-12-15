@@ -3879,6 +3879,8 @@
   "subscription.cli.claude": "Claude Code",
   "subscription.cli.antigravity": "Antigravity",
   "subscription.proposer.label": "הרצת המציע ב-CLI שלי",
+  "subscription.proposer.model_default": "ברירת המחדל של ה-CLI",
+  "subscription.proposer.model_label": "מודל ה-CLI",
   "subscription.proposer.off": "כבוי (מציע בסביבה מבודדת)",
   "local_auth.signing_in": "מתחברים במחשב הזה…",
   "local_auth.failed": "לא הצלחנו להתחבר לאפליקציה המקומית. ודאו שהשרת המקומי פועל, ואז טענו מחדש.",

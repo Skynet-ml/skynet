@@ -2,16 +2,49 @@
 
 from __future__ import annotations
 
+import json
+import re
+
 import pytest
 
 from core.local.cli_catalog import (
     CLI_EFFORTS,
     CLI_FAST,
+    CLI_LABELS,
     CLI_MODELS,
+    MAX_MODEL_NAME_LENGTH,
+    MODEL_NAME_PATTERN,
     cli_efforts,
     cli_fast,
     cli_model_arg,
+    codex_picker_label,
     current_cli_slug,
+    parse_agy_models,
+    parse_codex_models,
+    static_cli_models,
+)
+
+# Trimmed from codex 0.177.4 ``debug models``.
+CODEX_MODELS_JSON = json.dumps(
+    {
+        "models": [
+            {"slug": "gpt-6.3-astra", "visibility": "list", "display_name": "GPT-6.3-Astra"},
+            {"slug": "gpt-6-sol", "visibility": "list", "display_name": "  GPT-6-Sol  "},
+            {"slug": "gpt-reserve", "visibility": "hide", "display_name": "Reserve"},
+            {"slug": "Bad Name; rm", "visibility": "list", "display_name": "Bad"},
+            {"slug": "gpt-no-label", "visibility": "list"},
+        ]
+    }
+)
+
+# Trimmed from agy 1.5.25 ``models``.
+AGY_MODELS_TEXT = (
+    "Fetching available models...\n"
+    "gemini-4-neon-high\tGemini 4 Neon (High)\n"
+    "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\n"
+    "claude-opus-5-5-low\tClaude Opus 5.5 (Low)\n"
+    "claude-opus-5-5-high\tClaude Opus 5.5 (High)\n"
+    "gemini-4-orchestrator\tOrchestrator\n"
 )
 
 
@@ -148,3 +181,63 @@ def test_antigravity_runs_the_gemini_model_without_an_effort_suffix(slug: str, m
         model_arg: The ``--model`` value agy takes.
     """
     assert cli_model_arg("antigravity", slug) == model_arg
+
+
+@pytest.mark.parametrize(
+    ("name", "label"),
+    [
+        ("GPT-6.3-Astra", "GPT-6.3 Astra"),
+        ("gpt-6-sol", "GPT-6 Sol"),
+        ("gpt-oss-big", "GPT-Oss-Big"),
+        ("Codex Mini", "Codex Mini"),
+    ],
+)
+def test_codex_picker_label_matches_the_codex_app(name: str, label: str) -> None:
+    """A ``gpt-<digit>`` name keeps ``GPT-`` and joins its later parts with spaces.
+
+    Args:
+        name: The ``display_name`` that Codex lists.
+        label: The name that the Codex app shows.
+    """
+    assert codex_picker_label(name) == label
+
+
+def test_parse_codex_models_keeps_listed_safe_models_in_order() -> None:
+    """Hidden models and unsafe names are dropped; a model with no name shows its slug."""
+    assert parse_codex_models(CODEX_MODELS_JSON) == [
+        ("gpt-6.3-astra", "GPT-6.3 Astra"),
+        ("gpt-6-sol", "GPT-6 Sol"),
+        ("gpt-no-label", "gpt-no-label"),
+    ]
+
+
+@pytest.mark.parametrize("text", ["", "not json", "[]", '{"models": 3}'])
+def test_parse_codex_models_reads_bad_output_as_empty(text: str) -> None:
+    """Output that is not the expected JSON lists no models.
+
+    Args:
+        text: The command output.
+    """
+    assert parse_codex_models(text) == []
+
+
+def test_parse_agy_models_lists_each_family_once_without_the_effort() -> None:
+    """Each family gets one row with its label and no effort suffix; rows with no effort are skipped."""
+    assert parse_agy_models(AGY_MODELS_TEXT) == [
+        ("gemini-4-neon", "Gemini 4 Neon"),
+        ("claude-opus-5-5", "Claude Opus 5.5"),
+    ]
+
+
+def test_static_cli_models_list_every_cli_model_in_picker_order() -> None:
+    """The fallback list names each catalog model once, with the CLI's own argument and label."""
+    for cli, labels in CLI_LABELS.items():
+        assert set(labels) == set(CLI_MODELS[cli])
+        assert static_cli_models(cli) == [(CLI_MODELS[cli][slug], label) for slug, label in labels.items()]
+    assert static_cli_models("claude")[0] == ("claude-opus-5-5", "Opus 5.5")
+    assert static_cli_models("codex")[0] == ("gpt-6.1-sol", "GPT-6.1 Sol")
+    # The proposer accepts only a name that passes this check, so every listed model must pass it.
+    for cli in CLI_LABELS:
+        for arg, _label in static_cli_models(cli):
+            assert re.fullmatch(MODEL_NAME_PATTERN, arg)
+            assert len(arg) <= MAX_MODEL_NAME_LENGTH
