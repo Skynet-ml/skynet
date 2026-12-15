@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 
+from core.billing.guest_model_proxy import MCP_TOKEN_ENV
 from core.billing.model_gateway import MCP_RELAY_ROUTE_KEY
 from core.exceptions import ServiceError
 from core.models import blackbox as blackbox_models
@@ -930,6 +931,38 @@ def test_ctx_propose_gives_a_subscription_step_no_gateway_key(
         assert env is None
         assert "OPENAI_API_KEY=" not in command
         assert "CLAUDE_CODE_OAUTH_TOKEN=" not in command
+
+
+@pytest.mark.parametrize(
+    ("proposer", "connected"),
+    [
+        ({"harness": "opencode"}, True),
+        ({"harness": "pi"}, False),
+        ({"subscription_cli": "codex"}, False),
+    ],
+)
+def test_ctx_propose_gives_an_mcp_harness_the_account_connectors_through_the_relay(
+    proposer: dict[str, str], connected: bool
+) -> None:
+    """An MCP harness gets each connector's relay url and the relay token in its env, never in the script (SKY-1236).
+
+    A harness that writes no MCP config, and a subscription step with no gateway, get neither.
+
+    Args:
+        proposer: The proposer settings.
+        connected: Whether the step gets the connectors.
+    """
+    commands = _Commands()
+    route = {MCP_RELAY_ROUTE_KEY: {"token": "relay-token", "servers": [], "services": [], "connectors": ["linear"]}}
+    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route=route)
+    ctx.native_options.proposer = BlackboxProposer.model_validate(proposer)
+
+    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
+
+    [(command, env)] = [(command, env) for command, env in commands.envs if "APP_HARNESS_DIR" in command]
+    assert ("/mcp/linear" in command) is connected
+    assert ((env or {}).get(MCP_TOKEN_ENV) == "relay-token") is connected
+    assert "relay-token" not in command
 
 
 _CODEX_JSON = "\n".join(

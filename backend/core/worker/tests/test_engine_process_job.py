@@ -1301,6 +1301,16 @@ def test_repository_run_adds_its_record_before_the_publish(worker: BackgroundWor
     assert record.call_args.kwargs == {"image": None}
 
 
+def test_a_repository_run_asks_the_gateway_for_the_account_connectors(
+    worker: BackgroundWorker, store: FakeJobStore
+) -> None:
+    """A repository run protects its payload with every enabled connector of the account (SKY-1236)."""
+    gateway, _publish, _staged = _run_repository_job(worker, store, {})
+
+    gateway.protect_payload.assert_called_once()
+    assert gateway.protect_payload.call_args.kwargs["account_connectors"] is True
+
+
 def _box_staged(tmp_path: Path, source: tuple[str, str], role: str = "run") -> repo_staging.StagedRepository:
     """Stage a tree whose ``[run]`` or ``[metric]`` box uses one user image source (SKY-737).
 

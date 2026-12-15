@@ -1360,6 +1360,31 @@ def test_a_connector_that_needs_a_new_sign_in_writes_the_reconnect_url(
     ]
 
 
+def test_a_proposer_relay_token_reaches_the_account_connector_in_process(
+    gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch, connector_brokers: dict[str, _FakeConnectorBroker]
+) -> None:
+    """The proposer box's relay token opens its connectors at ``/v1/mcp/<name>``; the broker stays here (SKY-1236)."""
+    _hosted_account(monkeypatch, _connection("linear", "c-1", approvals={"list_issues": "auto"}))
+    gateway.protect_payload({}, managed_key="upstream-secret", account_connectors=True)
+    with_connectors = gateway.bind_mcp_relay(_proposer_relay(1), ["linear"])["token"]
+    without = gateway.bind_mcp_relay(_proposer_relay(1))["token"]
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_issues", "arguments": {}}}
+
+    answer = gateway.dispatch_guest(
+        with_connectors, "/v1/mcp/linear", json.dumps(call).encode(), {METHOD_HEADER: "POST"}
+    )
+    stream = gateway.dispatch_guest(with_connectors, "/v1/mcp/linear", b"", {METHOD_HEADER: "GET"})
+    garbled = gateway.dispatch_guest(with_connectors, "/v1/mcp/linear", b"[1]", {METHOD_HEADER: "POST"})
+    refused = gateway.dispatch_guest(without, "/v1/mcp/linear", json.dumps(call).encode(), {METHOD_HEADER: "POST"})
+
+    assert json.loads(answer.body) == {"approved": True}
+    assert stream.status == 405
+    assert garbled.status == 400
+    # A relay bound without the connector sends the name to the role's own MCP file, which does not list it.
+    assert refused.status == 403
+    assert "vault-token" not in answer.body.decode() + refused.body.decode()
+
+
 def test_remote_runtime_streams_and_metered_mailbox_scrubs_protocol(gateway: ModelGateway) -> None:
     """Round-trip a real guest model request without exposing protocol data in output."""
     gateway.bind_sandbox(

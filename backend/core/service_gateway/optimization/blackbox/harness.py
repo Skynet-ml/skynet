@@ -164,6 +164,7 @@ def build_launch(
     gateway: GatewayConfig,
     effort: str | None,
     subscription_cli: str | None = None,
+    mcp_servers: tuple[str, ...] = (),
 ) -> HarnessLaunch:
     """Build one harness launch for a proposer step.
 
@@ -175,6 +176,9 @@ def build_launch(
         effort: The run's reasoning effort, or ``None`` for the harness default.
         subscription_cli: The proposer's CLI subscription, or ``None``. With ``codex``, the codex launch uses the
             box's login copy of the ChatGPT subscription instead of the gateway (SKY-1218).
+        mcp_servers: MCP server names the box's relay serves at ``/v1/mcp/<name>``, such as the account's
+            connectors (SKY-1236). Only a harness in :data:`MCP_HARNESSES` gets them; any other harness runs
+            without them.
 
     Returns:
         The launch, with ``spec.protected_env`` on top of its env.
@@ -186,6 +190,8 @@ def build_launch(
         if spec.id != BLACKBOX_HARNESS_CODEX:
             raise ValueError(f"The codex subscription needs the codex harness, not {spec.id}.")
         launch = spec.launch(model, gateway, reasoning_effort=effort, subscription=True)
+    elif mcp_servers and spec.id in MCP_HARNESSES:
+        launch = spec.launch(model, gateway, reasoning_effort=effort, mcp_servers=mcp_servers)
     else:
         launch = spec.launch(model, gateway, reasoning_effort=effort)
     return HarnessLaunch(
@@ -280,6 +286,7 @@ def harness_entry(
     gateway: GatewayConfig,
     effort: str | None,
     subscription_cli: str | None = None,
+    mcp_servers: tuple[str, ...] = (),
 ) -> str:
     """Turn a registered harness into the shell entry of one proposer step (SKY-1090).
 
@@ -303,6 +310,7 @@ def harness_entry(
         gateway: The gateway URL and key that the launch names. Only the URL can appear in the script.
         effort: The run's reasoning effort, or ``None`` for the harness default.
         subscription_cli: The proposer's CLI subscription, or ``None``; see :func:`build_launch`.
+        mcp_servers: MCP server names the box's relay serves; see :func:`build_launch`.
 
     Returns:
         The shell script.
@@ -310,7 +318,7 @@ def harness_entry(
     Raises:
         ValueError: When the gateway key would appear in the script, or a launch file path leaves the folder.
     """
-    launch = build_launch(spec, model, gateway, effort, subscription_cli)
+    launch = build_launch(spec, model, gateway, effort, subscription_cli, mcp_servers)
     lines = [
         f': "${{{ENV_HARNESS_DIR}:?the proposer step must set {ENV_HARNESS_DIR}}}"',
         f'export {ENV_GATEWAY_URL}="${{{ENV_GATEWAY_URL}:-{_escape(gateway.url)}}}"',

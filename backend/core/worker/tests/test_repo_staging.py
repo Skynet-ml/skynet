@@ -20,7 +20,7 @@ import sys
 import tarfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -43,6 +43,7 @@ from core.api.model_catalog import CatalogModel, ModelCatalogResponse
 from core.api.routers import wizard_preflight
 from core.billing import model_mailbox, protected_execution
 from core.billing.budgets import BudgetError
+from core.billing.env_connectors import CONNECTOR_ROUTES_KEY
 from core.billing.model_dispatch import ModelHTTPResult
 from core.billing.model_gateway import EMBEDDING_ROUTE_KEY, MCP_RELAY_ROUTE_KEY, ROUTE_KEY
 from core.billing.model_mailbox import mailbox_empty_command, root_empty_command
@@ -2388,11 +2389,12 @@ def test_binding_hands_the_proposer_route_its_own_mcp_relay(tmp_path: Path) -> N
     gateway = _Gateway()
     relays: list[McpRelay] = []
 
-    def bind_mcp_relay(relay: McpRelay) -> dict[str, str]:
+    def bind_mcp_relay(relay: McpRelay, connectors: Collection[str] = ()) -> dict[str, str]:
         """Keep the relay and hand back a fake route.
 
         Args:
             relay: The MCP relay.
+            connectors: The account connectors the token also opens.
 
         Returns:
             A fake relay route.
@@ -2404,7 +2406,7 @@ def test_binding_hands_the_proposer_route_its_own_mcp_relay(tmp_path: Path) -> N
 
     repo_staging.bind_repo_scorer(payload, staged, gateway, owner_id="job-1")
 
-    assert route[MCP_RELAY_ROUTE_KEY] == {"token": "mcp-token", "servers": ["web"], "services": []}
+    assert route[MCP_RELAY_ROUTE_KEY] == {"token": "mcp-token", "servers": ["web"], "services": [], "connectors": []}
     [relay] = relays
     assert relay._label == "[proposer]"
     assert relay._role is proposer
@@ -2434,11 +2436,12 @@ def test_binding_hands_the_proposer_route_a_relay_for_its_services(tmp_path: Pat
     gateway = _Gateway()
     relays: list[McpRelay] = []
 
-    def bind_mcp_relay(relay: McpRelay) -> dict[str, str]:
+    def bind_mcp_relay(relay: McpRelay, connectors: Collection[str] = ()) -> dict[str, str]:
         """Keep the relay and hand back a fake route.
 
         Args:
             relay: The MCP relay.
+            connectors: The account connectors the token also opens.
 
         Returns:
             A fake relay route.
@@ -2450,13 +2453,60 @@ def test_binding_hands_the_proposer_route_a_relay_for_its_services(tmp_path: Pat
 
     repo_staging.bind_repo_scorer(payload, staged, gateway, owner_id="job-1")
 
-    assert route[MCP_RELAY_ROUTE_KEY] == {"token": "mcp-token", "servers": [], "services": ["maps"]}
+    assert route[MCP_RELAY_ROUTE_KEY] == {"token": "mcp-token", "servers": [], "services": ["maps"], "connectors": []}
     [relay] = relays
     assert relay._services == services
     assert relay._secrets == {"API_KEY": "secret-value"}
     assert relay._record_secrets() == ("proposer-token", "mcp-token")
     assert "secret-value" not in repr(payload)
     assert "maps.example.com" not in repr(payload)
+    staged.close_scorers()
+
+
+class _ConnectorGateway(_Gateway):
+    """Record the account connectors each MCP relay token opens."""
+
+    def __init__(self) -> None:
+        """Start with no relay bound."""
+        super().__init__()
+        self.bound: list[list[str]] = []
+
+    def bind_mcp_relay(self, relay: McpRelay, connectors: Collection[str] = ()) -> dict[str, str]:
+        """Keep the connector names and hand back a fake route.
+
+        Args:
+            relay: The MCP relay.
+            connectors: The account connectors the token also opens.
+
+        Returns:
+            A fake relay route.
+        """
+        self.bound.append(list(connectors))
+        return {"url": "http://127.0.0.1:1/v1", "token": "mcp-token"}
+
+
+def test_binding_hands_only_the_proposer_route_the_account_connectors(tmp_path: Path) -> None:
+    """The proposer's relay also opens the account connectors; a repo server of the same name wins (SKY-1236).
+
+    Args:
+        tmp_path: Scratch folder.
+    """
+    payload, bare = _binding(tmp_path, None)
+    route: dict[str, Any] = {"url": "http://127.0.0.1:1/v1", "token": "proposer-token"}
+    payload["reflection_model_config"] = {"name": "vendor/m", "extra": {ROUTE_KEY: route}}
+    payload[CONNECTOR_ROUTES_KEY] = {
+        name: {"url": "http://127.0.0.1:1/v1", "token": f"{name}-token"} for name in ("linear", "web")
+    }
+    proposer = RoleEnvironment(
+        mcp="agent.mcp.json", mcp_servers=(McpServer(name="web", url="https://web.example.com/mcp"),)
+    )
+    staged = dataclasses.replace(bare, proposer_role=proposer)
+    gateway = _ConnectorGateway()
+
+    repo_staging.bind_repo_scorer(payload, staged, gateway, owner_id="job-1")
+
+    assert gateway.bound == [["linear"]]
+    assert route[MCP_RELAY_ROUTE_KEY]["connectors"] == ["linear"]
     staged.close_scorers()
 
 

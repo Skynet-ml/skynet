@@ -122,17 +122,18 @@ def _error(code: int, message: str, data: dict[str, Any] | None = None) -> dict[
     return {"code": code, "message": message, **({"data": data} if data is not None else {})}
 
 
-def reconnect_url(view: ConnectionView) -> str:
+def reconnect_url(connection_id: str, app_url: str | None = None) -> str:
     """Return the web connectors page for one connection.
 
     Args:
-        view: The connection.
+        connection_id: The connection id.
+        app_url: The web app base URL. The default is this deployment's public app URL.
 
     Returns:
         The absolute URL on the web app.
     """
-    query = urlencode({"settings": "connectors", "connection": view.id})
-    return f"{settings.app_public_url.rstrip('/')}/?{query}"
+    query = urlencode({"settings": "connectors", "connection": connection_id})
+    return f"{(app_url or settings.app_public_url).rstrip('/')}/?{query}"
 
 
 def _auth_error(identity: Any, view: ConnectionView, reason: str, message: str) -> Response:
@@ -147,7 +148,7 @@ def _auth_error(identity: Any, view: ConnectionView, reason: str, message: str) 
     Returns:
         The JSON-RPC error answer.
     """
-    data = {"reason": reason, "reconnect_url": reconnect_url(view)}
+    data = {"reason": reason, "reconnect_url": reconnect_url(view.id)}
     return _reply(identity, error=_error(_AUTH_REQUIRED, message, data))
 
 

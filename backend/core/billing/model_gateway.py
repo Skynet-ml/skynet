@@ -9,17 +9,18 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict
 from decimal import Decimal
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
-from urllib.parse import unquote, urlencode, urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
 from ..api.errors import DomainError
+from ..api.routers.mcp_proxy import reconnect_url
 from ..config import VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS, app_env, settings
 from ..exceptions import DETERMINISTIC_FAILURE, INFRASTRUCTURE_INTERRUPTION, InfrastructureInterruptionError
 from ..i18n_en import t_en
@@ -362,6 +363,8 @@ class ModelGateway:
         self.run_log: Callable[[str, str, dict[str, Any]], None] | None = None
         self._evaluator: EvaluatorEndpoint | None = None
         self._mcp_relays: dict[str, McpRelayEndpoint] = {}
+        # The account connectors each relay token also opens (SKY-1236).
+        self._relay_connectors: dict[str, frozenset[str]] = {}
         self._packages: PackageBroker | None = None
         self._package_token = secrets.token_urlsafe(32)
         self._evaluator_token = secrets.token_urlsafe(32)
@@ -931,7 +934,7 @@ class ModelGateway:
         self._evaluator = evaluator
         return {"url": self.url, "token": self._evaluator_token}
 
-    def bind_mcp_relay(self, relay: McpRelayEndpoint) -> dict[str, str]:
+    def bind_mcp_relay(self, relay: McpRelayEndpoint, connectors: Collection[str] = ()) -> dict[str, str]:
         """Serve one role box's MCP servers at ``/v1/mcp/<name>`` and services at ``/v1/service/<name>/``.
 
         Both sit behind one token. Write the box's ``.mcp.json`` with
@@ -941,12 +944,16 @@ class ModelGateway:
 
         Args:
             relay: Sends the role's MCP requests to its own servers.
+            connectors: Account connector names the same token opens at
+                ``/v1/mcp/<name>``. Their brokers stay in this process, so no
+                provider token or desktop token goes to the box (SKY-1236).
 
         Returns:
             The opaque route: this gateway's url and the relay's token.
         """
         token = secrets.token_urlsafe(32)
         self._mcp_relays[token] = relay
+        self._relay_connectors[token] = frozenset(connectors)
         return {"url": self.url, "token": token}
 
     def _mcp_relay(self, token: str) -> McpRelayEndpoint | None:
@@ -996,7 +1003,61 @@ class ModelGateway:
             name, _, rest = path[len(SERVICE_PATH) :].partition("/")
             return relay.service(unquote(name), rest, method, raw, lowered, recorder)
         name = unquote(path[len(MCP_PATH) :].partition("?")[0])
+        if name in self._token_connectors(token):
+            return self._account_connector_call(name, method, raw, lowered)
         return relay.dispatch(name, method, raw, lowered, recorder)
+
+    def _token_connectors(self, token: str) -> frozenset[str]:
+        """Return the account connector names a relay token opens.
+
+        Args:
+            token: The MCP relay token.
+
+        Returns:
+            The names, or an empty set for a token that opens none.
+        """
+        for relay_token, names in list(self._relay_connectors.items()):
+            if secrets.compare_digest(token.encode(), relay_token.encode()):
+                return names
+        return frozenset()
+
+    def _account_connector_call(
+        self, name: str, method: str, raw: bytes, headers: Mapping[str, str]
+    ) -> ModelHTTPResult:
+        """Serve one relayed MCP request with the connector's broker in this process.
+
+        The broker is stateless and answers one JSON-RPC request with one
+        answer, so a GET event stream or a DELETE gets a 405.
+
+        Args:
+            name: The connector name.
+            method: The HTTP method.
+            raw: The request body.
+            headers: The lowered request headers, read for the usage tags.
+
+        Returns:
+            The broker's answer, written as a run call.
+        """
+        connector_token = self._connector_tokens.get(name, "")
+        broker = self._connectors.get(connector_token)
+        if broker is None:
+            message = {"error": {"type": "not_found", "code": "not_found", "message": "Unknown connector."}}
+            return ModelHTTPResult(404, "application/json", json.dumps(message).encode())
+        if method != "POST":
+            message = {"error": {"type": "method_not_allowed", "code": "method_not_allowed", "message": "POST only."}}
+            return ModelHTTPResult(405, "application/json", json.dumps(message).encode())
+        try:
+            request = json.loads(raw or b"null")
+        except ValueError:
+            request = None
+        if not isinstance(request, dict):
+            message = {
+                "error": {"type": "invalid_request", "code": "invalid_request", "message": "One JSON-RPC request."}
+            }
+            return ModelHTTPResult(400, "application/json", json.dumps(message).encode())
+        return self._recorded(
+            connector_token, None, request, lambda: broker.dispatch(request), tools=broker, headers=headers
+        )
 
     def bind_sandbox(
         self, broker: SandboxControl, *, image: str, lifetime_seconds: float, allowed_hosts: tuple[str, ...] = ()
@@ -1385,15 +1446,15 @@ class ModelGateway:
             name: Connector name.
         """
         record = self._account_connectors().get(name)
-        base = settings.hosted_app_url if settings.local_mode else settings.app_public_url
-        query = urlencode({"settings": "connectors", "connection": record.id if record else ""})
+        # The Mac has no web connectors page; the user reconnects on the hosted app.
+        base = settings.hosted_app_url if settings.local_mode else None
         self._notify_run(
             "connector.reauthentication_required",
             f"Sign in to the connector {name} again. Open the reconnect link, then start the run again.",
             {
                 "connector": name,
                 "reason": "reauthentication_required",
-                "reconnect_url": f"{base.rstrip('/')}/?{query}",
+                "reconnect_url": reconnect_url(record.id if record else "", base),
             },
         )
 
