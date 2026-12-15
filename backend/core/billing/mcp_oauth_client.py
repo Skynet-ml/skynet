@@ -1150,6 +1150,19 @@ def set_enabled(username: str, connection_id: str, enabled: bool) -> bool:
         return True
 
 
+def mark_needs_auth(username: str, connection_id: str) -> None:
+    """Record that the server refused the stored token, so the user signs in again.
+
+    Args:
+        username: The caller.
+        connection_id: Connection id.
+    """
+    with Session(_db()) as session:
+        row = _owned(session, username, connection_id)
+        if row is not None:
+            _mark(session, row, STATUS_NEEDS_AUTH, "mcp_connection.reauth_required")
+
+
 def set_tool_approval(username: str, connection_id: str, tool: str, mode: str) -> bool:
     """Set how a run may call one tool: ``auto``, ``prompt`` or ``approve``.
 

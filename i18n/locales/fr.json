@@ -457,7 +457,6 @@
     "mcp_connection.exchange_failed": "Le serveur MCP n'a pas terminé la connexion. Réessayez.",
     "mcp_connection.state_invalid": "Le lien de connexion n'est pas valide. Recommencez.",
     "mcp_connection.state_expired": "Le lien de connexion est trop ancien. Recommencez.",
-    "mcp_connection.wrong_account": "Un autre compte a lancé cette connexion. Relancez-la depuis votre propre compte.",
     "mcp_connection.declined": "La connexion n'a pas abouti.",
     "mcp_connection.reauth_required": "Reconnectez-vous au serveur MCP {name}.",
     "mcp_connection.vault_key_changed": "La connexion enregistrée n'est plus lisible. Reconnectez-vous à ce serveur MCP.",

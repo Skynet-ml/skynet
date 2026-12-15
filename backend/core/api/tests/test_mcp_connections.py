@@ -526,20 +526,48 @@ def test_tools_needs_auth_when_the_token_is_not_usable(
     assert "tools/list" not in oauth_server.mcp_methods
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [(500, ""), (403, 'Bearer error="insufficient_scope"')],
+)
 def test_tools_reports_a_disabled_connection_and_a_server_failure(
     api: TestClient,
     oauth_server: OAuthServerState,  # noqa: F811
+    failure: tuple[int, str],
 ) -> None:
-    """Answer 409 ``disabled`` for a connection that is off, and 502 when the server refuses the call."""
+    """Answer 409 ``disabled`` for a connection that is off, and 502 when the server fails another way."""
     connection_id = _connect(api, oauth_server)
     api.patch(f"/mcp/connections/{connection_id}", json={"enabled": False})
     disabled = api.get(f"/mcp/connections/{connection_id}/tools")
     assert (disabled.status_code, disabled.json()["code"]) == (409, "mcp_connection.disabled")
 
     api.patch(f"/mcp/connections/{connection_id}", json={"enabled": True})
-    oauth_server.access.clear()
+    oauth_server.mcp_failure = failure
     failed = api.get(f"/mcp/connections/{connection_id}/tools")
     assert (failed.status_code, failed.json()["code"]) == (502, "mcp_connection.tools_unavailable")
+    assert api.get("/mcp/connections").json()["connections"][0]["status"] == "connected"
+
+
+@pytest.mark.parametrize("failure", [None, (403, 'Bearer error="invalid_token"')])
+def test_tools_needs_auth_when_the_server_refuses_the_token(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    failure: tuple[int, str] | None,
+) -> None:
+    """Answer 409 ``needs_auth`` and mark the row when the server refuses a token that has not expired."""
+    connection_id = _connect(api, oauth_server)
+    if failure is None:
+        # The provider forgets the grant, so the server answers 401 to the stored token.
+        oauth_server.access.clear()
+    oauth_server.mcp_failure = failure
+
+    refused = api.get(f"/mcp/connections/{connection_id}/tools")
+
+    assert (refused.status_code, refused.json()["code"]) == (409, "mcp_connection.needs_auth")
+    [item] = api.get("/mcp/connections").json()["connections"]
+    assert (item["status"], item["last_error"]) == ("needs_auth", "mcp_connection.reauth_required")
+    again = api.get(f"/mcp/connections/{connection_id}/tools")
+    assert (again.status_code, again.json()["code"]) == (409, "mcp_connection.needs_auth")
 
 
 @pytest.mark.parametrize(

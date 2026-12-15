@@ -457,7 +457,6 @@
     "mcp_connection.exchange_failed": "سرور MCP ورود را کامل نکرد. دوباره تلاش کنید.",
     "mcp_connection.state_invalid": "پیوند ورود معتبر نیست. دوباره شروع کنید.",
     "mcp_connection.state_expired": "پیوند ورود خیلی قدیمی است. دوباره شروع کنید.",
-    "mcp_connection.wrong_account": "حساب دیگری این ورود را شروع کرده است. آن را از حساب خودتان دوباره شروع کنید.",
     "mcp_connection.declined": "ورود کامل نشد.",
     "mcp_connection.reauth_required": "دوباره به سرور MCP {name} وارد شوید.",
     "mcp_connection.vault_key_changed": "ورود ذخیره‌شده دیگر خوانده نمی‌شود. دوباره به این سرور MCP وارد شوید.",

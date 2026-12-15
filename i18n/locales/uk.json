@@ -457,7 +457,6 @@
     "mcp_connection.exchange_failed": "MCP-сервер не завершив вхід. Спробуйте ще раз.",
     "mcp_connection.state_invalid": "Посилання для входу недійсне. Почніть знову.",
     "mcp_connection.state_expired": "Посилання для входу застаріло. Почніть знову.",
-    "mcp_connection.wrong_account": "Цей вхід розпочав інший обліковий запис. Почніть його знову зі свого облікового запису.",
     "mcp_connection.declined": "Вхід не завершено.",
     "mcp_connection.reauth_required": "Увійдіть у MCP-сервер {name} ще раз.",
     "mcp_connection.vault_key_changed": "Збережений вхід більше не можна прочитати. Увійдіть у цей MCP-сервер ще раз.",

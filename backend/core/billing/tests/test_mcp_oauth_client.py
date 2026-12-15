@@ -75,6 +75,8 @@ class OAuthServerState:
     token_forms: list[dict[str, str]] = field(default_factory=list)
     mcp_methods: list[str] = field(default_factory=list)
     mcp_auth: list[str] = field(default_factory=list)
+    # A status and ``WWW-Authenticate`` value the MCP endpoint answers instead of serving the call.
+    mcp_failure: tuple[int, str] | None = None
 
 
 def _form(body: bytes) -> dict[str, str]:
@@ -192,6 +194,9 @@ def _app(state: OAuthServerState) -> Starlette:
         """Answer JSON-RPC MCP calls for a valid bearer token only."""
         if request.method != "POST":
             return Response(status_code=405)
+        if state.mcp_failure is not None:
+            status, challenge = state.mcp_failure
+            return JSONResponse({"error": "refused"}, status_code=status, headers={"WWW-Authenticate": challenge})
         header = request.headers.get("authorization", "")
         if not header.startswith("Bearer ") or header[7:] not in state.access:
             challenge = f'Bearer resource_metadata="{state.base}/.well-known/oauth-protected-resource/mcp"'

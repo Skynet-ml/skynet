@@ -457,7 +457,6 @@
     "mcp_connection.exchange_failed": "Il server MCP non ha completato l'accesso. Riprova.",
     "mcp_connection.state_invalid": "Il link di accesso non è valido. Ricomincia.",
     "mcp_connection.state_expired": "Il link di accesso è troppo vecchio. Ricomincia.",
-    "mcp_connection.wrong_account": "Un altro account ha avviato questo accesso. Riavvialo dal tuo account.",
     "mcp_connection.declined": "L'accesso non è stato completato.",
     "mcp_connection.reauth_required": "Accedi di nuovo al server MCP {name}.",
     "mcp_connection.vault_key_changed": "L'accesso salvato non è più leggibile. Accedi di nuovo a questo server MCP.",

@@ -457,7 +457,6 @@
     "mcp_connection.exchange_failed": "MCP 伺服器冇完成登入。請再試。",
     "mcp_connection.state_invalid": "登入連結無效。請重新開始。",
     "mcp_connection.state_expired": "登入連結太舊。請重新開始。",
-    "mcp_connection.wrong_account": "另一個帳戶開始咗呢次登入。請喺你自己嘅帳戶重新開始。",
     "mcp_connection.declined": "登入未完成。",
     "mcp_connection.reauth_required": "請重新登入 MCP 伺服器 {name}。",
     "mcp_connection.vault_key_changed": "已儲存嘅登入讀唔到。請重新登入呢個 MCP 伺服器。",

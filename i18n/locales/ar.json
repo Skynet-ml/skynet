@@ -457,7 +457,6 @@
     "mcp_connection.exchange_failed": "لم يُكمل خادم MCP تسجيل الدخول. حاول مرة أخرى.",
     "mcp_connection.state_invalid": "رابط تسجيل الدخول غير صالح. ابدأ من جديد.",
     "mcp_connection.state_expired": "رابط تسجيل الدخول قديم جدًا. ابدأ من جديد.",
-    "mcp_connection.wrong_account": "حساب آخر بدأ تسجيل الدخول هذا. ابدأه من جديد من حسابك.",
     "mcp_connection.declined": "لم يكتمل تسجيل الدخول.",
     "mcp_connection.reauth_required": "سجّل الدخول إلى خادم MCP {name} مرة أخرى.",
     "mcp_connection.vault_key_changed": "تعذّرت قراءة تسجيل الدخول المحفوظ. سجّل الدخول إلى خادم MCP هذا مرة أخرى.",

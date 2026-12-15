@@ -457,7 +457,6 @@
     "mcp_connection.exchange_failed": "MCP-сервер не завершил вход. Попробуйте ещё раз.",
     "mcp_connection.state_invalid": "Ссылка для входа недействительна. Начните заново.",
     "mcp_connection.state_expired": "Ссылка для входа устарела. Начните заново.",
-    "mcp_connection.wrong_account": "Этот вход начал другой аккаунт. Начните его заново из своего аккаунта.",
     "mcp_connection.declined": "Вход не завершён.",
     "mcp_connection.reauth_required": "Войдите в MCP-сервер {name} ещё раз.",
     "mcp_connection.vault_key_changed": "Сохранённый вход больше нельзя прочитать. Войдите в этот MCP-сервер ещё раз.",

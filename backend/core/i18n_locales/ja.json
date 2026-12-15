@@ -457,7 +457,6 @@
     "mcp_connection.exchange_failed": "MCP サーバーがサインインを完了しませんでした。もう一度お試しください。",
     "mcp_connection.state_invalid": "サインインのリンクが無効です。最初からやり直してください。",
     "mcp_connection.state_expired": "サインインのリンクの期限が切れています。最初からやり直してください。",
-    "mcp_connection.wrong_account": "別のアカウントがこのサインインを開始しました。ご自身のアカウントからやり直してください。",
     "mcp_connection.declined": "サインインは完了しませんでした。",
     "mcp_connection.reauth_required": "MCP サーバー {name} にもう一度サインインしてください。",
     "mcp_connection.vault_key_changed": "保存されたサインインを読み取れなくなりました。この MCP サーバーにもう一度サインインしてください。",

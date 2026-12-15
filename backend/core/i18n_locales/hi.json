@@ -457,7 +457,6 @@
     "mcp_connection.exchange_failed": "MCP सर्वर ने साइन-इन पूरा नहीं किया। फिर से कोशिश करें।",
     "mcp_connection.state_invalid": "साइन-इन लिंक मान्य नहीं है। फिर से शुरू करें।",
     "mcp_connection.state_expired": "साइन-इन लिंक बहुत पुराना है। फिर से शुरू करें।",
-    "mcp_connection.wrong_account": "यह साइन-इन किसी दूसरे खाते ने शुरू किया था। इसे अपने खाते से फिर से शुरू करें।",
     "mcp_connection.declined": "साइन-इन पूरा नहीं हुआ।",
     "mcp_connection.reauth_required": "MCP सर्वर {name} में फिर से साइन इन करें।",
     "mcp_connection.vault_key_changed": "सहेजा गया साइन-इन अब पढ़ा नहीं जा सकता। इस MCP सर्वर में फिर से साइन इन करें।",

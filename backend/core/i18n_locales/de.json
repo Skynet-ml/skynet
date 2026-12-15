@@ -457,7 +457,6 @@
     "mcp_connection.exchange_failed": "Der MCP-Server hat die Anmeldung nicht abgeschlossen. Versuche es erneut.",
     "mcp_connection.state_invalid": "Der Anmeldelink ist ungültig. Beginne von vorn.",
     "mcp_connection.state_expired": "Der Anmeldelink ist zu alt. Beginne von vorn.",
-    "mcp_connection.wrong_account": "Ein anderes Konto hat diese Anmeldung gestartet. Starte sie erneut in deinem eigenen Konto.",
     "mcp_connection.declined": "Die Anmeldung wurde nicht abgeschlossen.",
     "mcp_connection.reauth_required": "Melde dich erneut beim MCP-Server {name} an.",
     "mcp_connection.vault_key_changed": "Die gespeicherte Anmeldung kann nicht mehr gelesen werden. Melde dich erneut bei diesem MCP-Server an.",
