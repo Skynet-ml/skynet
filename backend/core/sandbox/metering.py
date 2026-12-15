@@ -209,8 +209,7 @@ class PoolLease:
             except BudgetInsufficientError as error:
                 if runtime.phase == "setup":
                     raise
-                runtime.service.stop_admission(runtime.budget_id, runtime.username, reason="budget_reached")
-                raise runtime.stop.trip(str(error)) from error
+                raise runtime.latch_refusal(error) from error
 
     @property
     def slices(self) -> tuple[OperationSnapshot, ...]:
