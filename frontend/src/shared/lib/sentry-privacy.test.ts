@@ -5,6 +5,7 @@ import test from "node:test";
 
 import {
   replayAllowedForUrl,
+  scrubReplayEvent,
   scrubReplayRecordingEvent,
   scrubSentryBreadcrumb,
   scrubSentryEvent,
@@ -144,4 +145,39 @@ test("replayAllowedForUrl turns Replay off for a page load with a sign-in handle
   assert.equal(replayAllowedForUrl("#section"), true);
   assert.equal(replayAllowedForUrl("#handle=h-secret"), false);
   assert.equal(replayAllowedForUrl("#a=1&handle=h-secret"), false);
+  assert.equal(
+    replayAllowedForUrl("#oauth_flow=connector:github&oauth_state=s-secret&oauth_code=c-secret"),
+    false,
+  );
+});
+
+test("scrubSentryTransaction removes the query and fragment from a navigation span's previous URL", () => {
+  const event = {
+    spans: [
+      {
+        description: "/",
+        data: { previous: "/settings?q=1#handle=h-secret", "sentry.op": "navigation" },
+      },
+    ],
+  };
+  assert.deepEqual(scrubSentryTransaction(event).spans[0]!.data, {
+    previous: "/settings",
+    "sentry.op": "navigation",
+  });
+});
+
+test("scrubReplayEvent removes queries and fragments from replay_event URLs and the request", () => {
+  const replay = {
+    type: "replay_event",
+    urls: ["https://skynetml.com/?q=1", "https://skynetml.com/settings#handle=h-secret"],
+    request: { url: "https://skynetml.com/?mcp=authorized#handle=h-secret", headers: { a: "b" } },
+  };
+  const scrubbed = scrubReplayEvent(replay);
+  assert.deepEqual(scrubbed.urls, ["https://skynetml.com/", "https://skynetml.com/settings"]);
+  assert.equal(scrubbed.request.url, "https://skynetml.com/");
+  assert.equal(scrubbed.request.headers, undefined);
+  assert.doesNotMatch(JSON.stringify(scrubbed), /h-secret|q=1/);
+
+  const error = { type: undefined, urls: ["https://skynetml.com/?q=1"] };
+  assert.deepEqual(scrubReplayEvent(error).urls, ["https://skynetml.com/?q=1"]);
 });

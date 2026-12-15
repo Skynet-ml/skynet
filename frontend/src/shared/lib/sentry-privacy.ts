@@ -46,7 +46,15 @@ interface SanitizableTransaction extends SanitizableEvent {
 }
 
 // Data keys that hold a URL or a path that can carry a query or fragment.
-const URL_DATA_KEYS = ["from", "to", "url", "http.url", "url.full", "http.target"] as const;
+const URL_DATA_KEYS = [
+  "from",
+  "to",
+  "previous",
+  "url",
+  "http.url",
+  "url.full",
+  "http.target",
+] as const;
 // Data keys that hold only a query or a fragment.
 const QUERY_DATA_KEYS = ["http.query", "url.query", "http.fragment", "url.fragment"] as const;
 
@@ -118,11 +126,35 @@ export function scrubReplayRecordingEvent<T extends SanitizableRecordingEvent>(e
 
 /**
  * Say whether Session Replay may record this page load. Its DOM recorder
- * stores ``location.href`` as it is, so a page that loads with a sign-in
- * handle in the fragment must not record at all.
+ * stores ``location.href`` as it is. A fragment with ``key=value`` parameters
+ * can carry a secret (an MCP ``handle``, or ``oauth_code`` and ``oauth_state``),
+ * so such a page load must not record at all.
  */
 export function replayAllowedForUrl(hash: string): boolean {
-  return !new URLSearchParams(hash.replace(/^#/, "")).has("handle");
+  return !hash
+    .replace(/^#/, "")
+    .split("&")
+    .some((part) => part.includes("="));
+}
+
+interface SanitizableReplayEvent extends SanitizableEvent {
+  type?: string;
+  urls?: unknown;
+}
+
+/**
+ * Remove URL queries and fragments from a Session Replay event (the envelope
+ * item that lists the replay's URLs). It does not change other events.
+ */
+export function scrubReplayEvent<T extends SanitizableReplayEvent>(event: T): T {
+  if (event.type !== "replay_event") return event;
+  scrubSentryEvent(event);
+  if (Array.isArray(event.urls)) {
+    event.urls = event.urls.map((url: unknown) =>
+      typeof url === "string" ? withoutQuery(url) : url,
+    );
+  }
+  return event;
 }
 
 /** Parse an environment sample rate and clamp invalid values to five percent. */

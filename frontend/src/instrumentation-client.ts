@@ -4,6 +4,7 @@ import * as Sentry from "@sentry/nextjs";
 
 import {
   replayAllowedForUrl,
+  scrubReplayEvent,
   scrubReplayRecordingEvent,
   scrubSentryBreadcrumb,
   scrubSentryEvent,
@@ -23,15 +24,20 @@ Sentry.init({
   // before a crash without recording what they typed or looked at.
   replaysSessionSampleRate: 0,
   replaysOnErrorSampleRate: 1.0,
-  integrations: replayAllowedForUrl(window.location.hash)
-    ? [
-        Sentry.replayIntegration({
-          maskAllText: true,
-          blockAllMedia: true,
-          beforeAddRecordingEvent: scrubReplayRecordingEvent,
-        }),
-      ]
-    : [],
+  integrations: [
+    // A client event processor: Replay sends its replay_event through it, not
+    // through beforeSend.
+    { name: "ScrubReplayEvent", processEvent: scrubReplayEvent },
+    ...(replayAllowedForUrl(window.location.hash)
+      ? [
+          Sentry.replayIntegration({
+            maskAllText: true,
+            blockAllMedia: true,
+            beforeAddRecordingEvent: scrubReplayRecordingEvent,
+          }),
+        ]
+      : []),
+  ],
   beforeSend: scrubSentryEvent,
   beforeSendTransaction: scrubSentryTransaction,
   beforeBreadcrumb: scrubSentryBreadcrumb,
