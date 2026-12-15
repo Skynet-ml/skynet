@@ -62,4 +62,11 @@ void describe("ShinkaSettingsPanel", () => {
     assert.doesNotMatch(increase(render()), /disabled=""/);
     assert.match(increase(render("codex")), /disabled=""/);
   });
+
+  void it("shows the capped parallel proposals that the run sends (SKY-1248)", () => {
+    const shown = (html: string) =>
+      /<input[^>]*id="bb-shinka-max_parallel_proposals"[^>]*>/.exec(html)?.[0] ?? "";
+    assert.match(shown(render()), /value="2"/);
+    assert.match(shown(render("codex")), /value="1"/);
+  });
 });
