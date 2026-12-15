@@ -212,6 +212,8 @@
     "auth.invalid_token": "Das Authentifizierungstoken ist ungültig oder abgelaufen.",
     "auth.missing_token": "Ein Authentifizierungstoken ist erforderlich.",
     "auth.not_configured": "Die Backend-Authentifizierung ist nicht konfiguriert.",
+    "auth.desktop_token_not_allowed": "Die Verknüpfung der Mac-App kann diese Aktion nicht ausführen. Führen Sie sie auf der {term.appName}-Website aus.",
+    "desktop.scope_missing": "Der Verknüpfung der Mac-App fehlt die Berechtigung {scope}. Verknüpfen Sie die Mac-App erneut.",
     "dataset.column_roles_invalid": "Ungültige Rollenwerte (müssen 'input', 'output' oder 'ignore' sein): {bad}",
     "dataset.column_roles_need_input": "Mindestens eine Spalte muss die Rolle 'input' haben.",
     "dataset.column_roles_need_output": "Mindestens eine Spalte muss die Rolle 'output' haben.",

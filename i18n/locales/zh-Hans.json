@@ -212,6 +212,8 @@
     "auth.invalid_token": "身份验证令牌无效或已过期。",
     "auth.missing_token": "需要提供身份验证令牌。",
     "auth.not_configured": "后端身份验证尚未配置。",
+    "auth.desktop_token_not_allowed": "Mac 应用的关联无法执行此操作。请在 {term.appName} 网站上执行。",
+    "desktop.scope_missing": "Mac 应用的关联没有 {scope} 权限。请重新关联 Mac 应用。",
     "dataset.column_roles_invalid": "角色取值无效（必须为 'input'、'output' 或 'ignore'）：{bad}",
     "dataset.column_roles_need_input": "至少要有一列的角色为 'input'。",
     "dataset.column_roles_need_output": "至少要有一列的角色为 'output'。",

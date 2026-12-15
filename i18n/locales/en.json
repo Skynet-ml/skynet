@@ -108,6 +108,8 @@
     "auth.invalid_token": "Authentication token is invalid or expired.",
     "auth.missing_token": "Authentication token is required.",
     "auth.not_configured": "Backend authentication is not configured.",
+    "auth.desktop_token_not_allowed": "The Mac app link cannot do this action. Do it on the {term.appName} website.",
+    "desktop.scope_missing": "The Mac app link does not have the {scope} permission. Link the Mac app again.",
     "billing.byok_invalid_endpoint": "The custom provider endpoint is unsafe or invalid.",
     "billing.byok_allowed_models_invalid": "The allowed models list is not valid. Enter 1 to 100 model ids, each up to 255 characters.",
     "billing.byok_fallback_mode_conflict": "A fallback key cannot be BYOK only or exclusive. Turn off the fallback first.",

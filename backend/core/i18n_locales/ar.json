@@ -212,6 +212,8 @@
     "auth.invalid_token": "رمز المصادقة غير صالح أو منتهي الصلاحية.",
     "auth.missing_token": "رمز المصادقة مطلوب.",
     "auth.not_configured": "لم تُهيّأ مصادقة الواجهة الخلفية.",
+    "auth.desktop_token_not_allowed": "لا يمكن لرابط تطبيق Mac تنفيذ هذا الإجراء. نفّذه على موقع {term.appName}.",
+    "desktop.scope_missing": "لا يملك رابط تطبيق Mac الإذن {scope}. اربط تطبيق Mac مرة أخرى.",
     "dataset.column_roles_invalid": "قيم أدوار غير صالحة (يجب أن تكون 'input' أو 'output' أو 'ignore'): {bad}",
     "dataset.column_roles_need_input": "يجب أن يكون لعمود واحد على الأقل الدور 'input'.",
     "dataset.column_roles_need_output": "يجب أن يكون لعمود واحد على الأقل الدور 'output'.",
