@@ -135,6 +135,22 @@ test("the web app asks credits or an own key; the Mac app asks no billing questi
   }
 });
 
+test("the Mac app asks no privacy question: its runs make no managed model calls", () => {
+  for (const billing of ["platform", "byok"] as const) {
+    assert.ok(setupStops(billing).some((s) => s.id === "privacy"), `${billing}: web lacks privacy`);
+    assert.ok(!setupStops(billing, true).some((s) => s.id === "privacy"), `${billing}: Mac asks privacy`);
+  }
+});
+
+test("the Mac app's connectors stop says where sign-in services connect", () => {
+  const web = setupStops("platform").find((s) => s.id === "connectors")!;
+  const mac = setupStops("platform", true).find((s) => s.id === "connectors")!;
+  assert.equal(web.body, "experience.setup.connectors.body");
+  assert.equal(mac.body, "experience.setup.connectors.body_local");
+  // The Mac line is the only change; the stop still frames the same tab.
+  assert.deepEqual({ ...mac, body: web.body }, web);
+});
+
 test("only the Mac app shows the subscriptions stop", () => {
   for (const billing of ["platform", "byok"] as const) {
     assert.ok(!setupStops(billing).some((s) => s.id === "subscriptions"), `${billing}: web shows it`);
@@ -182,6 +198,7 @@ test("every stop's copy exists in the base and English catalogs", () => {
     for (const stop of SETUP_STOPS) {
       assert.ok(catalog[stop.title], `${locale}: missing ${stop.title}`);
       if (stop.body) assert.ok(catalog[stop.body], `${locale}: missing ${stop.body}`);
+      if (stop.localBody) assert.ok(catalog[stop.localBody], `${locale}: missing ${stop.localBody}`);
     }
   }
 });

@@ -17,6 +17,7 @@ import {
   setUpClis,
   subscribeSetups,
   type CliSetup,
+  type SetupError,
 } from "../hooks/use-local-cli-usage";
 
 const STEP_KEYS: Partial<Record<CliSetup["step"], MessageKey>> = {
@@ -33,6 +34,13 @@ const FOLDER_KEYS: Record<NonNullable<CliSetup["folder"]>, MessageKey> = {
   signed_in: "localUsage.setup.status.signed_in",
   signing_in: "localUsage.setup.step.signing_in",
   error: "localUsage.setup.status.error",
+};
+
+const ERROR_KEYS: Record<SetupError, MessageKey> = {
+  check: "localUsage.setup.error.check",
+  install: "localUsage.setup.error.install",
+  sign_in: "localUsage.setup.error.sign_in",
+  timeout: "localUsage.setup.error.timeout",
 };
 
 function statusKey(setup: CliSetup): MessageKey {
@@ -76,8 +84,12 @@ function SignInDetails({ cli, setup }: { cli: CliProvider; setup: CliSetup }) {
           className="flex items-center gap-2"
           onSubmit={(event) => {
             event.preventDefault();
-            const code = codeRef.current?.value.trim();
-            if (code) void send(code);
+            const input = codeRef.current;
+            const code = input?.value.trim();
+            if (!input || !code) return;
+            // The code is one use; the page does not keep it after it goes.
+            input.value = "";
+            void send(code);
           }}
         >
           <Input
@@ -168,6 +180,14 @@ export function SubscriptionsSetup({ variant, onSkip }: { variant: "tour" | "set
                   </Button>
                 )}
               </div>
+              {setup.step === "installing" && (
+                <p className="ps-7 text-xs text-muted-foreground">{msg("localUsage.setup.installHint", { cli: name })}</p>
+              )}
+              {setup.step === "failed" && setup.error && (
+                <p role="alert" className="ps-7 text-xs text-destructive">
+                  {msg(ERROR_KEYS[setup.error], { cli: name })}
+                </p>
+              )}
               {setup.step === "signing_in" && <SignInDetails key={setup.url ?? ""} cli={cli} setup={setup} />}
             </li>
           );

@@ -171,19 +171,24 @@ export async function postCliLoginCode(cli: CliProvider, code: string): Promise<
 /** The CLIs the subscriptions setup offers, in the order it lists them. */
 export const SETUP_CLIS: readonly CliProvider[] = ["claude", "codex", "antigravity"];
 
+/** Why a setup failed: the folder check, the install, a sign-in that ended signed out, or one whose time ran out. */
+export type SetupError = "check" | "install" | "sign_in" | "timeout";
+
 /**
  * Where one CLI's setup is. `step` is the run the app started: "installing",
  * "signing_in" (with the sign-in page `url`, and Codex's `userCode`), then
- * "done" or "failed". `folder` is the last login-folder read.
+ * "done" or "failed" (with the `error`, when known). `folder` is the last
+ * login-folder read.
  */
 export interface CliSetup {
   folder: LoginFolderStatus | null;
   step: "idle" | "waiting" | "installing" | "signing_in" | "done" | "failed";
   url: string | null;
   userCode: string | null;
+  error: SetupError | null;
 }
 
-const IDLE: CliSetup = { folder: null, step: "idle", url: null, userCode: null };
+const IDLE: CliSetup = { folder: null, step: "idle", url: null, userCode: null, error: null };
 
 /** The steps of a setup that is queued or runs. */
 export const RUNNING_STEPS: ReadonlySet<CliSetup["step"]> = new Set(["waiting", "installing", "signing_in"]);
@@ -207,7 +212,11 @@ const readAgain = new Set<CliProvider>();
 let recheck: ReturnType<typeof setTimeout> | null = null;
 
 function setSetup(cli: CliProvider, change: Partial<CliSetup>) {
-  if (change.step !== undefined) stepChanges[cli] += 1;
+  if (change.step !== undefined) {
+    stepChanges[cli] += 1;
+    // Only a failed step keeps an error.
+    if (change.step !== "failed") change = { ...change, error: null };
+  }
   setups = { ...setups, [cli]: { ...setups[cli], ...change } };
   setupListeners.forEach((listener) => listener());
 }
@@ -292,14 +301,14 @@ async function setUpOne(cli: CliProvider): Promise<void> {
   let folder = await getLoginFolder(cli);
   setSetup(cli, { folder });
   if (folder === "signed_in") return setSetup(cli, { step: "done" });
-  if (folder === "error") return setSetup(cli, { step: "failed" });
+  if (folder === "error") return setSetup(cli, { step: "failed", error: "check" });
   if (folder === "not_installed") {
     setSetup(cli, { step: "installing" });
-    if (!(await postCliInstall(cli))) return setSetup(cli, { step: "failed" });
+    if (!(await postCliInstall(cli))) return setSetup(cli, { step: "failed", error: "install" });
   }
   setSetup(cli, { step: "signing_in", url: null, userCode: null });
   const login = await postCliLogin(cli).catch(() => null);
-  if (login?.status !== "started") return setSetup(cli, { step: "failed" });
+  if (login?.status !== "started") return setSetup(cli, { step: "failed", error: "sign_in" });
   let started: FolderLoginResult = login;
   setSetup(cli, { url: started.url, userCode: started.user_code ?? null });
   const endsAt = Date.now() + login.seconds_left * 1_000;
@@ -320,7 +329,9 @@ async function setUpOne(cli: CliProvider): Promise<void> {
     }
     errors = folder === "error" ? errors + 1 : 0;
   } while ((folder === "signing_in" || (folder === "error" && errors < SETUP_READ_ERRORS)) && Date.now() < endsAt);
-  setSetup(cli, { folder, step: folder === "signed_in" ? "done" : "failed", url: null, userCode: null });
+  if (folder === "signed_in") return setSetup(cli, { folder, step: "done", url: null, userCode: null });
+  const error: SetupError = folder === "error" ? "check" : folder === "signing_in" ? "timeout" : "sign_in";
+  setSetup(cli, { folder, step: "failed", url: null, userCode: null, error });
 }
 
 /**

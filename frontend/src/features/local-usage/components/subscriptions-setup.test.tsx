@@ -48,6 +48,8 @@ interface Page {
   poll: () => Promise<void>;
   /** The status text of each CLI row, in the listed order. */
   statuses: () => string[];
+  /** The error line of each CLI row, or null, in the listed order. */
+  errors: () => Array<string | null>;
   checked: () => boolean[];
   /** Untick the check box of `cli`. */
   untick: (cli: CliProvider) => Promise<void>;
@@ -182,6 +184,7 @@ async function withSetup(
         await settle();
       },
       statuses: () => [...container.querySelectorAll("li [aria-live]")].map((item) => item.textContent ?? ""),
+      errors: () => [...container.querySelectorAll("li")].map((row) => row.querySelector("[role=alert]")?.textContent ?? null),
       checked: () => [...container.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].map((box) => box.checked),
       untick: async (cli) => {
         const box = container.querySelectorAll<HTMLInputElement>("input[type=checkbox]")[CLIS.indexOf(cli)];
@@ -284,14 +287,64 @@ void describe("SubscriptionsSetup in the tour", () => {
     );
   });
 
-  void it("sends the code from the vendor's page to the running sign-in", async () => {
+  void it("sends the code from the vendor's page to the running sign-in, then clears the box", async () => {
     await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, type, container }) => {
       await click("localUsage.setup.start");
       await type(" 123-abc ");
       await click("localUsage.setup.sendCode");
       assert.deepEqual(backend.codes, ["123-abc"]);
       assert.match(container.innerHTML, /localUsage\.setup\.codeSent/);
+      assert.equal(container.querySelector<HTMLInputElement>("input:not([type=checkbox])")?.value, "");
+      assert.ok(!container.innerHTML.includes("123-abc"), "the code stays in the page");
     });
+  });
+
+  void it("clears the code box also when the backend does not take the code", async () => {
+    await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, type, container }) => {
+      backend.codeWorks = false;
+      await click("localUsage.setup.start");
+      await type("456-def");
+      await click("localUsage.setup.sendCode");
+      assert.equal(container.querySelector<HTMLInputElement>("input:not([type=checkbox])")?.value, "");
+      assert.match(container.innerHTML, /localUsage\.setup\.codeFailed/);
+    });
+  });
+
+  void it("says that an install runs, and why a failed install failed, until the retry", async () => {
+    await withSetup(
+      <SubscriptionsSetup variant="tour" />,
+      { claude: "not_installed", codex: "signed_in", antigravity: "signed_in" },
+      async ({ backend, click, container, errors, poll }) => {
+        backend.installWorks = false;
+        await click("localUsage.setup.start");
+        assert.deepEqual(errors(), ["localUsage.setup.error.install", null, null]);
+        backend.installWorks = true;
+        backend.installHangs = true;
+        await click("localUsage.setup.retry");
+        assert.match(container.innerHTML, /localUsage\.setup\.installHint/);
+        assert.deepEqual(errors(), [null, null, null], "the retry clears the old error");
+        backend.installHangs = false;
+        await poll();
+      },
+    );
+  });
+
+  void it("names the failure: a check, a sign-in that ended, or one whose time ran out", async () => {
+    await withSetup(
+      <SubscriptionsSetup variant="tour" />,
+      { claude: "error" },
+      async ({ backend, click, poll, errors }) => {
+        backend.loginSeconds = 0;
+        await click("localUsage.setup.start");
+        // Claude's check fails; Codex's sign-in is still running when its time ends.
+        await poll();
+        assert.deepEqual(errors().slice(0, 2), ["localUsage.setup.error.check", "localUsage.setup.error.timeout"]);
+        backend.folders.antigravity = "signed_out";
+        // Antigravity's sign-in ends with the folder still signed out.
+        await poll();
+        assert.equal(errors()[2], "localUsage.setup.error.sign_in");
+      },
+    );
   });
 });
 
