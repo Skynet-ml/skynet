@@ -426,7 +426,7 @@ def _github_submodule(url: str, parent: str | None) -> str | None:
         # does not stop at the host: a third ``../`` removes the host. So only 1 or 2 leading
         # ``../`` keep the URL on github.com.
         parts = url.split("/")
-        while parts[0] == ".":
+        while parts and parts[0] == ".":
             parts.pop(0)
         climb = 0
         while parts and parts[0] == "..":
@@ -439,7 +439,8 @@ def _github_submodule(url: str, parent: str | None) -> str | None:
         prefix = next((prefix for prefix in _GITHUB_SUBMODULE_PREFIXES if url.startswith(prefix)), None)
         if prefix is None:
             return None
-        path = url.removeprefix(prefix).rstrip("/")
+        # git drops one trailing slash from a URL, not more.
+        path = url.removeprefix(prefix).removesuffix("/")
     parts = path.removesuffix(".git").split("/")
     if len(parts) != 2 or not all(_GITHUB_NAME.fullmatch(part) and part not in {".", ".."} for part in parts):
         return None
