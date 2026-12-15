@@ -17,6 +17,7 @@ log, and the engine replays each committed step in its order until it reaches th
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import math
@@ -28,14 +29,19 @@ import time
 import traceback
 from collections.abc import Callable, Mapping
 from dataclasses import replace
+from datetime import UTC, datetime
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import httpx
 import litellm
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from ..billing.budgets import CHUNK_CENTS, BudgetService
 from ..billing.byok_upstreams import resolve_upstream
@@ -79,6 +85,7 @@ from ..service_gateway.optimization.blackbox.sandbox_contract import CommandResu
 from ..service_gateway.optimization.blackbox.tree_sandbox import RuntimeBoxSource
 from ..storage import get_job_store
 from ..storage.base import ObjectStore
+from ..storage.models import ExecutionOperationModel, ExecutionUsageEvidenceModel
 from ..storage.object_store import pack_store
 from ..storage.tree_store import TreeStore
 from .actors import Run, User
@@ -847,7 +854,7 @@ def host_loop_job(
 def cli_call_recorder(run: Run, payload: Mapping[str, Any]) -> Callable[[str, Mapping[str, Any]], None] | None:
     """Return the recorder of the proposer's subscription CLI calls, for Settings → Usage (SKY-1227).
 
-    Each call settles one zero-cent row in ``execution_usage_evidence`` with the CLI, the call's status and its
+    Each call adds one zero-cent row in ``execution_usage_evidence`` with the CLI, the call's status and its
     token counts. The row holds no login, token or file content, and moves no wallet, budget or balance number.
 
     Args:
@@ -861,41 +868,75 @@ def cli_call_recorder(run: Run, payload: Mapping[str, Any]) -> Callable[[str, Ma
     # Submit accepts a subscription only in local mode; the check here keeps a hosted worker from any CLI row.
     if not settings.local_mode or not cli:
         return None
-    budgets = run.workspace.user.budgets
-    username = run.workspace.user.username
+    engine = run.workspace.user.budgets.engine
 
     def record(call_key: str, evidence: Mapping[str, Any]) -> None:
-        """Settle one CLI call as a zero-cent operation; a failure only logs, so the run goes on.
+        """Write one CLI call as an operation that is already settled, with its row; a failure only logs.
+
+        One transaction writes both rows, so no crash leaves a dispatched operation that a resume waits on. The
+        reserve, dispatch and settle path of the budget service would. The key does not hold the generation, so a
+        replay after a resume finds the row and adds none, and a call that a crash lost gets its row on replay.
 
         Args:
-            call_key: The call's stable identity; a replayed call has the same key and adds no row.
+            call_key: The call's stable identity.
             evidence: The call's ``status`` and ``usage``.
         """
+        key = f"cli-call:{call_key}"
+        document = {"source": "vm_cli", "cli": cli, **evidence}
+        now = datetime.now(UTC)
+        operation_id = str(uuid4())
         try:
-            operation = budgets.reserve(
-                run.budget_id,
-                username,
-                operation_key=f"cli-call:{call_key}",
-                generation=run.budget_generation,
-                phase="run",
-                cost_kind="model",
-                request_fingerprint=call_key,
-                price_snapshot={"version": "subscription-cli-v1", "policy": {"kind": "subscription_model"}},
-                max_cents=0,
-                role="optimization",
-            )
-            if operation.state == "reserved":
-                operation = budgets.mark_dispatched(operation.id, username)
-            # A replay finds the call already settled.
-            if operation.state in ("dispatched", "pending"):
-                budgets.settle(
-                    operation.id,
-                    username,
-                    evidence_key="cli-call",
-                    actual_cents=0,
-                    evidence={"source": "vm_cli", "cli": cli, **evidence},
-                    final=True,
+            with Session(engine) as session, session.begin():
+                known = session.scalar(
+                    select(ExecutionOperationModel.id).where(
+                        ExecutionOperationModel.budget_id == run.budget_id,
+                        ExecutionOperationModel.operation_key == key,
+                    )
                 )
+                if known is not None:
+                    return
+                session.add(
+                    ExecutionOperationModel(
+                        id=operation_id,
+                        budget_id=run.budget_id,
+                        operation_key=key,
+                        attempt=0,
+                        generation=run.budget_generation,
+                        phase="run",
+                        cost_kind="model",
+                        role="optimization",
+                        request_fingerprint=call_key,
+                        admission_fingerprint=call_key,
+                        price_snapshot={"version": "subscription-cli-v1", "policy": {"kind": "subscription_model"}},
+                        state="settled",
+                        max_units=0,
+                        max_wallet_units=0,
+                        actual_units=0,
+                        actual_wallet_units=0,
+                        created_at=now,
+                        dispatched_at=now,
+                        updated_at=now,
+                    )
+                )
+                session.flush()
+                session.add(
+                    ExecutionUsageEvidenceModel(
+                        id=str(uuid4()),
+                        operation_id=operation_id,
+                        evidence_key="cli-call",
+                        fingerprint=hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest(),
+                        actual_units=0,
+                        actual_wallet_units=0,
+                        billed_cents=0,
+                        final=True,
+                        issue=None,
+                        evidence=document,
+                        created_at=now,
+                    )
+                )
+        except IntegrityError:
+            # Another thread wrote the same call first.
+            return
         except Exception:
             logger.warning("The %s CLI call of run %s was not recorded.", cli, run.run_id, exc_info=True)
 

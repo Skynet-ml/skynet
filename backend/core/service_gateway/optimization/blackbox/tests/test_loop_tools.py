@@ -975,6 +975,70 @@ def test_ctx_propose_records_each_subscription_cli_call(
     assert evidence == {"status": status, "usage": {"prompt_tokens": tokens[0], "completion_tokens": tokens[1]}}
 
 
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        json.dumps({"type": "turn.completed", "usage": [1]}),
+        json.dumps({"type": "turn.completed", "usage": {"input_tokens": "x", "output_tokens": 1}}),
+    ],
+)
+def test_a_cli_output_with_wrong_types_counts_the_call_with_no_tokens(
+    monkeypatch: pytest.MonkeyPatch, stdout: str
+) -> None:
+    """Codex JSON with wrong types makes the parser raise; the step still gives its version (SKY-1227).
+
+    Args:
+        monkeypatch: Pytest fixture for the Mac app mode.
+        stdout: The CLI's bad output.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    recorded: list[Mapping[str, Any]] = []
+    ctx = _harness_ctx(
+        _Commands({"export ASCENT_MODEL": CommandResult(0, stdout)}),
+        repo_seed=RepoSeed(tree_id="seed"),
+        budget_route={},
+    )
+    ctx.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": "codex"})
+    ctx.record_cli_call = lambda key, evidence: recorded.append(evidence)
+
+    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
+
+    assert recorded == [{"status": "ok", "usage": {"prompt_tokens": 0, "completion_tokens": 0}}]
+
+
+def test_a_failing_recorder_does_not_fail_the_proposer_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The record is best effort: a recorder that raises only logs (SKY-1227).
+
+    Args:
+        monkeypatch: Pytest fixture for the Mac app mode.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    plain = _harness_ctx(_Commands(), repo_seed=RepoSeed(tree_id="seed"), budget_route={})
+    plain.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": "codex"})
+    ctx = _harness_ctx(_Commands(), repo_seed=RepoSeed(tree_id="seed"), budget_route={})
+    ctx.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": "codex"})
+
+    def broken(key: str, evidence: Mapping[str, Any]) -> None:
+        """Fail as a broken database would.
+
+        Args:
+            key: The call key.
+            evidence: The call's evidence.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("database down")
+
+    ctx.record_cli_call = broken
+
+    assert loop_tools.HarnessProposer()(ctx, "task", "parent") == loop_tools.HarnessProposer()(  # type: ignore[arg-type]
+        plain,
+        "task",
+        "parent",  # type: ignore[arg-type]
+    )
+
+
 def test_two_same_cli_calls_get_two_keys_and_a_resume_gets_the_same_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two calls with the same content count twice, and a new proposer that replays them gives the same keys.
 

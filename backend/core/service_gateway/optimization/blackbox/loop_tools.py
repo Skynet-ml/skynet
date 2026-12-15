@@ -56,6 +56,8 @@ from .protocol import EngineContext, EvalServer, FileTooLargeError
 from .sandbox_contract import CommandResult
 from .upstream import AUTO_ENGINES
 
+logger = logging.getLogger(__name__)
+
 # Every box provider runs the command as one argv string, and Linux refuses an argv string over 128 KiB
 # (MAX_ARG_STRLEN) with E2BIG. The setup's top paths go into one ``rm`` command, so their listing stays under it.
 MAX_COMMAND_BYTES = 100_000
@@ -535,7 +537,9 @@ class FileProposer:
         """Record one subscription CLI call with its status and token counts, so Settings shows it (SKY-1227).
 
         A resume replays the committed step with the same result, so the call key is the same and the recorder
-        writes no second row. A second call with the same content gets its own key from the content's count.
+        writes no second row. A second call with the same content gets its own key from the content's count. The
+        record is best effort: an output that the parser cannot read counts the call with no tokens, and any other
+        failure only logs, so it never fails the proposer step.
 
         Args:
             start: The tree the call started from.
@@ -546,22 +550,28 @@ class FileProposer:
         if self._cli_output is None or self._ctx.record_cli_call is None:
             return
         failed = result.timed_out or result.exit_code != 0
-        _, usage = self._cli_output(result.stdout or "")
         identity = [start, script, tree, result.exit_code, result.timed_out, result.stdout, result.stderr]
         content = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
         with self._cli_lock:
             count = self._cli_seen.get(content, 0)
             self._cli_seen[content] = count + 1
-        self._ctx.record_cli_call(
-            hashlib.sha256(f"{content}:{count}".encode()).hexdigest(),
-            {
-                "status": "error" if failed else "ok",
-                "usage": {
-                    "prompt_tokens": usage.get("input_tokens", 0),
-                    "completion_tokens": usage.get("output_tokens", 0),
-                },
-            },
-        )
+        try:
+            # The CLI's output is untrusted: JSON with wrong types makes the parser raise.
+            _, usage = self._cli_output(result.stdout or "")
+            tokens = {
+                "prompt_tokens": int(usage.get("input_tokens", 0)),
+                "completion_tokens": int(usage.get("output_tokens", 0)),
+            }
+        except Exception:
+            logger.warning("The %s output gave no token counts.", self._name, exc_info=True)
+            tokens = {"prompt_tokens": 0, "completion_tokens": 0}
+        try:
+            self._ctx.record_cli_call(
+                hashlib.sha256(f"{content}:{count}".encode()).hexdigest(),
+                {"status": "error" if failed else "ok", "usage": tokens},
+            )
+        except Exception:
+            logger.warning("The %s call was not recorded.", self._name, exc_info=True)
 
     def version(self, start: str, tree: str, parent: str, extra: tuple[str, ...] = ()) -> str | None:
         """Return the version that a session left: its last tree without the lab folder and the setup's output.

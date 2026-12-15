@@ -2833,10 +2833,15 @@ def test_a_hosted_run_or_a_run_with_no_cli_login_records_no_cli_call(
     assert cli_call_recorder(loop._run, payload) is None
 
 
-def test_a_scorer_step_records_no_cli_call(
-    owner: tuple[User, str, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+def test_a_failure_while_recording_leaves_no_pending_operation_and_a_replay_records_the_call(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The context carries the recorder, but a scorer step, which runs the metric, never calls it (SKY-1227).
+    """A crash between the two rows writes nothing, so a resume waits on no operation and the replay records.
 
     Args:
         owner: Alice, her budget id and the budget generation.
@@ -2844,13 +2849,97 @@ def test_a_scorer_step_records_no_cli_call(
         step_log: The step log.
         trees: The tree store.
         tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
     """
-    recorded: list[str] = []
+    monkeypatch.setattr(loop_host.settings, "local_mode", True)
+    user, budget_id, _ = owner
     loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
-    binding = _LoopBinding(
-        loop, trees, RUN_ID, _seed(trees), record_cli_call=lambda key, evidence: recorded.append(key)
-    )
+    record = cli_call_recorder(loop._run, {"proposer": {"subscription_cli": "claude"}})
+    assert record is not None
+    evidence = {"status": "ok", "usage": {"prompt_tokens": 0, "completion_tokens": 0}}
 
-    assert binding.context().record_cli_call is not None
-    assert binding.scorer(lambda candidate, case=None: (0.5, {}))("patch", None) == (0.5, {})
-    assert recorded == []
+    def crash(**fields: Any) -> Any:
+        """Fail after the operation row is in the transaction.
+
+        Args:
+            fields: The usage row's columns.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("worker died")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(loop_host, "ExecutionUsageEvidenceModel", crash)
+        record("c" * 64, evidence)
+
+    with Session(engine) as session:
+        assert (
+            session.scalars(
+                select(ExecutionOperationModel).where(ExecutionOperationModel.operation_key.startswith("cli-call:"))
+            ).all()
+            == []
+        )
+    budget = user.budgets.get(budget_id, "alice")
+    assert budget.pending_operations == 0
+
+    record("c" * 64, evidence)
+
+    with Session(engine) as session:
+        [operation] = session.scalars(
+            select(ExecutionOperationModel).where(ExecutionOperationModel.operation_key.startswith("cli-call:"))
+        ).all()
+        assert operation.state == "settled"
+    assert user.budgets.get(budget_id, "alice").pending_operations == 0
+
+
+def test_a_replay_in_a_new_generation_adds_no_row_and_logs_no_warning(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The call key holds no generation, so a resumed run's replay finds the row and skips it quietly (SKY-1227).
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+        caplog: Pytest's log capture.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", True)
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    evidence = {"status": "ok", "usage": {"prompt_tokens": 5, "completion_tokens": 2}}
+    first = cli_call_recorder(loop._run, {"proposer": {"subscription_cli": "codex"}})
+    assert first is not None
+    first("d" * 64, evidence)
+    resumed = SimpleNamespace(
+        run_id=loop._run.run_id,
+        budget_id=loop._run.budget_id,
+        budget_generation=loop._run.budget_generation + 1,
+        workspace=loop._run.workspace,
+    )
+    replay = cli_call_recorder(cast(Any, resumed), {"proposer": {"subscription_cli": "codex"}})
+    assert replay is not None
+
+    with caplog.at_level(logging.WARNING, logger=loop_host.logger.name):
+        replay("d" * 64, evidence)
+        replay("e" * 64, evidence)
+
+    assert not [entry for entry in caplog.records if "not recorded" in entry.getMessage()]
+    with Session(engine) as session:
+        rows = session.scalars(
+            select(ExecutionOperationModel)
+            .where(ExecutionOperationModel.operation_key.startswith("cli-call:"))
+            .order_by(ExecutionOperationModel.generation)
+        ).all()
+    generation = loop._run.budget_generation
+    assert [row.generation for row in rows] == [generation, generation + 1]
+    codex = next(item for item in local_cli_usage(engine, "alice")["clis"] if item["cli"] == "codex")
+    assert codex["windows"]["5h"]["calls"] == 2
