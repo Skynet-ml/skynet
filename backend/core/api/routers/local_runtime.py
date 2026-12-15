@@ -1,6 +1,6 @@
 """Report what the single-user Mac app needs on this machine. [INTERNAL]
 
-``GET /local/status`` and ``GET /local/skills`` exist only in local mode. Hosted deployments answer 404
+``GET /local/status``, ``GET /local/skills`` and ``GET``/``PUT /local/git-access`` exist only in local mode. Hosted deployments answer 404
 and leave it out of the OpenAPI schema, so the public API contract is the same
 with or without local mode.
 """
@@ -11,8 +11,10 @@ import asyncio
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel
 
 from ...config import settings
+from ...local import git_access
 from ...local.cli_probe import docker_status
 from ...local.picked_folders import is_picked
 from ...service_gateway.agents.skills import discover_skills
@@ -21,6 +23,11 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
+
+
+# The git access method the user picks for this Mac; null clears the choice (SKY-1249).
+class GitAccessChoice(BaseModel):
+    method: git_access.GitMethod | None
 
 
 def require_local_mode() -> None:
@@ -37,7 +44,8 @@ def create_local_runtime_router() -> APIRouter:
     """Build the local-mode status router.
 
     Returns:
-        A FastAPI ``APIRouter`` exposing ``GET /local/status`` and ``GET /local/skills``.
+        A FastAPI ``APIRouter`` exposing ``GET /local/status``, ``GET /local/skills``
+        and ``GET``/``PUT /local/git-access``.
     """
     router = APIRouter()
 
@@ -85,5 +93,37 @@ def create_local_runtime_router() -> APIRouter:
             raise DomainError("local.folder_not_picked", status=403)
         skills = await asyncio.to_thread(discover_skills, folder or None)
         return {"skills": [{"name": skill.name, "description": skill.description} for skill in skills]}
+
+    @router.get("/local/git-access", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def local_git_access(user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Report which git access methods work on this Mac and which one is picked (SKY-1249).
+
+        Args:
+            user: The signed-in local user.
+
+        Returns:
+            ``{methods: {gh, credential_helper, ssh: bool}, selected}``.
+        """
+        methods = await asyncio.to_thread(git_access.available_methods)
+        return {"methods": methods, "selected": git_access.saved_method(settings.local_state_dir)}
+
+    @router.put("/local/git-access", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def save_local_git_access(choice: GitAccessChoice, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Save the git access method that local GitHub runs use (SKY-1249).
+
+        Args:
+            choice: The picked method, or ``null`` to go back to the hosted connection.
+            user: The signed-in local user.
+
+        Returns:
+            ``{selected}``.
+
+        Raises:
+            DomainError: 404 ``local.not_available`` when the Mac app gave no state folder.
+        """
+        if not settings.local_state_dir:
+            raise DomainError("local.not_available", status=404)
+        await asyncio.to_thread(git_access.save_method, settings.local_state_dir, choice.method)
+        return {"selected": choice.method}
 
     return router

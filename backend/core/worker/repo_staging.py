@@ -58,6 +58,7 @@ from ..connectors.github_repo import (
     RepoFetchError,
     RepoRateLimitError,
     RepoSnapshot,
+    clone_snapshot,
     fetch_snapshot,
     github_token,
     resolve_commit,
@@ -66,6 +67,7 @@ from ..connectors.repo_drafts import DraftFileError, apply_to_archive
 from ..connectors.saved_secrets import SavedSecretStore
 from ..connectors.transport import label as host_label
 from ..exceptions import InfrastructureInterruptionError, ServiceError
+from ..local import git_access
 from ..models.blackbox import (
     BLACKBOX_HARNESS_CUSTOM,
     BlackboxProposer,
@@ -355,6 +357,21 @@ def _owner_token(engine: Any, username: str, provider: str) -> str | None:
         return None
 
 
+def _mac_git_method(provider: str) -> git_access.GitMethod | None:
+    """Return the Mac's own git access method for a run's repository host (SKY-1249).
+
+    Args:
+        provider: The repository host.
+
+    Returns:
+        The method the user picked in the Mac app for a GitHub repository,
+        else ``None``, which keeps the token path.
+    """
+    if not settings.local_mode or provider != repo_hosts.DEFAULT_PROVIDER:
+        return None
+    return git_access.saved_method(settings.local_state_dir)
+
+
 def _anonymous_fetch_error(error: RepoFetchError, provider: str) -> RepoFetchError:
     """Explain that an anonymous read reaches public repositories only.
 
@@ -413,7 +430,8 @@ def stage_repository(
         RepoGateError: When the agent's tree still shows a hidden path from ``hidden_repo_paths``,
             or when the draft files were written on another commit than the one the run starts from.
         RepoFetchError: When the repository cannot be read; without a host
-            connection, the message says to connect the host. A local folder
+            connection, the message says to connect the host. With the Mac's
+            own git access, it names the method and says how to sign in. A local folder
             raises :class:`~.local_folder.LocalFolderError` when it cannot be
             packed, or when the run is not on this computer's Docker box.
     """
@@ -437,25 +455,29 @@ def stage_repository(
     )
     local = is_local(repo)
     # A local source has no host or token, and its commit is known only after packing.
-    provider, token, commit = "", None, ""
+    provider, token, commit, mac_git = "", None, "", None
     if local:
         # A local folder never leaves this computer, so only the local Docker box may run it (SKY-990).
         ensure_runs_here(result.get("sandbox_provider"))
     else:
         provider = repo_hosts.provider_of(repo)
-        token = _owner_token(engine, username, provider)
-        try:
-            if provider == repo_hosts.DEFAULT_PROVIDER:
-                commit = repo.get("commit") or resolve_commit(token, repo["repository"], repo.get("branch"))
-            else:
-                commit = repo.get("commit") or repo_hosts.resolve_commit(
-                    provider, token, repo["repository"], repo.get("branch")
-                )
-        except RepoFetchError as error:
-            # A spent rate limit says nothing about whether the repository is public.
-            if token is not None or isinstance(error, RepoRateLimitError):
-                raise
-            raise _anonymous_fetch_error(error, provider) from error
+        mac_git = _mac_git_method(provider)
+        if mac_git is not None:
+            commit = repo.get("commit") or git_access.resolve_commit(mac_git, repo["repository"], repo.get("branch"))
+        else:
+            token = _owner_token(engine, username, provider)
+            try:
+                if provider == repo_hosts.DEFAULT_PROVIDER:
+                    commit = repo.get("commit") or resolve_commit(token, repo["repository"], repo.get("branch"))
+                else:
+                    commit = repo.get("commit") or repo_hosts.resolve_commit(
+                        provider, token, repo["repository"], repo.get("branch")
+                    )
+            except RepoFetchError as error:
+                # A spent rate limit says nothing about whether the repository is public.
+                if token is not None or isinstance(error, RepoRateLimitError):
+                    raise
+                raise _anonymous_fetch_error(error, provider) from error
         if moved := check_draft_base(bool(drafts), draft_base, commit, place=sandbox_place(settings.local_mode)):
             raise RepoGateError(moved)
     workdir = Path(tempfile.mkdtemp(prefix="app-repo-"))
@@ -468,6 +490,12 @@ def stage_repository(
                 bool(drafts), draft_base, commit, place=sandbox_place(settings.local_mode), local=True
             ):
                 raise RepoGateError(moved)
+        elif mac_git is not None:
+            remote, git_env = git_access.remote_and_env(mac_git, repo["repository"])
+            try:
+                snapshot = clone_snapshot(commit, workdir, remote, git_env)
+            except RepoFetchError as error:
+                raise git_access.access_error(error, mac_git) from error
         else:
             try:
                 snapshot = fetch_snapshot(repo["repository"], commit, token, workdir, **repo_hosts.git_kwargs(provider))

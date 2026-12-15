@@ -59,7 +59,7 @@ from core.connectors.github_repo import RepoFetchError, RepoRateLimitError, Repo
 from core.exceptions import InfrastructureInterruptionError, ServiceError
 from core.i18n_en import t_en
 from core.i18n_keys import I18nKey
-from core.local import folder_tree
+from core.local import folder_tree, git_access
 from core.models.blackbox import (
     BLACKBOX_ENGINE_AUTORESEARCH,
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
@@ -1522,6 +1522,138 @@ def test_a_failed_anonymous_clone_says_to_connect(tmp_path: Path, monkeypatch: p
 
     assert workdirs
     assert not workdirs[0].exists()
+
+
+def _no_hosted_token(*_: Any) -> str:
+    """Fail the test when staging asks for a hosted token, a GitHub API lookup or a token clone.
+
+    Args:
+        *_: Ignored arguments.
+
+    Raises:
+        AssertionError: Always.
+    """
+    raise AssertionError("A run with the Mac's own git must not use a Skynet token.")
+
+
+@pytest.mark.parametrize("method", ["gh", "credential_helper", "ssh"])
+def test_a_mac_run_with_a_saved_git_method_uses_the_macs_own_git(
+    method: git_access.GitMethod, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a saved method in local mode, staging pins and clones with the Mac's git and no token (SKY-1249).
+
+    Args:
+        method: The saved git access method.
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    git_access.save_method(str(tmp_path), method)
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
+    lookups: list[tuple[str, str, str | None]] = []
+    fetches: list[dict[str, Any]] = []
+
+    def resolve(used: str, repository: str, branch: str | None) -> str:
+        """Record the local lookup and pin the branch.
+
+        Args:
+            used: The git method.
+            repository: The repository to look up.
+            branch: The branch to pin.
+
+        Returns:
+            The pinned commit.
+        """
+        lookups.append((used, repository, branch))
+        return "a" * 40
+
+    def clone(pinned: str, workdir: Path, remote: str, environment: dict[str, str]) -> RepoSnapshot:
+        """Record the clone settings and pack an empty tree.
+
+        Args:
+            pinned: The pinned commit.
+            workdir: The scratch folder.
+            remote: The clone URL.
+            environment: The git environment.
+
+        Returns:
+            A snapshot of an empty tree at the pinned commit.
+        """
+        fetches.append({"remote": remote, "environment": environment})
+        return RepoSnapshot(commit=pinned, archive=_tree(workdir, {}), readonly_paths=(), size_bytes=1)
+
+    monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
+    monkeypatch.setattr(repo_staging, "github_token", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "resolve_commit", _no_hosted_token)
+    monkeypatch.setattr(git_access, "resolve_commit", resolve)
+    monkeypatch.setattr(repo_staging, "fetch_snapshot", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "clone_snapshot", clone)
+
+    staged_payload, staged = repo_staging.stage_repository(
+        _payload(None), username="alice", binding_id="b", engine=None
+    )
+
+    assert lookups == [(method, "acme/app", "main")]
+    assert staged_payload["target"]["repo"]["commit"] == "a" * 40
+    remote, environment = git_access.remote_and_env(method, "acme/app")
+    assert fetches == [{"remote": remote, "environment": environment}]
+    assert not any("extraheader" in value for value in environment.values())
+    staged.cleanup()
+
+
+def test_a_mac_clone_that_fails_gives_the_git_login_advice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A clone that the Mac's git cannot do stops the run with the method and the ``gh auth login`` advice.
+
+    Args:
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    git_access.save_method(str(tmp_path), "ssh")
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+
+    def clone(pinned: str, workdir: Path, remote: str, environment: dict[str, str]) -> RepoSnapshot:
+        """Refuse the clone the way ssh does without a working key.
+
+        Args:
+            pinned: The pinned commit.
+            workdir: The scratch folder.
+            remote: The clone URL.
+            environment: The git environment.
+        """
+        raise RepoFetchError("git fetch failed: git@github.com: Permission denied (publickey).")
+
+    monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
+    monkeypatch.setattr(repo_staging, "github_token", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "clone_snapshot", clone)
+
+    with pytest.raises(RepoFetchError) as raised:
+        repo_staging.stage_repository(_payload("c" * 40), username="alice", binding_id="b", engine=None)
+
+    message = str(raised.value)
+    assert "Permission denied (publickey)" in message
+    assert "the SSH key" in message
+    assert "gh auth login" in message
+
+
+def test_a_mac_run_with_no_saved_git_method_keeps_the_token_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no saved method, a Mac run keeps today's token path, so this change breaks no run.
+
+    Args:
+        tmp_path: An empty local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(git_access, "resolve_commit", _no_hosted_token)
+
+    staged_payload, staged = _stage_with({}, monkeypatch)
+
+    assert staged_payload["target"]["repo"]["commit"] == "c" * 40
+    staged.cleanup()
 
 
 def test_a_failure_with_a_connection_keeps_the_original_error(monkeypatch: pytest.MonkeyPatch) -> None:

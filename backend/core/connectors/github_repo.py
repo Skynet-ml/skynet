@@ -328,11 +328,32 @@ def fetch_snapshot(
             or the packed tree is larger than the limit.
     """
     origin, user = git_host(provider)
-    environment = git_auth_env(token, origin, user)
+    return clone_snapshot(commit, workdir, remote or f"{origin}/{repository}.git", git_auth_env(token, origin, user))
+
+
+def clone_snapshot(commit: str, workdir: Path, remote: str, environment: dict[str, str]) -> RepoSnapshot:
+    """Clone ``remote`` at ``commit`` with a ready git environment, then pack the tree.
+
+    The Mac's own git access (SKY-1249) calls this with its own environment
+    instead of a token one.
+
+    Args:
+        commit: The pinned 40-character commit id.
+        workdir: Empty parent-owned folder the clone and archive go in.
+        remote: The clone URL.
+        environment: The git environment for every git command.
+
+    Returns:
+        The packed snapshot.
+
+    Raises:
+        RepoFetchError: When the clone fails, LFS content cannot be fetched,
+            or the packed tree is larger than the limit.
+    """
     checkout = workdir / "checkout"
     checkout.mkdir(parents=True)
     _git(["init", "--quiet"], checkout, environment)
-    _git(["remote", "add", "origin", remote or f"{origin}/{repository}.git"], checkout, environment)
+    _git(["remote", "add", "origin", remote], checkout, environment)
     _git(["fetch", "--quiet", "--depth", "1", "origin", commit], checkout, environment)
     _git(["-c", "advice.detachedHead=false", "checkout", "--quiet", "FETCH_HEAD"], checkout, environment)
     _git(["-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive"], checkout, environment)

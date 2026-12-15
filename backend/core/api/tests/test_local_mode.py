@@ -18,6 +18,7 @@ from sqlalchemy.pool import StaticPool
 
 from ...billing.service import GRANT_CENTS, grant_cents
 from ...config import settings
+from ...local import git_access
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...models.blackbox import BlackboxProposer
 from ...registry.core import ServiceRegistry
@@ -724,3 +725,30 @@ def test_old_client_plan_shares_are_ignored(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert resp.status_code == 201, resp.text
     assert "plan_shares" not in store._jobs[resp.json()["optimization_id"]]["payload"]
+
+
+def test_local_git_access_lists_saves_and_clears_the_method(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``/local/git-access`` reports the Mac's methods, saves and clears the pick, and refuses others (SKY-1249).
+
+    Args:
+        local_client: Client over the local routes.
+        monkeypatch: Pytest fixture used to turn on local mode and fake the detection.
+        tmp_path: The local state folder.
+    """
+    assert local_client.get("/local/git-access").status_code == 404
+    assert local_client.put("/local/git-access", json={"method": "ssh"}).status_code == 404
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    found = {"gh": False, "credential_helper": True, "ssh": True}
+    monkeypatch.setattr(git_access, "available_methods", lambda: found)
+
+    assert local_client.get("/local/git-access").json() == {"methods": found, "selected": None}
+    assert local_client.put("/local/git-access", json={"method": "ssh"}).json() == {"selected": "ssh"}
+    assert git_access.saved_method(str(tmp_path)) == "ssh"
+    assert local_client.get("/local/git-access").json()["selected"] == "ssh"
+    assert local_client.put("/local/git-access", json={"method": "token"}).status_code == 422
+    assert local_client.put("/local/git-access", json={"method": None}).json() == {"selected": None}
+    assert git_access.saved_method(str(tmp_path)) is None
