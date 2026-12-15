@@ -10,6 +10,7 @@ import {
   scrubReplayRecordingEvent,
   scrubSentryBreadcrumb,
   scrubSentryEvent,
+  scrubSentrySpan,
   scrubSentryTransaction,
   sentryTraceSampleRate,
   stopReplayForUrl,
@@ -681,4 +682,38 @@ test("share token scrub cuts only long text that can hold a share link", () => {
   const scrubbed = scrubSentryBreadcrumb({ message: withShare }).message;
   assert.equal(scrubbed.length, 100_000 - "tok-secret".length + "[token]".length);
   assert.ok(scrubbed.startsWith("/share/[token] "));
+});
+
+test("share token scrub replaces tokens in property names", () => {
+  const extra = { "/share/tok-a": 1, "/share/tok-b": 2, "/share/[token]": 3, ok: 4 };
+  const scrubbed = scrubSentryEvent({ extra: { map: extra } }).extra.map;
+  assert.deepEqual(scrubbed, {
+    "/share/[token]": 1,
+    "/share/[token]~2": 2,
+    "/share/[token]~3": 3,
+    ok: 4,
+  });
+  assert.deepEqual(Object.keys(extra), ["/share/tok-a", "/share/tok-b", "/share/[token]", "ok"]);
+  const crumb = { data: { arguments: [{ "https://h/chat/share/tok-c": true }] } };
+  const args = scrubSentryBreadcrumb(crumb).data.arguments as Array<Record<string, unknown>>;
+  assert.deepEqual(args[0], { "https://h/chat/share/[token]": true });
+});
+
+test("scrubSentrySpan scrubs a standalone web vital span", () => {
+  const span = {
+    description: "button.save /share/tok-secret",
+    data: {
+      transaction: "/share/tok-secret",
+      "url.full": "https://h/a?shareToken=tok-secret",
+      nested: { path: "/chat/share/tok-secret" },
+    },
+  };
+  const scrubbed = scrubSentrySpan(span);
+  assert.equal(scrubbed.description, "button.save /share/[token]");
+  assert.deepEqual(scrubbed.data, {
+    transaction: "/share/[token]",
+    "url.full": "https://h/a",
+    nested: { path: "/chat/share/[token]" },
+  });
+  assert.equal(scrubSentrySpan({ description: "GET /api/x?y=1" }).description, "GET /api/x");
 });

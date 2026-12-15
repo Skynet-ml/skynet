@@ -9,6 +9,7 @@ import {
   scrubReplayRecordingEvent,
   scrubSentryBreadcrumb,
   scrubSentryEvent,
+  scrubSentrySpan,
   scrubSentryTransaction,
   sentryTraceSampleRate,
 } from "@/shared/lib/sentry-privacy";
@@ -41,6 +42,8 @@ Sentry.init({
   ],
   beforeSend: scrubSentryEvent,
   beforeSendTransaction: scrubSentryTransaction,
+  // Standalone web vital spans skip beforeSendTransaction.
+  beforeSendSpan: scrubSentrySpan,
   beforeBreadcrumb: scrubSentryBreadcrumb,
 });
 

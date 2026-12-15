@@ -242,7 +242,9 @@ function scrubObject(
 }
 
 /**
- * Read and scrub the given properties of an object.
+ * Read and scrub the given properties of an object. A property name with a
+ * share token gets the scrubbed name; a name that is already in use gets a
+ * ``~2``, ``~3`` suffix, so no value is lost.
  *
  * Args:
  *   source: The object.
@@ -252,7 +254,7 @@ function scrubObject(
  *   memo: The result for each object seen.
  *
  * Returns:
- *   The scrubbed key and value pairs, and whether any value changed.
+ *   The scrubbed key and value pairs, and whether any key or value changed.
  */
 function scrubEntries(
   source: object,
@@ -262,19 +264,25 @@ function scrubEntries(
   memo: ScrubMemo,
 ): { entries: Array<[string, unknown]>; changed: boolean } {
   const entries: Array<[string, unknown]> = [];
+  const names = new Set<string>();
   let changed = false;
   for (const key of keys) {
+    const base = withoutShareToken(key);
+    let name = base;
+    for (let suffix = 2; names.has(name); suffix += 1) name = `${base}~${suffix}`;
+    names.add(name);
+    if (name !== key) changed = true;
     let original: unknown;
     try {
       original = (source as Record<string, unknown>)[key];
     } catch {
-      entries.push([key, UNREADABLE]);
+      entries.push([name, UNREADABLE]);
       changed = true;
       continue;
     }
     const next = withoutShareTokensDeep(original, depth - 1, ancestors, memo);
     if (next !== original) changed = true;
-    entries.push([key, next]);
+    entries.push([name, next]);
   }
   return { entries, changed };
 }
@@ -393,16 +401,30 @@ export function scrubSentryBreadcrumb<T extends SanitizableBreadcrumb>(breadcrum
 }
 
 /**
+ * Remove URL queries, fragments and share tokens from a span. A standalone
+ * web vital span (INP, CLS, LCP) does not pass through
+ * ``beforeSendTransaction``, and it names the route in ``data.transaction``.
+ */
+export function scrubSentrySpan<T extends SanitizableSpan>(span: T): T {
+  const target: SanitizableSpan = span;
+  if (target.description) target.description = scrubSpanDescription(target.description);
+  if (target.data) {
+    target.data = scrubUrlData(target.data);
+    if (typeof target.data.transaction === "string") {
+      target.data.transaction = scrubUrl(target.data.transaction);
+    }
+  }
+  return span;
+}
+
+/**
  * Apply the event scrub to a transaction (it also scrubs the name), and remove
  * URL queries, fragments and share tokens from its spans, breadcrumbs and
  * trace data.
  */
 export function scrubSentryTransaction<T extends SanitizableTransaction>(event: T): T {
   scrubSentryEvent(event);
-  for (const span of event.spans ?? []) {
-    if (span.description) span.description = scrubSpanDescription(span.description);
-    if (span.data) span.data = scrubUrlData(span.data);
-  }
+  for (const span of event.spans ?? []) scrubSentrySpan(span);
   const trace = event.contexts?.trace;
   if (trace?.data) {
     event.contexts = { ...event.contexts, trace: { ...trace, data: scrubUrlData(trace.data) } };
