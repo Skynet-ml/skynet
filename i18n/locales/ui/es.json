@@ -3898,6 +3898,7 @@
   "localUsage.noWindows": "{cli} no informa una ventana de límite para este plan.",
   "localUsage.reconnect": "{cli} no tiene la sesión iniciada. Ejecuta {command} en una terminal para iniciar sesión.",
   "localUsage.signedOut": "{cli} no tiene la sesión iniciada.",
+  "localUsage.revokeClaudeToken": "Cerrar sesión borra el token de Claude solo de este Mac. El token sigue siendo válido en Anthropic hasta que lo revoques en la configuración de tu cuenta de Claude en claude.ai.",
   "localUsage.signIn": "Iniciar sesión",
   "localUsage.signInWaiting": "Termina el inicio de sesión en tu navegador. Este panel se actualiza cuando termines.",
   "localUsage.signInLink": "Abrir la página de inicio de sesión",

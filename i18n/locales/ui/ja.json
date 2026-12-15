@@ -3898,6 +3898,7 @@
   "localUsage.noWindows": "{cli} はこのプランの上限ウィンドウを報告していません。",
   "localUsage.reconnect": "{cli} はサインアウトしています。サインインするには、ターミナルで {command} を実行してください。",
   "localUsage.signedOut": "{cli} はサインアウトしています。",
+  "localUsage.revokeClaudeToken": "サインアウトしても、この Mac から Claude トークンが削除されるだけです。claude.ai の Claude アカウント設定で取り消すまで、トークンは Anthropic で有効なままです。",
   "localUsage.signIn": "サインイン",
   "localUsage.signInWaiting": "ブラウザでサインインを完了してください。完了するとこのパネルが更新されます。",
   "localUsage.signInLink": "サインインページを開く",

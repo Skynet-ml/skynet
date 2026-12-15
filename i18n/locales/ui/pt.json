@@ -3898,6 +3898,7 @@
   "localUsage.noWindows": "O {cli} não informa uma janela de limite para este plano.",
   "localUsage.reconnect": "O {cli} está desconectado. Execute {command} em um terminal para entrar.",
   "localUsage.signedOut": "O {cli} está desconectado.",
+  "localUsage.revokeClaudeToken": "Sair apaga o token do Claude apenas deste Mac. O token continua válido na Anthropic até você revogá-lo nas configurações da sua conta Claude em claude.ai.",
   "localUsage.signIn": "Entrar",
   "localUsage.signInWaiting": "Conclua o login no navegador. Este painel é atualizado quando você terminar.",
   "localUsage.signInLink": "Abrir a página de login",

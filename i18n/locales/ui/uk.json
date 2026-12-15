@@ -3898,6 +3898,7 @@
   "localUsage.noWindows": "{cli} не повідомляє вікно ліміту для цього плану.",
   "localUsage.reconnect": "Ви не ввійшли в {cli}. Виконайте {command} у терміналі, щоб увійти.",
   "localUsage.signedOut": "Ви не ввійшли в {cli}.",
+  "localUsage.revokeClaudeToken": "Вихід видаляє токен Claude лише з цього Mac. Токен залишається дійсним в Anthropic, доки ви не відкличете його в налаштуваннях облікового запису Claude на claude.ai.",
   "localUsage.signIn": "Увійти",
   "localUsage.signInWaiting": "Завершіть вхід у браузері. Ця панель оновиться, коли ви закінчите.",
   "localUsage.signInLink": "Відкрити сторінку входу",

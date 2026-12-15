@@ -3898,6 +3898,7 @@
   "localUsage.noWindows": "{cli} bu plan için bir sınır aralığı bildirmiyor.",
   "localUsage.reconnect": "{cli} oturumu kapalı. Oturum açmak için bir terminalde {command} komutunu çalıştırın.",
   "localUsage.signedOut": "{cli} oturumu kapalı.",
+  "localUsage.revokeClaudeToken": "Oturumu kapatmak Claude belirtecini yalnızca bu Mac'ten siler. Belirteç, claude.ai'deki Claude hesap ayarlarınızdan iptal edene kadar Anthropic'te geçerli kalır.",
   "localUsage.signIn": "Giriş yap",
   "localUsage.signInWaiting": "Girişi tarayıcınızda tamamlayın. Bitirdiğinizde bu panel güncellenir.",
   "localUsage.signInLink": "Giriş sayfasını aç",

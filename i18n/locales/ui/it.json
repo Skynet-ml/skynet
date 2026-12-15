@@ -3898,6 +3898,7 @@
   "localUsage.noWindows": "{cli} non indica una finestra di limite per questo piano.",
   "localUsage.reconnect": "{cli} non ha un accesso attivo. Esegui {command} in un terminale per accedere.",
   "localUsage.signedOut": "{cli} non ha un accesso attivo.",
+  "localUsage.revokeClaudeToken": "La disconnessione elimina il token di Claude solo da questo Mac. Il token resta valido presso Anthropic finché non lo revochi nelle impostazioni del tuo account Claude su claude.ai.",
   "localUsage.signIn": "Accedi",
   "localUsage.signInWaiting": "Completa l'accesso nel browser. Questo pannello si aggiorna quando hai finito.",
   "localUsage.signInLink": "Apri la pagina di accesso",

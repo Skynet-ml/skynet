@@ -3898,6 +3898,7 @@
   "localUsage.noWindows": "{cli} n’indique aucune fenêtre de limite pour ce forfait.",
   "localUsage.reconnect": "{cli} n'est pas connecté. Exécutez {command} dans un terminal pour vous connecter.",
   "localUsage.signedOut": "{cli} est déconnecté.",
+  "localUsage.revokeClaudeToken": "La déconnexion supprime le jeton Claude de ce Mac uniquement. Le jeton reste valide chez Anthropic jusqu’à ce que vous le révoquiez dans les paramètres de votre compte Claude sur claude.ai.",
   "localUsage.signIn": "Se connecter",
   "localUsage.signInWaiting": "Terminez la connexion dans votre navigateur. Ce panneau se met à jour une fois terminé.",
   "localUsage.signInLink": "Ouvrir la page de connexion",

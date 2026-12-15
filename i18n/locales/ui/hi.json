@@ -3898,6 +3898,7 @@
   "localUsage.noWindows": "{cli} इस प्लान के लिए कोई सीमा विंडो नहीं बताता।",
   "localUsage.reconnect": "{cli} से साइन आउट है। साइन इन करने के लिए टर्मिनल में {command} चलाएँ।",
   "localUsage.signedOut": "{cli} से साइन आउट है।",
+  "localUsage.revokeClaudeToken": "साइन आउट करने से Claude टोकन केवल इस Mac से हटता है। जब तक आप claude.ai पर अपनी Claude खाता सेटिंग में इसे रद्द नहीं करते, टोकन Anthropic पर मान्य रहता है।",
   "localUsage.signIn": "साइन इन करें",
   "localUsage.signInWaiting": "अपने ब्राउज़र में साइन-इन पूरा करें। आपके पूरा करने पर यह पैनल अपडेट हो जाएगा।",
   "localUsage.signInLink": "साइन-इन पेज खोलें",
