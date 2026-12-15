@@ -875,6 +875,10 @@ def finish_connection(username: str, connection_id: str, handle: str) -> str:
         row = session.get(McpServerConnectionModel, connection_id)
         if row is None:
             raise McpOAuthError("mcp_connection.state_invalid", 400)
+        # Approvals belong to the server the user granted them for. A sign-in
+        # under the same name to another URL must not let a tool run unasked.
+        if row.server_url != credentials["server_url"]:
+            row.tool_approvals = {}
         row.server_url = credentials["server_url"]
         row.credentials_encrypted = _encrypt(credentials)
         row.expires_at = _expiry(token)

@@ -487,6 +487,34 @@ def test_update_sets_enabled_and_tool_approvals(api: TestClient, oauth_server: O
         assert api.patch(f"/mcp/connections/{connection_id}", json=body).status_code == 422
 
 
+def test_approvals_reset_when_a_sign_in_moves_the_name_to_another_server(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    connections: Any,  # noqa: F811
+) -> None:
+    """Keep tool approvals for a new sign-in to the same URL, and drop them for another URL."""
+    connection_id = _connect(api, oauth_server)
+    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "auto"}})
+    _connect(api, oauth_server)
+    [same] = api.get("/mcp/connections").json()["connections"]
+    assert same["tool_approvals"] == {"add": "auto"}
+
+    # The approvals now look granted for server A; the next sign-in goes to the test server.
+    with Session(connections) as session:
+        session.query(McpServerConnectionModel).filter_by(id=connection_id).one().server_url = "https://a.example/mcp"
+        session.commit()
+    added = _add(api, oauth_server)
+    assert added["connection"]["tool_approvals"] == {"add": "auto"}
+    _sign_in(api, added["authorize_url"])
+
+    [moved] = api.get("/mcp/connections").json()["connections"]
+    assert (moved["id"], moved["server_url"], moved["tool_approvals"]) == (
+        connection_id,
+        f"{oauth_server.base}/mcp",
+        {},
+    )
+
+
 def test_tools_lists_the_server_tools_with_their_modes(
     api: TestClient,
     oauth_server: OAuthServerState,  # noqa: F811
