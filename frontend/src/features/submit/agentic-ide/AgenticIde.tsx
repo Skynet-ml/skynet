@@ -21,6 +21,7 @@ import {
   type PaneTabs,
   type PaneTabsSnapshot,
 } from "@/features/artifacts";
+import { useIsPhone } from "@/shared/hooks/use-device-class";
 import { parseSourceKey } from "@/shared/lib/api-route";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -51,11 +52,20 @@ const NO_FILES: readonly string[] = [];
 const paneOpenByChat = new Map<string, boolean>();
 // The chats whose pane already opened by itself on the agent's first change.
 const autoOpenedChats = new Set<string>();
-// A new chat has no key until its first turn, so it keeps its pane here. A resize between
-// the phone and desktop shells mounts the page again, and this survives it (SKY-1162).
-// A chat with a key clears it, so the next new chat starts clean.
-const NEW_CHAT_PANE = { open: false, autoOpened: false, tabs: null as PaneTabsSnapshot | null };
-let newChatPane = { ...NEW_CHAT_PANE };
+// A new chat has no key until its first turn, so a remount loses its pane. The phone and
+// desktop shells differ, so a resize across them mounts the page again (SKY-1162). The new
+// chat's IDE notes its pane here while it is mounted. A new IDE takes it only from an IDE
+// that is still mounted, for another device class and the same account: that is the shell
+// swap. A new chat started on purpose, a fresh visit and a saved chat start clean.
+type NewChatPane = {
+  owner: object;
+  phone: boolean;
+  account: string | null;
+  open: boolean;
+  autoOpened: boolean;
+  tabs: PaneTabsSnapshot | null;
+};
+let newChatPane: NewChatPane | null = null;
 
 /**
  * Read files from the repository, each once.
@@ -179,7 +189,10 @@ export function AgenticIde({
   onWrite,
   deleted,
   onRestore,
+  account = null,
 }: {
+  /** The signed-in account; a new chat's pane never moves to another account. */
+  account?: string | null;
   /** The setup agent's chat, docked here. */
   chat: React.ReactNode;
   /** The draft's files, by path. */
@@ -229,11 +242,20 @@ export function AgenticIde({
   const [tab, setTab] = React.useState<"chat" | "pane">("chat");
   // Without the agent panel there is no new chat to keep.
   const newChat = panelState !== null && chatKey === null;
-  React.useEffect(() => {
-    if (chatKey) newChatPane = { ...NEW_CHAT_PANE };
-  }, [chatKey]);
+  const phone = useIsPhone();
+  const [self] = React.useState(() => ({}));
+  // Read in render: the swapped-out IDE is still mounted now, and unmounts in this commit.
+  // Before the pane reports its tabs, a clean start shows the same pane: the auto-open runs again.
+  const [kept] = React.useState(() =>
+    newChat &&
+    newChatPane?.tabs &&
+    newChatPane.phone !== phone &&
+    newChatPane.account === account
+      ? newChatPane
+      : null,
+  );
   const [paneOpen, setPaneOpen] = React.useState(() =>
-    chatKey ? (paneOpenByChat.get(chatKey) ?? false) : newChat && newChatPane.open,
+    chatKey ? (paneOpenByChat.get(chatKey) ?? false) : (kept?.open ?? false),
   );
   // A chat switch without a remount takes that chat's state. A blank chat that
   // its first turn names (null to an id) keeps the state it has.
@@ -243,9 +265,23 @@ export function AgenticIde({
     if (paneChat !== null) setPaneOpen(chatKey ? (paneOpenByChat.get(chatKey) ?? false) : false);
   }
   React.useEffect(() => {
+    if (!newChat) return;
+    newChatPane = {
+      owner: self,
+      phone,
+      account,
+      open: false,
+      autoOpened: kept?.autoOpened ?? false,
+      tabs: kept?.tabs ?? null,
+    };
+    return () => {
+      if (newChatPane?.owner === self) newChatPane = null;
+    };
+  }, [newChat, self, phone, account, kept]);
+  React.useEffect(() => {
     if (chatKey) paneOpenByChat.set(chatKey, paneOpen);
-    else if (newChat) newChatPane.open = paneOpen;
-  }, [chatKey, newChat, paneOpen]);
+    else if (newChatPane?.owner === self) newChatPane.open = paneOpen;
+  }, [chatKey, self, paneOpen]);
   const [chatShare, setChatShare] = React.useState(0.45);
   const [focus, setFocus] = React.useState<{
     path: string;
@@ -367,7 +403,7 @@ export function AgenticIde({
   // chat only a turn of this mount opens it: a draft that already had changes does not.
   // After that the user decides.
   const autoOpened = React.useRef(
-    chatKey ? autoOpenedChats.has(chatKey) : newChat && newChatPane.autoOpened,
+    chatKey ? autoOpenedChats.has(chatKey) : (kept?.autoOpened ?? false),
   );
   // Each step asks the pane to open or focus its Changes tab.
   const [changesAsk, setChangesAsk] = React.useState(0);
@@ -375,10 +411,10 @@ export function AgenticIde({
     if (!anyChange || autoOpened.current || (chatKey && !turnEdge.start)) return;
     autoOpened.current = true;
     if (chatKey) autoOpenedChats.add(chatKey);
-    else if (newChat) newChatPane.autoOpened = true;
+    else if (newChatPane?.owner === self) newChatPane.autoOpened = true;
     setPaneOpen(true);
     setChangesAsk((n) => n + 1);
-  }, [anyChange, turnEdge.start, chatKey, newChat]);
+  }, [anyChange, turnEdge.start, chatKey, self]);
 
   const showChanges = React.useCallback(
     (path?: string, paths?: readonly string[], comment?: string) => {
@@ -562,7 +598,7 @@ export function AgenticIde({
   const paneStore = React.useSyncExternalStore(subscribePaneTabs, readPaneTabs, readPaneTabs);
   // A new chat's tabs are saved in memory only, so a remount restores them.
   const [savedTabs, setSavedTabs] = React.useState<{ key: string | null; tabs: PaneTabs | null }>(
-    () => ({ key: chatKey, tabs: newChat ? parsePaneTabs(newChatPane.tabs) : null }),
+    () => ({ key: chatKey, tabs: newChat ? parsePaneTabs(kept?.tabs ?? null) : null }),
   );
   // A chat change drops the old chat's tabs. A return reads the store again: it holds the
   // newest save, also one the server has not answered yet.
@@ -587,7 +623,7 @@ export function AgenticIde({
     (next: PaneTabsSnapshot) => {
       if (!saved) return;
       if (saved.key === null) {
-        newChatPane.tabs = next;
+        if (newChatPane?.owner === self) newChatPane.tabs = next;
         return;
       }
       if (pendingSave.current?.key !== saved.key) flushSave();
@@ -598,7 +634,7 @@ export function AgenticIde({
         timer: window.setTimeout(flushSave, SAVE_TABS_MS),
       };
     },
-    [saved, flushSave],
+    [saved, flushSave, self],
   );
   // A chat switch or an unmount saves the last change at once.
   React.useEffect(() => flushSave, [chatKey, flushSave]);

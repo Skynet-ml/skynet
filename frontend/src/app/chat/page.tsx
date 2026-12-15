@@ -32,7 +32,7 @@ const OLD_DRAFT_KEY = "skynet.wizard.draft.v1";
  * The chat's IDE over its setup draft: the Files tab shows the repository, the
  * draft's files and deletes. Its edits wait, as the form's do, while the draft cannot save.
  */
-function ChatSetupIde({ chat }: { chat: React.ReactNode }) {
+function ChatSetupIde({ chat, account }: { chat: React.ReactNode; account: string }) {
   const { state, setWorkspaceFile, patchWorkspace, draft } = useWizardV2Shell();
   const busy = useWizardStateOptional()?.agentBusy ?? false;
   // Before the setup names a repository, the Files tab lists the chat's own workspace.
@@ -56,6 +56,7 @@ function ChatSetupIde({ chat }: { chat: React.ReactNode }) {
       onWrite={setWorkspaceFile}
       deleted={deleted}
       onRestore={restore}
+      account={account}
     />
   );
 }
@@ -129,7 +130,7 @@ function ChatSetupHost({ chat }: { chat: React.ReactNode }) {
       conversationId={conversationId}
       cloneId={mount.cloneId}
     >
-      <ChatSetupIde chat={chat} />
+      <ChatSetupIde chat={chat} account={accountId} />
     </ChatSetupProvider>
   );
 }
