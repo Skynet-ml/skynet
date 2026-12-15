@@ -83,6 +83,7 @@ from ..sandbox.image_build import ImageBuildCancelledError
 from ..sandbox.image_registry import image_registry
 from ..sandbox.sweep import remove_idle_sandbox_networks, remove_orphan_container_sandboxes, stop_job_sandboxes
 from ..service_gateway.embedding_pipeline import embed_finished_job
+from ..service_gateway.optimization.blackbox import sandbox_log
 from ..service_gateway.optimization.blackbox.loop_tools import runs_harness_step
 from ..service_gateway.optimization.blackbox.repo_tree import REPO_SNAPSHOT_KEY
 from ..service_gateway.optimization.blackbox.sandbox_broker import login_cli
@@ -200,6 +201,22 @@ class JobStalledError(InfrastructureInterruptionError):
 
 class WorkerShutdownError(InfrastructureInterruptionError):
     """Identify a worker shutdown that interrupted an already-running job."""
+
+
+def _connector_notice(optimization_id: str, event: str, message: str, fields: dict[str, Any]) -> None:
+    """Write one model-gateway connector notice into the run's own log (SKY-1236).
+
+    Args:
+        optimization_id: The run the notice belongs to.
+        event: Stable event name, such as ``connector.approval_required``.
+        message: English text for the user.
+        fields: Token-free details, such as the reconnect URL.
+    """
+    sandbox_log.stream_logger.warning(
+        "%s",
+        message,
+        extra=run_log.event_extra(source="host", event=event, fields=fields, sandbox_owner=optimization_id),
+    )
 
 
 def _raise_if_cancelled(cancel_event: threading.Event | None, optimization_id: str) -> None:
@@ -977,6 +994,7 @@ class BackgroundWorker:
                     )
                 )
                 run_gateway = budget_gateway
+                budget_gateway.run_log = partial(_connector_notice, optimization_id)
                 current_image = protected_image(settings)
                 sandbox_image = (
                     self._job_store.pin_sandbox_image(optimization_id, current_image)
@@ -1008,6 +1026,8 @@ class BackgroundWorker:
                             else ""
                         ),
                         allow_private_tools=settings.discover_allow_private,
+                        # A repo run gets every enabled connector of the account (SKY-1236).
+                        account_connectors=is_repo_payload(parent_payload),
                     )
                 except DomainError as error:
                     raise domain_service_error(error) from error

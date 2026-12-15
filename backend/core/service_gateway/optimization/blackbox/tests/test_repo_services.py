@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Mapping
 from dataclasses import replace
 
@@ -357,3 +358,27 @@ def test_each_role_reaches_only_the_servers_in_its_own_mcp_file() -> None:
         repo_services.mcp_endpoint("[target.planner]", planner, "docs")
     with pytest.raises(repo_services.RoleRelayError, match=r'set \[target\.router\] mcp = "\.mcp\.json"'):
         repo_services.mcp_endpoint("[target.router]", constraints.targets["router"], "docs")
+
+
+def test_account_connectors_get_relay_entries_and_a_repo_server_wins_a_clash(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Each account connector points at the relay; the repo's own server keeps a clashing name (SKY-1236)."""
+    constraints = parse_constraints(_FILE)
+    server = McpServer(name="linear", url="https://repo.example/mcp")
+    proposer = _with_servers(constraints.proposer, server)
+
+    with caplog.at_level(logging.WARNING, logger=repo_services.logger.name):
+        config = repo_services.box_mcp_config(proposer, "http://relay.internal:9000/", ("linear", "notion", "notion"))
+
+    assert config == {
+        "mcpServers": {
+            "linear": {"type": "http", "url": "http://relay.internal:9000/mcp/linear"},
+            "notion": {"type": "http", "url": "http://relay.internal:9000/mcp/notion"},
+        }
+    }
+    assert "'linear'" in caplog.text
+    assert "repo.example" not in json.dumps(config)
+    assert repo_services.box_mcp_config(constraints.targets["router"], "http://relay.internal:9000", ("a b",)) == {
+        "mcpServers": {"a b": {"type": "http", "url": "http://relay.internal:9000/mcp/a%20b"}}
+    }

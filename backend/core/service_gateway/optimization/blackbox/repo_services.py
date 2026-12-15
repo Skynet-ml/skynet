@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from urllib.parse import quote
@@ -17,6 +18,8 @@ from urllib.parse import quote
 from .docker_egress_proxy import target_allowed
 from .repo_constraints import RepoConstraints, RoleEnvironment, ServiceSpec, TargetStage
 from .sandbox_contract import SandboxRuntime, SandboxSession, SandboxSpec
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -183,29 +186,33 @@ def open_stage_boxes(runtime: SandboxRuntime, specs: Mapping[str, SandboxSpec]) 
     return opened
 
 
-def box_mcp_config(role: RoleEnvironment, relay_url: str) -> dict[str, object]:
-    """Build the ``.mcp.json`` a role's box gets, from the role's checked servers only.
+def box_mcp_config(role: RoleEnvironment, relay_url: str, connectors: Collection[str] = ()) -> dict[str, object]:
+    """Build the ``.mcp.json`` a role's box gets, from the role's checked servers and the account's connectors.
 
     ``repo_staging.relay_mcp_archive`` writes it over the role's own file in
     the scorer box's tree. A raw copy could carry a duplicate key or a header
     value that the check did not see. Each entry points at the relay, which
     holds the real url and headers, so no secret and no placeholder enters
-    the box (E49, E53).
+    the box (E49, E53). The account's connectors get relay entries too
+    (SKY-1236); a repo server with the same name keeps its entry, because the
+    repo's own file is the more specific choice.
 
     Args:
         role: The role, with its MCP servers filled from its own file.
         relay_url: The base url the box reaches the relay on.
+        connectors: Names of the account's connector routes for the run.
 
     Returns:
         ``{"mcpServers": {name: {"type": "http", "url": <relay url>/mcp/<name>}}}``.
     """
     base = relay_url.rstrip("/")
-    return {
-        "mcpServers": {
-            server.name: {"type": "http", "url": f"{base}/mcp/{quote(server.name, safe='')}"}
-            for server in role.mcp_servers
-        }
-    }
+    names = [server.name for server in role.mcp_servers]
+    for name in dict.fromkeys(connectors):
+        if name in names:
+            logger.warning("The repository's own MCP server %r replaces the account connector with that name.", name)
+        else:
+            names.append(name)
+    return {"mcpServers": {name: {"type": "http", "url": f"{base}/mcp/{quote(name, safe='')}"} for name in names}}
 
 
 def service_endpoint(

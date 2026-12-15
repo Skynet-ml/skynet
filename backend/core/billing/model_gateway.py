@@ -12,15 +12,18 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
 from decimal import Decimal
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 
 import httpx
 
-from ..config import VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS, app_env
+from ..api.errors import DomainError
+from ..config import VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS, app_env, settings
 from ..exceptions import DETERMINISTIC_FAILURE, INFRASTRUCTURE_INTERRUPTION, InfrastructureInterruptionError
 from ..i18n_en import t_en
+from ..local import hosted_link
 from ..models.common import ProviderRouting
 from ..storage.run_call_store import call_candidate_key
 from .budgets import BudgetError, BudgetInsufficientError, settled_charges
@@ -38,8 +41,16 @@ from .data_policy import data_policy_for
 from .dependency_lock import verify_dependency_lock
 from .env_connectors import CONNECTOR_ROUTES_KEY, CONNECTORS_KEY
 from .guest_model_proxy import MCP_PATH, METHOD_HEADER, SERVICE_PATH
-from .mcp_broker import MAX_REQUEST_BYTES, McpToolsBroker, _pinned_address, _PinnedTransport
-from .mcp_oauth_client import McpOAuthError, access_token, connected_server_url
+from .mcp_broker import MAX_REQUEST_BYTES, McpEndpointAuthError, McpToolsBroker, _pinned_address, _PinnedTransport
+from .mcp_oauth_client import (
+    DEFAULT_TOOL_APPROVAL,
+    STATUS_CONNECTED,
+    STATUS_NEEDS_AUTH,
+    McpOAuthError,
+    access_token,
+    connected_server_url,
+    list_connections,
+)
 from .model_batch import BatchCollector
 from .model_dispatch import MODEL_ATTEMPT_HEADER, ModelHTTPResult, OpenRouterDispatcher
 from .openrouter_quotes import resolve_model_slug
@@ -299,6 +310,20 @@ def raise_gateway_stop(route: Mapping[str, Any]) -> None:
         raise UsagePendingError("The spending authority is awaiting reconciliation.")
 
 
+class AccountConnector(NamedTuple):
+    """One of the account's MCP connections, as the run sees it: no token, no URL."""
+
+    id: str
+    enabled: bool
+    status: str
+    tool_approvals: dict[str, str]
+
+
+# Only ``auto`` tools run unattended, as on the hosted MCP proxy: a run has no
+# user who can answer an ``approve`` or ``prompt`` question (SKY-1236).
+_AUTO_APPROVAL = "auto"
+
+
 class ModelGateway:
     """Keep upstream credentials and dispatch authority outside the optimizer child."""
 
@@ -331,6 +356,10 @@ class ModelGateway:
         # Catalog connectors: each holds its own broker behind its own scoped token.
         self._connectors: dict[str, McpToolsBroker] = {}
         self._connector_tokens: dict[str, str] = {}
+        self._account: dict[str, AccountConnector] | None = None
+        # Set by the worker, so connector notices reach the run's own log:
+        # called with the event name, an English message and safe fields.
+        self.run_log: Callable[[str, str, dict[str, Any]], None] | None = None
         self._evaluator: EvaluatorEndpoint | None = None
         self._mcp_relays: dict[str, McpRelayEndpoint] = {}
         self._packages: PackageBroker | None = None
@@ -1225,6 +1254,8 @@ class ModelGateway:
         Returns:
             The call's answer, unchanged.
         """
+        if tools is not None:
+            dispatch = partial(self._notice_reauthentication, token, dispatch)
         recorder = self.recorder
         if recorder is None:
             return dispatch()
@@ -1305,6 +1336,153 @@ class ModelGateway:
                 return broker
         return None
 
+    def _notice_reauthentication(self, token: str, dispatch: Callable[[], ModelHTTPResult]) -> ModelHTTPResult:
+        """Serve one tool call, and tell the run log when its connector needs a new sign-in.
+
+        Args:
+            token: The scoped token the caller sent.
+            dispatch: Serves the call.
+
+        Returns:
+            The call's answer, unchanged.
+
+        Raises:
+            McpOAuthError: The broker's sign-in error, after the run log notice.
+            McpEndpointAuthError: The endpoint refused the credential, after the notice.
+        """
+        try:
+            return dispatch()
+        except (McpOAuthError, McpEndpointAuthError) as error:
+            # On the Mac a refused credential is the desktop token, not the
+            # connector's sign-in, so only hosted turns it into a reconnect notice.
+            reauth = (
+                error.code == "mcp_connection.reauth_required"
+                if isinstance(error, McpOAuthError)
+                else not error.insufficient_scope and not settings.local_mode
+            )
+            name = next((name for name, value in self._connector_tokens.items() if value == token), None)
+            if reauth and name is not None:
+                self._reauthentication_required(name)
+            raise
+
+    def _notify_run(self, event: str, message: str, fields: dict[str, Any]) -> None:
+        """Write one connector notice to the run log, or to the process log without a run.
+
+        Args:
+            event: Stable event name, such as ``connector.approval_required``.
+            message: English text for the user.
+            fields: Token-free details.
+        """
+        if self.run_log is None:
+            logger.warning("%s %s", message, fields)
+        else:
+            self.run_log(event, message, fields)
+
+    def _reauthentication_required(self, name: str) -> None:
+        """Tell the run log that a connector needs a new sign-in, and where to do it.
+
+        Args:
+            name: Connector name.
+        """
+        record = self._account_connectors().get(name)
+        base = settings.hosted_app_url if settings.local_mode else settings.app_public_url
+        query = urlencode({"settings": "connectors", "connection": record.id if record else ""})
+        self._notify_run(
+            "connector.reauthentication_required",
+            f"Sign in to the connector {name} again. Open the reconnect link, then start the run again.",
+            {
+                "connector": name,
+                "reason": "reauthentication_required",
+                "reconnect_url": f"{base.rstrip('/')}/?{query}",
+            },
+        )
+
+    def _account_connectors(self) -> dict[str, AccountConnector]:
+        """Read the account's MCP connections once for this gateway.
+
+        On the Mac they come from hosted, which keeps every provider token; on
+        hosted they come from the local table.
+
+        Returns:
+            Each connection by name; empty when the list cannot be read.
+        """
+        if self._account is not None:
+            return self._account
+        username = self.runtime.username
+        if settings.local_mode:
+            try:
+                rows = hosted_link.mcp_connections(self.runtime.service.engine, username)
+            except DomainError as error:
+                logger.warning("The run cannot read the hosted connector list: %s", error.code)
+                rows = []
+            self._account = {
+                row["name"]: AccountConnector(
+                    id=str(row.get("id") or ""),
+                    enabled=row.get("enabled") is not False,
+                    status=str(row.get("status") or ""),
+                    tool_approvals=dict(row["tool_approvals"]) if isinstance(row.get("tool_approvals"), dict) else {},
+                )
+                for row in rows
+                if isinstance(row.get("name"), str)
+            }
+            return self._account
+        try:
+            views = list_connections(username)
+        except RuntimeError:
+            # A process that never bound the connection table has no connections.
+            views = []
+        self._account = {
+            view.name: AccountConnector(view.id, view.enabled, view.status, dict(view.tool_approvals)) for view in views
+        }
+        return self._account
+
+    def account_connector_names(self) -> list[str]:
+        """Return the account's connectors a run should get.
+
+        A connection that needs a new sign-in stays in the list, so the run log
+        tells the user how to reconnect it.
+
+        Returns:
+            Names of the enabled connections that are connected or need a new sign-in.
+        """
+        return [
+            name
+            for name, record in self._account_connectors().items()
+            if record.enabled and record.status in (STATUS_CONNECTED, STATUS_NEEDS_AUTH)
+        ]
+
+    def _approval_gate(
+        self,
+        name: str,
+        approvals: Mapping[str, str],
+        authorize_tool: Callable[[str, str, dict[str, Any]], bool] | None,
+    ) -> Callable[[str, str, dict[str, Any]], bool]:
+        """Apply the connection's tool approvals before any other gate.
+
+        Args:
+            name: Connector name.
+            approvals: The connection's tool modes.
+            authorize_tool: Optional blocking approval gate for protected chat tools.
+
+        Returns:
+            A gate that refuses each tool that is not in ``auto`` mode.
+        """
+
+        def gate(call_id: str, tool: str, arguments: dict[str, Any]) -> bool:
+            """Refuse a tool that is not in ``auto`` mode, then ask the other gate."""
+            mode = approvals.get(tool, DEFAULT_TOOL_APPROVAL)
+            if mode != _AUTO_APPROVAL:
+                self._notify_run(
+                    "connector.approval_required",
+                    f"approval_required: the tool {tool} of the connector {name} needs an approval, "
+                    "so the run did not call it. Set the tool to run automatically to let runs use it.",
+                    {"connector": name, "tool": tool, "approval": mode, "reason": "approval_required"},
+                )
+                return False
+            return authorize_tool is None or authorize_tool(call_id, tool, arguments)
+
+        return gate
+
     def _connector_routes(
         self,
         names: Any,
@@ -1318,7 +1496,10 @@ class ModelGateway:
         adds the owner's token on the parent and has no meter, because the
         owner's account pays the service, as for BYOK. Catalog hosts get no
         route here: a role reaches them only through its own ``.mcp.json`` and
-        a ``managed`` secret binding (E49/E50).
+        a ``managed`` secret binding (E49/E50). On the Mac each broker calls
+        the hosted MCP proxy with the desktop token, so no provider token
+        reaches the Mac (SKY-1236). A disabled connection gets no route, and
+        one that needs a new sign-in gets a run log notice instead of a route.
 
         Args:
             names: OAuth connection names from the run's tool list.
@@ -1330,28 +1511,56 @@ class ModelGateway:
 
         Raises:
             ValueError: When the list is malformed.
-            McpOAuthError: When a name is not one of the owner's connections, or
-                its connection needs a new sign-in.
+            McpOAuthError: When a name is not one of the owner's connections.
         """
         if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
             raise ValueError("The connector list must be a list of connector names.")
-        oauth_urls: dict[str, str] = {}
+        account = self._account_connectors()
+        username = self.runtime.username
+        brokers: dict[str, tuple[str, Callable[[], str], Mapping[str, str]]] = {}
         for name in dict.fromkeys(names):
-            url = connected_server_url(self.runtime.username, name)
+            record = account.get(name)
+            if record is not None and not record.enabled:
+                logger.info("The connector %s is off, so the run gets no route to it.", name)
+                continue
+            if record is not None and record.status == STATUS_NEEDS_AUTH:
+                self._reauthentication_required(name)
+                continue
+            if settings.local_mode:
+                if record is None or record.status != STATUS_CONNECTED:
+                    raise McpOAuthError("mcp_connection.unknown_connector", 404, name=name)
+                engine = self.runtime.service.engine
+                brokers[name] = (
+                    hosted_link.mcp_proxy_url(record.id),
+                    lambda engine=engine: hosted_link.access_token(engine, username),
+                    record.tool_approvals,
+                )
+                continue
+            try:
+                url = connected_server_url(username, name)
+            except McpOAuthError as error:
+                if error.code != "mcp_connection.reauth_required":
+                    raise
+                self._reauthentication_required(name)
+                continue
             if url is None:
                 raise McpOAuthError("mcp_connection.unknown_connector", 404, name=name)
-            oauth_urls[name] = url
+            brokers[name] = (
+                url,
+                lambda name=name, url=url: access_token(username, name, url),
+                record.tool_approvals if record is not None else {},
+            )
         routes: dict[str, dict[str, str]] = {}
-        for name, url in oauth_urls.items():
+        for name, (url, token_source, approvals) in brokers.items():
             token = self._connector_tokens.get(name)
             if token is None:
                 token = secrets.token_urlsafe(32)
                 self._connectors[token] = McpToolsBroker(
                     url,
-                    token_source=lambda name=name, url=url: access_token(self.runtime.username, name, url),
+                    token_source=token_source,
                     allow_private=allow_private,
                     check_admission=self.runtime.check_admission,
-                    authorize_tool=authorize_tool,
+                    authorize_tool=self._approval_gate(name, approvals, authorize_tool),
                 )
                 self._connector_tokens[name] = token
             routes[name] = {"url": self.url, "token": token}
@@ -1386,6 +1595,7 @@ class ModelGateway:
         allow_private_tools: bool = False,
         authorize_tool: Callable[[str, str, dict[str, Any]], bool] | None = None,
         allow_batch: bool = True,
+        account_connectors: bool = False,
     ) -> dict[str, Any]:
         """Replace resolved provider credentials with fixed, metered model-role routes.
 
@@ -1395,6 +1605,8 @@ class ModelGateway:
             allow_private_tools: Explicit deployment opt-in for private MCP destinations.
             authorize_tool: Optional blocking approval gate for protected chat tools.
             allow_batch: Whether economy choices may route managed models through batches.
+            account_connectors: Add the account's enabled connectors to the
+                payload's connector list first, as for a repo run (SKY-1236).
 
         Returns:
             A copied payload carrying opaque role routes and no model provider keys.
@@ -1435,6 +1647,13 @@ class ModelGateway:
             )
             source["mcp_url"] = "https://scoped-tools.invalid/mcp"
             result["_skynet_tools_route"] = {"url": self.url, "token": self._tool_token}
+        listed = result.get(CONNECTORS_KEY) or []
+        if account_connectors and isinstance(listed, list):
+            # A malformed name stays in the list, so _connector_routes rejects it.
+            result[CONNECTORS_KEY] = [
+                *listed,
+                *(name for name in self.account_connector_names() if name not in listed),
+            ]
         if result.get(CONNECTORS_KEY):
             result[CONNECTOR_ROUTES_KEY] = self._connector_routes(
                 result[CONNECTORS_KEY],
