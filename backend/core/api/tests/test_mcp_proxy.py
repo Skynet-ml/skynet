@@ -30,7 +30,7 @@ from ..routers import mcp_proxy
 from ..routers.mcp_connections import create_mcp_connections_router, get_connectors_user
 from .conftest import TEST_USER
 from .test_desktop_link import _bearer, _code, _link, harness  # noqa: F401
-from .test_mcp_connections import _add, _connect
+from .test_mcp_connections import _add, _connect, _reconnect_in_flight
 
 APP_URL = "https://app.example"
 UNKNOWN_ID = "00000000-0000-0000-0000-000000000000"
@@ -266,6 +266,40 @@ def test_a_rejected_token_needs_reauthentication(api: TestClient, oauth_server: 
     view = get_connection(TEST_USER.username, connection_id)
     assert view is not None
     assert view.status == "needs_auth"
+
+
+def test_a_refused_old_token_keeps_a_reconnected_row(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    connections: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep the row connected when the server refuses the old token after a reconnect during the call."""
+    connection_id = _connect(api, oauth_server)
+    original = mcp_proxy.access_token_and_url
+
+    def reconnected(username: str, name: str) -> tuple[str, str]:
+        """Read the token, then reconnect before the call reaches the server.
+
+        Args:
+            username: The caller.
+            name: The connection name.
+
+        Returns:
+            The old token and its server URL.
+        """
+        answer = original(username, name)
+        _reconnect_in_flight(connections, connection_id, oauth_server)
+        return answer
+
+    monkeypatch.setattr(mcp_proxy, "access_token_and_url", reconnected)
+
+    answer = _call(api, connection_id, _rpc("tools/list"))
+
+    assert answer["error"]["data"] == _auth_data("reauthentication_required", connection_id)
+    view = get_connection(TEST_USER.username, connection_id)
+    assert view is not None
+    assert (view.status, view.last_error) == ("connected", None)
 
 
 def test_a_403_invalid_token_needs_reauthentication(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811

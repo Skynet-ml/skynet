@@ -1190,16 +1190,24 @@ def set_enabled(username: str, connection_id: str, enabled: bool) -> bool:
         return True
 
 
-def mark_needs_auth(username: str, connection_id: str) -> None:
+def mark_needs_auth(username: str, connection_id: str, refused_token: str) -> None:
     """Record that the server refused the stored token, so the user signs in again.
+
+    A reconnect or a refresh can store a new token while the refused call is in
+    flight. Only the refused token is bad, so the row changes only while it
+    still holds that token.
 
     Args:
         username: The caller.
         connection_id: Connection id.
+        refused_token: The access token that the server refused.
     """
     with Session(_db()) as session:
         row = _owned(session, username, connection_id)
-        if row is not None:
+        if row is None or row.credentials_encrypted is None:
+            return
+        stored = _decrypt(row.credentials_encrypted).get("access_token")
+        if stored is not None and hmac.compare_digest(stored, refused_token):
             _mark(session, row, STATUS_NEEDS_AUTH, "mcp_connection.reauth_required")
 
 

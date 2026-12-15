@@ -272,7 +272,7 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
     except McpEndpointAuthError as error:
         if error.insufficient_scope:
             return _auth_error(identity, view, OAUTH_UPGRADE_REQUIRED, str(error))
-        mark_needs_auth(user.username, connection_id)
+        mark_needs_auth(user.username, connection_id, token)
         return _auth_error(identity, view, REAUTHENTICATION_REQUIRED, str(error))
     except ValueError as error:
         # The broker's own refusals are fixed, token-free sentences. A subclass,

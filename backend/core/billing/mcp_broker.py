@@ -33,8 +33,10 @@ MAX_REQUEST_BYTES = 32 * 1024 * 1024
 DEFAULT_TIMEOUT_SECONDS = 30.0
 # Without a deadline (a run's tool call), the SDK still needs a finite wait for
 # each answer: an SSE stream that ends or stalls with no result sends the session
-# nothing, so it would wait forever. 120 s is the generalist agent's MCP call
-# limit, and it leaves room for a tool that streams progress for a while.
+# nothing, so it would wait forever. The SDK wraps the whole wait for one answer
+# in ``anyio.fail_after`` and progress does not reset it, so a run tool call
+# fails after 120 s in total, progress or not. 120 s is on purpose: it is
+# ``MCP_CALL_TIMEOUT_SECONDS``, the generalist agent's MCP call limit.
 RESPONSE_TIMEOUT_SECONDS = 120.0
 # The session DELETE runs after the deadline, so it gets its own short cap.
 _END_SESSION_SECONDS = 2.0
@@ -220,9 +222,9 @@ class McpToolsBroker:
             deadline_seconds: Optional total deadline for one ``dispatch``, over
                 all its upstream sessions (a ``tools/call`` can first list the
                 roster), and the wait for each MCP answer. ``None`` keeps no
-                total deadline, so a long run tool call that streams progress
-                still completes; each answer then waits at most
-                ``RESPONSE_TIMEOUT_SECONDS``.
+                dispatch deadline, but each answer then waits at most
+                ``RESPONSE_TIMEOUT_SECONDS`` (120 s) in total, so a run tool
+                call fails after 120 s even when it streams progress.
         """
         self.url = url
         self.address = _pinned_address(url, allow_private)

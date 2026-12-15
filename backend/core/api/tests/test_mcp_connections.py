@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from core.billing import mcp_broker
+from core.billing import mcp_broker, mcp_oauth_client
 from core.billing.mcp_server_presets import PRESETS
 from core.billing.tests.test_mcp_oauth_client import (  # noqa: F401
     OAuthServerState,
@@ -188,6 +188,24 @@ def _connect(api: TestClient, server: OAuthServerState) -> str:
         The connection id.
     """
     return _sign_in(api, _add(api, server)["authorize_url"])
+
+
+def _reconnect_in_flight(engine: Any, connection_id: str, server: OAuthServerState) -> None:
+    """Store a new access token and make the server refuse the old one, as a reconnect mid-call does.
+
+    Args:
+        engine: The test database engine.
+        connection_id: Connection to change.
+        server: The running test server.
+    """
+    with Session(engine) as session:
+        row = session.query(McpServerConnectionModel).filter_by(id=connection_id).one()
+        credentials = mcp_oauth_client._decrypt(row.credentials_encrypted or "")
+        server.access.clear()
+        credentials["access_token"] = "at-reconnected"
+        server.access.add("at-reconnected")
+        row.credentials_encrypted = mcp_oauth_client._encrypt(credentials)
+        session.commit()
 
 
 def test_add_callback_list_and_delete(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
@@ -613,7 +631,7 @@ def test_tools_needs_auth_when_the_token_is_not_usable(
 
 @pytest.mark.parametrize(
     "failure",
-    [(500, ""), (403, 'Bearer error="insufficient_scope"')],
+    [(500, ""), (403, 'Bearer error="insufficient_scope"'), (401, 'Bearer error="insufficient_scope"'), (403, "")],
 )
 def test_tools_reports_a_disabled_connection_and_a_server_failure(
     api: TestClient,
@@ -653,6 +671,39 @@ def test_tools_needs_auth_when_the_server_refuses_the_token(
     assert (item["status"], item["last_error"]) == ("needs_auth", "mcp_connection.reauth_required")
     again = api.get(f"/mcp/connections/{connection_id}/tools")
     assert (again.status_code, again.json()["code"]) == (409, "mcp_connection.needs_auth")
+
+
+def test_tools_keeps_a_row_that_reconnected_during_the_call(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    connections: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep the row connected when the server refuses an old token after a reconnect stored a new one."""
+    connection_id = _connect(api, oauth_server)
+    original = mcp_oauth_client.access_token_and_url
+
+    def reconnected(username: str, name: str) -> tuple[str, str]:
+        """Read the token, then reconnect before the call reaches the server.
+
+        Args:
+            username: The caller.
+            name: The connection name.
+
+        Returns:
+            The old token and its server URL.
+        """
+        answer = original(username, name)
+        _reconnect_in_flight(connections, connection_id, oauth_server)
+        return answer
+
+    monkeypatch.setattr("core.api.routers.mcp_connections.access_token_and_url", reconnected)
+
+    refused = api.get(f"/mcp/connections/{connection_id}/tools")
+
+    assert (refused.status_code, refused.json()["code"]) == (409, "mcp_connection.needs_auth")
+    [item] = api.get("/mcp/connections").json()["connections"]
+    assert (item["status"], item["last_error"]) == ("connected", None)
 
 
 @pytest.mark.parametrize(
