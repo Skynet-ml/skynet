@@ -30,6 +30,11 @@ ALLOWED_METHODS = frozenset({"initialize", "notifications/initialized", "tools/l
 # proxy (SKY-1233) applies it too, so both entry points accept the same bodies.
 MAX_REQUEST_BYTES = 32 * 1024 * 1024
 DEFAULT_TIMEOUT_SECONDS = 30.0
+# Without a deadline (a run's tool call), the SDK still needs a finite wait for
+# each answer: an SSE stream that ends or stalls with no result sends the session
+# nothing, so it would wait forever. 120 s is the generalist agent's MCP call
+# limit, and it leaves room for a tool that streams progress for a while.
+RESPONSE_TIMEOUT_SECONDS = 120.0
 # The session DELETE runs after the deadline, so it gets its own short cap.
 _END_SESSION_SECONDS = 2.0
 
@@ -212,9 +217,10 @@ class McpToolsBroker:
                 broker asks it before each request, so a refreshed token takes effect at
                 once, and adds it as a bearer header that the guest never sees.
             deadline_seconds: Optional total deadline for one upstream session
-                (connect, initialize and the request), and the MCP read timeout.
-                ``None`` keeps no total deadline, so a long run tool call that
-                streams progress still completes.
+                (connect, initialize and the request), and the wait for each
+                MCP answer. ``None`` keeps no total deadline, so a long run tool
+                call that streams progress still completes; each answer then
+                waits at most ``RESPONSE_TIMEOUT_SECONDS``.
         """
         self.url = url
         self.address = _pinned_address(url, allow_private)
@@ -295,7 +301,7 @@ class McpToolsBroker:
         # outside it, so the broker sends it itself, under its own short cap,
         # and only after a success.
         deadline = self.deadline_seconds
-        read_timeout = timedelta(seconds=deadline) if deadline is not None else None
+        read_timeout = timedelta(seconds=deadline if deadline is not None else RESPONSE_TIMEOUT_SECONDS)
         async with client:
             async with (
                 asyncio.timeout(deadline),

@@ -27,7 +27,7 @@ from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, StringConstraints
 
-from ...billing.mcp_broker import McpToolsBroker
+from ...billing.mcp_broker import DEFAULT_TIMEOUT_SECONDS, McpToolsBroker
 from ...billing.mcp_oauth_client import (
     CLIENT_MAC,
     CLIENT_WEB,
@@ -552,6 +552,7 @@ def create_mcp_connections_router() -> APIRouter:
                 check_admission=lambda: None,
                 allow_private=settings.discover_allow_private,
                 token_source=lambda: token,
+                deadline_seconds=DEFAULT_TIMEOUT_SECONDS,
             )
             answer = broker.dispatch({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         except ValueError as error:

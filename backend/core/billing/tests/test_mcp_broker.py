@@ -422,3 +422,42 @@ def test_a_finished_session_ends_with_a_capped_delete(monkeypatch: pytest.Monkey
     assert time.monotonic() - started < 1.5
     assert listing["result"]["tools"] == []
     assert seen[-1] == "DELETE s-1"
+
+
+def test_a_stream_without_a_result_ends_on_the_run_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """End a run tool call whose SSE answer never brings a result, with no total deadline."""
+
+    async def silent() -> Any:
+        """Send one SSE comment, then nothing for far longer than the answer wait."""
+        yield b": ping\n\n"
+        await asyncio.sleep(30)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """Answer the handshake, and give tools/list an SSE stream with no result."""
+        body = json.loads(request.content)
+        if body["method"] == "notifications/initialized":
+            return httpx.Response(202)
+        if body["method"] == "tools/list":
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=silent())
+        result = {
+            "protocolVersion": types.LATEST_PROTOCOL_VERSION,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "silent", "version": "1"},
+        }
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
+
+    monkeypatch.setattr(
+        mcp_broker.socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 443))],
+    )
+    monkeypatch.setattr(mcp_broker.httpx, "AsyncHTTPTransport", lambda **_kwargs: httpx.MockTransport(respond))
+    monkeypatch.setattr(mcp_broker, "RESPONSE_TIMEOUT_SECONDS", 0.3)
+    broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None)
+
+    started = time.monotonic()
+    with pytest.raises(ValueError, match="could not complete the tool request"):
+        broker.dispatch(_rpc("tools/list"))
+
+    assert broker.deadline_seconds is None
+    assert time.monotonic() - started < 3

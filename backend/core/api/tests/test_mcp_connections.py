@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from core.billing import mcp_broker
 from core.billing.mcp_server_presets import PRESETS
 from core.billing.tests.test_mcp_oauth_client import (  # noqa: F401
     OAuthServerState,
@@ -570,6 +571,27 @@ def test_tools_sends_the_token_to_the_server_that_issued_it(
 
     assert answer.status_code == 200
     assert "tools/list" in oauth_server.mcp_methods
+
+
+def test_tools_bounds_the_server_with_the_shared_deadline(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Give the Settings tools list the same total deadline as the hosted proxy."""
+    connection_id = _connect(api, oauth_server)
+    deadlines: list[float | None] = []
+    original = mcp_broker.McpToolsBroker.__init__
+
+    def spy(self: mcp_broker.McpToolsBroker, *args: Any, **kwargs: Any) -> None:
+        """Record the deadline of each broker that the route builds."""
+        original(self, *args, **kwargs)
+        deadlines.append(self.deadline_seconds)
+
+    monkeypatch.setattr(mcp_broker.McpToolsBroker, "__init__", spy)
+
+    assert api.get(f"/mcp/connections/{connection_id}/tools").status_code == 200
+    assert deadlines == [mcp_broker.DEFAULT_TIMEOUT_SECONDS]
 
 
 def test_tools_needs_auth_when_the_token_is_not_usable(
