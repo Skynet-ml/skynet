@@ -98,7 +98,7 @@ def _approve(authorize_url: str) -> dict[str, str]:
 
 
 def _web_query(answer: Any) -> dict[str, str]:
-    """Read the web app query from a callback redirect.
+    """Read the web app query from a callback redirect, and check that only a success has a fragment.
 
     Args:
         answer: The callback answer.
@@ -109,8 +109,22 @@ def _web_query(answer: Any) -> dict[str, str]:
     assert answer.status_code == 303
     location = answer.headers["location"]
     assert location.startswith(f"{APP_URL}/?")
-    assert not urlsplit(location).fragment
-    return {key: values[0] for key, values in parse_qs(urlsplit(location).query).items()}
+    query = {key: values[0] for key, values in parse_qs(urlsplit(location).query).items()}
+    fragment = parse_qs(urlsplit(location).fragment)
+    assert set(fragment) == ({"handle"} if query.get("mcp") == "authorized" else set())
+    return query
+
+
+def _web_handle(answer: Any) -> str:
+    """Read the completion handle from the fragment of a web callback redirect.
+
+    Args:
+        answer: The callback answer.
+
+    Returns:
+        The handle.
+    """
+    return parse_qs(urlsplit(answer.headers["location"]).fragment)["handle"][0]
 
 
 def _mac_query(answer: Any) -> dict[str, str]:
@@ -145,6 +159,23 @@ def _add(api: TestClient, server: OAuthServerState, **body: Any) -> dict[str, An
     return answer.json()
 
 
+def _sign_in(api: TestClient, authorize_url: str) -> str:
+    """Approve a sign-in, follow the web callback and finish it with the handle.
+
+    Args:
+        api: The client of the connection's owner.
+        authorize_url: The URL the add or reconnect route returned.
+
+    Returns:
+        The connection id.
+    """
+    callback = api.get("/mcp/connections/callback", params=_approve(authorize_url))
+    connection_id = _web_query(callback)["connection"]
+    finished = api.post(f"/mcp/connections/{connection_id}/finish", json={"handle": _web_handle(callback)})
+    assert (finished.status_code, finished.json()["status"]) == (200, "connected"), finished.text
+    return connection_id
+
+
 def _connect(api: TestClient, server: OAuthServerState) -> str:
     """Add and sign in the ``tracker`` connection through the web flow.
 
@@ -155,22 +186,24 @@ def _connect(api: TestClient, server: OAuthServerState) -> str:
     Returns:
         The connection id.
     """
-    added = _add(api, server)
-    assert _web_query(api.get("/mcp/connections/callback", params=_approve(added["authorize_url"])))["mcp"] == (
-        "connected"
-    )
-    return added["connection"]["id"]
+    return _sign_in(api, _add(api, server)["authorize_url"])
 
 
 def test_add_callback_list_and_delete(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
-    """Add a custom URL, finish on the callback, list without tokens, then delete by id."""
+    """Add a custom URL, finish with the callback handle, list without tokens, then delete by id."""
     added = _add(api, oauth_server)
     connection = added["connection"]
     assert (connection["name"], connection["status"], connection["title"]) == ("tracker", "pending", "tracker")
+    params = _approve(added["authorize_url"])
 
-    callback = api.get("/mcp/connections/callback", params=_approve(added["authorize_url"]))
+    callback = api.get("/mcp/connections/callback", params=params)
 
-    assert _web_query(callback) == {"settings": "connectors", "mcp": "connected", "connection": connection["id"]}
+    assert _web_query(callback) == {"settings": "connectors", "mcp": "authorized", "connection": connection["id"]}
+    assert params["code"] not in callback.headers["location"]
+    assert oauth_server.token_forms == []
+    assert api.get("/mcp/connections").json()["connections"][0]["status"] == "pending"
+    finished = api.post(f"/mcp/connections/{connection['id']}/finish", json={"handle": _web_handle(callback)})
+    assert (finished.status_code, finished.json()["status"]) == (200, "connected")
     assert len(oauth_server.token_forms) == 1
     [item] = api.get("/mcp/connections").json()["connections"]
     assert set(item) == {"id", "name", "title", "server_url", "status", "enabled", "last_error", "tool_approvals"}
@@ -204,7 +237,7 @@ def test_directory_marks_connected_presets(
     }
     assert pending["tracker"] is False
 
-    api.get("/mcp/connections/callback", params=_approve(added.json()["authorize_url"]))
+    _sign_in(api, added.json()["authorize_url"])
     after = {preset["name"]: preset["connected"] for preset in api.get("/mcp/connections/directory").json()["presets"]}
     assert after == {name: name == "tracker" for name in PRESETS}
 
@@ -220,7 +253,7 @@ def test_add_passes_the_preset_and_title(
     assert first["title"] == "Tracker"
 
     again = api.post("/mcp/connections", json={"preset": "tracker", "title": "Work"}).json()
-    api.get("/mcp/connections/callback", params=_approve(again["authorize_url"]))
+    _sign_in(api, again["authorize_url"])
 
     [item] = api.get("/mcp/connections").json()["connections"]
     assert (item["id"], item["title"], item["status"]) == (first["id"], "Work", "connected")
@@ -273,35 +306,85 @@ def test_add_refuses_an_unknown_client_and_a_server_that_needs_registration(
     assert "register first" in refused.json()["detail"]
 
 
-def test_mac_callback_carries_only_status_and_connection(
+def test_mac_callback_carries_only_status_connection_and_handle(
     api: TestClient,
     oauth_server: OAuthServerState,  # noqa: F811
 ) -> None:
-    """Send the Mac app its status and connection id, never the code, the state or a token."""
+    """Send the Mac app its status, connection id and handle, never the code, the state or a token."""
     added = _add(api, oauth_server, client="mac")
     params = _approve(added["authorize_url"])
 
     callback = api.get("/mcp/connections/callback", params=params)
 
-    assert _mac_query(callback) == {"status": "connected", "connection": added["connection"]["id"]}
+    query = _mac_query(callback)
+    assert set(query) == {"status", "connection", "handle"}
+    assert (query["status"], query["connection"]) == ("authorized", added["connection"]["id"])
     location = callback.headers["location"]
     assert params["code"] not in location
     assert params["state"] not in location
+    assert oauth_server.token_forms == []
+    finished = api.post(f"/mcp/connections/{query['connection']}/finish", json={"handle": query["handle"]})
+    assert (finished.status_code, finished.json()["status"]) == (200, "connected")
     for token in oauth_server.access | oauth_server.refresh:
         assert token not in location
+        assert token not in finished.text
     reused = api.get("/mcp/connections/callback", params=params)
     assert _mac_query(reused) == {"status": "failed", "error": "mcp_connection.state_invalid"}
     assert len(oauth_server.token_forms) == 1
 
 
 def test_callback_state_works_once(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
-    """Refuse a reused state with a failed redirect and no second token request."""
+    """Refuse a reused state with a failed redirect and no handle."""
     params = _approve(_add(api, oauth_server)["authorize_url"])
-    assert _web_query(api.get("/mcp/connections/callback", params=params))["mcp"] == "connected"
+    assert _web_query(api.get("/mcp/connections/callback", params=params))["mcp"] == "authorized"
 
     reused = api.get("/mcp/connections/callback", params=params)
 
     assert _web_query(reused) == {"settings": "connectors", "mcp": "failed", "error": "mcp_connection.state_invalid"}
+    assert oauth_server.token_forms == []
+
+
+def test_finish_works_only_for_the_owner(
+    api: TestClient,
+    bob: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+) -> None:
+    """Answer 404 to another user's finish with a valid handle, with no token request (account-link CSRF)."""
+    callback = api.get("/mcp/connections/callback", params=_approve(_add(api, oauth_server)["authorize_url"]))
+    connection_id, handle = _web_query(callback)["connection"], _web_handle(callback)
+
+    stolen = bob.post(f"/mcp/connections/{connection_id}/finish", json={"handle": handle})
+
+    assert (stolen.status_code, stolen.json()["code"]) == (404, "mcp_connection.not_found")
+    assert oauth_server.token_forms == []
+    assert bob.get("/mcp/connections").json() == {"connections": []}
+    owned = api.post(f"/mcp/connections/{connection_id}/finish", json={"handle": handle})
+    assert (owned.status_code, owned.json()["status"]) == (200, "connected")
+
+
+def test_finish_refuses_a_reused_wrong_or_expired_handle(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    connections: Any,  # noqa: F811
+) -> None:
+    """Answer 400 for a used, wrong or old handle and 422 for an empty one, with one token request in all."""
+    callback = api.get("/mcp/connections/callback", params=_approve(_add(api, oauth_server)["authorize_url"]))
+    connection_id, handle = _web_query(callback)["connection"], _web_handle(callback)
+    path = f"/mcp/connections/{connection_id}/finish"
+    assert api.post(path, json={"handle": ""}).status_code == 422
+    wrong = api.post(path, json={"handle": "not-the-handle"})
+    assert (wrong.status_code, wrong.json()["code"]) == (400, "mcp_connection.state_invalid")
+    assert api.post(path, json={"handle": handle}).status_code == 200
+    reused = api.post(path, json={"handle": handle})
+    assert (reused.status_code, reused.json()["code"]) == (400, "mcp_connection.state_invalid")
+
+    callback = api.get("/mcp/connections/callback", params=_approve(_add(api, oauth_server)["authorize_url"]))
+    with Session(connections) as session:
+        row = session.query(McpServerConnectionModel).filter_by(name="tracker").one()
+        row.pending_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        session.commit()
+    late = api.post(path, json={"handle": _web_handle(callback)})
+    assert (late.status_code, late.json()["code"]) == (400, "mcp_connection.state_expired")
     assert len(oauth_server.token_forms) == 1
 
 
@@ -370,7 +453,8 @@ def test_callback_needs_the_issuer_when_the_server_promises_it(
 
     params = _approve(_add(api, oauth_server)["authorize_url"])
     passed = api.get("/mcp/connections/callback", params={**params, "iss": oauth_server.base})
-    assert _web_query(passed)["mcp"] == "connected"
+    assert _web_query(passed)["mcp"] == "authorized"
+    assert oauth_server.token_forms == []
 
 
 def test_reconnect_returns_a_fresh_sign_in(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
@@ -381,8 +465,10 @@ def test_reconnect_returns_a_fresh_sign_in(api: TestClient, oauth_server: OAuthS
 
     assert answer.status_code == 200
     assert answer.json()["connection"]["id"] == connection_id
-    callback = api.get("/mcp/connections/callback", params=_approve(answer.json()["authorize_url"]))
-    assert _mac_query(callback) == {"status": "connected", "connection": connection_id}
+    callback = _mac_query(api.get("/mcp/connections/callback", params=_approve(answer.json()["authorize_url"])))
+    assert (callback["status"], callback["connection"]) == ("authorized", connection_id)
+    finished = api.post(f"/mcp/connections/{connection_id}/finish", json={"handle": callback["handle"]})
+    assert finished.json()["status"] == "connected"
     bad = api.post(f"/mcp/connections/{connection_id}/reconnect", json={"client": "ios"})
     assert bad.status_code == 422
 
@@ -460,6 +546,7 @@ def test_tools_reports_a_disabled_connection_and_a_server_failure(
     ("method", "path", "body"),
     [
         ("post", "/mcp/connections/{id}/reconnect", {}),
+        ("post", "/mcp/connections/{id}/finish", {"handle": "any"}),
         ("patch", "/mcp/connections/{id}", {"enabled": False}),
         ("get", "/mcp/connections/{id}/tools", None),
         ("delete", "/mcp/connections/{id}", None),

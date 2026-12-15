@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import re
 import secrets
@@ -728,12 +729,45 @@ def callback_client(state: str) -> str:
     return CLIENT_MAC if state.startswith(f"{CLIENT_MAC}.") else CLIENT_WEB
 
 
-def finish_connection(state: str, code: str, iss: str | None = None) -> str:
-    """Trade the callback code for tokens and store them encrypted.
+def _handle_hash(handle: str) -> str:
+    """Hash a completion handle for storage, apart from the state hashes.
+
+    The prefix keeps a handle from ever matching a state in the same column.
+
+    Args:
+        handle: The random completion handle sent to the app.
+
+    Returns:
+        The sha256 hex digest.
+    """
+    return _state_hash(f"handle.{handle}")
+
+
+def _take_pending(row: McpServerConnectionModel) -> tuple[dict[str, Any], bool]:
+    """Read and clear the pending sign-in of a locked row, so its secret works once.
+
+    Args:
+        row: The connection row, locked by the caller.
+
+    Returns:
+        The decrypted pending payload and whether it expired.
+    """
+    pending = _decrypt(row.pending_encrypted or "")
+    expired = (_aware(row.pending_expires_at) or datetime.min.replace(tzinfo=UTC)) < datetime.now(UTC)
+    row.pending_state_hash = None
+    row.pending_encrypted = None
+    row.pending_expires_at = None
+    return pending, expired
+
+
+def authorize_connection(state: str, code: str, iss: str | None = None) -> tuple[str, str]:
+    """Check the callback and keep its code until the signed-in owner finishes the sign-in.
 
     The callback has no Skynet session (the Mac's system browser has none),
-    so the state alone names the connection. Each state works once and only
-    for ten minutes.
+    so it must not trade the code: a sign-in URL that another account started
+    would attach this user's MCP account to that account. It swaps the state
+    for a one-time completion handle, and only the owner can redeem the
+    handle with :func:`finish_connection`.
 
     Args:
         state: The ``state`` value from the callback.
@@ -741,13 +775,12 @@ def finish_connection(state: str, code: str, iss: str | None = None) -> str:
         iss: The RFC 9207 ``iss`` value from the callback, if the server sent one.
 
     Returns:
-        The connection id.
+        The connection id and the completion handle.
 
     Raises:
         McpOAuthError: ``state_invalid`` for an unknown or used state, ``state_expired`` for an old one;
             ``issuer_mismatch`` when ``iss`` names another server; ``issuer_missing``
-            when the server promised ``iss`` and sent none;
-            ``exchange_failed`` when the token endpoint refuses the code.
+            when the server promised ``iss`` and sent none.
     """
     if not state or not code:
         raise McpOAuthError("mcp_connection.state_invalid", 400)
@@ -760,23 +793,67 @@ def finish_connection(state: str, code: str, iss: str | None = None) -> str:
         )
         if row is None or row.pending_encrypted is None:
             raise McpOAuthError("mcp_connection.state_invalid", 400)
-        pending = _decrypt(row.pending_encrypted)
-        expired = (_aware(row.pending_expires_at) or datetime.min.replace(tzinfo=UTC)) < datetime.now(UTC)
-        row.pending_state_hash = None
-        row.pending_encrypted = None
-        row.pending_expires_at = None
+        pending, expired = _take_pending(row)
+        session.commit()
+        if expired or "code" in pending:
+            raise McpOAuthError("mcp_connection.state_expired" if expired else "mcp_connection.state_invalid", 400)
+        # RFC 9207 stops a mix-up attack: a code from another authorization server
+        # must never reach this server's token endpoint. The stored issuer went
+        # through pydantic, which adds a slash to a root URL, so a plain == fails.
+        # A pending record from before SKY-1231 has no iss_supported flag.
+        if iss is None and pending.get("iss_supported"):
+            raise McpOAuthError("mcp_connection.issuer_missing", 502)
+        if iss is not None and not issuers_match(iss, pending["issuer"]):
+            raise McpOAuthError("mcp_connection.issuer_mismatch", 502)
+        handle = secrets.token_urlsafe(32)
+        row.pending_state_hash = _handle_hash(handle)
+        row.pending_encrypted = _encrypt({**pending, "code": code})
+        row.pending_expires_at = datetime.now(UTC) + _STATE_TTL
+        session.commit()
+        return row.id, handle
+
+
+def finish_connection(username: str, connection_id: str, handle: str) -> str:
+    """Trade the kept code for tokens and store them encrypted, for the owner only.
+
+    Each handle works once and only for ten minutes. A handle of another
+    user's connection fails like an unknown connection, before any token request.
+
+    Args:
+        username: The signed-in caller.
+        connection_id: Connection id from the callback redirect.
+        handle: The completion handle from the callback redirect.
+
+    Returns:
+        The connection id.
+
+    Raises:
+        McpOAuthError: ``not_found`` (404) for an unknown or foreign connection;
+            ``state_invalid`` for a wrong or used handle, ``state_expired`` for an old one;
+            ``exchange_failed`` when the token endpoint refuses the code.
+    """
+    with Session(_db()) as session:
+        row = (
+            session.query(McpServerConnectionModel)
+            .filter(McpServerConnectionModel.id == connection_id, McpServerConnectionModel.username == username)
+            .with_for_update()
+            .first()
+        )
+        if row is None:
+            raise McpOAuthError("mcp_connection.not_found", 404)
+        if (
+            not handle
+            or row.pending_encrypted is None
+            or not hmac.compare_digest(row.pending_state_hash or "", _handle_hash(handle))
+        ):
+            raise McpOAuthError("mcp_connection.state_invalid", 400)
+        pending, expired = _take_pending(row)
         session.commit()
         if expired:
             raise McpOAuthError("mcp_connection.state_expired", 400)
-        connection_id = row.id
-    # RFC 9207 stops a mix-up attack: a code from another authorization server
-    # must never reach this server's token endpoint. The stored issuer went
-    # through pydantic, which adds a slash to a root URL, so a plain == fails.
-    # A pending record from before SKY-1231 has no iss_supported flag.
-    if iss is None and pending.get("iss_supported"):
-        raise McpOAuthError("mcp_connection.issuer_missing", 502)
-    if iss is not None and not issuers_match(iss, pending["issuer"]):
-        raise McpOAuthError("mcp_connection.issuer_mismatch", 502)
+    code = pending.pop("code", None)
+    if code is None:
+        raise McpOAuthError("mcp_connection.state_invalid", 400)
     credentials = {key: pending[key] for key in pending if key != "code_verifier"}
     response = _token_request(
         credentials,

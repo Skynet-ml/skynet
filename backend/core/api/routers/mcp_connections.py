@@ -2,10 +2,13 @@
 
 ``POST /mcp/connections`` adds a connection from a preset or an HTTPS URL and
 returns the server's sign-in URL. The browser comes back to ``GET
-/mcp/connections/callback``, which trades the code for tokens on the server,
-matched by the state of the pending sign-in, and then sends the browser back
-to the web app or to the Mac app (SKY-1232). The Mac redirect never carries a
-code or a token. A run payload names the connection in ``env_connectors``,
+/mcp/connections/callback``, which has no Skynet session. It checks the state
+and the issuer, keeps the code on the server and sends the browser back to the
+web app or to the Mac app with a one-time completion handle (SKY-1232). The
+signed-in owner then posts the handle to ``POST
+/mcp/connections/{id}/finish``, which trades the code for tokens. So a sign-in
+URL that another account started cannot attach the user's MCP account to that
+account. No redirect carries a code or a token. A run payload names the connection in ``env_connectors``,
 and the broker on the parent adds the token to each tool call, so the token
 never reaches the box.
 
@@ -33,6 +36,7 @@ from ...billing.mcp_oauth_client import (
     ConnectionView,
     McpOAuthError,
     access_token,
+    authorize_connection,
     callback_client,
     disconnect,
     finish_connection,
@@ -50,6 +54,7 @@ from ..errors import DomainError
 from ..token_hashing import DESKTOP_TOKEN_PREFIX
 
 _MAC_CALLBACK_URL = "skynet://connectors/callback"
+_AUTHORIZED = "authorized"
 # These failures mean the user must sign in again before the server answers.
 _NEEDS_AUTH_CODES = frozenset(
     {"mcp_connection.not_connected", "mcp_connection.reauth_required", "mcp_connection.vault_key_changed"}
@@ -108,6 +113,11 @@ class McpConnectionReconnectRequest(BaseModel):
 class McpConnectionStartResponse(BaseModel):
     connection: McpConnectionResponse
     authorize_url: str
+
+
+# The one-time completion handle from the callback redirect.
+class McpConnectionFinishRequest(BaseModel):
+    handle: str = Field(min_length=1, max_length=128)
 
 
 # Turn a connection on or off, or set the approval mode of some tools.
@@ -257,16 +267,19 @@ def _callback_redirect(client: str, status: str, **params: str) -> RedirectRespo
 
     Args:
         client: ``web`` or ``mac``.
-        status: ``connected`` or ``failed``.
-        **params: ``connection`` with the id, or ``error`` with an i18n key.
+        status: ``authorized`` or ``failed``.
+        **params: ``connection`` and ``handle``, or ``error`` with an i18n key.
 
     Returns:
         A 303 redirect to the web app's connectors settings or to the Mac app.
     """
     if client == CLIENT_MAC:
         return RedirectResponse(f"{_MAC_CALLBACK_URL}?{urlencode({'status': status, **params})}", status_code=303)
+    # The handle goes in the fragment, which the browser sends to no server and no log.
+    handle = params.pop("handle", None)
     query = urlencode({"settings": "connectors", "mcp": status, **params})
-    return RedirectResponse(f"{settings.app_public_url.rstrip('/')}/?{query}", status_code=303)
+    fragment = f"#{urlencode({'handle': handle})}" if handle else ""
+    return RedirectResponse(f"{settings.app_public_url.rstrip('/')}/?{query}{fragment}", status_code=303)
 
 
 def create_mcp_connections_router() -> APIRouter:
@@ -383,10 +396,10 @@ def create_mcp_connections_router() -> APIRouter:
         iss: str | None = None,
         error: str | None = None,
     ) -> RedirectResponse:
-        """Finish the sign-in on the server and send the browser back to its app.
+        """Check the sign-in, keep its code and send the browser back to its app with a handle.
 
-        The callback has no Skynet session, so the hashed state of the pending
-        sign-in names the connection. The state works once.
+        The callback has no Skynet session, so it does not trade the code: the
+        owner does that with the handle at the finish route. The state works once.
 
         Args:
             code: Authorization code.
@@ -395,17 +408,45 @@ def create_mcp_connections_router() -> APIRouter:
             error: The server's error code when the user declined.
 
         Returns:
-            A redirect with ``connected`` and the connection id, or with
-            ``failed`` and an error key.
+            A redirect with ``authorized``, the connection id and the handle,
+            or with ``failed`` and an error key.
         """
         client = callback_client(state or "")
         if error or not code or not state:
             return _callback_redirect(client, STATUS_FAILED, error="mcp_connection.declined")
         try:
-            connection_id = finish_connection(state, code, iss)
+            connection_id, handle = authorize_connection(state, code, iss)
         except McpOAuthError as failure:
             return _callback_redirect(client, STATUS_FAILED, error=failure.code)
-        return _callback_redirect(client, STATUS_CONNECTED, connection=connection_id)
+        return _callback_redirect(client, _AUTHORIZED, connection=connection_id, handle=handle)
+
+    @router.post(
+        "/mcp/connections/{connection_id}/finish",
+        response_model=McpConnectionResponse,
+        summary="Finish an MCP server sign-in with the handle from the callback",
+    )
+    def finish_mcp_connection(
+        connection_id: str, body: McpConnectionFinishRequest, user: UserDep
+    ) -> McpConnectionResponse:
+        """Trade the kept code for tokens when the caller owns the connection.
+
+        Args:
+            connection_id: Connection id from the callback redirect.
+            body: The completion handle from the callback redirect.
+            user: The caller.
+
+        Returns:
+            The connected connection.
+
+        Raises:
+            DomainError: 404 for an unknown or foreign connection; 400 for a
+                wrong, used or old handle; 502 when the token endpoint refuses the code.
+        """
+        try:
+            finish_connection(user.username, connection_id, body.handle)
+        except McpOAuthError as failure:
+            raise _http_error(failure) from failure
+        return _response(_owned(user, connection_id))
 
     @router.patch(
         "/mcp/connections/{connection_id}",
