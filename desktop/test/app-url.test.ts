@@ -47,26 +47,46 @@ describe("parseLinkCallback", () => {
 describe("parseConnectorsCallback", () => {
   const id = "00000000-0000-4000-8000-000000000000";
 
-  it("reads a connected result", () => {
-    expect(parseConnectorsCallback(`${CONNECTORS_CALLBACK}?status=connected&connection=${id}`)).toEqual({
+  const handle = "Zk3_q-9xV0aB1cD2eF3gH4iJ5kL6mN7oP8qR9sT0uVw";
+
+  it("reads an authorized result with its connection and handle", () => {
+    expect(parseConnectorsCallback(`${CONNECTORS_CALLBACK}?status=authorized&connection=${id}&handle=${handle}`)).toEqual({
       kind: "connectors-callback",
-      status: "connected",
+      status: "authorized",
       connection: id,
+      handle,
       error: null,
     });
   });
 
-  it("reads a failed result, with or without a connection", () => {
-    expect(parseConnectorsCallback(`${CONNECTORS_CALLBACK}?status=failed&error=access_denied`)).toEqual({
+  it("refuses an authorized result without a valid connection or handle", () => {
+    for (const query of [
+      `status=authorized&connection=${id}`,
+      `status=authorized&handle=${handle}`,
+      `status=authorized&connection=${id}&handle=`,
+      `status=authorized&connection=${id}&handle=${"x".repeat(129)}`,
+      `status=authorized&connection=${id}&handle=a%2Fb`,
+      `status=authorized&connection=${id}&handle=a%20b`,
+    ]) {
+      expect(parseConnectorsCallback(`${CONNECTORS_CALLBACK}?${query}`), query).toBeNull();
+    }
+  });
+
+  it("reads a failed result, with or without a connection, and never a handle", () => {
+    expect(parseConnectorsCallback(`${CONNECTORS_CALLBACK}?status=failed&error=mcp_connection.declined`)).toEqual({
       kind: "connectors-callback",
       status: "failed",
       connection: null,
-      error: "access_denied",
+      handle: null,
+      error: "mcp_connection.declined",
     });
-    expect(parseConnectorsCallback(`${CONNECTORS_CALLBACK}?status=failed&connection=${id}&error=token.exchange_failed`)).toEqual({
+    expect(
+      parseConnectorsCallback(`${CONNECTORS_CALLBACK}?status=failed&connection=${id}&error=token.exchange_failed&handle=${handle}`),
+    ).toEqual({
       kind: "connectors-callback",
       status: "failed",
       connection: id,
+      handle: null,
       error: "token.exchange_failed",
     });
   });
@@ -81,26 +101,27 @@ describe("parseConnectorsCallback", () => {
   it("refuses a missing or unknown status", () => {
     expect(parseConnectorsCallback(`${CONNECTORS_CALLBACK}?connection=${id}`)).toBeNull();
     expect(parseConnectorsCallback(`${CONNECTORS_CALLBACK}?status=ok&connection=${id}`)).toBeNull();
-    expect(parseConnectorsCallback(`${CONNECTORS_CALLBACK}?status=CONNECTED`)).toBeNull();
+    expect(parseConnectorsCallback(`${CONNECTORS_CALLBACK}?status=connected&connection=${id}`)).toBeNull();
+    expect(parseConnectorsCallback(`${CONNECTORS_CALLBACK}?status=AUTHORIZED&connection=${id}&handle=h`)).toBeNull();
   });
 
   it("refuses a connection that is not a UUID", () => {
     for (const connection of ["1", "abc", `${id}x`, ` ${id}`, "", "../runs"]) {
-      const url = `${CONNECTORS_CALLBACK}?${new URLSearchParams({ status: "connected", connection })}`;
+      const url = `${CONNECTORS_CALLBACK}?${new URLSearchParams({ status: "authorized", connection, handle: "h" })}`;
       expect(parseConnectorsCallback(url), connection).toBeNull();
     }
   });
 
   it("refuses every other host, path and scheme", () => {
     for (const url of [
-      "skynet://connectors/callback/?status=connected",
-      "skynet://connectors/other?status=connected",
-      "skynet://connector/callback?status=connected",
-      "skynet://link/callback?status=connected",
-      "skynet://evil@connectors/callback?status=connected",
-      "skynet://connectors:1/callback?status=connected",
-      "skynet:connectors/callback?status=connected",
-      "https://connectors/callback?status=connected",
+      "skynet://connectors/callback/?status=failed",
+      "skynet://connectors/other?status=failed",
+      "skynet://connector/callback?status=failed",
+      "skynet://link/callback?status=failed",
+      "skynet://evil@connectors/callback?status=failed",
+      "skynet://connectors:1/callback?status=failed",
+      "skynet:connectors/callback?status=failed",
+      "https://connectors/callback?status=failed",
       "skynet://open",
       "not a url",
       "",
@@ -111,7 +132,7 @@ describe("parseConnectorsCallback", () => {
 
   it("does not take the link and open URLs", () => {
     expect(parseConnectorsCallback("skynet://link/callback?code=c&state=s")).toBeNull();
-    expect(parseLinkCallback(`${CONNECTORS_CALLBACK}?status=connected`)).toBeNull();
+    expect(parseLinkCallback(`${CONNECTORS_CALLBACK}?status=authorized&connection=${id}&handle=h`)).toBeNull();
   });
 });
 
