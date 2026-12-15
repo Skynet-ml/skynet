@@ -465,6 +465,7 @@
     "mcp_connection.unknown_connector": "موصّل غير معروف: {name}. اربطه كخادم MCP أولًا.",
     "mcp_connection.invalid_preset": "خادم MCP هذا ليس في القائمة.",
     "mcp_connection.invalid_request": "قدّم إعدادًا مسبقًا، أو اسمًا وعنوان خادم MCP.",
+    "mcp_connection.invalid_tool_approval": "قدّم اسم أداة من 1 إلى 128 حرفًا ووضع موافقة صالحًا.",
     "artifacts.not_found": "هذا العنصر غير موجود أو لا يخصّك.",
     "artifacts.content_too_large": "محتوى العنصر يتجاوز حد 1 ميغابايت.",
     "artifacts.text_unstorable": "يحتوي النص على حرف لا يمكن حفظه.",

@@ -1027,10 +1027,10 @@ def set_tool_approval(username: str, connection_id: str, tool: str, mode: str) -
         ``True`` when the caller owns the connection.
 
     Raises:
-        McpOAuthError: ``invalid_request`` for a bad tool name or mode.
+        McpOAuthError: ``invalid_tool_approval`` for a bad tool name or mode.
     """
     if not isinstance(tool, str) or not 0 < len(tool) <= _MAX_TOOL_NAME or mode not in TOOL_APPROVAL_MODES:
-        raise McpOAuthError("mcp_connection.invalid_request", 422)
+        raise McpOAuthError("mcp_connection.invalid_tool_approval", 422)
     with Session(_db()) as session:
         row = _owned(session, username, connection_id)
         if row is None:

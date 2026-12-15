@@ -465,6 +465,7 @@
     "mcp_connection.unknown_connector": "Conector desconocido: {name}. Conéctalo primero como servidor MCP.",
     "mcp_connection.invalid_preset": "Este servidor MCP no está en la lista.",
     "mcp_connection.invalid_request": "Indica un preajuste, o un nombre y una URL de servidor MCP.",
+    "mcp_connection.invalid_tool_approval": "Indica un nombre de herramienta de 1 a 128 caracteres y un modo de aprobación válido.",
     "artifacts.not_found": "Este artefacto no existe o no es tuyo.",
     "artifacts.content_too_large": "El contenido del artefacto supera el límite de 1 MB.",
     "artifacts.text_unstorable": "El texto contiene un carácter que no se puede guardar.",

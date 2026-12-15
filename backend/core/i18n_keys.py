@@ -269,6 +269,7 @@ class I18nKey(StrEnum):
     MCP_CONNECTION_INVALID_NAME = 'mcp_connection.invalid_name'
     MCP_CONNECTION_INVALID_PRESET = 'mcp_connection.invalid_preset'
     MCP_CONNECTION_INVALID_REQUEST = 'mcp_connection.invalid_request'
+    MCP_CONNECTION_INVALID_TOOL_APPROVAL = 'mcp_connection.invalid_tool_approval'
     MCP_CONNECTION_INVALID_URL = 'mcp_connection.invalid_url'
     MCP_CONNECTION_ISSUER_MISMATCH = 'mcp_connection.issuer_mismatch'
     MCP_CONNECTION_NAME_RESERVED = 'mcp_connection.name_reserved'

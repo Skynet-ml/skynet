@@ -465,6 +465,7 @@
     "mcp_connection.unknown_connector": "Bilinmeyen bağlayıcı: {name}. Önce bunu bir MCP sunucusu olarak bağlayın.",
     "mcp_connection.invalid_preset": "Bu MCP sunucusu listede yok.",
     "mcp_connection.invalid_request": "Bir ön ayar ya da bir ad ve MCP sunucusu URL'si verin.",
+    "mcp_connection.invalid_tool_approval": "1 ile 128 karakter arasında bir araç adı ve geçerli bir onay modu verin.",
     "artifacts.not_found": "Bu yapıt yok veya size ait değil.",
     "artifacts.content_too_large": "Yapıtın içeriği 1 MB sınırını aşıyor.",
     "artifacts.text_unstorable": "Metin, kaydedilemeyen bir karakter içeriyor.",

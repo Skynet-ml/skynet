@@ -465,6 +465,7 @@
     "mcp_connection.unknown_connector": "未知連接器：{name}。請先將佢當 MCP 伺服器連接。",
     "mcp_connection.invalid_preset": "呢個 MCP 伺服器唔喺清單入面。",
     "mcp_connection.invalid_request": "請提供預設，或者名稱同 MCP 伺服器網址。",
+    "mcp_connection.invalid_tool_approval": "請提供 1 至 128 個字元嘅工具名稱，同有效嘅批准模式。",
     "artifacts.not_found": "呢個成品唔存在，或者唔係你嘅。",
     "artifacts.content_too_large": "成品內容超過 1 MB 上限。",
     "artifacts.text_unstorable": "文字入面有一個儲存唔到嘅字元。",

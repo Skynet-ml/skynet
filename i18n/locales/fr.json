@@ -465,6 +465,7 @@
     "mcp_connection.unknown_connector": "Connecteur inconnu : {name}. Connectez-le d'abord comme serveur MCP.",
     "mcp_connection.invalid_preset": "Ce serveur MCP n'est pas dans la liste.",
     "mcp_connection.invalid_request": "Indiquez un préréglage, ou un nom et une URL de serveur MCP.",
+    "mcp_connection.invalid_tool_approval": "Indiquez un nom d'outil de 1 à 128 caractères et un mode d'approbation valide.",
     "artifacts.not_found": "Cet artefact n’existe pas ou ne vous appartient pas.",
     "artifacts.content_too_large": "Le contenu de l’artefact dépasse la limite de 1 Mo.",
     "artifacts.text_unstorable": "Le texte contient un caractère qui ne peut pas être enregistré.",

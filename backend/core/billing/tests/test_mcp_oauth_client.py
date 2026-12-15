@@ -1046,7 +1046,8 @@ def test_set_tool_approval_refuses_a_long_name_or_an_unknown_mode(
     with pytest.raises(client.McpOAuthError) as refused:
         client.set_tool_approval("alice", connection_id, tool, mode)
 
-    assert (refused.value.code, refused.value.status) == ("mcp_connection.invalid_request", 422)
+    assert (refused.value.code, refused.value.status) == ("mcp_connection.invalid_tool_approval", 422)
+    assert refused.value.message == "Give a tool name of 1 to 128 characters and a valid approval mode."
     assert _stored(connections).tool_approvals == {}
 
 
