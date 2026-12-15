@@ -28,6 +28,7 @@ from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from ...billing.mcp_oauth_client import configure_mcp_connections
 from ...config import settings
 from ...connectors.vault import ConnectorVault
 from ...registry.core import ServiceRegistry
@@ -50,6 +51,7 @@ from ..errors import DomainError
 from ..routers import desktop_link
 from ..routers.api_tokens import create_api_tokens_router
 from ..routers.desktop_link import create_desktop_link_router
+from ..routers.mcp_connections import create_mcp_connections_router
 from ..routers.model_privacy import create_model_privacy_router
 
 _SessionUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
@@ -592,6 +594,41 @@ def test_sync_token_is_never_admin(harness: Any, monkeypatch: pytest.MonkeyPatch
     response = client.get("/optimizations", headers=_bearer(pair["access_token"]))
     assert response.status_code == 200, response.text
     assert response.json()["admin"] is False
+
+
+def test_connectors_token_opens_the_connectors_api(harness: Any) -> None:
+    """A Mac access token with the ``connectors`` scope acts as its account on ``/mcp/connections`` (SKY-1232)."""
+    client, engine, _ = harness
+    client.app.include_router(create_mcp_connections_router())
+    configure_mcp_connections(engine)
+    pair = _link(client, scope="identity connectors")
+    client.app.dependency_overrides.clear()
+
+    listing = client.get("/mcp/connections", headers=_bearer(pair["access_token"]))
+    directory = client.get("/mcp/connections/directory", headers=_bearer(pair["access_token"]))
+    missing = client.get(
+        "/mcp/connections/00000000-0000-0000-0000-000000000000/tools", headers=_bearer(pair["access_token"])
+    )
+
+    assert (listing.status_code, listing.json()) == (200, {"connections": []})
+    assert directory.status_code == 200
+    assert (missing.status_code, _code(missing)) == (404, "mcp_connection.not_found")
+    refresh = client.get("/mcp/connections", headers=_bearer(pair["refresh_token"]))
+    assert (refresh.status_code, _code(refresh)) == (401, "auth.invalid_token")
+
+
+def test_connectors_api_refuses_a_token_without_the_connectors_scope(harness: Any) -> None:
+    """A Mac access token without ``connectors`` gets 401 on ``/mcp/connections``, also with ``sync``."""
+    client, engine, _ = harness
+    client.app.include_router(create_mcp_connections_router())
+    configure_mcp_connections(engine)
+    pair = _link(client, scope="identity sync")
+    client.app.dependency_overrides.clear()
+
+    for method, path in (("GET", "/mcp/connections"), ("POST", "/mcp/connections")):
+        response = client.request(method, path, json={}, headers=_bearer(pair["access_token"]))
+        assert (response.status_code, _code(response)) == (401, "auth.desktop_token_not_allowed")
+    assert client.get("/mcp/connections").status_code == 401
 
 
 _POLICY_CASES: list[tuple[str, bool]] = [

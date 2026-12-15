@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import re
 import secrets
@@ -53,7 +54,7 @@ from ..config import settings
 from ..connectors.vault import vault_cipher
 from ..i18n_en import t_en
 from ..storage.models import McpServerConnectionModel
-from .mcp_broker import _pinned_address, _PinnedTransport
+from .mcp_broker import EndpointResolutionError, _pinned_address, _PinnedTransport
 from .mcp_server_presets import PRESETS
 
 STATUS_PENDING = "pending"
@@ -68,8 +69,12 @@ REGISTRATION_CIMD = "cimd"
 REGISTRATION_DCR = "dcr"
 
 TOOL_APPROVAL_MODES = frozenset({"auto", "prompt", "approve"})
-_DEFAULT_TOOL_APPROVAL = "prompt"
+DEFAULT_TOOL_APPROVAL = "prompt"
 _MAX_TOOL_NAME = 128
+
+# The app that started a sign-in, so the callback sends the browser back to it.
+CLIENT_WEB = "web"
+CLIENT_MAC = "mac"
 
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
 _STATE_TTL = timedelta(minutes=10)
@@ -618,6 +623,7 @@ def start_connection(
     *,
     preset: str | None = None,
     title: str | None = None,
+    client: str = CLIENT_WEB,
 ) -> str:
     """Discover the server, pick Skynet's OAuth client and return the URL where the user signs in.
 
@@ -628,15 +634,20 @@ def start_connection(
         redirect_uri: Skynet's OAuth callback URL.
         preset: Preset the user picked, or ``None`` for a URL they typed.
         title: Name the management UI shows; defaults to the preset title or the name.
+        client: ``web`` or ``mac``: the app the callback sends the browser back to.
 
     Returns:
         The authorization URL for the browser.
 
     Raises:
-        McpOAuthError: When the name, URL or preset is invalid, or discovery or registration fails.
+        McpOAuthError: When the name, URL, client or preset is invalid, the URL
+            resolves to a private or loopback address, or discovery or
+            registration fails.
     """
     validate_name(name)
     _validate_server_url(server_url)
+    if client not in (CLIENT_WEB, CLIENT_MAC):
+        raise McpOAuthError("mcp_connection.invalid_request", 422)
     if preset is not None:
         entry = PRESETS.get(preset)
         # A preset's client secret may go only to that preset's own server.
@@ -644,12 +655,20 @@ def start_connection(
             raise McpOAuthError("mcp_connection.invalid_preset", 422)
         title = title or entry.title
     title = (title or name)[:200]
+    # Discovery would refuse this address too, but as a 502; the user typed it, so it is bad input.
+    try:
+        _pinned_address(server_url, settings.discover_allow_private, label="MCP server")
+    except EndpointResolutionError as error:
+        raise McpOAuthError("mcp_connection.discovery_failed", 502) from error
+    except ValueError as error:
+        raise McpOAuthError("mcp_connection.blocked_address", 422) from error
     vault_cipher()
     metadata, resource, scope, iss_supported = _discover(server_url)
     _require_https(str(metadata.authorization_endpoint))
     client_info, registration = _pick_client(metadata, redirect_uri, scope, preset)
     pkce = PKCEParameters.generate()
-    state = secrets.token_urlsafe(32)
+    # The prefix lets the callback find the app to return to, also for a used or unknown state.
+    state = f"{client}.{secrets.token_urlsafe(32)}"
     pending = {
         "server_url": server_url,
         "redirect_uri": redirect_uri,
@@ -698,27 +717,70 @@ def start_connection(
     return f"{endpoint}{'&' if urlsplit(endpoint).query else '?'}{urlencode(params)}"
 
 
-def finish_connection(username: str, state: str, code: str, iss: str | None = None) -> str:
-    """Trade the callback code for tokens and store them encrypted.
-
-    Each state works once and only for ten minutes. Only the user who started
-    the sign-in can finish it, so a sign-in link that someone else started
-    cannot attach this user's MCP account to theirs.
+def callback_client(state: str) -> str:
+    """Return the app that started a sign-in, from the prefix of its state.
 
     Args:
-        username: The signed-in caller.
+        state: The ``state`` value from the callback, which may be unknown or forged.
+
+    Returns:
+        ``mac`` for a Mac sign-in, else ``web``.
+    """
+    return CLIENT_MAC if state.startswith(f"{CLIENT_MAC}.") else CLIENT_WEB
+
+
+def _handle_hash(handle: str) -> str:
+    """Hash a completion handle for storage, apart from the state hashes.
+
+    The prefix keeps a handle from ever matching a state in the same column.
+
+    Args:
+        handle: The random completion handle sent to the app.
+
+    Returns:
+        The sha256 hex digest.
+    """
+    return _state_hash(f"handle.{handle}")
+
+
+def _take_pending(row: McpServerConnectionModel) -> tuple[dict[str, Any], bool]:
+    """Read and clear the pending sign-in of a locked row, so its secret works once.
+
+    Args:
+        row: The connection row, locked by the caller.
+
+    Returns:
+        The decrypted pending payload and whether it expired.
+    """
+    pending = _decrypt(row.pending_encrypted or "")
+    expired = (_aware(row.pending_expires_at) or datetime.min.replace(tzinfo=UTC)) < datetime.now(UTC)
+    row.pending_state_hash = None
+    row.pending_encrypted = None
+    row.pending_expires_at = None
+    return pending, expired
+
+
+def authorize_connection(state: str, code: str, iss: str | None = None) -> tuple[str, str]:
+    """Check the callback and keep its code until the signed-in owner finishes the sign-in.
+
+    The callback has no Skynet session (the Mac's system browser has none),
+    so it must not trade the code: a sign-in URL that another account started
+    would attach this user's MCP account to that account. It swaps the state
+    for a one-time completion handle, and only the owner can redeem the
+    handle with :func:`finish_connection`.
+
+    Args:
         state: The ``state`` value from the callback.
         code: The authorization code from the callback.
         iss: The RFC 9207 ``iss`` value from the callback, if the server sent one.
 
     Returns:
-        The connector name.
+        The connection id and the completion handle.
 
     Raises:
-        McpOAuthError: ``state_invalid`` for an unknown or used state, ``state_expired`` for an old one,
-            ``wrong_account`` (403) when another user started the sign-in;
-            ``issuer_mismatch`` when ``iss`` names another server;
-            ``exchange_failed`` when the token endpoint refuses the code.
+        McpOAuthError: ``state_invalid`` for an unknown or used state, ``state_expired`` for an old one;
+            ``issuer_mismatch`` when ``iss`` names another server; ``issuer_missing``
+            when the server promised ``iss`` and sent none.
     """
     if not state or not code:
         raise McpOAuthError("mcp_connection.state_invalid", 400)
@@ -731,22 +793,72 @@ def finish_connection(username: str, state: str, code: str, iss: str | None = No
         )
         if row is None or row.pending_encrypted is None:
             raise McpOAuthError("mcp_connection.state_invalid", 400)
-        pending = _decrypt(row.pending_encrypted)
-        expired = (_aware(row.pending_expires_at) or datetime.min.replace(tzinfo=UTC)) < datetime.now(UTC)
-        row.pending_state_hash = None
-        row.pending_encrypted = None
-        row.pending_expires_at = None
+        pending, expired = _take_pending(row)
+        failure = None
+        if expired or "code" in pending:
+            failure = McpOAuthError("mcp_connection.state_expired" if expired else "mcp_connection.state_invalid", 400)
+        # RFC 9207 stops a mix-up attack: a code from another authorization server
+        # must never reach this server's token endpoint. The stored issuer went
+        # through pydantic, which adds a slash to a root URL, so a plain == fails.
+        # A pending record from before SKY-1231 has no iss_supported flag.
+        elif iss is None and pending.get("iss_supported"):
+            failure = McpOAuthError("mcp_connection.issuer_missing", 502)
+        elif iss is not None and not issuers_match(iss, pending["issuer"]):
+            failure = McpOAuthError("mcp_connection.issuer_mismatch", 502)
+        # One commit under the lock: a sign-in that starts after this callback
+        # must never see its fresh state overwritten by this one.
+        if failure is not None:
+            session.commit()
+            raise failure
+        handle = secrets.token_urlsafe(32)
+        row.pending_state_hash = _handle_hash(handle)
+        row.pending_encrypted = _encrypt({**pending, "code": code})
+        row.pending_expires_at = datetime.now(UTC) + _STATE_TTL
         session.commit()
-        if row.username != username:
-            raise McpOAuthError("mcp_connection.wrong_account", 403)
+        return row.id, handle
+
+
+def finish_connection(username: str, connection_id: str, handle: str) -> str:
+    """Trade the kept code for tokens and store them encrypted, for the owner only.
+
+    Each handle works once and only for ten minutes. A handle of another
+    user's connection fails like an unknown connection, before any token request.
+
+    Args:
+        username: The signed-in caller.
+        connection_id: Connection id from the callback redirect.
+        handle: The completion handle from the callback redirect.
+
+    Returns:
+        The connection id.
+
+    Raises:
+        McpOAuthError: ``not_found`` (404) for an unknown or foreign connection;
+            ``state_invalid`` for a wrong or used handle, ``state_expired`` for an old one;
+            ``exchange_failed`` when the token endpoint refuses the code.
+    """
+    with Session(_db()) as session:
+        row = (
+            session.query(McpServerConnectionModel)
+            .filter(McpServerConnectionModel.id == connection_id, McpServerConnectionModel.username == username)
+            .with_for_update()
+            .first()
+        )
+        if row is None:
+            raise McpOAuthError("mcp_connection.not_found", 404)
+        if (
+            not handle
+            or row.pending_encrypted is None
+            or not hmac.compare_digest(row.pending_state_hash or "", _handle_hash(handle))
+        ):
+            raise McpOAuthError("mcp_connection.state_invalid", 400)
+        pending, expired = _take_pending(row)
+        session.commit()
         if expired:
             raise McpOAuthError("mcp_connection.state_expired", 400)
-        name = row.name
-    # RFC 9207 stops a mix-up attack: a code from another authorization server
-    # must never reach this server's token endpoint. The stored issuer went
-    # through pydantic, which adds a slash to a root URL, so a plain == fails.
-    if iss is not None and not issuers_match(iss, pending["issuer"]):
-        raise McpOAuthError("mcp_connection.issuer_mismatch", 502)
+    code = pending.pop("code", None)
+    if code is None:
+        raise McpOAuthError("mcp_connection.state_invalid", 400)
     credentials = {key: pending[key] for key in pending if key != "code_verifier"}
     response = _token_request(
         credentials,
@@ -765,9 +877,13 @@ def finish_connection(username: str, state: str, code: str, iss: str | None = No
     credentials["refresh_token"] = token.refresh_token
     now = datetime.now(UTC)
     with Session(_db()) as session:
-        row = _row(session, username, name)
+        row = session.get(McpServerConnectionModel, connection_id)
         if row is None:
             raise McpOAuthError("mcp_connection.state_invalid", 400)
+        # Approvals belong to the server the user granted them for. A sign-in
+        # under the same name to another URL must not let a tool run unasked.
+        if row.server_url != credentials["server_url"]:
+            row.tool_approvals = {}
         row.server_url = credentials["server_url"]
         row.credentials_encrypted = _encrypt(credentials)
         row.expires_at = _expiry(token)
@@ -780,7 +896,7 @@ def finish_connection(username: str, state: str, code: str, iss: str | None = No
         row.created_at = now
         row.updated_at = now
         session.commit()
-    return name
+    return connection_id
 
 
 def _status(row: McpServerConnectionModel) -> str:
@@ -803,7 +919,8 @@ def connected_server_url(username: str, name: str) -> str | None:
         name: Connector name from ``env_connectors``.
 
     Returns:
-        The MCP endpoint, or ``None`` when the user has no such connection.
+        The MCP endpoint that issued the stored token, or ``None`` when the
+        user has no such connection.
 
     Raises:
         McpOAuthError: ``disabled`` when the user turned the connection off;
@@ -821,7 +938,8 @@ def connected_server_url(username: str, name: str) -> str | None:
             raise McpOAuthError("mcp_connection.disabled", 409, name=name)
         if _status(row) == STATUS_NEEDS_AUTH:
             raise McpOAuthError("mcp_connection.reauth_required", 409, name=name)
-        return row.server_url
+        # The credentials, not the column, name the server that issued the token.
+        return _decrypt(row.credentials_encrypted)["server_url"]
 
 
 def _refresh_refused(response: httpx.Response) -> bool:
@@ -846,17 +964,46 @@ def _refresh_refused(response: httpx.Response) -> bool:
     return isinstance(body, dict) and body.get("error") in _REFRESH_REFUSED_ERRORS
 
 
-def access_token(username: str, name: str) -> str:
-    """Return a live access token, and refresh it first when it is about to expire.
+def access_token(username: str, name: str, server_url: str) -> str:
+    """Return a live access token, only for the server URL the caller sends it to.
 
-    The row lock stops two broker calls from spending the same refresh token.
+    A broker keeps its URL for the whole run. A sign-in under the same name
+    to another server can land later, and its token must never go to the
+    old URL.
+
+    Args:
+        username: Owner of the connection.
+        name: Connector name.
+        server_url: The URL the caller sends the token to.
+
+    Returns:
+        The bearer token for the broker. It never goes to the box.
+
+    Raises:
+        McpOAuthError: ``reauth_required`` when the connection now belongs to
+            another server URL; the failures of :func:`access_token_and_url`.
+    """
+    token, token_url = access_token_and_url(username, name)
+    if token_url != server_url:
+        raise McpOAuthError("mcp_connection.reauth_required", 409, name=name)
+    return token
+
+
+def access_token_and_url(username: str, name: str) -> tuple[str, str]:
+    """Return a live access token and the server URL it belongs to, from one row read.
+
+    A sign-in under the same name to another URL can land between two reads,
+    so a caller that reads the URL separately could send this token to the
+    wrong server. The row lock also stops two broker calls from spending the
+    same refresh token.
 
     Args:
         username: Owner of the connection.
         name: Connector name.
 
     Returns:
-        The bearer token for the broker. It never goes to the box.
+        The bearer token for the broker (it never goes to the box) and the
+        server URL that issued it.
 
     Raises:
         McpOAuthError: ``not_connected`` for a missing connection, ``disabled``
@@ -884,7 +1031,7 @@ def access_token(username: str, name: str) -> str:
         if expires_at is None or expires_at - _REFRESH_MARGIN > now:
             row.last_used_at = now
             session.commit()
-            return credentials["access_token"]
+            return credentials["access_token"], credentials["server_url"]
         if not credentials.get("refresh_token"):
             _mark(session, row, STATUS_NEEDS_AUTH, "mcp_connection.reauth_required")
             raise McpOAuthError("mcp_connection.reauth_required", 409, name=name)
@@ -922,7 +1069,7 @@ def access_token(username: str, name: str) -> str:
         row.last_error = None
         row.last_used_at = row.updated_at = datetime.now(UTC)
         session.commit()
-        return token.access_token
+        return token.access_token, credentials["server_url"]
 
 
 def _mark(session: Session, row: McpServerConnectionModel, status: str, error: str) -> None:
@@ -940,42 +1087,67 @@ def _mark(session: Session, row: McpServerConnectionModel, status: str, error: s
     session.commit()
 
 
+def _view(row: McpServerConnectionModel) -> ConnectionView:
+    """Describe one connection row without its tokens.
+
+    Args:
+        row: The connection row.
+
+    Returns:
+        The view.
+    """
+    return ConnectionView(
+        name=row.name,
+        server_url=row.server_url,
+        status=_status(row),
+        connected_at=row.created_at,
+        id=row.id,
+        title=row.title or row.name,
+        preset=row.preset,
+        enabled=row.enabled,
+        tool_approvals=dict(row.tool_approvals or {}),
+        client_registration=row.client_registration,
+        last_error=row.last_error,
+        last_used_at=row.last_used_at,
+    )
+
+
 def list_connections(username: str) -> list[ConnectionView]:
-    """List the user's finished connections, without tokens.
+    """List the user's connections without tokens, also the ones that wait for a sign-in.
 
     Args:
         username: Owner.
 
     Returns:
-        One view for each connection with stored credentials, by name.
+        One view for each connection, by name.
     """
     with Session(_db()) as session:
         rows = (
             session.query(McpServerConnectionModel)
-            .filter(
-                McpServerConnectionModel.username == username,
-                McpServerConnectionModel.credentials_encrypted.is_not(None),
-            )
+            .filter(McpServerConnectionModel.username == username)
             .order_by(McpServerConnectionModel.name)
             .all()
         )
-        return [
-            ConnectionView(
-                name=row.name,
-                server_url=row.server_url,
-                status=_status(row),
-                connected_at=row.created_at,
-                id=row.id,
-                title=row.title or row.name,
-                preset=row.preset,
-                enabled=row.enabled,
-                tool_approvals=dict(row.tool_approvals or {}),
-                client_registration=row.client_registration,
-                last_error=row.last_error,
-                last_used_at=row.last_used_at,
-            )
-            for row in rows
-        ]
+        return [_view(row) for row in rows]
+
+
+def get_connection(username: str, connection_id: str) -> ConnectionView | None:
+    """Return one of the user's connections by id, without tokens.
+
+    Args:
+        username: The caller.
+        connection_id: Connection id.
+
+    Returns:
+        The view, or ``None`` when it does not exist or belongs to another user.
+    """
+    with Session(_db()) as session:
+        row = (
+            session.query(McpServerConnectionModel)
+            .filter(McpServerConnectionModel.id == connection_id, McpServerConnectionModel.username == username)
+            .first()
+        )
+        return _view(row) if row is not None else None
 
 
 def _owned(session: Session, username: str, connection_id: str) -> McpServerConnectionModel | None:
@@ -1018,6 +1190,19 @@ def set_enabled(username: str, connection_id: str, enabled: bool) -> bool:
         return True
 
 
+def mark_needs_auth(username: str, connection_id: str) -> None:
+    """Record that the server refused the stored token, so the user signs in again.
+
+    Args:
+        username: The caller.
+        connection_id: Connection id.
+    """
+    with Session(_db()) as session:
+        row = _owned(session, username, connection_id)
+        if row is not None:
+            _mark(session, row, STATUS_NEEDS_AUTH, "mcp_connection.reauth_required")
+
+
 def set_tool_approval(username: str, connection_id: str, tool: str, mode: str) -> bool:
     """Set how a run may call one tool: ``auto``, ``prompt`` or ``approve``.
 
@@ -1042,7 +1227,7 @@ def set_tool_approval(username: str, connection_id: str, tool: str, mode: str) -
         if row is None:
             return False
         approvals = {key: value for key, value in (row.tool_approvals or {}).items() if key != tool}
-        if mode != _DEFAULT_TOOL_APPROVAL:
+        if mode != DEFAULT_TOOL_APPROVAL:
             approvals[tool] = mode
         row.tool_approvals = approvals
         row.updated_at = datetime.now(UTC)

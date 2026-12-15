@@ -9,7 +9,9 @@ and each names the one scope it needs. The Mac app also uses its web account
 through the normal session routes (SKY-223):
 :func:`core.api.auth.get_authenticated_user` accepts a ``sync`` access token
 on the routes that :func:`desktop_sync_route_allowed` opens, and refuses it
-everywhere else.
+everywhere else. A session route that one other scope opens, like the
+connectors API with ``connectors``, checks the token with
+:func:`resolve_desktop_session_principal`.
 """
 
 from __future__ import annotations
@@ -256,6 +258,34 @@ def resolve_desktop_principal(request: Request, token: str, scope: str) -> Deskt
     # Admin never applies to a desktop principal, so no MAU exemption either.
     enforce_monthly_active_user_limit(job_store, principal.username)
     return principal
+
+
+def resolve_desktop_session_principal(request: Request, token: str, scope: str) -> DesktopPrincipal:
+    """Check a desktop access token on a session route that one desktop scope also opens.
+
+    Such a route, like ``/mcp/connections`` with ``connectors`` (SKY-1232),
+    serves the web session too. A token without the scope gets the same 401
+    as a ``sync`` token off its allowlist, because for that token the route
+    is closed, not short of a grant.
+
+    Args:
+        request: Incoming request, used to reach ``app.state.job_store``.
+        token: Raw ``skyl_`` bearer token.
+        scope: The one scope that opens the route.
+
+    Returns:
+        The principal behind the token.
+
+    Raises:
+        DomainError: 401 ``auth.desktop_token_not_allowed`` when the link
+            lacks the scope, or the other errors of :func:`resolve_desktop_principal`.
+    """
+    try:
+        return resolve_desktop_principal(request, token, scope)
+    except DomainError as error:
+        if error.code == "desktop.scope_missing":
+            raise DomainError("auth.desktop_token_not_allowed", status=401) from error
+        raise
 
 
 def get_desktop_principal(scope: str) -> Callable[..., DesktopPrincipal]:
