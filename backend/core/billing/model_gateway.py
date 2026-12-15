@@ -38,7 +38,7 @@ from .data_policy import data_policy_for
 from .dependency_lock import verify_dependency_lock
 from .env_connectors import CONNECTOR_ROUTES_KEY, CONNECTORS_KEY
 from .guest_model_proxy import MCP_PATH, METHOD_HEADER, SERVICE_PATH
-from .mcp_broker import McpToolsBroker, _pinned_address, _PinnedTransport
+from .mcp_broker import MAX_REQUEST_BYTES, McpToolsBroker, _pinned_address, _PinnedTransport
 from .mcp_oauth_client import McpOAuthError, access_token, connected_server_url
 from .model_batch import BatchCollector
 from .model_dispatch import MODEL_ATTEMPT_HEADER, ModelHTTPResult, OpenRouterDispatcher
@@ -80,7 +80,6 @@ SHINKA_EMBEDDING_MODEL = "openai/text-embedding-3-small"
 # Descriptor key naming the hosts a parent-owned repository scoring box may
 # reach; when present, that box is funded alongside the outer sandbox.
 PARENT_HOSTS_KEY = "parent_allowed_hosts"
-_MAX_REQUEST_BYTES = 32 * 1024 * 1024
 _BUILTIN_PATHS = frozenset({"/v1/_sandbox", "/v1/_mcp", "/v1/_evaluator", "/v1/_packages", "/v1/_budget/state"})
 # The state read travels the sandbox mailbox relay, which can lag for seconds
 # under load; one slow reply must not discard a finished run's result.
@@ -469,7 +468,7 @@ class ModelGateway:
                     self._error(401, "unauthorized", "Unknown scoped MCP relay route.")
                     return
                 length = int(self.headers.get("Content-Length", "0"))
-                if not 0 <= length <= _MAX_REQUEST_BYTES:
+                if not 0 <= length <= MAX_REQUEST_BYTES:
                     self._error(413, "request_too_large", "The MCP request exceeds the supported size.")
                     return
                 headers = {name.lower(): value for name, value in self.headers.items()}
@@ -523,7 +522,7 @@ class ModelGateway:
                     return
                 try:
                     length = int(self.headers.get("Content-Length", "0"))
-                    if not 0 < length <= _MAX_REQUEST_BYTES:
+                    if not 0 < length <= MAX_REQUEST_BYTES:
                         self._error(413, "request_too_large", "The model request exceeds the supported size.")
                         return
                     body = json.loads(self.rfile.read(length))
@@ -596,7 +595,7 @@ class ModelGateway:
                     return
                 try:
                     length = int(self.headers.get("Content-Length", "0"))
-                    if not 0 < length <= _MAX_REQUEST_BYTES:
+                    if not 0 < length <= MAX_REQUEST_BYTES:
                         self._error(413, "request_too_large", "The request exceeds the supported size.")
                         return
                     body = self.rfile.read(length)
@@ -630,7 +629,7 @@ class ModelGateway:
 
                 try:
                     length = int(self.headers.get("Content-Length", "0"))
-                    if not 0 < length <= _MAX_REQUEST_BYTES:
+                    if not 0 < length <= MAX_REQUEST_BYTES:
                         raise ValueError("Sandbox request exceeds the supported size.")
                     body = json.loads(self.rfile.read(length))
                     if not isinstance(body, dict) or not isinstance(body.get("payload"), dict):

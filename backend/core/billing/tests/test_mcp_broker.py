@@ -311,6 +311,53 @@ def test_default_timeout_is_the_shared_limit(remote: list[httpx.Request]) -> Non
     assert broker.timeout_seconds == mcp_broker.DEFAULT_TIMEOUT_SECONDS == 30
 
 
+def test_only_the_allowed_methods_pass_before_any_work(remote: list[httpx.Request]) -> None:
+    """Refuse a method outside ``ALLOWED_METHODS``, also a non-text one, before the admission check."""
+    admissions: list[None] = []
+    broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: admissions.append(None))
+
+    for method in ("resources/read", "ping", ["tools/list"]):
+        with pytest.raises(ValueError, match="does not permit this MCP method"):
+            broker.dispatch({"jsonrpc": "2.0", "id": 7, "method": method, "params": {}})
+
+    assert admissions == []
+    assert remote == []
+
+
+def test_a_tool_call_shares_one_deadline_with_its_roster_listing(
+    remote: list[httpx.Request],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stop a tools/call at one total deadline when its roster listing used part of it."""
+    original_list = mcp_broker.ClientSession.list_tools
+    original_call = mcp_broker.ClientSession.call_tool
+
+    async def slow_list(self: Any) -> Any:
+        """List the tools after most of the deadline passes."""
+        await asyncio.sleep(0.9)
+        return await original_list(self)
+
+    async def slow_call(self: Any, *args: Any, **kwargs: Any) -> Any:
+        """Call the tool after a wait shorter than the deadline."""
+        await asyncio.sleep(0.9)
+        return await original_call(self, *args, **kwargs)
+
+    monkeypatch.setattr(mcp_broker.ClientSession, "list_tools", slow_list)
+    monkeypatch.setattr(mcp_broker.ClientSession, "call_tool", slow_call)
+    broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None, deadline_seconds=1.0)
+
+    started = time.monotonic()
+    with pytest.raises(ValueError, match="could not complete the tool request") as raised:
+        broker.dispatch(_rpc("tools/call", {"name": "echo", "arguments": {"value": "late"}}))
+
+    # Each session alone fits in the deadline; only a shared clock stops the pair.
+    assert time.monotonic() - started < 1.5
+    assert isinstance(raised.value.__cause__, TimeoutError)
+    methods = [json.loads(request.content)["method"] for request in remote if request.method == "POST"]
+    assert "tools/list" in methods
+    assert "tools/call" not in methods
+
+
 @pytest.mark.parametrize("deadline", [None, 0.5])
 def test_a_slow_session_stops_only_at_an_opted_in_deadline(
     monkeypatch: pytest.MonkeyPatch, deadline: float | None

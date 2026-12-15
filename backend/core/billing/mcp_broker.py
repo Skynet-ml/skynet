@@ -8,6 +8,7 @@ import ipaddress
 import json
 import socket
 import threading
+import time
 import uuid
 from collections.abc import Callable, Mapping
 from datetime import timedelta
@@ -26,8 +27,8 @@ from .signals import BudgetReached
 
 _METADATA_ADDRESSES = frozenset({ipaddress.ip_address("169.254.169.254"), ipaddress.ip_address("fd00:ec2::254")})
 ALLOWED_METHODS = frozenset({"initialize", "notifications/initialized", "tools/list", "tools/call"})
-# The same cap the model gateway puts on one guest MCP request; the hosted
-# proxy (SKY-1233) applies it too, so both entry points accept the same bodies.
+# The model gateway caps each guest request with it, and the hosted proxy
+# (SKY-1233) caps each body with it, so both entry points accept the same bodies.
 MAX_REQUEST_BYTES = 32 * 1024 * 1024
 DEFAULT_TIMEOUT_SECONDS = 30.0
 # Without a deadline (a run's tool call), the SDK still needs a finite wait for
@@ -216,11 +217,12 @@ class McpToolsBroker:
             token_source: Optional parent-side source of a current OAuth access token. The
                 broker asks it before each request, so a refreshed token takes effect at
                 once, and adds it as a bearer header that the guest never sees.
-            deadline_seconds: Optional total deadline for one upstream session
-                (connect, initialize and the request), and the wait for each
-                MCP answer. ``None`` keeps no total deadline, so a long run tool
-                call that streams progress still completes; each answer then
-                waits at most ``RESPONSE_TIMEOUT_SECONDS``.
+            deadline_seconds: Optional total deadline for one ``dispatch``, over
+                all its upstream sessions (a ``tools/call`` can first list the
+                roster), and the wait for each MCP answer. ``None`` keeps no
+                total deadline, so a long run tool call that streams progress
+                still completes; each answer then waits at most
+                ``RESPONSE_TIMEOUT_SECONDS``.
         """
         self.url = url
         self.address = _pinned_address(url, allow_private)
@@ -275,6 +277,7 @@ class McpToolsBroker:
         params: Mapping[str, Any],
         call: ToolCall | None = None,
         credentials: tuple[dict[str, str] | None, tuple[str, ...]] | None = None,
+        expires: float | None = None,
     ) -> dict[str, Any]:
         """Execute an original MCP operation over the same fresh-session semantics as ReAct.
 
@@ -283,12 +286,13 @@ class McpToolsBroker:
             params: Original call arguments with its already authorized tool name.
             call: Optional metered call whose ``sent`` flag marks the remote tool request.
             credentials: Request headers and redactions; defaults to the fixed ones.
+            expires: The ``time.monotonic()`` end of the dispatch's total deadline, or ``None``.
 
         Returns:
             The redacted protocol result.
 
         Raises:
-            TimeoutError: When the whole session passes ``deadline_seconds``.
+            TimeoutError: When the session passes the dispatch's total deadline.
         """
         headers, redactions = credentials or (self.headers, self._redactions)
         self.check_admission()
@@ -300,7 +304,7 @@ class McpToolsBroker:
         # (SKY-1233). With a deadline, the SDK's own close-time DELETE would run
         # outside it, so the broker sends it itself, under its own short cap,
         # and only after a success.
-        deadline = self.deadline_seconds
+        deadline = None if expires is None else max(expires - time.monotonic(), 0.0)
         read_timeout = timedelta(seconds=deadline if deadline is not None else RESPONSE_TIMEOUT_SECONDS)
         async with client:
             async with (
@@ -343,10 +347,17 @@ class McpToolsBroker:
             async with asyncio.timeout(_END_SESSION_SECONDS):
                 await client.delete(self.url, headers=headers)
 
-    def _list(self) -> dict[str, Any]:
-        """Record exactly the exposed roster and enforce the owner's optional name filter."""
+    def _list(self, expires: float | None = None) -> dict[str, Any]:
+        """Record exactly the exposed roster and enforce the owner's optional name filter.
+
+        Args:
+            expires: The ``time.monotonic()`` end of the dispatch's total deadline, or ``None``.
+
+        Returns:
+            The roster as the ``tools/list`` result.
+        """
         with self._roster_lock:
-            result = self._run_request("tools/list", {})
+            result = self._run_request("tools/list", {}, expires=expires)
             available = {tool["name"]: tool for tool in result["tools"]}
             if self.tool_filter is not None:
                 missing = set(self.tool_filter).difference(available)
@@ -357,13 +368,20 @@ class McpToolsBroker:
             result.pop("nextCursor", None)
             return result
 
-    def _run_request(self, method: str, params: Mapping[str, Any], call: ToolCall | None = None) -> dict[str, Any]:
+    def _run_request(
+        self,
+        method: str,
+        params: Mapping[str, Any],
+        call: ToolCall | None = None,
+        expires: float | None = None,
+    ) -> dict[str, Any]:
         """Preserve typed admission stops through the MCP SDK's task-group cleanup.
 
         Args:
             method: Selected remote MCP operation.
             params: Original call arguments with its already authorized tool name.
             call: Optional metered call whose ``sent`` flag marks the remote tool request.
+            expires: The ``time.monotonic()`` end of the dispatch's total deadline, or ``None``.
 
         Returns:
             The actual protocol result from the selected endpoint.
@@ -376,7 +394,7 @@ class McpToolsBroker:
         # error keeps its own safe message instead of the generic one below.
         credentials = self._credentials()
         try:
-            return asyncio.run(self._request(method, params, call, credentials))
+            return asyncio.run(self._request(method, params, call, credentials, expires))
         except TimeoutError as error:
             raise ValueError("The selected MCP endpoint could not complete the tool request.") from error
         except BaseExceptionGroup as error:
@@ -420,7 +438,12 @@ class McpToolsBroker:
         params = body.get("params") or {}
         if body.get("jsonrpc") != "2.0" or not isinstance(params, Mapping):
             raise ValueError("The tool relay requires an MCP JSON-RPC request.")
+        if not isinstance(method, str) or method not in ALLOWED_METHODS:
+            raise ValueError("The scoped tool relay does not permit this MCP method.")
         self.check_admission()
+        # One clock for the whole dispatch: a tools/call that lists the roster
+        # first opens two sessions, and the caller's thread bound must hold.
+        expires = None if self.deadline_seconds is None else time.monotonic() + self.deadline_seconds
         if method == "notifications/initialized":
             return ModelHTTPResult(202, "application/json", b"")
         if method == "initialize":
@@ -430,10 +453,10 @@ class McpToolsBroker:
                 "serverInfo": {"name": "app-scoped-tools", "version": "1"},
             }
         elif method == "tools/list":
-            result = self._list()
-        elif method == "tools/call":
+            result = self._list(expires)
+        else:
             if self._tool_names is None:
-                self._list()
+                self._list(expires)
             tool_name = str(params.get("name") or "")
             if tool_name not in (self._tool_names or set()):
                 raise ValueError("The requested MCP tool is outside the selected roster.")
@@ -444,15 +467,13 @@ class McpToolsBroker:
             approved = self.authorize_tool is None or self.authorize_tool(call_id, tool_name, arguments)
             if approved:
                 if self.meter is None:
-                    result = self._run_request(method, params)
+                    result = self._run_request(method, params, expires=expires)
                 else:
                     result = self.meter(
-                        tool_name, arguments, ToolCall(lambda call: self._run_request(method, params, call))
+                        tool_name, arguments, ToolCall(lambda call: self._run_request(method, params, call, expires))
                     )
             else:
                 result = {"content": [{"type": "text", "text": "User declined"}], "isError": True}
-        else:
-            raise ValueError("The scoped tool relay does not permit this MCP method.")
         return ModelHTTPResult(
             200, "application/json", json.dumps({"jsonrpc": "2.0", "id": identity, "result": result}).encode()
         )

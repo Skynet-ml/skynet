@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from datetime import datetime
 from typing import Any
 
@@ -12,7 +14,7 @@ from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from core.billing import mcp_broker
+from core.billing import mcp_broker, model_gateway
 from core.billing.mcp_oauth_client import configure_mcp_connections, get_connection
 from core.billing.tests.test_mcp_oauth_client import (  # noqa: F401
     OAuthServerState,
@@ -340,7 +342,6 @@ def test_the_body_cap_and_timeout_match_the_broker(
 ) -> None:
     """Refuse a body above the broker's cap with 413, and leave the broker's timeout as it is."""
     connection_id = _connect(api, oauth_server)
-    assert mcp_proxy.MAX_REQUEST_BYTES == mcp_broker.MAX_REQUEST_BYTES
     timeouts: list[tuple[float, float | None]] = []
     original = mcp_broker.McpToolsBroker.__init__
 
@@ -358,6 +359,52 @@ def test_the_body_cap_and_timeout_match_the_broker(
     assert large.status_code == 413
     assert large.json()["error"]["code"] == -32600
     assert oauth_server.mcp_methods.count("tools/list") == 1
+
+
+def test_the_model_gateway_uses_the_shared_body_cap() -> None:
+    """Read the gateway's body cap from the broker, so the proxy and the gateway accept the same bodies."""
+    assert model_gateway.MAX_REQUEST_BYTES is mcp_broker.MAX_REQUEST_BYTES
+    assert mcp_broker.MAX_REQUEST_BYTES == 32 * 1024 * 1024
+    assert "_MAX_REQUEST_BYTES" not in vars(model_gateway)
+
+
+def test_a_slow_tool_call_stops_at_one_total_deadline(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stop a tools/call at the broker's deadline over its roster listing and its call together."""
+    connection_id = _connect(api, oauth_server)
+    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "auto"}})
+    original_list = mcp_broker.ClientSession.list_tools
+    original_call = mcp_broker.ClientSession.call_tool
+
+    async def slow_list(self: Any) -> Any:
+        """List the tools after most of the deadline passes."""
+        await asyncio.sleep(0.9)
+        return await original_list(self)
+
+    async def slow_call(self: Any, *args: Any, **kwargs: Any) -> Any:
+        """Call the tool after a wait shorter than the deadline."""
+        await asyncio.sleep(0.9)
+        return await original_call(self, *args, **kwargs)
+
+    monkeypatch.setattr(mcp_proxy, "DEFAULT_TIMEOUT_SECONDS", 1.0)
+    monkeypatch.setattr(mcp_broker.ClientSession, "list_tools", slow_list)
+    monkeypatch.setattr(mcp_broker.ClientSession, "call_tool", slow_call)
+
+    started = time.monotonic()
+    answer = _call(api, connection_id, _rpc("tools/call", {"name": "add", "arguments": {"a": 2, "b": 3}}))
+    elapsed = time.monotonic() - started
+
+    # Each session alone fits in the deadline; only one total deadline stops the pair.
+    assert elapsed < 1.5
+    assert answer["error"] == {
+        "code": -32603,
+        "message": "The selected MCP endpoint could not complete the tool request.",
+    }
+    assert "tools/list" in oauth_server.mcp_methods
+    assert "tools/call" not in oauth_server.mcp_methods
 
 
 def test_a_tool_outside_the_server_roster_gets_the_broker_refusal(

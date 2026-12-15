@@ -5,8 +5,9 @@ Skynet credential: the web session, an API key, or a Mac desktop token with
 the ``connectors`` scope. The route forwards the call through
 :class:`McpToolsBroker` to the connection's server with the stored token, so
 the provider token never leaves the server. The broker keeps its rules: DNS
-pinning, the four allowed methods, credential redaction and its timeout. The
-route applies the same body cap as the model gateway.
+pinning, the four allowed methods, credential redaction and one total deadline
+for the whole request, also for a ``tools/call`` that first lists the roster.
+The route applies the same body cap as the model gateway.
 
 The connection's policy applies here. A disabled connection answers an error.
 ``tools/list`` hides no tool. ``tools/call`` runs only a tool in ``auto`` mode:
@@ -72,8 +73,9 @@ _APPROVAL_REQUIRED = -32002
 _DISABLED = -32003
 _BUSY = -32004
 
-# Each call can hold a thread for the broker's whole deadline; these caps keep
-# the proxy's worst case small next to the shared pool of 40 threads.
+# Each call can hold a thread for the broker's total deadline, plus the short
+# session-end cap after a success; these caps keep the proxy's worst case small
+# next to the shared pool of 40 threads.
 PROXY_THREADS = 8
 PER_USER_CALLS = 4
 
