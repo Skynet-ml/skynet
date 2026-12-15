@@ -138,7 +138,7 @@ def test_invalid_name_is_not_reported_as_taken(monkeypatch: pytest.MonkeyPatch) 
         (
             "skynet-ml",
             "ghu_tok",
-            "Install the Skynet GitHub App on your account, then retry: https://github.com/apps/skynet-ml/installations/new",
+            "Install the Skynet GitHub App on all your repositories and accept its updated permissions, then retry: https://github.com/apps/skynet-ml/installations/new",
         ),
         ("skynet-ml", "gho_tok", "Connect GitHub again and retry."),
         ("skynet-ml", "github_pat_tok", "Connect GitHub again and retry."),
