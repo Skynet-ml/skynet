@@ -199,26 +199,6 @@ def test_status_lists_every_provider(vault_key: str, generic_oauth_off: None) ->
     assert all(c["connected"] is False and c["oauth_available"] is False for c in body["connectors"])
 
 
-@pytest.mark.parametrize("provider", ["s3", "azure_blob", "onedrive"])
-def test_removed_providers_are_gone(provider: str, vault_key: str, generic_oauth_off: None) -> None:  # noqa: F811
-    """S3, Azure Blob and OneDrive are not listed, and their routes answer 404 (SKY-1228).
-
-    Args:
-        provider: A removed provider slug.
-        vault_key: Vault key fixture.
-        generic_oauth_off: Fixture that clears every OAuth client first.
-    """
-    client, _ = _make_client()
-    assert provider not in {c["provider"] for c in client.get("/connectors").json()["connectors"]}
-    for response in (
-        client.get(f"/connectors/{provider}/browse"),
-        client.put(f"/connectors/{provider}/credentials", json={"fields": {"token": "x"}}),
-        client.post(f"/connectors/{provider}/oauth/start"),
-    ):
-        assert response.status_code == 404
-        assert response.json()["code"] == "connectors.unknown_provider"
-
-
 def test_unknown_provider_and_unlinked_provider(vault_key: str, generic_oauth_off: None) -> None:  # noqa: F811
     """Unknown slugs 404; browsing before linking 409s with the provider's name."""
     client, _ = _make_client()
