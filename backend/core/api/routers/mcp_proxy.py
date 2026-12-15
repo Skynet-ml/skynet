@@ -19,18 +19,23 @@ and ``data.reconnect_url``, the web connectors page for the connection.
 
 ``guest_model_proxy.MCP_PATH`` is also ``/v1/mcp/``, but that path lives on the
 in-sandbox guest proxy, not on this API.
+
+Calls run on the proxy's own small thread limiter, not on the shared thread
+pool, and one user can hold only a few of its slots, so slow MCP servers cannot
+starve the other routes.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+from collections import Counter
 from typing import Any
 from urllib.parse import urlencode
 
+import anyio.to_thread
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
-from starlette.concurrency import run_in_threadpool
 
 from ...billing.mcp_broker import (
     ALLOWED_METHODS,
@@ -63,6 +68,12 @@ _INTERNAL_ERROR = -32603
 _AUTH_REQUIRED = -32001
 _APPROVAL_REQUIRED = -32002
 _DISABLED = -32003
+_BUSY = -32004
+
+# Each call can hold a thread for the broker's whole deadline; these caps keep
+# the proxy's worst case small next to the shared pool of 40 threads.
+PROXY_THREADS = 8
+PER_USER_CALLS = 4
 
 MISSING_LINK = "missing_link"
 OAUTH_UPGRADE_REQUIRED = "oauth_upgrade_required"
@@ -215,6 +226,11 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
         if reason is not None:
             return _auth_error(identity, view, reason, error.message)
         return _reply(identity, error=_error(_INTERNAL_ERROR, error.message))
+    # access_token() finds the row by name, so the row can change after the
+    # first read. Send the token only to the URL of the row that issued it.
+    current = get_connection(user.username, connection_id)
+    if current is None or current.server_url != view.server_url:
+        return _reply(identity, error=_error(_INTERNAL_ERROR, "The connection changed. Send the request again."))
     try:
         broker = McpToolsBroker(
             view.server_url,
@@ -245,6 +261,9 @@ def create_mcp_proxy_router() -> APIRouter:
         A router with ``POST /v1/mcp/{connection_id}``.
     """
     router = APIRouter()
+    limiter = anyio.CapacityLimiter(PROXY_THREADS)
+    # Only the event loop thread changes it, so it needs no lock.
+    active: Counter[str] = Counter()
 
     @router.post(
         "/v1/mcp/{connection_id}",
@@ -260,7 +279,8 @@ def create_mcp_proxy_router() -> APIRouter:
             user: The caller.
 
         Returns:
-            The JSON-RPC answer; 413 for a body above the broker's cap.
+            The JSON-RPC answer; 413 for a body above the broker's cap; 429
+            when the caller already has ``PER_USER_CALLS`` calls in flight.
 
         Raises:
             DomainError: 401 for a missing or invalid credential, or a desktop
@@ -270,6 +290,15 @@ def create_mcp_proxy_router() -> APIRouter:
         if raw is None:
             error = _error(_INVALID_REQUEST, "The MCP request exceeds the supported size.")
             return JSONResponse({"jsonrpc": "2.0", "id": None, "error": error}, status_code=413)
-        return await run_in_threadpool(_serve, user, connection_id, raw)
+        if active[user.username] >= PER_USER_CALLS:
+            error = _error(_BUSY, "Too many MCP requests are in progress. Try again soon.")
+            return JSONResponse({"jsonrpc": "2.0", "id": None, "error": error}, status_code=429)
+        active[user.username] += 1
+        try:
+            return await anyio.to_thread.run_sync(_serve, user, connection_id, raw, limiter=limiter)
+        finally:
+            active[user.username] -= 1
+            if not active[user.username]:
+                del active[user.username]
 
     return router

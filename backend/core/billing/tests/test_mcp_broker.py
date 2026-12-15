@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
 from collections.abc import Mapping
@@ -305,3 +306,35 @@ def test_default_timeout_is_the_shared_limit(remote: list[httpx.Request]) -> Non
     broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None)
 
     assert broker.timeout_seconds == mcp_broker.DEFAULT_TIMEOUT_SECONDS == 30
+
+
+def test_a_slow_session_stops_at_the_total_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stop a session whose steps each fit the read timeout but together pass the deadline."""
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        """Answer each step a little under the deadline, so only their sum passes it."""
+        body = json.loads(request.content)
+        if body["method"] == "notifications/initialized":
+            return httpx.Response(202)
+        await asyncio.sleep(0.3)
+        result = {
+            "protocolVersion": types.LATEST_PROTOCOL_VERSION,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "slow", "version": "1"},
+        }
+        if body["method"] == "tools/list":
+            result = {"tools": []}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
+
+    monkeypatch.setattr(
+        mcp_broker.socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 443))],
+    )
+    monkeypatch.setattr(mcp_broker.httpx, "AsyncHTTPTransport", lambda **_kwargs: httpx.MockTransport(slow))
+    broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None, timeout_seconds=0.5)
+
+    with pytest.raises(ValueError, match="could not complete the tool request") as raised:
+        broker.dispatch(_rpc("tools/list"))
+
+    assert isinstance(raised.value.__cause__, TimeoutError)

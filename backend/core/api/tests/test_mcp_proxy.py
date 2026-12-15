@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from datetime import datetime
 from typing import Any
@@ -354,3 +355,70 @@ def test_a_tool_outside_the_server_roster_gets_the_broker_refusal(
 
     assert answer["error"] == {"code": -32603, "message": "The requested MCP tool is outside the selected roster."}
     assert "tools/call" not in oauth_server.mcp_methods
+
+
+def test_a_connection_that_changes_server_gets_no_token(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refuse the call when the row points to another server after the token lookup."""
+    connection_id = _connect(api, oauth_server)
+    reads = iter([0, 1])
+
+    def moved(username: str, identity: str) -> Any:
+        """Return the stored view first, then the same row with a new server URL.
+
+        Args:
+            username: The caller.
+            identity: Connection id.
+
+        Returns:
+            The view.
+        """
+        view = get_connection(username, identity)
+        if next(reads) and view is not None:
+            return dataclasses.replace(view, server_url="https://other.example/mcp")
+        return view
+
+    monkeypatch.setattr(mcp_proxy, "get_connection", moved)
+    answer = _call(api, connection_id, _rpc("tools/list"))
+
+    assert answer["error"] == {"code": -32603, "message": "The connection changed. Send the request again."}
+    assert "tools/list" not in oauth_server.mcp_methods
+
+
+def test_calls_run_on_the_proxy_limiter_with_a_per_user_cap(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Run each call on the proxy's own thread limiter, and answer 429 above the per-user cap."""
+    connection_id = _connect(api, oauth_server)
+    limiters: list[Any] = []
+    original = mcp_proxy.anyio.to_thread.run_sync
+
+    async def spy(*args: Any, limiter: Any = None, **kwargs: Any) -> Any:
+        """Record the limiter of each proxy call; FastAPI's own sync work also passes here.
+
+        Args:
+            *args: The function and its arguments.
+            limiter: The thread limiter.
+            **kwargs: Other options.
+
+        Returns:
+            The function's result.
+        """
+        if args[0] is mcp_proxy._serve:
+            limiters.append(limiter)
+        return await original(*args, limiter=limiter, **kwargs)
+
+    monkeypatch.setattr(mcp_proxy.anyio.to_thread, "run_sync", spy)
+    _call(api, connection_id, _rpc("tools/list"))
+    monkeypatch.setattr(mcp_proxy, "PER_USER_CALLS", 0)
+    busy = api.post(f"/v1/mcp/{connection_id}", json=_rpc("tools/list"))
+
+    assert [limiter.total_tokens for limiter in limiters] == [mcp_proxy.PROXY_THREADS]
+    assert busy.status_code == 429
+    assert busy.json()["error"]["code"] == -32004
+    assert oauth_server.mcp_methods.count("tools/list") == 1

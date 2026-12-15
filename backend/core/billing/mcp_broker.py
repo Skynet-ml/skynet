@@ -9,6 +9,7 @@ import socket
 import threading
 import uuid
 from collections.abc import Callable, Mapping
+from datetime import timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -197,7 +198,8 @@ class McpToolsBroker:
             auth_header: Optional endpoint credential never passed to authored code.
             tool_filter: Selected tool names, or None for the endpoint's exposed roster.
             allow_private: Deployment's existing private-discovery policy.
-            timeout_seconds: Per-request timeout without tool-call retries.
+            timeout_seconds: Per-read timeout, and the total deadline for one upstream
+                session (connect, initialize and the request), without tool-call retries.
             authorize_tool: Optional blocking approval gate for a live chat call.
             headers: Optional parent-held credential headers, such as a provider API key header.
             meter: Optional hook that pays for one tool call; it gets the tool name, the
@@ -270,16 +272,22 @@ class McpToolsBroker:
 
         Returns:
             The redacted protocol result.
+
+        Raises:
+            TimeoutError: When the whole session passes ``timeout_seconds``.
         """
         headers, redactions = credentials or (self.headers, self._redactions)
         self.check_admission()
         client = self._client_factory(
             headers=headers, timeout=httpx.Timeout(self.timeout_seconds, read=self.timeout_seconds)
         )
+        # The httpx timeout is per read, so a server that drips bytes could hold
+        # the caller's thread without end; the total deadline stops it (SKY-1233).
         async with (
+            asyncio.timeout(self.timeout_seconds),
             client,
             streamable_http_client(self.url, http_client=client) as (read, write, _),
-            ClientSession(read, write) as session,
+            ClientSession(read, write, read_timeout_seconds=timedelta(seconds=self.timeout_seconds)) as session,
         ):
             await session.initialize()
             self.check_admission()
@@ -328,6 +336,8 @@ class McpToolsBroker:
         credentials = self._credentials()
         try:
             return asyncio.run(self._request(method, params, call, credentials))
+        except TimeoutError as error:
+            raise ValueError("The selected MCP endpoint could not complete the tool request.") from error
         except BaseExceptionGroup as error:
             pending: list[BaseException] = [error]
             leaves = []
