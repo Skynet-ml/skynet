@@ -142,6 +142,7 @@ from .routers.managed_inference import create_managed_inference_router
 from .routers.mcp_connections import create_mcp_connections_router
 from .routers.mcp_oauth import create_mcp_oauth_router
 from .routers.mcp_probe import create_mcp_probe_router
+from .routers.mcp_proxy import create_mcp_proxy_router
 from .routers.model_privacy import create_model_privacy_router
 from .routers.models import create_models_router
 from .routers.notification_preferences import create_notification_preferences_router
@@ -1444,6 +1445,7 @@ def create_app(
     app.include_router(create_continuous_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_connectors_router(job_store=job_store), tags=["Connectors"])
     app.include_router(create_mcp_connections_router(), tags=["Connectors"])
+    app.include_router(create_mcp_proxy_router(), tags=["Connectors"])
     app.include_router(create_saved_secrets_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_usage_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_user_preferences_router(), tags=["Settings"])

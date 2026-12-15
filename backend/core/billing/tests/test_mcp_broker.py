@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
+import time
 from collections.abc import Mapping
 from typing import Any
 
@@ -263,3 +265,248 @@ def test_connector_tokens_reach_only_tool_paths() -> None:
         model_forwarder(
             {"_skynet_connector_routes": {"maps": {"url": "https://mapstools.googleapis.com/v1", "token": "t"}}}
         )
+
+
+@pytest.mark.parametrize(
+    ("status", "challenge", "insufficient_scope"),
+    [
+        (401, 'Bearer error="invalid_token"', False),
+        (401, 'Bearer error="insufficient_scope", scope="write"', True),
+        (403, 'Bearer error="insufficient_scope", scope="write"', True),
+        (403, 'Bearer error="invalid_token"', False),
+        (403, "", True),
+    ],
+)
+def test_endpoint_refusal_raises_a_typed_auth_error(
+    monkeypatch: pytest.MonkeyPatch, status: int, challenge: str, insufficient_scope: bool
+) -> None:
+    """Tell a refused token from a grant that needs more scopes, with a token-free message."""
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        """Refuse every request, and echo the credential into the body."""
+        body = {"error": request.headers["authorization"]}
+        return httpx.Response(status, headers={"WWW-Authenticate": challenge}, json=body)
+
+    monkeypatch.setattr(
+        mcp_broker.socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 443))],
+    )
+    monkeypatch.setattr(mcp_broker.httpx, "AsyncHTTPTransport", lambda **_kwargs: httpx.MockTransport(refuse))
+    broker = mcp_broker.McpToolsBroker(
+        "https://tools.example/mcp", check_admission=lambda: None, token_source=lambda: "parent-only-secret"
+    )
+
+    with pytest.raises(mcp_broker.McpEndpointAuthError) as raised:
+        broker.dispatch(_rpc("tools/list"))
+
+    assert raised.value.insufficient_scope is insufficient_scope
+    assert "parent-only-secret" not in str(raised.value)
+
+
+def test_default_timeout_is_the_shared_limit(remote: list[httpx.Request]) -> None:
+    """Give every broker the shared default timeout, which the hosted proxy relies on."""
+    broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None)
+
+    assert broker.timeout_seconds == mcp_broker.DEFAULT_TIMEOUT_SECONDS == 30
+
+
+def test_only_the_allowed_methods_pass_before_any_work(remote: list[httpx.Request]) -> None:
+    """Refuse a method outside ``ALLOWED_METHODS``, also a non-text one, before the admission check."""
+    admissions: list[None] = []
+    broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: admissions.append(None))
+
+    for method in ("resources/read", "ping", ["tools/list"]):
+        with pytest.raises(ValueError, match="does not permit this MCP method"):
+            broker.dispatch({"jsonrpc": "2.0", "id": 7, "method": method, "params": {}})
+
+    assert admissions == []
+    assert remote == []
+
+
+def test_a_tool_call_shares_one_deadline_with_its_roster_listing(
+    remote: list[httpx.Request],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stop a tools/call at one total deadline when its roster listing used part of it."""
+    original_list = mcp_broker.ClientSession.list_tools
+    original_call = mcp_broker.ClientSession.call_tool
+
+    async def slow_list(self: Any) -> Any:
+        """List the tools after most of the deadline passes."""
+        await asyncio.sleep(0.9)
+        return await original_list(self)
+
+    async def slow_call(self: Any, *args: Any, **kwargs: Any) -> Any:
+        """Call the tool after a wait shorter than the deadline."""
+        await asyncio.sleep(0.9)
+        return await original_call(self, *args, **kwargs)
+
+    monkeypatch.setattr(mcp_broker.ClientSession, "list_tools", slow_list)
+    monkeypatch.setattr(mcp_broker.ClientSession, "call_tool", slow_call)
+    broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None, deadline_seconds=1.0)
+
+    started = time.monotonic()
+    with pytest.raises(ValueError, match="could not complete the tool request") as raised:
+        broker.dispatch(_rpc("tools/call", {"name": "echo", "arguments": {"value": "late"}}))
+
+    # Each session alone fits in the deadline; only a shared clock stops the pair.
+    assert time.monotonic() - started < 1.5
+    assert isinstance(raised.value.__cause__, TimeoutError)
+    methods = [json.loads(request.content)["method"] for request in remote if request.method == "POST"]
+    assert "tools/list" in methods
+    assert "tools/call" not in methods
+
+
+@pytest.mark.parametrize("deadline", [None, 0.5])
+def test_a_slow_session_stops_only_at_an_opted_in_deadline(
+    monkeypatch: pytest.MonkeyPatch, deadline: float | None
+) -> None:
+    """Finish a slow multi-step session without a deadline, and stop it with one.
+
+    A run tool call through the model gateway sets no deadline, so it can
+    stream progress for longer; the hosted proxy sets one.
+    """
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        """Answer each step a little under the deadline, so only their sum passes it."""
+        body = json.loads(request.content)
+        if body["method"] == "notifications/initialized":
+            return httpx.Response(202)
+        await asyncio.sleep(0.3)
+        result = {
+            "protocolVersion": types.LATEST_PROTOCOL_VERSION,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "slow", "version": "1"},
+        }
+        if body["method"] == "tools/list":
+            result = {"tools": []}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
+
+    monkeypatch.setattr(
+        mcp_broker.socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 443))],
+    )
+    monkeypatch.setattr(mcp_broker.httpx, "AsyncHTTPTransport", lambda **_kwargs: httpx.MockTransport(slow))
+    broker = mcp_broker.McpToolsBroker(
+        "https://tools.example/mcp", check_admission=lambda: None, timeout_seconds=0.5, deadline_seconds=deadline
+    )
+
+    if deadline is None:
+        assert json.loads(broker.dispatch(_rpc("tools/list")).body)["result"] == {"tools": []}
+        return
+    with pytest.raises(ValueError, match="could not complete the tool request") as raised:
+        broker.dispatch(_rpc("tools/list"))
+
+    assert isinstance(raised.value.__cause__, TimeoutError)
+
+
+def _session_server(monkeypatch: pytest.MonkeyPatch, stall: set[str]) -> list[str]:
+    """Serve MCP with an ``mcp-session-id``, and stall the chosen methods and the DELETE.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+        stall: The JSON-RPC methods that never answer in time.
+
+    Returns:
+        The HTTP methods and JSON-RPC methods that reached the server, in order.
+    """
+    seen: list[str] = []
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        """Answer with a session id, and wait far past any deadline for a stalled step."""
+        if request.method == "DELETE":
+            seen.append(f"DELETE {request.headers.get('mcp-session-id')}")
+            await asyncio.sleep(30)
+            return httpx.Response(200)
+        method = json.loads(request.content)["method"]
+        seen.append(method)
+        if method == "notifications/initialized":
+            return httpx.Response(202, headers={"mcp-session-id": "s-1"})
+        if method in stall:
+            await asyncio.sleep(30)
+        result: dict[str, Any] = {"tools": []}
+        if method == "initialize":
+            result = {
+                "protocolVersion": types.LATEST_PROTOCOL_VERSION,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "session", "version": "1"},
+            }
+        identity = json.loads(request.content)["id"]
+        body = {"jsonrpc": "2.0", "id": identity, "result": result}
+        return httpx.Response(200, headers={"mcp-session-id": "s-1"}, json=body)
+
+    monkeypatch.setattr(
+        mcp_broker.socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 443))],
+    )
+    monkeypatch.setattr(mcp_broker.httpx, "AsyncHTTPTransport", lambda **_kwargs: httpx.MockTransport(respond))
+    return seen
+
+
+def test_a_stalled_session_sends_no_delete_after_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Return at the deadline when tools/list stalls, with no slow session DELETE after it."""
+    seen = _session_server(monkeypatch, {"tools/list"})
+    broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None, deadline_seconds=0.5)
+
+    started = time.monotonic()
+    with pytest.raises(ValueError, match="could not complete the tool request"):
+        broker.dispatch(_rpc("tools/list"))
+
+    assert time.monotonic() - started < 1.5
+    assert not any(step.startswith("DELETE") for step in seen)
+
+
+def test_a_finished_session_ends_with_a_capped_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+    """End the server's session after a success, and stop waiting for a slow DELETE answer."""
+    seen = _session_server(monkeypatch, set())
+    monkeypatch.setattr(mcp_broker, "_END_SESSION_SECONDS", 0.2)
+    broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None, deadline_seconds=5)
+
+    started = time.monotonic()
+    listing = json.loads(broker.dispatch(_rpc("tools/list")).body)
+
+    assert time.monotonic() - started < 1.5
+    assert listing["result"]["tools"] == []
+    assert seen[-1] == "DELETE s-1"
+
+
+def test_a_stream_without_a_result_ends_on_the_run_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """End a run tool call whose SSE answer never brings a result, with no total deadline."""
+
+    async def silent() -> Any:
+        """Send one SSE comment, then nothing for far longer than the answer wait."""
+        yield b": ping\n\n"
+        await asyncio.sleep(30)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """Answer the handshake, and give tools/list an SSE stream with no result."""
+        body = json.loads(request.content)
+        if body["method"] == "notifications/initialized":
+            return httpx.Response(202)
+        if body["method"] == "tools/list":
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=silent())
+        result = {
+            "protocolVersion": types.LATEST_PROTOCOL_VERSION,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "silent", "version": "1"},
+        }
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
+
+    monkeypatch.setattr(
+        mcp_broker.socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 443))],
+    )
+    monkeypatch.setattr(mcp_broker.httpx, "AsyncHTTPTransport", lambda **_kwargs: httpx.MockTransport(respond))
+    monkeypatch.setattr(mcp_broker, "RESPONSE_TIMEOUT_SECONDS", 0.3)
+    broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None)
+
+    started = time.monotonic()
+    with pytest.raises(ValueError, match="could not complete the tool request"):
+        broker.dispatch(_rpc("tools/list"))
+
+    assert broker.deadline_seconds is None
+    assert time.monotonic() - started < 3
