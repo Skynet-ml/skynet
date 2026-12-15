@@ -2,12 +2,18 @@
 
 This is the client side of the MCP authorization spec: discovery from the
 server's 401 answer (RFC 9728 protected resource metadata, RFC 8414 server
-metadata), dynamic client registration (RFC 7591), the authorization code
+metadata), client registration, the authorization code
 grant with PKCE S256 and the RFC 8707 ``resource`` parameter, refresh, and
 RFC 7009 revocation on disconnect. Tokens are Fernet-encrypted under
 ``BYOK_VAULT_KEY``; only the broker on the parent reads them, so no token
 reaches the box. Every fetch pins the resolved address with the same SSRF
 policy as the MCP broker and never follows a redirect.
+
+Client registration follows Claude Code and Codex (SKY-1231): a pre-registered
+client of the preset when the settings hold one, then the Skynet client
+metadata document (CIMD) when the server supports it, then dynamic client
+registration (RFC 7591). A pre-registered client secret stays in the settings;
+it is never stored with the connection.
 
 The user's own account at the MCP server pays for its tools, so these
 connections carry no Skynet per-call meter: a run pays only for its sandbox.
@@ -20,7 +26,7 @@ import hashlib
 import json
 import re
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode, urlsplit
@@ -48,10 +54,20 @@ from ..connectors.vault import vault_cipher
 from ..i18n_en import t_en
 from ..storage.models import McpServerConnectionModel
 from .mcp_broker import _pinned_address, _PinnedTransport
+from .mcp_server_presets import PRESETS
 
 STATUS_PENDING = "pending"
 STATUS_CONNECTED = "connected"
-STATUS_REAUTH = "reauth_required"
+STATUS_NEEDS_AUTH = "needs_auth"
+STATUS_FAILED = "failed"
+
+REGISTRATION_PREREGISTERED = "preregistered"
+REGISTRATION_CIMD = "cimd"
+REGISTRATION_DCR = "dcr"
+
+TOOL_APPROVAL_MODES = frozenset({"auto", "prompt", "approve"})
+_DEFAULT_TOOL_APPROVAL = "prompt"
+_MAX_TOOL_NAME = 128
 
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
 _STATE_TTL = timedelta(minutes=10)
@@ -94,6 +110,14 @@ class ConnectionView:
     server_url: str
     status: str
     connected_at: datetime
+    id: str = ""
+    title: str = ""
+    preset: str | None = None
+    enabled: bool = True
+    tool_approvals: dict[str, str] = field(default_factory=dict)
+    client_registration: str = REGISTRATION_DCR
+    last_error: str | None = None
+    last_used_at: datetime | None = None
 
 
 def configure_mcp_connections(engine: Engine | None) -> None:
@@ -355,18 +379,96 @@ def _register(metadata: OAuthMetadata, redirect_uri: str, scope: str | None) -> 
     return client
 
 
-def _client_auth(client: dict[str, Any], form: dict[str, str]) -> dict[str, str]:
-    """Add the client credentials to a token request the way the client registered.
+def _preregistered_client(preset: str | None) -> tuple[str, str | None] | None:
+    """Return the pre-registered client id and secret of a preset from the settings.
 
     Args:
-        client: Stored client registration.
+        preset: Preset name, or ``None``.
+
+    Returns:
+        The client id and the secret (``None`` for a public client), or
+        ``None`` when the settings hold no client id for the preset.
+    """
+    entry = PRESETS.get(preset) if preset else None
+    if entry is None or not entry.client_id_setting:
+        return None
+    client_id = getattr(settings, entry.client_id_setting, None)
+    if not client_id:
+        return None
+    secret = getattr(settings, entry.client_secret_setting, None) if entry.client_secret_setting else None
+    return client_id, secret.get_secret_value() if secret else None
+
+
+def _cimd_client_id() -> str | None:
+    """Return the URL of the Skynet client metadata document, used as the CIMD client id.
+
+    The CIMD draft requires an HTTPS client id URL with a path, so a local
+    ``http://`` app URL cannot use it.
+
+    Returns:
+        The document URL, or ``None`` when the app URL is not HTTPS.
+    """
+    base = settings.app_public_url.strip().rstrip("/")
+    if urlsplit(base).scheme != "https":
+        return None
+    return f"{base}/oauth/client.json"
+
+
+def _pick_client(
+    metadata: OAuthMetadata, redirect_uri: str, scope: str | None, preset: str | None
+) -> tuple[dict[str, Any], str]:
+    """Choose the OAuth client in the SKY-1231 order and register it when needed.
+
+    Args:
+        metadata: Authorization server metadata.
+        redirect_uri: Skynet's callback URL.
+        scope: Scope to ask for.
+        preset: Preset name, or ``None``.
+
+    Returns:
+        The client registration to store, without any pre-registered secret,
+        and the method: ``preregistered``, ``cimd`` or ``dcr``.
+
+    Raises:
+        McpOAuthError: ``registration_required`` when no method works.
+    """
+    preregistered = _preregistered_client(preset)
+    if preregistered is not None:
+        client_id, secret = preregistered
+        supported = metadata.token_endpoint_auth_methods_supported
+        # RFC 8414: a server that lists no methods supports client_secret_basic.
+        method = "none"
+        if secret:
+            method = (
+                "client_secret_post" if supported and "client_secret_basic" not in supported else "client_secret_basic"
+            )
+        return {"client_id": client_id, "token_endpoint_auth_method": method}, REGISTRATION_PREREGISTERED
+    cimd = _cimd_client_id()
+    if cimd is not None and metadata.client_id_metadata_document_supported:
+        return {"client_id": cimd, "token_endpoint_auth_method": "none"}, REGISTRATION_CIMD
+    client = _register(metadata, redirect_uri, scope)
+    return client.model_dump(mode="json", exclude_none=True), REGISTRATION_DCR
+
+
+def _client_auth(credentials: dict[str, Any], form: dict[str, str]) -> dict[str, str]:
+    """Add the client credentials to a token request the way the client registered.
+
+    A pre-registered client reads its secret from the settings on each
+    request, so the secret is never in the stored credentials.
+
+    Args:
+        credentials: Decrypted connection credentials or pending sign-in.
         form: Form body; this function adds ``client_id`` or the secret to it.
 
     Returns:
         Extra headers, such as HTTP Basic auth.
     """
+    client = credentials["client_info"]
     method = client.get("token_endpoint_auth_method") or "none"
     secret = client.get("client_secret")
+    if credentials.get("client_registration") == REGISTRATION_PREREGISTERED:
+        configured = _preregistered_client(credentials.get("preset"))
+        secret = configured[1] if configured is not None else None
     if method == "client_secret_basic" and secret:
         raw = f"{client['client_id']}:{secret}".encode()
         return {"Authorization": f"Basic {base64.b64encode(raw).decode()}"}
@@ -386,7 +488,7 @@ def _token_request(credentials: dict[str, Any], form: dict[str, str]) -> httpx.R
     Returns:
         The token endpoint response.
     """
-    headers = {"Accept": "application/json", **_client_auth(credentials["client_info"], form)}
+    headers = {"Accept": "application/json", **_client_auth(credentials, form)}
     return _fetch(
         "POST",
         credentials["token_endpoint"],
@@ -499,27 +601,44 @@ def _row(session: Session, username: str, name: str) -> McpServerConnectionModel
     )
 
 
-def start_connection(username: str, name: str, server_url: str, redirect_uri: str) -> str:
-    """Discover the server, register Skynet and return the URL where the user signs in.
+def start_connection(
+    username: str,
+    name: str,
+    server_url: str,
+    redirect_uri: str,
+    *,
+    preset: str | None = None,
+    title: str | None = None,
+) -> str:
+    """Discover the server, pick Skynet's OAuth client and return the URL where the user signs in.
 
     Args:
         username: Owner of the connection.
         name: Connector name for ``env_connectors``.
         server_url: Remote MCP endpoint.
         redirect_uri: Skynet's OAuth callback URL.
+        preset: Preset the user picked, or ``None`` for a URL they typed.
+        title: Name the management UI shows; defaults to the preset title or the name.
 
     Returns:
         The authorization URL for the browser.
 
     Raises:
-        McpOAuthError: When the name or URL is invalid, or discovery or registration fails.
+        McpOAuthError: When the name, URL or preset is invalid, or discovery or registration fails.
     """
     validate_name(name)
     _validate_server_url(server_url)
+    if preset is not None:
+        entry = PRESETS.get(preset)
+        # A preset's client secret may go only to that preset's own server.
+        if entry is None or entry.url != server_url:
+            raise McpOAuthError("mcp_connection.invalid_preset", 422)
+        title = title or entry.title
+    title = (title or name)[:200]
     vault_cipher()
     metadata, resource, scope = _discover(server_url)
     _require_https(str(metadata.authorization_endpoint))
-    client = _register(metadata, redirect_uri, scope)
+    client_info, registration = _pick_client(metadata, redirect_uri, scope, preset)
     pkce = PKCEParameters.generate()
     state = secrets.token_urlsafe(32)
     pending = {
@@ -531,13 +650,24 @@ def start_connection(username: str, name: str, server_url: str, redirect_uri: st
         "issuer": str(metadata.issuer),
         "token_endpoint": str(metadata.token_endpoint),
         "revocation_endpoint": str(metadata.revocation_endpoint) if metadata.revocation_endpoint else None,
-        "client_info": client.model_dump(mode="json", exclude_none=True),
+        "client_info": client_info,
+        "client_registration": registration,
+        "preset": preset,
+        "title": title,
     }
     now = datetime.now(UTC)
     with Session(_db()) as session:
         row = _row(session, username, name)
         if row is None:
-            row = McpServerConnectionModel(username=username, name=name, server_url=server_url, status=STATUS_PENDING)
+            row = McpServerConnectionModel(
+                username=username,
+                name=name,
+                title=title,
+                preset=preset,
+                server_url=server_url,
+                status=STATUS_PENDING,
+                client_registration=registration,
+            )
             session.add(row)
         row.pending_state_hash = _state_hash(state)
         row.pending_encrypted = _encrypt(pending)
@@ -546,7 +676,7 @@ def start_connection(username: str, name: str, server_url: str, redirect_uri: st
         session.commit()
     params = {
         "response_type": "code",
-        "client_id": client.client_id,
+        "client_id": client_info["client_id"],
         "redirect_uri": redirect_uri,
         "state": state,
         "code_challenge": pkce.code_challenge,
@@ -625,6 +755,11 @@ def finish_connection(username: str, state: str, code: str) -> str:
         row.credentials_encrypted = _encrypt(credentials)
         row.expires_at = _expiry(token)
         row.status = STATUS_CONNECTED
+        row.last_error = None
+        # A sign-in that started before SKY-1231 has no registration in its pending payload.
+        row.client_registration = credentials.get("client_registration", REGISTRATION_DCR)
+        row.preset = credentials.get("preset")
+        row.title = credentials.get("title") or row.title
         row.created_at = now
         row.updated_at = now
         session.commit()
@@ -639,7 +774,7 @@ def connected_server_url(username: str, name: str) -> str | None:
         name: Connector name from ``env_connectors``.
 
     Returns:
-        The MCP endpoint, or ``None`` when the user has no such connection.
+        The MCP endpoint, or ``None`` when the user has no such connection or disabled it.
 
     Raises:
         McpOAuthError: ``reauth_required`` when the user must sign in again.
@@ -650,9 +785,9 @@ def connected_server_url(username: str, name: str) -> str | None:
         return None
     with Session(_db()) as session:
         row = _row(session, username, name)
-        if row is None or row.credentials_encrypted is None:
+        if row is None or row.credentials_encrypted is None or not row.enabled:
             return None
-        if row.status == STATUS_REAUTH:
+        if row.status == STATUS_NEEDS_AUTH:
             raise McpOAuthError("mcp_connection.reauth_required", 409, name=name)
         return row.server_url
 
@@ -691,8 +826,10 @@ def access_token(username: str, name: str) -> str:
         The bearer token for the broker. It never goes to the box.
 
     Raises:
-        McpOAuthError: ``not_connected``, ``reauth_required`` when the server
-            refuses the refresh, or ``exchange_failed`` when it cannot be reached.
+        McpOAuthError: ``not_connected`` for a missing or disabled connection,
+            ``reauth_required`` when the server refuses the refresh (the row
+            becomes ``needs_auth``), or ``exchange_failed`` when the refresh
+            fails another way (the row becomes ``failed`` with ``last_error``).
     """
     with Session(_db()) as session:
         row = (
@@ -701,33 +838,39 @@ def access_token(username: str, name: str) -> str:
             .with_for_update()
             .first()
         )
-        if row is None or row.credentials_encrypted is None:
+        if row is None or row.credentials_encrypted is None or not row.enabled:
             raise McpOAuthError("mcp_connection.not_connected", 404, name=name)
-        if row.status == STATUS_REAUTH:
+        if row.status == STATUS_NEEDS_AUTH:
             raise McpOAuthError("mcp_connection.reauth_required", 409, name=name)
         credentials = _decrypt(row.credentials_encrypted)
+        now = datetime.now(UTC)
         expires_at = _aware(row.expires_at)
-        if expires_at is None or expires_at - _REFRESH_MARGIN > datetime.now(UTC):
+        if expires_at is None or expires_at - _REFRESH_MARGIN > now:
+            row.last_used_at = now
+            session.commit()
             return credentials["access_token"]
         if not credentials.get("refresh_token"):
-            row.status = STATUS_REAUTH
-            row.updated_at = datetime.now(UTC)
-            session.commit()
+            _mark(session, row, STATUS_NEEDS_AUTH, "mcp_connection.reauth_required")
             raise McpOAuthError("mcp_connection.reauth_required", 409, name=name)
-        response = _token_request(
-            credentials,
-            {
-                "grant_type": "refresh_token",
-                "refresh_token": credentials["refresh_token"],
-                "resource": credentials["resource"],
-            },
-        )
+        try:
+            response = _token_request(
+                credentials,
+                {
+                    "grant_type": "refresh_token",
+                    "refresh_token": credentials["refresh_token"],
+                    "resource": credentials["resource"],
+                },
+            )
+        except McpOAuthError as error:
+            # Only a failed transport is a network error; a blocked address is a policy refusal.
+            if error.code == "mcp_connection.exchange_failed":
+                _mark(session, row, STATUS_FAILED, error.code)
+            raise
         if _refresh_refused(response):
-            row.status = STATUS_REAUTH
-            row.updated_at = datetime.now(UTC)
-            session.commit()
+            _mark(session, row, STATUS_NEEDS_AUTH, "mcp_connection.reauth_required")
             raise McpOAuthError("mcp_connection.reauth_required", 409, name=name)
         if response.status_code != 200:
+            _mark(session, row, STATUS_FAILED, "mcp_connection.exchange_failed")
             raise McpOAuthError("mcp_connection.exchange_failed", 502)
         token = _parse_token(response)
         credentials["access_token"] = token.access_token
@@ -735,9 +878,26 @@ def access_token(username: str, name: str) -> str:
         credentials["refresh_token"] = token.refresh_token or credentials["refresh_token"]
         row.credentials_encrypted = _encrypt(credentials)
         row.expires_at = _expiry(token)
-        row.updated_at = datetime.now(UTC)
+        row.status = STATUS_CONNECTED
+        row.last_error = None
+        row.last_used_at = row.updated_at = datetime.now(UTC)
         session.commit()
         return token.access_token
+
+
+def _mark(session: Session, row: McpServerConnectionModel, status: str, error: str) -> None:
+    """Store a failed refresh on the row and commit it.
+
+    Args:
+        session: Open session that holds the row lock.
+        row: The connection.
+        status: ``needs_auth`` or ``failed``.
+        error: The i18n key of the failure.
+    """
+    row.status = status
+    row.last_error = error
+    row.updated_at = datetime.now(UTC)
+    session.commit()
 
 
 def list_connections(username: str) -> list[ConnectionView]:
@@ -760,9 +920,94 @@ def list_connections(username: str) -> list[ConnectionView]:
             .all()
         )
         return [
-            ConnectionView(name=row.name, server_url=row.server_url, status=row.status, connected_at=row.created_at)
+            ConnectionView(
+                name=row.name,
+                server_url=row.server_url,
+                status=row.status,
+                connected_at=row.created_at,
+                id=row.id,
+                title=row.title,
+                preset=row.preset,
+                enabled=row.enabled,
+                tool_approvals=dict(row.tool_approvals or {}),
+                client_registration=row.client_registration,
+                last_error=row.last_error,
+                last_used_at=row.last_used_at,
+            )
             for row in rows
         ]
+
+
+def _owned(session: Session, username: str, connection_id: str) -> McpServerConnectionModel | None:
+    """Fetch one connection by id when the user owns it, under a row lock.
+
+    Args:
+        session: Open session.
+        username: The caller.
+        connection_id: Connection id.
+
+    Returns:
+        The row, or ``None`` when it does not exist or belongs to another user.
+    """
+    return (
+        session.query(McpServerConnectionModel)
+        .filter(McpServerConnectionModel.id == connection_id, McpServerConnectionModel.username == username)
+        .with_for_update()
+        .first()
+    )
+
+
+def set_enabled(username: str, connection_id: str, enabled: bool) -> bool:
+    """Turn a connection on or off. Runs cannot use a disabled connection.
+
+    Args:
+        username: The caller.
+        connection_id: Connection id.
+        enabled: The new state.
+
+    Returns:
+        ``True`` when the caller owns the connection.
+    """
+    with Session(_db()) as session:
+        row = _owned(session, username, connection_id)
+        if row is None:
+            return False
+        row.enabled = bool(enabled)
+        row.updated_at = datetime.now(UTC)
+        session.commit()
+        return True
+
+
+def set_tool_approval(username: str, connection_id: str, tool: str, mode: str) -> bool:
+    """Set how a run may call one tool: ``auto``, ``prompt`` or ``approve``.
+
+    ``prompt`` is the default, so it removes the tool from the map.
+
+    Args:
+        username: The caller.
+        connection_id: Connection id.
+        tool: MCP tool name, 1 to 128 characters.
+        mode: The approval mode.
+
+    Returns:
+        ``True`` when the caller owns the connection.
+
+    Raises:
+        McpOAuthError: ``invalid_request`` for a bad tool name or mode.
+    """
+    if not isinstance(tool, str) or not 0 < len(tool) <= _MAX_TOOL_NAME or mode not in TOOL_APPROVAL_MODES:
+        raise McpOAuthError("mcp_connection.invalid_request", 422)
+    with Session(_db()) as session:
+        row = _owned(session, username, connection_id)
+        if row is None:
+            return False
+        approvals = {key: value for key, value in (row.tool_approvals or {}).items() if key != tool}
+        if mode != _DEFAULT_TOOL_APPROVAL:
+            approvals[tool] = mode
+        row.tool_approvals = approvals
+        row.updated_at = datetime.now(UTC)
+        session.commit()
+        return True
 
 
 def disconnect(username: str, name: str) -> bool:
@@ -799,7 +1044,7 @@ def disconnect(username: str, name: str) -> bool:
         if not token:
             continue
         form = {"token": token, "token_type_hint": kind}
-        headers = _client_auth(credentials["client_info"], form)
+        headers = _client_auth(credentials, form)
         try:
             _fetch(
                 "POST",

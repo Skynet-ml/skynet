@@ -1,9 +1,13 @@
 """List the remote MCP servers a user can connect with one click.
 
-Each preset is a public streamable-HTTP MCP endpoint whose authorization
-server supports dynamic client registration, so Skynet needs no pre-registered
-client. The user's own account at the service pays for its tools. A user can
-also connect any other MCP server by its URL.
+Each preset is a public streamable-HTTP MCP endpoint. The user's own account
+at the service pays for its tools. A user can also connect any other MCP
+server by its URL.
+
+A preset can name the settings that hold a pre-registered OAuth client
+(SKY-1231). When the client id setting has a value, Skynet uses that client.
+Otherwise it uses its client metadata document (CIMD) or dynamic client
+registration, whichever the authorization server supports.
 """
 
 from __future__ import annotations
@@ -13,21 +17,41 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class McpServerPreset:
-    """One remote MCP server in the picker."""
+    """One remote MCP server in the picker.
+
+    ``client_id_setting`` and ``client_secret_setting`` are attribute names
+    on ``core.config.settings``, never the values themselves.
+    """
 
     name: str
     title: str
     url: str
+    client_id_setting: str | None = None
+    client_secret_setting: str | None = None
+
+
+def _preset(name: str, title: str, url: str) -> McpServerPreset:
+    """Build a preset whose pre-registered client lives in ``mcp_<name>_client_id`` and ``_secret``.
+
+    Args:
+        name: Preset and connector name.
+        title: Name shown in the picker.
+        url: MCP endpoint.
+
+    Returns:
+        The preset.
+    """
+    return McpServerPreset(name, title, url, f"mcp_{name}_client_id", f"mcp_{name}_client_secret")
 
 
 PRESETS: dict[str, McpServerPreset] = {
     preset.name: preset
     for preset in (
-        McpServerPreset("linear", "Linear", "https://mcp.linear.app/mcp"),
-        McpServerPreset("notion", "Notion", "https://mcp.notion.com/mcp"),
-        McpServerPreset("sentry", "Sentry", "https://mcp.sentry.dev/mcp"),
-        McpServerPreset("stripe", "Stripe", "https://mcp.stripe.com"),
-        McpServerPreset("vercel", "Vercel", "https://mcp.vercel.com"),
-        McpServerPreset("huggingface", "Hugging Face", "https://huggingface.co/mcp"),
+        _preset("linear", "Linear", "https://mcp.linear.app/mcp"),
+        _preset("notion", "Notion", "https://mcp.notion.com/mcp"),
+        _preset("sentry", "Sentry", "https://mcp.sentry.dev/mcp"),
+        _preset("stripe", "Stripe", "https://mcp.stripe.com"),
+        _preset("vercel", "Vercel", "https://mcp.vercel.com"),
+        _preset("huggingface", "Hugging Face", "https://huggingface.co/mcp"),
     )
 }

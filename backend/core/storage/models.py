@@ -2464,6 +2464,15 @@ class McpServerConnectionModel(Base):
     client registration, the token endpoint and the tokens; the plaintext never
     reaches the database or the box. A ``pending`` row waits for the OAuth
     callback: the database keeps only the sha256 of its single-use ``state``.
+
+    ``status`` is ``pending``, ``connected``, ``needs_auth`` or ``failed``
+    (SKY-1231). A disabled connection keeps its status and has ``enabled``
+    false. ``tool_approvals`` maps a tool name to ``auto``, ``prompt`` or
+    ``approve``; a tool that is not in it is ``prompt``.
+    ``client_registration`` is how Skynet got its OAuth client:
+    ``preregistered``, ``cimd`` or ``dcr``. A pre-registered client secret
+    stays in the settings and is never stored here. ``last_error`` is the
+    i18n key of the last failure.
     """
 
     __tablename__ = "mcp_server_connections"
@@ -2471,8 +2480,17 @@ class McpServerConnectionModel(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(40), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    preset: Mapped[str | None] = mapped_column(String(40), nullable=True)
     server_url: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
+    tool_approvals: Mapped[dict[str, str]] = mapped_column(
+        JSON_STORE, nullable=False, default=dict, server_default=text("'{}'")
+    )
+    client_registration: Mapped[str] = mapped_column(String(16), nullable=False)
+    last_error: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     credentials_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     pending_state_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
