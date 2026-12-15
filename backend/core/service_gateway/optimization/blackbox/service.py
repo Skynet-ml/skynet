@@ -532,10 +532,12 @@ def _check_proposer_effort(proposer: BlackboxProposer, effort: str | None) -> No
     if not effort or proposer.host_cli is not None or spec is None or spec.supported_efforts is None:
         return
     if effort not in spec.supported_efforts:
-        raise ServiceError(
-            f"The {proposer.harness} proposer does not support the '{effort}' effort level. "
+        supported = (
             f"Supported levels: {', '.join(spec.supported_efforts)}."
+            if spec.supported_efforts
+            else "It takes no effort level."
         )
+        raise ServiceError(f"The {proposer.harness} proposer does not support the '{effort}' effort level. {supported}")
 
 
 @dataclass

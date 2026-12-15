@@ -293,13 +293,15 @@ void describe("ModelsSection subscriptions (SKY-1217)", () => {
       await renderAs("local");
       assert.deepEqual(reads, [
         "https://api.example.test/local/cli-usage/antigravity/login-folder",
+        "https://api.example.test/local/cli-usage/claude/login-folder",
+        "https://api.example.test/local/cli-usage/codex/login-folder",
       ]);
 
       const task = await open(/task\.label/);
       const rows = task.subscriptionModels as Array<{ value: string }>;
       assert.deepEqual(
         rows.map((row) => row.value),
-        ["subscription:antigravity"],
+        ["subscription:antigravity", "subscription:claude", "subscription:codex"],
       );
       // An optimization model never runs on a subscription.
       const reflection = await open(/reflection\.label/);

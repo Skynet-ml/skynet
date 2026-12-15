@@ -70,11 +70,11 @@ export function withSupportedHostCli<
   return (hostCli === null ? { ...rest, host_cli: null } : rest) as T;
 }
 
-/** A CLI whose subscription a Mac app run can use in its boxes (SKY-1217). */
-export type SubscriptionCli = "antigravity";
+/** A CLI whose subscription a Mac app run can use in its boxes (SKY-1217, SKY-1218). */
+export type SubscriptionCli = "antigravity" | "claude" | "codex";
 
 /** Every CLI subscription a run can use; the backend's `subscription_cli` values. */
-export const SUBSCRIPTION_CLIS: readonly SubscriptionCli[] = ["antigravity"];
+export const SUBSCRIPTION_CLIS: readonly SubscriptionCli[] = ["antigravity", "claude", "codex"];
 
 // Radix Select needs one string per item, so a subscription item in the host
 // CLI menu carries this prefix.

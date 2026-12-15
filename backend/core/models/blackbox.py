@@ -36,7 +36,7 @@ from pydantic import (
 )
 
 from ..config import settings
-from .common import ModelConfig, SplitFractions, refuse_removed_cli
+from .common import ModelConfig, SplitFractions, SubscriptionCli, refuse_removed_cli
 from .results import LMActivity, ModelTokenUsage
 from .scorer_dependencies import ScorerDependencyLock
 
@@ -50,9 +50,13 @@ BLACKBOX_TARGET_AGENT = "agent"
 BLACKBOX_TARGET_REPO = "repo"
 BLACKBOX_HARNESS_PI = "pi"
 BLACKBOX_HARNESS_CODEX = "codex"
-# Claude Code is closed source, so Skynet neither ships nor runs it. Stored
-# runs may still name it; new requests that do are rejected.
+# Claude Code is closed source, so Skynet does not ship it. Only the Mac app
+# runs it, with the user's own Claude sign-in from the login folder (SKY-1218).
+# It stays out of ``BLACKBOX_HARNESSES``: the web wizard does not offer it.
 BLACKBOX_HARNESS_CLAUDE_CODE = "claude_code"
+# Registered harnesses that run only in the Mac app, with the user's own CLI
+# sign-in. They are not in ``BLACKBOX_HARNESSES``, and the cloud refuses them.
+BLACKBOX_LOCAL_HARNESSES = (BLACKBOX_HARNESS_CLAUDE_CODE,)
 BLACKBOX_HARNESS_OPENCODE = "opencode"
 BLACKBOX_HARNESS_OPENCODE_V2 = "opencode_v2"
 BLACKBOX_HARNESS_PRIME = "prime"
@@ -124,7 +128,24 @@ RETIRED_ENGINES = frozenset({"meta_harness", "autosaddler"})
 ENGINE_RETIRED = (
     "The Meta-Harness and AutoSaddler engines are removed. Choose GEPA, Best-of-N, AutoResearch, ShinkaEvolve or Auto."
 )
-CLAUDE_CODE_RETIRED = "Claude Code is no longer available as an agent harness. Choose another one, such as codex."
+CLAUDE_CODE_LOCAL_ONLY = (
+    "Claude Code is no longer available as a cloud agent harness. It runs only in the Mac app, with your Claude "
+    "subscription. Choose another harness, such as codex."
+)
+CLAUDE_CODE_NO_EFFORT = "claude_code does not take an effort level. Leave the effort empty."
+# The harness that runs each CLI subscription in a proposer box (SKY-1217, SKY-1218).
+SUBSCRIPTION_HARNESSES: dict[str, str] = {
+    "antigravity": BLACKBOX_HARNESS_ANTIGRAVITY_CLI,
+    "claude": BLACKBOX_HARNESS_CLAUDE_CODE,
+    "codex": BLACKBOX_HARNESS_CODEX,
+}
+# The harnesses that run only on a CLI subscription, with the subscription each one needs. Codex runs with a
+# model route or with the ChatGPT subscription, so it is not here.
+_SUBSCRIPTION_ONLY_HARNESSES = {
+    BLACKBOX_HARNESS_ANTIGRAVITY_CLI: "antigravity",
+    BLACKBOX_HARNESS_CLAUDE_CODE: "claude",
+}
+MIXED_SUBSCRIPTIONS = "A run mounts one CLI login, so the proposer and the task model must use the same subscription."
 # Every run optimizes a repository (SKY-834). A stored text or agent run still
 # loads for its history, but nothing starts or resumes it.
 TARGET_RETIRED = (
@@ -686,6 +707,20 @@ class BlackboxRepoSource(BaseModel):
         return self
 
 
+def _ensure_claude_code_is_local(info: ValidationInfo) -> None:
+    """Refuse Claude Code outside the Mac app, the only place with the user's Claude sign-in.
+
+    Args:
+        info: Validation context of the calling validator.
+
+    Raises:
+        ValueError: When the server does not run in local mode.
+    """
+    # The guest's preflight and stored history load outside local mode; the parent checked the mode first.
+    if not (info.context or {}).get(STORED_PAYLOAD_KEY) and not settings.local_mode:
+        raise ValueError(CLAUDE_CODE_LOCAL_ONLY)
+
+
 # What the versions under optimization drive. A run request takes only
 # ``repo`` (SKY-834). ``text`` and ``agent`` stay in the type so stored runs
 # still load for their history; an ``agent`` target is also how a proposer
@@ -707,16 +742,20 @@ class BlackboxTarget(BaseModel):
     repo: BlackboxRepoSource | None = None
 
     @model_validator(mode="after")
-    def _ensure_agent_fields(self) -> BlackboxTarget:
+    def _ensure_agent_fields(self, info: ValidationInfo) -> BlackboxTarget:
         """Require what an agent or repository target needs to launch.
+
+        Args:
+            info: Validation context; a stored payload skips the Mac app check.
 
         Returns:
             The validated target instance.
 
         Raises:
-            ValueError: When an agent target names no model or an unknown or
-                retired harness, a custom harness has no run command, or the
-                repository and target kind disagree.
+            ValueError: When an agent target names no model or an unknown
+                harness, names Claude Code outside the Mac app, a custom
+                harness has no run command, or the repository and target
+                kind disagree.
         """
         if (self.kind == BLACKBOX_TARGET_REPO) != (self.repo is not None):
             raise ValueError("A repository target needs a repo, and only a repository target takes one.")
@@ -724,9 +763,9 @@ class BlackboxTarget(BaseModel):
             return self
         if not (self.model or "").strip():
             raise ValueError("An agent target needs a model.")
-        if self.harness == BLACKBOX_HARNESS_CLAUDE_CODE:
-            raise ValueError(CLAUDE_CODE_RETIRED)
-        if self.harness not in BLACKBOX_HARNESSES:
+        if self.harness in BLACKBOX_LOCAL_HARNESSES:
+            _ensure_claude_code_is_local(info)
+        elif self.harness not in BLACKBOX_HARNESSES:
             raise ValueError(f"Unknown harness '{self.harness}'. Known harnesses: {', '.join(BLACKBOX_HARNESSES)}.")
         if self.harness == BLACKBOX_HARNESS_CUSTOM and not (self.run_command or "").strip():
             raise ValueError("A custom harness needs a run_command.")
@@ -748,8 +787,9 @@ class BlackboxProposer(BaseModel):
     ralph: bool = True
     host_cli: Literal["codex", "claude", "antigravity"] | None = None
     host_permission: Literal["workspace_only", "full_access"] = "workspace_only"
-    # The CLI subscription whose login the proposer box mounts (SKY-1217). It needs the antigravity_cli harness.
-    subscription_cli: Literal["antigravity"] | None = None
+    # The CLI subscription whose login the proposer box mounts (SKY-1217). Each one needs its own harness, in
+    # ``SUBSCRIPTION_HARNESSES``.
+    subscription_cli: SubscriptionCli | None = None
     # Input only: the serializer below writes the mark from ``model_fields_set``.
     host_cli_auto: bool = Field(
         default=False,
@@ -767,11 +807,12 @@ class BlackboxProposer(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _pair_subscription_harness(cls, data: Any) -> Any:
-        """Fill in the half of the Antigravity subscription pair that the client left out.
+        """Fill in the half of a subscription pair that the client left out.
 
-        A subscription with no harness gets the antigravity_cli harness, and that
-        harness with no subscription gets the Antigravity subscription. A filled-in
-        harness counts as the client's choice, so a stored request keeps it.
+        A subscription with no harness gets its harness from
+        ``SUBSCRIPTION_HARNESSES``, and a subscription-only harness with no
+        subscription gets its subscription. A filled-in harness counts as the
+        client's choice, so a stored request keeps it.
 
         Args:
             data: The raw proposer before field validation.
@@ -781,10 +822,12 @@ class BlackboxProposer(BaseModel):
         """
         if not isinstance(data, dict):
             return data
-        if data.get("subscription_cli") and "harness" not in data:
-            return {**data, "harness": BLACKBOX_HARNESS_ANTIGRAVITY_CLI}
-        if data.get("harness") == BLACKBOX_HARNESS_ANTIGRAVITY_CLI and data.get("subscription_cli") is None:
-            return {**data, "subscription_cli": "antigravity"}
+        cli, harness = data.get("subscription_cli"), data.get("harness")
+        if isinstance(cli, str) and cli in SUBSCRIPTION_HARNESSES and "harness" not in data:
+            return {**data, "harness": SUBSCRIPTION_HARNESSES[cli]}
+        needed = _SUBSCRIPTION_ONLY_HARNESSES.get(harness) if isinstance(harness, str) else None
+        if needed is not None and cli is None:
+            return {**data, "subscription_cli": needed}
         return data
 
     @model_validator(mode="wrap")
@@ -805,27 +848,35 @@ class BlackboxProposer(BaseModel):
         return proposer
 
     @model_validator(mode="after")
-    def _ensure_launchable(self) -> BlackboxProposer:
+    def _ensure_launchable(self, info: ValidationInfo) -> BlackboxProposer:
         """Require a known harness and a run command for a custom one.
+
+        Args:
+            info: Validation context; a stored payload skips the Mac app check.
 
         Returns:
             The validated proposer instance.
 
         Raises:
-            ValueError: When the harness is unknown or retired, a custom
-                harness has no run command, or the subscription CLI does not
-                match the harness or comes with a host CLI.
+            ValueError: When the harness is unknown or retired, Claude Code
+                runs outside the Mac app, a custom harness has no run command,
+                or the subscription CLI does not match the harness or comes
+                with a host CLI.
         """
-        if self.harness == BLACKBOX_HARNESS_CLAUDE_CODE:
-            raise ValueError(CLAUDE_CODE_RETIRED)
-        if self.harness not in BLACKBOX_HARNESSES:
+        if self.harness in BLACKBOX_LOCAL_HARNESSES:
+            _ensure_claude_code_is_local(info)
+        elif self.harness not in BLACKBOX_HARNESSES:
             raise ValueError(
                 f"Unknown proposer harness '{self.harness}'. Known harnesses: {', '.join(BLACKBOX_HARNESSES)}."
             )
         if self.harness == BLACKBOX_HARNESS_CUSTOM and not (self.run_command or "").strip():
             raise ValueError("A custom proposer harness needs a run_command.")
-        if (self.harness == BLACKBOX_HARNESS_ANTIGRAVITY_CLI) != (self.subscription_cli == "antigravity"):
-            raise ValueError("The antigravity_cli harness and an Antigravity subscription_cli go together.")
+        needed = _SUBSCRIPTION_ONLY_HARNESSES.get(self.harness)
+        if needed is not None and self.subscription_cli != needed:
+            raise ValueError(f"The {self.harness} harness runs only with subscription_cli '{needed}'.")
+        if self.subscription_cli is not None and SUBSCRIPTION_HARNESSES[self.subscription_cli] != self.harness:
+            paired = SUBSCRIPTION_HARNESSES[self.subscription_cli]
+            raise ValueError(f"The {self.subscription_cli} subscription_cli needs the {paired} harness.")
         if self.subscription_cli is not None and self.host_cli is not None:
             raise ValueError("A subscription proposer runs in a box, so it cannot also name a host_cli.")
         return self
@@ -961,7 +1012,7 @@ class BlackboxRunRequest(BaseModel):
     # A repository run's task model from a CLI subscription (SKY-1217): each candidate box mounts its login and the
     # user's code calls the CLI. The request sends it as ``task_model_config.subscription_cli``; validation moves it
     # here, so billing and model routing never see a model with no key.
-    task_subscription_cli: Literal["antigravity"] | None = None
+    task_subscription_cli: SubscriptionCli | None = None
     reflection_model_settings: ModelConfig = Field(alias="reflection_model_config")
     # More optimization models for ShinkaEvolve (alone or as an Auto lane),
     # which picks between all of them, the reflection model first, with a
@@ -1069,7 +1120,10 @@ class BlackboxRunRequest(BaseModel):
                 supplied outside a single ShinkaEvolve run; or when extra optimization models are sent
                 to a single run of another engine; or when a library dataset
                 comes with inline cases or a staged dataset; or when an
-                optimization model or the scorer's model names a CLI subscription.
+                optimization model or the scorer's model names a CLI subscription,
+                or the proposer and the task model name different subscriptions;
+                or when a Claude Code proposer gets an effort level, which it
+                does not take.
         """
         if self.source_dataset_id and (self.cases or self.staged_dataset_id):
             raise ValueError(ONE_DATASET)
@@ -1088,6 +1142,9 @@ class BlackboxRunRequest(BaseModel):
             if self.task_model_settings is not None and self.task_model_settings.subscription_cli is not None:
                 self.task_subscription_cli = self.task_model_settings.subscription_cli
                 self.task_model_settings = None
+            proposer_cli = self.proposer.subscription_cli
+            if None not in (proposer_cli, self.task_subscription_cli) and proposer_cli != self.task_subscription_cli:
+                raise ValueError(MIXED_SUBSCRIPTIONS)
             if self.task_model_settings is not None:
                 raise ValueError("task_model_config does not apply to a repository run.")
         if self.budget.max_iterations is not None and (
@@ -1100,6 +1157,10 @@ class BlackboxRunRequest(BaseModel):
             and self.strategy.engine != BLACKBOX_ENGINE_SHINKA_EVOLVE
         ):
             raise ValueError("Extra optimization models are only used by ShinkaEvolve and Auto runs.")
+        if self.proposer.harness == BLACKBOX_HARNESS_CLAUDE_CODE and self.reflection_model_settings.extra.get(
+            "reasoning_effort"
+        ):
+            raise ValueError(CLAUDE_CODE_NO_EFFORT)
         return self
 
     def _ensure_repo_run(self) -> None:

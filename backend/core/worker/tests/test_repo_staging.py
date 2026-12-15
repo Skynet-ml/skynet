@@ -65,6 +65,7 @@ from core.models.blackbox import (
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
     BLACKBOX_HARNESS_CUSTOM,
     BLACKBOX_HARNESS_PI,
+    BLACKBOX_LOCAL_HARNESSES,
     HOST_CLI_AUTO_KEY,
     BlackboxProposer,
 )
@@ -914,13 +915,15 @@ def test_staging_accepts_a_registered_harness_only_when_its_launch_reads_the_har
 
     Args:
         harness: A registered harness id.
-        monkeypatch: Pytest fixture for the fake fetch.
+        monkeypatch: Pytest fixture for the fake fetch and the server mode.
     """
     payload = {
         **_payload("c" * 40),
         "strategy": {"mode": "single", "engine": BLACKBOX_ENGINE_AUTORESEARCH},
         "proposer": {"harness": harness},
     }
+    # A local-only harness is valid only in the Mac app, so stage it there (SKY-1218).
+    monkeypatch.setattr(repo_staging.settings, "local_mode", harness in BLACKBOX_LOCAL_HARNESSES)
 
     if reads_harness_dir(REGISTRY[harness]):
         _, staged = _stage_with({"ascent.toml": _RUN_ONLY}, monkeypatch, payload=payload)
@@ -2296,6 +2299,27 @@ def test_binding_hands_the_guest_a_route_and_closes_the_box(tmp_path: Path) -> N
     staged.close_scorers()
     assert staged.scorers == []
     assert box.closed
+
+
+@pytest.mark.parametrize("cli", [None, "antigravity", "claude", "codex"])
+def test_binding_mounts_a_task_subscription_login_in_candidate_boxes_only(tmp_path: Path, cli: str | None) -> None:
+    """Mount the task model's CLI login in each candidate box, and never in a metric box (SKY-1217, SKY-1218).
+
+    Args:
+        tmp_path: Scratch folder.
+        cli: The run's task model subscription, or ``None``.
+    """
+    payload, staged = _binding(tmp_path, None)
+    payload["task_subscription_cli"] = cli
+    gateway = _Gateway()
+
+    repo_staging.bind_repo_scorer(payload, staged, gateway, owner_id="job-1")
+
+    assert gateway.boxes[0].spec.login is False
+    workspace = gateway.evaluator._workspace
+    workspace.open_candidate("").close()
+    assert gateway.boxes[-1].spec.login is (cli is not None)
+    assert workspace._box_spec("metric", None, services=False).login is False
 
 
 def test_binding_starts_the_base_compose_services_next_to_the_scorer(tmp_path: Path) -> None:

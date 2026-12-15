@@ -73,7 +73,6 @@ CLI_ENV_KEYS = frozenset(
         "LANG",
         "TERM",
         "TZ",
-        "CLAUDE_CODE_OAUTH_TOKEN",
         "CLAUDE_CONFIG_DIR",
         "CODEX_HOME",
         "HTTP_PROXY",
@@ -315,7 +314,7 @@ def _logged_in(cli: CliProvider, path: str) -> bool | None:
     flag = payload.get("loggedIn")
     if not isinstance(flag, bool):
         return None
-    # claude also says loggedIn for an apiKeyHelper or a CLAUDE_CODE_OAUTH_TOKEN it
+    # claude also says loggedIn for an apiKeyHelper or a token in its env that it
     # never checks; only a claude.ai login is a subscription the runners can use.
     if flag:
         return payload.get("authMethod") == "claude.ai"
