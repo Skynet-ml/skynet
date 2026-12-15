@@ -44,6 +44,7 @@ from ...billing.mcp_oauth_client import (
     get_connection,
     list_connections,
     mark_needs_auth,
+    pending_connection_id,
     set_enabled,
     set_tool_approval,
     start_connection,
@@ -270,7 +271,7 @@ def _callback_redirect(client: str, status: str, **params: str) -> RedirectRespo
     Args:
         client: ``web`` or ``mac``.
         status: ``authorized`` or ``failed``.
-        **params: ``connection`` and ``handle``, or ``error`` with an i18n key.
+        **params: ``connection`` and ``handle``, or ``error`` with an i18n key and an optional ``connection``.
 
     Returns:
         A 303 redirect to the web app's connectors settings or to the Mac app.
@@ -449,15 +450,19 @@ def create_mcp_connections_router() -> APIRouter:
 
         Returns:
             A redirect with ``authorized``, the connection id and the handle,
-            or with ``failed`` and an error key.
+            or with ``failed``, an error key and, when the state matched a live
+            sign-in, the connection id.
         """
         client = callback_client(state or "")
         if error or not code or not state:
-            return _callback_redirect(client, STATUS_FAILED, error="mcp_connection.declined")
+            declined = pending_connection_id(state or "")
+            ids = {"connection": declined} if declined else {}
+            return _callback_redirect(client, STATUS_FAILED, error="mcp_connection.declined", **ids)
         try:
             connection_id, handle = authorize_connection(state, code, iss)
         except McpOAuthError as failure:
-            return _callback_redirect(client, STATUS_FAILED, error=failure.code)
+            ids = {"connection": failure.connection_id} if failure.connection_id else {}
+            return _callback_redirect(client, STATUS_FAILED, error=failure.code, **ids)
         return _callback_redirect(client, _AUTHORIZED, connection=connection_id, handle=handle)
 
     @router.post(

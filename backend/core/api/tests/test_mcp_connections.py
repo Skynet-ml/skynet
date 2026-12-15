@@ -459,6 +459,93 @@ def test_callback_needs_the_issuer_when_the_server_promises_it(
     assert oauth_server.token_forms == []
 
 
+@pytest.mark.parametrize("client", ["web", "mac"])
+@pytest.mark.parametrize("answer", [{"error": "access_denied"}, {}], ids=["denied", "no_code"])
+def test_declined_callback_names_the_connection_of_a_known_state(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    client: str,
+    answer: dict[str, str],
+) -> None:
+    """Put the connection id, and no code, state or handle, in the redirect of a declined sign-in."""
+    added = _add(api, oauth_server, client=client)
+    state = _approve(added["authorize_url"])["state"]
+
+    declined = api.get("/mcp/connections/callback", params={**answer, "state": state})
+
+    expected = {"error": "mcp_connection.declined", "connection": added["connection"]["id"]}
+    if client == "mac":
+        assert _mac_query(declined) == {"status": "failed", **expected}
+    else:
+        assert _web_query(declined) == {"settings": "connectors", "mcp": "failed", **expected}
+    assert state not in declined.headers["location"]
+    assert "#" not in declined.headers["location"]
+    assert oauth_server.token_forms == []
+
+
+@pytest.mark.parametrize("client", ["web", "mac"])
+@pytest.mark.parametrize(
+    ("iss_supported", "iss", "error"),
+    [
+        (False, "https://attacker.example", "mcp_connection.issuer_mismatch"),
+        (True, None, "mcp_connection.issuer_missing"),
+    ],
+    ids=["issuer_mismatch", "issuer_missing"],
+)
+def test_failure_after_the_state_matched_names_the_connection(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    client: str,
+    iss_supported: bool,
+    iss: str | None,
+    error: str,
+) -> None:
+    """Put the connection id in the redirect when the state matched and the issuer check failed."""
+    oauth_server.iss_supported = iss_supported
+    added = _add(api, oauth_server, client=client)
+    params = _approve(added["authorize_url"])
+
+    answer = api.get("/mcp/connections/callback", params={**params, **({"iss": iss} if iss else {})})
+
+    expected = {"error": error, "connection": added["connection"]["id"]}
+    if client == "mac":
+        assert _mac_query(answer) == {"status": "failed", **expected}
+    else:
+        assert _web_query(answer) == {"settings": "connectors", "mcp": "failed", **expected}
+    location = answer.headers["location"]
+    assert params["code"] not in location
+    assert params["state"] not in location
+    assert "#" not in location
+    assert oauth_server.token_forms == []
+
+
+def test_unknown_used_or_expired_state_gets_no_connection_id(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    connections: Any,  # noqa: F811
+) -> None:
+    """Leave the connection id out of the failed redirect for an unknown, used or expired state."""
+    unknown = api.get("/mcp/connections/callback", params={"error": "access_denied", "state": "mac.never-issued"})
+    assert _mac_query(unknown) == {"status": "failed", "error": "mcp_connection.declined"}
+
+    params = _approve(_add(api, oauth_server)["authorize_url"])
+    assert _web_query(api.get("/mcp/connections/callback", params=params))["mcp"] == "authorized"
+    used = api.get("/mcp/connections/callback", params=params)
+    assert _web_query(used) == {"settings": "connectors", "mcp": "failed", "error": "mcp_connection.state_invalid"}
+    used_declined = api.get("/mcp/connections/callback", params={"error": "access_denied", "state": params["state"]})
+    assert "connection" not in _web_query(used_declined)
+
+    params = _approve(_add(api, oauth_server, client="mac")["authorize_url"])
+    with Session(connections) as session:
+        row = session.query(McpServerConnectionModel).filter_by(name="tracker").one()
+        row.pending_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        session.commit()
+    expired_declined = api.get("/mcp/connections/callback", params={"error": "access_denied", "state": params["state"]})
+    assert _mac_query(expired_declined) == {"status": "failed", "error": "mcp_connection.declined"}
+    expired = api.get("/mcp/connections/callback", params=params)
+    assert _mac_query(expired) == {"status": "failed", "error": "mcp_connection.state_expired"}
+
+
 def test_reconnect_returns_a_fresh_sign_in(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
     """Start a new sign-in for an existing connection, for the client app the caller names."""
     connection_id = _connect(api, oauth_server)
