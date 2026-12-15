@@ -189,9 +189,21 @@ export function useDatasetNames(): void {
  */
 function dataLabel(ref: string | null): string {
   if (!ref) return msg("artifacts.data_tab");
-  const name = names.get(ref) ?? ref.slice(0, 8);
+  return formatMsg("artifacts.data_tab.named", { ref: isolatedName(ref) });
+}
+
+/**
+ * Give a dataset's shown name, its short id while the name is unknown, in isolates.
+ *
+ * Args:
+ *   ref: The dataset id.
+ *
+ * Returns:
+ *   The name between FSI and PDI marks.
+ */
+function isolatedName(ref: string): string {
   // The isolates keep a name in another script from reordering the label around it.
-  return formatMsg("artifacts.data_tab.named", { ref: `\u2068${name}\u2069` });
+  return `\u2068${names.get(ref) ?? ref.slice(0, 8)}\u2069`;
 }
 
 function DataLabel({ tab }: TabProps) {
@@ -204,7 +216,6 @@ function DataLabel({ tab }: TabProps) {
       </>
     );
   }
-  const name = names.get(tab.ref) ?? tab.ref.slice(0, 8);
   // The name truncates in its own span and direction (SKY-1157): in a Hebrew label one
   // span clipped the start of a Latin name, which is the part that tells datasets apart.
   // The spans keep the label's text, spaces and isolates, so its text equals `dataLabel`.
@@ -214,7 +225,7 @@ function DataLabel({ tab }: TabProps) {
       <Table className="size-3.5 shrink-0" aria-hidden />
       {before.trim() && <span className="shrink-0">{before}</span>}
       <span dir="auto" className="min-w-0 truncate">
-        {`⁨${name}⁩`}
+        {isolatedName(tab.ref)}
       </span>
       {after.trim() && <span className="shrink-0">{after}</span>}
     </>

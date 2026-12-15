@@ -2285,6 +2285,12 @@ void it("a Data tab's close button label takes the dataset name when it loads", 
     await act(async () => answer(Response.json({ datasets: [{ id: D4, name: "Gamma" }] })));
     await flush();
     assert.equal(closeLabel(view.host), `Close ${dataName("Gamma")}`);
+    // SKY-1157: the name truncates in its own direction; the catalog word stays outside it.
+    const label = view.host.querySelector('[role="group"] [aria-current="true"]');
+    const named = label?.querySelector('span[dir="auto"]');
+    assert.equal(named?.textContent, "\u2068Gamma\u2069");
+    assert.equal(named?.textContent?.includes("Data"), false);
+    assert.equal(label?.textContent, dataName("Gamma"));
   } finally {
     delete messages["artifacts.close_tab"];
     respond = RESPOND;

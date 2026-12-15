@@ -80,7 +80,9 @@ export function ArtifactDialog({
 export const artifactTab: TabView = {
   name: ({ artifact }: TabProps) => artifact?.title || msg("artifacts.untitled"),
   Label: ({ artifact }: TabProps) => (
-    <span className="min-w-0 truncate">{artifact?.title || msg("artifacts.untitled")}</span>
+    <span dir="auto" className="min-w-0 truncate">
+      {artifact?.title || msg("artifacts.untitled")}
+    </span>
   ),
   Body: ({ ctx, artifact }: TabProps) =>
     artifact ? (

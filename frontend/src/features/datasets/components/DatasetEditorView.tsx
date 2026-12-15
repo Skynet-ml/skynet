@@ -1130,9 +1130,9 @@ export function DatasetEditorView({
                           {/* The row number doubles as the delete affordance: hovering
                           the row swaps it for the trash button, keeping the action
                           at the start of the row instead of a trailing column that
-                          drifts off-screen on wide datasets. Below `sm` there is no
-                          hover, so the button stays visible next to the number
-                          instead of on top of it (SKY-1161). */}
+                          drifts off-screen on wide datasets. Below the `sm` viewport
+                          width the button is always visible, so it sits next to the
+                          number instead of on top of it (SKY-1161). */}
                           <TableCell className="relative px-2 py-1 text-xs text-muted-foreground tabular-nums">
                             <span className="align-middle transition-opacity sm:group-hover:opacity-0">
                               {rowIdx + 1}
