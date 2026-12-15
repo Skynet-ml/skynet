@@ -126,13 +126,13 @@ def reconnect_url(connection_id: str, app_url: str | None = None) -> str:
     """Return the web connectors page for one connection.
 
     Args:
-        connection_id: The connection id.
+        connection_id: The connection id, or ``""`` for the connectors page alone.
         app_url: The web app base URL. The default is this deployment's public app URL.
 
     Returns:
         The absolute URL on the web app.
     """
-    query = urlencode({"settings": "connectors", "connection": connection_id})
+    query = urlencode({"settings": "connectors", **({"connection": connection_id} if connection_id else {})})
     return f"{(app_url or settings.app_public_url).rstrip('/')}/?{query}"
 
 

@@ -42,7 +42,14 @@ from .data_policy import data_policy_for
 from .dependency_lock import verify_dependency_lock
 from .env_connectors import CONNECTOR_ROUTES_KEY, CONNECTORS_KEY
 from .guest_model_proxy import MCP_PATH, METHOD_HEADER, SERVICE_PATH
-from .mcp_broker import MAX_REQUEST_BYTES, McpEndpointAuthError, McpToolsBroker, _pinned_address, _PinnedTransport
+from .mcp_broker import (
+    MAX_REQUEST_BYTES,
+    McpEndpointAuthError,
+    McpToolRefusalError,
+    McpToolsBroker,
+    _pinned_address,
+    _PinnedTransport,
+)
 from .mcp_oauth_client import (
     DEFAULT_TOOL_APPROVAL,
     STATUS_CONNECTED,
@@ -323,6 +330,32 @@ class AccountConnector(NamedTuple):
 # Only ``auto`` tools run unattended, as on the hosted MCP proxy: a run has no
 # user who can answer an ``approve`` or ``prompt`` question (SKY-1236).
 _AUTO_APPROVAL = "auto"
+# The hosted MCP proxy's reasons for a connection the user must sign in to again.
+_REAUTH_REASONS = frozenset({"reauthentication_required", "missing_link", "oauth_upgrade_required"})
+
+
+def _desktop_token(engine: Any, username: str) -> str:
+    """Return the Mac's desktop token for the hosted MCP proxy, as a tool error when it fails.
+
+    ``hosted_link`` raises an HTTP ``DomainError``, which the guest paths do
+    not answer; a ``ValueError`` gives the agent a tool error instead of
+    ending its step.
+
+    Args:
+        engine: The local database engine.
+        username: The account.
+
+    Returns:
+        The desktop token.
+
+    Raises:
+        McpOAuthError: When the Mac is not linked, the token cannot refresh, or hosted is unreachable.
+    """
+    try:
+        return hosted_link.access_token(engine, username)
+    except DomainError as error:
+        params = {key: str(value) for key, value in error.params.items()}
+        raise McpOAuthError(error.code, error.status_code, **params) from error
 
 
 class ModelGateway:
@@ -365,6 +398,7 @@ class ModelGateway:
         self._mcp_relays: dict[str, McpRelayEndpoint] = {}
         # The account connectors each relay token also opens (SKY-1236).
         self._relay_connectors: dict[str, frozenset[str]] = {}
+        self._noticed: set[tuple[str, str, str]] = set()
         self._packages: PackageBroker | None = None
         self._package_token = secrets.token_urlsafe(32)
         self._evaluator_token = secrets.token_urlsafe(32)
@@ -1410,9 +1444,22 @@ class ModelGateway:
         Raises:
             McpOAuthError: The broker's sign-in error, after the run log notice.
             McpEndpointAuthError: The endpoint refused the credential, after the notice.
+            McpToolRefusalError: The hosted proxy refused the call, after the notice.
         """
         try:
             return dispatch()
+        except McpToolRefusalError as error:
+            name = next((name for name, value in self._connector_tokens.items() if value == token), None)
+            # Only the hosted proxy, which the Mac calls, sends these reasons;
+            # another endpoint's error data is not trusted for a notice.
+            if name is not None and settings.local_mode:
+                if error.reason in _REAUTH_REASONS:
+                    self._reauthentication_required(name)
+                elif error.reason == "approval_required":
+                    self._approval_required(
+                        name, str(error.data.get("tool") or ""), str(error.data.get("approval") or "")
+                    )
+            raise
         except (McpOAuthError, McpEndpointAuthError) as error:
             # On the Mac a refused credential is the desktop token, not the
             # connector's sign-in, so only hosted turns it into a reconnect notice.
@@ -1424,6 +1471,13 @@ class ModelGateway:
             name = next((name for name, value in self._connector_tokens.items() if value == token), None)
             if reauth and name is not None:
                 self._reauthentication_required(name)
+            elif isinstance(error, McpOAuthError) and error.code.startswith("hosted_link.") and name is not None:
+                self._notify_run(
+                    "connector.hosted_link_failed",
+                    f"The run could not reach the connector {name} through your Skynet account: {error.message} "
+                    "Check the account link in Settings, then start the run again.",
+                    {"connector": name, "reason": error.code},
+                )
             raise
 
     def _notify_run(self, event: str, message: str, fields: dict[str, Any]) -> None:
@@ -1434,10 +1488,30 @@ class ModelGateway:
             message: English text for the user.
             fields: Token-free details.
         """
+        # A tool the agent calls again and again would fill the run log.
+        key = (event, str(fields.get("connector")), str(fields.get("tool")))
+        if key in self._noticed:
+            return
+        self._noticed.add(key)
         if self.run_log is None:
             logger.warning("%s %s", message, fields)
         else:
             self.run_log(event, message, fields)
+
+    def _approval_required(self, name: str, tool: str, mode: str) -> None:
+        """Tell the run log that a connector tool needs an approval, so the run did not call it.
+
+        Args:
+            name: Connector name.
+            tool: Tool name.
+            mode: The tool's approval mode.
+        """
+        self._notify_run(
+            "connector.approval_required",
+            f"approval_required: the tool {tool} of the connector {name} needs an approval, "
+            "so the run did not call it. Set the tool to run automatically to let runs use it.",
+            {"connector": name, "tool": tool, "approval": mode, "reason": "approval_required"},
+        )
 
     def _reauthentication_required(self, name: str) -> None:
         """Tell the run log that a connector needs a new sign-in, and where to do it.
@@ -1530,15 +1604,19 @@ class ModelGateway:
         """
 
         def gate(call_id: str, tool: str, arguments: dict[str, Any]) -> bool:
-            """Refuse a tool that is not in ``auto`` mode, then ask the other gate."""
+            """Refuse a tool that is not in ``auto`` mode, then ask the other gate.
+
+            Args:
+                call_id: The tool call id.
+                tool: Tool name.
+                arguments: The tool arguments.
+
+            Returns:
+                Whether the tool may run.
+            """
             mode = approvals.get(tool, DEFAULT_TOOL_APPROVAL)
             if mode != _AUTO_APPROVAL:
-                self._notify_run(
-                    "connector.approval_required",
-                    f"approval_required: the tool {tool} of the connector {name} needs an approval, "
-                    "so the run did not call it. Set the tool to run automatically to let runs use it.",
-                    {"connector": name, "tool": tool, "approval": mode, "reason": "approval_required"},
-                )
+                self._approval_required(name, tool, mode)
                 return False
             return authorize_tool is None or authorize_tool(call_id, tool, arguments)
 
@@ -1593,7 +1671,7 @@ class ModelGateway:
                 engine = self.runtime.service.engine
                 brokers[name] = (
                     hosted_link.mcp_proxy_url(record.id),
-                    lambda engine=engine: hosted_link.access_token(engine, username),
+                    partial(_desktop_token, engine, username),
                     record.tool_approvals,
                 )
                 continue

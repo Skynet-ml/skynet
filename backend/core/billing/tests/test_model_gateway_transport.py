@@ -27,13 +27,14 @@ from urllib.parse import quote, quote_plus
 import httpx
 import pytest
 from cryptography.fernet import Fernet
+from mcp import types as mcp_types
 from pydantic import SecretStr
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from core.api.errors import DomainError
 from core.api.preflight_execution import _verify_model_routes
-from core.billing import guest_model_proxy, mcp_oauth_client, model_dispatch
+from core.billing import guest_model_proxy, mcp_broker, mcp_oauth_client, model_dispatch
 from core.billing import model_gateway as gateway_module
 from core.billing.budgets import BudgetInsufficientError, BudgetService
 from core.billing.byok_upstreams import OPENROUTER, UPSTREAMS
@@ -1198,7 +1199,15 @@ def connector_brokers(monkeypatch: pytest.MonkeyPatch) -> dict[str, _FakeConnect
     brokers: dict[str, _FakeConnectorBroker] = {}
 
     def build(url: str, **kwargs: Any) -> _FakeConnectorBroker:
-        """Open and keep one fake broker."""
+        """Open and keep one fake broker.
+
+        Args:
+            url: The endpoint URL.
+            **kwargs: The broker's other arguments.
+
+        Returns:
+            The fake broker.
+        """
         brokers[url] = _FakeConnectorBroker(url, **kwargs)
         return brokers[url]
 
@@ -1220,7 +1229,15 @@ def _hosted_account(monkeypatch: pytest.MonkeyPatch, *views: mcp_oauth_client.Co
     by_name = {view.name: view for view in views}
 
     def server_url(username: str, name: str) -> str | None:
-        """Return the server URL of a known connection."""
+        """Return the server URL of a known connection.
+
+        Args:
+            username: The account.
+            name: The connector name.
+
+        Returns:
+            The server URL, or None for an unknown connection.
+        """
         assert username == "alice"
         asked.append(name)
         return by_name[name].server_url if name in by_name else None
@@ -1272,7 +1289,14 @@ def test_mac_run_calls_the_hosted_proxy_with_the_desktop_token(
     """On the Mac the broker URL is the hosted proxy, the bearer is the desktop token, and no vault is read."""
 
     def no_vault(*_args: Any) -> None:
-        """Fail the test: the Mac must not read a provider token."""
+        """Fail the test: the Mac must not read a provider token.
+
+        Args:
+            *_args: The vault read's arguments.
+
+        Raises:
+            AssertionError: Always.
+        """
         raise AssertionError("The Mac read the provider token vault.")
 
     monkeypatch.setattr(settings, "local_mode", True)
@@ -1302,7 +1326,7 @@ def test_mac_run_calls_the_hosted_proxy_with_the_desktop_token(
 def test_a_tool_that_needs_an_approval_is_blocked_with_a_run_log_line(
     gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch, connector_brokers: dict[str, _FakeConnectorBroker]
 ) -> None:
-    """An ``approve`` or default tool does not run, and the run log says ``approval_required``."""
+    """An ``approve`` or default tool does not run, and the run log says ``approval_required`` once for each tool."""
     _hosted_account(
         monkeypatch, _connection("linear", "c-1", approvals={"create_issue": "approve", "list_issues": "auto"})
     )
@@ -1312,6 +1336,7 @@ def test_a_tool_that_needs_an_approval_is_blocked_with_a_run_log_line(
         "linear"
     ]["token"]
 
+    assert _tool_call(gateway, token, "create_issue") == {"approved": False}
     assert _tool_call(gateway, token, "create_issue") == {"approved": False}
     assert _tool_call(gateway, token, "delete_issue") == {"approved": False}
     assert _tool_call(gateway, token, "list_issues") == {"approved": True}
@@ -1383,6 +1408,258 @@ def test_a_proposer_relay_token_reaches_the_account_connector_in_process(
     # A relay bound without the connector sends the name to the role's own MCP file, which does not list it.
     assert refused.status == 403
     assert "vault-token" not in answer.body.decode() + refused.body.decode()
+
+
+def _mac_account(monkeypatch: pytest.MonkeyPatch, token_source: Callable[..., str]) -> None:
+    """Give alice one hosted ``linear`` connection on the Mac, with this desktop token source.
+
+    Args:
+        monkeypatch: Pytest fixture used to replace the hosted reads.
+        token_source: Stands in for ``hosted_link.access_token``.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "hosted_api_url", "https://api.hosted.test")
+    monkeypatch.setattr(settings, "hosted_app_url", "https://hosted.example.test")
+    monkeypatch.setattr(
+        gateway_module.hosted_link,
+        "mcp_connections",
+        lambda engine, username: [
+            {"id": "c-1", "name": "linear", "status": "connected", "enabled": True, "tool_approvals": {"x": "auto"}}
+        ],
+    )
+    monkeypatch.setattr(gateway_module.hosted_link, "access_token", token_source)
+    # Only the broker resolves the hosted name; this test's own calls still reach the local gateway.
+    public = SimpleNamespace(
+        getaddrinfo=lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 443))],
+        SOCK_STREAM=socket.SOCK_STREAM,
+        gaierror=socket.gaierror,
+    )
+    monkeypatch.setattr(mcp_broker, "socket", public)
+
+
+@pytest.mark.parametrize(
+    ("code", "status"),
+    [("hosted_link.not_linked", 409), ("hosted_link.revoked", 401), ("hosted_link.unreachable", 503)],
+)
+def test_a_mac_desktop_token_failure_is_a_tool_error_on_the_http_path(
+    gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch, code: str, status: int
+) -> None:
+    """A desktop token that the Mac cannot get answers the box with an error; the connection stays up.
+
+    Args:
+        gateway: Funded real HTTP gateway fixture.
+        monkeypatch: Pytest fixture.
+        code: The hosted link error.
+        status: Its HTTP status.
+    """
+
+    def unlinked(engine: Any, username: str) -> str:
+        """Fail as the hosted link does.
+
+        Args:
+            engine: Database engine.
+            username: Account.
+
+        Returns:
+            Never.
+
+        Raises:
+            DomainError: Always.
+        """
+        raise DomainError(code, status=status)
+
+    _mac_account(monkeypatch, unlinked)
+    notices: list[tuple[str, dict[str, Any]]] = []
+    gateway.run_log = lambda event, message, fields: notices.append((event, fields))
+    gateway.protect_payload({}, managed_key="upstream-secret", account_connectors=True)
+    relay = gateway.bind_mcp_relay(_proposer_relay(1), ["linear"])["token"]
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "x", "arguments": {}}}
+
+    answers = [
+        httpx.post(f"{gateway.url}/mcp/linear", json=call, headers={"Authorization": f"Bearer {relay}"})
+        for _ in range(2)
+    ]
+
+    assert [answer.status_code for answer in answers] == [422, 422]
+    assert answers[0].json()["error"]["code"] == "unpriced_operation"
+    assert notices == [("connector.hosted_link_failed", {"connector": "linear", "reason": code})]
+
+
+def test_a_mac_desktop_token_failure_is_a_tool_error_on_the_mailbox_path(
+    gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A box that calls a connector while the Mac is not linked gets an error answer, and its step goes on.
+
+    Args:
+        gateway: Funded real HTTP gateway fixture.
+        monkeypatch: Pytest fixture.
+    """
+
+    def unlinked(engine: Any, username: str) -> str:
+        """Fail as an unlinked Mac does.
+
+        Args:
+            engine: Database engine.
+            username: Account.
+
+        Returns:
+            Never.
+
+        Raises:
+            DomainError: Always.
+        """
+        raise DomainError("hosted_link.not_linked", status=409)
+
+    _mac_account(monkeypatch, unlinked)
+    gateway.bind_sandbox(
+        SandboxBroker(
+            LocalSubprocessRuntime(),
+            image=IMAGE,
+            max_lifetime_seconds=30,
+            command_runner=ModelMailbox(gateway.dispatch_guest).run,
+        ),
+        image=IMAGE,
+        lifetime_seconds=30,
+    )
+    protected = gateway.protect_payload(
+        {"model_config": {"name": "fixture/text"}}, managed_key="upstream-secret", account_connectors=True
+    )
+    descriptor = protected["_budget_gateway_descriptor"]
+    relay = gateway.bind_mcp_relay(_proposer_relay(1), ["linear"])["token"]
+    source = (
+        "import json, os, urllib.error, urllib.request\n"
+        "body=json.dumps({'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'x','arguments':{}}}).encode()\n"
+        "req=urllib.request.Request(os.environ['OPENAI_BASE_URL']+'/mcp/linear', data=body, method='POST', "
+        "headers={'Content-Type':'application/json'})\n"
+        "try:\n"
+        "    urllib.request.urlopen(req)\n"
+        "except urllib.error.HTTPError as error:\n"
+        "    print(error.code)\n"
+    )
+    runtime = RemoteSandboxRuntime(descriptor["url"], descriptor["control_token"])
+    session = runtime.open(SandboxSpec(lifetime_seconds=30, image=IMAGE, network_disabled=True))
+    session.write_files({"check.py": source})
+    try:
+        result = session.run("python3 check.py", env={MCP_TOKEN_ENV: relay}, timeout_seconds=25)
+    finally:
+        session.close()
+
+    assert result.ok, result.stderr
+    assert result.stdout.strip() == "422"
+
+
+def _refusing_proxy(monkeypatch: pytest.MonkeyPatch, error: dict[str, Any]) -> None:
+    """Answer each hosted proxy ``tools/call`` with this JSON-RPC error, as ``mcp_proxy`` does.
+
+    Args:
+        monkeypatch: Pytest fixture used to replace the broker transport.
+        error: The JSON-RPC error object.
+    """
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """Serve the MCP handshake and the roster, and refuse each tool call.
+
+        Args:
+            request: The broker's request.
+
+        Returns:
+            The JSON-RPC answer.
+        """
+        if request.method != "POST":
+            return httpx.Response(405)
+        body = json.loads(request.content)
+        method = body["method"]
+        if method == "notifications/initialized":
+            return httpx.Response(202)
+        if method == "initialize":
+            result = {
+                "protocolVersion": mcp_types.LATEST_PROTOCOL_VERSION,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "hosted-proxy", "version": "1"},
+            }
+        elif method == "tools/list":
+            result = {"tools": [{"name": "x", "inputSchema": {"type": "object"}}]}
+        else:
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "error": error})
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
+
+    monkeypatch.setattr(mcp_broker.httpx, "AsyncHTTPTransport", lambda **_kwargs: httpx.MockTransport(respond))
+
+
+@pytest.mark.parametrize(
+    ("error", "event", "fields"),
+    [
+        (
+            {
+                "code": -32001,
+                "message": "Sign in again.",
+                "data": {
+                    "reason": "reauthentication_required",
+                    "reconnect_url": "https://hosted.example.test/?settings=connectors&connection=c-1",
+                },
+            },
+            "connector.reauthentication_required",
+            {
+                "connector": "linear",
+                "reason": "reauthentication_required",
+                "reconnect_url": "https://hosted.example.test/?settings=connectors&connection=c-1",
+            },
+        ),
+        (
+            {
+                "code": -32002,
+                "message": "This tool needs an approval to run.",
+                "data": {"reason": "approval_required", "tool": "x", "approval": "approve"},
+            },
+            "connector.approval_required",
+            {"connector": "linear", "tool": "x", "approval": "approve", "reason": "approval_required"},
+        ),
+    ],
+)
+def test_a_hosted_proxy_refusal_on_the_mac_writes_one_run_log_notice(
+    gateway: ModelGateway,
+    monkeypatch: pytest.MonkeyPatch,
+    error: dict[str, Any],
+    event: str,
+    fields: dict[str, str],
+) -> None:
+    """A sign-in that ends mid-run, or a tool that now needs an approval, gives one notice and a tool error.
+
+    Args:
+        gateway: Funded real HTTP gateway fixture.
+        monkeypatch: Pytest fixture.
+        error: The hosted proxy's JSON-RPC error.
+        event: The expected run log event.
+        fields: The expected notice fields.
+    """
+    _mac_account(monkeypatch, lambda engine, username: "desktop-token")
+    _refusing_proxy(monkeypatch, error)
+    notices: list[tuple[str, dict[str, Any]]] = []
+    gateway.run_log = lambda event, message, fields: notices.append((event, fields))
+    token = gateway.protect_payload({}, managed_key="upstream-secret", account_connectors=True)[CONNECTOR_ROUTES_KEY][
+        "linear"
+    ]["token"]
+
+    for _ in range(2):
+        with pytest.raises(ValueError, match="refused"):
+            _tool_call(gateway, token, "x")
+
+    assert notices == [(event, fields)]
+
+
+def test_a_notice_for_an_unknown_connector_links_the_connectors_page(gateway: ModelGateway) -> None:
+    """With no connection record, the reconnect link opens the connectors page without a connection id.
+
+    Args:
+        gateway: Funded real HTTP gateway fixture.
+    """
+    notices: list[dict[str, Any]] = []
+    gateway.run_log = lambda event, message, fields: notices.append(fields)
+    gateway._account = {}
+
+    gateway._reauthentication_required("linear")
+
+    assert notices[0]["reconnect_url"].endswith("/?settings=connectors")
 
 
 def test_remote_runtime_streams_and_metered_mailbox_scrubs_protocol(gateway: ModelGateway) -> None:

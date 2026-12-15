@@ -304,6 +304,73 @@ def test_endpoint_refusal_raises_a_typed_auth_error(
     assert "parent-only-secret" not in str(raised.value)
 
 
+@pytest.mark.parametrize(
+    ("data", "refused"),
+    [
+        ({"reason": "reauthentication_required", "reconnect_url": "https://app.example/?settings=connectors"}, True),
+        ({"reason": "approval_required", "tool": "echo", "approval": "approve"}, True),
+        ({"detail": "no reason"}, False),
+        (None, False),
+    ],
+)
+def test_a_json_rpc_error_with_a_reason_raises_a_typed_refusal(
+    monkeypatch: pytest.MonkeyPatch, data: dict[str, Any] | None, refused: bool
+) -> None:
+    """Keep the reason and data of a JSON-RPC error, such as the hosted proxy's sign-in refusal.
+
+    Args:
+        monkeypatch: Pytest fixture used to replace the transport.
+        data: The JSON-RPC error data.
+        refused: Whether the broker raises the typed refusal.
+    """
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """Serve the MCP handshake and the roster, and refuse each tool call.
+
+        Args:
+            request: The broker's request.
+
+        Returns:
+            The JSON-RPC answer.
+        """
+        body = json.loads(request.content)
+        if body["method"] == "notifications/initialized":
+            return httpx.Response(202)
+        if body["method"] == "initialize":
+            result = {
+                "protocolVersion": types.LATEST_PROTOCOL_VERSION,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "proxy", "version": "1"},
+            }
+        elif body["method"] == "tools/list":
+            result = {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}
+        else:
+            error = {"code": -32001, "message": "Sign in again.", **({"data": data} if data is not None else {})}
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "error": error})
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
+
+    monkeypatch.setattr(
+        mcp_broker.socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 443))],
+    )
+    monkeypatch.setattr(mcp_broker.httpx, "AsyncHTTPTransport", lambda **_kwargs: httpx.MockTransport(respond))
+    broker = mcp_broker.McpToolsBroker(
+        "https://tools.example/mcp", check_admission=lambda: None, token_source=lambda: "parent-only-secret"
+    )
+
+    with pytest.raises(ValueError) as raised:
+        broker.dispatch(_rpc("tools/call", {"name": "echo", "arguments": {}}))
+
+    error = raised.value
+    assert isinstance(error, mcp_broker.McpToolRefusalError) is refused
+    if isinstance(error, mcp_broker.McpToolRefusalError):
+        assert data is not None
+        assert error.reason == data["reason"]
+        assert error.data == data
+    assert "parent-only-secret" not in str(raised.value)
+
+
 def test_default_timeout_is_the_shared_limit(remote: list[httpx.Request]) -> None:
     """Give every broker the shared default timeout, which the hosted proxy relies on."""
     broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None)

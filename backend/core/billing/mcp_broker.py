@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 import httpx
 from mcp import ClientSession, types
 from mcp.client.streamable_http import streamable_http_client
+from mcp.shared.exceptions import McpError
 
 from .budgets import BudgetError
 from .credential_safety import credential_fragments, redact_secret_value
@@ -60,6 +61,25 @@ class McpEndpointAuthError(ValueError):
         """
         super().__init__("The MCP endpoint refused the stored credential.")
         self.insufficient_scope = insufficient_scope
+
+
+class McpToolRefusalError(ValueError):
+    """Report a JSON-RPC error whose data names why the endpoint refused the request.
+
+    The hosted MCP proxy answers this way when a connection needs a new
+    sign-in or a tool needs an approval, so the caller can tell the user.
+    """
+
+    def __init__(self, reason: str, data: Mapping[str, Any]) -> None:
+        """Keep the reason and the error data, with a token-free message.
+
+        Args:
+            reason: The refusal reason, such as ``reauthentication_required``.
+            data: The JSON-RPC error data.
+        """
+        super().__init__(f"The MCP endpoint refused the request: {reason}.")
+        self.reason = reason
+        self.data = dict(data)
 
 
 def _pinned_address(url: str, allow_private: bool, *, label: str = "MCP endpoint") -> str:
@@ -392,6 +412,7 @@ class McpToolsBroker:
         Raises:
             McpEndpointAuthError: When the endpoint answers 401 or 403, so the
                 caller can ask the user to sign in again.
+            McpToolRefusalError: When a JSON-RPC error names its reason.
         """
         # The token lookup runs before the event loop so a refresh or reauth
         # error keeps its own safe message instead of the generic one below.
@@ -411,6 +432,18 @@ class McpToolsBroker:
                     leaves.append(current)
             if all(isinstance(item, BudgetReached | BudgetError | UsagePendingError) for item in leaves):
                 raise leaves[0] from error
+            refused = next(
+                (
+                    item.error.data
+                    for item in leaves
+                    if isinstance(item, McpError)
+                    and isinstance(item.error.data, dict)
+                    and isinstance(item.error.data.get("reason"), str)
+                ),
+                None,
+            )
+            if refused is not None:
+                raise McpToolRefusalError(refused["reason"], refused) from error
             refusal = next(
                 (
                     item.response

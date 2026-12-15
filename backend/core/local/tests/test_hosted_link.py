@@ -1041,7 +1041,17 @@ def test_mcp_connections_reads_the_hosted_list(engine: Engine, monkeypatch: pyte
     paths: list[str] = []
 
     def hosted_get(_engine: Engine, username: str, path: str, **_kwargs: object) -> dict[str, object]:
-        """Answer the hosted list with one connection and one malformed item."""
+        """Answer the hosted list with one connection and one malformed item.
+
+        Args:
+            _engine: Database engine.
+            username: The account.
+            path: The hosted API path.
+            **_kwargs: Other request options.
+
+        Returns:
+            The hosted answer.
+        """
         assert username == _USER
         paths.append(path)
         return {"connections": [{"id": "c-1", "name": "linear", "enabled": True}, "junk"]}
