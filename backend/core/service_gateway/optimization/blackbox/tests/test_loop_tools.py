@@ -872,6 +872,7 @@ def _harness_ctx(commands: _Commands, *, repo_seed: RepoSeed | None, budget_rout
         remaining_cost_usd=None,
         read_file=lambda tree, path, limit=None: b"",
         list_files=lambda tree, path="", executable=False: [],
+        record_cli_call=None,
     )
 
 
@@ -929,6 +930,91 @@ def test_ctx_propose_gives_a_subscription_step_no_gateway_key(
         assert env is None
         assert "OPENAI_API_KEY=" not in command
         assert "CLAUDE_CODE_OAUTH_TOKEN=" not in command
+
+
+_CODEX_JSON = "\n".join(
+    [
+        json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "done"}}),
+        json.dumps({"type": "turn.completed", "usage": {"input_tokens": 120, "output_tokens": 30}}),
+    ]
+)
+
+
+@pytest.mark.parametrize(
+    ("cli", "result", "status", "tokens"),
+    [
+        ("codex", CommandResult(0, _CODEX_JSON), "ok", (120, 30)),
+        ("claude", CommandResult(0, "done"), "ok", (0, 0)),
+        ("antigravity", CommandResult(0, "done"), "ok", (0, 0)),
+        ("codex", CommandResult(1, "", "usage limit reached"), "error", (0, 0)),
+        ("claude", CommandResult(0, "", "", timed_out=True), "error", (0, 0)),
+    ],
+)
+def test_ctx_propose_records_each_subscription_cli_call(
+    monkeypatch: pytest.MonkeyPatch, cli: str, result: CommandResult, status: str, tokens: tuple[int, int]
+) -> None:
+    """Each subscription proposer step records one CLI call with its status and token counts (SKY-1227).
+
+    Args:
+        monkeypatch: Pytest fixture for the Mac app mode that claude_code needs.
+        cli: The proposer's subscription.
+        result: The step's result.
+        status: The recorded status.
+        tokens: The recorded prompt and completion tokens.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    recorded: list[tuple[str, Mapping[str, Any]]] = []
+    ctx = _harness_ctx(_Commands({"export ASCENT_MODEL": result}), repo_seed=RepoSeed(tree_id="seed"), budget_route={})
+    ctx.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": cli})
+    ctx.record_cli_call = lambda key, evidence: recorded.append((key, evidence))
+
+    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
+
+    [(key, evidence)] = recorded
+    assert len(key) == 64
+    assert evidence == {"status": status, "usage": {"prompt_tokens": tokens[0], "completion_tokens": tokens[1]}}
+
+
+def test_two_same_cli_calls_get_two_keys_and_a_resume_gets_the_same_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two calls with the same content count twice, and a new proposer that replays them gives the same keys.
+
+    Args:
+        monkeypatch: Pytest fixture for the Mac app mode.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+
+    def keys() -> list[str]:
+        """Run two same failed calls through a new proposer and return their call keys.
+
+        Returns:
+            The recorded call keys, in order.
+        """
+        recorded: list[str] = []
+        failure = CommandResult(1, "", "usage limit reached")
+        ctx = _harness_ctx(
+            _Commands({"export ASCENT_MODEL": failure}), repo_seed=RepoSeed(tree_id="seed"), budget_route={}
+        )
+        ctx.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": "codex"})
+        ctx.record_cli_call = lambda key, evidence: recorded.append(key)
+        proposer = loop_tools.HarnessProposer()
+        proposer(ctx, "task", "parent")  # type: ignore[arg-type]
+        proposer(ctx, "task", "parent")  # type: ignore[arg-type]
+        return recorded
+
+    first = keys()
+    assert len(set(first)) == 2
+    assert keys() == first
+
+
+def test_ctx_propose_records_no_cli_call_without_a_subscription() -> None:
+    """A routed proposer step uses no CLI login, so it records no CLI call (SKY-1227)."""
+    recorded: list[tuple[str, Mapping[str, Any]]] = []
+    ctx = _harness_ctx(_Commands(), repo_seed=RepoSeed(tree_id="seed"), budget_route={})
+    ctx.record_cli_call = lambda key, evidence: recorded.append((key, evidence))
+
+    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
+
+    assert recorded == []
 
 
 def test_ctx_propose_gives_back_the_parent_when_the_step_fails() -> None:

@@ -81,7 +81,7 @@ from ..storage import get_job_store
 from ..storage.base import ObjectStore
 from ..storage.object_store import pack_store
 from ..storage.tree_store import TreeStore
-from .actors import User
+from .actors import Run, User
 from .engine_loop import EngineLoop, ModelCall, ModelCallBilledError, Prompt
 from .failure_events import failure_event
 from .step_recovery import open_step_log
@@ -601,7 +601,13 @@ class _LoopBinding:
     """Give a job the engine loop's context and run its scorer calls as loop steps."""
 
     def __init__(
-        self, loop: EngineLoop, trees: TreeStore, run_id: str, seed: RepoSeed, lifetime_seconds: float | None = None
+        self,
+        loop: EngineLoop,
+        trees: TreeStore,
+        run_id: str,
+        seed: RepoSeed,
+        lifetime_seconds: float | None = None,
+        record_cli_call: Callable[[str, Mapping[str, Any]], None] | None = None,
     ) -> None:
         """Bind the job to the loop and the run's seed.
 
@@ -611,8 +617,10 @@ class _LoopBinding:
             run_id: The run.
             seed: The run's seed tree and path rules.
             lifetime_seconds: The longest box that the parent's broker opens for the run; ``None`` for no bound.
+            record_cli_call: Records the proposer's subscription CLI calls; ``None`` records none.
         """
         self._loop = loop
+        self._record_cli_call = record_cli_call
         self._lifetime = lifetime_seconds
         self._trees = trees
         self._run_id = run_id
@@ -629,7 +637,7 @@ class _LoopBinding:
         Returns:
             The context; a command with its own limit gets at most what its box can hold.
         """
-        ctx = self._loop.context(repo_seed=self._seed, **fields)
+        ctx = self._loop.context(repo_seed=self._seed, record_cli_call=self._record_cli_call, **fields)
         run = ctx.run_command
         assert run is not None
 
@@ -824,7 +832,7 @@ def host_loop_job(
                 run_dir=folder,
                 hidden_hashes=hidden,
             )
-            binding = _LoopBinding(loop, trees, run_id, seed, lifetime)
+            binding = _LoopBinding(loop, trees, run_id, seed, lifetime, cli_call_recorder(run, payload))
         except BaseException as error:
             safe_queue_put(event_queue, failure_event(error, traceback_text=traceback.format_exc()))
             return
@@ -834,6 +842,64 @@ def host_loop_job(
         _close(step_log.close, "step log")
         if own_dir:
             shutil.rmtree(folder, ignore_errors=True)
+
+
+def cli_call_recorder(run: Run, payload: Mapping[str, Any]) -> Callable[[str, Mapping[str, Any]], None] | None:
+    """Return the recorder of the proposer's subscription CLI calls, for Settings → Usage (SKY-1227).
+
+    Each call settles one zero-cent row in ``execution_usage_evidence`` with the CLI, the call's status and its
+    token counts. The row holds no login, token or file content, and moves no wallet, budget or balance number.
+
+    Args:
+        run: The run whose budget holds the rows.
+        payload: The protected job payload, with the proposer's ``subscription_cli``.
+
+    Returns:
+        The recorder; ``None`` for a hosted worker or a run with no subscription proposer, so they record nothing.
+    """
+    cli = (payload.get("proposer") or {}).get("subscription_cli")
+    # Submit accepts a subscription only in local mode; the check here keeps a hosted worker from any CLI row.
+    if not settings.local_mode or not cli:
+        return None
+    budgets = run.workspace.user.budgets
+    username = run.workspace.user.username
+
+    def record(call_key: str, evidence: Mapping[str, Any]) -> None:
+        """Settle one CLI call as a zero-cent operation; a failure only logs, so the run goes on.
+
+        Args:
+            call_key: The call's stable identity; a replayed call has the same key and adds no row.
+            evidence: The call's ``status`` and ``usage``.
+        """
+        try:
+            operation = budgets.reserve(
+                run.budget_id,
+                username,
+                operation_key=f"cli-call:{call_key}",
+                generation=run.budget_generation,
+                phase="run",
+                cost_kind="model",
+                request_fingerprint=call_key,
+                price_snapshot={"version": "subscription-cli-v1", "policy": {"kind": "subscription_model"}},
+                max_cents=0,
+                role="optimization",
+            )
+            if operation.state == "reserved":
+                operation = budgets.mark_dispatched(operation.id, username)
+            # A replay finds the call already settled.
+            if operation.state in ("dispatched", "pending"):
+                budgets.settle(
+                    operation.id,
+                    username,
+                    evidence_key="cli-call",
+                    actual_cents=0,
+                    evidence={"source": "vm_cli", "cli": cli, **evidence},
+                    final=True,
+                )
+        except Exception:
+            logger.warning("The %s CLI call of run %s was not recorded.", cli, run.run_id, exc_info=True)
+
+    return record
 
 
 def command_box_seconds(timeout_seconds: float, lifetime_seconds: float | None = None) -> float:

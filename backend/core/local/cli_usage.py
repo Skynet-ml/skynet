@@ -4,6 +4,8 @@ Skynet runs each CLI in a sandbox VM, apart from the user's own CLI sessions,
 so the CLIs' own session logs never hold Skynet's calls. The reliable record is Skynet's usage evidence:
 each CLI call inside a run settles a zero-cent row in
 ``execution_usage_evidence`` with the CLI, its status and its token counts.
+The worker writes the row after each subscription proposer step
+(``worker.loop_host.cli_call_recorder``, SKY-1227), only in local mode.
 
 This module only reads. It never changes credits, balances or wallet
 numbers. The subscription's used percent covers the whole account, so
