@@ -1,0 +1,1742 @@
+"""Run the Mac app's own MCP servers: stdio commands and HTTP servers with a loopback OAuth sign-in (SKY-1237).
+
+The behavior copies Codex and Claude Code. The config is a JSON file in the
+local state folder. A stdio server starts on first use with a minimal
+environment and stops when its run ends. An HTTP server gets static headers,
+a header helper command, a bearer token from an environment variable, or an
+OAuth sign-in in the system browser with a loopback redirect (RFC 8252).
+
+The OAuth client is the pre-registered one, then a client ID metadata
+document (CIMD), then dynamic client registration (DCR), in that order. The
+sign-in uses PKCE S256 and the RFC 8707 ``resource``, and checks the RFC 9207
+``iss``. Tokens stay in the Keychain under the server name and a URL hash,
+bound to the issuer and the client; never in the config file or a log line.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import concurrent.futures
+import contextlib
+import fcntl
+import hashlib
+import json
+import logging
+import os
+import re
+import secrets as secrets_module
+import socketserver
+import subprocess
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Generator, Mapping
+from dataclasses import dataclass, field
+from functools import partial
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from typing import Any, Literal, cast
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
+
+import httpx
+from mcp import ClientSession
+from mcp.client.auth.oauth2 import PKCEParameters
+from mcp.client.auth.utils import (
+    build_oauth_authorization_server_metadata_discovery_urls,
+    build_protected_resource_metadata_discovery_urls,
+    extract_field_from_www_auth,
+    extract_scope_from_www_auth,
+    get_client_metadata_scopes,
+    issuers_match,
+)
+from mcp.client.stdio import StdioServerParameters, stdio_client
+from mcp.client.streamable_http import streamable_http_client
+from mcp.shared.auth import OAuthMetadata, ProtectedResourceMetadata
+from mcp.shared.auth_utils import resource_url_from_server_url
+from mcp.types import LATEST_PROTOCOL_VERSION
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from ..billing.mcp_broker import McpToolsBroker, ToolCall
+from ..billing.mcp_oauth_client import NAME_PATTERN, McpOAuthError
+from ..config import settings
+from .keychain import SecretStore, secret_name, store_key
+
+logger = logging.getLogger(__name__)
+
+CONFIG_FILE = "mcp_servers.json"
+STATUS_CONNECTED = "connected"
+STATUS_NEEDS_AUTH = "needs_auth"
+STATUS_FAILED = "failed"
+STATUS_DISABLED = "disabled"
+
+# The issue asks for 60 s; Codex refreshes 30 s before expiry.
+_REFRESH_LEAD_MS = 60_000
+_LOGIN_TIMEOUT_SECONDS = 300.0
+_HTTP_TIMEOUT = httpx.Timeout(15.0)
+_HELPER_TIMEOUT_SECONDS = 10.0
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_REFRESH_REFUSED = frozenset({"invalid_grant", "invalid_client", "unauthorized_client"})
+_CALLBACK_OK = "Authentication complete. You may close this window."
+_CALLBACK_INVALID = "Invalid OAuth callback"
+_TOOL_FAILED = "The selected MCP endpoint could not complete the tool request."
+
+
+def callback_id(url: str) -> str:
+    """Return the per-server callback id, as Codex derives it.
+
+    Args:
+        url: The MCP server URL.
+
+    Returns:
+        12 base64url characters from the first 9 bytes of a SHA-256 of the URL without its fragment.
+    """
+    digest = hashlib.sha256(url.split("#", 1)[0].encode()).digest()[:9]
+    return base64.urlsafe_b64encode(digest).decode().rstrip("=")
+
+
+def _is_loopback_http(url: str) -> bool:
+    """Tell whether a URL is a plain-HTTP loopback address.
+
+    Args:
+        url: The URL.
+
+    Returns:
+        Whether the scheme is ``http`` and the host is a loopback name.
+    """
+    parts = urlsplit(url)
+    return parts.scheme == "http" and (parts.hostname or "") in _LOOPBACK_HOSTS
+
+
+class OAuthSettings(BaseModel):
+    """The pre-registered OAuth client of one server; the client secret lives in the Keychain."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    client_id: str | None = Field(default=None, min_length=1, max_length=512)
+    callback_port: int | None = Field(default=None, ge=1, le=65535)
+    callback_url: str | None = None
+    authorization_server_issuer: str | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> OAuthSettings:
+        """Refuse a callback URL that the loopback listener cannot receive.
+
+        Returns:
+            The settings.
+
+        Raises:
+            ValueError: When the callback URL is not plain-HTTP loopback, or has no port to bind.
+        """
+        if self.callback_url is not None:
+            if not _is_loopback_http(self.callback_url):
+                raise ValueError("callback_url must be http on a loopback host")
+            if urlsplit(self.callback_url).port is None and self.callback_port is None:
+                raise ValueError("callback_url needs a port")
+        return self
+
+
+class ServerConfig(BaseModel):
+    """One local MCP server, with the Codex and Claude Code fields."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    type: Literal["stdio", "http"]
+    command: str | None = Field(default=None, min_length=1)
+    args: list[str] = Field(default_factory=list)
+    env: list[str] = Field(default_factory=list)
+    cwd: str | None = None
+    url: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
+    headers_helper: str | None = Field(default=None, min_length=1)
+    headers_helper_ttl_sec: int | None = Field(default=None, ge=0)
+    bearer_token_env_var: str | None = None
+    scopes: list[str] | None = None
+    oauth_resource: str | None = None
+    oauth: OAuthSettings | None = None
+    startup_timeout_sec: float = Field(default=10.0, gt=0, le=600)
+    tool_timeout_sec: float = Field(default=60.0, gt=0, le=3600)
+    enabled_tools: list[str] | None = None
+    disabled_tools: list[str] = Field(default_factory=list)
+    enabled: bool = True
+    tool_approvals: dict[str, Literal["auto", "prompt", "approve"]] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _check(self) -> ServerConfig:
+        """Keep each transport's fields to that transport.
+
+        Returns:
+            The config.
+
+        Raises:
+            ValueError: When a field does not fit the transport.
+        """
+        http_only = (
+            self.headers or self.headers_helper or self.bearer_token_env_var or self.scopes or self.oauth_resource
+        )
+        if self.type == "stdio" and (self.command is None or self.url is not None or http_only or self.oauth):
+            raise ValueError("a stdio server needs a command and no HTTP fields")
+        if self.type == "http" and (self.url is None or self.command is not None or self.args or self.env or self.cwd):
+            raise ValueError("an HTTP server needs a URL and no stdio fields")
+        names = [*self.env, *([self.bearer_token_env_var] if self.bearer_token_env_var else [])]
+        if not all(_ENV_NAME.match(name) for name in names):
+            raise ValueError("environment variable names only")
+        return self
+
+
+@dataclass
+class _State:
+    """The last known state of one server; never a token."""
+
+    status: str | None = None
+    error: str | None = None
+    tools: list[str] | None = None
+    authorization_url: str | None = None
+
+
+@dataclass
+class _Plan:
+    """What discovery found about one server's authorization server."""
+
+    issuer: str
+    metadata: OAuthMetadata
+    resource: str
+    scope: str | None
+    scope_discovered: bool
+    iss_supported: bool
+
+
+@dataclass
+class _Client:
+    """The OAuth client of one sign-in attempt."""
+
+    client_id: str
+    client_secret: str | None = None
+
+
+@dataclass
+class _Attempt:
+    """One authorization request and its loopback listener."""
+
+    plan: _Plan
+    client: _Client
+    redirect_uri: str
+    state: str
+    verifier: str
+    url: str
+    server: _CallbackServer
+    thread: threading.Thread = field(repr=False)
+
+
+class _CallbackHandler(BaseHTTPRequestHandler):
+    """Take the browser's redirect, as the Codex loopback listener does."""
+
+    def do_GET(self) -> None:
+        """Answer one callback; keep listening after a request that is not the right one."""
+        server = cast(_CallbackServer, self.server)
+        parts = urlsplit(self.path)
+        params = {key: values[0] for key, values in parse_qs(parts.query).items()}
+        if parts.path != server.expected_path or params.get("state") != server.state:
+            self._reply(400, _CALLBACK_INVALID)
+            return
+        if "error" in params:
+            self._reply(400, f"OAuth error: {params['error']}")
+            server.finish({"error": params["error"]})
+            return
+        if not params.get("code"):
+            self._reply(400, _CALLBACK_INVALID)
+            return
+        self._reply(200, _CALLBACK_OK)
+        server.finish({"code": params["code"], "iss": params.get("iss")})
+
+    def _reply(self, status: int, text: str) -> None:
+        """Send a short plain-text answer.
+
+        Args:
+            status: HTTP status.
+            text: The body.
+        """
+        body = text.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: Any) -> None:
+        """Log nothing: the request line holds the authorization code.
+
+        Args:
+            format: Unused.
+            *args: Unused.
+        """
+
+
+class _CallbackServer(socketserver.TCPServer):
+    """A one-shot loopback listener; TCPServer skips HTTPServer's slow host-name lookup."""
+
+    allow_reuse_address = True
+
+    def __init__(self, port: int, expected_path: str, state: str) -> None:
+        """Bind 127.0.0.1 only.
+
+        Args:
+            port: The port, or 0 for any free port.
+            expected_path: The redirect path.
+            state: The OAuth state the redirect must carry.
+        """
+        super().__init__(("127.0.0.1", port), _CallbackHandler)
+        self.expected_path = expected_path
+        self.state = state
+        self.result: dict[str, Any] | None = None
+        self.done = threading.Event()
+
+    def finish(self, result: dict[str, Any]) -> None:
+        """Keep the first result and wake the sign-in.
+
+        Args:
+            result: The code and ``iss``, or the provider error.
+        """
+        if not self.done.is_set():
+            self.result = result
+            self.done.set()
+
+
+class _ConfigStore:
+    """Read and write the server list file under a lock, readable only by the user."""
+
+    def __init__(self, directory: Path) -> None:
+        """Bind the store to the state folder.
+
+        Args:
+            directory: The local state folder.
+        """
+        self.directory = directory
+        self.path = directory / CONFIG_FILE
+
+    def read(self) -> list[ServerConfig]:
+        """Read the servers; skip an entry that no longer validates.
+
+        Returns:
+            The servers in file order.
+        """
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        servers = []
+        for entry in data.get("servers", []) if isinstance(data, dict) else []:
+            try:
+                servers.append(ServerConfig.model_validate(entry))
+            except ValidationError:
+                logger.warning("A local MCP server entry is not valid and is skipped.")
+        return servers
+
+    @contextlib.contextmanager
+    def locked(self) -> Generator[None]:
+        """Hold the file lock, so two writers do not lose a change.
+
+        Yields:
+            Nothing; the lock is held while the block runs.
+        """
+        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(self.directory / f"{CONFIG_FILE}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+    def write(self, servers: list[ServerConfig]) -> None:
+        """Replace the file in one step; call it under ``locked``.
+
+        Args:
+            servers: The full server list.
+        """
+        fd, temp_name = tempfile.mkstemp(dir=self.directory, prefix=f".{CONFIG_FILE}.")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump({"servers": [server.model_dump(exclude_none=True) for server in servers]}, handle, indent=2)
+                handle.flush()
+                os.fsync(handle.fileno())
+            Path(temp_name).replace(self.path)
+        finally:
+            Path(temp_name).unlink(missing_ok=True)
+
+
+def _keep_tool(config: ServerConfig, name: str) -> bool:
+    """Apply ``enabled_tools`` and then ``disabled_tools``, as Codex filters.
+
+    Args:
+        config: The server.
+        name: A tool name.
+
+    Returns:
+        Whether a run may see the tool.
+    """
+    if config.enabled_tools is not None and name not in config.enabled_tools:
+        return False
+    return name not in config.disabled_tools
+
+
+def _filter_roster(result: dict[str, Any], config: ServerConfig) -> dict[str, Any]:
+    """Drop the tools that the config hides from a ``tools/list`` result.
+
+    Args:
+        result: The result.
+        config: The server.
+
+    Returns:
+        The same result, filtered.
+    """
+    result["tools"] = [tool for tool in result.get("tools", []) if _keep_tool(config, str(tool.get("name")))]
+    return result
+
+
+def _leaf_errors(error: BaseException) -> list[BaseException]:
+    """Flatten exception groups.
+
+    Args:
+        error: The error.
+
+    Returns:
+        The leaf errors.
+    """
+    if isinstance(error, BaseExceptionGroup):
+        return [leaf for inner in error.exceptions for leaf in _leaf_errors(inner)]
+    return [error]
+
+
+def _stdio_parameters(config: ServerConfig, environ: Mapping[str, str]) -> StdioServerParameters:
+    """Build the process parameters with a minimal environment.
+
+    The SDK adds only HOME, LOGNAME, PATH, SHELL, TERM and USER; the config's
+    ``env`` names pass their values through from the app's environment.
+
+    Args:
+        config: The stdio server.
+        environ: The app's environment.
+
+    Returns:
+        The SDK parameters.
+    """
+    picked = {name: environ[name] for name in config.env if name in environ}
+    return StdioServerParameters(command=config.command or "", args=config.args, env=picked, cwd=config.cwd)
+
+
+class _StdioSession:
+    """Keep one stdio server process and its MCP session open on a background event loop."""
+
+    def __init__(self, parameters: StdioServerParameters, startup_timeout: float) -> None:
+        """Prepare the loop; the process starts on ``start``.
+
+        Args:
+            parameters: The process parameters.
+            startup_timeout: Seconds for the process to answer ``initialize``.
+        """
+        self.parameters = parameters
+        self.startup_timeout = startup_timeout
+        self._loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(target=self._loop.run_forever, name="local-mcp-stdio", daemon=True)
+        self._stop: asyncio.Event | None = None
+        self._session: ClientSession | None = None
+        self._serving: concurrent.futures.Future[None] | None = None
+        # The server's stderr can echo secrets from its environment, so it goes nowhere.
+        self._errlog = Path(os.devnull).open("w")  # noqa: SIM115 - closed in close()
+
+    def start(self) -> None:
+        """Start the process and wait for its MCP session.
+
+        Raises:
+            Exception: When the process does not start or does not answer in time.
+        """
+        ready: concurrent.futures.Future[None] = concurrent.futures.Future()
+        self._thread.start()
+        self._serving = asyncio.run_coroutine_threadsafe(self._serve(ready), self._loop)
+        try:
+            ready.result(timeout=self.startup_timeout + 5)
+        except BaseException:
+            self.close()
+            raise
+
+    async def _serve(self, ready: concurrent.futures.Future[None]) -> None:
+        """Hold the process and the session open until ``close``.
+
+        Args:
+            ready: Set when the session is ready, or with the start error.
+        """
+        self._stop = asyncio.Event()
+        try:
+            async with (
+                stdio_client(self.parameters, errlog=self._errlog) as (read, write),
+                ClientSession(read, write) as session,
+            ):
+                async with asyncio.timeout(self.startup_timeout):
+                    await session.initialize()
+                self._session = session
+                ready.set_result(None)
+                await self._stop.wait()
+        except Exception as error:
+            if not ready.done():
+                ready.set_exception(error)
+
+    def request(self, method: str, params: Mapping[str, Any], timeout: float) -> dict[str, Any]:
+        """Run ``tools/list`` or ``tools/call`` on the open session.
+
+        Args:
+            method: The MCP method.
+            params: The call params.
+            timeout: Seconds to wait.
+
+        Returns:
+            The JSON result.
+        """
+        session = self._session
+        if session is None:
+            raise ValueError(_TOOL_FAILED)
+        if method == "tools/list":
+            work = session.list_tools()
+        else:
+            work = session.call_tool(str(params["name"]), arguments=dict(params.get("arguments") or {}))
+        result = asyncio.run_coroutine_threadsafe(work, self._loop).result(timeout=timeout)
+        return result.model_dump(mode="json", by_alias=True, exclude_none=True)
+
+    def close(self) -> None:
+        """Stop the process and the loop."""
+        if self._loop.is_closed():
+            return
+        if self._stop is not None:
+            self._loop.call_soon_threadsafe(self._stop.set)
+        if self._serving is not None:
+            with contextlib.suppress(BaseException):
+                self._serving.result(timeout=5)
+            if not self._serving.done():
+                self._serving.cancel()
+                with contextlib.suppress(BaseException):
+                    self._serving.result(timeout=5)
+        if self._thread.is_alive():
+            self._loop.call_soon_threadsafe(self._loop.stop)
+            self._thread.join(timeout=5)
+        if not self._loop.is_running():
+            self._loop.close()
+        self._errlog.close()
+
+
+class LocalStdioBroker(McpToolsBroker):
+    """Serve one stdio server's tools to a run through the same guest relay as an HTTP broker."""
+
+    def __init__(
+        self,
+        config: ServerConfig,
+        environ: Mapping[str, str],
+        *,
+        check_admission: Callable[[], None],
+        authorize_tool: Callable[[str, str, dict[str, Any]], bool] | None,
+    ) -> None:
+        """Keep the server config; the process starts on the first request.
+
+        The parent constructor resolves a network address, so it does not run.
+
+        Args:
+            config: The stdio server.
+            environ: The app's environment.
+            check_admission: The run's admission guard.
+            authorize_tool: The approval gate.
+        """
+        self.config = config
+        self.parameters = _stdio_parameters(config, environ)
+        self.url = f"stdio://{config.name}"
+        self.address = ""
+        self.headers = None
+        self._redactions = ()
+        self.meter = None
+        self.token_source = None
+        self.tool_filter = None
+        self.check_admission = check_admission
+        self.timeout_seconds = config.tool_timeout_sec
+        self.deadline_seconds = config.tool_timeout_sec
+        self.authorize_tool = authorize_tool
+        self._tool_names = None
+        self._roster_lock = threading.Lock()
+        self._session_lock = threading.Lock()
+        self._session: _StdioSession | None = None
+        self.closed = False
+
+    def _run_request(
+        self,
+        method: str,
+        params: Mapping[str, Any],
+        call: ToolCall | None = None,
+        expires: float | None = None,
+    ) -> dict[str, Any]:
+        """Send one request over stdio, and start the server on first use.
+
+        Args:
+            method: ``tools/list`` or ``tools/call``.
+            params: The call params.
+            call: The metered call, if any.
+            expires: Unused; the tool timeout bounds each request.
+
+        Returns:
+            The JSON result, filtered for ``tools/list``.
+
+        Raises:
+            ValueError: When the server cannot answer.
+        """
+        self.check_admission()
+        with self._session_lock:
+            if self.closed:
+                raise ValueError(_TOOL_FAILED)
+            if self._session is None:
+                session = _StdioSession(self.parameters, self.config.startup_timeout_sec)
+                try:
+                    session.start()
+                except Exception as error:
+                    raise ValueError(_TOOL_FAILED) from error
+                self._session = session
+            session = self._session
+        if call is not None:
+            call.sent = True
+        try:
+            result = session.request(method, params, self.config.tool_timeout_sec)
+        except Exception as error:
+            raise ValueError(_TOOL_FAILED) from error
+        return _filter_roster(result, self.config) if method == "tools/list" else result
+
+    def close(self) -> None:
+        """Stop the server process when the run ends."""
+        with self._session_lock:
+            self.closed = True
+            session, self._session = self._session, None
+        if session is not None:
+            session.close()
+
+
+class LocalHttpBroker(McpToolsBroker):
+    """An HTTP broker that also applies the config's tool filter."""
+
+    def __init__(self, config: ServerConfig, **kwargs: Any) -> None:
+        """Keep the config for the filter.
+
+        Args:
+            config: The HTTP server.
+            **kwargs: The ``McpToolsBroker`` options.
+        """
+        super().__init__(config.url or "", **kwargs)
+        self.config = config
+
+    def _run_request(
+        self,
+        method: str,
+        params: Mapping[str, Any],
+        call: ToolCall | None = None,
+        expires: float | None = None,
+    ) -> dict[str, Any]:
+        """Run the request and filter a tool list.
+
+        Args:
+            method: The MCP method.
+            params: The call params.
+            call: The metered call, if any.
+            expires: The dispatch deadline.
+
+        Returns:
+            The JSON result.
+        """
+        result = super()._run_request(method, params, call, expires)
+        return _filter_roster(result, self.config) if method == "tools/list" else result
+
+    def close(self) -> None:
+        """Do nothing: each request opens and closes its own connection, so the run can close every local broker alike."""
+
+
+def _open_in_browser(url: str) -> None:
+    """Open a URL in the system browser.
+
+    Args:
+        url: The authorization URL.
+    """
+    subprocess.run(["/usr/bin/open", url], check=False, timeout=10)
+
+
+class LocalMcpManager:
+    """Hold the local MCP server list, their states, the sign-ins and the run brokers."""
+
+    def __init__(
+        self,
+        state_dir: str | os.PathLike[str],
+        *,
+        secrets: SecretStore | None = None,
+        transport: httpx.MockTransport | None = None,
+        open_browser: Callable[[str], None] = _open_in_browser,
+        environ: Mapping[str, str] | None = None,
+        site_url: str | None = None,
+    ) -> None:
+        """Bind the manager to the local state folder.
+
+        Args:
+            state_dir: The local state folder.
+            secrets: The secret store; the Keychain by default.
+            transport: The HTTP transport; tests give a mock.
+            open_browser: Opens the authorization URL.
+            environ: The app's environment.
+            site_url: The site that hosts the CIMD documents.
+        """
+        directory = Path(state_dir)
+        self.store = _ConfigStore(directory)
+        self.secrets = secrets or SecretStore(directory)
+        self.transport = transport
+        self.open_browser = open_browser
+        self.environ = os.environ if environ is None else environ
+        self.site_url = (site_url or settings.hosted_app_url).rstrip("/")
+        self._lock = threading.Lock()
+        self._states: dict[str, _State] = {}
+        self._logins: dict[str, threading.Thread] = {}
+        self._listeners: dict[str, _CallbackServer] = {}
+        self._helper_cache: dict[str, tuple[float, dict[str, str]]] = {}
+        self._refresh_lock = threading.Lock()
+
+    # Config
+
+    def _servers(self) -> dict[str, ServerConfig]:
+        """Read the server list.
+
+        Returns:
+            The servers by name.
+        """
+        return {server.name: server for server in self.store.read()}
+
+    def _get(self, name: str) -> ServerConfig:
+        """Find one server.
+
+        Args:
+            name: The server name.
+
+        Returns:
+            The server.
+
+        Raises:
+            McpOAuthError: When there is no such server.
+        """
+        server = self._servers().get(name)
+        if server is None:
+            raise McpOAuthError("mcp_connection.not_found", 404)
+        return server
+
+    @staticmethod
+    def _validate(body: Mapping[str, Any]) -> tuple[ServerConfig, str | None, bool]:
+        """Validate a server body and split out the client secret.
+
+        Args:
+            body: The request body.
+
+        Returns:
+            The config, the client secret, and whether the body names a client secret.
+
+        Raises:
+            McpOAuthError: When the body is not valid.
+        """
+        data = dict(body)
+        oauth = dict(data.get("oauth") or {}) if isinstance(data.get("oauth"), Mapping) else data.get("oauth")
+        has_secret = isinstance(oauth, dict) and "client_secret" in oauth
+        client_secret = oauth.pop("client_secret") if has_secret and isinstance(oauth, dict) else None
+        if oauth is not None:
+            data["oauth"] = oauth
+        if not isinstance(data.get("name"), str) or not NAME_PATTERN.match(data["name"]):
+            raise McpOAuthError("mcp_connection.invalid_name", 422)
+        url = data.get("url")
+        if url is not None:
+            parts = urlsplit(url) if isinstance(url, str) else None
+            if parts is None or parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
+                raise McpOAuthError("mcp_connection.invalid_url", 422)
+        try:
+            config = ServerConfig.model_validate(data)
+        except ValidationError as error:
+            raise McpOAuthError("mcp_connection.invalid_request", 422) from error
+        if client_secret is not None and not (
+            isinstance(client_secret, str) and config.oauth and config.oauth.client_id
+        ):
+            raise McpOAuthError("mcp_connection.invalid_request", 422)
+        return config, client_secret, has_secret
+
+    def _client_account(self, name: str) -> str:
+        """Return the Keychain account of a server's pre-registered client secret.
+
+        Args:
+            name: The server name.
+
+        Returns:
+            The account name.
+        """
+        return secret_name(f"{name}|client", "MCP_CLIENT")
+
+    @staticmethod
+    def _token_account(config: ServerConfig) -> str:
+        """Return the Keychain account of a server's OAuth tokens.
+
+        Args:
+            config: The HTTP server.
+
+        Returns:
+            The account name, from the server name and a URL hash.
+        """
+        return secret_name(store_key(config.name, config.url or ""))
+
+    def add_server(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        """Add one server.
+
+        Args:
+            body: The server fields, with an optional ``oauth.client_secret``.
+
+        Returns:
+            The server view.
+
+        Raises:
+            McpOAuthError: When the body is not valid or the name is taken.
+        """
+        config, client_secret, _ = self._validate(body)
+        with self.store.locked():
+            servers = self.store.read()
+            if any(server.name == config.name for server in servers):
+                raise McpOAuthError("mcp_connection.name_reserved", 409, name=config.name)
+            if client_secret:
+                self.secrets.save(self._client_account(config.name), client_secret)
+            self.store.write([*servers, config])
+        return self._view(config)
+
+    def update_server(self, name: str, changes: Mapping[str, Any]) -> dict[str, Any]:
+        """Change some fields of one server, such as ``enabled``.
+
+        A new URL starts with no token; a changed client or issuer drops the
+        stored token when it is next read.
+
+        Args:
+            name: The server name.
+            changes: The fields to replace.
+
+        Returns:
+            The server view.
+
+        Raises:
+            McpOAuthError: When the server is missing or the result is not valid.
+        """
+        with self.store.locked():
+            servers = self.store.read()
+            index = next((i for i, server in enumerate(servers) if server.name == name), None)
+            if index is None:
+                raise McpOAuthError("mcp_connection.not_found", 404)
+            old = servers[index]
+            merged = {**old.model_dump(exclude_none=True), **dict(changes), "name": name}
+            config, client_secret, has_secret = self._validate(merged)
+            if has_secret:
+                if client_secret:
+                    self.secrets.save(self._client_account(name), client_secret)
+                else:
+                    self.secrets.delete(self._client_account(name))
+            if not (config.oauth and config.oauth.client_id):
+                self.secrets.delete(self._client_account(name))
+            if old.type == "http" and (config.type != "http" or config.url != old.url):
+                self.secrets.delete(self._token_account(old))
+            servers[index] = config
+            self.store.write(servers)
+        with self._lock:
+            self._states.pop(name, None)
+            self._helper_cache.pop(name, None)
+        return self._view(config)
+
+    def remove_server(self, name: str) -> None:
+        """Remove one server and its secrets.
+
+        Args:
+            name: The server name.
+
+        Raises:
+            McpOAuthError: When there is no such server.
+        """
+        with self.store.locked():
+            servers = self.store.read()
+            config = next((server for server in servers if server.name == name), None)
+            if config is None:
+                raise McpOAuthError("mcp_connection.not_found", 404)
+            self.store.write([server for server in servers if server.name != name])
+        self._stop_login(name)
+        if config.type == "http":
+            self.secrets.delete(self._token_account(config))
+        self.secrets.delete(self._client_account(name))
+        with self._lock:
+            self._states.pop(name, None)
+
+    # Views
+
+    def _view(self, config: ServerConfig) -> dict[str, Any]:
+        """Return a server's public view; never a secret.
+
+        Args:
+            config: The server.
+
+        Returns:
+            The config fields, the OAuth client without its secret, and the state.
+        """
+        data = config.model_dump(exclude={"oauth"})
+        data["oauth"] = None
+        if config.oauth is not None:
+            data["oauth"] = {
+                "client_id": config.oauth.client_id,
+                "client_secret_set": self.secrets.load(self._client_account(config.name)) is not None,
+                "callback_port": config.oauth.callback_port,
+                "callback_url": config.oauth.callback_url,
+                "authorization_server_issuer": config.oauth.authorization_server_issuer,
+            }
+        with self._lock:
+            state = self._states.get(config.name, _State())
+        data["status"] = STATUS_DISABLED if not config.enabled else state.status
+        data["error"] = state.error
+        data["tools"] = state.tools
+        data["authorization_url"] = state.authorization_url
+        return data
+
+    def server_view(self, name: str) -> dict[str, Any]:
+        """Return one server's view without a probe.
+
+        Args:
+            name: The server name.
+
+        Returns:
+            The view.
+        """
+        return self._view(self._get(name))
+
+    def list_servers(self, *, probe: bool = True) -> list[dict[str, Any]]:
+        """List the servers; probe each enabled one that has no known state.
+
+        Args:
+            probe: Whether to probe servers with no known state.
+
+        Returns:
+            The views.
+        """
+        servers = self.store.read()
+        if probe:
+            for config in servers:
+                with self._lock:
+                    known = config.name in self._states
+                if config.enabled and not known:
+                    self._set_state(config.name, self._probe(config))
+        return [self._view(config) for config in servers]
+
+    def _set_state(self, name: str, state: _State) -> None:
+        """Record a server's state.
+
+        Args:
+            name: The server name.
+            state: The state.
+        """
+        with self._lock:
+            self._states[name] = state
+
+    # Probes
+
+    def _probe(self, config: ServerConfig, token: str | None = None) -> _State:
+        """Start a session, read the tools and stop.
+
+        Args:
+            config: The server.
+            token: A fresh access token to use instead of the stored one.
+
+        Returns:
+            The state.
+        """
+        if config.type == "stdio":
+            return self._probe_stdio(config)
+        try:
+            headers = self._headers(config, token)
+        except McpOAuthError as error:
+            status = STATUS_NEEDS_AUTH if error.code == "mcp_connection.reauth_required" else STATUS_FAILED
+            return _State(status, error.code)
+        if headers is None:
+            return _State(STATUS_FAILED, "mcp_connection.invalid_request")
+        try:
+            names = asyncio.run(asyncio.wait_for(self._http_tools(config, headers), config.startup_timeout_sec))
+        except Exception as error:
+            refused = any(
+                isinstance(leaf, httpx.HTTPStatusError) and leaf.response.status_code in (401, 403)
+                for leaf in _leaf_errors(error)
+            )
+            if refused and not config.bearer_token_env_var:
+                return _State(STATUS_NEEDS_AUTH, "mcp_connection.needs_auth")
+            logger.info("The local MCP server %s did not answer: %s", config.name, type(error).__name__)
+            return _State(STATUS_FAILED, "mcp_connection.tools_unavailable")
+        return _State(STATUS_CONNECTED, None, sorted(name for name in names if _keep_tool(config, name)))
+
+    async def _http_tools(self, config: ServerConfig, headers: dict[str, str]) -> list[str]:
+        """List an HTTP server's tools.
+
+        Args:
+            config: The server.
+            headers: The request headers.
+
+        Returns:
+            The tool names.
+        """
+        client = httpx.AsyncClient(
+            headers=headers,
+            timeout=_HTTP_TIMEOUT,
+            follow_redirects=False,
+            trust_env=False,
+            transport=self.transport,
+        )
+        async with (
+            client,
+            streamable_http_client(config.url or "", http_client=client) as (read, write, _),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            result = await session.list_tools()
+        return [tool.name for tool in result.tools]
+
+    def _probe_stdio(self, config: ServerConfig) -> _State:
+        """Start a stdio server, read its tools and stop it.
+
+        Args:
+            config: The server.
+
+        Returns:
+            The state.
+        """
+        session = _StdioSession(_stdio_parameters(config, self.environ), config.startup_timeout_sec)
+        try:
+            session.start()
+            result = session.request("tools/list", {}, config.startup_timeout_sec)
+        except Exception as error:
+            logger.info("The local MCP server %s did not start: %s", config.name, type(error).__name__)
+            return _State(STATUS_FAILED, "mcp_connection.tools_unavailable")
+        finally:
+            session.close()
+        return _State(STATUS_CONNECTED, None, sorted(tool["name"] for tool in _filter_roster(result, config)["tools"]))
+
+    def _helper_headers(self, config: ServerConfig) -> dict[str, str]:
+        """Run the header helper, as Claude Code's ``headersHelper`` does, with its cache.
+
+        Args:
+            config: The server.
+
+        Returns:
+            The headers the helper prints as a JSON object.
+
+        Raises:
+            McpOAuthError: When the helper fails or prints something else.
+        """
+        if not config.headers_helper:
+            return {}
+        with self._lock:
+            cached = self._helper_cache.get(config.name)
+        if cached is not None and cached[0] > time.monotonic():
+            return cached[1]
+        env = {**self.environ, "SKYNET_MCP_SERVER_NAME": config.name, "SKYNET_MCP_SERVER_URL": config.url or ""}
+        try:
+            done = subprocess.run(
+                ["/bin/sh", "-c", config.headers_helper],
+                capture_output=True,
+                text=True,
+                timeout=_HELPER_TIMEOUT_SECONDS,
+                env=env,
+                check=False,
+            )
+            headers = json.loads(done.stdout) if done.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError, ValueError):
+            headers = None
+        if not isinstance(headers, dict) or not all(
+            isinstance(key, str) and isinstance(value, str) for key, value in headers.items()
+        ):
+            raise McpOAuthError("mcp_connection.invalid_request", 502)
+        if config.headers_helper_ttl_sec:
+            with self._lock:
+                self._helper_cache[config.name] = (time.monotonic() + config.headers_helper_ttl_sec, headers)
+        return headers
+
+    def _headers(self, config: ServerConfig, token: str | None = None) -> dict[str, str] | None:
+        """Build an HTTP server's request headers.
+
+        Args:
+            config: The server.
+            token: A fresh access token; the stored one is used when it is ``None``.
+
+        Returns:
+            The headers, or ``None`` when the bearer environment variable is missing.
+        """
+        headers = {**config.headers, **self._helper_headers(config)}
+        if config.bearer_token_env_var:
+            value = self.environ.get(config.bearer_token_env_var)
+            if not value:
+                return None
+            headers["Authorization"] = f"Bearer {value}"
+            return headers
+        token = token or self.access_token(config.name)
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        return headers
+
+    # Actions
+
+    def connect(self, name: str) -> dict[str, Any]:
+        """Reconnect a server, and start a browser sign-in when it needs one.
+
+        Args:
+            name: The server name.
+
+        Returns:
+            The view; during a sign-in it holds ``needs_auth`` and the authorization URL.
+
+        Raises:
+            McpOAuthError: When the server is off, or discovery or registration fails.
+        """
+        config = self._get(name)
+        if not config.enabled:
+            raise McpOAuthError("mcp_connection.disabled", 409, name=name)
+        self._stop_login(name)
+        with self._lock:
+            self._helper_cache.pop(name, None)
+        state = self._probe(config)
+        if state.status != STATUS_NEEDS_AUTH or config.type != "http" or config.bearer_token_env_var:
+            self._set_state(name, state)
+            return self._view(config)
+        attempt = self._start_attempt(config, None)
+        self._set_state(name, _State(STATUS_NEEDS_AUTH, None, None, attempt.url))
+        thread = threading.Thread(
+            target=self._login, args=(config, attempt), name=f"local-mcp-login-{name}", daemon=True
+        )
+        with self._lock:
+            self._logins[name] = thread
+        thread.start()
+        return self._view(config)
+
+    def wait_for_login(self, name: str, timeout: float | None = None) -> None:
+        """Wait for a running sign-in to end.
+
+        Args:
+            name: The server name.
+            timeout: Seconds to wait.
+        """
+        with self._lock:
+            thread = self._logins.get(name)
+        if thread is not None:
+            thread.join(timeout)
+
+    def logout(self, name: str) -> dict[str, Any]:
+        """Sign out: delete the stored tokens.
+
+        Args:
+            name: The server name.
+
+        Returns:
+            The view.
+        """
+        config = self._get(name)
+        self._stop_login(name)
+        if config.type == "http":
+            self.secrets.delete(self._token_account(config))
+        self._set_state(name, _State(STATUS_NEEDS_AUTH if config.type == "http" else None))
+        return self._view(config)
+
+    def _stop_login(self, name: str) -> None:
+        """Stop a running sign-in's listener.
+
+        Args:
+            name: The server name.
+        """
+        with self._lock:
+            listener = self._listeners.pop(name, None)
+        if listener is not None:
+            listener.finish({"error": "cancelled"})
+
+    def close(self) -> None:
+        """Stop every running sign-in."""
+        with self._lock:
+            names = list(self._listeners)
+        for name in names:
+            self._stop_login(name)
+
+    # OAuth
+
+    def _http(self) -> httpx.Client:
+        """Return an HTTP client for discovery and token calls.
+
+        Returns:
+            The client.
+        """
+        return httpx.Client(timeout=_HTTP_TIMEOUT, follow_redirects=False, trust_env=False, transport=self.transport)
+
+    def _first_json(self, client: httpx.Client, urls: list[str]) -> dict[str, Any] | None:
+        """Read the first metadata document that answers.
+
+        Args:
+            client: The HTTP client.
+            urls: The candidate URLs, in order.
+
+        Returns:
+            The document, or ``None``.
+        """
+        for url in urls:
+            try:
+                response = client.get(url, headers={"Accept": "application/json"})
+            except httpx.HTTPError:
+                continue
+            if response.status_code == 200:
+                with contextlib.suppress(ValueError):
+                    data = response.json()
+                    if isinstance(data, dict):
+                        return data
+        return None
+
+    def _discover(self, config: ServerConfig) -> _Plan:
+        """Find the authorization server, the resource and the scope (RFC 9728, RFC 8414).
+
+        Args:
+            config: The HTTP server.
+
+        Returns:
+            The plan.
+
+        Raises:
+            McpOAuthError: When discovery fails, the issuer differs, or PKCE S256 is missing.
+        """
+        url = config.url or ""
+        headers = {
+            **config.headers,
+            **self._helper_headers(config),
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+        }
+        body = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": LATEST_PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": "Skynet", "version": "1"},
+            },
+        }
+        with self._http() as client:
+            try:
+                probe = client.post(url, headers=headers, json=body)
+            except httpx.HTTPError as error:
+                raise McpOAuthError("mcp_connection.discovery_failed", 502) from error
+            raw_prm = self._first_json(
+                client,
+                build_protected_resource_metadata_discovery_urls(
+                    extract_field_from_www_auth(probe, "resource_metadata"), url
+                ),
+            )
+            prm = None
+            if raw_prm is not None:
+                with contextlib.suppress(ValidationError):
+                    prm = ProtectedResourceMetadata.model_validate(raw_prm)
+            configured_issuer = config.oauth.authorization_server_issuer if config.oauth else None
+            issuer = configured_issuer or (raw_prm or {}).get("authorization_servers", [None])[0]
+            raw_metadata = self._first_json(
+                client, build_oauth_authorization_server_metadata_discovery_urls(issuer, url)
+            )
+        if raw_metadata is None:
+            raise McpOAuthError("mcp_connection.discovery_failed", 502)
+        try:
+            metadata = OAuthMetadata.model_validate(raw_metadata)
+        except ValidationError as error:
+            raise McpOAuthError("mcp_connection.discovery_failed", 502) from error
+        parts = urlsplit(url)
+        expected = issuer or f"{parts.scheme}://{parts.netloc}"
+        if not issuers_match(str(metadata.issuer), expected):
+            raise McpOAuthError("mcp_connection.issuer_mismatch", 502)
+        if "S256" not in (metadata.code_challenge_methods_supported or []):
+            raise McpOAuthError("mcp_connection.pkce_unsupported", 502)
+        resource = config.oauth_resource or (raw_prm or {}).get("resource") or resource_url_from_server_url(url)
+        if config.scopes:
+            scope, discovered = " ".join(config.scopes), False
+        else:
+            scope = get_client_metadata_scopes(extract_scope_from_www_auth(probe), prm, metadata)
+            discovered = scope is not None
+        return _Plan(
+            issuer=str(raw_metadata.get("issuer") or metadata.issuer),
+            metadata=metadata,
+            resource=str(resource),
+            scope=scope,
+            scope_discovered=discovered,
+            # The SDK model drops this RFC 9207 field, so it comes from the raw document.
+            iss_supported=raw_metadata.get("authorization_response_iss_parameter_supported") is True,
+        )
+
+    def _redirect(self, config: ServerConfig, plan: _Plan) -> tuple[int, str]:
+        """Choose the listener port and the redirect URI, as Codex does.
+
+        With RFC 9207 the shared ``/callback`` is safe; without it the path
+        names the server, so one server's redirect cannot finish another's.
+
+        Args:
+            config: The server.
+            plan: The discovery plan.
+
+        Returns:
+            The port to bind (0 for any) and the redirect URI, with ``{port}``
+            in place of a port that is not known yet.
+        """
+        oauth = config.oauth or OAuthSettings()
+        suffix = "" if plan.iss_supported else f"/{callback_id(config.url or '')}"
+        if oauth.callback_url:
+            parts = urlsplit(oauth.callback_url)
+            path = parts.path.rstrip("/")
+            if suffix and not path.endswith(suffix):
+                path += suffix
+            return oauth.callback_port or parts.port or 0, f"{parts.scheme}://{parts.netloc}{path}"
+        return oauth.callback_port or 0, f"http://127.0.0.1:{{port}}/callback{suffix}"
+
+    def _start_attempt(self, config: ServerConfig, plan: _Plan | None, *, scope_override: bool = False) -> _Attempt:
+        """Discover, bind the listener, pick the client and build the authorization URL.
+
+        Args:
+            config: The HTTP server.
+            plan: A plan to reuse, or ``None`` to discover.
+            scope_override: Ask for no scope, for the Codex retry.
+
+        Returns:
+            The attempt, with its listener serving.
+
+        Raises:
+            McpOAuthError: When discovery or registration fails.
+        """
+        plan = plan or self._discover(config)
+        if scope_override:
+            plan = _Plan(plan.issuer, plan.metadata, plan.resource, None, False, plan.iss_supported)
+        oauth = config.oauth or OAuthSettings()
+        methods = plan.metadata.token_endpoint_auth_methods_supported or []
+        cimd = (
+            not oauth.client_id
+            and plan.metadata.client_id_metadata_document_supported is True
+            and "none" in methods
+            and bool(self.site_url)
+        )
+        port, template = self._redirect(config, plan)
+        state = secrets_module.token_urlsafe(32)
+        path = urlsplit(template.replace("{port}", "1")).path
+        try:
+            server = _CallbackServer(port, path, state)
+        except OSError as error:
+            raise McpOAuthError("mcp_connection.invalid_request", 409) from error
+        redirect_uri = template.replace("{port}", str(server.server_address[1]))
+        try:
+            client = self._pick_client(config, plan, redirect_uri, cimd)
+        except BaseException:
+            server.server_close()
+            raise
+        pkce = PKCEParameters.generate()
+        params = {
+            "response_type": "code",
+            "client_id": client.client_id,
+            "redirect_uri": redirect_uri,
+            "code_challenge": pkce.code_challenge,
+            "code_challenge_method": "S256",
+            "state": state,
+            "resource": plan.resource,
+        }
+        if plan.scope:
+            params["scope"] = plan.scope
+        endpoint = str(plan.metadata.authorization_endpoint)
+        url = f"{endpoint}{'&' if '?' in endpoint else '?'}{urlencode(params)}"
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.1}, name="local-mcp-callback", daemon=True
+        )
+        thread.start()
+        with self._lock:
+            self._listeners[config.name] = server
+        return _Attempt(plan, client, redirect_uri, state, pkce.code_verifier, url, server, thread)
+
+    def _pick_client(self, config: ServerConfig, plan: _Plan, redirect_uri: str, cimd: bool) -> _Client:
+        """Pick the OAuth client: pre-registered, then CIMD, then DCR.
+
+        Args:
+            config: The server.
+            plan: The discovery plan.
+            redirect_uri: The redirect URI.
+            cimd: Whether the CIMD client applies.
+
+        Returns:
+            The client.
+
+        Raises:
+            McpOAuthError: When no client is possible or registration fails.
+        """
+        oauth = config.oauth or OAuthSettings()
+        if oauth.client_id:
+            return _Client(oauth.client_id, self.secrets.load(self._client_account(config.name)))
+        if cimd:
+            if plan.iss_supported:
+                return _Client(f"{self.site_url}/oauth/client.json")
+            return _Client(f"{self.site_url}/oauth/{callback_id(config.url or '')}/client.json")
+        if plan.metadata.registration_endpoint is None:
+            raise McpOAuthError("mcp_connection.registration_required", 400)
+        body: dict[str, Any] = {
+            "client_name": "Skynet",
+            "redirect_uris": [redirect_uri],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+        }
+        if plan.scope:
+            body["scope"] = plan.scope
+        with self._http() as client:
+            try:
+                response = client.post(str(plan.metadata.registration_endpoint), json=body)
+                data = response.json() if response.status_code in (200, 201) else None
+            except (httpx.HTTPError, ValueError) as error:
+                raise McpOAuthError("mcp_connection.registration_required", 400) from error
+        if not isinstance(data, dict) or not isinstance(data.get("client_id"), str):
+            raise McpOAuthError("mcp_connection.registration_required", 400)
+        secret = data.get("client_secret")
+        return _Client(data["client_id"], secret if isinstance(secret, str) else None)
+
+    def _login(self, config: ServerConfig, attempt: _Attempt) -> None:
+        """Open the browser, wait for the redirect, exchange the code and probe.
+
+        Args:
+            config: The server.
+            attempt: The first attempt.
+        """
+        retried = False
+        try:
+            while True:
+                self.open_browser(attempt.url)
+                finished = attempt.server.done.wait(_LOGIN_TIMEOUT_SECONDS)
+                result = attempt.server.result
+                attempt.server.shutdown()
+                attempt.server.server_close()
+                with self._lock:
+                    if self._listeners.get(config.name) is attempt.server:
+                        del self._listeners[config.name]
+                if not finished or result is None:
+                    raise McpOAuthError("mcp_connection.state_expired", 408)
+                if result.get("error") == "cancelled":
+                    return
+                if "error" in result:
+                    if attempt.plan.scope_discovered and not retried:
+                        retried = True
+                        attempt = self._start_attempt(config, attempt.plan, scope_override=True)
+                        self._set_state(config.name, _State(STATUS_NEEDS_AUTH, None, None, attempt.url))
+                        continue
+                    raise McpOAuthError("mcp_connection.declined", 400)
+                break
+            iss = result.get("iss")
+            if attempt.plan.iss_supported and not iss:
+                raise McpOAuthError("mcp_connection.issuer_missing", 400)
+            if iss and not issuers_match(iss, attempt.plan.issuer):
+                raise McpOAuthError("mcp_connection.issuer_mismatch", 400)
+            token = self._exchange(config, attempt, result["code"])
+        except McpOAuthError as error:
+            self._set_state(config.name, _State(STATUS_FAILED, error.code))
+            return
+        except Exception as error:
+            logger.info("The local MCP sign-in for %s failed: %s", config.name, type(error).__name__)
+            self._set_state(config.name, _State(STATUS_FAILED, "mcp_connection.exchange_failed"))
+            return
+        self._set_state(config.name, self._probe(config, token))
+
+    def _client_auth(self, plan: _Plan, client: _Client, form: dict[str, str]) -> dict[str, str]:
+        """Add client authentication to a token request.
+
+        Args:
+            plan: The discovery plan.
+            client: The client.
+            form: The form; changed in place.
+
+        Returns:
+            Extra headers.
+        """
+        if client.client_secret is None:
+            form["client_id"] = client.client_id
+            return {}
+        methods = plan.metadata.token_endpoint_auth_methods_supported or []
+        if "client_secret_post" in methods and "client_secret_basic" not in methods:
+            form["client_id"] = client.client_id
+            form["client_secret"] = client.client_secret
+            return {}
+        pair = f"{quote(client.client_id, safe='')}:{quote(client.client_secret, safe='')}"
+        return {"Authorization": f"Basic {base64.b64encode(pair.encode()).decode()}"}
+
+    def _token_call(
+        self, endpoint: str, plan: _Plan, client: _Client, form: dict[str, str]
+    ) -> tuple[int, dict[str, Any]]:
+        """Send one token request.
+
+        Args:
+            endpoint: The token endpoint.
+            plan: The discovery plan.
+            client: The client.
+            form: The form.
+
+        Returns:
+            The HTTP status and the JSON body.
+
+        Raises:
+            McpOAuthError: When the server does not answer.
+        """
+        headers = {"Accept": "application/json", **self._client_auth(plan, client, form)}
+        with self._http() as http:
+            try:
+                response = http.post(endpoint, data=form, headers=headers)
+                data = response.json()
+            except (httpx.HTTPError, ValueError) as error:
+                raise McpOAuthError("mcp_connection.exchange_failed", 502) from error
+        return response.status_code, data if isinstance(data, dict) else {}
+
+    def _exchange(self, config: ServerConfig, attempt: _Attempt, code: str) -> str:
+        """Exchange the code with PKCE and ``resource``, and store the tokens.
+
+        Args:
+            config: The server.
+            attempt: The attempt.
+            code: The authorization code.
+
+        Returns:
+            The access token.
+
+        Raises:
+            McpOAuthError: When the exchange fails.
+        """
+        form = {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": attempt.redirect_uri,
+            "code_verifier": attempt.verifier,
+            "resource": attempt.plan.resource,
+        }
+        endpoint = str(attempt.plan.metadata.token_endpoint)
+        status, data = self._token_call(endpoint, attempt.plan, attempt.client, form)
+        if status != 200 or not isinstance(data.get("access_token"), str):
+            raise McpOAuthError("mcp_connection.exchange_failed", 502)
+        record = {
+            "server_name": config.name,
+            "url": config.url,
+            "issuer": attempt.plan.issuer,
+            "client_id": attempt.client.client_id,
+            "client_secret": attempt.client.client_secret if not (config.oauth and config.oauth.client_id) else None,
+            "token_endpoint": endpoint,
+            "token_endpoint_auth_methods": attempt.plan.metadata.token_endpoint_auth_methods_supported or [],
+            "resource": attempt.plan.resource,
+        }
+        self._save_tokens(config, record, data)
+        return data["access_token"]
+
+    def _save_tokens(self, config: ServerConfig, record: dict[str, Any], data: Mapping[str, Any]) -> None:
+        """Store a token response in the Keychain.
+
+        Args:
+            config: The server.
+            record: The binding fields and the old tokens.
+            data: The token response.
+        """
+        expires_in = data.get("expires_in")
+        record = {
+            **record,
+            "access_token": data["access_token"],
+            "token_type": data.get("token_type", "Bearer"),
+            "refresh_token": data.get("refresh_token") or record.get("refresh_token"),
+            "scope": data.get("scope") or record.get("scope"),
+            "expires_at": int(time.time() * 1000) + int(expires_in) * 1000
+            if isinstance(expires_in, int | float)
+            else None,
+        }
+        self.secrets.save(self._token_account(config), json.dumps(record))
+
+    def access_token(self, name: str) -> str | None:
+        """Return a current access token, refreshed when it ends within 60 seconds.
+
+        Args:
+            name: The server name.
+
+        Returns:
+            The token, or ``None`` when the server has no sign-in.
+
+        Raises:
+            McpOAuthError: When the sign-in is bound to another client or issuer,
+                or the refresh is refused; the stored tokens are then deleted.
+        """
+        config = self._get(name)
+        if config.type != "http":
+            return None
+        # One refresh at a time: a provider that rotates refresh tokens refuses the second use of the old one.
+        with self._refresh_lock:
+            return self._current_token(config)
+
+    def _current_token(self, config: ServerConfig) -> str | None:
+        """Read the stored token, check its binding and refresh it when needed; call it under the refresh lock.
+
+        Args:
+            config: The HTTP server.
+
+        Returns:
+            The token, or ``None`` when the server has no sign-in.
+
+        Raises:
+            McpOAuthError: When the sign-in no longer fits the config, or the refresh is refused.
+        """
+        name = config.name
+        account = self._token_account(config)
+        raw = self.secrets.load(account)
+        if raw is None:
+            return None
+        try:
+            record = json.loads(raw)
+        except ValueError:
+            record = None
+        if not isinstance(record, dict) or record.get("url") != config.url:
+            return None
+        oauth = config.oauth or OAuthSettings()
+        if (oauth.client_id and record.get("client_id") != oauth.client_id) or (
+            oauth.authorization_server_issuer
+            and not issuers_match(str(record.get("issuer")), oauth.authorization_server_issuer)
+        ):
+            self.secrets.delete(account)
+            raise McpOAuthError("mcp_connection.reauth_required", 401, name=name)
+        expires_at = record.get("expires_at")
+        if not isinstance(expires_at, int) or expires_at - _REFRESH_LEAD_MS > time.time() * 1000:
+            return str(record["access_token"])
+        if not record.get("refresh_token"):
+            self.secrets.delete(account)
+            raise McpOAuthError("mcp_connection.reauth_required", 401, name=name)
+        return self._refresh(config, account, record)
+
+    def _refresh(self, config: ServerConfig, account: str, record: dict[str, Any]) -> str:
+        """Refresh the tokens with ``resource``; keep the old refresh token when none comes back.
+
+        Args:
+            config: The server.
+            account: The Keychain account.
+            record: The stored record.
+
+        Returns:
+            The new access token.
+
+        Raises:
+            McpOAuthError: When the refresh is refused or fails.
+        """
+        secret = record.get("client_secret")
+        if config.oauth and config.oauth.client_id:
+            secret = self.secrets.load(self._client_account(config.name))
+        client = _Client(str(record["client_id"]), secret)
+        metadata = OAuthMetadata.model_construct(
+            token_endpoint_auth_methods_supported=record.get("token_endpoint_auth_methods") or []
+        )
+        plan = _Plan(str(record.get("issuer")), metadata, str(record.get("resource")), None, False, False)
+        form = {"grant_type": "refresh_token", "refresh_token": str(record["refresh_token"])}
+        if record.get("resource"):
+            form["resource"] = str(record["resource"])
+        status, data = self._token_call(str(record["token_endpoint"]), plan, client, form)
+        if status != 200 or not isinstance(data.get("access_token"), str):
+            if data.get("error") in _REFRESH_REFUSED:
+                self.secrets.delete(account)
+                with self._lock:
+                    self._states[config.name] = _State(STATUS_NEEDS_AUTH, "mcp_connection.reauth_required")
+                raise McpOAuthError("mcp_connection.reauth_required", 401, name=config.name)
+            raise McpOAuthError("mcp_connection.exchange_failed", 502)
+        self._save_tokens(config, record, data)
+        return data["access_token"]
+
+    # Runs
+
+    def _required_token(self, name: str) -> str:
+        """Return the current OAuth token, or ask for a new sign-in.
+
+        Args:
+            name: The server name.
+
+        Returns:
+            The token.
+
+        Raises:
+            McpOAuthError: When there is no sign-in.
+        """
+        token = self.access_token(name)
+        if token is None:
+            raise McpOAuthError("mcp_connection.reauth_required", 401, name=name)
+        return token
+
+    def run_server_names(self) -> list[str]:
+        """Return the enabled servers a local run gets.
+
+        Returns:
+            The names.
+        """
+        return [server.name for server in self.store.read() if server.enabled]
+
+    def tool_approvals(self, name: str) -> dict[str, str]:
+        """Return a server's tool approval modes.
+
+        Args:
+            name: The server name.
+
+        Returns:
+            The modes by tool name.
+        """
+        return dict(self._get(name).tool_approvals)
+
+    def run_broker(
+        self,
+        name: str,
+        *,
+        check_admission: Callable[[], None],
+        authorize_tool: Callable[[str, str, dict[str, Any]], bool] | None,
+    ) -> LocalStdioBroker | LocalHttpBroker:
+        """Open a run broker for one enabled server.
+
+        Args:
+            name: The server name.
+            check_admission: The run's admission guard.
+            authorize_tool: The approval gate.
+
+        Returns:
+            The broker; a stdio broker must be closed when the run ends.
+
+        Raises:
+            McpOAuthError: When the server is off or missing.
+        """
+        config = self._get(name)
+        if not config.enabled:
+            raise McpOAuthError("mcp_connection.disabled", 409, name=name)
+        if config.type == "stdio":
+            return LocalStdioBroker(
+                config, self.environ, check_admission=check_admission, authorize_tool=authorize_tool
+            )
+        headers = {**config.headers, **self._helper_headers(config)}
+        value = self.environ.get(config.bearer_token_env_var) if config.bearer_token_env_var else None
+        if value:
+            headers["Authorization"] = f"Bearer {value}"
+        # A server with no sign-in may not need one; a signed-in server gets a fresh token on each request.
+        signed_in = not config.bearer_token_env_var and self.secrets.load(self._token_account(config)) is not None
+        token_source = partial(self._required_token, name) if signed_in else None
+        return LocalHttpBroker(
+            config,
+            check_admission=check_admission,
+            authorize_tool=authorize_tool,
+            headers=headers or None,
+            allow_private=True,
+            timeout_seconds=config.tool_timeout_sec,
+            deadline_seconds=config.tool_timeout_sec,
+            token_source=token_source,
+        )
+
+
+_manager: LocalMcpManager | None = None
+_manager_lock = threading.Lock()
+
+
+def get_manager() -> LocalMcpManager:
+    """Return the process's manager, bound to the local state folder.
+
+    Returns:
+        The manager.
+    """
+    global _manager
+    with _manager_lock:
+        if _manager is None:
+            _manager = LocalMcpManager(settings.local_state_dir)
+        return _manager

@@ -1,0 +1,906 @@
+"""Tests for the Mac app's local MCP servers: config, stdio, loopback OAuth and run brokers."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import logging
+import socket
+import sys
+import textwrap
+import threading
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from ...billing import model_gateway as gateway_module
+from ...billing.budgets import BudgetService
+from ...billing.env_connectors import CONNECTOR_ROUTES_KEY, CONNECTORS_KEY
+from ...billing.mcp_oauth_client import McpOAuthError
+from ...billing.model_gateway import ModelGateway
+from ...billing.runtime import BudgetRuntime
+from ...config import settings
+from ...storage.models import Base, BillingCustomerModel
+from .. import keychain, local_mcp
+from .test_keychain import FakeSecurity
+
+MCP_URL = "http://mcp.test/mcp"
+ISSUER = "http://mcp.test"
+SITE = "https://skynetml.test"
+
+FAKE_SERVER = textwrap.dedent(
+    """
+    import os
+    from mcp.server.fastmcp import FastMCP
+
+    server = FastMCP("fake")
+
+    @server.tool()
+    def echo(text: str) -> str:
+        return "echo:" + text
+
+    @server.tool()
+    def secret_env() -> str:
+        return os.environ.get("PICKED", "-") + "|" + os.environ.get("NOT_PICKED", "-")
+
+    @server.tool()
+    def pid() -> str:
+        return str(os.getpid())
+
+    server.run()
+    """
+)
+
+
+class FakeAuthServer:
+    """A fake MCP server behind a fake OAuth authorization server, on one mock transport."""
+
+    def __init__(
+        self,
+        *,
+        cimd: bool = False,
+        dcr: bool = True,
+        iss_supported: bool = False,
+        prm_scopes: list[str] | None = None,
+        refuse_scopes: bool = False,
+        expires_in: int = 3600,
+    ) -> None:
+        """Set how the fake authorization server behaves.
+
+        Args:
+            cimd: Advertise client ID metadata documents.
+            dcr: Offer dynamic client registration.
+            iss_supported: Advertise the RFC 9207 ``iss`` callback parameter.
+            prm_scopes: The scopes the resource metadata names.
+            refuse_scopes: Make the fake browser get ``invalid_scope`` when a scope is asked.
+            expires_in: Access token lifetime in seconds.
+        """
+        self.cimd = cimd
+        self.dcr = dcr
+        self.iss_supported = iss_supported
+        self.prm_scopes = prm_scopes
+        self.refuse_scopes = refuse_scopes
+        self.expires_in = expires_in
+        self.valid_tokens = {"at-1"}
+        self.registrations: list[dict[str, Any]] = []
+        self.token_requests: list[dict[str, str]] = []
+        self.token_auth: list[str | None] = []
+        self.authorizations: list[dict[str, str]] = []
+        self.codes: dict[str, dict[str, str]] = {}
+        self.issued = 0
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        """Answer one request.
+
+        Args:
+            request: The request.
+
+        Returns:
+            The response.
+        """
+        path = request.url.path
+        if path == "/mcp":
+            return self._mcp(request)
+        if path == "/.well-known/oauth-protected-resource/mcp":
+            body: dict[str, Any] = {"resource": MCP_URL, "authorization_servers": [ISSUER]}
+            if self.prm_scopes is not None:
+                body["scopes_supported"] = self.prm_scopes
+            return httpx.Response(200, json=body)
+        if path == "/.well-known/oauth-authorization-server":
+            metadata: dict[str, Any] = {
+                "issuer": ISSUER,
+                "authorization_endpoint": f"{ISSUER}/authorize",
+                "token_endpoint": f"{ISSUER}/token",
+                "response_types_supported": ["code"],
+                "code_challenge_methods_supported": ["S256"],
+                "token_endpoint_auth_methods_supported": ["none", "client_secret_basic"],
+                "client_id_metadata_document_supported": self.cimd,
+                "authorization_response_iss_parameter_supported": self.iss_supported,
+            }
+            if self.dcr:
+                metadata["registration_endpoint"] = f"{ISSUER}/register"
+            return httpx.Response(200, json=metadata)
+        if path == "/register":
+            body = json.loads(request.content)
+            self.registrations.append(body)
+            return httpx.Response(201, json={**body, "client_id": "dcr-client"})
+        if path == "/token":
+            return self._token(request)
+        return httpx.Response(404)
+
+    def _mcp(self, request: httpx.Request) -> httpx.Response:
+        """Serve MCP JSON-RPC to a valid bearer token, and a 401 challenge otherwise.
+
+        Args:
+            request: The request.
+
+        Returns:
+            The response.
+        """
+        bearer = request.headers.get("authorization", "").removeprefix("Bearer ")
+        if bearer not in self.valid_tokens:
+            challenge = f'Bearer resource_metadata="{ISSUER}/.well-known/oauth-protected-resource/mcp"'
+            return httpx.Response(401, headers={"www-authenticate": challenge})
+        if request.method != "POST":
+            return httpx.Response(405)
+        body = json.loads(request.content)
+        if "id" not in body:
+            return httpx.Response(202)
+        if body["method"] == "initialize":
+            result: dict[str, Any] = {
+                "protocolVersion": body["params"]["protocolVersion"],
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "fake-http", "version": "1"},
+            }
+        elif body["method"] == "tools/list":
+            result = {"tools": [{"name": "search", "inputSchema": {"type": "object"}}]}
+        else:
+            result = {"content": [{"type": "text", "text": "found"}]}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
+
+    def _token(self, request: httpx.Request) -> httpx.Response:
+        """Exchange a code with PKCE, or refresh a token.
+
+        Args:
+            request: The token request.
+
+        Returns:
+            The token response.
+        """
+        form = {key: values[0] for key, values in parse_qs(request.content.decode()).items()}
+        self.token_requests.append(form)
+        self.token_auth.append(request.headers.get("authorization"))
+        if form["grant_type"] == "authorization_code":
+            grant = self.codes.pop(form["code"], None)
+            if grant is None or grant["redirect_uri"] != form["redirect_uri"]:
+                return httpx.Response(400, json={"error": "invalid_grant"})
+            digest = hashlib.sha256(form["code_verifier"].encode()).digest()
+            if base64.urlsafe_b64encode(digest).decode().rstrip("=") != grant["code_challenge"]:
+                return httpx.Response(400, json={"error": "invalid_grant"})
+        elif form.get("refresh_token") != "rt-1":
+            return httpx.Response(400, json={"error": "invalid_grant"})
+        self.issued += 1
+        access = f"at-{self.issued}"
+        self.valid_tokens.add(access)
+        return httpx.Response(
+            200,
+            json={
+                "access_token": access,
+                "token_type": "Bearer",
+                "expires_in": self.expires_in,
+                "refresh_token": "rt-1",
+            },
+        )
+
+    def browser(self, *, iss: str | None = None, first_state: str | None = None) -> Callable[[str], None]:
+        """Return a fake system browser that signs in and follows the redirect.
+
+        Args:
+            iss: The ``iss`` value to send, or ``None`` to send the real issuer only when advertised.
+            first_state: Send one callback with this wrong state first.
+
+        Returns:
+            The browser.
+        """
+
+        def open_url(url: str) -> None:
+            """Sign in at the authorization URL and call the loopback redirect.
+
+            Args:
+                url: The authorization URL.
+            """
+            params = {key: values[0] for key, values in parse_qs(urlsplit(url).query).items()}
+            self.authorizations.append(params)
+            redirect = params["redirect_uri"]
+            if first_state is not None:
+                wrong = httpx.get(redirect, params={"code": "x", "state": first_state})
+                assert wrong.status_code == 400
+            if self.refuse_scopes and params.get("scope"):
+                answer = {"error": "invalid_scope", "state": params["state"]}
+            else:
+                code = f"code-{len(self.authorizations)}"
+                self.codes[code] = {"redirect_uri": redirect, "code_challenge": params["code_challenge"]}
+                answer = {"code": code, "state": params["state"]}
+                if iss is not None:
+                    answer["iss"] = iss
+                elif self.iss_supported:
+                    answer["iss"] = ISSUER
+            # The listener answers on its own thread, so the browser call runs on one too.
+            thread = threading.Thread(target=httpx.get, args=(redirect,), kwargs={"params": answer})
+            thread.start()
+            thread.join(5)
+
+        return open_url
+
+
+@pytest.fixture
+def security() -> FakeSecurity:
+    """Return an in-memory Keychain.
+
+    Returns:
+        The fake ``security`` tool.
+    """
+    return FakeSecurity()
+
+
+def _manager(
+    tmp_path: Path,
+    security: FakeSecurity,
+    auth: FakeAuthServer | None = None,
+    browser: Callable[[str], None] | None = None,
+    environ: dict[str, str] | None = None,
+) -> local_mcp.LocalMcpManager:
+    """Build a manager on a temp state folder.
+
+    Args:
+        tmp_path: Temp folder.
+        security: The fake Keychain.
+        auth: The fake servers, or ``None``.
+        browser: The fake system browser.
+        environ: The process environment the manager reads.
+
+    Returns:
+        The manager.
+    """
+    return local_mcp.LocalMcpManager(
+        tmp_path,
+        secrets=keychain.SecretStore(tmp_path, runner=security),
+        transport=httpx.MockTransport(auth.handler) if auth is not None else None,
+        open_browser=browser or (lambda url: None),
+        environ=environ if environ is not None else {},
+        site_url=SITE,
+    )
+
+
+@pytest.fixture
+def fake_script(tmp_path: Path) -> Path:
+    """Write the fake stdio MCP server script.
+
+    Args:
+        tmp_path: Temp folder.
+
+    Returns:
+        The script path.
+    """
+    path = tmp_path / "fake_server.py"
+    path.write_text(FAKE_SERVER)
+    return path
+
+
+@pytest.fixture
+def stdio_manager(tmp_path: Path, security: FakeSecurity, fake_script: Path) -> Iterator[local_mcp.LocalMcpManager]:
+    """Return a manager with one stdio server named ``fake``.
+
+    Args:
+        tmp_path: Temp folder.
+        security: The fake Keychain.
+        fake_script: The fake server script.
+
+    Yields:
+        The manager.
+    """
+    manager = _manager(tmp_path, security, environ={"PICKED": "yes", "NOT_PICKED": "leak"})
+    manager.add_server(
+        {"name": "fake", "type": "stdio", "command": sys.executable, "args": [str(fake_script)], "env": ["PICKED"]}
+    )
+    yield manager
+    manager.close()
+
+
+def _rpc(broker: Any, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Send one JSON-RPC request through a run broker.
+
+    Args:
+        broker: The broker.
+        method: The MCP method.
+        params: The params.
+
+    Returns:
+        The JSON-RPC result.
+    """
+    answer = broker.dispatch({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}})
+    return json.loads(answer.body)["result"]
+
+
+# Config
+
+
+def test_config_add_edit_remove_round_trips_through_the_file(tmp_path: Path, security: FakeSecurity) -> None:
+    """Add, edit and remove one server; the file keeps the fields and never the client secret."""
+    manager = _manager(tmp_path, security)
+
+    added = manager.add_server(
+        {
+            "name": "docs",
+            "type": "http",
+            "url": "http://192.168.1.20:8080/mcp",
+            "headers": {"X-Team": "core"},
+            "scopes": ["read"],
+            "oauth_resource": "http://192.168.1.20:8080/",
+            "startup_timeout_sec": 5,
+            "tool_timeout_sec": 30,
+            "enabled_tools": ["search"],
+            "disabled_tools": ["delete"],
+            "tool_approvals": {"search": "auto"},
+            "oauth": {
+                "client_id": "pre-client",
+                "client_secret": "pre-secret",
+                "callback_port": 7777,
+                "authorization_server_issuer": "http://192.168.1.20:8080",
+            },
+        }
+    )
+
+    assert added["name"] == "docs"
+    assert added["enabled"] is True
+    assert added["oauth"] == {
+        "client_id": "pre-client",
+        "client_secret_set": True,
+        "callback_port": 7777,
+        "callback_url": None,
+        "authorization_server_issuer": "http://192.168.1.20:8080",
+    }
+    stored = (tmp_path / local_mcp.CONFIG_FILE).read_text()
+    assert "pre-secret" not in stored
+    assert json.loads(stored)["servers"][0]["tool_approvals"] == {"search": "auto"}
+
+    edited = manager.update_server("docs", {"enabled": False, "tool_approvals": {"search": "prompt"}})
+    assert edited["enabled"] is False
+    assert edited["status"] == local_mcp.STATUS_DISABLED
+    assert manager.update_server("docs", {"enabled": True})["enabled"] is True
+
+    manager.remove_server("docs")
+    assert manager.list_servers(probe=False) == []
+    assert security.items == {}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"name": "Bad Name", "type": "stdio", "command": "x"},
+        {"name": "a", "type": "stdio"},
+        {"name": "a", "type": "http"},
+        {"name": "a", "type": "http", "url": "ftp://x/mcp"},
+        {"name": "a", "type": "http", "url": "https://user:pw@x/mcp"},
+        {"name": "a", "type": "stdio", "command": "x", "url": "https://x/mcp"},
+        {"name": "a", "type": "stdio", "command": "x", "env": ["not valid"]},
+        {"name": "a", "type": "http", "url": "https://x/mcp", "oauth": {"callback_port": 0}},
+        {"name": "a", "type": "http", "url": "https://x/mcp", "oauth": {"callback_url": "http://evil.test/cb"}},
+        {"name": "a", "type": "http", "url": "https://x/mcp", "oauth": {"client_secret": "s"}},
+        {"name": "a", "type": "stdio", "command": "x", "tool_approvals": {"t": "sometimes"}},
+    ],
+)
+def test_invalid_config_is_refused(tmp_path: Path, security: FakeSecurity, body: dict[str, Any]) -> None:
+    """Each malformed entry gets a safe error and nothing is stored."""
+    manager = _manager(tmp_path, security)
+
+    with pytest.raises(McpOAuthError):
+        manager.add_server(body)
+
+    assert manager.list_servers(probe=False) == []
+
+
+def test_a_duplicate_name_is_refused(tmp_path: Path, security: FakeSecurity) -> None:
+    """Two servers cannot share a name."""
+    manager = _manager(tmp_path, security)
+    manager.add_server({"name": "a", "type": "stdio", "command": "x"})
+
+    with pytest.raises(McpOAuthError):
+        manager.add_server({"name": "a", "type": "stdio", "command": "y"})
+
+
+# stdio
+
+
+def test_stdio_server_lists_and_calls_tools_with_a_minimal_environment(
+    stdio_manager: local_mcp.LocalMcpManager,
+) -> None:
+    """The run broker starts the script once, speaks MCP over stdio, and passes only picked env names."""
+    broker = stdio_manager.run_broker("fake", check_admission=lambda: None, authorize_tool=None)
+    assert isinstance(broker, local_mcp.LocalStdioBroker)
+
+    assert _rpc(broker, "initialize")["serverInfo"]["name"] == "app-scoped-tools"
+    names = {tool["name"] for tool in _rpc(broker, "tools/list")["tools"]}
+    assert names == {"echo", "secret_env", "pid"}
+    echoed = _rpc(broker, "tools/call", {"name": "echo", "arguments": {"text": "hi"}})
+    assert echoed["content"][0]["text"] == "echo:hi"
+    assert _rpc(broker, "tools/call", {"name": "secret_env"})["content"][0]["text"] == "yes|-"
+    first = _rpc(broker, "tools/call", {"name": "pid"})["content"][0]["text"]
+    assert _rpc(broker, "tools/call", {"name": "pid"})["content"][0]["text"] == first
+
+    broker.close()
+    assert broker.closed
+
+
+def test_stdio_probe_reports_connected_and_tools(stdio_manager: local_mcp.LocalMcpManager) -> None:
+    """Reconnect starts the server, reads its tools, and stops it."""
+    view = stdio_manager.connect("fake")
+
+    assert view["status"] == local_mcp.STATUS_CONNECTED
+    assert view["tools"] == ["echo", "pid", "secret_env"]
+
+
+def test_a_broken_stdio_command_reports_failed(tmp_path: Path, security: FakeSecurity) -> None:
+    """A command that is not an MCP server ends in the failed state."""
+    manager = _manager(tmp_path, security)
+    manager.add_server({"name": "bad", "type": "stdio", "command": "/usr/bin/false", "startup_timeout_sec": 5})
+
+    assert manager.connect("bad")["status"] == local_mcp.STATUS_FAILED
+
+
+def test_enabled_and_disabled_tools_filter_the_roster(stdio_manager: local_mcp.LocalMcpManager) -> None:
+    """``enabled_tools`` allows, then ``disabled_tools`` removes, as Codex filters."""
+    stdio_manager.update_server("fake", {"enabled_tools": ["echo", "pid"], "disabled_tools": ["pid"]})
+    broker = stdio_manager.run_broker("fake", check_admission=lambda: None, authorize_tool=None)
+    try:
+        assert [tool["name"] for tool in _rpc(broker, "tools/list")["tools"]] == ["echo"]
+        assert stdio_manager.connect("fake")["tools"] == ["echo"]
+    finally:
+        broker.close()
+
+
+def test_a_disabled_server_gets_no_run_broker(stdio_manager: local_mcp.LocalMcpManager) -> None:
+    """Disabled servers stay out of runs."""
+    stdio_manager.update_server("fake", {"enabled": False})
+
+    assert stdio_manager.run_server_names() == []
+    assert stdio_manager.list_servers(probe=False)[0]["status"] == local_mcp.STATUS_DISABLED
+
+
+# HTTP headers
+
+
+def test_http_headers_bearer_env_and_header_helper(tmp_path: Path, security: FakeSecurity) -> None:
+    """Static headers, the header helper and the bearer env var all reach the server."""
+    seen: list[httpx.Request] = []
+    auth = FakeAuthServer()
+    auth.valid_tokens.add("env-token")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """Record and answer.
+
+        Args:
+            request: The request.
+
+        Returns:
+            The response.
+        """
+        seen.append(request)
+        return auth.handler(request)
+
+    manager = local_mcp.LocalMcpManager(
+        tmp_path,
+        secrets=keychain.SecretStore(tmp_path, runner=security),
+        transport=httpx.MockTransport(handler),
+        open_browser=lambda url: None,
+        environ={"DOCS_TOKEN": "env-token"},
+        site_url=SITE,
+    )
+    manager.add_server(
+        {
+            "name": "docs",
+            "type": "http",
+            "url": MCP_URL,
+            "headers": {"X-Team": "core"},
+            "headers_helper": 'echo \'{"X-Helper": "from-helper"}\'',
+            "bearer_token_env_var": "DOCS_TOKEN",
+        }
+    )
+
+    view = manager.connect("docs")
+
+    assert view["status"] == local_mcp.STATUS_CONNECTED
+    assert view["tools"] == ["search"]
+    request = seen[-1]
+    assert request.headers["x-team"] == "core"
+    assert request.headers["x-helper"] == "from-helper"
+    assert request.headers["authorization"] == "Bearer env-token"
+    assert "env-token" not in (tmp_path / local_mcp.CONFIG_FILE).read_text()
+
+
+def test_a_missing_bearer_env_var_fails_without_oauth(tmp_path: Path, security: FakeSecurity) -> None:
+    """A server with a bearer env var never starts an OAuth sign-in."""
+    auth = FakeAuthServer()
+    opened: list[str] = []
+    manager = _manager(tmp_path, security, auth, browser=opened.append)
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL, "bearer_token_env_var": "MISSING"})
+
+    assert manager.connect("docs")["status"] == local_mcp.STATUS_FAILED
+    assert opened == []
+
+
+# OAuth
+
+
+def _sign_in(manager: local_mcp.LocalMcpManager, name: str = "docs") -> dict[str, Any]:
+    """Start a sign-in and wait for the loopback callback to finish it.
+
+    Args:
+        manager: The manager.
+        name: The server name.
+
+    Returns:
+        The server view after the sign-in.
+    """
+    started = manager.connect(name)
+    assert started["status"] == local_mcp.STATUS_NEEDS_AUTH
+    assert started["authorization_url"].startswith(f"{ISSUER}/authorize?")
+    manager.wait_for_login(name, timeout=10)
+    return manager.server_view(name)
+
+
+def test_full_loopback_oauth_with_dcr_pkce_and_resource(
+    tmp_path: Path, security: FakeSecurity, caplog: pytest.LogCaptureFixture
+) -> None:
+    """DCR, PKCE S256, ``resource`` and the per-server callback path, then a connected server."""
+    caplog.set_level(logging.DEBUG)
+    auth = FakeAuthServer(prm_scopes=["read"])
+    manager = _manager(tmp_path, security, auth, browser=auth.browser())
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+
+    view = _sign_in(manager)
+
+    assert view["status"] == local_mcp.STATUS_CONNECTED
+    assert view["tools"] == ["search"]
+    params = auth.authorizations[0]
+    callback_id = local_mcp.callback_id(MCP_URL)
+    redirect = urlsplit(params["redirect_uri"])
+    assert redirect.scheme == "http"
+    assert redirect.hostname == "127.0.0.1"
+    assert redirect.port
+    assert redirect.path == f"/callback/{callback_id}"
+    assert params["code_challenge_method"] == "S256"
+    assert params["resource"] == MCP_URL
+    assert params["scope"] == "read"
+    assert params["client_id"] == "dcr-client"
+    assert auth.registrations[0]["redirect_uris"] == [params["redirect_uri"]]
+    assert auth.registrations[0]["token_endpoint_auth_method"] == "none"
+    exchange = auth.token_requests[0]
+    assert exchange["grant_type"] == "authorization_code"
+    assert exchange["resource"] == MCP_URL
+    assert len(exchange["code_verifier"]) >= 43
+    record = json.loads(security.items[("Skynet MCP", keychain.secret_name(keychain.store_key("docs", MCP_URL)))])
+    assert record["access_token"] == "at-1"
+    assert record["client_id"] == "dcr-client"
+    assert record["issuer"] == ISSUER
+    assert record["url"] == MCP_URL
+    assert "at-1" not in (tmp_path / local_mcp.CONFIG_FILE).read_text()
+    assert "at-1" not in caplog.text
+    assert "rt-1" not in caplog.text
+    with pytest.raises(httpx.ConnectError):
+        httpx.get(params["redirect_uri"], params={"code": "late", "state": params["state"]}, timeout=1)
+
+
+def test_the_listener_binds_loopback_and_skips_a_wrong_state(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A callback with the wrong state gets 400 and the listener waits for the right one."""
+    auth = FakeAuthServer()
+    manager = _manager(tmp_path, security, auth, browser=auth.browser(first_state="forged"))
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+    bound: list[tuple[str, int]] = []
+    original = local_mcp._CallbackServer.server_bind
+
+    def record_bind(server: Any) -> None:
+        """Record the listener address.
+
+        Args:
+            server: The callback server.
+        """
+        original(server)
+        bound.append(server.server_address[:2])
+
+    monkeypatch.setattr(local_mcp._CallbackServer, "server_bind", record_bind)
+
+    assert _sign_in(manager)["status"] == local_mcp.STATUS_CONNECTED
+    assert bound[0][0] == "127.0.0.1"
+
+
+def test_cimd_is_used_when_advertised_with_the_shared_callback_when_iss_is_supported(
+    tmp_path: Path, security: FakeSecurity
+) -> None:
+    """CIMD comes before DCR; with RFC 9207 the callback is the shared ``/callback``."""
+    auth = FakeAuthServer(cimd=True, iss_supported=True)
+    manager = _manager(tmp_path, security, auth, browser=auth.browser())
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+
+    assert _sign_in(manager)["status"] == local_mcp.STATUS_CONNECTED
+
+    params = auth.authorizations[0]
+    assert params["client_id"] == f"{SITE}/oauth/client.json"
+    assert urlsplit(params["redirect_uri"]).path == "/callback"
+    assert auth.registrations == []
+
+
+def test_cimd_without_iss_uses_the_per_callback_document(tmp_path: Path, security: FakeSecurity) -> None:
+    """Without RFC 9207 the CIMD client id and the callback path name the server."""
+    auth = FakeAuthServer(cimd=True)
+    manager = _manager(tmp_path, security, auth, browser=auth.browser())
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+
+    _sign_in(manager)
+
+    callback = local_mcp.callback_id(MCP_URL)
+    params = auth.authorizations[0]
+    assert params["client_id"] == f"{SITE}/oauth/{callback}/client.json"
+    assert urlsplit(params["redirect_uri"]).path == f"/callback/{callback}"
+
+
+def test_a_preregistered_client_comes_first_and_uses_its_secret(tmp_path: Path, security: FakeSecurity) -> None:
+    """A configured client skips CIMD and DCR, and authenticates at the token endpoint."""
+    auth = FakeAuthServer(cimd=True)
+    manager = _manager(tmp_path, security, auth, browser=auth.browser())
+    manager.add_server(
+        {
+            "name": "docs",
+            "type": "http",
+            "url": MCP_URL,
+            "oauth": {"client_id": "pre-client", "client_secret": "pre-secret"},
+        }
+    )
+
+    assert _sign_in(manager)["status"] == local_mcp.STATUS_CONNECTED
+
+    assert auth.authorizations[0]["client_id"] == "pre-client"
+    assert auth.registrations == []
+    expected = base64.b64encode(b"pre-client:pre-secret").decode()
+    assert auth.token_auth[0] == f"Basic {expected}"
+
+
+def test_a_preregistered_callback_port_and_url_are_used(tmp_path: Path, security: FakeSecurity) -> None:
+    """A configured callback port binds that port, with the configured callback path."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    auth = FakeAuthServer()
+    manager = _manager(tmp_path, security, auth, browser=auth.browser())
+    manager.add_server(
+        {
+            "name": "docs",
+            "type": "http",
+            "url": MCP_URL,
+            "oauth": {"client_id": "pre-client", "callback_url": f"http://127.0.0.1:{port}/oauth/done"},
+        }
+    )
+
+    _sign_in(manager)
+
+    assert (
+        auth.authorizations[0]["redirect_uri"] == f"http://127.0.0.1:{port}/oauth/done/{local_mcp.callback_id(MCP_URL)}"
+    )
+
+
+def test_a_wrong_iss_fails_the_sign_in(tmp_path: Path, security: FakeSecurity) -> None:
+    """RFC 9207: a callback ``iss`` that is not the issuer stops the sign-in."""
+    auth = FakeAuthServer(iss_supported=True)
+    manager = _manager(tmp_path, security, auth, browser=auth.browser(iss="http://evil.test"))
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+
+    view = _sign_in(manager)
+
+    assert view["status"] == local_mcp.STATUS_FAILED
+    assert view["error"] == "mcp_connection.issuer_mismatch"
+    assert auth.token_requests == []
+
+
+def test_a_provider_error_retries_once_without_discovered_scopes(tmp_path: Path, security: FakeSecurity) -> None:
+    """Discovered scopes that the provider refuses get one retry with no scope, as Codex does."""
+    auth = FakeAuthServer(prm_scopes=["read", "admin"], refuse_scopes=True)
+    manager = _manager(tmp_path, security, auth, browser=auth.browser())
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+
+    assert _sign_in(manager)["status"] == local_mcp.STATUS_CONNECTED
+
+    assert [params.get("scope") for params in auth.authorizations] == ["read admin", None]
+
+
+def test_configured_scopes_do_not_retry(tmp_path: Path, security: FakeSecurity) -> None:
+    """Scopes the user configured are never dropped."""
+    auth = FakeAuthServer(refuse_scopes=True)
+    manager = _manager(tmp_path, security, auth, browser=auth.browser())
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL, "scopes": ["read"]})
+
+    view = _sign_in(manager)
+
+    assert view["status"] == local_mcp.STATUS_FAILED
+    assert view["error"] == "mcp_connection.declined"
+    assert len(auth.authorizations) == 1
+
+
+def test_refresh_runs_before_expiry(tmp_path: Path, security: FakeSecurity) -> None:
+    """A token that ends within 60 seconds is refreshed, with ``resource``, before use."""
+    auth = FakeAuthServer(expires_in=30)
+    manager = _manager(tmp_path, security, auth, browser=auth.browser())
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+    _sign_in(manager)
+
+    assert manager.access_token("docs") == "at-2"
+
+    refresh = auth.token_requests[-1]
+    assert refresh["grant_type"] == "refresh_token"
+    assert refresh["resource"] == MCP_URL
+
+
+def test_a_refused_refresh_needs_a_new_sign_in(tmp_path: Path, security: FakeSecurity) -> None:
+    """``invalid_grant`` on refresh drops the token and asks for a sign-in."""
+    auth = FakeAuthServer(expires_in=30)
+    manager = _manager(tmp_path, security, auth, browser=auth.browser())
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+    _sign_in(manager)
+    account = keychain.secret_name(keychain.store_key("docs", MCP_URL))
+    record = json.loads(security.items[("Skynet MCP", account)])
+    security.items[("Skynet MCP", account)] = json.dumps({**record, "refresh_token": "revoked"})
+
+    with pytest.raises(McpOAuthError) as error:
+        manager.access_token("docs")
+
+    assert error.value.code == "mcp_connection.reauth_required"
+    assert ("Skynet MCP", account) not in security.items
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"oauth": {"client_id": "other-client"}},
+        {"oauth": {"authorization_server_issuer": "http://other.test"}},
+    ],
+)
+def test_a_changed_client_or_issuer_drops_the_stored_token(
+    tmp_path: Path, security: FakeSecurity, change: dict[str, Any]
+) -> None:
+    """A stored token bound to another client or issuer is deleted, not sent."""
+    auth = FakeAuthServer()
+    manager = _manager(tmp_path, security, auth, browser=auth.browser())
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+    _sign_in(manager)
+    manager.update_server("docs", change)
+
+    with pytest.raises(McpOAuthError):
+        manager.access_token("docs")
+
+    assert security.items == {}
+
+
+def test_a_changed_url_does_not_reuse_the_token(tmp_path: Path, security: FakeSecurity) -> None:
+    """The store key holds a URL hash, so a new URL starts with no token."""
+    auth = FakeAuthServer()
+    manager = _manager(tmp_path, security, auth, browser=auth.browser())
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+    _sign_in(manager)
+
+    manager.update_server("docs", {"url": "http://mcp.test/other"})
+
+    assert manager.access_token("docs") is None
+
+
+def test_logout_deletes_the_token(tmp_path: Path, security: FakeSecurity) -> None:
+    """Sign out removes the stored token and the server needs a sign-in again."""
+    auth = FakeAuthServer()
+    manager = _manager(tmp_path, security, auth, browser=auth.browser())
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+    _sign_in(manager)
+
+    view = manager.logout("docs")
+
+    assert view["status"] == local_mcp.STATUS_NEEDS_AUTH
+    assert security.items == {}
+
+
+def test_callback_id_matches_codex() -> None:
+    """The callback id is 12 base64url characters from the first 9 bytes of a SHA-256 of the URL."""
+    digest = hashlib.sha256(b"http://mcp.test/mcp").digest()[:9]
+
+    assert local_mcp.callback_id("http://mcp.test/mcp#frag") == base64.urlsafe_b64encode(digest).decode()
+
+
+# Runs
+
+
+@pytest.fixture
+def local_gateway(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stdio_manager: local_mcp.LocalMcpManager
+) -> Iterator[ModelGateway]:
+    """Return a Mac gateway with no hosted connections and one local stdio server.
+
+    Args:
+        tmp_path: Temp folder.
+        monkeypatch: Pytest fixture.
+        stdio_manager: The manager with the ``fake`` server.
+
+    Yields:
+        The gateway.
+    """
+    engine = create_engine(f"sqlite:///{tmp_path / 'gateway.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(
+            BillingCustomerModel(username="alice", stripe_customer_id="fixture", balance_cents=50, grant_remaining=0)
+        )
+        session.commit()
+    ledger = BudgetService(engine=engine)
+    budget = ledger.create("alice", 20, idempotency_key="fixture")
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(gateway_module.hosted_link, "mcp_connections", lambda engine, username: [])
+    monkeypatch.setattr(local_mcp, "get_manager", lambda: stdio_manager)
+    gateway = ModelGateway(BudgetRuntime(ledger, username="alice", budget_id=budget.id, generation=0, phase="setup"))
+    yield gateway
+    gateway.close()
+    engine.dispose()
+
+
+def _gateway_rpc(gateway: ModelGateway, token: str, method: str, params: dict[str, Any] | None = None) -> Any:
+    """Send one JSON-RPC request through the gateway's guest path.
+
+    Args:
+        gateway: The gateway.
+        token: The connector's scoped token.
+        method: The MCP method.
+        params: The params.
+
+    Returns:
+        The decoded answer.
+    """
+    body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
+    return json.loads(gateway.dispatch_guest(token, "/v1/_mcp", body, {}).body)
+
+
+def test_a_local_run_lists_and_calls_the_local_server_tools(
+    local_gateway: ModelGateway, stdio_manager: local_mcp.LocalMcpManager
+) -> None:
+    """An enabled local server joins the run's connectors, with its tool approvals, and stops at the run end."""
+    stdio_manager.update_server("fake", {"tool_approvals": {"echo": "auto"}})
+
+    assert local_gateway.account_connector_names() == ["fake"]
+    routes = local_gateway.protect_payload({CONNECTORS_KEY: ["fake"]}, managed_key="upstream-secret")[
+        CONNECTOR_ROUTES_KEY
+    ]
+    token = routes["fake"]["token"]
+    names = {tool["name"] for tool in _gateway_rpc(local_gateway, token, "tools/list")["result"]["tools"]}
+    echoed = _gateway_rpc(local_gateway, token, "tools/call", {"name": "echo", "arguments": {"text": "hi"}})
+    blocked = _gateway_rpc(local_gateway, token, "tools/call", {"name": "pid", "arguments": {}})
+    broker = local_gateway._connectors[token]
+    local_gateway.close()
+
+    assert names == {"echo", "secret_env", "pid"}
+    assert echoed["result"]["content"][0]["text"] == "echo:hi"
+    assert "needs an approval" in json.dumps(blocked)
+    assert isinstance(broker, local_mcp.LocalStdioBroker)
+    assert broker.closed
+
+
+def test_a_disabled_local_server_is_not_in_a_run(
+    local_gateway: ModelGateway, stdio_manager: local_mcp.LocalMcpManager
+) -> None:
+    """A disabled local server gets no name and no route."""
+    stdio_manager.update_server("fake", {"enabled": False})
+
+    assert local_gateway.account_connector_names() == []
+    with pytest.raises(McpOAuthError):
+        local_gateway.protect_payload({CONNECTORS_KEY: ["fake"]}, managed_key="upstream-secret")
