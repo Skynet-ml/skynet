@@ -2550,11 +2550,12 @@ def test_every_token_the_proposer_box_holds_is_masked_in_its_service_record(
     gateway = _Gateway()
     relays: list[McpRelay] = []
 
-    def bind_mcp_relay(relay: McpRelay) -> dict[str, str]:
+    def bind_mcp_relay(relay: McpRelay, connectors: Collection[str] = ()) -> dict[str, str]:
         """Keep the relay and hand back its route.
 
         Args:
             relay: The MCP relay.
+            connectors: The account connectors the token also opens.
 
         Returns:
             The relay route.
