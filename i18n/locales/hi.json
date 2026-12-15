@@ -212,6 +212,8 @@
     "auth.invalid_token": "प्रमाणीकरण टोकन अमान्य या समाप्त हो चुका है।",
     "auth.missing_token": "प्रमाणीकरण टोकन आवश्यक है।",
     "auth.not_configured": "बैकएंड प्रमाणीकरण कॉन्फ़िगर नहीं किया गया है।",
+    "auth.desktop_token_not_allowed": "Mac ऐप का लिंक यह कार्य नहीं कर सकता। इसे {term.appName} वेबसाइट पर करें।",
+    "desktop.scope_missing": "Mac ऐप के लिंक के पास {scope} अनुमति नहीं है। Mac ऐप को फिर से लिंक करें।",
     "dataset.column_roles_invalid": "अमान्य भूमिका मान ('input', 'output', या 'ignore' होना चाहिए): {bad}",
     "dataset.column_roles_need_input": "कम से कम एक कॉलम की भूमिका 'input' होनी चाहिए।",
     "dataset.column_roles_need_output": "कम से कम एक कॉलम की भूमिका 'output' होनी चाहिए।",

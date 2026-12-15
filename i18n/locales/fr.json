@@ -212,6 +212,8 @@
     "auth.invalid_token": "Le jeton d'authentification est invalide ou expiré.",
     "auth.missing_token": "Un jeton d'authentification est requis.",
     "auth.not_configured": "L'authentification du backend n'est pas configurée.",
+    "auth.desktop_token_not_allowed": "Le lien de l'app Mac ne peut pas effectuer cette action. Effectuez-la sur le site {term.appName}.",
+    "desktop.scope_missing": "Le lien de l'app Mac n'a pas l'autorisation {scope}. Associez de nouveau l'app Mac.",
     "dataset.column_roles_invalid": "Valeurs de rôle invalides (doivent être 'input', 'output' ou 'ignore') : {bad}",
     "dataset.column_roles_need_input": "Au moins une colonne doit avoir le rôle 'input'.",
     "dataset.column_roles_need_output": "Au moins une colonne doit avoir le rôle 'output'.",

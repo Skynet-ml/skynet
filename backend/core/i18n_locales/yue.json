@@ -183,6 +183,8 @@
     "auth.invalid_token": "身份驗證權杖無效或已過期。",
     "auth.missing_token": "需要提供身份驗證權杖。",
     "auth.not_configured": "後端尚未設定身份驗證。",
+    "auth.desktop_token_not_allowed": "Mac 應用程式嘅連結做唔到呢個操作。請喺 {term.appName} 網站度做。",
+    "desktop.scope_missing": "Mac 應用程式嘅連結冇 {scope} 權限。請再連結一次 Mac 應用程式。",
     "billing.byok_invalid_endpoint": "自訂供應商端點唔安全或者無效。",
     "billing.byok_allowed_models_invalid": "允許嘅模型清單無效。請輸入 1 至 100 個模型 ID，每個唔超過 255 個字元。",
     "billing.byok_fallback_mode_conflict": "後備密鑰唔可以設定做只用 BYOK 或者獨佔。請先熄咗後備。",

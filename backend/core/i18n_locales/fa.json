@@ -212,6 +212,8 @@
     "auth.invalid_token": "توکن احراز هویت نامعتبر یا منقضی شده است.",
     "auth.missing_token": "توکن احراز هویت الزامی است.",
     "auth.not_configured": "احراز هویت بک‌اند پیکربندی نشده است.",
+    "auth.desktop_token_not_allowed": "پیوند برنامهٔ Mac نمی‌تواند این کار را انجام دهد. آن را در وب‌سایت {term.appName} انجام دهید.",
+    "desktop.scope_missing": "پیوند برنامهٔ Mac مجوز {scope} را ندارد. برنامهٔ Mac را دوباره پیوند دهید.",
     "dataset.column_roles_invalid": "مقادیر نقش نامعتبر است (باید 'input'، 'output' یا 'ignore' باشد): {bad}",
     "dataset.column_roles_need_input": "حداقل یک ستون باید نقش 'input' داشته باشد.",
     "dataset.column_roles_need_output": "حداقل یک ستون باید نقش 'output' داشته باشد.",

@@ -212,6 +212,8 @@
     "auth.invalid_token": "Токен автентифікації недійсний або термін його дії минув.",
     "auth.missing_token": "Потрібен токен автентифікації.",
     "auth.not_configured": "Автентифікацію бекенду не налаштовано.",
+    "auth.desktop_token_not_allowed": "Прив'язка застосунку для Mac не дозволяє виконати цю дію. Виконайте її на сайті {term.appName}.",
+    "desktop.scope_missing": "Прив'язка застосунку для Mac не має дозволу {scope}. Прив'яжіть застосунок для Mac знову.",
     "dataset.column_roles_invalid": "Недійсні значення ролей (мають бути 'input', 'output' або 'ignore'): {bad}",
     "dataset.column_roles_need_input": "Щонайменше один стовпець повинен мати роль 'input'.",
     "dataset.column_roles_need_output": "Щонайменше один стовпець повинен мати роль 'output'.",
