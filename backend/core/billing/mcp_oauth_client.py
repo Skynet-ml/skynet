@@ -919,7 +919,8 @@ def connected_server_url(username: str, name: str) -> str | None:
         name: Connector name from ``env_connectors``.
 
     Returns:
-        The MCP endpoint, or ``None`` when the user has no such connection.
+        The MCP endpoint that issued the stored token, or ``None`` when the
+        user has no such connection.
 
     Raises:
         McpOAuthError: ``disabled`` when the user turned the connection off;
@@ -937,7 +938,8 @@ def connected_server_url(username: str, name: str) -> str | None:
             raise McpOAuthError("mcp_connection.disabled", 409, name=name)
         if _status(row) == STATUS_NEEDS_AUTH:
             raise McpOAuthError("mcp_connection.reauth_required", 409, name=name)
-        return row.server_url
+        # The credentials, not the column, name the server that issued the token.
+        return _decrypt(row.credentials_encrypted)["server_url"]
 
 
 def _refresh_refused(response: httpx.Response) -> bool:
@@ -962,20 +964,29 @@ def _refresh_refused(response: httpx.Response) -> bool:
     return isinstance(body, dict) and body.get("error") in _REFRESH_REFUSED_ERRORS
 
 
-def access_token(username: str, name: str) -> str:
-    """Return a live access token, and refresh it first when it is about to expire.
+def access_token(username: str, name: str, server_url: str) -> str:
+    """Return a live access token, only for the server URL the caller sends it to.
+
+    A broker keeps its URL for the whole run. A sign-in under the same name
+    to another server can land later, and its token must never go to the
+    old URL.
 
     Args:
         username: Owner of the connection.
         name: Connector name.
+        server_url: The URL the caller sends the token to.
 
     Returns:
         The bearer token for the broker. It never goes to the box.
 
     Raises:
-        McpOAuthError: The failures of :func:`access_token_and_url`.
+        McpOAuthError: ``reauth_required`` when the connection now belongs to
+            another server URL; the failures of :func:`access_token_and_url`.
     """
-    return access_token_and_url(username, name)[0]
+    token, token_url = access_token_and_url(username, name)
+    if token_url != server_url:
+        raise McpOAuthError("mcp_connection.reauth_required", 409, name=name)
+    return token
 
 
 def access_token_and_url(username: str, name: str) -> tuple[str, str]:
