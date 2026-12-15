@@ -283,6 +283,10 @@ class BudgetRuntime:
             it is the stop latch's ``BudgetReached``, after the budget stopped
             admitting work, like any other run refusal; without ``latch`` it is a
             ``BudgetInsufficientError`` and the run keeps admitting work.
+
+        Raises:
+            Exception: The error of a failed ``stop_admission``; the stop latch
+                is already tripped (see :meth:`_stop_run`).
         """
         if self._fits_after_unpinned_work(error):
             return None
@@ -424,6 +428,10 @@ class BudgetRuntime:
 
         Returns:
             ``error`` in the setup phase; else the stop latch's ``BudgetReached``.
+
+        Raises:
+            Exception: The error of a failed ``stop_admission``; the stop latch
+                is already tripped (see :meth:`_stop_run`).
         """
         if self.phase == "setup":
             return error
@@ -441,6 +449,10 @@ class BudgetRuntime:
 
         Returns:
             The stop latch's ``BudgetReached``.
+
+        Raises:
+            Exception: The error of a failed ``stop_admission``, such as a
+                database error. The stop latch trips before it propagates.
         """
         try:
             self.service.stop_admission(self.budget_id, self.username, reason="budget_reached")
