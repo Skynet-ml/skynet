@@ -466,6 +466,7 @@
     "mcp_connection.invalid_preset": "Цього MCP-сервера немає у списку.",
     "mcp_connection.invalid_request": "Вкажіть пресет або ім'я та URL MCP-сервера.",
     "mcp_connection.invalid_tool_approval": "Вкажіть назву інструмента довжиною від 1 до 128 символів і допустимий режим підтвердження.",
+    "mcp_connection.disabled": "Підключення {name} вимкнене. Увімкніть його в розділі «Конектори».",
     "artifacts.not_found": "Цей артефакт не існує або не належить вам.",
     "artifacts.content_too_large": "Вміст артефакту перевищує ліміт 1 МБ.",
     "artifacts.text_unstorable": "Текст містить символ, який не можна зберегти.",

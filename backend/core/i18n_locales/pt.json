@@ -466,6 +466,7 @@
     "mcp_connection.invalid_preset": "Este servidor MCP não está na lista.",
     "mcp_connection.invalid_request": "Indique uma predefinição, ou um nome e um URL de servidor MCP.",
     "mcp_connection.invalid_tool_approval": "Indique um nome de ferramenta com 1 a 128 caracteres e um modo de aprovação válido.",
+    "mcp_connection.disabled": "A conexão {name} está desativada. Ative-a em Conectores.",
     "artifacts.not_found": "Este artefato não existe ou não é seu.",
     "artifacts.content_too_large": "O conteúdo do artefato ultrapassa o limite de 1 MB.",
     "artifacts.text_unstorable": "O texto contém um caractere que não pode ser salvo.",

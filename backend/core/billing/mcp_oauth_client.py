@@ -803,10 +803,11 @@ def connected_server_url(username: str, name: str) -> str | None:
         name: Connector name from ``env_connectors``.
 
     Returns:
-        The MCP endpoint, or ``None`` when the user has no such connection or disabled it.
+        The MCP endpoint, or ``None`` when the user has no such connection.
 
     Raises:
-        McpOAuthError: ``reauth_required`` when the user must sign in again.
+        McpOAuthError: ``disabled`` when the user turned the connection off;
+            ``reauth_required`` when the user must sign in again.
     """
     # A process that never bound the table (a test or a one-off script) has no
     # connections, so an unknown name stays an "Unknown connector" error.
@@ -814,8 +815,10 @@ def connected_server_url(username: str, name: str) -> str | None:
         return None
     with Session(_db()) as session:
         row = _row(session, username, name)
-        if row is None or row.credentials_encrypted is None or not row.enabled:
+        if row is None or row.credentials_encrypted is None:
             return None
+        if not row.enabled:
+            raise McpOAuthError("mcp_connection.disabled", 409, name=name)
         if _status(row) == STATUS_NEEDS_AUTH:
             raise McpOAuthError("mcp_connection.reauth_required", 409, name=name)
         return row.server_url
@@ -856,8 +859,8 @@ def access_token(username: str, name: str) -> str:
         The bearer token for the broker. It never goes to the box.
 
     Raises:
-        McpOAuthError: ``not_connected`` for a missing or disabled connection,
-            ``reauth_required`` when the server refuses the refresh (the row
+        McpOAuthError: ``not_connected`` for a missing connection, ``disabled``
+            when the user turned the connection off, ``reauth_required`` when the server refuses the refresh (the row
             becomes ``needs_auth``), or ``exchange_failed`` when the refresh
             fails another way (the row becomes ``failed`` with ``last_error``).
     """
@@ -868,8 +871,10 @@ def access_token(username: str, name: str) -> str:
             .with_for_update()
             .first()
         )
-        if row is None or row.credentials_encrypted is None or not row.enabled:
+        if row is None or row.credentials_encrypted is None:
             raise McpOAuthError("mcp_connection.not_connected", 404, name=name)
+        if not row.enabled:
+            raise McpOAuthError("mcp_connection.disabled", 409, name=name)
         if _status(row) == STATUS_NEEDS_AUTH:
             raise McpOAuthError("mcp_connection.reauth_required", 409, name=name)
         credentials = _decrypt(row.credentials_encrypted)

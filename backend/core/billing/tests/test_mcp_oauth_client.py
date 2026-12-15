@@ -1008,16 +1008,28 @@ def test_set_enabled_turns_a_connection_off_and_on(oauth_server: OAuthServerStat
     assert client.set_enabled("alice", connection_id, False) is True
     row = _stored(connections)
     assert (row.enabled, row.status) == (False, client.STATUS_CONNECTED)
-    assert client.connected_server_url("alice", "tracker") is None
-    with pytest.raises(client.McpOAuthError) as disabled:
-        client.access_token("alice", "tracker")
-    assert disabled.value.code == "mcp_connection.not_connected"
+    for read in (client.connected_server_url, client.access_token):
+        with pytest.raises(client.McpOAuthError) as disabled:
+            read("alice", "tracker")
+        assert (disabled.value.code, disabled.value.status) == ("mcp_connection.disabled", 409)
+        assert disabled.value.message == "The connection tracker is turned off. Turn it on in Connectors."
+    assert oauth_server.token_forms[1:] == []
     [view] = client.list_connections("alice")
     assert (view.id, view.enabled) == (connection_id, False)
 
     assert client.set_enabled("alice", connection_id, True) is True
     assert client.connected_server_url("alice", "tracker") == f"{oauth_server.base}/mcp"
     assert client.set_enabled("alice", "no-such-id", True) is False
+
+
+def test_a_missing_connection_is_not_reported_as_disabled(oauth_server: OAuthServerState, connections: Any) -> None:
+    """Keep ``None`` and ``not_connected`` for a name the user never connected."""
+    _sign_in(oauth_server)
+
+    assert client.connected_server_url("alice", "other") is None
+    with pytest.raises(client.McpOAuthError) as missing:
+        client.access_token("alice", "other")
+    assert missing.value.code == "mcp_connection.not_connected"
 
 
 def test_set_tool_approval_stores_the_mode_per_tool(oauth_server: OAuthServerState, connections: Any) -> None:

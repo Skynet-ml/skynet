@@ -264,6 +264,7 @@ class I18nKey(StrEnum):
     LOCAL_NOT_AVAILABLE = 'local.not_available'
     MCP_CONNECTION_BLOCKED_ADDRESS = 'mcp_connection.blocked_address'
     MCP_CONNECTION_DECLINED = 'mcp_connection.declined'
+    MCP_CONNECTION_DISABLED = 'mcp_connection.disabled'
     MCP_CONNECTION_DISCOVERY_FAILED = 'mcp_connection.discovery_failed'
     MCP_CONNECTION_EXCHANGE_FAILED = 'mcp_connection.exchange_failed'
     MCP_CONNECTION_INVALID_NAME = 'mcp_connection.invalid_name'
