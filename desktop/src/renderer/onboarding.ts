@@ -603,7 +603,7 @@ function signInCard(state: State): Node[] {
 }
 
 // The sign-in screen stays up while the browser sign-in runs ("waiting"); the
-// first hosted check at startup is also "waiting" and keeps the checklist.
+// first hosted check at startup is also "waiting" and keeps the setup view.
 let onSignInScreen = false;
 // The card is rebuilt only when what it shows changes, so a repeated state
 // does not drop keyboard focus.
@@ -620,8 +620,61 @@ const isProgress = (state: State) =>
 const shell = document.querySelector(".shell") as HTMLElement;
 const setup = document.querySelector(".setup") as HTMLElement;
 
+/** The window shows the welcome step for this state. */
+function showsWelcome(state: State): boolean {
+  return state.kind === "sign_in" && state.signIn === "signed_out" && !welcomeDone;
+}
+
+/**
+ * The first hosted check ("waiting") follows the startup timeline at once, so
+ * the timeline stays up through it: the move to the welcome step then starts
+ * from the timeline, not from a checklist that shows for one frame.
+ */
+function holdsTimeline(prev: State | null, next: State): boolean {
+  return prev?.kind === "starting" && prev.timeline !== undefined && next.kind === "sign_in" && next.signIn === "waiting";
+}
+
+/** The setup view is on screen and the next state shows the welcome step. */
+function movesToWelcome(prev: State | null, next: State, wasOnSignInScreen: boolean): boolean {
+  return prev !== null && !wasOnSignInScreen && showsWelcome(next);
+}
+
+// The main process sizes the window for the sign-in screen just before it
+// sends the welcome state. A view transition skips itself when the window
+// size changes, so the move waits for the resize, or this long when none comes.
+const RESIZE_WAIT_MS = 120;
+// While the move waits, render() only keeps the latest state.
+let moving = false;
+
+/** Move from the setup view to the welcome step with a view transition (onboarding.css). */
+function moveToWelcome(): void {
+  moving = true;
+  let started = false;
+  const start = () => {
+    if (started) return;
+    started = true;
+    window.removeEventListener("resize", start);
+    const update = () => {
+      moving = false;
+      show(lastState as State);
+    };
+    // A state that came in while the move waited, such as an error, cuts as before.
+    if (showsWelcome(lastState as State)) document.startViewTransition(update);
+    else update();
+  };
+  window.addEventListener("resize", start);
+  setTimeout(start, RESIZE_WAIT_MS);
+}
+
 function render(state: State): void {
+  const prev = lastState;
   lastState = state;
+  if (moving || holdsTimeline(prev, state)) return;
+  if (typeof document.startViewTransition === "function" && movesToWelcome(prev, state, onSignInScreen)) return moveToWelcome();
+  show(state);
+}
+
+function show(state: State): void {
   tick = null;
   document.body.dataset.state = state.kind;
   onSignInScreen = state.kind === "sign_in" && (state.signIn !== "waiting" || onSignInScreen);

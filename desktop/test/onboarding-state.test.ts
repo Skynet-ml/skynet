@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { transformSync } from "esbuild";
 import { describe, expect, it } from "vitest";
 import type { RuntimeStatus } from "../src/main/container-runtime";
 import { STARTUP_STEPS } from "../src/main/step-timing";
@@ -44,5 +45,49 @@ describe("onboarding locale keys", () => {
       ...STARTUP_STEPS.map((step) => `step.${step}`),
     ]);
     expect([...used].filter((key) => !(key in en))).toEqual([]);
+  });
+});
+
+// The renderer touches the DOM when it loads, so the test takes the pure
+// trigger functions out of its source and runs them alone.
+describe("setup to welcome transition trigger", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "onboarding.ts"), "utf8");
+  const fn = (name: string) => {
+    const match = new RegExp(`\\nfunction ${name}\\([\\s\\S]*?\\n}\\n`).exec(source);
+    if (!match) throw new Error(`onboarding.ts has no function ${name}`);
+    return match[0];
+  };
+  const code = transformSync(["showsWelcome", "holdsTimeline", "movesToWelcome"].map(fn).join(""), { loader: "ts" }).code;
+  type S = { kind: string; signIn?: string; timeline?: object };
+  const load = (welcomeDone: boolean) =>
+    new Function("welcomeDone", `${code}; return { holdsTimeline, movesToWelcome };`)(welcomeDone) as {
+      holdsTimeline: (prev: S | null, next: S) => boolean;
+      movesToWelcome: (prev: S | null, next: S, wasOnSignInScreen: boolean) => boolean;
+    };
+  const { holdsTimeline, movesToWelcome } = load(false);
+  const starting: S = { kind: "starting", timeline: {} };
+  const waiting: S = { kind: "sign_in", signIn: "waiting" };
+  const welcome: S = { kind: "sign_in", signIn: "signed_out" };
+
+  it("animates the move from the setup view to the welcome step", () => {
+    expect(movesToWelcome(starting, welcome, false)).toBe(true);
+    expect(movesToWelcome(waiting, welcome, false)).toBe(true);
+  });
+
+  it("keeps the timeline up through the first hosted check", () => {
+    expect(holdsTimeline(starting, waiting)).toBe(true);
+    expect(holdsTimeline({ kind: "starting" }, waiting)).toBe(false);
+    expect(holdsTimeline(starting, { kind: "ready" })).toBe(false);
+    expect(holdsTimeline(starting, { kind: "error" })).toBe(false);
+    expect(holdsTimeline(waiting, waiting)).toBe(false);
+  });
+
+  it("keeps every other state change as it was", () => {
+    expect(movesToWelcome(null, welcome, false)).toBe(false);
+    expect(movesToWelcome(starting, { kind: "error" }, false)).toBe(false);
+    expect(movesToWelcome(waiting, { kind: "ready" }, false)).toBe(false);
+    expect(movesToWelcome(waiting, { kind: "sign_in", signIn: "unreachable" }, false)).toBe(false);
+    expect(movesToWelcome(welcome, welcome, true)).toBe(false);
+    expect(load(true).movesToWelcome(starting, welcome, false)).toBe(false);
   });
 });
