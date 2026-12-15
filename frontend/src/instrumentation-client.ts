@@ -2,7 +2,15 @@
 
 import * as Sentry from "@sentry/nextjs";
 
-import { scrubSentryEvent, sentryTraceSampleRate } from "@/shared/lib/sentry-privacy";
+import {
+  replayAllowedForUrl,
+  scrubReplayEvent,
+  scrubReplayRecordingEvent,
+  scrubSentryBreadcrumb,
+  scrubSentryEvent,
+  scrubSentryTransaction,
+  sentryTraceSampleRate,
+} from "@/shared/lib/sentry-privacy";
 
 const dsn = process.env.NEXT_PUBLIC_SENTRY_DSN;
 
@@ -16,8 +24,23 @@ Sentry.init({
   // before a crash without recording what they typed or looked at.
   replaysSessionSampleRate: 0,
   replaysOnErrorSampleRate: 1.0,
-  integrations: [Sentry.replayIntegration({ maskAllText: true, blockAllMedia: true })],
+  integrations: [
+    // A client event processor: Replay sends its replay_event through it, not
+    // through beforeSend.
+    { name: "ScrubReplayEvent", processEvent: scrubReplayEvent },
+    ...(replayAllowedForUrl(window.location.hash)
+      ? [
+          Sentry.replayIntegration({
+            maskAllText: true,
+            blockAllMedia: true,
+            beforeAddRecordingEvent: scrubReplayRecordingEvent,
+          }),
+        ]
+      : []),
+  ],
   beforeSend: scrubSentryEvent,
+  beforeSendTransaction: scrubSentryTransaction,
+  beforeBreadcrumb: scrubSentryBreadcrumb,
 });
 
 export const onRouterTransitionStart = Sentry.captureRouterTransitionStart;

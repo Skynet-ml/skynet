@@ -6,21 +6,26 @@ import { fileURLToPath } from "node:url";
 
 const frontend = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 
-// node --test only loads .ts, so the .tsx ConnectorsTab test runs in a jiti child.
-void it("ConnectorsTab client tests pass", () => {
-  const result = spawnSync(
-    path.join(frontend, "node_modules/.bin/jiti"),
-    ["src/features/connectors/components/connectors-tab.client.test.tsx"],
-    {
-      cwd: frontend,
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        NODE_TEST_CONTEXT: undefined,
-        JITI_JSX: "1",
-        JITI_ALIAS: JSON.stringify({ "@/": `${path.join(frontend, "src")}/` }),
-      },
+/** Run one .tsx client test file in a jiti child and fail with its output. */
+function runClientTest(file: string) {
+  const result = spawnSync(path.join(frontend, "node_modules/.bin/jiti"), [file], {
+    cwd: frontend,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      NODE_TEST_CONTEXT: undefined,
+      JITI_JSX: "1",
+      JITI_ALIAS: JSON.stringify({ "@/": `${path.join(frontend, "src")}/` }),
     },
-  );
+  });
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+}
+
+// node --test only loads .ts, so the .tsx connectors tests run in jiti children.
+void it("ConnectorsTab client tests pass", () => {
+  runClientTest("src/features/connectors/components/connectors-tab.client.test.tsx");
+});
+
+void it("McpConnectionsList client tests pass", () => {
+  runClientTest("src/features/connectors/components/mcp-connections-list.client.test.tsx");
 });

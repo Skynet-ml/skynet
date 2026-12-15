@@ -24,14 +24,20 @@ if (window.location.protocol === "file:") {
   // Only the local web app gets the folder actions. The main process also
   // checks the sender's exact origin (with its port) on every call.
   if (window.location.protocol === "http:" && window.location.hostname === "127.0.0.1") {
-    type ConnectorsChange = { status: "connected" | "failed"; connection: string | null; error: string | null };
+    type ConnectorsChange = {
+      status: "authorized" | "failed";
+      connection: string | null;
+      handle: string | null;
+      error: string | null;
+    };
     const connectorsListeners = new Set<(change: ConnectorsChange) => void>();
     let pendingConnectorsChange: ConnectorsChange | null = null;
     ipcRenderer.on("connectors:changed", (_event: IpcRendererEvent, raw: Partial<ConnectorsChange> | null) => {
-      if (raw?.status !== "connected" && raw?.status !== "failed") return;
+      if (raw?.status !== "authorized" && raw?.status !== "failed") return;
       const change: ConnectorsChange = {
         status: raw.status,
         connection: typeof raw.connection === "string" ? raw.connection : null,
+        handle: typeof raw.handle === "string" ? raw.handle : null,
         error: typeof raw.error === "string" ? raw.error : null,
       };
       if (connectorsListeners.size === 0) pendingConnectorsChange = change;

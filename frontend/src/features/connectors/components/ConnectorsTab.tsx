@@ -46,6 +46,7 @@ import {
   type ProviderCategory,
   type ProviderMeta,
 } from "./providers";
+import { McpConnectionsList } from "./McpConnectionsList";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { KeyFormActions } from "@/shared/ui/key-form-actions";
 import { Textarea } from "@/shared/ui/primitives/textarea";
@@ -152,18 +153,16 @@ function ConnectorStatusDot({ status }: { status: NonNullable<ConnectorStatus["s
 }
 
 /**
- * Consume a ``?connector_error=<code>`` or ``?mcp_error=<code>`` left by an
- * OAuth callback redirect: toast the translated message once and strip the
- * param so a reload stays quiet.
+ * Consume a ``?connector_error=<code>`` left by an OAuth callback redirect:
+ * toast the translated message once and strip the param so a reload stays quiet.
  */
 function useConnectorErrorParam() {
   React.useEffect(() => {
     const url = new URL(window.location.href);
-    const code = url.searchParams.get("connector_error") ?? url.searchParams.get("mcp_error");
+    const code = url.searchParams.get("connector_error");
     if (!code) return;
     toast.error(knownErrorCodeMessage(code) ?? msg("connectors.toast.failed"), TOAST_OPTIONS);
     url.searchParams.delete("connector_error");
-    url.searchParams.delete("mcp_error");
     window.history.replaceState(
       window.history.state,
       "",
@@ -173,7 +172,7 @@ function useConnectorErrorParam() {
 }
 
 /**
- * Finish an MCP server or connector sign-in from the
+ * Finish a connector sign-in from the
  * ``#oauth_flow=..&oauth_state=..&oauth_code=..`` fragment of the callback
  * redirect. The backend checks that this signed-in user started the sign-in.
  * The fragment is cleared first, so the code is sent once. A linked connector
@@ -188,20 +187,12 @@ function useOAuthFinishFragment(
   const [finishing, setFinishing] = React.useState(false);
   React.useEffect(() => {
     const finish = parseOAuthFinish(window.location.hash);
-    if (!finish || (finish.flow !== "mcp" && !finish.flow.startsWith("connector:"))) return;
+    if (!finish?.flow.startsWith("connector:")) return;
     const url = new URL(window.location.href);
     window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}`);
-    if (finish.flow !== "mcp") setFinishing(true);
+    setFinishing(true);
     finishOAuth(finish.path, finish)
       .then((answer) => {
-        if (finish.flow === "mcp") {
-          forgetOAuthReturn();
-          toast.success(
-            formatMsg("connectors.toast.provider_connected", { provider: answer?.name ?? "" }),
-            TOAST_OPTIONS,
-          );
-          return;
-        }
         const back = takeOAuthReturn();
         // Keep the spinner while the page goes back, so the list never shows.
         if (back) {
@@ -630,6 +621,8 @@ export function ConnectorsTab() {
   return (
     <div data-setup="connectors" className="space-y-4">
       <p className="text-xs text-muted-foreground">{msg("connectors.subtitle")}</p>
+
+      <McpConnectionsList />
 
       {/* A reload after a link change keeps the cards, also when it fails, so the list does not flash. */}
       {(loading && connectors.length === 0) || finishing ? (
