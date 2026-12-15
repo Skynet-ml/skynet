@@ -128,23 +128,20 @@ def enforce_local_mode_sources(
     requested_source: str,
     model_configs: list[ModelConfig],
 ) -> None:
-    """Keep host-CLI runs in local mode and managed runs out of it.
+    """Keep local runtimes out of a hosted deployment and managed runs out of local mode.
 
-    A host-CLI proposer runs on the user's own Mac, so a hosted deployment has
-    no way to serve it. The Mac app has no managed
-    model routing, so a managed model there could never run.
+    The Mac app has no managed model routing, so a managed model there could never run.
     Every setup check and run passes here before paid work, so this is also
     where a sandbox provider the deployment does not offer is refused.
 
     Args:
-        payload: The submission or setup check, read for its proposer's ``host_cli``.
+        payload: The submission or setup check, read for its runtimes and sandbox provider.
         requested_source: The run-level ``token_source`` before normalization.
         model_configs: Executable configs with normalized per-model sources.
 
     Raises:
         DomainError: 422 ``sandbox.provider_unavailable`` for a sandbox
             provider this deployment does not offer;
-            422 ``models.subscription_local_only`` outside local mode;
             422 ``local.not_available`` for a Docker execution or proposer
             runtime outside local mode;
             422 ``models.managed_unavailable_local`` in local mode.
@@ -152,12 +149,7 @@ def enforce_local_mode_sources(
     if not provider_offered(settings, getattr(payload, "sandbox_provider", None)):
         raise DomainError("sandbox.provider_unavailable", status=422)
     sources = {config.token_source for config in model_configs}
-    optimizer = getattr(payload, "optimizer", None)
-    proposer = getattr(payload, "proposer", None) or getattr(optimizer, "proposer", None)
-    host_cli = getattr(proposer, "host_cli", None) is not None
     if not settings.local_mode:
-        if host_cli:
-            raise DomainError("models.subscription_local_only", status=422)
         runtimes = (getattr(payload, "execution_runtime", None), getattr(payload, "proposer_runtime", None))
         if LOCAL_EXECUTION_RUNTIME in runtimes:
             raise DomainError("local.not_available", status=422)
@@ -167,10 +159,10 @@ def enforce_local_mode_sources(
 
 
 def enforce_raw_local_mode_sources(payload: dict[str, Any]) -> None:
-    """Refuse removed or host-only work before a payload is typed.
+    """Refuse removed or local-only work before a payload is typed.
 
     An Anything evaluation check is not validated into a request, so its raw
-    model configs and proposer are read directly.
+    model configs and runtimes are read directly.
 
     Args:
         payload: Raw run or setup payload.
@@ -180,8 +172,6 @@ def enforce_raw_local_mode_sources(payload: dict[str, Any]) -> None:
             provider this deployment does not offer;
             422 ``submission.validation_failed`` when the run or a model names
             the removed ``subscription`` source;
-            422 ``models.subscription_local_only`` outside local mode
-            when the proposer names a host CLI;
             422 ``local.not_available`` for a Docker execution or proposer
             runtime.
     """
@@ -194,10 +184,5 @@ def enforce_raw_local_mode_sources(payload: dict[str, Any]) -> None:
         raise DomainError("submission.validation_failed", status=422)
     if settings.local_mode:
         return
-    optimizer = payload.get("optimizer")
-    proposer = payload.get("proposer") or (optimizer.get("proposer") if isinstance(optimizer, dict) else None)
-    host_cli = isinstance(proposer, dict) and proposer.get("host_cli") is not None
-    if host_cli:
-        raise DomainError("models.subscription_local_only", status=422)
     if LOCAL_EXECUTION_RUNTIME in (payload.get("execution_runtime"), payload.get("proposer_runtime")):
         raise DomainError("local.not_available", status=422)

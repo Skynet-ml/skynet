@@ -28,6 +28,7 @@ from core.models.blackbox import (
     BLACKBOX_ENGINE_BEST_OF_N,
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
     BLACKBOX_HARNESS_CUSTOM,
+    STORED_PAYLOAD_CONTEXT,
     BlackboxProposer,
 )
 from core.sandbox.grants import Grant
@@ -644,8 +645,6 @@ def test_a_setup_output_that_rm_cannot_remove_gives_its_own_error() -> None:
         (BlackboxProposer(harness=BLACKBOX_HARNESS_CUSTOM, run_command="my-agent"), []),
         (BlackboxProposer(harness="codex", run_command="my-agent"), ["run_command"]),
         (BlackboxProposer(install_command="npm ci"), ["install_command"]),
-        (BlackboxProposer(host_cli="codex"), ["host_cli"]),
-        (BlackboxProposer(host_cli="codex", host_cli_auto=True), []),
         (BlackboxProposer.model_construct(harness="nope"), ["harness"]),
     ],
 )
@@ -801,7 +800,9 @@ def test_a_shinka_evolve_run_with_a_harness_choice_passes_the_proposer_check(pro
 
 def test_the_removed_cap_keys_of_a_stored_run_are_dropped_and_never_refused() -> None:
     """A stored proposer from before SKY-1034 loads with its cap keys, and the step does not refuse them."""
-    proposer = BlackboxProposer.model_validate({"max_tool_calls": 50, "max_no_eval_seconds": 600})
+    proposer = BlackboxProposer.model_validate(
+        {"max_tool_calls": 50, "max_no_eval_seconds": 600}, context=STORED_PAYLOAD_CONTEXT
+    )
 
     assert loop_tools.unsupported_proposer_settings(proposer) == []
     assert "max_tool_calls" not in proposer.model_dump()

@@ -109,11 +109,7 @@ void describe("harnessPick", () => {
     assert.deepEqual(harnessPick({}, command, "gepa"), { value: "default", defaultItem: true });
   });
 
-  void it("keeps the default item, with no pick, for a host CLI or a command Auto ignores", () => {
-    assert.deepEqual(harnessPick({ host_cli: "claude" }, null, "gepa"), {
-      value: "",
-      defaultItem: true,
-    });
+  void it("keeps the default item, with no pick, for a command Auto ignores", () => {
     assert.deepEqual(harnessPick({}, command, "auto"), { value: "", defaultItem: true });
   });
 });

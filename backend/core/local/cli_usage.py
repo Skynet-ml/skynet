@@ -1,19 +1,17 @@
 """Sum the local CLI subscription usage that Skynet's own runs caused.
 
-Skynet runs ``claude`` with ``--no-session-persistence``, ``codex`` with
-``--ephemeral`` and ``agy`` in a temporary home (see :mod:`.cli_isolation`),
+Skynet runs each CLI in a sandbox VM, apart from the user's own CLI sessions,
 so the CLIs' own session logs never hold Skynet's calls. The reliable record is Skynet's usage evidence:
 each CLI call inside a run settles a zero-cent row in
 ``execution_usage_evidence`` with the CLI, its status and its token counts.
 
 This module only reads. It never changes credits, balances or wallet
 numbers. The subscription's used percent covers the whole account, so
-:mod:`.cli_quota` reads it apart. The cap here is the reset time that
-:func:`.cli_probe.read_cli_limits` saved when a CLI reported a limit. A 429 row marked ``dispatched: false``
-or a 502 row marked the same way never started the CLI it names (a saved cap,
-no CLI for the model, or a CLI that is not installed), so that CLI is skipped.
-One operation keeps one row, so a row's ``capped_runs`` lists the fallback
-CLIs that also ran and hit a cap; each counts as one failed call.
+:mod:`.cli_quota` reads it apart. Rows from the removed Mac host CLI path
+(SKY-1219) stay readable: a 429 or 502 row marked ``dispatched: false`` never
+started the CLI it names, so that CLI is skipped, and a row's ``capped_runs``
+lists the fallback CLIs that also ran and hit a cap; each counts as one
+failed call.
 """
 
 from __future__ import annotations
@@ -24,9 +22,8 @@ from typing import Any
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from ..config import Settings
 from ..storage.models import ExecutionBudgetModel, ExecutionOperationModel, ExecutionUsageEvidenceModel
-from .cli_probe import CLI_IDS, read_cli_limits
+from .cli_probe import CLI_IDS
 
 WINDOWS: tuple[tuple[str, timedelta], ...] = (("5h", timedelta(hours=5)), ("7d", timedelta(days=7)))
 """Report windows. They match the lengths of the Claude and Codex subscription windows."""
@@ -93,42 +90,16 @@ def _empty_window() -> dict[str, int]:
     return {"calls": 0, "failed_calls": 0, "runs": 0, "input_tokens": 0, "output_tokens": 0}
 
 
-def _cap(limits: dict[str, dict[str, str]], cli: str, now: datetime) -> dict[str, str] | None:
-    """Return a CLI's active cap, if any.
-
-    Args:
-        limits: The saved caps from :func:`read_cli_limits`.
-        cli: The CLI id.
-        now: The current time.
-
-    Returns:
-        ``{reset_at, message}`` when the cap ends after ``now``, else ``None``.
-    """
-    entry = limits.get(cli)
-    if entry is None:
-        return None
-    try:
-        reset_at = _utc(datetime.fromisoformat(entry["reset_at"]))
-    except ValueError:
-        return None
-    if reset_at <= now:
-        return None
-    return {"reset_at": reset_at.isoformat(), "message": entry["message"]}
-
-
-def local_cli_usage(
-    engine: Engine, settings: Settings, username: str, *, now: datetime | None = None
-) -> dict[str, Any]:
+def local_cli_usage(engine: Engine, username: str, *, now: datetime | None = None) -> dict[str, Any]:
     """Sum the CLI subscription calls that the user's Skynet runs made.
 
     Args:
         engine: The database that holds the usage evidence.
-        settings: Settings with ``local_state_dir`` for the saved caps.
         username: The owner of the runs.
         now: The current time; the clock by default.
 
     Returns:
-        ``{generated_at, windows, clis: [{cli, last_used_at, cap, windows:
+        ``{generated_at, windows, clis: [{cli, last_used_at, windows:
         {"5h": totals, "7d": totals}}]}``. Totals hold ``calls``,
         ``failed_calls``, ``runs``, ``input_tokens`` and ``output_tokens``.
     """
@@ -165,7 +136,6 @@ def local_cli_usage(
                 runs.setdefault((cli, name), set()).add(budget_id)
     for (cli, name), budgets in runs.items():
         totals[cli][name]["runs"] = len(budgets)
-    limits = read_cli_limits(settings)
     return {
         "generated_at": now.isoformat(),
         "windows": [name for name, _ in WINDOWS],
@@ -173,7 +143,6 @@ def local_cli_usage(
             {
                 "cli": cli,
                 "last_used_at": last_used[cli].isoformat() if cli in last_used else None,
-                "cap": _cap(limits, cli, now),
                 "windows": totals[cli],
             }
             for cli in CLI_IDS

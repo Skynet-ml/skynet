@@ -37,76 +37,17 @@ const {
 } = await import("./local-models.ts");
 const {
   CLI_PROVIDERS,
-  hostCliPatch,
-  hostCliValue,
   isCliProvider,
   SUBSCRIPTION_CLIS,
+  SUBSCRIPTION_OFF,
   subscriptionFromPick,
   subscriptionPick,
-  withSupportedHostCli,
 } = await import("../../../shared/lib/cli-providers.ts");
 
 test("Droid is not a CLI choice, even when an older backend still reports it", () => {
   assert.deepEqual(CLI_PROVIDERS, ["codex", "claude", "antigravity"]);
   assert.equal(isCliProvider("droid"), false);
-  assert.equal(hostCliValue("droid"), "default");
-  assert.deepEqual(hostCliPatch("droid", "full_access"), {
-    host_cli: undefined,
-    host_permission: undefined,
-    host_cli_auto: undefined,
-  });
-});
-
-test("the proposer host CLI select starts at workspace only, sends null for off and no pick for the default", () => {
-  assert.deepEqual(hostCliPatch("codex", undefined), {
-    host_cli: "codex",
-    host_permission: "workspace_only",
-    host_cli_auto: undefined,
-  });
-  assert.deepEqual(hostCliPatch("claude", "full_access"), {
-    host_cli: "claude",
-    host_permission: "full_access",
-    host_cli_auto: undefined,
-  });
-  // An explicit null keeps the sandboxed proposer; the backend fills only a missing pick.
-  const off = hostCliPatch("off", "full_access");
-  assert.deepEqual(off, { host_cli: null, host_permission: undefined, host_cli_auto: undefined });
-  assert.equal(
-    JSON.stringify(withSupportedHostCli({ harness: "codex", ...off })),
-    '{"harness":"codex","host_cli":null}',
-  );
-  const engineDefault = hostCliPatch("default", "full_access");
-  assert.deepEqual(engineDefault, {
-    host_cli: undefined,
-    host_permission: undefined,
-    host_cli_auto: undefined,
-  });
-  assert.equal(
-    JSON.stringify(withSupportedHostCli({ harness: "codex", ...engineDefault })),
-    '{"harness":"codex"}',
-  );
-});
-
-test("Antigravity hosts the proposer (SKY-1145)", () => {
   assert.equal(isCliProvider("antigravity"), true);
-  assert.equal(hostCliValue("antigravity"), "antigravity");
-  assert.equal(hostCliValue(null), "off");
-  assert.equal(hostCliValue(undefined), "default");
-  assert.deepEqual(hostCliPatch("antigravity", "full_access"), {
-    host_cli: "antigravity",
-    host_permission: "full_access",
-    host_cli_auto: undefined,
-  });
-  const picked = { harness: "codex", host_cli: "antigravity", host_permission: "full_access" } as const;
-  assert.deepEqual(withSupportedHostCli(picked), picked);
-});
-test("picking a host CLI clears the server's filled-in mark, so the server keeps the pick", () => {
-  // A proposer that still holds the mark, as a stored run or an old draft has it (SKY-753).
-  const proposer = { harness: "codex", host_cli: "codex", host_cli_auto: true } as const;
-  for (const value of ["claude", "codex", "off", "default"]) {
-    const merged = { ...proposer, ...hostCliPatch(value, undefined) };
-    assert.equal(JSON.stringify(withSupportedHostCli(merged)).includes("host_cli_auto"), false, value);
-  }
 });
 
 test("the run detail hides the model estimate for BYOK and local runs", () => {
@@ -123,7 +64,7 @@ test("the usage tab names no Skynet charge in local mode", () => {
   assert.equal(usageChargedKey(true), "usage_tab.charged_local");
 });
 
-test("the local usage note says nothing was billed only for a host CLI subscription run", () => {
+test("the local usage note says nothing was billed only for a CLI subscription run", () => {
   const row = (patch: Partial<Parameters<typeof usageCostNoteKey>[1][number]> = {}) => ({
     billing: "skynet",
     charged_cents: 0,
@@ -210,7 +151,6 @@ test("a subscription run with an unpriced model shows no partial API-rate amount
   );
 });
 
-
 test("the local English texts name no fee and no Skynet charge", () => {
   const en = JSON.parse(
     readFileSync(new URL("../../../../../i18n/locales/ui/en.json", import.meta.url), "utf8"),
@@ -270,26 +210,24 @@ test("My subscriptions lists only the signed-in CLIs, and each row names its CLI
   assert.equal(row.value, subscriptionPick("antigravity"));
   assert.equal(row.available, true);
   assert.equal(subscriptionFromPick(row.value), "antigravity");
-  // A catalog model id or a host CLI value is no subscription.
+  // A catalog model id or the off item is no subscription.
   assert.equal(subscriptionFromPick("antigravity"), null);
+  assert.equal(subscriptionFromPick(SUBSCRIPTION_OFF), null);
   assert.equal(subscriptionFromPick("subscription:gemini"), null);
   assert.equal(subscriptionFromPick(undefined), null);
 });
 
 test("a subscription pick runs the proposer in a box; any other pick drops it", () => {
-  const hosted = { harness: "pi" as const, host_cli: "codex" as const, host_cli_auto: true };
-  const onPlan = subscriptionProposer(hosted, subscriptionPick("antigravity"), {});
+  const hosted = { harness: "pi" as const };
+  const onPlan = subscriptionProposer(hosted, subscriptionPick("antigravity"));
   assert.equal(onPlan.harness, "antigravity_cli");
   assert.equal(onPlan.subscription_cli, "antigravity");
-  assert.equal(onPlan.host_cli, undefined);
-  assert.equal(onPlan.host_cli_auto, undefined);
 
-  const back = subscriptionProposer(onPlan, "claude", { host_cli: "claude" });
+  const back = subscriptionProposer(onPlan, SUBSCRIPTION_OFF);
   assert.equal(back.subscription_cli, undefined);
   assert.equal(back.harness, undefined);
-  assert.equal(back.host_cli, "claude");
   // A harness the user picked stays when the pick holds no subscription.
-  assert.equal(subscriptionProposer(hosted, "off", { host_cli: null }).harness, "pi");
+  assert.equal(subscriptionProposer(hosted, SUBSCRIPTION_OFF).harness, "pi");
 });
 
 test("Claude and Codex subscriptions list with their own label and provider (SKY-1218)", () => {
@@ -313,19 +251,18 @@ test("each subscription pick sets its own harness, and dropping it clears only t
     claude: "claude_code",
     codex: "codex",
   });
-  const hosted = { harness: "pi" as const, host_cli: "codex" as const };
+  const hosted = { harness: "pi" as const };
   for (const cli of SUBSCRIPTION_CLIS) {
-    const onPlan = subscriptionProposer(hosted, subscriptionPick(cli), {});
+    const onPlan = subscriptionProposer(hosted, subscriptionPick(cli));
     assert.equal(onPlan.harness, SUBSCRIPTION_HARNESSES[cli]);
     assert.equal(onPlan.subscription_cli, cli);
-    assert.equal(onPlan.host_cli, undefined);
-    const back = subscriptionProposer(onPlan, "off", { host_cli: null });
+    const back = subscriptionProposer(onPlan, SUBSCRIPTION_OFF);
     assert.equal(back.subscription_cli, undefined);
     assert.equal(back.harness, undefined);
   }
   // A codex harness that the user picked, with no subscription, stays.
   const routed = { harness: "codex" as const };
-  assert.equal(subscriptionProposer(routed, "off", { host_cli: null }).harness, "codex");
+  assert.equal(subscriptionProposer(routed, SUBSCRIPTION_OFF).harness, "codex");
 });
 
 test("a pick from the other side is hidden but kept; an omitted pick on its own side is stale", () => {
@@ -344,10 +281,16 @@ test("a pick from the other side is hidden but kept; an omitted pick on its own 
     assert.equal(otherSidePick(RETIRED_AUTO_MODEL, side), false);
   }
 
-  assert.deepEqual(menuPickState(managedPick, localRows, "local"), { unlisted: true, stale: false });
+  assert.deepEqual(menuPickState(managedPick, localRows, "local"), {
+    unlisted: true,
+    stale: false,
+  });
   // The Local menu lists only GPT-5, so a Gemini key pick is gone from its own side.
   assert.deepEqual(menuPickState(webPick, localRows, "local"), { unlisted: true, stale: true });
-  assert.deepEqual(menuPickState("openrouter/x/gone", webRows, "web"), { unlisted: true, stale: true });
+  assert.deepEqual(menuPickState("openrouter/x/gone", webRows, "web"), {
+    unlisted: true,
+    stale: true,
+  });
   assert.deepEqual(menuPickState(webPick, webRows, "web"), { unlisted: false, stale: false });
   assert.deepEqual(menuPickState(null, webRows, "web"), { unlisted: false, stale: false });
   // A list that still loads or failed never clears a pick; the other side's pick stays hidden.
@@ -402,12 +345,7 @@ test("a Web request sends the pick the catalog lists, else the menu's first row,
   const catalog = webCatalog();
   assert.equal(webAgentModel(MINI, catalog), MINI);
   assert.equal(webAgentModel(SONNET, catalog), SONNET);
-  for (const pick of [
-    null,
-    RETIRED_AUTO_MODEL,
-    "openrouter/x/gone",
-    "openrouter/x/withdrawn",
-  ]) {
+  for (const pick of [null, RETIRED_AUTO_MODEL, "openrouter/x/gone", "openrouter/x/withdrawn"]) {
     assert.equal(webAgentModel(pick, catalog), OPUS, String(pick));
   }
   assert.equal(webAgentModel(OPUS, catalog, true), SONNET);
@@ -427,7 +365,6 @@ test("a Web row with no effort slider is never listed or sent, since the compose
   assert.equal(webAgentModel(null, catalog), SONNET);
   assert.equal(webAgentModel(plain.value, catalog), SONNET);
 });
-
 
 test("failed catalog loads retry with a growing, capped delay", () => {
   assert.equal(keyRetryDelayMs(0), 2_000);
@@ -481,17 +418,4 @@ test("no UI locale keeps the old My subscription or My OpenRouter key labels", (
   assert.equal(en["agent.model_menu.group_credits"], "{term.appName} credits");
   assert.equal(en["agent.model_menu.group_own_key"], undefined);
   assert.equal(en["agent.model_menu.group_subscription"], undefined);
-});
-
-test("a proposer with a CLI the app does not offer sends no host CLI, and off stays null", () => {
-  const stale = { harness: "codex", host_cli: "droid", host_permission: "full_access" } as const;
-  assert.deepEqual(withSupportedHostCli(stale as never), { harness: "codex" });
-  const kept = { harness: "codex", host_cli: "claude", host_permission: "workspace_only" } as const;
-  assert.equal(withSupportedHostCli(kept), kept);
-  const off = { harness: "codex" };
-  assert.equal(withSupportedHostCli(off), off);
-  assert.deepEqual(
-    withSupportedHostCli({ harness: "codex", host_cli: null, host_permission: "full_access" }),
-    { harness: "codex", host_cli: null },
-  );
 });

@@ -24,7 +24,6 @@ import {
   useExperienceOptional,
   type ExperienceLevel,
 } from "@/features/experience";
-import { withSupportedHostCli } from "@/features/local-runtime";
 import { syncPushSubscription } from "@/features/notifications";
 import { readPref, useUserPrefs } from "@/features/settings";
 import {
@@ -73,7 +72,7 @@ import {
   restoreSavedLimit,
   runBalance,
 } from "../lib/budget-limit";
-import { cloneToSlices } from "../lib/clone-payload";
+import { cloneToSlices, withoutRemovedProposerFields } from "../lib/clone-payload";
 import { shortfallToast } from "../components/v2/shortfall-toast";
 import { unlinkedRepoHost } from "../components/v2/RepoTargetCard";
 import {
@@ -317,7 +316,6 @@ export function hostedRunBlock({
   if (catalog === "failed") return "submit.v2.run_on.blocked.catalog_failed";
   if (catalog === "loading") return "submit.v2.run_on.blocked.catalog_loading";
   if (!request) return null;
-  if (request.proposer?.host_cli) return "submit.v2.run_on.blocked.host_cli";
   // A library dataset id, like a staged one, names a row on this Mac's server only.
   if (request.staged_dataset_id || request.source_dataset_id)
     return "submit.v2.run_on.blocked.staged_data";
@@ -1029,7 +1027,8 @@ export function WizardV2Provider({
   const username = session?.user?.name ?? "";
   // Submit sends this exact request, and the Web check judges it.
   const repoRequest = useMemo(() => {
-    const proposer = withSupportedHostCli(state.optimizer.proposer);
+    // A draft saved before a proposer field left the server can still hold it.
+    const proposer = withoutRemovedProposerFields(state.optimizer.proposer);
     // The pick stays in the setup, but the request names the provider the
     // picker shows on the run's server: a pick that server does not offer
     // (a Mac/Web switch, a draft from the other server) sends what it shows

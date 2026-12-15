@@ -1935,7 +1935,7 @@ def _fake_open_gates(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (
         "_materialize_repo_cases",
         "_enforce_submission_admission",
-        "fill_proposer_host_cli",
+        "check_subscription_clis",
         "enforce_local_mode_sources",
         "_enforce_balance",
         "_admit_byok_models",

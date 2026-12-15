@@ -162,7 +162,7 @@ export function usageCostNoteKey(
   if (rows.some((r) => r.provider_cents != null)) return "usage_tab.api_rates_note_local";
   if (!view.final) return null;
   // Local mode refuses managed models (models.managed_unavailable_local), so a
-  // local row with no charge and no own-key billing is a host CLI call on the
+  // local row with no charge and no own-key billing is a CLI call on the
   // user's subscription.
   const billed = rows.some(
     (r) =>
@@ -230,30 +230,17 @@ function subscriptionHarness(proposer: BlackboxProposer): boolean {
 }
 
 /**
- * The proposer after a host CLI menu pick. A subscription item runs the
- * proposer on that subscription in a box, so it clears any host CLI. Any other
- * item drops a subscription and its harness, then applies `hostPatch`.
+ * The proposer after a subscription menu pick. A subscription item runs the
+ * proposer on that subscription in a box, with the CLI's own harness. Any
+ * other item drops a subscription and its harness.
  */
-export function subscriptionProposer(
-  proposer: BlackboxProposer,
-  value: string,
-  hostPatch: Partial<BlackboxProposer>,
-): BlackboxProposer {
+export function subscriptionProposer(proposer: BlackboxProposer, value: string): BlackboxProposer {
   const cli = subscriptionFromPick(value);
-  if (cli) {
-    return {
-      ...proposer,
-      harness: SUBSCRIPTION_HARNESSES[cli],
-      subscription_cli: cli,
-      host_cli: undefined,
-      host_cli_auto: undefined,
-    };
-  }
+  if (cli) return { ...proposer, harness: SUBSCRIPTION_HARNESSES[cli], subscription_cli: cli };
   return {
     ...proposer,
     subscription_cli: undefined,
     ...(subscriptionHarness(proposer) && { harness: undefined }),
-    ...hostPatch,
   };
 }
 

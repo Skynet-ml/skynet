@@ -81,15 +81,13 @@ test("the UI default harness is the backend's BlackboxProposer default", () => {
   assert.equal(id, DEFAULT_HARNESS);
 });
 
-test("the default harness shows only when no host CLI or repository command replaces it", () => {
-  const unset = { max_candidates_per_iter: 3, ralph: true };
+test("the default harness shows only when no repository command replaces it", () => {
   const command = ["bash", "propose.sh"];
-  assert.equal(showsDefaultHarness(unset, null), true);
-  assert.equal(showsDefaultHarness(unset, []), true);
+  assert.equal(showsDefaultHarness(null), true);
+  assert.equal(showsDefaultHarness([]), true);
   // A repository command hides the default label under every engine. The
   // backend accepts the command only for AutoResearch today.
-  assert.equal(showsDefaultHarness(unset, command), false);
-  assert.equal(showsDefaultHarness({ ...unset, host_cli: "codex" }, null), false);
+  assert.equal(showsDefaultHarness(command), false);
 });
 
 test("every harness has a label in the base and English catalogs", () => {
@@ -138,28 +136,18 @@ test("a harness change drops only an effort the new harness refuses", () => {
   });
 });
 
-test("only a native engine's harness without a host CLI limits the effort", () => {
+test("only a native engine's harness limits the effort", () => {
   const v2 = { harness: "opencode_v2" as const };
   assert.equal(effortHarness(v2, true), "opencode_v2");
-  assert.equal(effortHarness({ ...v2, host_cli: "codex" }, true), null);
-  assert.equal(effortHarness({ ...v2, host_cli: null }, true), "opencode_v2");
   assert.equal(effortHarness(v2, false), null);
 });
 
-test("leaving a host CLI or returning to a native engine trims a refused effort", () => {
+test("returning to a native engine trims a refused effort", () => {
   const max = { name: "m", extra: { reasoning_effort: "max" } };
-  const fit = (
-    proposer: { harness: "opencode_v2"; host_cli?: "codex" | null },
-    native: boolean,
-  ) => {
+  const fit = (proposer: { harness: "opencode_v2" }, native: boolean) => {
     const harness = effortHarness(proposer, native);
     return harness ? keepHarnessEffort(max, harness) : max;
   };
-  assert.equal(fit({ harness: "opencode_v2", host_cli: "codex" }, true), max);
-  assert.deepEqual(fit({ harness: "opencode_v2", host_cli: null }, true), {
-    name: "m",
-    extra: undefined,
-  });
   assert.equal(fit({ harness: "opencode_v2" }, false), max);
   assert.deepEqual(fit({ harness: "opencode_v2" }, true), { name: "m", extra: undefined });
 });

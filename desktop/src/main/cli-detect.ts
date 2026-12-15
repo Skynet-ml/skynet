@@ -3,30 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { buildChildEnv } from "./shell-env";
 
-export type CliId = "codex" | "claude";
-export const CLI_IDS: readonly CliId[] = ["claude", "codex"];
-
-/**
- * Version floors. These duplicate `backend/core/local/cli_catalog.MIN_VERSIONS`
- * (SKY-111); a change there must change this table too.
- */
-export const MIN_VERSIONS: Record<CliId, string> = {
-  claude: "2.1.226",
-  codex: "0.160.0",
-};
-
-/** When set, every binary (container, docker and the CLIs) is looked up only in this directory. */
+/** When set, every binary (container and docker) is looked up only in this directory. */
 export const FAKE_CLI_DIR_ENV = "SKYNET_DESKTOP_FAKE_CLI_DIR";
 
 const PROBE_TIMEOUT_MS = 15_000;
-
-export interface CliStatus {
-  id: CliId;
-  path: string | null;
-  version: string | null;
-  minVersion: string;
-  versionOk: boolean;
-}
 
 /** Docker is optional now: the app uses it only for the one-time copy of the old database. */
 export interface DockerStatus {
@@ -51,28 +31,7 @@ const defaultRunner: Runner = (file, args, env) =>
     );
   });
 
-/** Extract the first `major.minor.patch` from a `--version` output. */
-export function parseVersion(text: string): string | null {
-  const match = /(\d+)\.(\d+)\.(\d+)/.exec(text);
-  return match ? `${match[1]}.${match[2]}.${match[3]}` : null;
-}
-
-/** Compare two `major.minor.patch` strings numerically. */
-export function compareVersions(a: string, b: string): number {
-  const pa = a.split(".").map((n) => Number.parseInt(n, 10) || 0);
-  const pb = b.split(".").map((n) => Number.parseInt(n, 10) || 0);
-  for (let i = 0; i < 3; i++) {
-    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
-    if (diff !== 0) return diff < 0 ? -1 : 1;
-  }
-  return 0;
-}
-
-export function meetsFloor(version: string | null, floor: string): boolean {
-  return version !== null && compareVersions(version, floor) >= 0;
-}
-
-/** The directories searched for docker and the CLIs. */
+/** The directories searched for docker. */
 export function searchDirs(loginPath: string, env: NodeJS.ProcessEnv = process.env): string[] {
   const fake = env[FAKE_CLI_DIR_ENV];
   if (fake) return [fake];
@@ -109,26 +68,6 @@ export function containerBin(bundled: string, env: NodeJS.ProcessEnv = process.e
 export function childPath(loginPath: string, env: NodeJS.ProcessEnv = process.env): string {
   const fake = env[FAKE_CLI_DIR_ENV];
   return fake ? `${fake}:${loginPath}` : loginPath;
-}
-
-/** Probe one CLI: location and version against its floor. */
-export async function probeCli(
-  id: CliId,
-  dirs: string[],
-  env: Record<string, string>,
-  run: Runner = defaultRunner,
-): Promise<CliStatus> {
-  const base = { id, minVersion: MIN_VERSIONS[id] };
-  const bin = findExecutable(id, dirs);
-  if (!bin) return { ...base, path: null, version: null, versionOk: false };
-  const res = await run(bin, ["--version"], buildChildEnv(env));
-  const version = parseVersion(`${res.stdout}\n${res.stderr}`);
-  const versionOk = meetsFloor(version, MIN_VERSIONS[id]);
-  return { ...base, path: bin, version, versionOk };
-}
-
-export async function probeClis(dirs: string[], env: Record<string, string>, run: Runner = defaultRunner): Promise<CliStatus[]> {
-  return Promise.all(CLI_IDS.map((id) => probeCli(id, dirs, env, run)));
 }
 
 /** Find docker and check that its daemon answers. */

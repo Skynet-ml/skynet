@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,14 +16,10 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from ...billing.openrouter_prices import TokenPrices
-from ...billing.pricing import RUN_PRICES_DIRNAME, load_run_prices
 from ...billing.service import GRANT_CENTS, grant_cents
 from ...config import settings
-from ...local.cli_catalog import CLI_MODELS
-from ...local.cli_probe import clear_probe_cache
 from ...local.picked_folders import PICKED_FOLDERS_FILE
-from ...models.blackbox import HOST_CLI_AUTO_KEY, BlackboxProposer
+from ...models.blackbox import BlackboxProposer
 from ...registry.core import ServiceRegistry
 from ...storage.models import (
     AgentEnginePreferenceModel,
@@ -33,9 +28,7 @@ from ...storage.models import (
     UserIdentityModel,
     UserModel,
 )
-from ...worker import repo_staging
 from .. import agent_engine
-from ..agent_engine import fill_proposer_host_cli
 from ..app import create_app
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -46,31 +39,13 @@ from ..routers import wizard_preflight
 from ..routers.accounts import create_accounts_router
 from ..routers.local_runtime import create_local_runtime_router
 from .conftest import bypass_auth
-from .test_agent_engine import _status
-from .test_protected_submissions import _Harness, _payload
-from .test_protected_submissions import harness as _harness_fixture
+from .test_protected_submissions import _payload
 from .test_submissions_router import (
     _billing_engine,
     _FakeJobStore,
     _verified_byok_row,
     make_client,
 )
-
-harness = _harness_fixture
-_SONNET_PRICES = TokenPrices(prompt=3e-6, completion=15e-6)
-
-
-@pytest.fixture(autouse=True)
-def _listed_prices(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give every model a list price, since the tests run offline and a capped run needs one.
-
-    Args:
-        monkeypatch: Pytest fixture.
-    """
-    monkeypatch.setattr(
-        _sub_mod, "list_token_prices", lambda model_ids, *, retry: dict.fromkeys(model_ids, _SONNET_PRICES)
-    )
-
 
 _SECRET = "test-internal-secret"
 _REAL_ENSURE_API_BUDGET = _sub_mod._ensure_api_budget
@@ -112,16 +87,14 @@ def local_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     """Build a client for the account and local-status routers.
 
     Args:
-        monkeypatch: Pytest fixture used to set the shared secret and CLI paths.
+        monkeypatch: Pytest fixture used to set the shared secret and the Docker path.
 
     Returns:
         A ``TestClient`` over in-memory SQLite. Local mode stays off until a
         test turns it on.
     """
     monkeypatch.setattr(settings, "backend_auth_secret", SecretStr(_SECRET))
-    for name in ("codex_bin", "claude_bin", "docker_bin"):
-        monkeypatch.setattr(settings, name, "/nonexistent/skynet-test-binary")
-    clear_probe_cache()
+    monkeypatch.setattr(settings, "docker_bin", "/nonexistent/skynet-test-binary")
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     UserModel.__table__.create(engine)
     UserIdentityModel.__table__.create(engine)
@@ -213,7 +186,7 @@ def test_local_session_rejects_a_wrong_secret(local_client: TestClient, monkeypa
     assert missing.status_code == 403
 
 
-def test_local_status_reports_docker_and_clis(local_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_local_status_reports_docker(local_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     """In local mode the status route reports each dependency.
 
     Args:
@@ -228,8 +201,7 @@ def test_local_status_reports_docker_and_clis(local_client: TestClient, monkeypa
     assert body["docker"]["available"] is False
     assert "Docker CLI not found" in body["docker"]["error"]
     assert body["sandbox_image"] is None
-    assert [cli["id"] for cli in body["clis"]] == ["codex", "claude", "antigravity"]
-    assert all(cli["path"] is None for cli in body["clis"])
+    assert "clis" not in body
 
 
 def test_app_hides_local_routes_from_openapi() -> None:
@@ -326,8 +298,6 @@ def _local_submit_client(
     client = make_client(store, monkeypatch=monkeypatch)
     monkeypatch.setattr(_sub_mod.settings, "local_mode", local_mode)
     monkeypatch.setattr(_sub_mod, "_ensure_api_budget", _REAL_ENSURE_API_BUDGET)
-    # No CLI is ready unless a test says so, so the host's own CLIs never fill the proposer.
-    monkeypatch.setattr(agent_engine, "probe_clis", lambda _settings: [])
     monkeypatch.setattr(
         _sub_mod,
         "run_preflight",
@@ -448,40 +418,6 @@ def test_subscription_run_is_refused(monkeypatch: pytest.MonkeyPatch, local_mode
     assert store.created_ids() == []
 
 
-def test_host_cli_proposer_is_refused_outside_local_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A host-CLI proposer on a managed run is still a local-only run.
-
-    Args:
-        monkeypatch: Pytest fixture used to keep local mode off.
-    """
-    client, store = _local_submit_client(monkeypatch, local_mode=False)
-
-    resp = client.post("/blackbox/run", json=_run_payload(proposer={"host_cli": "codex"}))
-
-    assert resp.status_code == 422
-    assert resp.json()["code"] == "models.subscription_local_only"
-    assert store.created_ids() == []
-
-
-def test_droid_is_not_a_host_cli_option(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Droid cannot run isolated, so the submit schema refuses it as a host proposer.
-
-    Args:
-        monkeypatch: Pytest fixture used to set local mode.
-    """
-    client, store = _local_submit_client(monkeypatch, local_mode=True)
-
-    resp = client.post("/blackbox/run", json=_run_payload(**_LOCAL_RUN, proposer={"host_cli": "droid"}))
-
-    assert resp.status_code == 422, resp.text
-    [issue] = [issue for issue in resp.json()["detail"] if issue["loc"][-1] == "host_cli"]
-    assert issue["loc"] == ["body", "proposer", "host_cli"]
-    assert "Droid is no longer supported" in issue["msg"]
-    assert store.created_ids() == []
-    schema = client.get("/openapi.json").json()["components"]["schemas"]["BlackboxProposer"]
-    assert schema["properties"]["host_cli"]["anyOf"][0]["enum"] == ["codex", "claude", "antigravity"]
-
-
 @pytest.mark.parametrize("field", ["execution_runtime", "proposer_runtime"])
 def test_docker_runtime_is_refused_outside_local_mode(monkeypatch: pytest.MonkeyPatch, field: str) -> None:
     """A hosted deployment runs only Vercel sandboxes, so a Docker run gets 422.
@@ -600,25 +536,6 @@ def test_execution_check_refuses_a_subscription_model(monkeypatch: pytest.Monkey
     assert response.status_code == 422
 
 
-def test_hosted_execution_checks_local_mode_before_byok_admission(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the local-only refusal ahead of BYOK admission for a full request."""
-    monkeypatch.setattr(settings, "local_mode", False)
-    monkeypatch.setattr(wizard_preflight, "enforce_submission_rate", lambda *_: None)
-    app = FastAPI()
-    app.include_router(wizard_preflight.create_wizard_preflight_router(job_store=object()))
-    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser("alice", "user", ())
-    scorer = {**_payload()["scorer"], "model": {"name": "bare-model", "token_source": "byok"}}
-    with TestClient(app) as client:
-        response = client.post(
-            "/wizard/preflight",
-            json=_execution_request(**_LOCAL_RUN, proposer={"host_cli": "codex"}, scorer=scorer).model_dump(
-                mode="json"
-            ),
-        )
-    assert response.status_code == 422
-    assert response.json()["detail"] == DomainError("models.subscription_local_only").detail
-
-
 def test_local_execution_check_refuses_a_managed_model(monkeypatch: pytest.MonkeyPatch) -> None:
     """Local mode refuses a managed check, as it refuses the managed run.
 
@@ -628,7 +545,7 @@ def test_local_execution_check_refuses_a_managed_model(monkeypatch: pytest.Monke
     monkeypatch.setattr(settings, "local_mode", True)
 
     with pytest.raises(DomainError) as refused:
-        _canonical_execution_payload(_execution_request(), "alice", None)
+        _canonical_execution_payload(_execution_request(), "alice")
 
     assert refused.value.code == "models.managed_unavailable_local"
 
@@ -642,7 +559,6 @@ _VALID_SCORER = {"kind": "python", "metric_code": "def score(p):\n    return 1\n
     "payload",
     [
         {"token_source": "subscription"},
-        {"proposer": {"host_cli": "codex"}},
         {"task_model_config": {"name": "anthropic/claude-sonnet-4.6", "token_source": "subscription"}},
         {"execution_runtime": "docker"},
         {"proposer_runtime": "docker"},
@@ -678,37 +594,29 @@ def test_hosted_wizard_check_refuses_local_only_work(monkeypatch: pytest.MonkeyP
 
     assert response.status_code == 422
     runtime_fields = {"execution_runtime", "proposer_runtime"}
-    if runtime_fields & payload.keys():
-        code = "local.not_available"
-    elif "proposer" in payload:
-        code = "models.subscription_local_only"
-    else:
-        code = "submission.validation_failed"
+    code = "local.not_available" if runtime_fields & payload.keys() else "submission.validation_failed"
     assert response.json()["detail"] == DomainError(code).detail
 
 
 def test_local_wizard_check_passes_the_raw_gate(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Local mode lets a raw host-CLI input through the gate.
+    """Local mode lets a raw own-key input through the gate.
 
     Args:
         monkeypatch: Pytest fixture used to set local mode.
     """
     monkeypatch.setattr(settings, "local_mode", True)
 
-    enforce_raw_local_mode_sources({"token_source": "byok", "proposer": {"host_cli": "codex"}})
+    enforce_raw_local_mode_sources({"token_source": "byok", "proposer": {"harness": "codex"}})
 
 
-def _engine_setup(monkeypatch: pytest.MonkeyPatch, store: Any, *, ready: tuple[str, ...], stored: str | None) -> None:
-    """Make CLIs look ready and write an old engine row for the caller.
+def _engine_setup(store: Any, *, stored: str | None) -> None:
+    """Write an old engine row for the caller.
 
     Args:
-        monkeypatch: Pytest fixture used to replace the CLI probe.
         store: Job store whose database receives the row.
-        ready: The CLIs the probe reports as ready, in probe order.
         stored: The engine an old ``alice`` row names, or ``None`` for no row.
             The engine ignores these rows.
     """
-    monkeypatch.setattr(agent_engine, "probe_clis", lambda _settings: [_status(cli) for cli in ready])
     if stored is not None:
         with Session(store.engine) as session:
             session.add(AgentEnginePreferenceModel(username="alice", engine=stored))
@@ -729,48 +637,6 @@ def _stored_proposer(store: _FakeJobStore, resp: Any) -> dict[str, Any]:
     return store._jobs[resp.json()["optimization_id"]]["payload"]["proposer"]
 
 
-@pytest.mark.parametrize(
-    ("ready", "stored", "expected"),
-    [(("codex", "claude"), None, "codex"), (("claude",), None, "claude"), (("codex", "claude"), "claude", "codex")],
-)
-def test_local_proposer_follows_the_agent_engine(
-    monkeypatch: pytest.MonkeyPatch, ready: tuple[str, ...], stored: str | None, expected: str
-) -> None:
-    """A local run with no proposer CLI pick runs its proposer on the first ready CLI.
-
-    Args:
-        monkeypatch: Pytest fixture used to set local mode and the probe.
-        ready: The CLIs the probe reports as ready.
-        stored: The engine an old row names, if any; it must not apply.
-        expected: The proposer CLI the stored run must name.
-    """
-    client, store = _local_submit_client(monkeypatch, local_mode=True)
-    _engine_setup(monkeypatch, store, ready=ready, stored=stored)
-
-    resp = client.post("/blackbox/run", json=_run_payload(**_LOCAL_RUN))
-
-    assert _stored_proposer(store, resp)["host_cli"] == expected
-
-
-@pytest.mark.parametrize(("pick", "expected"), [("claude", "claude"), (None, None)])
-def test_explicit_proposer_pick_overrides_the_agent_engine(
-    monkeypatch: pytest.MonkeyPatch, pick: str | None, expected: str | None
-) -> None:
-    """A per-run pick, including an explicit sandbox proposer, wins over the engine.
-
-    Args:
-        monkeypatch: Pytest fixture used to set local mode and the probe.
-        pick: The run's explicit ``host_cli``.
-        expected: The proposer CLI the stored run must name.
-    """
-    client, store = _local_submit_client(monkeypatch, local_mode=True)
-    _engine_setup(monkeypatch, store, ready=("codex", "claude"), stored=None)
-
-    resp = client.post("/blackbox/run", json=_run_payload(**_LOCAL_RUN, proposer={"host_cli": pick}))
-
-    assert _stored_proposer(store, resp)["host_cli"] == expected
-
-
 def _save_openrouter_key(monkeypatch: pytest.MonkeyPatch, store: Any, status: str | None) -> None:
     """Save an OpenRouter key for ``alice`` with the given status.
 
@@ -788,66 +654,50 @@ def _save_openrouter_key(monkeypatch: pytest.MonkeyPatch, store: Any, status: st
         session.commit()
 
 
-def test_local_proposer_ignores_a_stored_openrouter_engine(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An old OpenRouter engine row runs the proposer on the first ready CLI.
-
-    Args:
-        monkeypatch: Pytest fixture used to set local mode and the probe.
-    """
-    client, store = _local_submit_client(monkeypatch, local_mode=True)
-    _engine_setup(monkeypatch, store, ready=("codex", "claude"), stored="openrouter")
-
-    resp = client.post("/blackbox/run", json=_run_payload(**_LOCAL_RUN))
-
-    assert _stored_proposer(store, resp)["host_cli"] == "codex"
-
-
 @pytest.mark.parametrize("key", [None, "unverified", "verified"])
 def test_local_agent_turn_with_no_model_stays_empty(monkeypatch: pytest.MonkeyPatch, key: str | None) -> None:
-    """A ready CLI never fills an empty agent pick; the router runs it on a verified key or refuses it (SKY-1208).
+    """An old engine row never fills an empty agent pick; the router runs it on a verified key or refuses it (SKY-1208).
 
     Args:
-        monkeypatch: Pytest fixture used to set local mode and the probe.
+        monkeypatch: Pytest fixture used to set local mode.
         key: The status of the caller's saved OpenRouter key, or ``None`` for no key.
     """
     _client, store = _local_submit_client(monkeypatch, local_mode=True, key=key)
-    _engine_setup(monkeypatch, store, ready=("codex", "claude"), stored="openrouter")
+    _engine_setup(store, stored="openrouter")
 
     assert agent_engine.engine_agent_model(store, "alice", None) is None
 
 
 @pytest.mark.parametrize(
-    ("ready", "stored", "proposer"),
+    ("stored", "proposer"),
     [
-        ((), "openrouter", {}),
-        ((), None, {}),
-        (("codex",), None, {"harness": "custom", "run_command": "my-agent --model {model}"}),
+        ("openrouter", {}),
+        (None, {}),
+        (None, {"harness": "custom", "run_command": "my-agent --model {model}"}),
     ],
 )
-def test_local_proposer_stays_in_the_sandbox_without_an_engine_cli(
+def test_local_proposer_gets_no_cli_from_the_agent_engine(
     monkeypatch: pytest.MonkeyPatch,
-    ready: tuple[str, ...],
     stored: str | None,
     proposer: dict[str, Any],
 ) -> None:
-    """No ready CLI, also with a saved key, or a custom harness leaves ``host_cli`` unset.
+    """An old engine row or a custom harness adds no field to the stored proposer (SKY-1219).
 
     Args:
-        monkeypatch: Pytest fixture used to set local mode and the probe.
-        ready: The CLIs the probe reports as ready.
+        monkeypatch: Pytest fixture used to set local mode.
         stored: The engine an old row names, if any; it must not apply.
         proposer: The run's proposer settings.
     """
     client, store = _local_submit_client(monkeypatch, local_mode=True)
-    _engine_setup(monkeypatch, store, ready=ready, stored=stored)
+    _engine_setup(store, stored=stored)
 
     resp = client.post("/blackbox/run", json=_run_payload(**_LOCAL_RUN, proposer=proposer))
 
-    assert _stored_proposer(store, resp)["host_cli"] is None
+    assert set(_stored_proposer(store, resp)) <= set(BlackboxProposer.model_fields)
 
 
 def test_hosted_proposer_ignores_the_agent_engine(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Hosted mode never probes a CLI for a proposer.
+    """Hosted mode stores only proposer fields.
 
     Args:
         monkeypatch: Pytest fixture used to keep local mode off.
@@ -856,548 +706,9 @@ def test_hosted_proposer_ignores_the_agent_engine(monkeypatch: pytest.MonkeyPatc
     client = make_client(store, monkeypatch=monkeypatch)
     monkeypatch.setattr(settings, "local_mode", False)
 
-    def _no_probe(_settings: Any) -> list[Any]:
-        """Fail the test if hosted mode probes a CLI."""
-        raise AssertionError("hosted mode probed a CLI")
-
-    monkeypatch.setattr(agent_engine, "probe_clis", _no_probe)
-
     resp = client.post("/blackbox/run", json=_run_payload())
 
-    assert _stored_proposer(store, resp)["host_cli"] is None
-
-
-def test_local_execution_check_fills_the_proposer_cli(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The setup check fills the same proposer CLI as the run, so its fingerprint matches.
-
-    Args:
-        monkeypatch: Pytest fixture used to set local mode and the probe.
-    """
-    monkeypatch.setattr(settings, "local_mode", True)
-    store = SimpleNamespace(engine=_billing_engine())
-    _engine_setup(monkeypatch, store, ready=("claude", "codex"), stored=None)
-
-    payload = _canonical_execution_payload(_execution_request(**_LOCAL_RUN), "alice", store)
-
-    assert payload["proposer"]["host_cli"] == "claude"
-
-
-@pytest.mark.parametrize("cli", ["claude", "antigravity"])
-def test_blackbox_proposer_follows_the_agent_engine(monkeypatch: pytest.MonkeyPatch, cli: str) -> None:
-    """A black-box request's top-level proposer follows the engine too, Antigravity included (SKY-1145).
-
-    Args:
-        monkeypatch: Pytest fixture used to set local mode and the probe.
-        cli: The only ready CLI, so the engine.
-    """
-    monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(agent_engine, "probe_clis", lambda _settings: [_status(cli)])
-    request = SimpleNamespace(proposer=BlackboxProposer())
-
-    fill_proposer_host_cli(None, "alice", request)
-
-    assert request.proposer.host_cli == cli
-
-
-def test_a_filled_in_proposer_cli_is_not_the_runs_own_proposer(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The stored request marks a filled-in CLI, so a repository's ``[proposer] entry`` still applies (SKY-753).
-
-    Args:
-        monkeypatch: Pytest fixture used to set local mode and the probe.
-    """
-    monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(agent_engine, "probe_clis", lambda _settings: [_status("claude")])
-    request = SimpleNamespace(proposer=BlackboxProposer())
-
-    fill_proposer_host_cli(None, "alice", request)
-    stored = request.proposer.model_dump(mode="json")
-    again = BlackboxProposer.model_validate(stored)
-
-    assert stored["host_cli"] == "claude"
-    assert stored[HOST_CLI_AUTO_KEY] is True
-    assert again.host_cli == "claude"
-    assert again.model_dump(mode="json") == stored
-    assert not repo_staging._names_proposer({"proposer": stored})
-    assert repo_staging._names_proposer({"proposer": BlackboxProposer(host_cli="claude").model_dump(mode="json")})
-
-
-@pytest.mark.parametrize("route", ["/wizard/preflight", "/wizard/preflight/stream"])
-def test_local_wizard_check_evidence_starts_a_run_on_the_engine_cli(
-    harness: _Harness, monkeypatch: pytest.MonkeyPatch, route: str
-) -> None:
-    """The wizard check fills the proposer CLI like the run, so its evidence starts the run.
-
-    Args:
-        harness: Real setup, wallet, and job services.
-        monkeypatch: Pytest fixture used to set local mode and the probe.
-        route: The plain or streamed wizard check route.
-    """
-    monkeypatch.setattr(settings, "local_mode", True)
-    _save_openrouter_key(monkeypatch, harness.store, "verified")
-    monkeypatch.setattr(agent_engine, "probe_clis", lambda _settings: [_status("claude")])
-    budget = harness.budgets.create(harness.username, 20, idempotency_key="engine")
-    payload = {
-        **_run_payload(**_LOCAL_RUN),
-        "execution_budget_id": budget.id,
-        "execution_budget_revision": budget.revision,
-    }
-
-    response = harness.client.post(
-        route,
-        json={
-            "scope": "execution",
-            "workflow": "anything",
-            "payload": payload,
-            "execution_budget_id": budget.id,
-            "execution_budget_revision": budget.revision,
-        },
-    )
-    assert response.status_code == 200, response.text
-    frames = [
-        json.loads(line.removeprefix("data: ")) for line in response.text.splitlines() if line.startswith("data: ")
-    ]
-    checked = frames[-1] if route.endswith("/stream") else response.json()
-    assert checked["status"] == "succeeded", checked
-    assert harness.calls[0]["payload"]["proposer"]["host_cli"] == "claude"
-
-    submitted = harness.client.post(
-        "/blackbox/run",
-        json={
-            **payload,
-            "execution_budget_revision": checked["budget"]["revision"],
-            "preflight_id": checked["id"],
-            "preflight_fingerprint": checked["fingerprint"],
-        },
-    )
-
-    assert submitted.status_code == 201, submitted.text
-    job = harness.store.get_job(submitted.json()["optimization_id"], include_payload=True)
-    assert job["payload"]["proposer"]["host_cli"] == "claude"
-
-
-def test_local_wizard_check_evidence_survives_a_cli_readiness_change(
-    harness: _Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A submit that sends the CLI its check resolved keeps that check current.
-
-    The wizard reuses a passed check. If the engine CLI it resolved stops being
-    ready before submit, the server must not resolve another CLI and refuse
-    the evidence as a budget conflict on every retry.
-
-    Args:
-        harness: Real setup, wallet, and job services.
-        monkeypatch: Pytest fixture used to set local mode and the probe.
-    """
-    monkeypatch.setattr(settings, "local_mode", True)
-    _save_openrouter_key(monkeypatch, harness.store, "verified")
-    monkeypatch.setattr(agent_engine, "probe_clis", lambda _settings: [_status("codex"), _status("claude")])
-    budget = harness.budgets.create(harness.username, 20, idempotency_key="engine-change")
-    payload = {
-        **_run_payload(**_LOCAL_RUN),
-        "execution_budget_id": budget.id,
-        "execution_budget_revision": budget.revision,
-    }
-    response = harness.client.post(
-        "/wizard/preflight",
-        json={
-            "scope": "execution",
-            "workflow": "anything",
-            "payload": payload,
-            "execution_budget_id": budget.id,
-            "execution_budget_revision": budget.revision,
-        },
-    )
-    assert response.status_code == 200, response.text
-    checked = response.json()
-    assert checked["status"] == "succeeded", checked
-    monkeypatch.setattr(agent_engine, "probe_clis", lambda _settings: [_status("claude")])
-    # The mark keeps the CLI filled in, so a repository's [proposer] entry applies as in the check (SKY-753).
-    proposer = {**payload.get("proposer", {}), "host_cli": checked.get("proposer_host_cli"), HOST_CLI_AUTO_KEY: True}
-
-    submitted = harness.client.post(
-        "/blackbox/run",
-        json={
-            **payload,
-            "proposer": proposer,
-            "execution_budget_revision": checked["budget"]["revision"],
-            "preflight_id": checked["id"],
-            "preflight_fingerprint": checked["fingerprint"],
-        },
-    )
-
-    assert submitted.status_code == 201, submitted.text
-    job = harness.store.get_job(submitted.json()["optimization_id"], include_payload=True)
-    assert job["payload"]["proposer"]["host_cli"] == "codex"
-    assert job["payload"]["proposer"][HOST_CLI_AUTO_KEY] is True
-
-
-def test_a_check_on_a_filled_in_cli_is_not_evidence_for_the_same_cli_picked(
-    harness: _Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A picked CLI replaces ``[proposer] entry`` and a filled-in one does not, so the check must run again (SKY-753).
-
-    Args:
-        harness: Real setup, wallet, and job services.
-        monkeypatch: Pytest fixture used to set local mode and the probe.
-    """
-    monkeypatch.setattr(settings, "local_mode", True)
-    _save_openrouter_key(monkeypatch, harness.store, "verified")
-    monkeypatch.setattr(agent_engine, "probe_clis", lambda _settings: [_status("claude")])
-    budget = harness.budgets.create(harness.username, 20, idempotency_key="picked")
-    payload = {
-        **_run_payload(**_LOCAL_RUN),
-        "execution_budget_id": budget.id,
-        "execution_budget_revision": budget.revision,
-    }
-    response = harness.client.post(
-        "/wizard/preflight",
-        json={
-            "scope": "execution",
-            "workflow": "anything",
-            "payload": payload,
-            "execution_budget_id": budget.id,
-            "execution_budget_revision": budget.revision,
-        },
-    )
-    assert response.status_code == 200, response.text
-    checked = response.json()
-    assert checked["status"] == "succeeded", checked
-
-    submitted = harness.client.post(
-        "/blackbox/run",
-        json={
-            **payload,
-            "proposer": {**payload.get("proposer", {}), "host_cli": checked["proposer_host_cli"]},
-            "execution_budget_revision": checked["budget"]["revision"],
-            "preflight_id": checked["id"],
-            "preflight_fingerprint": checked["fingerprint"],
-        },
-    )
-
-    assert submitted.status_code == 409, submitted.text
-
-
-@pytest.mark.parametrize(
-    "named",
-    [{"harness": "codex"}, {"run_command": "python propose.py"}, {"install_command": "pip install proposer"}],
-    ids=["harness", "run_command", "install_command"],
-)
-def test_a_check_cli_sent_back_without_its_mark_stays_current_when_the_run_names_its_proposer(
-    harness: _Harness, monkeypatch: pytest.MonkeyPatch, named: dict[str, str]
-) -> None:
-    """A named harness or command never uses ``[proposer] entry``, so the mark cannot make the check stale (SKY-753).
-
-    Args:
-        harness: Real setup, wallet, and job services.
-        monkeypatch: Pytest fixture used to set local mode and the probe.
-        named: The proposer field that the request names.
-    """
-    monkeypatch.setattr(settings, "local_mode", True)
-    _save_openrouter_key(monkeypatch, harness.store, "verified")
-    monkeypatch.setattr(agent_engine, "probe_clis", lambda _settings: [_status("claude")])
-    budget = harness.budgets.create(harness.username, 20, idempotency_key="named")
-    payload = {
-        **_run_payload(**_LOCAL_RUN),
-        "proposer": named,
-        "execution_budget_id": budget.id,
-        "execution_budget_revision": budget.revision,
-    }
-    response = harness.client.post(
-        "/wizard/preflight",
-        json={
-            "scope": "execution",
-            "workflow": "anything",
-            "payload": payload,
-            "execution_budget_id": budget.id,
-            "execution_budget_revision": budget.revision,
-        },
-    )
-    assert response.status_code == 200, response.text
-    checked = response.json()
-    assert checked["status"] == "succeeded", checked
-
-    submitted = harness.client.post(
-        "/blackbox/run",
-        json={
-            **payload,
-            "proposer": {**named, "host_cli": checked["proposer_host_cli"]},
-            "execution_budget_revision": checked["budget"]["revision"],
-            "preflight_id": checked["id"],
-            "preflight_fingerprint": checked["fingerprint"],
-        },
-    )
-
-    assert submitted.status_code == 201, submitted.text
-    job = harness.store.get_job(submitted.json()["optimization_id"], include_payload=True)
-    assert job["payload"]["proposer"]["host_cli"] == "claude"
-
-
-def test_the_openapi_schema_documents_the_filled_in_cli_mark() -> None:
-    """A client can learn about ``host_cli_auto`` from openapi.json (SKY-753)."""
-    with (
-        patch("core.api.app.get_job_store"),
-        patch("core.api.app.get_worker"),
-    ):
-        application = create_app(registry=ServiceRegistry())
-    schemas = application.openapi()["components"]["schemas"]
-    proposer = schemas.get("BlackboxProposer") or schemas["BlackboxProposer-Input"]
-    field = proposer["properties"][HOST_CLI_AUTO_KEY]
-
-    assert field["type"] == "boolean"
-    assert "proposer_host_cli" in field["description"]
-
-
-@pytest.mark.parametrize("route", ["/wizard/preflight", "/wizard/preflight/stream"])
-def test_local_wizard_check_without_a_cli_survives_a_new_engine_cli(
-    harness: _Harness, monkeypatch: pytest.MonkeyPatch, route: str
-) -> None:
-    """A check that ran with no proposer CLI sends that null back to the submit.
-
-    The routes drop null fields. Without the key, the wizard leaves host_cli
-    unset, the submit picks the CLI that became ready after the check, and
-    every retry gets a budget conflict.
-
-    Args:
-        harness: Real setup, wallet, and job services.
-        monkeypatch: Pytest fixture used to set local mode and the probe.
-        route: The plain or streamed wizard check route.
-    """
-    monkeypatch.setattr(settings, "local_mode", True)
-    _save_openrouter_key(monkeypatch, harness.store, "verified")
-    monkeypatch.setattr(agent_engine, "probe_clis", lambda _settings: [])
-    budget = harness.budgets.create(harness.username, 20, idempotency_key="no-cli")
-    payload = {
-        **_run_payload(**_LOCAL_RUN),
-        "execution_budget_id": budget.id,
-        "execution_budget_revision": budget.revision,
-    }
-
-    response = harness.client.post(
-        route,
-        json={
-            "scope": "execution",
-            "workflow": "anything",
-            "payload": payload,
-            "execution_budget_id": budget.id,
-            "execution_budget_revision": budget.revision,
-        },
-    )
-    assert response.status_code == 200, response.text
-    frames = [
-        json.loads(line.removeprefix("data: ")) for line in response.text.splitlines() if line.startswith("data: ")
-    ]
-    checked = frames[-1] if route.endswith("/stream") else response.json()
-    assert checked["status"] == "succeeded", checked
-    assert checked["proposer_host_cli"] is None
-    assert "pending_reason" not in checked
-    monkeypatch.setattr(agent_engine, "probe_clis", lambda _settings: [_status("codex")])
-    proposer = {**payload.get("proposer", {}), "host_cli": checked["proposer_host_cli"]}
-
-    submitted = harness.client.post(
-        "/blackbox/run",
-        json={
-            **payload,
-            "proposer": proposer,
-            "execution_budget_revision": checked["budget"]["revision"],
-            "preflight_id": checked["id"],
-            "preflight_fingerprint": checked["fingerprint"],
-        },
-    )
-
-    assert submitted.status_code == 201, submitted.text
-    job = harness.store.get_job(submitted.json()["optimization_id"], include_payload=True)
-    assert job["payload"]["proposer"].get("host_cli") is None
-
-
-def _priced(monkeypatch: pytest.MonkeyPatch, prices: TokenPrices | None) -> list[tuple[tuple[str, ...], bool]]:
-    """Make the submit's list-price lookup return fixed prices.
-
-    Args:
-        monkeypatch: Pytest fixture.
-        prices: The prices of every model, or ``None`` for an unpriced model.
-
-    Returns:
-        Each lookup the submit made: its model ids and whether it retried.
-    """
-    looked_up: list[tuple[tuple[str, ...], bool]] = []
-
-    def _lookup(model_ids: Iterable[str], *, retry: bool) -> dict[str, TokenPrices]:
-        """Record the lookup and return the fixed prices.
-
-        Args:
-            model_ids: The model ids the submit priced.
-            retry: Whether the submit asked for a retried download.
-
-        Returns:
-            ``prices`` for every model, or no prices.
-        """
-        model_ids = tuple(model_ids)
-        looked_up.append((model_ids, retry))
-        return {} if prices is None else dict.fromkeys(model_ids, prices)
-
-    monkeypatch.setattr(_sub_mod, "list_token_prices", _lookup)
-    return looked_up
-
-
-def test_capped_local_run_with_an_unpriced_model_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    """A limit needs a list price to stop at, so an unpriced model gets 422 and no job (SKY-1144).
-
-    Args:
-        monkeypatch: Pytest fixture used to set local mode and the price lookup.
-        tmp_path: The local state directory.
-    """
-    client, store = _local_submit_client(monkeypatch, local_mode=True)
-    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
-    _priced(monkeypatch, None)
-    host_slug = next(iter(CLI_MODELS["codex"]))
-
-    resp = client.post(
-        "/blackbox/run", json=_run_payload(**_LOCAL_RUN, proposer={"host_cli": "codex"}, max_cost_cents=500)
-    )
-
-    assert resp.status_code == 422, resp.text
-    body = resp.json()
-    assert body["code"] == "budget.model_price_unknown"
-    assert body["params"] == {"model": host_slug}
-    assert store.created_ids() == []
-    assert not (tmp_path / RUN_PRICES_DIRNAME).exists()
-
-
-def test_uncapped_local_run_with_an_unpriced_model_is_accepted(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    """With no limit there is nothing to stop at, so an unpriced model never refuses the run.
-
-    Args:
-        monkeypatch: Pytest fixture used to set local mode and the price lookup.
-        tmp_path: The local state directory.
-    """
-    client, store = _local_submit_client(monkeypatch, local_mode=True)
-    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
-    looked_up = _priced(monkeypatch, None)
-
-    resp = client.post(
-        "/blackbox/run", json=_run_payload(**_LOCAL_RUN, proposer={"host_cli": "codex"}, max_cost_cents=None)
-    )
-
-    assert resp.status_code == 201, resp.text
-    with Session(store.engine) as session:
-        budget = session.scalars(select(ExecutionBudgetModel)).one()
-    assert budget.uncapped is True
-    assert not (tmp_path / RUN_PRICES_DIRNAME).exists()
-    # Nothing refuses an uncapped run, so its submit waits on no listing retry.
-    assert [retry for _, retry in looked_up] == [False]
-
-
-def test_capped_local_run_snapshots_and_checks_the_host_proposer_model(
-    monkeypatch: pytest.MonkeyPatch, tmp_path
-) -> None:
-    """Host turns bill the slug their CLI runs, so submit prices it and refuses it when unknown (SKY-1144).
-
-    Codex does not run the Claude reflection model, so its host turns bill the Codex default. Before the
-    fix, submit priced only the reflection model and the run failed on its first host turn.
-
-    Args:
-        monkeypatch: Pytest fixture used to set local mode and the price lookup.
-        tmp_path: The local state directory.
-    """
-    client, store = _local_submit_client(monkeypatch, local_mode=True)
-    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
-    looked_up = _priced(monkeypatch, _SONNET_PRICES)
-    host_slug = next(iter(CLI_MODELS["codex"]))
-    body = _run_payload(**_LOCAL_RUN, proposer={"host_cli": "codex"}, max_cost_cents=500)
-
-    resp = client.post("/blackbox/run", json=body)
-
-    assert resp.status_code == 201, resp.text
-    with Session(store.engine) as session:  # ty: ignore[missing-attribute]
-        budget = session.scalars(select(ExecutionBudgetModel)).one()
-    assert looked_up == [((host_slug,), True)]
-    assert set(load_run_prices(str(tmp_path), str(budget.id))) == {host_slug}
-
-    def _host_unpriced(model_ids: Iterable[str], *, retry: bool) -> dict[str, TokenPrices]:
-        """Price every model except the host turns' slug.
-
-        Args:
-            model_ids: The model ids the submit priced.
-            retry: Unused.
-
-        Returns:
-            Prices for every model but the host turns' slug.
-        """
-        del retry
-        return {model: _SONNET_PRICES for model in model_ids if model != host_slug}
-
-    monkeypatch.setattr(_sub_mod, "list_token_prices", _host_unpriced)
-
-    refused = client.post("/blackbox/run", json={**body, "max_cost_cents": 400})
-
-    assert refused.status_code == 422, refused.text
-    assert refused.json()["code"] == "budget.model_price_unknown"
-    assert refused.json()["params"] == {"model": host_slug}
-
-
-def test_capped_local_run_gets_a_capped_budget_and_a_price_snapshot(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    """A limit makes a capped budget of that size with no wallet check, and the run's prices are stored.
-
-    Args:
-        monkeypatch: Pytest fixture used to set local mode and the price lookup.
-        tmp_path: The local state directory.
-    """
-    client, store = _local_submit_client(monkeypatch, local_mode=True)
-    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
-    looked_up = _priced(monkeypatch, _SONNET_PRICES)
-    host_slug = next(iter(CLI_MODELS["codex"]))
-
-    resp = client.post(
-        "/blackbox/run", json=_run_payload(**_LOCAL_RUN, proposer={"host_cli": "codex"}, max_cost_cents=500)
-    )
-
-    assert resp.status_code == 201, resp.text
-    with Session(store.engine) as session:  # ty: ignore[missing-attribute]
-        budget = session.scalars(select(ExecutionBudgetModel)).one()
-        wallet = session.get(BillingCustomerModel, "alice")
-    assert budget.uncapped is False
-    assert budget.total_cents == 500
-    assert wallet is not None
-    assert wallet.balance_cents == 0
-    assert looked_up == [((host_slug,), True)]
-    assert load_run_prices(str(tmp_path), str(budget.id)) == {host_slug: _SONNET_PRICES}
-
-
-def test_price_snapshot_is_saved_before_the_job_exists(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    """A job can start as soon as it is created, so its meter must find the snapshot already saved.
-
-    Args:
-        monkeypatch: Pytest fixture used to set local mode, the price lookup and the job creation spy.
-        tmp_path: The local state directory.
-    """
-    client, _store = _local_submit_client(monkeypatch, local_mode=True)
-    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
-    _priced(monkeypatch, _SONNET_PRICES)
-    create_job = _sub_mod._create_submission_job
-    saved_at_create: list[dict[str, TokenPrices]] = []
-
-    def _spy(job_store, optimization_id: str, payload, key: str | None, verified: dict | None) -> None:
-        """Record the stored snapshot, then create the job.
-
-        Args:
-            job_store: The submit's job store.
-            optimization_id: The new run id.
-            payload: The run request.
-            key: The idempotency key.
-            verified: The setup evidence.
-        """
-        saved_at_create.append(load_run_prices(str(tmp_path), str(payload.execution_budget_id)))
-        create_job(job_store, optimization_id, payload, key, verified)
-
-    monkeypatch.setattr(_sub_mod, "_create_submission_job", _spy)
-    host_slug = next(iter(CLI_MODELS["codex"]))
-
-    resp = client.post(
-        "/blackbox/run", json=_run_payload(**_LOCAL_RUN, proposer={"host_cli": "codex"}, max_cost_cents=500)
-    )
-
-    assert resp.status_code == 201, resp.text
-    assert saved_at_create == [{host_slug: _SONNET_PRICES}]
+    assert set(_stored_proposer(store, resp)) <= set(BlackboxProposer.model_fields)
 
 
 def test_old_client_plan_shares_are_ignored(monkeypatch: pytest.MonkeyPatch) -> None:

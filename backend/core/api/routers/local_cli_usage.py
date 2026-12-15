@@ -60,7 +60,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         Returns:
             The document from :func:`local_cli_usage`, with a ``quota`` on each CLI.
         """
-        report = local_cli_usage(job_store.engine, settings, user.username)
+        report = local_cli_usage(job_store.engine, user.username)
         quotas = read_cli_quotas(settings)
         for entry in report["clis"]:
             entry["quota"] = quotas[entry["cli"]]
@@ -82,20 +82,19 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
 
     @router.post("/local/cli-usage/{cli}/login", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     def cli_login(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Start the CLI's own sign-in.
+        """Start the CLI's own sign-in in a helper VM.
 
-        In host mode, the host CLI opens the browser. In helper VM mode, the CLI
-        runs in a helper VM (``claude setup-token``, ``codex login --device-auth``
-        or ``agy login --no-browser``), nothing opens a browser on the host, and
-        the app must open the returned ``url``.
+        The CLI runs in a helper VM (``claude setup-token``, ``codex login
+        --device-auth`` or ``agy login --no-browser``), nothing opens a browser
+        on the host, and the app must open the returned ``url``. With no login
+        folder, the answer is ``error``.
 
         Args:
             cli: The CLI to sign in.
             user: The signed-in local user.
 
         Returns:
-            ``{status, url, seconds_left}`` from :func:`start_cli_login`, and
-            ``user_code`` in helper VM mode.
+            ``{status, url, user_code, seconds_left}`` from :func:`start_cli_login`.
         """
         del user
         return start_cli_login(cli, settings)
@@ -104,11 +103,11 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
     def cli_logout(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:
         """Sign the CLI out.
 
-        In host mode, the CLI's own sign-out command runs. In helper VM mode,
-        no command runs for Claude Code: the host deletes its token files, and
+        No command runs for Claude Code: the host deletes its token files, and
         the token stays valid at Anthropic until the user revokes it there.
         Codex and Antigravity run their sign-out in a helper VM, and a status
-        check in a separate helper VM decides the result.
+        check in a separate helper VM decides the result. With no login
+        folder, the answer is ``error``.
 
         Args:
             cli: The CLI to sign out.

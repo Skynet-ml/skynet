@@ -36,7 +36,7 @@ from pydantic import (
 )
 
 from ..config import settings
-from .common import ModelConfig, SplitFractions, SubscriptionCli, refuse_removed_cli
+from .common import ModelConfig, SplitFractions, SubscriptionCli
 from .results import LMActivity, ModelTokenUsage
 from .scorer_dependencies import ScorerDependencyLock
 
@@ -80,9 +80,6 @@ BLACKBOX_HARNESS_HERMES = "hermes"
 BLACKBOX_HARNESS_EVE = "eve"
 BLACKBOX_HARNESS_CODE_PUPPY = "code_puppy"
 BLACKBOX_HARNESS_CUSTOM = "custom"
-# Stored next to a ``host_cli`` that local mode filled in, not one the client
-# picked, so the stored request still lets ``[proposer] entry`` apply (SKY-753).
-HOST_CLI_AUTO_KEY = "host_cli_auto"
 BLACKBOX_HARNESSES = (
     BLACKBOX_HARNESS_PI,
     BLACKBOX_HARNESS_CODEX,
@@ -776,33 +773,36 @@ class BlackboxTarget(BaseModel):
 # Auto lanes built from it). Any harness
 # Skynet offers for agent targets can be the proposer; the engine knobs mirror
 # the upstream engine configs and are ignored by engines that lack them.
-# ``host_cli`` offers Codex, Claude Code and Antigravity (SKY-1145): Droid has no
-# flag that skips the user's own config, hooks and MCP servers, so it cannot run isolated.
+# A new request may name only these fields (SKY-1219): the removed Mac host-CLI
+# settings get a 422, and a stored run that still holds them loads without them.
 class BlackboxProposer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     # Pi is the default coding agent of the harness step (SKY-1090).
     harness: str = BLACKBOX_HARNESS_PI
     install_command: str | None = None
     run_command: str | None = None
     max_candidates_per_iter: int | None = Field(default=None, ge=1, le=8)
     ralph: bool = True
-    host_cli: Literal["codex", "claude", "antigravity"] | None = None
-    host_permission: Literal["workspace_only", "full_access"] = "workspace_only"
     # The CLI subscription whose login the proposer box mounts (SKY-1217). Each one needs its own harness, in
     # ``SUBSCRIPTION_HARNESSES``.
     subscription_cli: SubscriptionCli | None = None
-    # Input only: the serializer below writes the mark from ``model_fields_set``.
-    host_cli_auto: bool = Field(
-        default=False,
-        exclude=True,
-        description=(
-            "Local mode only. True says that host_cli is the CLI that the server filled in, for example the "
-            "proposer_host_cli of a wizard check, not one the client picked. A filled-in CLI lets the repository's "
-            "[proposer] entry apply, and a picked CLI replaces it. Send it back with that CLI so a check on a "
-            "request that names no harness, run_command or install_command stays current."
-        ),
-    )
 
-    _refuse_removed_cli = field_validator("host_cli", mode="before")(refuse_removed_cli)
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_removed_stored_fields(cls, data: Any, info: ValidationInfo) -> Any:
+        """Drop the fields that a stored run holds but this model no longer has.
+
+        Args:
+            data: The raw proposer before field validation.
+            info: Validation info; its context marks a stored run's payload.
+
+        Returns:
+            For a stored payload, a copy with only the known fields; else the input unchanged.
+        """
+        if not isinstance(data, dict) or not (info.context or {}).get(STORED_PAYLOAD_KEY):
+            return data
+        return {key: value for key, value in data.items() if key in cls.model_fields}
 
     @model_validator(mode="before")
     @classmethod
@@ -830,23 +830,6 @@ class BlackboxProposer(BaseModel):
             return {**data, "subscription_cli": needed}
         return data
 
-    @model_validator(mode="wrap")
-    @classmethod
-    def _keep_host_cli_auto(cls, data: Any, handler: ModelWrapValidatorHandler[BlackboxProposer]) -> BlackboxProposer:
-        """Keep a filled-in ``host_cli`` out of the client's choices when a stored request is read again.
-
-        Args:
-            data: The raw proposer before field validation.
-            handler: The standard validation of the proposer fields.
-
-        Returns:
-            The validated proposer.
-        """
-        proposer = handler(data)
-        if proposer.host_cli_auto:
-            proposer.model_fields_set.discard("host_cli")
-        return proposer
-
     @model_validator(mode="after")
     def _ensure_launchable(self, info: ValidationInfo) -> BlackboxProposer:
         """Require a known harness and a run command for a custom one.
@@ -860,8 +843,7 @@ class BlackboxProposer(BaseModel):
         Raises:
             ValueError: When the harness is unknown or retired, Claude Code
                 runs outside the Mac app, a custom harness has no run command,
-                or the subscription CLI does not match the harness or comes
-                with a host CLI.
+                or the subscription CLI does not match the harness.
         """
         if self.harness in BLACKBOX_LOCAL_HARNESSES:
             _ensure_claude_code_is_local(info)
@@ -877,8 +859,6 @@ class BlackboxProposer(BaseModel):
         if self.subscription_cli is not None and SUBSCRIPTION_HARNESSES[self.subscription_cli] != self.harness:
             paired = SUBSCRIPTION_HARNESSES[self.subscription_cli]
             raise ValueError(f"The {self.subscription_cli} subscription_cli needs the {paired} harness.")
-        if self.subscription_cli is not None and self.host_cli is not None:
-            raise ValueError("A subscription proposer runs in a box, so it cannot also name a host_cli.")
         return self
 
     # No return annotation: with one, openapi.json would lose the model's own schema.
@@ -890,8 +870,6 @@ class BlackboxProposer(BaseModel):
         file, and the stored request still tells that apart from a chosen
         harness, also a chosen Pi, the default (SKY-753). Validating the dump
         gives the same default again.
-        A ``host_cli`` that local mode filled in gets :data:`HOST_CLI_AUTO_KEY`
-        for the same reason.
 
         Args:
             handler: Pydantic's default serializer.
@@ -902,8 +880,6 @@ class BlackboxProposer(BaseModel):
         data = handler(self)
         if "harness" not in self.model_fields_set and isinstance(data, dict):
             data.pop("harness", None)
-        if self.host_cli is not None and "host_cli" not in self.model_fields_set and isinstance(data, dict):
-            data[HOST_CLI_AUTO_KEY] = True
         return data
 
 

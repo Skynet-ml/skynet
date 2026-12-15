@@ -204,8 +204,6 @@ def unsupported_proposer_settings(
             ("run_command", proposer.run_command and proposer.harness != BLACKBOX_HARNESS_CUSTOM),
             # A built-in harness installs itself, and the file's setup runs as ``[proposer] setup``.
             ("install_command", proposer.install_command),
-            # Local mode fills in a host CLI for a proposer with no pick; the step runs the harness in a box.
-            ("host_cli", proposer.host_cli and not proposer.host_cli_auto),
             # A harness that reads its config from its working directory would start every step with none.
             (
                 "harness",
@@ -240,7 +238,6 @@ def _refuse_tool_loop_settings(options: NativeOptions, engine: str, *, mcp_serve
         for name, value in (
             ("run_command", proposer.run_command),
             ("install_command", proposer.install_command),
-            ("host_cli", proposer.host_cli and not proposer.host_cli_auto),
             ("harness", proposer.harness != BlackboxProposer.model_fields["harness"].default),
             ("mcp", mcp_servers),
             ("reasoning_effort", options.reasoning_effort),

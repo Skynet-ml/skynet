@@ -1548,22 +1548,6 @@ def test_run_session_guards_the_agent_home_folder(tmp_path: Path) -> None:
     assert policy["home"] == str(agent_home)
 
 
-def test_run_session_reports_host_agent_refusals(tmp_path: Path) -> None:
-    """Take a host CLI turn's refusals from the shim's summary line, with no guard in the session.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-    line = json.dumps(
-        {"type": "host_agent.result", "text": "ok", "usage": {}, "refusals": [{"tool": "Read", "kind": "config"}]}
-    )
-    proposer = {**_PLAIN, "output_format": "host_agent", "run_command": f"printf '%s\\n' '{line}'"}
-    outcome = run_session(proposer, workspace=tmp_path / "work", prompt="go", model="m1", session_dir=tmp_path / "s")
-    assert outcome.returncode == 0
-    assert outcome.text == "ok"
-    assert outcome.refusals == [{"tool": "Read", "kind": "config"}]
-
-
 def test_run_session_without_hidden_paths_installs_no_guard(tmp_path: Path) -> None:
     """Leave sessions with no hidden list unchanged.
 

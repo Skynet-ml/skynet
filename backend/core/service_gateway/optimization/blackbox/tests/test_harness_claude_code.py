@@ -251,7 +251,7 @@ def test_run_keeps_the_login_folder_token(tmp_path: Path) -> None:
 def test_effort_check_says_the_harness_takes_no_effort_level() -> None:
     """Say that Claude Code takes no effort level, not an empty list of levels."""
     # ``model_construct`` skips the local-mode check, which this test does not cover.
-    proposer = BlackboxProposer.model_construct(harness=BLACKBOX_HARNESS_CLAUDE_CODE, host_cli=None)
+    proposer = BlackboxProposer.model_construct(harness=BLACKBOX_HARNESS_CLAUDE_CODE)
 
     with pytest.raises(ServiceError) as raised:
         _check_proposer_effort(proposer, "high")

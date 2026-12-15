@@ -44,15 +44,6 @@ from ..billing.budgets import BudgetService
 from ..billing.byok_bridge import managed_model_names, provider_slug_for_model
 from ..billing.byok_vault import account_byok_only, byok_provider_for_litellm
 from ..billing.data_policy import data_policy_for
-from ..billing.host_agent import (
-    attach_host_agent_token,
-    bind_host_agent,
-    check_host_agent,
-    failure_message,
-    host_agent_failure,
-    host_proposer,
-    host_reasoning_effort,
-)
 from ..billing.model_gateway import ModelGateway, SandboxControl
 from ..billing.protected_credentials import (
     ProtectedCredentialVault,
@@ -82,7 +73,6 @@ from ..models.blackbox import (
     BLACKBOX_LOCAL_HARNESSES,
     BLACKBOX_TARGET_REPO,
     CLAUDE_CODE_LOCAL_ONLY,
-    HOST_CLI_AUTO_KEY,
     STORED_PAYLOAD_CONTEXT,
     TARGET_RETIRED,
 )
@@ -1026,17 +1016,6 @@ class BackgroundWorker:
                 # against one, so the parent hands it the ledger's allowance.
                 if payload_dict.get("max_cost_cents") is None:
                     payload_dict["max_cost_cents"] = budget_gateway.cost_ceiling_cents()
-                host = host_proposer(payload_dict)
-                # Staging clears a host CLI that local mode filled in (SKY-753,
-                # SKY-978), so that CLI gets no check here.
-                proposer_settings = payload_dict.get("proposer")
-                staging_decides_host = is_repo_payload(payload_dict) and bool(
-                    isinstance(proposer_settings, dict) and proposer_settings.get(HOST_CLI_AUTO_KEY)
-                )
-                # The bind waits for the staged hidden paths, but a host proposer
-                # it would refuse must fail before setup and the scorer cost money.
-                if host is not None and not staging_decides_host:
-                    check_host_agent(settings, cli=host[0], permission=host[1])
                 if is_repo_payload(payload_dict):
                     with self._renewing_lease(worker_id):
                         # Staging empties the secret list, so read the gate's inputs first.
@@ -1049,8 +1028,6 @@ class BackgroundWorker:
                             engine=byok_engine,
                             require_constraints=True,
                         )
-                        # The bind below reads the staged settings, so a cleared host CLI binds no token.
-                        host = host_proposer(payload_dict)
                         self._record_repo_commit(optimization_id, payload_dict["target"]["repo"]["commit"])
                         # Before the setup model and the scorer box, so a refused run costs nothing.
                         gate_failures = check_repository(
@@ -1137,19 +1114,6 @@ class BackgroundWorker:
                         # which now holds what staging recorded.
                         if recorded is not None:
                             checkpoint_tracker["payload"] = dict(recorded)
-                if host is not None:
-                    # The CLI and permission come from the stored run settings,
-                    # never from the guest, and only this run's proposer gets the token.
-                    # After staging, which works out the hidden paths the CLI must refuse.
-                    host_token = bind_host_agent(
-                        budget_gateway,
-                        settings,
-                        cli=host[0],
-                        permission=host[1],
-                        reasoning_effort=host_reasoning_effort(payload_dict),
-                        hidden_paths=staged_repository.hidden_paths if staged_repository is not None else (),
-                    )
-                    attach_host_agent_token(payload_dict, host_token)
                 if has_exposed_execution_credentials(
                     payload_dict,
                     allow_parent_model_routes=True,
@@ -1288,11 +1252,6 @@ class BackgroundWorker:
                         execution_budget_snapshot, settlement_error = self._close_budget_gateway(
                             optimization_id, closing_gateway, execution_generation
                         )
-                    host_failure = host_agent_failure(closing_gateway)
-                    if host_failure is not None:
-                        # A capped host CLI stops every later turn, so the run
-                        # ends with the cap and its reset time, not a proposer error.
-                        raise OptimizerProcessError(failure_message(host_failure), "HostAgentRateLimited")
                     if settlement_error is not None and subprocess_error is None:
                         raise settlement_error
 

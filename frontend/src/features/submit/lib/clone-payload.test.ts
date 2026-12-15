@@ -14,10 +14,7 @@ registerHooks({
     return nextResolve(specifier, context);
   },
 });
-const { cloneToSlices } = await import("./clone-payload.ts");
-const { hostCliPatch, withSupportedHostCli } = await import(
-  "../../../shared/lib/cli-providers.ts"
-);
+const { cloneToSlices, withoutRemovedProposerFields } = await import("./clone-payload.ts");
 
 test("a metric model equal to reflection is not pinned when cloning", () => {
   const slices = cloneToSlices({
@@ -251,27 +248,21 @@ test("a clone drops a stored candidate count, which no engine reads and the wiza
   assert.equal("max_candidates_per_iter" in slices.optimizer.proposer, false);
 });
 
-test("a clone drops a host CLI the server filled in, with its mark, and keeps a picked one", () => {
-  const filled = { ...LEGACY_REPO_RUN.proposer, host_cli: "claude", host_cli_auto: true };
-  const slices = cloneToSlices({ ...LEGACY_REPO_RUN, proposer: filled });
-  assert.deepEqual(slices.optimizer.proposer, CLONED_PROPOSER);
-  const picked = { ...LEGACY_REPO_RUN.proposer, host_cli: "claude" };
-  assert.deepEqual(cloneToSlices({ ...LEGACY_REPO_RUN, proposer: picked }).optimizer.proposer, {
-    ...CLONED_PROPOSER,
+test("a clone or a draft drops the Mac host CLI fields, which the server now refuses", () => {
+  const old = {
+    ...LEGACY_REPO_RUN.proposer,
     host_cli: "claude",
+    host_cli_auto: true,
+    host_permission: "full_access",
+  };
+  assert.deepEqual(cloneToSlices({ ...LEGACY_REPO_RUN, proposer: old }).optimizer.proposer, CLONED_PROPOSER);
+  const { max_candidates_per_iter: candidates } = LEGACY_REPO_RUN.proposer;
+  assert.deepEqual(withoutRemovedProposerFields(old), {
+    ...CLONED_PROPOSER,
+    max_candidates_per_iter: candidates,
   });
-});
-
-test("a CLI picked on a clone goes out as a pick, without the server's filled-in mark", () => {
-  const filled = { ...LEGACY_REPO_RUN.proposer, host_cli: "codex", host_cli_auto: true };
-  const proposer = cloneToSlices({ ...LEGACY_REPO_RUN, proposer: filled }).optimizer.proposer;
-  assert.ok(proposer);
-  // The same merge as the proposer host CLI select in ModelsSection.
-  const sent = JSON.parse(
-    JSON.stringify(withSupportedHostCli({ ...proposer, ...hostCliPatch("claude", undefined) })),
-  );
-  assert.equal(sent.host_cli, "claude");
-  assert.equal("host_cli_auto" in sent, false);
+  const current = { harness: "pi", ralph: true };
+  assert.equal(withoutRemovedProposerFields(current), current);
 });
 
 test("a repository run clone keeps the setup draft's files", () => {

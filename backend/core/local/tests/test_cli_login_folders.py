@@ -23,7 +23,7 @@ from ...config import Settings
 from ...sandbox.environment import ExecResult
 from ...sandbox.errors import SandboxInfraError
 from ...sandbox.resources import HostMount
-from .. import cli_login, cli_login_folders
+from .. import cli_login, cli_login_folders, cli_quota
 
 TOKEN = "secret-token-value-that-must-never-leave"
 # Every held fake sign-in, released after each test so no worker thread outlives it.
@@ -304,7 +304,7 @@ def test_a_state_folder_the_mount_cannot_carry_is_an_error(tmp_path: Path, monke
 
 
 def test_sign_in_goes_to_the_login_folder_only_when_the_cli_is_installed_there(tmp_path: Path) -> None:
-    """The host CLI path stays until the setup step installs the CLI in its login folder."""
+    """Sign-in goes to the login folder only on Apple container VMs, after the setup step installs the CLI there."""
     settings = _settings(tmp_path)
     assert cli_login_folders.uses_login_folder("claude", settings) is False
     _install(settings)
@@ -927,3 +927,71 @@ def test_a_failed_cp_raises_an_os_error(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(cli_login_folders.subprocess, "run", fail)
     with pytest.raises(OSError, match="No space left on device"):
         cli_login_folders._copy_tree(source, tmp_path / "target")
+
+
+def test_read_with_login_gives_claude_its_token_only_as_env(tmp_path: Path) -> None:
+    """A usage read runs as root in a helper VM that reaches only the sign-in hosts, with the token in env only."""
+    settings = _settings(tmp_path)
+    _write_claude_token(_install(settings))
+    FakeEnvironment.script = lambda *_: ExecResult(exit_code=0, stdout="usage")
+    result = cli_login_folders.read_with_login("claude", settings, "claude usage", seconds=5, env={"EXTRA": "1"})
+    assert result is not None
+    assert result.stdout == "usage"
+    (vm,) = FakeEnvironment.instances
+    assert vm.spec.allowed_hosts == cli_login_folders.VENDORS["claude"].login_hosts
+    assert vm.stopped
+    ((command, options),) = vm.commands
+    assert command == "claude usage"
+    assert TOKEN not in command
+    assert options["env"] == {"EXTRA": "1", "CLAUDE_CODE_OAUTH_TOKEN": TOKEN}
+    assert options["sudo"] is True
+
+
+def test_read_with_login_skips_a_cli_outside_its_login_folder(tmp_path: Path) -> None:
+    """A CLI that is not installed in its login folder gets no read and no VM."""
+    settings = _settings(tmp_path)
+    assert cli_login_folders.read_with_login("codex", settings, "codex usage", seconds=5) is None
+    assert FakeEnvironment.instances == []
+
+
+def test_read_with_login_asks_for_a_new_claude_sign_in_without_a_token(tmp_path: Path) -> None:
+    """Claude Code with no token file raises, so the usage bar asks the user to sign in again."""
+    settings = _settings(tmp_path)
+    _install(settings)
+    with pytest.raises(cli_login_folders.LoginFolderError):
+        cli_login_folders.read_with_login("claude", settings, "claude usage", seconds=5)
+    assert FakeEnvironment.instances == []
+
+
+def test_read_with_login_gives_none_when_the_vm_does_not_start(tmp_path: Path) -> None:
+    """A helper VM that cannot start gives no result, not an error."""
+    settings = _settings(tmp_path)
+    _install(settings, "codex")
+    FakeEnvironment.fail_start = True
+    assert cli_login_folders.read_with_login("codex", settings, "codex usage", seconds=5) is None
+
+
+async def test_read_with_login_does_not_wait_for_a_held_lock(tmp_path: Path) -> None:
+    """While a sign-in holds the vendor lock, a usage read gives no result and starts no VM."""
+    settings = _settings(tmp_path)
+    _install(settings, "codex")
+    lock = cli_login_folders._lock("codex")
+    await lock.acquire()
+    try:
+        # A read that waits for the lock would hang; the time limit turns that into a failure.
+        read = cli_login_folders._read_with_login("codex", settings, "codex usage", 5, None)
+        assert await asyncio.wait_for(read, timeout=2) is None
+    finally:
+        lock.release()
+    assert FakeEnvironment.instances == []
+
+
+def test_a_login_change_tells_each_listener(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A sign-out calls each listener, and the usage bars clear their quota cache through one."""
+    assert cli_quota.clear_quota_cache in cli_login_folders.login_change_listeners
+    calls: list[str] = []
+    monkeypatch.setattr(cli_login_folders, "login_change_listeners", [lambda: calls.append("changed")])
+    settings = _settings(tmp_path)
+    _write_claude_token(_install(settings))
+    assert cli_login_folders.sign_out("claude", settings) == {"status": "signed_out"}
+    assert calls == ["changed"]

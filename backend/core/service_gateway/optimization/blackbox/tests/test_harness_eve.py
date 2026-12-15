@@ -415,7 +415,7 @@ console.log(JSON.stringify({
 """
 
 
-_BOX_TOKENS = ("CANDIDATE_TOKEN", "HOST_AGENT_TOKEN", "PACKAGE_RELAY_TOKEN", "TOOL_RELAY_TOKEN")
+_BOX_TOKENS = ("CANDIDATE_TOKEN", "PACKAGE_RELAY_TOKEN", "TOOL_RELAY_TOKEN")
 # The task key and the ShinkaEvolve route keys that a box can also hold.
 _BOX_KEYS = (
     "TASK_API_KEY",

@@ -45,14 +45,12 @@ const report: CliUsageReport = {
     {
       cli: "codex",
       last_used_at: null,
-      cap: null,
       windows: { "5h": zero, "7d": zero },
       quota: { status: "unavailable", windows: [] },
     },
     {
       cli: "claude",
       last_used_at: "2026-11-06T11:00:00+00:00",
-      cap: { reset_at: "2026-11-06T15:00:00+00:00", message: "limit" },
       windows: {
         "5h": { calls: 3, failed_calls: 1, runs: 2, input_tokens: 1234, output_tokens: 23 },
         "7d": { calls: 4, failed_calls: 1, runs: 2, input_tokens: 51234, output_tokens: 223 },
@@ -87,7 +85,6 @@ void describe("LocalCliUsageView", () => {
     assert.ok(html.indexOf("localUsage.window.5h") < html.indexOf("localUsage.window.7d"));
     assert.match(html, /localUsage\.used/);
     assert.match(html, /localUsage\.resets/);
-    assert.match(html, /localUsage\.capped/);
     assert.doesNotMatch(html, /localUsage\.(title|intro|skynet|billingNote|refresh)/);
     // The only buttons are the CLI toggle and the account info icon.
     assert.doesNotMatch(
@@ -143,7 +140,6 @@ void describe("LocalCliUsageView", () => {
           {
             cli,
             last_used_at: null,
-            cap: null,
             windows: { "5h": zero, "7d": zero },
             quota: { status, windows: [] },
           },
@@ -181,7 +177,6 @@ void describe("LocalCliUsageView", () => {
         {
           cli: "antigravity",
           last_used_at: null,
-          cap: null,
           windows: { "5h": zero, "7d": zero },
           quota: { status: "reconnect", windows: [] },
         },
@@ -250,7 +245,6 @@ void describe("LocalCliUsageView", () => {
     const agy: CliUsageReport["clis"][number] = {
       cli: "antigravity",
       last_used_at: null,
-      cap: null,
       windows: { "5h": zero, "7d": zero },
       quota: { status: "ok", windows: [] },
     };
@@ -682,7 +676,6 @@ void describe("Sign out", () => {
     const agy: CliUsageReport["clis"][number] = {
       cli: "antigravity",
       last_used_at: null,
-      cap: null,
       windows: { "5h": zero, "7d": zero },
       quota: { status: "ok", windows: [] },
     };
@@ -782,7 +775,6 @@ void describe("LocalCliUsagePanel sign-out", () => {
       ...report,
       clis: (["claude", "codex", "antigravity"] as const).map((item) => ({
         last_used_at: null,
-        cap: null,
         windows: { "5h": zero, "7d": zero },
         cli: item,
         quota: { status: "ok", windows: [] },

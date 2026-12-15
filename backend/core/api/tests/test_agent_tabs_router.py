@@ -58,7 +58,7 @@ _STORED_RUN: dict[str, Any] = {
     "scorer": {"metric_code": "def metric(): return 1", "model": {"name": "openai/gpt-4o"}, "timeout_seconds": 30},
     "strategy": {"mode": "single", "engine": "gepa"},
     "max_cost_cents": 500,
-    "proposer": {"host_cli": "codex", "host_cli_auto": True, "ralph": False, "max_tool_calls": 9},
+    "proposer": {"retired_setting": "codex", "ralph": False, "max_tool_calls": 9},
 }
 
 
@@ -384,7 +384,7 @@ def test_clone_slices_maps_a_stored_run() -> None:
     }
     assert optimizer["choice"] == "gepa"
     assert optimizer["maxCostCents"] == 500
-    # A host CLI the server picked is dropped with the knobs no run reads.
+    # A key the proposer model does not define is dropped with the knobs no run reads.
     assert optimizer["proposer"] == {"ralph": False}
     # The metric model equals the reflection model's name, so the code's use of it decides.
     assert slices["workspace"]["metricCode"] == "def metric(): return 1"

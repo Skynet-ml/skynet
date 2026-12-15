@@ -239,8 +239,7 @@ def status_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
         A ``TestClient`` over the local runtime router.
     """
     monkeypatch.setattr(global_settings, "local_mode", True)
-    for name in ("codex_bin", "claude_bin", "docker_bin"):
-        monkeypatch.setattr(global_settings, name, "/nonexistent/skynet-test-binary")
+    monkeypatch.setattr(global_settings, "docker_bin", "/nonexistent/skynet-test-binary")
     app = FastAPI()
     app.include_router(create_local_runtime_router())
     bypass_auth(app)

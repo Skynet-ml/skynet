@@ -297,50 +297,6 @@ def parse_opencode_output(stdout: str) -> tuple[str | None, Usage]:
     return text, usage
 
 
-def parse_host_agent_output(stdout: str) -> tuple[str | None, Usage]:
-    """Read the summary line the host-agent shim prints after a host CLI turn.
-
-    Args:
-        stdout: Captured shim output.
-
-    Returns:
-        The CLI's final text (``None`` when absent) and its reported usage.
-    """
-    text: str | None = None
-    usage: Usage = {}
-    for event in _json_lines(stdout):
-        if event.get("type") != "host_agent.result":
-            continue
-        text = str(event.get("text") or "").strip() or None
-        used = event.get("usage") or {}
-        usage = _add_usage(usage, _usage(used.get("input_tokens"), used.get("output_tokens")))
-    return text, usage
-
-
-def parse_host_agent_refusals(stdout: str) -> list[dict[str, str]]:
-    """Read the hidden-path refusals the host-agent shim reports for a host CLI turn.
-
-    The parent runs the host CLI, so its refusals reach the session only
-    through the shim's summary line, not through the session's guard log.
-
-    Args:
-        stdout: Captured shim output.
-
-    Returns:
-        One ``{"tool", "kind"}`` entry per refusal.
-    """
-    refusals: list[dict[str, str]] = []
-    for event in _json_lines(stdout):
-        if event.get("type") != "host_agent.result" or not isinstance(event.get("refusals"), list):
-            continue
-        refusals.extend(
-            {"tool": entry["tool"], "kind": entry["kind"]}
-            for entry in event["refusals"]
-            if isinstance(entry, dict) and isinstance(entry.get("tool"), str) and isinstance(entry.get("kind"), str)
-        )
-    return refusals
-
-
 # Codex items that are the agent acting rather than talking or thinking; each
 # is announced on ``item.started`` and settled on ``item.completed``.
 _CODEX_TOOL_ITEMS = frozenset({"command_execution", "file_change", "mcp_tool_call", "web_search"})
@@ -379,7 +335,6 @@ PARSERS = {
     "pi": parse_pi_output,
     "codex": parse_codex_output,
     "opencode": parse_opencode_output,
-    "host_agent": parse_host_agent_output,
 }
 
 
@@ -2543,8 +2498,6 @@ def run_session(
         output_format = proposer.get("output_format", "plain")
         text, usage = parse_output(output_format, stdout)
         refusals = read_refusals(session_dir) if hashes else []
-        if output_format == "host_agent":
-            refusals += parse_host_agent_refusals(stdout)
         return SessionOutcome(
             text=text,
             stdout=stdout,

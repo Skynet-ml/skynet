@@ -41,15 +41,15 @@ export function harnessPickerValue(proposer: BlackboxProposer): BlackboxHarness 
 export const HARNESS_DEFAULT_PICK = "default";
 
 /**
- * The proposer after a harness pick. The default item drops `harness` and
- * `host_cli`, so the repository's `[proposer] entry` applies again (SKY-753).
+ * The proposer after a harness pick. The default item drops `harness`, so the
+ * repository's `[proposer] entry` applies again (SKY-753).
  */
 export function pickHarness(
   proposer: BlackboxProposer,
   value: BlackboxHarness | typeof HARNESS_DEFAULT_PICK,
 ): BlackboxProposer {
   if (value !== HARNESS_DEFAULT_PICK) return { ...proposer, harness: value };
-  const { harness: _harness, host_cli: _hostCli, ...rest } = proposer;
+  const { harness: _harness, ...rest } = proposer;
   return rest;
 }
 

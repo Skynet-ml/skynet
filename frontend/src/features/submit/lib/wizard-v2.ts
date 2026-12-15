@@ -786,8 +786,8 @@ export function deleteWorkspaceFile(
  *   choice: The run's optimizer choice.
  *
  * Returns:
- *   The command while the engine runs it and the user picked no built-in agent
- *   and no host CLI, else null: a picked agent replaces the file's command (SKY-753).
+ *   The command while the engine runs it and the user picked no built-in agent,
+ *   else null: a picked agent replaces the file's command (SKY-753).
  */
 export function fileProposerCommand(
   proposer: BlackboxProposer,
@@ -795,7 +795,7 @@ export function fileProposerCommand(
   choice: OptimizerChoice,
 ): readonly string[] | null {
   if (!FILE_PROPOSER_OPTIMIZERS.has(resolveOptimizer(choice))) return null;
-  if (proposer.harness || proposer.host_cli || !proposerCommand?.length) return null;
+  if (proposer.harness || !proposerCommand?.length) return null;
   return proposerCommand;
 }
 

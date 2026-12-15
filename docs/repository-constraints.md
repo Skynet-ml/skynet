@@ -1406,8 +1406,8 @@ catch the failure in the program, as above, and let the metric score it.
     registered harness runs only when its launch reads its config from
     `APP_HARNESS_DIR`. Another harness fails the setup check, and the
     message lists the harnesses that can run. Every engine refuses an
-    `install_command`, a `host_cli` in the run request, and a `run_command`
-    with a harness other than `custom`.
+    `install_command`, and a `run_command` with a harness other than
+    `custom`.
   - Every engine applies the reasoning effort.
   - In this version, the harness step loads no `[proposer] mcp` servers and
     gives the proposer no `[proposer] services`. So every engine refuses

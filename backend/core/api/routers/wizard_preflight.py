@@ -28,7 +28,7 @@ from ...models.blackbox import BLACKBOX_TARGET_REPO, ONE_DATASET, TARGET_RETIRED
 from ...models.common import ModelConfig
 from ...service_gateway.optimization.blackbox.preflight import SCORER_NOT_CHECKED
 from ...storage.preflights import setup_seed
-from ..agent_engine import fill_proposer_host_cli
+from ..agent_engine import check_subscription_clis
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..model_billing import enforce_local_mode_sources, enforce_raw_local_mode_sources, normalize_model_token_sources
@@ -241,8 +241,7 @@ def checked_preflight(
             typed = BlackboxRunRequest.model_validate(payload)
         except ValidationError as error:
             raise RequestValidationError(error.errors()) from error
-        # The dump below writes host_cli, so fill it first, as the submit route does.
-        fill_proposer_host_cli(job_store, user.username, typed)
+        check_subscription_clis(typed)
         requested_source = typed.token_source
         configs, _ = normalize_model_token_sources(typed)
         enforce_local_mode_sources(typed, requested_source, configs)

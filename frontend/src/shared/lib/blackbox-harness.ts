@@ -1,9 +1,9 @@
 import { msg } from "@/shared/lib/messages";
-import type { BlackboxHarness, BlackboxProposer, ModelConfig } from "@/shared/types/api";
+import type { BlackboxHarness, ModelConfig } from "@/shared/types/api";
 
 // The backend's BLACKBOX_HARNESSES in the same order, minus "custom": the
 // wizard only offers the built-in harnesses, though the API still accepts it.
-// It also leaves out "antigravity_cli": a subscription pick in the host CLI
+// It also leaves out "antigravity_cli": a subscription pick in the models
 // menu sets that harness (SKY-1217).
 export const BLACKBOX_HARNESSES: readonly BlackboxHarness[] = [
   "pi",
@@ -38,16 +38,13 @@ export const DEFAULT_HARNESS: BlackboxHarness = "pi";
 
 /**
  * Whether the picker's "no harness" choice means the default harness. The
- * default label hides when a host CLI is set or the repository has a
- * `[proposer] entry` command, under every engine. The backend accepts that
- * command for a single run of every engine that runs harness steps
- * (`runs_harness_step` in `loop_tools.py`) and refuses it for an Auto run.
+ * default label hides when the repository has a `[proposer] entry` command,
+ * under every engine. The backend accepts that command for a single run of
+ * every engine that runs harness steps (`runs_harness_step` in
+ * `loop_tools.py`) and refuses it for an Auto run.
  */
-export function showsDefaultHarness(
-  proposer: Pick<BlackboxProposer, "host_cli">,
-  proposerCommand: readonly string[] | null,
-): boolean {
-  return !proposer.host_cli && !proposerCommand?.length;
+export function showsDefaultHarness(proposerCommand: readonly string[] | null): boolean {
+  return !proposerCommand?.length;
 }
 
 // Each harness module's `supported_efforts` in the backend. A harness that is
@@ -83,14 +80,13 @@ export function harnessEfforts(harness: BlackboxHarness): readonly string[] | nu
 
 /**
  * The harness that limits the reflection model's effort: the proposer harness
- * when a native engine runs it, `null` for a host CLI (it takes every level)
- * or an engine without a native proposer.
+ * when a native engine runs it, `null` for an engine without a native proposer.
  */
 export function effortHarness(
-  proposer: { harness: BlackboxHarness; host_cli?: string | null },
+  proposer: { harness: BlackboxHarness },
   nativeProposer: boolean,
 ): BlackboxHarness | null {
-  return nativeProposer && !proposer.host_cli ? proposer.harness : null;
+  return nativeProposer ? proposer.harness : null;
 }
 
 /**
