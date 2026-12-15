@@ -546,6 +546,7 @@
   "connectors.mcp.status.disabled": "خاموش",
   "connectors.mcp.status.pending": "وصل نیست",
   "connectors.mcp.not_finished": "اتصال کامل نشد. برای تلاش دوباره روی اتصال کلیک کنید.",
+  "connectors.mcp.popup_blocked": "مرورگر زبانه ورود را مسدود کرد. پنجره‌های بازشو را برای این سایت مجاز کنید و دوباره تلاش کنید.",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
   "connectors.postgres.blurb": "وارد کردن هر جدول یا ویو از یک پایگاه‌داده PostgreSQL.",

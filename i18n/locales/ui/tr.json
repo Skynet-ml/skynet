@@ -546,6 +546,7 @@
   "connectors.mcp.status.disabled": "Kapalı",
   "connectors.mcp.status.pending": "Bağlı değil",
   "connectors.mcp.not_finished": "Bağlantı tamamlanmadı. Tekrar denemek için Bağla'ya tıklayın.",
+  "connectors.mcp.popup_blocked": "Tarayıcı oturum açma sekmesini engelledi. Bu site için açılır pencerelere izin verip tekrar deneyin.",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
   "connectors.postgres.blurb": "Bir PostgreSQL veritabanından herhangi bir tabloyu veya görünümü içe aktarın.",

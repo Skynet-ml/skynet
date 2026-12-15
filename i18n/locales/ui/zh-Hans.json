@@ -546,6 +546,7 @@
   "connectors.mcp.status.disabled": "已关闭",
   "connectors.mcp.status.pending": "未连接",
   "connectors.mcp.not_finished": "连接未完成。点击“连接”重试。",
+  "connectors.mcp.popup_blocked": "浏览器拦截了登录标签页。请允许此网站的弹出窗口，然后重试。",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
   "connectors.postgres.blurb": "从 PostgreSQL 数据库导入任意表或视图。",

@@ -546,6 +546,7 @@
   "connectors.mcp.status.disabled": "꺼짐",
   "connectors.mcp.status.pending": "연결 안 됨",
   "connectors.mcp.not_finished": "연결이 완료되지 않았습니다. 다시 시도하려면 연결을 클릭하세요.",
+  "connectors.mcp.popup_blocked": "브라우저가 로그인 탭을 차단했습니다. 이 사이트의 팝업을 허용한 후 다시 시도하세요.",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
   "connectors.postgres.blurb": "PostgreSQL 데이터베이스에서 테이블이나 뷰를 가져옵니다.",

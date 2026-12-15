@@ -546,6 +546,7 @@
   "connectors.mcp.status.disabled": "オフ",
   "connectors.mcp.status.pending": "未接続",
   "connectors.mcp.not_finished": "接続が完了していません。もう一度試すには「接続」をクリックしてください。",
+  "connectors.mcp.popup_blocked": "ブラウザーがサインインのタブをブロックしました。このサイトのポップアップを許可して、もう一度お試しください。",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
   "connectors.postgres.blurb": "PostgreSQL データベースの任意のテーブルやビューをインポートします。",

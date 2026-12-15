@@ -2997,6 +2997,7 @@
   "connectors.mcp.status.disabled": "כבוי",
   "connectors.mcp.status.pending": "לא מחובר",
   "connectors.mcp.not_finished": "החיבור לא הושלם. לחצו על חיבור כדי לנסות שוב.",
+  "connectors.mcp.popup_blocked": "הדפדפן חסם את לשונית ההתחברות. אפשרו חלונות קופצים לאתר זה ונסו שוב.",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
   "connectors.field.username": "שם משתמש",

@@ -43,8 +43,10 @@ import { McpToolApprovals } from "./McpToolApprovals";
 const TOAST_OPTIONS = { position: "top-center" } as const;
 
 // The web callback opens in a new tab, which has no React state from this one.
-// The failed redirect carries no connection id, so that tab reads it here.
+// That tab removes this key when the sign-in ends; the first tab then reloads its list.
 const PENDING_KEY = "skynet.mcp.pending";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // The Mac app focuses the window before it sends the callback event. A focus
 // with no event in this time means the user closed the browser sign-in.
@@ -57,20 +59,18 @@ type McpCallback = McpDesktopCallback;
 
 const notifyConnectorsChanged = () => window.dispatchEvent(new Event(CONNECTORS_CHANGED_EVENT));
 
-/** The connection whose web sign-in runs now, from any tab. */
-function readPending(): string | null {
+/** Remember the connection whose web sign-in runs now. */
+function writePending(id: string) {
   try {
-    return window.localStorage.getItem(PENDING_KEY);
-  } catch {
-    return null;
-  }
+    window.localStorage.setItem(PENDING_KEY, id);
+  } catch {}
 }
 
-/** Remember or forget the connection whose web sign-in runs now. */
-function writePending(id: string | null) {
+/** Forget the pending web sign-in, but only when it is this connection's. */
+function forgetPending(id: string) {
   try {
-    if (id) window.localStorage.setItem(PENDING_KEY, id);
-    else window.localStorage.removeItem(PENDING_KEY);
+    if (window.localStorage.getItem(PENDING_KEY) === id)
+      window.localStorage.removeItem(PENDING_KEY);
   } catch {}
 }
 
@@ -113,7 +113,8 @@ function takeWebCallback(): McpCallback | null {
   const status = url.searchParams.get("mcp");
   if (status === null) return null;
   const handle = new URLSearchParams(url.hash.slice(1)).get("handle");
-  const connection = url.searchParams.get("connection");
+  const rawConnection = url.searchParams.get("connection");
+  const connection = rawConnection !== null && UUID_RE.test(rawConnection) ? rawConnection : null;
   const error = url.searchParams.get("error");
   url.searchParams.delete("mcp");
   url.searchParams.delete("connection");
@@ -436,15 +437,18 @@ export function McpConnectionsList() {
     // The presets are fixed; `available` below hides the ones that are already added.
   }, []);
 
-  // Show a finished or failed sign-in on its row.
+  // Show a finished or failed sign-in on its row. A failure with no connection
+  // id changes no row: with two sign-ins open, a guess could pick the wrong one.
   const showResult = React.useCallback(
     (result: McpDesktopResult) => {
-      const id = result.ok
-        ? result.connection.id
-        : (result.connection ?? pendingRef.current ?? readPending());
-      setPending(null);
-      setNotFinished(false);
-      writePending(null);
+      const id = result.ok ? result.connection.id : result.connection;
+      if (id) {
+        if (pendingRef.current === id) {
+          setPending(null);
+          setNotFinished(false);
+        }
+        forgetPending(id);
+      }
       if (result.ok) {
         const connection = result.connection;
         replace(connection.id, connection);
@@ -456,8 +460,6 @@ export function McpConnectionsList() {
         notifyConnectorsChanged();
         return;
       }
-      if (id && result.error)
-        setCallbackErrors((prev) => ({ ...prev, [id]: result.error as string }));
       const fallback = msg("connectors.toast.failed");
       toast.error(
         result.cause !== undefined
@@ -465,6 +467,8 @@ export function McpConnectionsList() {
           : (knownErrorCodeMessage(result.error ?? "") ?? fallback),
         TOAST_OPTIONS,
       );
+      if (!id) return;
+      if (result.error) setCallbackErrors((prev) => ({ ...prev, [id]: result.error as string }));
       refetch();
     },
     [replace, refetch],
@@ -511,10 +515,23 @@ export function McpConnectionsList() {
         return;
       }
       // The sign-in came back and its finish runs now: it is no longer "not finished".
-      setPending(null);
-      setNotFinished(false);
+      if (pendingRef.current === message.finishing) {
+        setPending(null);
+        setNotFinished(false);
+      }
     });
   }, [local, showResult]);
+
+  // Web: the sign-in can end in its tab after this tab got focus back. That
+  // tab removes the pending key, and this tab loads the result.
+  React.useEffect(() => {
+    if (local) return;
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === PENDING_KEY && event.newValue === null) refetch();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [local, refetch]);
 
   // Back from the browser with a sign-in still open.
   React.useEffect(() => {
@@ -547,6 +564,11 @@ export function McpConnectionsList() {
     if (!local) forgetOAuthReturn();
     // A tab opened in the click keeps the popup blocker away; the URL comes after the request.
     const tab = local ? null : window.open("", "_blank");
+    if (!local && !tab) {
+      toast.error(msg("connectors.mcp.popup_blocked"), TOAST_OPTIONS);
+      setStarting(null);
+      return;
+    }
     try {
       const { connection, authorize_url } = await start();
       replace(connection.id, connection);

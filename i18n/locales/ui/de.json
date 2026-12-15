@@ -546,6 +546,7 @@
   "connectors.mcp.status.disabled": "Aus",
   "connectors.mcp.status.pending": "Nicht verbunden",
   "connectors.mcp.not_finished": "Verbindung nicht abgeschlossen. Klicke auf Verbinden, um es erneut zu versuchen.",
+  "connectors.mcp.popup_blocked": "Der Browser hat den Anmelde-Tab blockiert. Erlaube Pop-ups für diese Website und versuche es erneut.",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
   "connectors.postgres.blurb": "Beliebige Tabellen oder Ansichten aus einer PostgreSQL-Datenbank importieren",

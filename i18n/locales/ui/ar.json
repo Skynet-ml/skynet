@@ -546,6 +546,7 @@
   "connectors.mcp.status.disabled": "متوقف",
   "connectors.mcp.status.pending": "غير متصل",
   "connectors.mcp.not_finished": "لم يكتمل الاتصال. انقر على ربط للمحاولة مرة أخرى.",
+  "connectors.mcp.popup_blocked": "حظر المتصفح علامة تبويب تسجيل الدخول. اسمح بالنوافذ المنبثقة لهذا الموقع وحاول مرة أخرى.",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
   "connectors.postgres.blurb": "استيراد أي جدول أو عرض من قاعدة بيانات PostgreSQL",

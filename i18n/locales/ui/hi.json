@@ -546,6 +546,7 @@
   "connectors.mcp.status.disabled": "बंद",
   "connectors.mcp.status.pending": "कनेक्ट नहीं",
   "connectors.mcp.not_finished": "कनेक्शन पूरा नहीं हुआ। फिर से कोशिश करने के लिए कनेक्ट करें पर क्लिक करें।",
+  "connectors.mcp.popup_blocked": "ब्राउज़र ने साइन-इन टैब को ब्लॉक कर दिया। इस साइट के लिए पॉप-अप की अनुमति दें और फिर से कोशिश करें।",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
   "connectors.postgres.blurb": "PostgreSQL डेटाबेस से कोई भी टेबल या व्यू इंपोर्ट करें.",

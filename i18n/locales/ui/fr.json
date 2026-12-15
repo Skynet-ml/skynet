@@ -546,6 +546,7 @@
   "connectors.mcp.status.disabled": "Désactivé",
   "connectors.mcp.status.pending": "Non connecté",
   "connectors.mcp.not_finished": "Connexion non terminée. Cliquez sur Connecter pour réessayer.",
+  "connectors.mcp.popup_blocked": "Le navigateur a bloqué l’onglet de connexion. Autorisez les fenêtres pop-up pour ce site et réessayez.",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
   "connectors.postgres.blurb": "Importez n'importe quelle table ou vue depuis une base de données PostgreSQL.",

@@ -546,6 +546,7 @@
   "connectors.mcp.status.disabled": "已關閉",
   "connectors.mcp.status.pending": "未連接",
   "connectors.mcp.not_finished": "連接未完成。撳「連接」再試一次。",
+  "connectors.mcp.popup_blocked": "瀏覽器封鎖咗登入分頁。請允許呢個網站嘅彈出視窗，再試一次。",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "例如：https://mcp.example.com/mcp",
   "connectors.postgres.blurb": "從 PostgreSQL 資料庫入面匯入任何表或者檢視表",

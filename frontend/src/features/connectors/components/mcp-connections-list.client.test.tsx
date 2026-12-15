@@ -73,6 +73,7 @@ const testWindow = dom.window as unknown as TestWindow;
 testWindow.__APP_MESSAGES__ = buildActiveCatalog("en");
 
 const LINEAR_ID = "11111111-1111-4111-8111-111111111111";
+const GITHUB_ID = "22222222-2222-4222-8222-222222222222";
 const SENTRY_ID = "22222222-2222-4222-8222-222222222222";
 
 function connection(over: Partial<McpConnection> = {}): McpConnection {
@@ -132,7 +133,10 @@ interface Opened {
   returnPath: string | null;
 }
 let opened: Opened[] = [];
+// True when the browser blocks the new tab, so window.open gives null.
+let blockPopup = false;
 dom.window.open = ((...args: unknown[]) => {
+  if (blockPopup) return null;
   const tab = {
     opener: dom.window as unknown,
     location: { href: String(args[0] ?? "") },
@@ -161,6 +165,14 @@ for (const level of ["log", "info", "warn", "error", "debug"] as const) {
   };
 }
 
+// The error toasts, by text; no toast container is mounted.
+let toastErrors: string[] = [];
+const { toast } = await import("react-toastify");
+toast.error = ((content: unknown) => {
+  toastErrors.push(String(content));
+  return "";
+}) as typeof toast.error;
+
 const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { McpConnectionsList } = await import("./McpConnectionsList");
@@ -179,6 +191,8 @@ afterEach(() => {
   document.body.innerHTML = "";
   calls = [];
   opened = [];
+  blockPopup = false;
+  toastErrors = [];
   extra = () => undefined;
   presets = [];
   delete testWindow.__APP_ENV__;
@@ -555,10 +569,10 @@ void test("web callback: the handle is read from the fragment, cleared, and sent
   assert.match(row(LINEAR_ID).textContent ?? "", /Connected/);
 });
 
-void test("web callback: a decline shows the error on the pending row, which stays not connected", async () => {
+void test("web callback: a decline shows the error on its row, which stays not connected", async () => {
   dom.window.localStorage.setItem("skynet.mcp.pending", LINEAR_ID);
   dom.reconfigure({
-    url: "https://example.test/?settings=connectors&mcp=failed&error=mcp_connection.declined",
+    url: `https://example.test/?settings=connectors&mcp=failed&error=mcp_connection.declined&connection=${LINEAR_ID}`,
   });
   connections = [connection({ status: "pending" })];
   await mount();
@@ -567,6 +581,68 @@ void test("web callback: a decline shows the error on the pending row, which sta
   assert.equal(dom.window.localStorage.getItem("skynet.mcp.pending"), null);
   assert.match(row(LINEAR_ID).textContent ?? "", /The sign-in did not complete\./);
   assert.match(row(LINEAR_ID).textContent ?? "", /Not connected/);
+});
+
+void test("web callback: a failure with no connection id shows only a toast", async () => {
+  dom.window.localStorage.setItem("skynet.mcp.pending", LINEAR_ID);
+  dom.reconfigure({
+    url: "https://example.test/?settings=connectors&mcp=failed&error=mcp_connection.declined",
+  });
+  connections = [connection({ status: "pending" })];
+  await mount();
+  assert.equal(dom.window.location.href, "https://example.test/?settings=connectors");
+  assert.deepEqual(toastErrors, ["The sign-in did not complete."]);
+  assert.doesNotMatch(row(LINEAR_ID).textContent ?? "", /The sign-in did not complete\./);
+  assert.equal(dom.window.localStorage.getItem("skynet.mcp.pending"), LINEAR_ID);
+  assert.equal(calls.filter((c) => c.method === "GET" && c.path === "/mcp/connections").length, 1);
+});
+
+void test("web: a sign-in that ends in its tab after this tab got focus loads the result", async () => {
+  connections = [connection({ status: "pending" })];
+  extra = (call) =>
+    call.method === "POST" && call.path.endsWith("/reconnect")
+      ? {
+          body: {
+            connection: connection({ status: "pending" }),
+            authorize_url: "https://linear.app/auth",
+          },
+        }
+      : undefined;
+  await mount();
+  await click(byLabel("Reconnect Linear"));
+  assert.equal(dom.window.localStorage.getItem("skynet.mcp.pending"), LINEAR_ID);
+  await React.act(async () => {
+    dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
+  });
+  await React.act(flush);
+  assert.match(row(LINEAR_ID).textContent ?? "", /Not connected/);
+  // The callback tab finishes and removes the key.
+  connections = [connection()];
+  dom.window.localStorage.removeItem("skynet.mcp.pending");
+  await React.act(async () => {
+    dom.window.dispatchEvent(
+      new dom.window.StorageEvent("storage", { key: "skynet.mcp.pending", newValue: null }),
+    );
+  });
+  await React.act(flush);
+  assert.doesNotMatch(row(LINEAR_ID).textContent ?? "", /Not connected/);
+  assert.match(row(LINEAR_ID).textContent ?? "", /Connected/);
+});
+
+void test("web: a blocked sign-in tab shows an error and starts nothing", async () => {
+  connections = [];
+  presets = [
+    { name: "linear", title: "Linear", url: "https://mcp.linear.app/mcp", connected: false },
+  ];
+  blockPopup = true;
+  await mount();
+  await click(byLabel("Connect Linear"));
+  assert.deepEqual(toastErrors, [
+    "The browser blocked the sign-in tab. Allow pop-ups for this site and try again.",
+  ]);
+  assert.equal(calls.filter((c) => c.method === "POST").length, 0);
+  assert.equal(dom.window.localStorage.getItem("skynet.mcp.pending"), null);
+  assert.ok(byLabel("Connect Linear"));
 });
 
 let macFailures = 0;
@@ -662,7 +738,7 @@ void test("mac: a failed event refreshes the list and shows the error on the row
   const before = calls.filter((c) => c.method === "GET" && c.path === "/mcp/connections").length;
   await send({
     status: "failed",
-    connection: null,
+    connection: LINEAR_ID,
     handle: null,
     error: "mcp_connection.declined",
   });
@@ -675,7 +751,7 @@ void test("mac: a failed event refreshes the list and shows the error on the row
   assert.equal(macFailures, 1);
 });
 
-void test("mac: a sign-in finishes after Settings closes, and a failure shows when it opens", async () => {
+void test("mac: a sign-in finishes after Settings closes, and a failure shows on its row when it opens", async () => {
   const send = fakeMac();
   connections = [connection({ status: "pending" })];
   extra = (call) => {
@@ -692,14 +768,76 @@ void test("mac: a sign-in finishes after Settings closes, and a failure shows wh
 
   await send({
     status: "failed",
-    connection: LINEAR_ID,
+    connection: GITHUB_ID,
     handle: null,
     error: "mcp_connection.declined",
   });
   assert.equal(macFailures, 1, "a failure opens Settings → Connectors");
-  connections = [connection({ status: "pending" })];
+  connections = [
+    connection({ status: "pending" }),
+    connection({ id: GITHUB_ID, name: "github", title: "GitHub", status: "pending" }),
+  ];
   await mount();
+  assert.match(row(GITHUB_ID).textContent ?? "", /The sign-in did not complete\./);
+  assert.doesNotMatch(row(LINEAR_ID).textContent ?? "", /The sign-in did not complete\./);
+});
+
+void test("mac: two sign-ins open, a decline of one shows on its row and the other stays pending", async () => {
+  const send = fakeMac();
+  connections = [
+    connection({ status: "pending" }),
+    connection({ id: GITHUB_ID, name: "github", title: "GitHub", status: "pending" }),
+  ];
+  extra = (call) => {
+    if (call.method !== "POST" || !call.path.endsWith("/reconnect")) return undefined;
+    const id = call.path.split("/")[3];
+    const started = connections.find((c) => c.id === id);
+    return { body: { connection: started, authorize_url: "https://example.test/auth" } };
+  };
+  await mount();
+  await click(byLabel("Reconnect Linear"));
+  await click(byLabel("Reconnect GitHub"));
+  await send({
+    status: "failed",
+    connection: LINEAR_ID,
+    handle: null,
+    error: "mcp_connection.declined",
+  });
   assert.match(row(LINEAR_ID).textContent ?? "", /The sign-in did not complete\./);
+  assert.doesNotMatch(row(GITHUB_ID).textContent ?? "", /The sign-in did not complete\./);
+  // GitHub still waits for its sign-in: a focus with no event says so.
+  await React.act(async () => {
+    dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
+  });
+  await React.act(() => new Promise((done) => setTimeout(done, 1700)));
+  assert.match(document.body.textContent ?? "", /Connection not finished/);
+});
+
+void test("mac: a failure with no connection id shows only a toast", async () => {
+  const send = fakeMac();
+  connections = [connection({ status: "pending" })];
+  extra = (call) =>
+    call.method === "POST" && call.path.endsWith("/reconnect")
+      ? {
+          body: {
+            connection: connection({ status: "pending" }),
+            authorize_url: "https://linear.app/auth",
+          },
+        }
+      : undefined;
+  await mount();
+  await click(byLabel("Reconnect Linear"));
+  const lists = () => calls.filter((c) => c.method === "GET" && c.path === "/mcp/connections");
+  const before = lists().length;
+  await send({
+    status: "failed",
+    connection: null,
+    handle: null,
+    error: "mcp_connection.declined",
+  });
+  assert.deepEqual(toastErrors, ["The sign-in did not complete."]);
+  assert.doesNotMatch(row(LINEAR_ID).textContent ?? "", /The sign-in did not complete\./);
+  assert.equal(lists().length, before);
 });
 
 void test("mac: a focus with no event says the connection did not finish, until the next connect", async () => {

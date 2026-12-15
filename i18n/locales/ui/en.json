@@ -2997,6 +2997,7 @@
   "connectors.mcp.status.disabled": "Off",
   "connectors.mcp.status.pending": "Not connected",
   "connectors.mcp.not_finished": "Connection not finished. Click Connect to try again.",
+  "connectors.mcp.popup_blocked": "The browser blocked the sign-in tab. Allow pop-ups for this site and try again.",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
   "connectors.field.username": "Username",

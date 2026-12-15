@@ -546,6 +546,7 @@
   "connectors.mcp.status.disabled": "Выключен",
   "connectors.mcp.status.pending": "Не подключён",
   "connectors.mcp.not_finished": "Подключение не завершено. Нажмите «Подключить», чтобы попробовать снова.",
+  "connectors.mcp.popup_blocked": "Браузер заблокировал вкладку входа. Разрешите всплывающие окна для этого сайта и попробуйте снова.",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
   "connectors.postgres.blurb": "Импорт любой таблицы или представления из базы данных PostgreSQL.",
