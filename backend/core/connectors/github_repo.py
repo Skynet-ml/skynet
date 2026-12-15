@@ -335,12 +335,22 @@ def fetch_snapshot(
     _git(["remote", "add", "origin", remote or f"{origin}/{repository}.git"], checkout, environment)
     _git(["fetch", "--quiet", "--depth", "1", "origin", commit], checkout, environment)
     _git(["-c", "advice.detachedHead=false", "checkout", "--quiet", "FETCH_HEAD"], checkout, environment)
-    _git(["-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive"], checkout, environment)
+    # A hostile repository can name a local path as a submodule and copy a host
+    # repository into the snapshot (CVE-2022-39253, SKY-1250). Only a local test remote may.
+    file_protocol = "always" if remote is not None and remote.startswith("file://") else "never"
+    _git(
+        ["-c", f"protocol.file.allow={file_protocol}", "submodule", "update", "--init", "--recursive"],
+        checkout,
+        environment,
+    )
     lfs = _uses_lfs(checkout)
     if lfs:
         if shutil.which("git-lfs") is None:
             raise RepoFetchError("The repository uses Git LFS, which this server cannot fetch.")
-        _git(["lfs", "pull"], checkout, environment)
+        # A repository's .lfsconfig can point LFS at a local store on the host; a
+        # command-line lfs.url wins over it (SKY-1250). Only a local test remote may keep it.
+        lfs_url = [] if file_protocol == "always" else ["-c", f"lfs.url={origin}/{repository}.git/info/lfs"]
+        _git([*lfs_url, "lfs", "pull"], checkout, environment)
     readonly = _readonly_paths(checkout, environment, lfs)
     archive = workdir / "tree.tgz"
     with tarfile.open(archive, "w:gz") as packed:
