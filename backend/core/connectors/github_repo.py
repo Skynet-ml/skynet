@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import base64
 import os
+import posixpath
+import re
 import shutil
 import subprocess
 import tarfile
@@ -39,6 +41,8 @@ GIT_HOSTS = {
 COMMIT_LIMIT = 20
 COMMIT_TITLE_MAX = 120
 _GIT_TIMEOUT_SECONDS = 900.0
+_GITHUB_SUBMODULE_PREFIXES = ("https://github.com/", "git@github.com:")
+_GITHUB_NAME = re.compile(r"[A-Za-z0-9._-]+")
 
 
 class RepoFetchError(RuntimeError):
@@ -47,6 +51,10 @@ class RepoFetchError(RuntimeError):
 
 class RepoRateLimitError(RepoFetchError):
     """The host's rate limit stopped the lookup, so the repository itself may be readable."""
+
+
+class RepoSubmoduleError(RepoFetchError):
+    """A submodule points outside github.com, so a clone with the Mac's own git refuses it."""
 
 
 def rate_limit_message(host: str, anonymous: bool) -> str:
@@ -332,7 +340,13 @@ def fetch_snapshot(
 
 
 def clone_snapshot(
-    commit: str, workdir: Path, remote: str, environment: dict[str, str], *, allow_local_submodules: bool = True
+    commit: str,
+    workdir: Path,
+    remote: str,
+    environment: dict[str, str],
+    *,
+    allow_local_submodules: bool = True,
+    github_submodules_only: bool = False,
 ) -> RepoSnapshot:
     """Clone ``remote`` at ``commit`` with a ready git environment, then pack the tree.
 
@@ -348,11 +362,17 @@ def clone_snapshot(
             machine. The Mac's own git passes ``False``: with the user's own
             credentials, a hostile repository could copy another repository from
             the Mac into the run.
+        github_submodules_only: Whether every submodule must be a repository
+            on github.com. The Mac's own git passes ``True``: its credentials
+            reach every host and every repository the user can read, not only
+            the one repository a token scopes.
 
     Returns:
         The packed snapshot.
 
     Raises:
+        RepoSubmoduleError: When ``github_submodules_only`` is set and a
+            submodule points anywhere else.
         RepoFetchError: When the clone fails, LFS content cannot be fetched,
             or the packed tree is larger than the limit.
     """
@@ -363,11 +383,14 @@ def clone_snapshot(
     _git(["fetch", "--quiet", "--depth", "1", "origin", commit], checkout, environment)
     _git(["-c", "advice.detachedHead=false", "checkout", "--quiet", "FETCH_HEAD"], checkout, environment)
     file_protocol = "always" if allow_local_submodules else "never"
-    _git(
-        ["-c", f"protocol.file.allow={file_protocol}", "submodule", "update", "--init", "--recursive"],
-        checkout,
-        environment,
-    )
+    if github_submodules_only:
+        _update_github_submodules(checkout, _github_submodule(remote, None), environment, file_protocol)
+    else:
+        _git(
+            ["-c", f"protocol.file.allow={file_protocol}", "submodule", "update", "--init", "--recursive"],
+            checkout,
+            environment,
+        )
     lfs = _uses_lfs(checkout)
     if lfs:
         if shutil.which("git-lfs") is None:
@@ -384,6 +407,75 @@ def clone_snapshot(
         archive.unlink()
         raise RepoFetchError(f"The repository is larger than {MAX_ARCHIVE_BYTES // (1024 * 1024)} MB compressed.")
     return RepoSnapshot(commit=commit, archive=archive, readonly_paths=readonly, size_bytes=size)
+
+
+def _github_submodule(url: str, parent: str | None) -> str | None:
+    """Resolve a submodule URL to an ``owner/name`` repository on github.com.
+
+    Args:
+        url: The URL from ``.gitmodules``.
+        parent: ``owner/name`` of the repository that holds the submodule, or
+            ``None`` when it is not on github.com.
+
+    Returns:
+        ``owner/name``, or ``None`` when the URL can point anywhere else.
+    """
+    if url.startswith(("./", "../")):
+        if parent is None:
+            return None
+        # git resolves a relative URL against the parent's URL as if it were a folder.
+        path = posixpath.normpath(posixpath.join("/", parent, url)).lstrip("/")
+    else:
+        prefix = next((prefix for prefix in _GITHUB_SUBMODULE_PREFIXES if url.startswith(prefix)), None)
+        if prefix is None:
+            return None
+        path = url.removeprefix(prefix).rstrip("/")
+    parts = path.removesuffix(".git").split("/")
+    if len(parts) != 2 or not all(_GITHUB_NAME.fullmatch(part) and part not in {".", ".."} for part in parts):
+        return None
+    return "/".join(parts)
+
+
+def _update_github_submodules(
+    root: Path, repository: str | None, environment: dict[str, str], file_protocol: str
+) -> None:
+    """Check out the submodules level by level, and refuse any that is not on github.com.
+
+    Args:
+        root: The checkout that holds the submodules.
+        repository: ``owner/name`` of that checkout on github.com, or ``None``.
+        environment: Git environment.
+        file_protocol: The ``protocol.file.allow`` value.
+
+    Raises:
+        RepoSubmoduleError: When a submodule points anywhere but github.com.
+    """
+    if not (root / ".gitmodules").is_file():
+        return
+    entries: dict[str, dict[str, str]] = {}
+    # --null keeps a value with a line break from posing as a second entry.
+    for record in _git(["config", "--file", ".gitmodules", "--null", "--list"], root, environment).split("\0"):
+        key, _, value = record.partition("\n")
+        name, _, field = key.removeprefix("submodule.").rpartition(".")
+        if key.startswith("submodule.") and field in {"url", "path"}:
+            entries.setdefault(name, {})[field] = value
+    resolved = {}
+    for name, entry in entries.items():
+        url = entry.get("url", "")
+        submodule = _github_submodule(url, repository)
+        if submodule is None:
+            raise RepoSubmoduleError(
+                f"The submodule '{entry.get('path', name)}' points at {url}. "
+                "A run that uses this Mac's git fetches submodules only from github.com."
+            )
+        resolved[entry.get("path", name).strip("/")] = submodule
+    _git(["-c", f"protocol.file.allow={file_protocol}", "submodule", "update", "--init"], root, environment)
+    # Recurse only into the paths git checked out: a .gitmodules path with no gitlink can name any folder.
+    checked_out = _git(["submodule", "foreach", "--quiet", 'echo "$sm_path"'], root, environment).splitlines()
+    for path in checked_out:
+        if path.strip("/") not in resolved:
+            raise RepoSubmoduleError(f"The submodule '{path}' has no URL that this Mac's git can check.")
+        _update_github_submodules(root / path, resolved[path.strip("/")], environment, file_protocol)
 
 
 def commit_diff(

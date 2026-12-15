@@ -1598,7 +1598,9 @@ def test_a_mac_run_with_a_saved_git_method_uses_the_macs_own_git(
     assert lookups == [(method, "acme/app", "main")]
     assert staged_payload["target"]["repo"]["commit"] == "a" * 40
     remote, environment = git_access.remote_and_env(method, "acme/app")
-    assert fetches == [{"remote": remote, "environment": environment, "allow_local_submodules": False}]
+    assert fetches == [
+        {"remote": remote, "environment": environment, "allow_local_submodules": False, "github_submodules_only": True}
+    ]
     assert not any("extraheader" in value for value in environment.values())
     staged.cleanup()
 
@@ -1696,7 +1698,8 @@ def _fixture_git(cwd: Path, *arguments: str) -> str:
 def test_a_mac_clone_refuses_a_submodule_on_a_local_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A hostile repository cannot copy another repository from the Mac into the run through a submodule.
 
-    The Mac's own git reaches more than a scoped token does, so its clone never allows the file protocol.
+    The Mac's own git reaches more than a scoped token does, so its clone fetches submodules only from
+    github.com. The refusal is not a sign-in problem, so it carries no sign-in advice.
 
     Args:
         tmp_path: Scratch folder.
@@ -1726,8 +1729,9 @@ def test_a_mac_clone_refuses_a_submodule_on_a_local_path(tmp_path: Path, monkeyp
     monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
     monkeypatch.setattr(repo_staging, "github_token", _no_hosted_token)
 
-    with pytest.raises(RepoFetchError, match="Failed to clone 'lib'"):
+    with pytest.raises(RepoFetchError, match=r"fetches submodules only from github\.com") as refused:
         repo_staging.stage_repository(_payload(pinned), username="alice", binding_id="b", engine=None)
+    assert "gh auth login" not in str(refused.value)
 
 
 def test_a_failure_with_a_connection_keeps_the_original_error(monkeypatch: pytest.MonkeyPatch) -> None:

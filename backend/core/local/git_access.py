@@ -12,6 +12,11 @@ Every command runs with ``GIT_SSH_COMMAND`` set to batch-mode ``ssh``, so ssh
 never asks for a passphrase. That setting replaces a ``core.sshCommand`` from
 the user's git config. A wrapper there may not accept ssh options, so Skynet
 does not add options to it.
+
+The environment also turns off the askpass programs and the Git Credential
+Manager window. It cannot turn off the macOS keychain dialog that asks to
+allow ``git-credential-osxkeychain`` access to a saved password: that dialog
+belongs to macOS, not to git.
 """
 
 from __future__ import annotations
@@ -42,8 +47,8 @@ _EXTRA_PATH = ("/opt/homebrew/bin", "/usr/local/bin")
 _CHECK_TIMEOUT_SECONDS = 15.0
 _LOOKUP_TIMEOUT_SECONDS = 120.0
 _SSH_COMMAND = "ssh -o BatchMode=yes -o ConnectTimeout=15"
-# GIT_TERMINAL_PROMPT=0 does not stop an askpass program; empty askpass settings do.
-_NO_ASKPASS = {"GIT_ASKPASS": "", "SSH_ASKPASS": ""}
+# GIT_TERMINAL_PROMPT=0 does not stop an askpass program or the Git Credential Manager window.
+_NO_ASKPASS = {"GIT_ASKPASS": "", "SSH_ASKPASS": "", "GCM_INTERACTIVE": "never"}
 _NO_PROMPT = {"GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1", "GIT_SSH_COMMAND": _SSH_COMMAND, **_NO_ASKPASS}
 
 
@@ -269,5 +274,7 @@ def resolve_commit(method: GitMethod, repository: str, branch: str | None) -> st
         "",
     )
     if len(commit) != 40:
-        raise RepoFetchError(f"{repository} has no branch '{branch or 'HEAD'}'.")
+        if branch is None:
+            raise RepoFetchError(f"{repository} has no default branch (the repository may be empty).")
+        raise RepoFetchError(f"{repository} has no branch '{branch}'.")
     return commit

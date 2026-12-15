@@ -75,7 +75,9 @@ def test_the_ssh_method_clones_over_ssh_and_never_prompts() -> None:
 def test_every_method_turns_off_the_askpass_programs(
     method: git_access.GitMethod, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``GIT_TERMINAL_PROMPT=0`` does not stop an askpass program, so both askpass settings are empty.
+    """``GIT_TERMINAL_PROMPT=0`` does not stop an askpass program or the Git Credential Manager window.
+
+    So both askpass settings are empty and ``GCM_INTERACTIVE`` is ``never``.
 
     Args:
         method: The git access method.
@@ -87,6 +89,7 @@ def test_every_method_turns_off_the_askpass_programs(
 
     assert environment["GIT_ASKPASS"] == ""
     assert environment["SSH_ASKPASS"] == ""
+    assert environment["GCM_INTERACTIVE"] == "never"
 
 
 def test_the_gh_method_sets_the_gh_helper_for_github_only(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -200,6 +203,7 @@ def test_detection_reports_each_method_without_prompts(monkeypatch: pytest.Monke
     assert all(call["timeout"] for call in fake.calls)
     assert all(call["env"]["GIT_TERMINAL_PROMPT"] == "0" for call in fake.calls)
     assert all(call["env"]["GIT_ASKPASS"] == call["env"]["SSH_ASKPASS"] == "" for call in fake.calls)
+    assert all(call["env"]["GCM_INTERACTIVE"] == "never" for call in fake.calls)
     ssh_call = next(call for call in fake.calls if call["argv"][0] == "ssh")
     assert "BatchMode=yes" in ssh_call["argv"]
     assert all(call.get("stdin") == subprocess.DEVNULL for call in fake.calls)
@@ -319,6 +323,9 @@ def test_resolve_commit_failures_give_the_login_advice(monkeypatch: pytest.Monke
     fake.answers["git"] = _done(0, stdout="")
     with pytest.raises(RepoFetchError, match="has no branch 'gone'"):
         git_access.resolve_commit("ssh", "acme/app", "gone")
+
+    with pytest.raises(RepoFetchError, match=r"^acme/app has no default branch \(the repository may be empty\)\.$"):
+        git_access.resolve_commit("ssh", "acme/app", None)
 
 
 def test_access_error_names_the_method_and_the_advice() -> None:

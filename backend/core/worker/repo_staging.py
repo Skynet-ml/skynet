@@ -58,6 +58,7 @@ from ..connectors.github_repo import (
     RepoFetchError,
     RepoRateLimitError,
     RepoSnapshot,
+    RepoSubmoduleError,
     clone_snapshot,
     fetch_snapshot,
     github_token,
@@ -431,7 +432,8 @@ def stage_repository(
             or when the draft files were written on another commit than the one the run starts from.
         RepoFetchError: When the repository cannot be read; without a host
             connection, the message says to connect the host. With the Mac's
-            own git access, it names the method and says how to sign in. A local folder
+            own git access, it names the method and says how to sign in, except
+            for a submodule outside github.com, which it refuses as is. A local folder
             raises :class:`~.local_folder.LocalFolderError` when it cannot be
             packed, or when the run is not on this computer's Docker box.
     """
@@ -493,7 +495,11 @@ def stage_repository(
         elif mac_git is not None:
             remote, git_env = git_access.remote_and_env(mac_git, repo["repository"])
             try:
-                snapshot = clone_snapshot(commit, workdir, remote, git_env, allow_local_submodules=False)
+                snapshot = clone_snapshot(
+                    commit, workdir, remote, git_env, allow_local_submodules=False, github_submodules_only=True
+                )
+            except RepoSubmoduleError:
+                raise
             except RepoFetchError as error:
                 raise git_access.access_error(error, mac_git) from error
         else:
