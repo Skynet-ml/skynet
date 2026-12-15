@@ -196,10 +196,27 @@ function dataLabel(ref: string | null): string {
 
 function DataLabel({ tab }: TabProps) {
   useDatasetName(tab.ref);
+  if (!tab.ref) {
+    return (
+      <>
+        <Table className="size-3.5 shrink-0" aria-hidden />
+        <span className="min-w-0 truncate">{dataLabel(tab.ref)}</span>
+      </>
+    );
+  }
+  const name = names.get(tab.ref) ?? tab.ref.slice(0, 8);
+  // The name truncates in its own span and direction (SKY-1157): in a Hebrew label one
+  // span clipped the start of a Latin name, which is the part that tells datasets apart.
+  // The spans keep the label's text, spaces and isolates, so its text equals `dataLabel`.
+  const [before = "", after = ""] = msg("artifacts.data_tab.named").split("{ref}");
   return (
     <>
       <Table className="size-3.5 shrink-0" aria-hidden />
-      <span className="min-w-0 truncate">{dataLabel(tab.ref)}</span>
+      {before.trim() && <span className="shrink-0">{before}</span>}
+      <span dir="auto" className="min-w-0 truncate">
+        {`⁨${name}⁩`}
+      </span>
+      {after.trim() && <span className="shrink-0">{after}</span>}
     </>
   );
 }
