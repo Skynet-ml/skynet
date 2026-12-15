@@ -155,7 +155,7 @@ def test_a_protected_subscription_proposer_step_gets_no_gateway_key() -> None:
         calls.append((command, env))
         return CommandResult(0), "after"
 
-    ctx: Any = SimpleNamespace(repo_seed=RepoSeed(tree_id="seed"), run_command=run_command)
+    ctx: Any = SimpleNamespace(repo_seed=RepoSeed(tree_id="seed"), run_command=run_command, record_cli_call=None)
     options: Any = SimpleNamespace(
         model="any-model",
         proposer=BlackboxProposer(subscription_cli="antigravity"),

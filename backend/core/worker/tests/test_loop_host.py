@@ -13,7 +13,7 @@ import json
 import logging
 import queue
 import tarfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -24,6 +24,7 @@ import httpx
 import pytest
 from sqlalchemy import create_engine, select, update
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from core.billing import mcp_broker
@@ -36,6 +37,7 @@ from core.billing.budgets import (
 from core.billing.model_gateway import ROUTE_KEY
 from core.billing.openrouter_quotes import price_text_request
 from core.billing.operation_pricing import ChargePolicy, UnpricedOperationError
+from core.billing.run_usage import BILLING_SUBSCRIPTION, ROLE_PROPOSER, aggregate, load_records
 from core.billing.runtime import UsagePendingError
 from core.constants import PROGRESS_LANE_STARTED
 from core.exceptions import (
@@ -44,6 +46,7 @@ from core.exceptions import (
     InfrastructureInterruptionError,
     ServiceError,
 )
+from core.local.cli_usage import local_cli_usage
 from core.models.blackbox import BlackboxBudget, BlackboxRunRequest
 from core.models.tests.test_blackbox import _repo_request
 from core.sandbox.trees import tar_to_tree
@@ -65,6 +68,7 @@ from core.storage.models import (
     AgentStepModel,
     Base,
     BillingCustomerModel,
+    ExecutionBudgetModel,
     ExecutionOperationModel,
     ExecutionUsageEvidenceModel,
     JobModel,
@@ -89,6 +93,7 @@ from core.worker.loop_host import (
     LOOP_HOST_KEY,
     LeaseModelClient,
     _LoopBinding,
+    cli_call_recorder,
     host_loop_job,
     run_loop_job,
     tree_patch,
@@ -2724,3 +2729,391 @@ def test_the_fence_keeps_a_lease_slice_whose_settle_the_ledger_refused(tmp_path:
 def test_the_ledger_and_the_worker_name_the_lease_cost_kind_the_same() -> None:
     """The fence finds the worker's lease slices by their cost kind, so the two names must stay equal."""
     assert AGENT_LEASE_COST_KIND == LEASE_COST_KIND
+
+
+def _money(engine: Engine, budget_id: str) -> tuple[int, int, int, int, int]:
+    """Read the wallet and budget numbers that a CLI call row must not move.
+
+    Args:
+        engine: The database.
+        budget_id: The run's budget.
+
+    Returns:
+        The wallet balance and the budget's billed, settled, reserved and wallet-reserved amounts.
+    """
+    with Session(engine) as session:
+        wallet = session.scalars(select(BillingCustomerModel).where(BillingCustomerModel.username == "alice")).one()
+        budget = session.get(ExecutionBudgetModel, budget_id)
+        assert budget is not None
+        return (
+            int(wallet.balance_cents),
+            budget.billed_cents,
+            budget.settled_units,
+            budget.reserved_units,
+            budget.wallet_reserved_units,
+        )
+
+
+def test_a_local_cli_call_settles_one_zero_cent_row_that_settings_counts(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each CLI call is one row with its CLI; a replay adds none, and no money number moves (SKY-1227).
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", True)
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    before = _money(engine, owner[1])
+    record = cli_call_recorder(loop._run, {"proposer": {"subscription_cli": "codex"}})
+    assert record is not None
+
+    record("a" * 64, {"status": "ok", "usage": {"prompt_tokens": 120, "completion_tokens": 30}})
+    record("a" * 64, {"status": "ok", "usage": {"prompt_tokens": 120, "completion_tokens": 30}})
+    record("b" * 64, {"status": "error", "usage": {"prompt_tokens": 0, "completion_tokens": 0}})
+
+    assert _money(engine, owner[1]) == before
+    with Session(engine) as session:
+        rows = session.scalars(select(ExecutionUsageEvidenceModel)).all()
+    assert [(row.evidence["cli"], row.evidence["status"], row.actual_units, row.billed_cents) for row in rows] == [
+        ("codex", "ok", 0, 0),
+        ("codex", "error", 0, 0),
+    ]
+    codex = next(item for item in local_cli_usage(engine, "alice")["clis"] if item["cli"] == "codex")
+    assert codex["windows"]["5h"] == {
+        "calls": 2,
+        "failed_calls": 1,
+        "runs": 1,
+        "input_tokens": 120,
+        "output_tokens": 30,
+    }
+
+
+@pytest.mark.parametrize(
+    ("local_mode", "payload"),
+    [
+        (False, {"proposer": {"subscription_cli": "codex"}}),
+        (True, {"proposer": {"subscription_cli": None}}),
+        (True, {}),
+    ],
+)
+def test_a_hosted_run_or_a_run_with_no_cli_login_records_no_cli_call(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    local_mode: bool,
+    payload: dict[str, Any],
+) -> None:
+    """Only a local run with a subscription proposer gets a recorder; a hosted worker never does (SKY-1227).
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+        local_mode: Whether the worker runs in the Mac app.
+        payload: The job payload.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", local_mode)
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+
+    assert cli_call_recorder(loop._run, payload) is None
+
+
+def test_a_failure_while_recording_leaves_no_pending_operation_and_a_replay_records_the_call(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A crash between the two rows writes nothing, so a resume waits on no operation and the replay records.
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", True)
+    user, budget_id, _ = owner
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    record = cli_call_recorder(loop._run, {"proposer": {"subscription_cli": "claude"}})
+    assert record is not None
+    evidence = {"status": "ok", "usage": {"prompt_tokens": 0, "completion_tokens": 0}}
+
+    def crash(**fields: Any) -> Any:
+        """Fail after the operation row is in the transaction.
+
+        Args:
+            fields: The usage row's columns.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("worker died")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(loop_host, "ExecutionUsageEvidenceModel", crash)
+        record("c" * 64, evidence)
+
+    with Session(engine) as session:
+        assert (
+            session.scalars(
+                select(ExecutionOperationModel).where(ExecutionOperationModel.operation_key.startswith("cli-call:"))
+            ).all()
+            == []
+        )
+    budget = user.budgets.get(budget_id, "alice")
+    assert budget.pending_operations == 0
+
+    record("c" * 64, evidence)
+
+    with Session(engine) as session:
+        [operation] = session.scalars(
+            select(ExecutionOperationModel).where(ExecutionOperationModel.operation_key.startswith("cli-call:"))
+        ).all()
+        assert operation.state == "settled"
+    assert user.budgets.get(budget_id, "alice").pending_operations == 0
+
+
+def test_a_replay_in_a_new_generation_adds_no_row_and_logs_no_warning(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The call key holds no generation, so a resumed run's replay finds the row and skips it quietly (SKY-1227).
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+        caplog: Pytest's log capture.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", True)
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    evidence = {"status": "ok", "usage": {"prompt_tokens": 5, "completion_tokens": 2}}
+    first = cli_call_recorder(loop._run, {"proposer": {"subscription_cli": "codex"}})
+    assert first is not None
+    first("d" * 64, evidence)
+    resumed = SimpleNamespace(
+        run_id=loop._run.run_id,
+        budget_id=loop._run.budget_id,
+        budget_generation=loop._run.budget_generation + 1,
+        workspace=loop._run.workspace,
+    )
+    replay = cli_call_recorder(cast(Any, resumed), {"proposer": {"subscription_cli": "codex"}})
+    assert replay is not None
+
+    with caplog.at_level(logging.WARNING, logger=loop_host.logger.name):
+        replay("d" * 64, evidence)
+        replay("e" * 64, evidence)
+
+    assert not [entry for entry in caplog.records if "not recorded" in entry.getMessage()]
+    with Session(engine) as session:
+        rows = session.scalars(
+            select(ExecutionOperationModel)
+            .where(ExecutionOperationModel.operation_key.startswith("cli-call:"))
+            .order_by(ExecutionOperationModel.generation)
+        ).all()
+    generation = loop._run.budget_generation
+    assert [row.generation for row in rows] == [generation, generation + 1]
+    codex = next(item for item in local_cli_usage(engine, "alice")["clis"] if item["cli"] == "codex")
+    assert codex["windows"]["5h"]["calls"] == 2
+
+
+def test_a_cli_call_row_shows_its_model_in_the_run_usage_at_no_charge(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The run's usage shows each CLI call as a proposer subscription call of its model, with no charge.
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", True)
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    record = cli_call_recorder(loop._run, {"proposer": {"subscription_cli": "codex"}})
+    assert record is not None
+    usage = {"prompt_tokens": 120, "completion_tokens": 30}
+    record("f" * 64, {"status": "ok", "model": "openai/gpt-5.1-codex", "usage": usage})
+
+    records = [item for item in load_records(engine, owner[1]) if item.policy.get("kind") == "subscription_model"]
+    [row] = aggregate(records, proposer=True)
+    assert (row.role, row.model, row.billing) == (ROLE_PROPOSER, "openai/gpt-5.1-codex", BILLING_SUBSCRIPTION)
+    assert (row.calls, row.input_tokens, row.output_tokens, row.charged_units) == (1, 120, 30, 0)
+
+
+@pytest.mark.parametrize("duplicate", [True, False])
+def test_an_integrity_error_is_quiet_only_when_the_call_row_exists(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    duplicate: bool,
+) -> None:
+    """A lost race on the same call is quiet; any other integrity error logs a warning (SKY-1227).
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+        caplog: Pytest's log capture.
+        duplicate: Whether another writer recorded the same call first.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", True)
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    record = cli_call_recorder(loop._run, {"proposer": {"subscription_cli": "codex"}})
+    assert record is not None
+    evidence = {"status": "ok", "model": "m", "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+    if duplicate:
+        # The other writer commits between this writer's check and its insert, so the insert hits the unique key.
+        record("a" * 64, evidence)
+        real = loop_host._cli_call_recorded
+        checks: list[bool] = []
+
+        def late(session: Session, budget_id: str, key: str) -> bool:
+            """Miss the row on the first check, as a writer that checks before the other commits would.
+
+            Args:
+                session: The open session.
+                budget_id: The run's budget.
+                key: The call's operation key.
+
+            Returns:
+                False first, then whether the row exists.
+            """
+            checks.append(True)
+            return len(checks) > 1 and real(session, budget_id, key)
+
+        monkeypatch.setattr(loop_host, "_cli_call_recorded", late)
+    else:
+
+        def broken(**fields: Any) -> Any:
+            """Fail the flush as a broken constraint would.
+
+            Args:
+                fields: The usage row's columns.
+
+            Raises:
+                IntegrityError: Always.
+            """
+            raise IntegrityError("INSERT", {}, Exception("NOT NULL constraint failed"))
+
+        monkeypatch.setattr(loop_host, "ExecutionUsageEvidenceModel", broken)
+    with caplog.at_level(logging.WARNING, logger=loop_host.logger.name):
+        record("a" * 64, evidence)
+
+    warned = [entry for entry in caplog.records if "not recorded" in entry.getMessage()]
+    assert len(warned) == (0 if duplicate else 1)
+    if duplicate:
+        # The second check ran only after the insert hit the unique key.
+        assert len(checks) == 2
+    with Session(engine) as session:
+        rows = session.scalars(
+            select(ExecutionOperationModel).where(ExecutionOperationModel.operation_key.startswith("cli-call:"))
+        ).all()
+    assert len(rows) == (1 if duplicate else 0)
+
+
+def test_the_binding_puts_the_recorder_on_the_context(
+    owner: tuple[User, str, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+) -> None:
+    """The engine context that the binding gives carries its CLI call recorder, or none (SKY-1227).
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+    """
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+
+    def recorder(key: str, evidence: Mapping[str, Any]) -> None:
+        """Take a call and keep nothing.
+
+        Args:
+            key: The call key.
+            evidence: The call's evidence.
+        """
+
+    assert _LoopBinding(loop, trees, RUN_ID, _seed(trees), record_cli_call=recorder).context().record_cli_call is (
+        recorder
+    )
+    assert _LoopBinding(loop, trees, RUN_ID, _seed(trees)).context().record_cli_call is None
+
+
+@pytest.mark.parametrize(("local_mode", "recorded"), [(True, True), (False, False)])
+def test_the_host_gives_the_job_a_recorder_only_in_local_mode(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    local_mode: bool,
+    recorded: bool,
+) -> None:
+    """The host binds a subscription run to a CLI call recorder in the Mac app, and to none when hosted.
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+        local_mode: Whether the worker runs in the Mac app.
+        recorded: Whether the job's context gets a recorder.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", local_mode)
+    recorders: list[Any] = []
+    # The job's own context, taken while the loop is open.
+    monkeypatch.setattr(
+        loop_host,
+        "run_service_in_subprocess",
+        lambda payload, artifact, events, loop: recorders.append(loop.context().record_cli_call),
+    )
+    payload = {**_host_payload(owner, tmp_path, monkeypatch), "proposer": {"subscription_cli": "codex"}}
+
+    assert _host(payload, owner, engine, tmp_path, generation=1, model=_Model()) == []
+
+    [recorder] = recorders
+    assert (recorder is not None) is recorded
