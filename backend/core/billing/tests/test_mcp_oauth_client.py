@@ -10,6 +10,7 @@ hides a wrong header or URL.
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import json
 import logging
@@ -1070,6 +1071,117 @@ def test_a_network_failure_on_refresh_sets_failed(
     monkeypatch.setattr(client, "_fetch", real_fetch)
     assert _token("alice", "tracker") in oauth_server.access
     assert (_stored(connections).status, _stored(connections).last_error) == (client.STATUS_CONNECTED, None)
+
+
+def test_a_dripping_token_endpoint_is_cut_at_the_total_deadline(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stop a refresh whose token endpoint sends one byte at a time, at the total deadline, and set failed."""
+    oauth_server.expires_in = 30
+    _sign_in(oauth_server)
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    done = threading.Event()
+
+    def drip() -> None:
+        """Answer one request with headers, then one body byte every 50 ms until the test ends."""
+        conn, _ = listener.accept()
+        with conn:
+            conn.recv(65536)
+            try:
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n")
+                while not done.wait(0.05):
+                    conn.sendall(b" ")
+            except OSError:
+                return
+
+    server = threading.Thread(target=drip, daemon=True)
+    server.start()
+    with Session(connections) as session:
+        row = session.query(McpServerConnectionModel).filter_by(name="tracker").one()
+        assert row.credentials_encrypted is not None
+        credentials = client._decrypt(row.credentials_encrypted)
+        credentials["token_endpoint"] = f"http://127.0.0.1:{listener.getsockname()[1]}/token"
+        row.credentials_encrypted = client._encrypt(credentials)
+        session.commit()
+    monkeypatch.setattr(client, "_TOTAL_SECONDS", 0.5)
+
+    started = time.monotonic()
+    try:
+        with pytest.raises(client.McpOAuthError) as cut:
+            _token("alice", "tracker")
+        elapsed = time.monotonic() - started
+    finally:
+        done.set()
+        server.join(timeout=5)
+        listener.close()
+
+    assert cut.value.code == "mcp_connection.exchange_failed"
+    assert elapsed < 5
+    row = _stored(connections)
+    assert (row.status, row.last_error) == (client.STATUS_FAILED, "mcp_connection.exchange_failed")
+
+
+def test_a_too_large_token_answer_is_refused(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refuse a token answer above the body cap and set failed."""
+    oauth_server.expires_in = 30
+    _sign_in(oauth_server)
+    monkeypatch.setattr(client, "_MAX_RESPONSE_BYTES", 16)
+
+    with pytest.raises(client.McpOAuthError) as refused:
+        _token("alice", "tracker")
+
+    assert refused.value.code == "mcp_connection.exchange_failed"
+    assert _stored(connections).status == client.STATUS_FAILED
+
+
+def _encoded_answer(
+    monkeypatch: pytest.MonkeyPatch, encoding: str, body: bytes
+) -> tuple[pytest.ExceptionInfo[client.McpOAuthError], list[httpx.Request]]:
+    """Fetch through a stub server that answers with an encoded body.
+
+    Args:
+        monkeypatch: Replaces the pinned transport and address lookup.
+        encoding: The ``Content-Encoding`` header of the answer.
+        body: The encoded body bytes on the wire.
+
+    Returns:
+        The refusal and the requests the stub server saw.
+    """
+    seen: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        """Record the request and answer with the encoded body."""
+        seen.append(request)
+        return httpx.Response(200, headers={"Content-Encoding": encoding}, content=body)
+
+    monkeypatch.setattr(settings, "discover_allow_private", True)
+    monkeypatch.setattr(client, "_pinned_address", lambda *_args, **_kwargs: "127.0.0.1")
+    monkeypatch.setattr(client, "_PinnedTransport", lambda *_args: httpx.MockTransport(answer))
+    with pytest.raises(client.McpOAuthError) as refused:
+        client._fetch("POST", "https://auth.example/token", code="mcp_connection.exchange_failed", label="token")
+    return refused, seen
+
+
+def test_a_gzip_answer_that_expands_past_the_cap_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse a gzip body that is small on the wire but expands past the cap, and ask for no encoding."""
+    bomb = gzip.compress(b"0" * (client._MAX_RESPONSE_BYTES * 4))
+    assert len(bomb) < client._MAX_RESPONSE_BYTES
+
+    refused, seen = _encoded_answer(monkeypatch, "gzip", bomb)
+
+    assert (refused.value.code, refused.value.status) == ("mcp_connection.exchange_failed", 502)
+    assert [request.headers["accept-encoding"] for request in seen] == ["identity"]
+
+
+def test_a_chained_gzip_answer_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse a body with a chained ``gzip, gzip`` encoding."""
+    refused, _ = _encoded_answer(monkeypatch, "gzip, gzip", gzip.compress(gzip.compress(b"{}")))
+
+    assert (refused.value.code, refused.value.status) == ("mcp_connection.exchange_failed", 502)
 
 
 def test_a_bad_token_body_on_refresh_sets_failed(

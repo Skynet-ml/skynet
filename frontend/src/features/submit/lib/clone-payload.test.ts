@@ -344,19 +344,11 @@ test("a clone keeps the source run's split (SKY-1196)", () => {
   assert.ok(cloned && Math.abs(cloned.train + cloned.val + cloned.test - 1) < 1e-12);
 });
 
-test("a clone keeps the task model of a run on a CLI subscription", () => {
+test("a clone drops the task subscription of an older run (SKY-1247)", () => {
   const slices = cloneToSlices({
     reflection_model_config: { name: "r" },
     task_model_config: null,
     task_subscription_cli: "antigravity",
   });
-  assert.deepEqual(slices.optimizer.taskModel, {
-    name: "subscription:antigravity",
-    subscription_cli: "antigravity",
-  });
-  const unknown = cloneToSlices({
-    reflection_model_config: { name: "r" },
-    task_subscription_cli: "x",
-  });
-  assert.equal(unknown.optimizer.taskModel, null);
+  assert.equal(slices.optimizer.taskModel, null);
 });

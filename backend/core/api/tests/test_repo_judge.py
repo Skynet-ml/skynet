@@ -2540,14 +2540,19 @@ def test_a_judge_session_runs_setup_in_the_image_with_the_setup_packages(
         assert runtime.checks == []
 
 
-@pytest.mark.parametrize(("local_mode", "expected"), [(True, "antigravity"), (False, None)], ids=["local", "cloud"])
-def test_a_judge_session_binds_the_task_subscription_login_in_local_mode(
-    monkeypatch: pytest.MonkeyPatch, local_mode: bool, expected: str | None
+@pytest.mark.parametrize(
+    ("proposer", "local_mode", "expected"),
+    [({"subscription_cli": "antigravity"}, True, "antigravity"), ({}, True, None), ({}, False, None)],
+    ids=["local-proposer", "local-task-only", "cloud"],
+)
+def test_a_judge_session_binds_only_the_proposer_login_in_local_mode(
+    monkeypatch: pytest.MonkeyPatch, proposer: dict[str, str], local_mode: bool, expected: str | None
 ) -> None:
-    """A local judge session binds the task model's CLI login to its boxes; a cloud one binds none (SKY-1217).
+    """A local judge session binds the proposer's CLI login, never a task subscription's (SKY-1217, SKY-1247).
 
     Args:
         monkeypatch: Replaces the credential, gateway and sandbox steps.
+        proposer: The run's proposer.
         local_mode: Whether the server runs on the Mac app.
         expected: The CLI login the bind must get.
     """
@@ -2581,7 +2586,11 @@ def test_a_judge_session_binds_the_task_subscription_login_in_local_mode(
     }.items():
         monkeypatch.setattr(preflight_execution, name, value)
     monkeypatch.setattr(preflight_execution.settings, "local_mode", local_mode)
-    payload = {"target": {"kind": "repo", "repo": {"repository": "o/r"}}, "task_subscription_cli": "antigravity"}
+    payload = {
+        "target": {"kind": "repo", "repo": {"repository": "o/r"}},
+        "proposer": proposer,
+        "task_subscription_cli": "antigravity",
+    }
 
     with (
         pytest.raises(_Crash),

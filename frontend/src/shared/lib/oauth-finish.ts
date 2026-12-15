@@ -6,7 +6,7 @@
  */
 
 export interface OAuthFinish {
-  /** ``mcp``, ``openrouter`` or ``connector:<provider>``. */
+  /** ``openrouter`` or ``connector:<provider>``. */
   flow: string;
   state: string;
   code: string;
@@ -19,7 +19,6 @@ const CONNECTOR_FLOW = /^connector:([a-z_]+)$/;
 
 /** Return the finish route for a flow, or null for a flow the app does not know. */
 export function oauthFinishPath(flow: string): string | null {
-  if (flow === "mcp") return "/mcp/connections/finish";
   if (flow === "openrouter") return "/billing/byok/openrouter/oauth/finish";
   const connector = CONNECTOR_FLOW.exec(flow);
   return connector ? `/connectors/${connector[1]}/oauth/finish` : null;

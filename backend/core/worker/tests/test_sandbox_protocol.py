@@ -86,6 +86,8 @@ REQUEST_SHAPES: dict[int, dict[str, str]] = {
     39: {"blackbox": "877317cf5b627e89"},
     # The proposer's host CLI fields left the request, and the proposer refuses unknown fields (SKY-1219).
     40: {"blackbox": "3a2e2815580d5d16"},
+    # subscription_cli left the model configs and task_subscription_cli left the request (SKY-1247).
+    41: {"blackbox": "6e060370fd3a0e10"},
 }
 
 

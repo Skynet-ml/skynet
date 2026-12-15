@@ -630,7 +630,7 @@ async function handleAppUrl(raw: string): Promise<void> {
     if (win?.isMinimized()) win.restore();
     win?.focus();
     log(`connector sign-in ended: ${connectors.status}`);
-    pendingConnectorsChange = { status: connectors.status, connection: connectors.connection, error: connectors.error };
+    pendingConnectorsChange = { status: connectors.status, connection: connectors.connection, handle: connectors.handle, error: connectors.error };
     return sendConnectorsChanged();
   }
   const callback = parseLinkCallback(raw);

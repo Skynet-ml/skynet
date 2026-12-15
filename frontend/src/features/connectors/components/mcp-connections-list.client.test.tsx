@@ -1,0 +1,951 @@
+/*
+ * node --test cannot load .tsx, so connectors-tab.render.test.ts runs this file
+ * through jiti inside `npm run test:unit`. To run it by hand from frontend/:
+ * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
+ */
+import assert from "node:assert/strict";
+import { after, afterEach, test } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import type { McpConnection, McpToolApproval, finishMcpConnection } from "@/shared/lib/api";
+import type { McpDesktopCallback } from "@/shared/lib/mcp-desktop-finish";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://example.test/",
+  pretendToBeVisual: true,
+});
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  self: dom.window,
+  document: dom.window.document,
+  Window: dom.window.Window,
+  HTMLElement: dom.window.HTMLElement,
+  HTMLInputElement: dom.window.HTMLInputElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  Text: dom.window.Text,
+  NodeFilter: dom.window.NodeFilter,
+  DocumentFragment: dom.window.DocumentFragment,
+  Event: dom.window.Event,
+  MouseEvent: dom.window.MouseEvent,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  FocusEvent: dom.window.FocusEvent,
+  CustomEvent: dom.window.CustomEvent,
+  MutationObserver: dom.window.MutationObserver,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  sessionStorage: dom.window.sessionStorage,
+  localStorage: dom.window.localStorage,
+  IS_REACT_ACT_ENVIRONMENT: true,
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+  IntersectionObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+});
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+dom.window.matchMedia = (query: string) => ({
+  matches: false,
+  media: query,
+  onchange: null,
+  addListener() {},
+  removeListener() {},
+  addEventListener() {},
+  removeEventListener() {},
+  dispatchEvent: () => true,
+});
+Object.assign(globalThis, { matchMedia: dom.window.matchMedia });
+dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+type TestWindow = {
+  __APP_MESSAGES__: unknown;
+  __APP_ENV__?: { localMode?: true };
+  skynetDesktop?: unknown;
+};
+const testWindow = dom.window as unknown as TestWindow;
+testWindow.__APP_MESSAGES__ = buildActiveCatalog("en");
+
+const LINEAR_ID = "11111111-1111-4111-8111-111111111111";
+const GITHUB_ID = "22222222-2222-4222-8222-222222222222";
+const SENTRY_ID = "22222222-2222-4222-8222-222222222222";
+
+function connection(over: Partial<McpConnection> = {}): McpConnection {
+  return {
+    id: LINEAR_ID,
+    name: "linear",
+    title: "Linear",
+    server_url: "https://mcp.linear.app/mcp",
+    status: "connected",
+    enabled: true,
+    last_error: null,
+    tool_approvals: {},
+    ...over,
+  };
+}
+
+interface Call {
+  method: string;
+  path: string;
+  url: string;
+  body: unknown;
+}
+
+// Each test sets the server answers; every request is kept in `calls`.
+let calls: Call[] = [];
+let connections: McpConnection[] = [];
+let presets: Array<{ name: string; title: string; url: string; connected: boolean }> = [];
+let extra: (call: Call) => { status?: number; body: unknown } | undefined = () => undefined;
+
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = new URL(String(input), "https://api.example.test");
+  const method = init?.method ?? "GET";
+  const call: Call = {
+    method,
+    path: url.pathname,
+    url: url.toString(),
+    body: typeof init?.body === "string" ? JSON.parse(init.body) : null,
+  };
+  calls.push(call);
+  const reply = (body: unknown, status = 200) =>
+    new Response(status === 204 ? null : JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+  const custom = extra(call);
+  if (custom) return reply(custom.body, custom.status);
+  if (method === "GET" && call.path === "/mcp/connections") return reply({ connections });
+  if (method === "GET" && call.path === "/mcp/connections/directory") return reply({ presets });
+  throw new Error(`unexpected request ${method} ${call.path}`);
+}) as typeof fetch;
+
+// window.open: the web flow opens a blank tab first, the Mac flow the sign-in URL.
+interface Opened {
+  args: unknown[];
+  tab: { opener: unknown; location: { href: string }; closed: boolean; close: () => void };
+  // The remembered OAuth return path when the tab opened; a new tab copies it.
+  returnPath: string | null;
+}
+let opened: Opened[] = [];
+// True when the browser blocks the new tab, so window.open gives null.
+let blockPopup = false;
+dom.window.open = ((...args: unknown[]) => {
+  if (blockPopup) return null;
+  const tab = {
+    opener: dom.window as unknown,
+    location: { href: String(args[0] ?? "") },
+    closed: false,
+    close() {
+      tab.closed = true;
+    },
+  };
+  opened.push({
+    args,
+    tab,
+    returnPath: dom.window.sessionStorage.getItem("skynet.oauth-return.v1"),
+  });
+  return tab;
+}) as unknown as typeof dom.window.open;
+
+// The handle must never reach a log.
+const logged: string[] = [];
+for (const level of ["log", "info", "warn", "error", "debug"] as const) {
+  const original = console[level].bind(console);
+  console[level] = (...args: unknown[]) => {
+    logged.push(
+      args.map((a) => (a instanceof Error ? `${a.message} ${a.stack}` : String(a))).join(" "),
+    );
+    original(...args);
+  };
+}
+
+// The error toasts, by text; no toast container is mounted.
+let toastErrors: string[] = [];
+const { toast } = await import("react-toastify");
+toast.error = ((content: unknown) => {
+  toastErrors.push(String(content));
+  return "";
+}) as typeof toast.error;
+
+const { createRoot } = await import("react-dom/client");
+const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+const { McpConnectionsList } = await import("./McpConnectionsList");
+const { startMcpDesktopFinish } = await import("@/shared/lib/mcp-desktop-finish");
+
+after(() => dom.window.close());
+
+let unmount: (() => void) | null = null;
+// The window-wide Mac handler that a fake Mac starts, as the settings provider does.
+let stopMac: (() => void) | null = null;
+afterEach(() => {
+  unmount?.();
+  unmount = null;
+  stopMac?.();
+  stopMac = null;
+  document.body.innerHTML = "";
+  calls = [];
+  opened = [];
+  blockPopup = false;
+  toastErrors = [];
+  extra = () => undefined;
+  presets = [];
+  delete testWindow.__APP_ENV__;
+  delete testWindow.skynetDesktop;
+  dom.window.localStorage.clear();
+  dom.window.sessionStorage.clear();
+  dom.reconfigure({ url: "https://example.test/" });
+});
+
+const flush = () => new Promise((done) => setTimeout(done, 0));
+
+async function mount() {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await React.act(async () => {
+    root.render(
+      <TooltipProvider>
+        <McpConnectionsList />
+      </TooltipProvider>,
+    );
+  });
+  await React.act(flush);
+  unmount = () => React.act(() => root.unmount());
+  return container;
+}
+
+function byLabel(label: string): HTMLElement {
+  const el = document.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+  assert.ok(el, `no element labelled ${label}`);
+  return el;
+}
+
+function buttonByText(text: string): HTMLElement {
+  const el = [...document.querySelectorAll<HTMLElement>("button")].find(
+    (b) => b.textContent?.trim() === text,
+  );
+  assert.ok(el, `no button ${text}`);
+  return el;
+}
+
+async function click(el: HTMLElement) {
+  await React.act(async () => {
+    el.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+  });
+  await React.act(flush);
+}
+
+async function type(el: HTMLElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(
+    dom.window.HTMLInputElement.prototype,
+    "value",
+  )!.set!;
+  await React.act(async () => {
+    setter.call(el, value);
+    el.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+}
+
+function row(id: string): HTMLElement {
+  const el = document.querySelector<HTMLElement>(`[data-mcp-connection="${id}"]`);
+  assert.ok(el, `no row ${id}`);
+  return el;
+}
+
+void test("each status shows its badge, the host and the last error", async () => {
+  connections = [
+    connection(),
+    connection({
+      id: "a",
+      name: "a",
+      title: "Needs",
+      status: "needs_auth",
+      last_error: "mcp_connection.reauth_required",
+    }),
+    connection({
+      id: "b",
+      name: "b",
+      title: "Broken",
+      status: "failed",
+      server_url: "https://b.example.com/mcp",
+      last_error: "mcp_connection.exchange_failed",
+    }),
+    connection({ id: "c", name: "c", title: "Off", enabled: false }),
+    connection({ id: "d", name: "d", title: "Fresh", status: "pending" }),
+  ];
+  await mount();
+  assert.match(row(LINEAR_ID).textContent ?? "", /Connected/);
+  assert.match(row(LINEAR_ID).textContent ?? "", /mcp\.linear\.app/);
+  assert.match(row("a").textContent ?? "", /Needs sign-in/);
+  assert.match(row("a").textContent ?? "", /Sign in to the MCP server Needs again\./);
+  assert.match(row("b").textContent ?? "", /Failed/);
+  assert.match(row("b").textContent ?? "", /b\.example\.com/);
+  assert.match(row("b").textContent ?? "", /did not complete the sign-in/);
+  assert.match(row("c").textContent ?? "", /Off/);
+  assert.match(row("d").textContent ?? "", /Not connected/);
+  // Reconnect is offered only to rows that are not connected.
+  assert.ok(!row(LINEAR_ID).querySelector('[aria-label="Reconnect Linear"]'));
+  assert.ok(row("b").querySelector('[aria-label="Reconnect Broken"]'));
+});
+
+void test("web: connect from the directory opens the sign-in in a new tab", async () => {
+  connections = [];
+  presets = [
+    { name: "linear", title: "Linear", url: "https://mcp.linear.app/mcp", connected: false },
+  ];
+  const fresh = connection({ status: "pending" });
+  extra = (call) =>
+    call.method === "POST" && call.path === "/mcp/connections"
+      ? { body: { connection: fresh, authorize_url: "https://linear.app/oauth/authorize?x=1" } }
+      : undefined;
+  await mount();
+  await click(byLabel("Connect Linear"));
+  const post = calls.find((c) => c.method === "POST");
+  assert.deepEqual(post?.body, { preset: "linear", client: "web" });
+  assert.equal(opened.length, 1);
+  assert.deepEqual(opened[0]!.args, ["", "_blank"]);
+  assert.equal(opened[0]!.tab.opener, null);
+  assert.equal(opened[0]!.tab.location.href, "https://linear.app/oauth/authorize?x=1");
+  assert.equal(dom.window.localStorage.getItem("skynet.mcp.pending"), LINEAR_ID);
+  assert.match(row(LINEAR_ID).textContent ?? "", /Not connected/);
+});
+
+void test("web: connect forgets a stale return path before it opens the tab", async () => {
+  connections = [];
+  presets = [
+    { name: "linear", title: "Linear", url: "https://mcp.linear.app/mcp", connected: false },
+  ];
+  extra = (call) =>
+    call.method === "POST" && call.path === "/mcp/connections"
+      ? {
+          body: {
+            connection: connection({ status: "pending" }),
+            authorize_url: "https://linear.app/auth",
+          },
+        }
+      : undefined;
+  dom.window.sessionStorage.setItem("skynet.oauth-return.v1", "/submit");
+  await mount();
+  await click(byLabel("Connect Linear"));
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0]!.returnPath, null);
+  assert.equal(dom.window.sessionStorage.getItem("skynet.oauth-return.v1"), null);
+});
+
+void test("web: a failed start closes the blank tab", async () => {
+  connections = [];
+  presets = [
+    { name: "linear", title: "Linear", url: "https://mcp.linear.app/mcp", connected: false },
+  ];
+  extra = (call) =>
+    call.method === "POST"
+      ? { status: 400, body: { detail: { code: "mcp_connection.discovery_failed" } } }
+      : undefined;
+  await mount();
+  await click(byLabel("Connect Linear"));
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0]!.tab.closed, true);
+});
+
+void test("a custom server shows the validation messages before any request", async () => {
+  connections = [];
+  await mount();
+  await click(buttonByText("Add a custom server"));
+  await type(document.getElementById("mcp-custom-name")!, "My Server");
+  await type(document.getElementById("mcp-custom-url")!, "http://mcp.example.com/mcp?x=1");
+  await click(buttonByText("Connect"));
+  const text = document.body.textContent ?? "";
+  assert.match(text, /Use 1 to 40 lowercase letters/);
+  assert.match(text, /Enter an HTTPS URL without a query/);
+  assert.equal(calls.filter((c) => c.method === "POST").length, 0);
+
+  extra = (call) =>
+    call.method === "POST" && call.path === "/mcp/connections"
+      ? {
+          body: {
+            connection: connection({
+              id: SENTRY_ID,
+              name: "my-server",
+              title: "my-server",
+              status: "pending",
+            }),
+            authorize_url: "https://mcp.example.com/authorize",
+          },
+        }
+      : undefined;
+  await type(document.getElementById("mcp-custom-name")!, "my-server");
+  await type(document.getElementById("mcp-custom-url")!, "https://mcp.example.com/mcp");
+  await click(buttonByText("Connect"));
+  assert.deepEqual(calls.find((c) => c.method === "POST")?.body, {
+    name: "my-server",
+    url: "https://mcp.example.com/mcp",
+    client: "web",
+  });
+  assert.ok(!document.getElementById("mcp-custom-name"));
+});
+
+void test("reconnect starts a new sign-in for the row", async () => {
+  connections = [connection({ status: "failed", last_error: "mcp_connection.exchange_failed" })];
+  extra = (call) =>
+    call.method === "POST" && call.path === `/mcp/connections/${LINEAR_ID}/reconnect`
+      ? {
+          body: {
+            connection: connection({ status: "pending" }),
+            authorize_url: "https://linear.app/auth",
+          },
+        }
+      : undefined;
+  await mount();
+  await click(byLabel("Reconnect Linear"));
+  assert.deepEqual(calls.find((c) => c.method === "POST")?.body, { client: "web" });
+  assert.equal(opened[0]!.tab.location.href, "https://linear.app/auth");
+});
+
+void test("disconnect asks first, then deletes the row", async () => {
+  connections = [connection()];
+  extra = (call) => {
+    if (call.method !== "DELETE") return undefined;
+    connections = [];
+    return { status: 204, body: null };
+  };
+  await mount();
+  await click(byLabel("Disconnect Linear"));
+  assert.equal(calls.filter((c) => c.method === "DELETE").length, 0);
+  assert.match(document.body.textContent ?? "", /Disconnect Linear\?/);
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+  assert.ok(dialog);
+  const confirm = [...dialog.querySelectorAll<HTMLElement>("button")].find(
+    (b) => b.textContent?.trim() === "Disconnect",
+  );
+  assert.ok(confirm);
+  await click(confirm);
+  assert.deepEqual(
+    calls.filter((c) => c.method === "DELETE").map((c) => c.path),
+    [`/mcp/connections/${LINEAR_ID}`],
+  );
+  assert.ok(!document.querySelector(`[data-mcp-connection="${LINEAR_ID}"]`));
+});
+
+void test("a disconnected preset shows again under the directory", async () => {
+  connections = [connection()];
+  presets = [
+    { name: "linear", title: "Linear", url: "https://mcp.linear.app/mcp", connected: true },
+  ];
+  extra = (call) => {
+    if (call.method !== "DELETE") return undefined;
+    connections = [];
+    return { status: 204, body: null };
+  };
+  await mount();
+  assert.ok(!document.querySelector('[aria-label="Connect Linear"]'));
+  await click(byLabel("Disconnect Linear"));
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+  assert.ok(dialog);
+  const confirm = [...dialog.querySelectorAll<HTMLElement>("button")].find(
+    (b) => b.textContent?.trim() === "Disconnect",
+  );
+  assert.ok(confirm);
+  await click(confirm);
+  assert.ok(byLabel("Connect Linear"));
+});
+
+void test("the switch turns the connection off with PATCH", async () => {
+  connections = [connection()];
+  extra = (call) =>
+    call.method === "PATCH" ? { body: connection({ enabled: false }) } : undefined;
+  await mount();
+  const toggle = byLabel("Use Linear in runs");
+  assert.equal(toggle.getAttribute("aria-checked"), "true");
+  await click(toggle);
+  const patch = calls.find((c) => c.method === "PATCH");
+  assert.equal(patch?.path, `/mcp/connections/${LINEAR_ID}`);
+  assert.deepEqual(patch?.body, { enabled: false });
+  assert.equal(byLabel("Use Linear in runs").getAttribute("aria-checked"), "false");
+  assert.match(row(LINEAR_ID).textContent ?? "", /Off/);
+});
+
+void test("a tool mode change calls PATCH with that tool only", async () => {
+  connections = [connection()];
+  extra = (call) => {
+    if (call.method === "GET" && call.path === `/mcp/connections/${LINEAR_ID}/tools`) {
+      return {
+        body: {
+          tools: [
+            { name: "search_issues", description: "Search", approval: "prompt" },
+            { name: "create_issue", description: null, approval: "prompt" },
+          ],
+        },
+      };
+    }
+    if (call.method === "PATCH") {
+      return { body: connection({ tool_approvals: { create_issue: "approve" } }) };
+    }
+    return undefined;
+  };
+  await mount();
+  await click(byLabel("Tools of Linear"));
+  const group = byLabel("How runs call create_issue");
+  const approve = [...group.querySelectorAll<HTMLElement>('[role="radio"]')].find(
+    (b) => b.textContent?.trim() === "Approve",
+  );
+  assert.ok(approve);
+  await click(approve);
+  assert.deepEqual(calls.find((c) => c.method === "PATCH")?.body, {
+    tool_approvals: { create_issue: "approve" },
+  });
+  assert.equal(approve.getAttribute("aria-checked"), "true");
+});
+
+void test("a failed tool save puts back only that tool, not a save that worked", async () => {
+  connections = [connection()];
+  extra = (call) => {
+    if (call.method === "GET" && call.path === `/mcp/connections/${LINEAR_ID}/tools`) {
+      return {
+        body: {
+          tools: [
+            { name: "search_issues", description: "Search", approval: "prompt" },
+            { name: "create_issue", description: null, approval: "prompt" },
+          ],
+        },
+      };
+    }
+    if (call.method === "PATCH") {
+      const approvals = (call.body as { tool_approvals: Record<string, McpToolApproval> })
+        .tool_approvals;
+      if ("create_issue" in approvals) return { status: 500, body: { detail: "boom" } };
+      return { body: connection({ tool_approvals: approvals }) };
+    }
+    return undefined;
+  };
+  await mount();
+  await click(byLabel("Tools of Linear"));
+  const approveOf = (tool: string) => {
+    const el = [
+      ...byLabel(`How runs call ${tool}`).querySelectorAll<HTMLElement>('[role="radio"]'),
+    ].find((b) => b.textContent?.trim() === "Approve");
+    assert.ok(el);
+    return el;
+  };
+  // Both saves start before either answers.
+  await React.act(async () => {
+    approveOf("create_issue").dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    approveOf("search_issues").dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+  });
+  await React.act(flush);
+  assert.equal(calls.filter((c) => c.method === "PATCH").length, 2);
+  assert.equal(approveOf("create_issue").getAttribute("aria-checked"), "false");
+  assert.equal(approveOf("search_issues").getAttribute("aria-checked"), "true");
+});
+
+void test("web callback: the handle is read from the fragment, cleared, and sent in the body", async () => {
+  const handle = "h4ndle_secret-VALUE";
+  dom.reconfigure({
+    url: `https://example.test/?settings=connectors&mcp=authorized&connection=${LINEAR_ID}#handle=${handle}`,
+  });
+  connections = [connection({ status: "pending" })];
+  let urlAtFinish = "";
+  extra = (call) => {
+    if (call.method === "POST" && call.path === `/mcp/connections/${LINEAR_ID}/finish`) {
+      urlAtFinish = dom.window.location.href;
+      connections = [connection()];
+      return { body: connection() };
+    }
+    return undefined;
+  };
+  await mount();
+  const finish = calls.find((c) => c.path.endsWith("/finish"));
+  assert.deepEqual(finish?.body, { handle });
+  // The fragment and the callback params are gone before the request runs.
+  assert.equal(urlAtFinish, "https://example.test/?settings=connectors");
+  assert.equal(dom.window.location.href, "https://example.test/?settings=connectors");
+  for (const call of calls) assert.ok(!call.url.includes(handle), `handle in ${call.url}`);
+  for (const line of logged) assert.ok(!line.includes(handle), "handle in a log");
+  assert.match(row(LINEAR_ID).textContent ?? "", /Connected/);
+});
+
+void test("web callback: a decline shows the error on its row, which stays not connected", async () => {
+  dom.window.localStorage.setItem("skynet.mcp.pending", LINEAR_ID);
+  dom.reconfigure({
+    url: `https://example.test/?settings=connectors&mcp=failed&error=mcp_connection.declined&connection=${LINEAR_ID}`,
+  });
+  connections = [connection({ status: "pending" })];
+  await mount();
+  assert.equal(calls.filter((c) => c.method === "POST").length, 0);
+  assert.equal(dom.window.location.href, "https://example.test/?settings=connectors");
+  assert.equal(dom.window.localStorage.getItem("skynet.mcp.pending"), null);
+  assert.match(row(LINEAR_ID).textContent ?? "", /The sign-in did not complete\./);
+  assert.match(row(LINEAR_ID).textContent ?? "", /Not connected/);
+});
+
+void test("web callback: a failure with no connection id shows only a toast", async () => {
+  dom.window.localStorage.setItem("skynet.mcp.pending", LINEAR_ID);
+  dom.reconfigure({
+    url: "https://example.test/?settings=connectors&mcp=failed&error=mcp_connection.declined",
+  });
+  connections = [connection({ status: "pending" })];
+  await mount();
+  assert.equal(dom.window.location.href, "https://example.test/?settings=connectors");
+  assert.deepEqual(toastErrors, ["The sign-in did not complete."]);
+  assert.doesNotMatch(row(LINEAR_ID).textContent ?? "", /The sign-in did not complete\./);
+  assert.equal(dom.window.localStorage.getItem("skynet.mcp.pending"), LINEAR_ID);
+  assert.equal(calls.filter((c) => c.method === "GET" && c.path === "/mcp/connections").length, 1);
+});
+
+void test("web: a sign-in that ends in its tab after this tab got focus loads the result", async () => {
+  connections = [connection({ status: "pending" })];
+  extra = (call) =>
+    call.method === "POST" && call.path.endsWith("/reconnect")
+      ? {
+          body: {
+            connection: connection({ status: "pending" }),
+            authorize_url: "https://linear.app/auth",
+          },
+        }
+      : undefined;
+  await mount();
+  await click(byLabel("Reconnect Linear"));
+  assert.equal(dom.window.localStorage.getItem("skynet.mcp.pending"), LINEAR_ID);
+  await React.act(async () => {
+    dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
+  });
+  await React.act(flush);
+  assert.match(row(LINEAR_ID).textContent ?? "", /Not connected/);
+  // The callback tab finishes and removes the key.
+  connections = [connection()];
+  dom.window.localStorage.removeItem("skynet.mcp.pending");
+  await React.act(async () => {
+    dom.window.dispatchEvent(
+      new dom.window.StorageEvent("storage", { key: "skynet.mcp.pending", newValue: null }),
+    );
+  });
+  await React.act(flush);
+  assert.doesNotMatch(row(LINEAR_ID).textContent ?? "", /Not connected/);
+  assert.match(row(LINEAR_ID).textContent ?? "", /Connected/);
+});
+
+void test("web: the callback tab tells other tabs after each finish, with no id or handle", async () => {
+  dom.reconfigure({
+    url: `https://example.test/?settings=connectors&mcp=authorized&connection=${LINEAR_ID}#handle=tab-handle`,
+  });
+  connections = [connection({ status: "pending" })];
+  extra = (call) =>
+    call.method === "POST" && call.path === `/mcp/connections/${LINEAR_ID}/finish`
+      ? { body: connection() }
+      : undefined;
+  await mount();
+  const changed = dom.window.localStorage.getItem("skynet.mcp.changed");
+  assert.ok(changed && /^\d+$/.test(changed));
+});
+
+void test("web: two sign-ins open, the older one ends in its tab, and this tab reloads", async () => {
+  connections = [
+    connection({ status: "pending" }),
+    connection({ id: GITHUB_ID, name: "github", title: "GitHub", status: "pending" }),
+  ];
+  extra = (call) => {
+    if (call.method !== "POST" || !call.path.endsWith("/reconnect")) return undefined;
+    const id = call.path.split("/")[3];
+    const started = connections.find((c) => c.id === id);
+    return { body: { connection: started, authorize_url: "https://example.test/auth" } };
+  };
+  await mount();
+  await click(byLabel("Reconnect Linear"));
+  await click(byLabel("Reconnect GitHub"));
+  assert.equal(dom.window.localStorage.getItem("skynet.mcp.pending"), GITHUB_ID);
+  // The Linear tab finishes: the pending key stays GitHub's, and the changed key is written.
+  connections = [
+    connection(),
+    connection({ id: GITHUB_ID, name: "github", title: "GitHub", status: "pending" }),
+  ];
+  const lists = () => calls.filter((c) => c.method === "GET" && c.path === "/mcp/connections");
+  const before = lists().length;
+  dom.window.localStorage.setItem("skynet.mcp.changed", "1");
+  await React.act(async () => {
+    dom.window.dispatchEvent(
+      new dom.window.StorageEvent("storage", { key: "skynet.mcp.changed", newValue: "1" }),
+    );
+  });
+  await React.act(flush);
+  assert.equal(lists().length, before + 1);
+  assert.doesNotMatch(row(LINEAR_ID).textContent ?? "", /Not connected/);
+  assert.match(row(GITHUB_ID).textContent ?? "", /Not connected/);
+});
+
+void test("web: a blocked sign-in tab shows an error and starts nothing", async () => {
+  connections = [];
+  presets = [
+    { name: "linear", title: "Linear", url: "https://mcp.linear.app/mcp", connected: false },
+  ];
+  blockPopup = true;
+  await mount();
+  await click(byLabel("Connect Linear"));
+  assert.deepEqual(toastErrors, [
+    "The browser blocked the sign-in tab. Allow pop-ups for this site and try again.",
+  ]);
+  assert.equal(calls.filter((c) => c.method === "POST").length, 0);
+  assert.equal(dom.window.localStorage.getItem("skynet.mcp.pending"), null);
+  assert.ok(byLabel("Connect Linear"));
+});
+
+let macFailures = 0;
+
+/**
+ * Turn on local mode, fake the Mac preload bridge and start the window-wide
+ * finish handler, as the settings provider does. Returns the event sender;
+ * `macFailures` counts the calls that open Settings → Connectors. `finish`
+ * replaces the finish request, for a slow server.
+ */
+function fakeMac(finish?: typeof finishMcpConnection) {
+  testWindow.__APP_ENV__ = { localMode: true };
+  const listeners = new Set<(change: McpDesktopCallback) => void>();
+  const bridge = {
+    onConnectorsChanged: (listener: (change: McpDesktopCallback) => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+  testWindow.skynetDesktop = bridge;
+  macFailures = 0;
+  stopMac = startMcpDesktopFinish(
+    bridge,
+    () => {
+      macFailures += 1;
+    },
+    finish,
+  );
+  return async (change: McpDesktopCallback) => {
+    await React.act(async () => {
+      for (const listener of listeners) listener(change);
+    });
+    await React.act(flush);
+  };
+}
+
+void test("mac: connect sends client mac, opens the system browser and finishes on the event", async () => {
+  const send = fakeMac();
+  connections = [];
+  presets = [
+    { name: "linear", title: "Linear", url: "https://mcp.linear.app/mcp", connected: false },
+  ];
+  extra = (call) => {
+    if (call.method === "POST" && call.path === "/mcp/connections") {
+      connections = [connection({ status: "pending" })];
+      return { body: { connection: connections[0], authorize_url: "https://linear.app/auth" } };
+    }
+    if (call.method === "POST" && call.path === `/mcp/connections/${LINEAR_ID}/finish`) {
+      connections = [connection()];
+      return { body: connection() };
+    }
+    return undefined;
+  };
+  await mount();
+  await click(byLabel("Connect Linear"));
+  assert.deepEqual(calls.find((c) => c.method === "POST")?.body, {
+    preset: "linear",
+    client: "mac",
+  });
+  assert.deepEqual(
+    opened.map((o) => o.args),
+    [["https://linear.app/auth", "_blank", "noopener,noreferrer"]],
+  );
+  assert.equal(dom.window.localStorage.getItem("skynet.mcp.pending"), null);
+
+  const handle = "mac-handle_123";
+  await send({ status: "authorized", connection: LINEAR_ID, handle, error: null });
+  const finishes = calls.filter((c) => c.path.endsWith("/finish"));
+  assert.equal(finishes.length, 1, "only the window-wide handler finishes");
+  const finish = finishes[0];
+  assert.deepEqual(finish?.body, { handle });
+  assert.ok(!finish?.url.includes(handle));
+  for (const line of logged) assert.ok(!line.includes(handle), "handle in a log");
+  assert.match(row(LINEAR_ID).textContent ?? "", /Connected/);
+});
+
+void test("mac: a failed event refreshes the list and shows the error on the row", async () => {
+  const send = fakeMac();
+  connections = [connection({ status: "pending" })];
+  extra = (call) =>
+    call.method === "POST" && call.path.endsWith("/reconnect")
+      ? {
+          body: {
+            connection: connection({ status: "pending" }),
+            authorize_url: "https://linear.app/auth",
+          },
+        }
+      : undefined;
+  await mount();
+  await click(byLabel("Reconnect Linear"));
+  const before = calls.filter((c) => c.method === "GET" && c.path === "/mcp/connections").length;
+  await send({
+    status: "failed",
+    connection: LINEAR_ID,
+    handle: null,
+    error: "mcp_connection.declined",
+  });
+  const afterCount = calls.filter(
+    (c) => c.method === "GET" && c.path === "/mcp/connections",
+  ).length;
+  assert.equal(afterCount, before + 1);
+  assert.match(row(LINEAR_ID).textContent ?? "", /The sign-in did not complete\./);
+  assert.match(row(LINEAR_ID).textContent ?? "", /Not connected/);
+  assert.equal(macFailures, 1);
+});
+
+void test("mac: a sign-in finishes after Settings closes, and a failure shows on its row when it opens", async () => {
+  const send = fakeMac();
+  connections = [connection({ status: "pending" })];
+  extra = (call) => {
+    if (call.method === "POST" && call.path === `/mcp/connections/${LINEAR_ID}/finish`) {
+      connections = [connection()];
+      return { body: connection() };
+    }
+    return undefined;
+  };
+  // No list is mounted: the user closed Settings during the browser sign-in.
+  await send({ status: "authorized", connection: LINEAR_ID, handle: "late-handle", error: null });
+  assert.equal(calls.filter((c) => c.path.endsWith("/finish")).length, 1);
+  assert.equal(macFailures, 0);
+
+  await send({
+    status: "failed",
+    connection: GITHUB_ID,
+    handle: null,
+    error: "mcp_connection.declined",
+  });
+  assert.equal(macFailures, 1, "a failure opens Settings → Connectors");
+  connections = [
+    connection({ status: "pending" }),
+    connection({ id: GITHUB_ID, name: "github", title: "GitHub", status: "pending" }),
+  ];
+  await mount();
+  assert.match(row(GITHUB_ID).textContent ?? "", /The sign-in did not complete\./);
+  assert.doesNotMatch(row(LINEAR_ID).textContent ?? "", /The sign-in did not complete\./);
+});
+
+void test("mac: two sign-ins open, a decline of one shows on its row and the other stays pending", async () => {
+  const send = fakeMac();
+  connections = [
+    connection({ status: "pending" }),
+    connection({ id: GITHUB_ID, name: "github", title: "GitHub", status: "pending" }),
+  ];
+  extra = (call) => {
+    if (call.method !== "POST" || !call.path.endsWith("/reconnect")) return undefined;
+    const id = call.path.split("/")[3];
+    const started = connections.find((c) => c.id === id);
+    return { body: { connection: started, authorize_url: "https://example.test/auth" } };
+  };
+  await mount();
+  await click(byLabel("Reconnect Linear"));
+  await click(byLabel("Reconnect GitHub"));
+  await send({
+    status: "failed",
+    connection: LINEAR_ID,
+    handle: null,
+    error: "mcp_connection.declined",
+  });
+  assert.match(row(LINEAR_ID).textContent ?? "", /The sign-in did not complete\./);
+  assert.doesNotMatch(row(GITHUB_ID).textContent ?? "", /The sign-in did not complete\./);
+  // GitHub still waits for its sign-in: a focus with no event says so.
+  await React.act(async () => {
+    dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
+  });
+  await React.act(() => new Promise((done) => setTimeout(done, 1700)));
+  assert.match(document.body.textContent ?? "", /Connection not finished/);
+});
+
+void test("mac: a failure with no connection id shows only a toast", async () => {
+  const send = fakeMac();
+  connections = [connection({ status: "pending" })];
+  extra = (call) =>
+    call.method === "POST" && call.path.endsWith("/reconnect")
+      ? {
+          body: {
+            connection: connection({ status: "pending" }),
+            authorize_url: "https://linear.app/auth",
+          },
+        }
+      : undefined;
+  await mount();
+  await click(byLabel("Reconnect Linear"));
+  const lists = () => calls.filter((c) => c.method === "GET" && c.path === "/mcp/connections");
+  const before = lists().length;
+  await send({
+    status: "failed",
+    connection: null,
+    handle: null,
+    error: "mcp_connection.declined",
+  });
+  assert.deepEqual(toastErrors, ["The sign-in did not complete."]);
+  assert.doesNotMatch(row(LINEAR_ID).textContent ?? "", /The sign-in did not complete\./);
+  assert.equal(lists().length, before);
+});
+
+void test("mac: a focus with no event says the connection did not finish, until the next connect", async () => {
+  fakeMac();
+  connections = [connection({ status: "pending" })];
+  extra = (call) =>
+    call.method === "POST" && call.path.endsWith("/reconnect")
+      ? {
+          body: {
+            connection: connection({ status: "pending" }),
+            authorize_url: "https://linear.app/auth",
+          },
+        }
+      : undefined;
+  await mount();
+  await click(byLabel("Reconnect Linear"));
+  await React.act(async () => {
+    dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
+  });
+  await React.act(() => new Promise((done) => setTimeout(done, 1700)));
+  assert.match(
+    document.body.textContent ?? "",
+    /Connection not finished\. Click Connect to try again\./,
+  );
+  await click(byLabel("Reconnect Linear"));
+  assert.doesNotMatch(document.body.textContent ?? "", /Connection not finished/);
+});
+
+void test("mac: a finish slower than the focus wait shows no 'not finished' message", async () => {
+  let answer: (() => void) | undefined;
+  const send = fakeMac(async () => {
+    await new Promise<void>((done) => {
+      answer = done;
+    });
+    connections = [connection()];
+    return connection();
+  });
+  connections = [connection({ status: "pending" })];
+  extra = (call) =>
+    call.method === "POST" && call.path.endsWith("/reconnect")
+      ? {
+          body: {
+            connection: connection({ status: "pending" }),
+            authorize_url: "https://linear.app/auth",
+          },
+        }
+      : undefined;
+  await mount();
+  await click(byLabel("Reconnect Linear"));
+  await React.act(async () => {
+    dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
+  });
+  await send({ status: "authorized", connection: LINEAR_ID, handle: "slow-handle", error: null });
+  await React.act(() => new Promise((done) => setTimeout(done, 1700)));
+  assert.doesNotMatch(document.body.textContent ?? "", /Connection not finished/);
+  assert.ok(answer, "the finish started");
+  await React.act(async () => {
+    answer?.();
+  });
+  await React.act(flush);
+  assert.match(row(LINEAR_ID).textContent ?? "", /Connected/);
+  assert.doesNotMatch(document.body.textContent ?? "", /Connection not finished/);
+});

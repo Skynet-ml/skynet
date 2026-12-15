@@ -108,6 +108,9 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   else if (path === "/connectors/github/oauth/finish") finishes.push(answer);
   else if (path === "/local/hosted-link/connectors/github" && init?.method === "POST") relays.push(answer);
   else if (path === "/connectors/github/credentials" && init?.method === "PUT") saves.push(answer);
+  // The MCP server list renders above the cards; mcp-connections-list.client.test.tsx covers it.
+  else if (path === "/mcp/connections") answer.resolve({ connections: [] });
+  else if (path === "/mcp/connections/directory") answer.resolve({ presets: [] });
   else throw new Error(`unexpected request ${init?.method ?? "GET"} ${path}`);
   return answer.promise;
 }) as typeof fetch;

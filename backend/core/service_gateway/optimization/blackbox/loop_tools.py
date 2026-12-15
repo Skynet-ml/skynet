@@ -23,6 +23,7 @@ import logging
 import shlex
 import threading
 from collections.abc import Mapping
+from contextlib import AbstractContextManager, nullcontext
 from urllib.parse import urlsplit
 
 from ....billing.model_gateway import MCP_RELAY_ROUTE_KEY
@@ -33,6 +34,7 @@ from ....models.blackbox import (
     BLACKBOX_ENGINE_GEPA,
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
     BLACKBOX_HARNESS_CUSTOM,
+    SUBSCRIPTION_MAX_PARALLEL_SESSIONS,
     BlackboxProposer,
 )
 from ....sandbox.grants import Grant
@@ -779,6 +781,8 @@ class HarnessProposer:
         # Binds the file proposer and builds a setup base one lane at a time, so two lanes never run the paid
         # [proposer] setup twice. The agent steps still run in parallel.
         self._setup_lock = threading.Lock()
+        # Caps the agent steps that run at once on a CLI subscription, also across Auto's lanes (SKY-1248).
+        self._sessions: AbstractContextManager[object] = nullcontext()
 
     def __call__(self, ctx: EngineContext, task_text: str, tree: str, *, session: str | None = None) -> str:
         """Run the agent once on ``tree`` and return the tree it leaves.
@@ -831,9 +835,11 @@ class HarnessProposer:
             base = file.base(tree)
         start = put_lab(ctx, base, lab, {**lab_files, TASK_FILE: task_text.encode("utf-8")})
         # A box step commits no cost, so the spend is the drop of the run budget's room around the step. Each
-        # room read is a committed step, so a resume replays the same two values and gets the same cost.
-        room = ctx.remaining_cost_usd() if ctx.remaining_cost_usd is not None else None
-        after, failure = file.run(start, task_lab=lab)
+        # room read is a committed step, so a resume replays the same two values and gets the same cost. The first
+        # read comes after the session cap lets the step in, so a waiting session is not charged what others spend.
+        with self._sessions:
+            room = ctx.remaining_cost_usd() if ctx.remaining_cost_usd is not None else None
+            after, failure = file.run(start, task_lab=lab)
         if room is not None and ctx.remaining_cost_usd is not None:
             with self._lock:
                 self._costs[session] = self._costs.get(session, 0.0) + max(0.0, room - ctx.remaining_cost_usd())
@@ -860,7 +866,7 @@ class HarnessProposer:
             return self._costs.get(session, 0.0)
 
     def _bind(self, ctx: EngineContext) -> FileProposer:
-        """Build the run's :class:`FileProposer` on the first call, after the refusals that need no box.
+        """Build the run's :class:`FileProposer` and CLI session cap once, after the refusals that need no box.
 
         Args:
             ctx: The calling engine's context.
@@ -879,6 +885,9 @@ class HarnessProposer:
             servers = isinstance(mcp_route, dict) and mcp_route.get("servers")
             if servers or (options.repo or {}).get("proposer_mcp"):
                 raise ServiceError(harness_step_mcp_unsupported(options.proposer.harness))
+            cli = options.proposer.subscription_cli
+            if cli is not None:
+                self._sessions = threading.BoundedSemaphore(SUBSCRIPTION_MAX_PARALLEL_SESSIONS[cli])
             self._file = FileProposer(ctx, options, PROPOSE_LAB)
         return self._file
 

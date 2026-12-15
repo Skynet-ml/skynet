@@ -39,8 +39,8 @@ _MAX_FILE_BYTES = 16 * 1024 * 1024
 _IMAGE_PATH_PREFIX = "/usr/local/libexec/skynet-path-guard:/app/.venv/bin"
 # The PATH of Skynet's box image, with the login copy's bin folder last, so the CLI is on PATH and never
 # shadows a box command or the path guard. A box env replaces the image PATH, so it must spell it out. The broker
-# does not know a user image's PATH, so that box keeps it and each box user command adds _LOGIN_BIN last. The
-# [run] entry gets neither PATH: the root supervisor reads runner.ENV_LOGIN_HOME instead (SKY-1217).
+# does not know a user image's PATH, so that box keeps it and each box user command adds _LOGIN_BIN last
+# (SKY-1217). Only proposer boxes mount a login, so no [run] entry runs in one (SKY-1247).
 _LOGIN_PATH = (
     f"{_IMAGE_PATH_PREFIX}:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin:{GUEST_HOME}/.local/bin"
 )
@@ -171,20 +171,21 @@ def _refuse_gateway_key(env: Mapping[str, str]) -> None:
 
 
 def login_cli(payload: dict[str, Any], *, local_mode: bool) -> CliProvider | None:
-    """Name the CLI whose login the run's proposer and candidate boxes mount (SKY-1217).
+    """Name the CLI whose login the run's proposer boxes mount (SKY-1217).
 
     Args:
         payload: The run's payload.
         local_mode: Whether the worker runs in the Mac app.
 
     Returns:
-        The proposer's or the task model's CLI subscription, or ``None`` when
-        the run has none or the worker is hosted.
+        The proposer's CLI subscription, or ``None`` when the run has none or
+        the worker is hosted.
     """
     # Submit accepts a subscription only in local mode; a hosted worker never mounts a login.
     if not local_mode:
         return None
-    return (payload.get("proposer") or {}).get("subscription_cli") or payload.get("task_subscription_cli")
+    # A stored run's ``task_subscription_cli`` is ignored: no box that runs the user's code gets a login (SKY-1247).
+    return (payload.get("proposer") or {}).get("subscription_cli")
 
 
 def _relative_path(value: Any) -> str:
@@ -711,7 +712,7 @@ class SandboxBroker:
             self._guest_hosts = frozenset(allowed_hosts)
 
     def allow_login(self, cli: CliProvider, settings: Settings) -> None:
-        """Let proposer and candidate boxes mount a private copy of a CLI's login folder (SKY-1217).
+        """Let proposer boxes mount a private copy of a CLI's login folder (SKY-1217, SKY-1247).
 
         A box that asks for it gets a fresh copy of the master folder at
         ``/home/user`` and the vendor's login hosts. The copy never goes back
@@ -751,7 +752,7 @@ class SandboxBroker:
         run_login = bridge_run(
             copy.enter_async_context, run_copy(cli, settings, lifetime_seconds=spec.lifetime_seconds)
         )
-        env = {"HOME": GUEST_HOME, runner.ENV_LOGIN_HOME: GUEST_HOME}
+        env = {"HOME": GUEST_HOME}
         if spec.user_image is None:
             env["PATH"] = _LOGIN_PATH
         hosts = tuple(sorted({*spec.allowed_hosts, *VENDORS[cli].login_hosts}))

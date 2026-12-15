@@ -22,12 +22,11 @@ import json
 from typing import Annotated, Literal
 from urllib.parse import urlencode
 
-import httpx
 from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, StringConstraints
 
-from ...billing.mcp_broker import McpToolsBroker
+from ...billing.mcp_broker import DEFAULT_TIMEOUT_SECONDS, McpEndpointAuthError, McpToolsBroker
 from ...billing.mcp_oauth_client import (
     CLIENT_MAC,
     CLIENT_WEB,
@@ -44,6 +43,7 @@ from ...billing.mcp_oauth_client import (
     get_connection,
     list_connections,
     mark_needs_auth,
+    pending_connection_id,
     set_enabled,
     set_tool_approval,
     start_connection,
@@ -270,7 +270,7 @@ def _callback_redirect(client: str, status: str, **params: str) -> RedirectRespo
     Args:
         client: ``web`` or ``mac``.
         status: ``authorized`` or ``failed``.
-        **params: ``connection`` and ``handle``, or ``error`` with an i18n key.
+        **params: ``connection`` and ``handle``, or ``error`` with an i18n key and an optional ``connection``.
 
     Returns:
         A 303 redirect to the web app's connectors settings or to the Mac app.
@@ -285,12 +285,13 @@ def _callback_redirect(client: str, status: str, **params: str) -> RedirectRespo
 
 
 def _token_refused(error: BaseException) -> bool:
-    """Tell whether the MCP server refused the bearer token, from the broker's error chain.
+    """Tell whether the MCP server refused the bearer token.
 
-    The broker wraps the SDK's task-group failure in a plain ``ValueError``;
-    the typed ``httpx.HTTPStatusError`` with the server's answer stays in the
-    chain. A 401, or a 403 whose challenge names ``invalid_token`` (RFC 6750),
-    means the grant is gone, for example revoked at the provider before expiry.
+    The broker raises :class:`McpEndpointAuthError` itself for a 401 or 403,
+    so the error arrives unwrapped. The hosted proxy reads the same error, so
+    both routes treat one answer the same way: a refusal without
+    ``insufficient_scope`` means the grant is gone, for example revoked at the
+    provider before expiry. A wider-scope refusal keeps the row connected.
 
     Args:
         error: The error the broker raised.
@@ -298,22 +299,7 @@ def _token_refused(error: BaseException) -> bool:
     Returns:
         ``True`` when the server refused the token.
     """
-    pending: list[BaseException] = [error]
-    seen: set[int] = set()
-    while pending:
-        current = pending.pop()
-        if id(current) in seen:
-            continue
-        seen.add(id(current))
-        if isinstance(current, httpx.HTTPStatusError):
-            status = current.response.status_code
-            challenge = current.response.headers.get("www-authenticate", "")
-            if status == 401 or (status == 403 and "invalid_token" in challenge):
-                return True
-        if isinstance(current, BaseExceptionGroup):
-            pending.extend(current.exceptions)
-        pending.extend(item for item in (current.__cause__, current.__context__) if item is not None)
-    return False
+    return isinstance(error, McpEndpointAuthError) and not error.insufficient_scope
 
 
 def create_mcp_connections_router() -> APIRouter:
@@ -449,15 +435,19 @@ def create_mcp_connections_router() -> APIRouter:
 
         Returns:
             A redirect with ``authorized``, the connection id and the handle,
-            or with ``failed`` and an error key.
+            or with ``failed``, an error key and, when the state matched a live
+            sign-in, the connection id.
         """
         client = callback_client(state or "")
         if error or not code or not state:
-            return _callback_redirect(client, STATUS_FAILED, error="mcp_connection.declined")
+            declined = pending_connection_id(state or "")
+            ids = {"connection": declined} if declined else {}
+            return _callback_redirect(client, STATUS_FAILED, error="mcp_connection.declined", **ids)
         try:
             connection_id, handle = authorize_connection(state, code, iss)
         except McpOAuthError as failure:
-            return _callback_redirect(client, STATUS_FAILED, error=failure.code)
+            ids = {"connection": failure.connection_id} if failure.connection_id else {}
+            return _callback_redirect(client, STATUS_FAILED, error=failure.code, **ids)
         return _callback_redirect(client, _AUTHORIZED, connection=connection_id, handle=handle)
 
     @router.post(
@@ -552,11 +542,12 @@ def create_mcp_connections_router() -> APIRouter:
                 check_admission=lambda: None,
                 allow_private=settings.discover_allow_private,
                 token_source=lambda: token,
+                deadline_seconds=DEFAULT_TIMEOUT_SECONDS,
             )
             answer = broker.dispatch({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         except ValueError as error:
             if _token_refused(error):
-                mark_needs_auth(user.username, connection_id)
+                mark_needs_auth(user.username, connection_id, token)
                 raise DomainError("mcp_connection.needs_auth", status=409, params={"name": view.title}) from error
             raise DomainError("mcp_connection.tools_unavailable", status=502, params={"name": view.title}) from error
         tools = json.loads(answer.body)["result"]["tools"]

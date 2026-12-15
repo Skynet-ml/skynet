@@ -36,7 +36,7 @@ from pydantic import (
 )
 
 from ..config import settings
-from .common import ModelConfig, SplitFractions, SubscriptionCli
+from .common import STORED_PAYLOAD_KEY, ModelConfig, SplitFractions, SubscriptionCli
 from .results import LMActivity, ModelTokenUsage
 from .scorer_dependencies import ScorerDependencyLock
 
@@ -142,7 +142,10 @@ _SUBSCRIPTION_ONLY_HARNESSES = {
     BLACKBOX_HARNESS_ANTIGRAVITY_CLI: "antigravity",
     BLACKBOX_HARNESS_CLAUDE_CODE: "claude",
 }
-MIXED_SUBSCRIPTIONS = "A run mounts one CLI login, so the proposer and the task model must use the same subscription."
+# The most proposer sessions that run at the same time on one CLI subscription, also the default (SKY-1248).
+# OpenAI's guidance is one auth.json per serialized stream, so Codex runs one; the plans assume ordinary,
+# individual use, so Claude and Antigravity run two.
+SUBSCRIPTION_MAX_PARALLEL_SESSIONS: dict[str, int] = {"antigravity": 2, "claude": 2, "codex": 1}
 # Every run optimizes a repository (SKY-834). A stored text or agent run still
 # loads for its history, but nothing starts or resumes it.
 TARGET_RETIRED = (
@@ -209,7 +212,6 @@ STOP_AT_SCORE_RETIRED = (
 # still hold the retired ``budget.stop_at_score``. The value leaves the public
 # model and stays private, so an older run keeps its stop score when its
 # snapshot has no ``[outcome] target`` (SKY-691).
-STORED_PAYLOAD_KEY = "stored_payload"
 STORED_PAYLOAD_CONTEXT = {STORED_PAYLOAD_KEY: True}
 
 
@@ -985,10 +987,6 @@ class BlackboxRunRequest(BaseModel):
     )
     proposer: BlackboxProposer = Field(default_factory=BlackboxProposer)
     task_model_settings: ModelConfig | None = Field(default=None, alias="task_model_config")
-    # A repository run's task model from a CLI subscription (SKY-1217): each candidate box mounts its login and the
-    # user's code calls the CLI. The request sends it as ``task_model_config.subscription_cli``; validation moves it
-    # here, so billing and model routing never see a model with no key.
-    task_subscription_cli: SubscriptionCli | None = None
     reflection_model_settings: ModelConfig = Field(alias="reflection_model_config")
     # More optimization models for ShinkaEvolve (alone or as an Auto lane),
     # which picks between all of them, the reflection model first, with a
@@ -1082,45 +1080,33 @@ class BlackboxRunRequest(BaseModel):
         return data
 
     @model_validator(mode="after")
-    def _ensure_starting_point(self) -> BlackboxRunRequest:
+    def _ensure_starting_point(self, info: ValidationInfo) -> BlackboxRunRequest:
         """Reject starting points and limits the selected engine cannot honor.
+
+        Args:
+            info: Validation info; its context marks a stored run's payload.
 
         Returns:
             The validated request instance.
 
         Raises:
-            ValueError: When a repository run sends a task model that is not a
-                CLI subscription, or a local
+            ValueError: When a repository run sends a task model, or a local
                 folder names a provider other than the local box provider
                 (``settings.local_sandbox_provider``); or when an iteration cap is
                 supplied outside a single ShinkaEvolve run; or when extra optimization models are sent
                 to a single run of another engine; or when a library dataset
-                comes with inline cases or a staged dataset; or when an
-                optimization model or the scorer's model names a CLI subscription,
-                or the proposer and the task model name different subscriptions;
-                or when a Claude Code proposer gets an effort level, which it
-                does not take.
+                comes with inline cases or a staged dataset; or when a
+                subscription proposer asks for more parallel proposals than
+                ``SUBSCRIPTION_MAX_PARALLEL_SESSIONS`` allows; or when a Claude
+                Code proposer gets an effort level, which it does not take.
         """
         if self.source_dataset_id and (self.cases or self.staged_dataset_id):
             raise ValueError(ONE_DATASET)
-        if any(
-            config.subscription_cli is not None
-            for config in (self.reflection_model_settings, *self.extra_reflection_model_settings)
-        ):
-            raise ValueError("A CLI subscription runs only the proposer and the task model, not an optimization model.")
-        if self.scorer.model is not None and self.scorer.model.subscription_cli is not None:
-            raise ValueError("A CLI subscription runs only the proposer and the task model, not the scorer's model.")
         if self.target.kind == BLACKBOX_TARGET_REPO:
             self._ensure_repo_run()
             local = self.target.repo is not None and self.target.repo.provider == LOCAL_REPO_PROVIDER
             if local and self.sandbox_provider not in (None, settings.local_sandbox_provider):
                 raise ValueError(LOCAL_FOLDER_ONLY_HERE)
-            if self.task_model_settings is not None and self.task_model_settings.subscription_cli is not None:
-                self.task_subscription_cli = self.task_model_settings.subscription_cli
-                self.task_model_settings = None
-            proposer_cli = self.proposer.subscription_cli
-            if None not in (proposer_cli, self.task_subscription_cli) and proposer_cli != self.task_subscription_cli:
-                raise ValueError(MIXED_SUBSCRIPTIONS)
             if self.task_model_settings is not None:
                 raise ValueError("task_model_config does not apply to a repository run.")
         if self.budget.max_iterations is not None and (
@@ -1133,11 +1119,38 @@ class BlackboxRunRequest(BaseModel):
             and self.strategy.engine != BLACKBOX_ENGINE_SHINKA_EVOLVE
         ):
             raise ValueError("Extra optimization models are only used by ShinkaEvolve and Auto runs.")
+        self._cap_subscription_proposals(stored=bool((info.context or {}).get(STORED_PAYLOAD_KEY)))
         if self.proposer.harness == BLACKBOX_HARNESS_CLAUDE_CODE and self.reflection_model_settings.extra.get(
             "reasoning_effort"
         ):
             raise ValueError(CLAUDE_CODE_NO_EFFORT)
         return self
+
+    def _cap_subscription_proposals(self, *, stored: bool) -> None:
+        """Hold a subscription proposer to its CLI's parallel session cap (SKY-1248).
+
+        A new request that sets ``max_parallel_proposals`` above the cap is refused.
+        The default value, and a stored run's value, drop to the cap, so those runs
+        still start or resume.
+
+        Args:
+            stored: Whether the request is a stored run's payload.
+
+        Raises:
+            ValueError: When the request sets more parallel proposals than the CLI allows.
+        """
+        # Staging can later replace the subscription proposer with the repository's ``[proposer]`` command, so this
+        # can refuse a value for a run that uses no CLI. The request cannot see the repository file, and the user can
+        # lower the value, so the cap accepts that edge case.
+        cli = self.proposer.subscription_cli
+        if cli is None or self.shinka is None:
+            return
+        cap = SUBSCRIPTION_MAX_PARALLEL_SESSIONS[cli]
+        if self.shinka.max_parallel_proposals <= cap:
+            return
+        if not stored and "max_parallel_proposals" in self.shinka.model_fields_set:
+            raise ValueError(f"A {cli} subscription runs at most {cap} parallel proposals. Set {cap} or fewer.")
+        self.shinka.max_parallel_proposals = cap
 
     def _ensure_repo_run(self) -> None:
         """Check the rules a repository target adds to a run.

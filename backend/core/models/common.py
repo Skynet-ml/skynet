@@ -12,13 +12,18 @@ import math
 from enum import StrEnum
 from typing import Any, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 OptimizationType = Literal["blackbox"]
 Composition = Literal["single"]
 ProviderSort = Literal["price", "throughput", "latency"]
-# The CLIs whose subscription login a Mac app box can mount (SKY-1217, SKY-1218).
+# The CLIs whose subscription login a Mac app proposer box can mount (SKY-1217, SKY-1218).
 SubscriptionCli = Literal["codex", "claude", "antigravity"]
+# A stored run's payload passes this key in its validation context; :mod:`core.models.blackbox` explains why.
+STORED_PAYLOAD_KEY = "stored_payload"
+# A CLI login stays out of every box that runs the user's code or a metric (SKY-1247), and Antigravity's terms
+# forbid its harness as a model backend for another program (SKY-1246). So only the proposer takes a subscription.
+SUBSCRIPTION_PROPOSER_ONLY = "A CLI subscription runs only the proposer. Pick a managed or BYOK model here."
 PROVIDER_SORTS: tuple[str, ...] = get_args(ProviderSort)
 
 
@@ -95,9 +100,27 @@ class ModelConfig(BaseModel):
     max_tokens: int | None = Field(default=None, ge=1)
     extra: dict[str, Any] = Field(default_factory=dict)
     provider_routing: ProviderRouting | None = None
-    # A CLI subscription on the user's Mac that runs this model in each candidate box, instead of a key (SKY-1217).
-    # Local mode only; ``name`` then only labels the choice.
-    subscription_cli: SubscriptionCli | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_subscription_cli(cls, data: Any, info: ValidationInfo) -> Any:
+        """Refuse a model on a CLI subscription; a stored run's payload loses the field instead.
+
+        Args:
+            data: The raw model config before field validation.
+            info: Validation info; its context marks a stored run's payload.
+
+        Returns:
+            The input, without ``subscription_cli`` for a stored payload.
+
+        Raises:
+            ValueError: When a new request names a ``subscription_cli``.
+        """
+        if not isinstance(data, dict) or data.get("subscription_cli") is None:
+            return data
+        if (info.context or {}).get(STORED_PAYLOAD_KEY):
+            return {key: value for key, value in data.items() if key != "subscription_cli"}
+        raise ValueError(SUBSCRIPTION_PROPOSER_ONLY)
 
     @field_validator("name")
     @classmethod

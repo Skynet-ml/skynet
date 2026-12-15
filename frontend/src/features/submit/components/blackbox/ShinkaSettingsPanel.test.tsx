@@ -18,7 +18,7 @@ const { ShinkaSettingsPanel } = await import("./ShinkaSettingsPanel");
 
 const SHARED_GRID = "grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))]";
 
-function render(): string {
+function render(subscriptionCli?: "codex"): string {
   setClientLocale("en");
   return renderToStaticMarkup(
     <TooltipProvider>
@@ -27,6 +27,7 @@ function render(): string {
         onChange={() => {}}
         open
         onOpenChange={() => {}}
+        subscriptionCli={subscriptionCli}
       />
     </TooltipProvider>,
   );
@@ -52,5 +53,20 @@ void describe("ShinkaSettingsPanel", () => {
     assert.match(html, /bb-shinka-meta_rec_interval/);
     // The parent-selection control keeps its own muted track; only the stepper rows matter here.
     for (const row of stepperRows(html)) assert.doesNotMatch(row, /\bbg-muted/, row);
+  });
+
+  void it("caps the parallel proposals at the subscription's session limit (SKY-1248)", () => {
+    // The default of 2 is under the stepper's own max, but over Codex's one session.
+    const increase = (html: string) =>
+      /id="bb-shinka-max_parallel_proposals"[^>]*\/><button([^>]*)>/.exec(html)?.[1] ?? "";
+    assert.doesNotMatch(increase(render()), /disabled=""/);
+    assert.match(increase(render("codex")), /disabled=""/);
+  });
+
+  void it("shows the capped parallel proposals that the run sends (SKY-1248)", () => {
+    const shown = (html: string) =>
+      /<input[^>]*id="bb-shinka-max_parallel_proposals"[^>]*>/.exec(html)?.[0] ?? "";
+    assert.match(shown(render()), /value="2"/);
+    assert.match(shown(render("codex")), /value="1"/);
   });
 });

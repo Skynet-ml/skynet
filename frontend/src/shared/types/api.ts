@@ -35,11 +35,6 @@ export interface ModelConfig {
    * half price. A submit sends it as `extra.economy_mode` (see prepareModelConfig).
    */
   economy_mode?: boolean;
-  /**
-   * Mac app only: a repository run's task model from this CLI subscription.
-   * Each candidate box mounts the CLI's login, and the user's code calls the CLI (SKY-1217, SKY-1218).
-   */
-  subscription_cli?: "antigravity" | "claude" | "codex" | null;
 }
 
 interface ColumnMapping {

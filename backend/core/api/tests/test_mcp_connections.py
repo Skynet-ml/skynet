@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from core.billing import mcp_broker, mcp_oauth_client
 from core.billing.mcp_server_presets import PRESETS
 from core.billing.tests.test_mcp_oauth_client import (  # noqa: F401
     OAuthServerState,
@@ -187,6 +188,24 @@ def _connect(api: TestClient, server: OAuthServerState) -> str:
         The connection id.
     """
     return _sign_in(api, _add(api, server)["authorize_url"])
+
+
+def _reconnect_in_flight(engine: Any, connection_id: str, server: OAuthServerState) -> None:
+    """Store a new access token and make the server refuse the old one, as a reconnect mid-call does.
+
+    Args:
+        engine: The test database engine.
+        connection_id: Connection to change.
+        server: The running test server.
+    """
+    with Session(engine) as session:
+        row = session.query(McpServerConnectionModel).filter_by(id=connection_id).one()
+        credentials = mcp_oauth_client._decrypt(row.credentials_encrypted or "")
+        server.access.clear()
+        credentials["access_token"] = "at-reconnected"
+        server.access.add("at-reconnected")
+        row.credentials_encrypted = mcp_oauth_client._encrypt(credentials)
+        session.commit()
 
 
 def test_add_callback_list_and_delete(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
@@ -459,6 +478,93 @@ def test_callback_needs_the_issuer_when_the_server_promises_it(
     assert oauth_server.token_forms == []
 
 
+@pytest.mark.parametrize("client", ["web", "mac"])
+@pytest.mark.parametrize("answer", [{"error": "access_denied"}, {}], ids=["denied", "no_code"])
+def test_declined_callback_names_the_connection_of_a_known_state(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    client: str,
+    answer: dict[str, str],
+) -> None:
+    """Put the connection id, and no code, state or handle, in the redirect of a declined sign-in."""
+    added = _add(api, oauth_server, client=client)
+    state = _approve(added["authorize_url"])["state"]
+
+    declined = api.get("/mcp/connections/callback", params={**answer, "state": state})
+
+    expected = {"error": "mcp_connection.declined", "connection": added["connection"]["id"]}
+    if client == "mac":
+        assert _mac_query(declined) == {"status": "failed", **expected}
+    else:
+        assert _web_query(declined) == {"settings": "connectors", "mcp": "failed", **expected}
+    assert state not in declined.headers["location"]
+    assert "#" not in declined.headers["location"]
+    assert oauth_server.token_forms == []
+
+
+@pytest.mark.parametrize("client", ["web", "mac"])
+@pytest.mark.parametrize(
+    ("iss_supported", "iss", "error"),
+    [
+        (False, "https://attacker.example", "mcp_connection.issuer_mismatch"),
+        (True, None, "mcp_connection.issuer_missing"),
+    ],
+    ids=["issuer_mismatch", "issuer_missing"],
+)
+def test_failure_after_the_state_matched_names_the_connection(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    client: str,
+    iss_supported: bool,
+    iss: str | None,
+    error: str,
+) -> None:
+    """Put the connection id in the redirect when the state matched and the issuer check failed."""
+    oauth_server.iss_supported = iss_supported
+    added = _add(api, oauth_server, client=client)
+    params = _approve(added["authorize_url"])
+
+    answer = api.get("/mcp/connections/callback", params={**params, **({"iss": iss} if iss else {})})
+
+    expected = {"error": error, "connection": added["connection"]["id"]}
+    if client == "mac":
+        assert _mac_query(answer) == {"status": "failed", **expected}
+    else:
+        assert _web_query(answer) == {"settings": "connectors", "mcp": "failed", **expected}
+    location = answer.headers["location"]
+    assert params["code"] not in location
+    assert params["state"] not in location
+    assert "#" not in location
+    assert oauth_server.token_forms == []
+
+
+def test_unknown_used_or_expired_state_gets_no_connection_id(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    connections: Any,  # noqa: F811
+) -> None:
+    """Leave the connection id out of the failed redirect for an unknown, used or expired state."""
+    unknown = api.get("/mcp/connections/callback", params={"error": "access_denied", "state": "mac.never-issued"})
+    assert _mac_query(unknown) == {"status": "failed", "error": "mcp_connection.declined"}
+
+    params = _approve(_add(api, oauth_server)["authorize_url"])
+    assert _web_query(api.get("/mcp/connections/callback", params=params))["mcp"] == "authorized"
+    used = api.get("/mcp/connections/callback", params=params)
+    assert _web_query(used) == {"settings": "connectors", "mcp": "failed", "error": "mcp_connection.state_invalid"}
+    used_declined = api.get("/mcp/connections/callback", params={"error": "access_denied", "state": params["state"]})
+    assert "connection" not in _web_query(used_declined)
+
+    params = _approve(_add(api, oauth_server, client="mac")["authorize_url"])
+    with Session(connections) as session:
+        row = session.query(McpServerConnectionModel).filter_by(name="tracker").one()
+        row.pending_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        session.commit()
+    expired_declined = api.get("/mcp/connections/callback", params={"error": "access_denied", "state": params["state"]})
+    assert _mac_query(expired_declined) == {"status": "failed", "error": "mcp_connection.declined"}
+    expired = api.get("/mcp/connections/callback", params=params)
+    assert _mac_query(expired) == {"status": "failed", "error": "mcp_connection.state_expired"}
+
+
 def test_reconnect_returns_a_fresh_sign_in(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
     """Start a new sign-in for an existing connection, for the client app the caller names."""
     connection_id = _connect(api, oauth_server)
@@ -572,6 +678,27 @@ def test_tools_sends_the_token_to_the_server_that_issued_it(
     assert "tools/list" in oauth_server.mcp_methods
 
 
+def test_tools_bounds_the_server_with_the_shared_deadline(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Give the Settings tools list the same total deadline as the hosted proxy."""
+    connection_id = _connect(api, oauth_server)
+    deadlines: list[float | None] = []
+    original = mcp_broker.McpToolsBroker.__init__
+
+    def spy(self: mcp_broker.McpToolsBroker, *args: Any, **kwargs: Any) -> None:
+        """Record the deadline of each broker that the route builds."""
+        original(self, *args, **kwargs)
+        deadlines.append(self.deadline_seconds)
+
+    monkeypatch.setattr(mcp_broker.McpToolsBroker, "__init__", spy)
+
+    assert api.get(f"/mcp/connections/{connection_id}/tools").status_code == 200
+    assert deadlines == [mcp_broker.DEFAULT_TIMEOUT_SECONDS]
+
+
 def test_tools_needs_auth_when_the_token_is_not_usable(
     api: TestClient,
     oauth_server: OAuthServerState,  # noqa: F811
@@ -591,7 +718,7 @@ def test_tools_needs_auth_when_the_token_is_not_usable(
 
 @pytest.mark.parametrize(
     "failure",
-    [(500, ""), (403, 'Bearer error="insufficient_scope"')],
+    [(500, ""), (403, 'Bearer error="insufficient_scope"'), (401, 'Bearer error="insufficient_scope"'), (403, "")],
 )
 def test_tools_reports_a_disabled_connection_and_a_server_failure(
     api: TestClient,
@@ -631,6 +758,39 @@ def test_tools_needs_auth_when_the_server_refuses_the_token(
     assert (item["status"], item["last_error"]) == ("needs_auth", "mcp_connection.reauth_required")
     again = api.get(f"/mcp/connections/{connection_id}/tools")
     assert (again.status_code, again.json()["code"]) == (409, "mcp_connection.needs_auth")
+
+
+def test_tools_keeps_a_row_that_reconnected_during_the_call(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    connections: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep the row connected when the server refuses an old token after a reconnect stored a new one."""
+    connection_id = _connect(api, oauth_server)
+    original = mcp_oauth_client.access_token_and_url
+
+    def reconnected(username: str, name: str) -> tuple[str, str]:
+        """Read the token, then reconnect before the call reaches the server.
+
+        Args:
+            username: The caller.
+            name: The connection name.
+
+        Returns:
+            The old token and its server URL.
+        """
+        answer = original(username, name)
+        _reconnect_in_flight(connections, connection_id, oauth_server)
+        return answer
+
+    monkeypatch.setattr("core.api.routers.mcp_connections.access_token_and_url", reconnected)
+
+    refused = api.get(f"/mcp/connections/{connection_id}/tools")
+
+    assert (refused.status_code, refused.json()["code"]) == (409, "mcp_connection.needs_auth")
+    [item] = api.get("/mcp/connections").json()["connections"]
+    assert (item["status"], item["last_error"]) == ("connected", None)
 
 
 @pytest.mark.parametrize(

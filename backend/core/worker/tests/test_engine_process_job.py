@@ -2212,15 +2212,17 @@ def test_a_failing_hardening_pass_does_not_stop_the_worker(worker: BackgroundWor
     ("payload", "local_mode", "expected"),
     [
         ({"proposer": {"subscription_cli": "antigravity"}}, True, "antigravity"),
-        ({"proposer": {}, "task_subscription_cli": "antigravity"}, True, "antigravity"),
+        ({"proposer": {}, "task_subscription_cli": "antigravity"}, True, None),
         ({"proposer": None}, True, None),
         ({"proposer": {"subscription_cli": "antigravity"}, "task_subscription_cli": "antigravity"}, False, None),
     ],
 )
-def test_the_login_cli_comes_from_the_proposer_or_the_task_model_only_in_the_mac_app(
+def test_the_login_cli_comes_from_the_proposer_only_in_the_mac_app(
     payload: dict[str, Any], local_mode: bool, expected: str | None
 ) -> None:
-    """Mount the proposer's or the task model's CLI login in local mode, and never in a hosted worker (SKY-1217).
+    """Mount the proposer's CLI login in local mode, never a stored task subscription's or a hosted worker's.
+
+    A task subscription would put the login in boxes that run the user's code (SKY-1217, SKY-1247).
 
     Args:
         payload: The run's payload.

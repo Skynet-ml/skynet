@@ -46,6 +46,25 @@ test("a setup comes back on the step it was left on, for the same account only",
   assert.equal(decodeWizardSession(raw, "b@x.io", STEPS), null);
 });
 
+test("an older setup's CLI subscription task model goes back to the default", () => {
+  const fresh = initialWizardV2State("guided");
+  const good = { ...fresh, task: { ...fresh.task, repo: emptyRepoDraft() } };
+  const old = {
+    ...good,
+    optimizer: {
+      ...good.optimizer,
+      taskModel: { name: "subscription:codex", subscription_cli: "codex" },
+      followsDefaults: { taskModel: false, reflectionModel: false },
+    },
+  };
+  const restored = decodeWizardSession(JSON.stringify({ account: "a", state: old }), "a", STEPS);
+
+  assert.equal(restored?.optimizer.taskModel, null);
+  assert.deepEqual(restored?.optimizer.followsDefaults, { taskModel: true, reflectionModel: false });
+  const kept = { ...good, optimizer: { ...good.optimizer, taskModel: { name: "gpt-5" } } };
+  assert.deepEqual(decodeWizardSession(JSON.stringify({ account: "a", state: kept }), "a", STEPS), kept);
+});
+
 test("an older setup with plan shares still loads", () => {
   const good = initialWizardV2State("guided");
   // A setup saved before SKY-1144 removed the plan share still carries it.
