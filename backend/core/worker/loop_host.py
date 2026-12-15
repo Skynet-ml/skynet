@@ -17,6 +17,7 @@ log, and the engine replays each committed step in its order until it reaches th
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import math
@@ -28,14 +29,19 @@ import time
 import traceback
 from collections.abc import Callable, Mapping
 from dataclasses import replace
+from datetime import UTC, datetime
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import httpx
 import litellm
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from ..billing.budgets import CHUNK_CENTS, BudgetService
 from ..billing.byok_upstreams import resolve_upstream
@@ -79,9 +85,10 @@ from ..service_gateway.optimization.blackbox.sandbox_contract import CommandResu
 from ..service_gateway.optimization.blackbox.tree_sandbox import RuntimeBoxSource
 from ..storage import get_job_store
 from ..storage.base import ObjectStore
+from ..storage.models import ExecutionOperationModel, ExecutionUsageEvidenceModel
 from ..storage.object_store import pack_store
 from ..storage.tree_store import TreeStore
-from .actors import User
+from .actors import Run, User
 from .engine_loop import EngineLoop, ModelCall, ModelCallBilledError, Prompt
 from .failure_events import failure_event
 from .step_recovery import open_step_log
@@ -601,7 +608,13 @@ class _LoopBinding:
     """Give a job the engine loop's context and run its scorer calls as loop steps."""
 
     def __init__(
-        self, loop: EngineLoop, trees: TreeStore, run_id: str, seed: RepoSeed, lifetime_seconds: float | None = None
+        self,
+        loop: EngineLoop,
+        trees: TreeStore,
+        run_id: str,
+        seed: RepoSeed,
+        lifetime_seconds: float | None = None,
+        record_cli_call: Callable[[str, Mapping[str, Any]], None] | None = None,
     ) -> None:
         """Bind the job to the loop and the run's seed.
 
@@ -611,8 +624,10 @@ class _LoopBinding:
             run_id: The run.
             seed: The run's seed tree and path rules.
             lifetime_seconds: The longest box that the parent's broker opens for the run; ``None`` for no bound.
+            record_cli_call: Records the proposer's subscription CLI calls; ``None`` records none.
         """
         self._loop = loop
+        self._record_cli_call = record_cli_call
         self._lifetime = lifetime_seconds
         self._trees = trees
         self._run_id = run_id
@@ -629,7 +644,7 @@ class _LoopBinding:
         Returns:
             The context; a command with its own limit gets at most what its box can hold.
         """
-        ctx = self._loop.context(repo_seed=self._seed, **fields)
+        ctx = self._loop.context(repo_seed=self._seed, record_cli_call=self._record_cli_call, **fields)
         run = ctx.run_command
         assert run is not None
 
@@ -824,7 +839,7 @@ def host_loop_job(
                 run_dir=folder,
                 hidden_hashes=hidden,
             )
-            binding = _LoopBinding(loop, trees, run_id, seed, lifetime)
+            binding = _LoopBinding(loop, trees, run_id, seed, lifetime, cli_call_recorder(run, payload))
         except BaseException as error:
             safe_queue_put(event_queue, failure_event(error, traceback_text=traceback.format_exc()))
             return
@@ -834,6 +849,116 @@ def host_loop_job(
         _close(step_log.close, "step log")
         if own_dir:
             shutil.rmtree(folder, ignore_errors=True)
+
+
+def _cli_call_recorded(session: Session, budget_id: str, key: str) -> bool:
+    """Return whether the budget already holds the CLI call's operation.
+
+    Args:
+        session: The open session.
+        budget_id: The run's budget.
+        key: The call's operation key.
+
+    Returns:
+        Whether the operation exists.
+    """
+    known = select(ExecutionOperationModel.id).where(
+        ExecutionOperationModel.budget_id == budget_id, ExecutionOperationModel.operation_key == key
+    )
+    return session.scalar(known) is not None
+
+
+def cli_call_recorder(run: Run, payload: Mapping[str, Any]) -> Callable[[str, Mapping[str, Any]], None] | None:
+    """Return the recorder of the proposer's subscription CLI calls, for Settings → Usage (SKY-1227).
+
+    Each call adds one zero-cent row in ``execution_usage_evidence`` with the CLI, the model it ran, the call's
+    status and its token counts. The run's usage shows the row as a proposer subscription call of that model. The
+    row holds no login, token or file content, and moves no wallet, budget or balance number.
+
+    Args:
+        run: The run whose budget holds the rows.
+        payload: The protected job payload, with the proposer's ``subscription_cli``.
+
+    Returns:
+        The recorder; ``None`` for a hosted worker or a run with no subscription proposer, so they record nothing.
+    """
+    cli = (payload.get("proposer") or {}).get("subscription_cli")
+    # Submit accepts a subscription only in local mode; the check here keeps a hosted worker from any CLI row.
+    if not settings.local_mode or not cli:
+        return None
+    engine = run.workspace.user.budgets.engine
+
+    def record(call_key: str, evidence: Mapping[str, Any]) -> None:
+        """Write one CLI call as an operation that is already settled, with its row; a failure only logs.
+
+        One transaction writes both rows, so no crash leaves a dispatched operation that a resume waits on. The
+        reserve, dispatch and settle path of the budget service would. The key does not hold the generation, so a
+        replay after a resume finds the row and adds none, and a call that a crash lost gets its row on replay.
+
+        Args:
+            call_key: The call's stable identity.
+            evidence: The call's ``status``, ``model`` and ``usage``.
+        """
+        key = f"cli-call:{call_key}"
+        document = {"source": "vm_cli", "cli": cli, **evidence}
+        now = datetime.now(UTC)
+        operation_id = str(uuid4())
+        try:
+            with Session(engine) as session, session.begin():
+                if _cli_call_recorded(session, run.budget_id, key):
+                    return
+                session.add(
+                    ExecutionOperationModel(
+                        id=operation_id,
+                        budget_id=run.budget_id,
+                        operation_key=key,
+                        attempt=0,
+                        generation=run.budget_generation,
+                        phase="run",
+                        cost_kind="model",
+                        role="optimization",
+                        request_fingerprint=call_key,
+                        admission_fingerprint=call_key,
+                        price_snapshot={"version": "subscription-cli-v1", "policy": {"kind": "subscription_model"}},
+                        state="settled",
+                        max_units=0,
+                        max_wallet_units=0,
+                        actual_units=0,
+                        actual_wallet_units=0,
+                        created_at=now,
+                        dispatched_at=now,
+                        updated_at=now,
+                    )
+                )
+                session.flush()
+                session.add(
+                    ExecutionUsageEvidenceModel(
+                        id=str(uuid4()),
+                        operation_id=operation_id,
+                        evidence_key="cli-call",
+                        fingerprint=hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest(),
+                        actual_units=0,
+                        actual_wallet_units=0,
+                        billed_cents=0,
+                        final=True,
+                        issue=None,
+                        evidence=document,
+                        created_at=now,
+                    )
+                )
+        except IntegrityError:
+            try:
+                with Session(engine) as session:
+                    # Another thread wrote the same call first: the call is recorded.
+                    if _cli_call_recorded(session, run.budget_id, key):
+                        return
+            except Exception:
+                logger.debug("The check for a CLI call row failed.", exc_info=True)
+            logger.warning("The %s CLI call of run %s was not recorded.", cli, run.run_id, exc_info=True)
+        except Exception:
+            logger.warning("The %s CLI call of run %s was not recorded.", cli, run.run_id, exc_info=True)
+
+    return record
 
 
 def command_box_seconds(timeout_seconds: float, lifetime_seconds: float | None = None) -> float:

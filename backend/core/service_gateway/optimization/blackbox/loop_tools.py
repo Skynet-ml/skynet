@@ -17,6 +17,8 @@ budget view and the refusal of the proposer settings that loop drops are here.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import shlex
 import threading
@@ -40,17 +42,21 @@ from .harness import (
     ENV_HARNESS_DIR,
     ENV_MODEL,
     ENV_REASONING_EFFORT,
+    build_launch,
     harness_entry,
     harness_step_mcp_unsupported,
     harness_step_unsupported,
     reads_harness_dir,
 )
 from .harnesses import REGISTRY
+from .harnesses.base import OutputParser
 from .native_engines import log_event
 from .native_runtime import NativeOptions
 from .protocol import EngineContext, EvalServer, FileTooLargeError
 from .sandbox_contract import CommandResult
 from .upstream import AUTO_ENGINES
+
+logger = logging.getLogger(__name__)
 
 # Every box provider runs the command as one argv string, and Linux refuses an argv string over 128 KiB
 # (MAX_ARG_STRLEN) with E2BIG. The setup's top paths go into one ``rm`` command, so their listing stays under it.
@@ -411,6 +417,14 @@ class FileProposer:
             f"export {ENV_MODEL}={shlex.quote(str(options.model or ''))}",
             f'export {ENV_HARNESS_DIR}="$PWD/{lab}/{_HARNESS_DIR}"',
         ]
+        # Reads the token counts of a subscription CLI call from its output (SKY-1227); ``None`` records no call.
+        self._cli_output: OutputParser | None = None
+        # The model that the subscription CLI runs, so the run's usage rows name it.
+        self._model = str(options.model or "")
+        # Counts each call content, so two calls with the same content get two keys, and a resume, which replays
+        # the same calls in any order, gets the same keys again.
+        self._cli_seen: dict[str, int] = {}
+        self._cli_lock = threading.Lock()
         if harness == BLACKBOX_HARNESS_CUSTOM:
             self._entry = options.proposer.run_command or ""
             self._name = "[proposer] entry command"
@@ -429,6 +443,9 @@ class FileProposer:
                 )
             try:
                 self._entry = harness_entry(spec, str(options.model or ""), options.gateway, effort, subscription_cli)
+                if subscription:
+                    launch = build_launch(spec, str(options.model or ""), options.gateway, effort, subscription_cli)
+                    self._cli_output = launch.parse_output
             except ValueError as error:
                 raise ServiceError(str(error)) from error
             self._name = f"{harness} proposer harness"
@@ -511,11 +528,55 @@ class FileProposer:
                 start, script, self._grants, timeout_seconds=_COMMAND_TIMEOUT_SECONDS, env=self._env
             )
         except (TreeRejectedError, BoxFailureError) as error:
+            # The box refuses the tree only after the CLI ran, so that call used the subscription. A box failure
+            # may come before the CLI starts, so it records no call.
+            if isinstance(error, TreeRejectedError):
+                self._record_cli_call([start, script, "tree-rejected"], CommandResult(1))
             # The step committed the failure, so a resume gets the same failed version.
             return start, f"The {self._name} left no usable version: {error}"
+        self._record_cli_call(
+            [start, script, tree, result.exit_code, result.timed_out, result.stdout, result.stderr], result
+        )
         if result.timed_out or result.exit_code != 0:
             return start, _command_failure(self._name, result)
         return tree, None
+
+    def _record_cli_call(self, identity: list[object], result: CommandResult) -> None:
+        """Record one subscription CLI call with its status and token counts, so Settings shows it (SKY-1227).
+
+        A resume replays the committed step with the same result, so the call key is the same and the recorder
+        writes no second row. A second call with the same content gets its own key from the content's count. The
+        record is best effort: an output that the parser cannot read counts the call with no tokens, and any other
+        failure only logs, so it never fails the proposer step.
+
+        Args:
+            identity: The committed step's start tree, script and outcome; the script never holds a key.
+            result: The step's result; a refused tree counts as a failed result with no output.
+        """
+        if self._cli_output is None or self._ctx.record_cli_call is None:
+            return
+        failed = result.timed_out or result.exit_code != 0
+        content = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+        with self._cli_lock:
+            count = self._cli_seen.get(content, 0)
+            self._cli_seen[content] = count + 1
+        try:
+            # The CLI's output is untrusted: JSON with wrong types makes the parser raise.
+            _, usage = self._cli_output(result.stdout or "")
+            tokens = {
+                "prompt_tokens": int(usage.get("input_tokens", 0)),
+                "completion_tokens": int(usage.get("output_tokens", 0)),
+            }
+        except Exception:
+            logger.warning("The %s output gave no token counts.", self._name, exc_info=True)
+            tokens = {"prompt_tokens": 0, "completion_tokens": 0}
+        try:
+            self._ctx.record_cli_call(
+                hashlib.sha256(f"{content}:{count}".encode()).hexdigest(),
+                {"status": "error" if failed else "ok", "model": self._model, "usage": tokens},
+            )
+        except Exception:
+            logger.warning("The %s call was not recorded.", self._name, exc_info=True)
 
     def version(self, start: str, tree: str, parent: str, extra: tuple[str, ...] = ()) -> str | None:
         """Return the version that a session left: its last tree without the lab folder and the setup's output.

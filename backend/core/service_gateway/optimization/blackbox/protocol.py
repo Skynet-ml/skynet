@@ -828,6 +828,9 @@ class EngineContext:
     # The run's harness proposer (SKY-1090). ``service.py`` sets it for repository runs. ``dataclasses.replace``
     # keeps the same object, so every lane of one run shares its one-time harness setup.
     proposer: Propose | None = None
+    # Records one subscription CLI call of the proposer as a zero-cent usage row, under a stable call key and with
+    # the call's status and token counts (SKY-1227). The worker sets it only for a local run with a CLI login.
+    record_cli_call: Callable[[str, Mapping[str, Any]], None] | None = None
 
     def propose(self, task_text: str, tree: str, *, session: str | None = None) -> str:
         """Run the run's coding agent once and return the tree it leaves (SKY-1090).
