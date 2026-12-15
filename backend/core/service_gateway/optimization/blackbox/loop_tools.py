@@ -415,6 +415,8 @@ class FileProposer:
         # SKY-1218). Codex runs with a route or a subscription, so the proposer's subscription decides, not the harness.
         subscription_cli = options.proposer.subscription_cli
         subscription = subscription_cli is not None
+        # Only the agent step's box mounts the login copy; the setup, check and removal boxes need no vendor access.
+        self._login = subscription
         self._exports = [
             f"export {ENV_MODEL}={shlex.quote(str(options.model or ''))}",
             f'export {ENV_HARNESS_DIR}="$PWD/{lab}/{_HARNESS_DIR}"',
@@ -527,7 +529,7 @@ class FileProposer:
         script = "\n".join([*self._exports, f'export ASCENT_TASK="$PWD/{task}"', self._entry])
         try:
             result, tree = self._ctx.run_command(
-                start, script, self._grants, timeout_seconds=_COMMAND_TIMEOUT_SECONDS, env=self._env
+                start, script, self._grants, timeout_seconds=_COMMAND_TIMEOUT_SECONDS, env=self._env, login=self._login
             )
         except (TreeRejectedError, BoxFailureError) as error:
             # The box refuses the tree only after the CLI ran, so that call used the subscription. A box failure

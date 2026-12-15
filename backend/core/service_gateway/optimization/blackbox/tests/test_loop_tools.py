@@ -65,6 +65,7 @@ class _Commands:
         self.calls: list[tuple[str, tuple[Grant, ...]]] = []
         self.timeouts: list[tuple[str, float | None]] = []
         self.envs: list[tuple[str, Mapping[str, str] | None]] = []
+        self.logins: list[tuple[str, bool]] = []
 
     def __call__(
         self,
@@ -74,6 +75,7 @@ class _Commands:
         *,
         timeout_seconds: float | None = None,
         env: Mapping[str, str] | None = None,
+        login: bool = False,
     ) -> tuple[CommandResult, str]:
         """Run one fake box command.
 
@@ -83,6 +85,7 @@ class _Commands:
             grants: The box's grants.
             timeout_seconds: The command's time limit; ``None`` keeps the box's limit.
             env: The command's extra environment.
+            login: Whether the box mounts the CLI login.
 
         Returns:
             The result and one fixed tree id, so each box round trip gives the same tree.
@@ -94,6 +97,7 @@ class _Commands:
         self.calls.append((command, grants))
         self.timeouts.append((command, timeout_seconds))
         self.envs.append((command, env))
+        self.logins.append((command, login))
         for start, outcome in self.outcomes.items():
             if command.startswith(start):
                 if isinstance(outcome, Exception):
@@ -932,6 +936,33 @@ def test_ctx_propose_gives_a_subscription_step_no_gateway_key(
         assert "CLAUDE_CODE_OAUTH_TOKEN=" not in command
 
 
+@pytest.mark.parametrize("cli", [None, "codex", "claude", "antigravity"])
+def test_only_the_subscription_agent_step_box_mounts_the_login(
+    monkeypatch: pytest.MonkeyPatch, cli: str | None
+) -> None:
+    """The setup, its checks and the lab removal boxes never mount the CLI login; only the agent step does (SKY-1246).
+
+    Args:
+        monkeypatch: Pytest fixture for the Mac app mode that claude_code needs.
+        cli: The proposer's subscription, or ``None`` for the routed Pi proposer.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    commands = _Commands()
+    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route={})
+    ctx.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": cli})
+    ctx.native_options.repo["proposer_setup"] = _SETUP
+
+    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
+
+    agent = [login for command, login in commands.logins if "ASCENT_TASK" in command]
+    others = [login for command, login in commands.logins if "ASCENT_TASK" not in command]
+    assert agent == [cli is not None]
+    assert any("mkdir deps" in command for command, _ in commands.logins)
+    assert any(command.startswith("rm -rf") for command, _ in commands.logins)
+    assert others
+    assert not any(others)
+
+
 _CODEX_JSON = "\n".join(
     [
         json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "done"}}),
@@ -1304,6 +1335,7 @@ class _DirBox:
         *,
         timeout_seconds: float | None = None,
         env: Mapping[str, str] | None = None,
+        login: bool = False,
     ) -> tuple[CommandResult, str]:
         """Write the tree to a folder, run the command there and read the folder back.
 
@@ -1313,11 +1345,12 @@ class _DirBox:
             grants: Not used.
             timeout_seconds: Not used.
             env: The command's extra environment.
+            login: Not used.
 
         Returns:
             The result and the tree that the command left.
         """
-        del grants, timeout_seconds
+        del grants, timeout_seconds, login
         self.commands.append(command)
         work = Path(tempfile.mkdtemp(dir=self.root))
         for path, data in self.trees[tree].items():
