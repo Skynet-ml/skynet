@@ -9,11 +9,14 @@ from typing import Any
 
 import httpx
 import pytest
+from pydantic import SecretStr
 
 from ...api.errors import DomainError
+from ...config import settings
 from .. import github_create_repo
 from ..github_create_repo import (
     RepoCreateError,
+    create_repository,
     create_repository_with_files,
     existing_repository,
     push_initial_commit,
@@ -127,6 +130,36 @@ def test_invalid_name_is_not_reported_as_taken(monkeypatch: pytest.MonkeyPatch) 
 
     with pytest.raises(RepoCreateError, match="does not accept 'starter'"):
         create_repository_with_files("tok", "starter", _FILES, private=True)
+
+
+@pytest.mark.parametrize(
+    ("slug", "expected"),
+    [
+        (
+            "skynet-ml",
+            "Install the Skynet GitHub App on your account, then retry: https://github.com/apps/skynet-ml/installations/new",
+        ),
+        (None, "Connect GitHub again and retry."),
+    ],
+)
+def test_refused_create_links_to_the_app_install(
+    monkeypatch: pytest.MonkeyPatch, slug: str | None, expected: str
+) -> None:
+    """A 403 on create points to the App install page when the App is configured, else asks to reconnect."""
+    monkeypatch.setattr(settings, "github_app_slug", slug)
+    monkeypatch.setattr(settings, "github_app_client_id", "app-id")
+    monkeypatch.setattr(settings, "github_app_client_secret", SecretStr("app-secret"))
+
+    def refuse(*_args: Any, **_kwargs: Any) -> httpx.Response:
+        """Refuse the create like GitHub does for a token without access."""
+        raise DomainError("connectors.rejected", status=409, provider="GitHub")
+
+    monkeypatch.setattr(github_create_repo, "request", refuse)
+
+    with pytest.raises(RepoCreateError) as raised:
+        create_repository("ghu_tok", "starter", private=True)
+
+    assert str(raised.value).endswith(expected)
 
 
 @pytest.mark.parametrize(("taken", "expected"), [(True, ("ada/starter", "trunk")), (False, None)])

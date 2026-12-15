@@ -100,6 +100,8 @@ def generic_oauth_off(monkeypatch: pytest.MonkeyPatch) -> None:
     for host in ("gitlab", "bitbucket"):
         for field in ("client_id", "client_secret", "redirect_uri"):
             monkeypatch.setattr(settings, f"{host}_oauth_{field}", None)
+    for field in ("slug", "client_id", "client_secret"):
+        monkeypatch.setattr(settings, f"github_app_{field}", None)
 
 
 class _StreamCtx:
@@ -627,6 +629,26 @@ def test_github_picker_expired_link_asks_for_a_reconnect(monkeypatch: pytest.Mon
     assert response.status_code == 409
     assert response.json()["code"] == "connectors.expired"
     api.assert_not_called()
+
+
+@pytest.mark.usefixtures("vault_key", "generic_oauth_off")
+def test_github_app_install_return_is_not_a_failed_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GitHub's post-install redirect has no state, so it returns to Connectors without an error or a code trade."""
+    monkeypatch.setattr(settings, "app_public_url", "https://app.example")
+    client, store = _make_client()
+
+    with patch("core.connectors.oauth.httpx.post") as never:
+        install = client.get(
+            "/connectors/github/oauth/callback",
+            params={"code": "c-1", "installation_id": "42", "setup_action": "install"},
+            follow_redirects=False,
+        )
+        stateless = client.get("/connectors/github/oauth/callback", params={"code": "c-1"}, follow_redirects=False)
+    never.assert_not_called()
+    assert install.status_code == 303
+    assert install.headers["location"] == "https://app.example/?settings=connectors"
+    assert "connector_error=connectors.oauth_failed" in stateless.headers["location"]
+    assert ConnectorVault(store.engine).resolve("alice", "github") is None
 
 
 @pytest.mark.usefixtures("vault_key", "generic_oauth_off")

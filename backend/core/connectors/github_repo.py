@@ -106,8 +106,8 @@ def resolve_commit(token: str | None, repository: str, branch: str | None) -> st
 
     Raises:
         RepoRateLimitError: When GitHub's rate limit stops the lookup.
-        RepoFetchError: When GitHub refuses the lookup; a 404 with the
-            GitHub App configured carries the App install URL.
+        RepoFetchError: When GitHub refuses the lookup; a 404 for a GitHub
+            App user token carries the App install URL.
     """
     headers = _headers(token)
     try:
@@ -122,8 +122,9 @@ def resolve_commit(token: str | None, repository: str, branch: str | None) -> st
             raise RepoRateLimitError(rate_limit_message("GitHub", not token)) from error
         message = f"GitHub could not find {repository} at '{branch or 'its default branch'}'."
         install_url = app_install_url()
-        # An App user token sees only the repositories the App is installed on, so a 404 often means a missing install.
-        if token and install_url and error.code == "connectors.not_found":
+        # An App user token (``ghu_``) sees only the repositories the App is installed on,
+        # so a 404 often means a missing install; other tokens see every repository they may read.
+        if token and token.startswith("ghu_") and install_url and error.code == "connectors.not_found":
             message = f"{message} If the repository exists, install the Skynet GitHub App on it: {install_url}"
         raise RepoFetchError(message) from error
 

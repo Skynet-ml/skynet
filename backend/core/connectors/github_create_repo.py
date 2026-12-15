@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from ..api.errors import DomainError
-from .github import API_URL, PROVIDER, _headers
+from .github import API_URL, PROVIDER, _headers, app_install_url
 from .github_publish import _NO_LFS, COMMIT_AUTHOR
 from .github_repo import RepoFetchError, _git, git_auth_env, git_host
 from .transport import get_json, request
@@ -84,7 +84,8 @@ def create_repository(token: str, name: str, *, private: bool, description: str 
         The ``owner/name`` and the default branch GitHub chose.
 
     Raises:
-        RepoCreateError: When the name is taken or GitHub refuses the request.
+        RepoCreateError: When the name is taken or GitHub refuses the request;
+            a refusal with the GitHub App configured carries its install URL.
     """
     fields: dict[str, object] = {"name": name, "private": private, "auto_init": False}
     if description:
@@ -99,6 +100,12 @@ def create_repository(token: str, name: str, *, private: bool, description: str 
                     f"Your GitHub account already has a repository named '{name}'. Choose another name."
                 ) from error
             raise RepoCreateError(f"GitHub does not accept '{name}' as a repository name.") from error
+        install_url = app_install_url()
+        # An App user token can create a repository only where the App is installed.
+        if install_url and error.code == "connectors.rejected":
+            raise RepoCreateError(
+                f"GitHub refused to create the repository. Install the Skynet GitHub App on your account, then retry: {install_url}"
+            ) from error
         raise RepoCreateError("GitHub refused to create the repository. Connect GitHub again and retry.") from error
     created = response.json()
     return str(created["full_name"]), str(created.get("default_branch") or "main")

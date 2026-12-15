@@ -262,7 +262,8 @@ def current_oauth_token(app: OAuthApp, vault: ConnectorVault, username: str) -> 
         DomainError: 409 ``not_connected`` when nothing is linked; 409
             ``expired`` when the token lapsed and could not be refreshed, in
             which case the connector is marked invalid so the UI prompts a
-            reconnect.
+            reconnect. A refused refresh first re-reads the vault, so a
+            parallel caller's successful refresh is used instead.
     """
     secret = vault.resolve(username, app.provider)
     if secret is None:
@@ -282,6 +283,16 @@ def current_oauth_token(app: OAuthApp, vault: ConnectorVault, username: str) -> 
     try:
         fresh = refresh_tokens(app, secret.refresh_token)
     except DomainError as exc:
+        # GitHub App refresh tokens are single use: when a parallel caller (another worker or web
+        # process) refreshed first, our refresh is refused but the vault already holds its new pair.
+        latest = vault.resolve(username, app.provider)
+        if (
+            latest is not None
+            and latest.refresh_token != secret.refresh_token
+            and latest.expires_at is not None
+            and latest.expires_at - REFRESH_LEEWAY > datetime.now(UTC)
+        ):
+            return latest.access_token
         vault.mark_invalid(username, app.provider)
         raise DomainError("connectors.expired", status=409, provider=label(app.provider)) from exc
     view = vault.get(username, app.provider)

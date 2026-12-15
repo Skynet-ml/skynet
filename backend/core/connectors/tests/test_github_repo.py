@@ -430,6 +430,30 @@ def test_a_refused_refresh_token_marks_github_for_reconnect(monkeypatch: pytest.
     assert vault.saved == {}
 
 
+@pytest.mark.usefixtures("github_app")
+def test_a_refresh_race_loser_uses_the_winners_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When a parallel caller spent the single-use refresh token first, the loser uses its stored pair."""
+    vault = _FakeVault(_expired_app_token())
+    winner = ConnectorSecret(
+        access_token="ghu_winner",
+        refresh_token="ghr_winner",
+        expires_at=datetime.now(UTC) + timedelta(hours=8),
+        auth_method="oauth",
+    )
+
+    def refuse_after_the_winner_saved(*_args: Any, **_kwargs: Any) -> httpx.Response:
+        """Store the winner's pair, then refuse the spent refresh token like GitHub."""
+        vault.secret = winner
+        return httpx.Response(200, json={"error": "bad_refresh_token"})
+
+    monkeypatch.setattr(oauth.httpx, "post", refuse_after_the_winner_saved)
+    monkeypatch.setattr(github_repo, "ConnectorVault", lambda _engine: vault)
+
+    assert github_token(object(), "alice") == "ghu_winner"
+    assert not vault.invalid
+    assert vault.saved == {}
+
+
 def _not_found(monkeypatch: pytest.MonkeyPatch) -> None:
     """Answer every GitHub API call with a 404.
 
@@ -443,13 +467,17 @@ def _not_found(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.usefixtures("github_app")
 def test_a_repository_outside_the_installation_links_to_the_app_install(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A 404 with an App token says where to install the App on the repository."""
+    """A 404 with an App user token says where to install the App; a PAT or classic token keeps the plain message."""
     _not_found(monkeypatch)
 
-    with pytest.raises(RepoFetchError) as raised:
+    with pytest.raises(RepoFetchError) as app_token:
         resolve_commit("ghu_token", "acme/app", "main")
+    for other in ("gho_token", "github_pat_token", "ghp_token"):
+        with pytest.raises(RepoFetchError) as raised:
+            resolve_commit(other, "acme/app", "main")
+        assert str(raised.value) == "GitHub could not find acme/app at 'main'."
 
-    assert "https://github.com/apps/skynet-ml/installations/new" in str(raised.value)
+    assert "https://github.com/apps/skynet-ml/installations/new" in str(app_token.value)
 
 
 @pytest.mark.usefixtures("no_github_app")
