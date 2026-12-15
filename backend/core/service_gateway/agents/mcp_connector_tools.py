@@ -193,36 +193,32 @@ def _broker(engine: Any, username: str, connection: Connection) -> McpToolsBroke
     )
 
 
-def _reconnect_link(connection: Connection, data: Mapping[str, Any] | None = None) -> str:
+def _reconnect_link(connection: Connection) -> str:
     """Return the page where the user signs in to the connection again.
 
     Args:
         connection: The connection.
-        data: The refusal's data; its ``reconnect_url`` wins when it has one.
 
     Returns:
         The reconnect URL on the web app.
     """
-    given = (data or {}).get("reconnect_url")
-    if isinstance(given, str) and given.startswith("https://"):
-        return given
+    # Never a server-given URL: a hostile MCP server could plant a phishing sign-in link.
     # The Mac has no web connectors page; the user reconnects on the hosted app.
     return reconnect_url(connection.id, settings.hosted_app_url if settings.local_mode else None)
 
 
-def _reconnect_message(connection: Connection, data: Mapping[str, Any] | None = None) -> str:
+def _reconnect_message(connection: Connection) -> str:
     """Build the chat's reconnect message for a connection.
 
     Args:
         connection: The connection.
-        data: The refusal's data, if any.
 
     Returns:
         English text with the reconnect URL, for the agent to pass on.
     """
     return (
         f"reauthentication_required: sign in to the connector {connection.name} again at "
-        f"{_reconnect_link(connection, data)} then ask again."
+        f"{_reconnect_link(connection)} then ask again."
     )
 
 
@@ -262,7 +258,7 @@ def _call(broker: McpToolsBroker, connection: Connection, name: str, arguments: 
         answer = broker.dispatch(body)
     except McpToolRefusalError as error:
         if error.reason in _AUTH_REASONS:
-            raise RuntimeError(_reconnect_message(connection, error.data)) from error
+            raise RuntimeError(_reconnect_message(connection)) from error
         if error.reason == "approval_required":
             # The hosted proxy runs only ``auto`` tools: no approval reaches it from the Mac yet.
             raise RuntimeError(
@@ -282,8 +278,8 @@ def _call(broker: McpToolsBroker, connection: Connection, name: str, arguments: 
             raise RuntimeError(_reconnect_message(connection)) from error
         raise RuntimeError(error.message) from error
     result = json.loads(answer.body).get("result") or {}
-    if (failure := _auth_failure(result)) is not None:
-        raise RuntimeError(_reconnect_message(connection, failure))
+    if _auth_failure(result) is not None:
+        raise RuntimeError(_reconnect_message(connection))
     return result_text(CallToolResult.model_validate(result))
 
 
