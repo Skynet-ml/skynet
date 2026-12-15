@@ -902,7 +902,11 @@ def access_token(username: str, name: str) -> str:
         if response.status_code != 200:
             _mark(session, row, STATUS_FAILED, "mcp_connection.exchange_failed")
             raise McpOAuthError("mcp_connection.exchange_failed", 502)
-        token = _parse_token(response)
+        try:
+            token = _parse_token(response)
+        except McpOAuthError as error:
+            _mark(session, row, STATUS_FAILED, error.code)
+            raise
         credentials["access_token"] = token.access_token
         # RFC 6749 section 6: a server may keep the old refresh token valid and send no new one.
         credentials["refresh_token"] = token.refresh_token or credentials["refresh_token"]

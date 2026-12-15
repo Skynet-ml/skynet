@@ -944,6 +944,29 @@ def test_a_network_failure_on_refresh_sets_failed(
     assert (_stored(connections).status, _stored(connections).last_error) == (client.STATUS_CONNECTED, None)
 
 
+def test_a_bad_token_body_on_refresh_sets_failed(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Set failed with the error key when a 200 refresh answer is not a token set."""
+    oauth_server.expires_in = 30
+    _sign_in(oauth_server)
+    real_fetch = client._fetch
+
+    def bad_body(method: str, url: str, **kwargs: Any) -> httpx.Response:
+        """Answer the token request with 200 and a body that is not a token."""
+        if url.endswith("/token"):
+            return httpx.Response(200, json={"unexpected": True})
+        return real_fetch(method, url, **kwargs)
+
+    monkeypatch.setattr(client, "_fetch", bad_body)
+    with pytest.raises(client.McpOAuthError) as refused:
+        client.access_token("alice", "tracker")
+
+    assert refused.value.code == "mcp_connection.exchange_failed"
+    row = _stored(connections)
+    assert (row.status, row.last_error) == (client.STATUS_FAILED, "mcp_connection.exchange_failed")
+
+
 def test_invalid_grant_on_refresh_sets_needs_auth(oauth_server: OAuthServerState, connections: Any) -> None:
     """Set needs_auth when the server refuses the refresh token with invalid_grant."""
     oauth_server.expires_in = 30
