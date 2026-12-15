@@ -162,7 +162,7 @@ export function usageCostNoteKey(
   if (rows.some((r) => r.provider_cents != null)) return "usage_tab.api_rates_note_local";
   if (!view.final) return null;
   // Local mode refuses managed models (models.managed_unavailable_local), so a
-  // local row with no charge and no own-key billing is a host CLI call on the
+  // local row with no charge and no own-key billing is a CLI call on the
   // user's subscription.
   const billed = rows.some(
     (r) =>

@@ -64,7 +64,7 @@ test("the usage tab names no Skynet charge in local mode", () => {
   assert.equal(usageChargedKey(true), "usage_tab.charged_local");
 });
 
-test("the local usage note says nothing was billed only for a host CLI subscription run", () => {
+test("the local usage note says nothing was billed only for a CLI subscription run", () => {
   const row = (patch: Partial<Parameters<typeof usageCostNoteKey>[1][number]> = {}) => ({
     billing: "skynet",
     charged_cents: 0,
@@ -150,7 +150,6 @@ test("a subscription run with an unpriced model shows no partial API-rate amount
     "usage_tab.subscription_note_local",
   );
 });
-
 
 test("the local English texts name no fee and no Skynet charge", () => {
   const en = JSON.parse(
@@ -282,10 +281,16 @@ test("a pick from the other side is hidden but kept; an omitted pick on its own 
     assert.equal(otherSidePick(RETIRED_AUTO_MODEL, side), false);
   }
 
-  assert.deepEqual(menuPickState(managedPick, localRows, "local"), { unlisted: true, stale: false });
+  assert.deepEqual(menuPickState(managedPick, localRows, "local"), {
+    unlisted: true,
+    stale: false,
+  });
   // The Local menu lists only GPT-5, so a Gemini key pick is gone from its own side.
   assert.deepEqual(menuPickState(webPick, localRows, "local"), { unlisted: true, stale: true });
-  assert.deepEqual(menuPickState("openrouter/x/gone", webRows, "web"), { unlisted: true, stale: true });
+  assert.deepEqual(menuPickState("openrouter/x/gone", webRows, "web"), {
+    unlisted: true,
+    stale: true,
+  });
   assert.deepEqual(menuPickState(webPick, webRows, "web"), { unlisted: false, stale: false });
   assert.deepEqual(menuPickState(null, webRows, "web"), { unlisted: false, stale: false });
   // A list that still loads or failed never clears a pick; the other side's pick stays hidden.
@@ -340,12 +345,7 @@ test("a Web request sends the pick the catalog lists, else the menu's first row,
   const catalog = webCatalog();
   assert.equal(webAgentModel(MINI, catalog), MINI);
   assert.equal(webAgentModel(SONNET, catalog), SONNET);
-  for (const pick of [
-    null,
-    RETIRED_AUTO_MODEL,
-    "openrouter/x/gone",
-    "openrouter/x/withdrawn",
-  ]) {
+  for (const pick of [null, RETIRED_AUTO_MODEL, "openrouter/x/gone", "openrouter/x/withdrawn"]) {
     assert.equal(webAgentModel(pick, catalog), OPUS, String(pick));
   }
   assert.equal(webAgentModel(OPUS, catalog, true), SONNET);
@@ -365,7 +365,6 @@ test("a Web row with no effort slider is never listed or sent, since the compose
   assert.equal(webAgentModel(null, catalog), SONNET);
   assert.equal(webAgentModel(plain.value, catalog), SONNET);
 });
-
 
 test("failed catalog loads retry with a growing, capped delay", () => {
   assert.equal(keyRetryDelayMs(0), 2_000);

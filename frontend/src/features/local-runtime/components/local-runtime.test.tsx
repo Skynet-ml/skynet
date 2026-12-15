@@ -17,9 +17,9 @@ void describe("CLI brand marks", () => {
   void it("gives Codex, Claude Code and Antigravity each its own mark", () => {
     // React useId gives each render its own gradient and mask ids, so drop them.
     const mark = (cli: "codex" | "claude" | "antigravity") =>
-      (renderToStaticMarkup(<CliLogo cli={cli} size={16} />).match(/<svg[\s\S]*?<\/svg>/g) ?? []).map(
-        (s) => s.replace(/_R_\w*?_/g, ""),
-      );
+      (
+        renderToStaticMarkup(<CliLogo cli={cli} size={16} />).match(/<svg[\s\S]*?<\/svg>/g) ?? []
+      ).map((s) => s.replace(/_R_\w*?_/g, ""));
     assert.notDeepEqual(mark("codex"), []);
     assert.notDeepEqual(mark("codex"), mark("claude"));
     assert.notDeepEqual(mark("claude"), mark("antigravity"));

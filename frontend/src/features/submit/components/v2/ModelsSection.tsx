@@ -124,7 +124,7 @@ function useSignedInSubscriptions(): SubscriptionCli[] {
  *
  * Returns:
  *   The file's command pick while the engine runs it, else the picked harness.
- *   With no file command and no host CLI, the default item would only repeat
+ *   With no file command, the default item would only repeat
  *   the default harness, which the list already has, so the picker shows that
  *   harness and lists no default item.
  */
@@ -200,7 +200,7 @@ export function ModelsSection({
   const picker = harnessPick(proposer, proposerCommand, choice);
   const fitHarness = (config: ModelConfig) =>
     limitingHarness ? keepHarnessEffort(config, limitingHarness) : config;
-  // A harness, host CLI or engine change can leave a stored effort the new
+  // A harness or engine change can leave a stored effort the new
   // harness refuses; trim it here so every path that changes them is covered.
   React.useEffect(() => {
     if (!reflectionModel || !limitingHarness) return;
@@ -441,11 +441,16 @@ export function ModelsSection({
                     patchOptimizer({ proposer: subscriptionProposer(proposer, value) })
                   }
                 >
-                  <SelectTrigger id="v2-proposer-subscription" className={cn("w-full", TOUCH_FIELD)}>
+                  <SelectTrigger
+                    id="v2-proposer-subscription"
+                    className={cn("w-full", TOUCH_FIELD)}
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value={SUBSCRIPTION_OFF}>{msg("subscription.proposer.off")}</SelectItem>
+                    <SelectItem value={SUBSCRIPTION_OFF}>
+                      {msg("subscription.proposer.off")}
+                    </SelectItem>
                     {subscriptionModels(withSaved(proposer.subscription_cli)).map((model) => (
                       <SelectItem key={model.value} value={model.value}>
                         <span className="flex items-center gap-2">
