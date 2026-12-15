@@ -2,7 +2,12 @@
 
 import * as Sentry from "@sentry/nextjs";
 
-import { scrubSentryEvent, sentryTraceSampleRate } from "@/shared/lib/sentry-privacy";
+import {
+  scrubSentryBreadcrumb,
+  scrubSentryEvent,
+  scrubSentryTransaction,
+  sentryTraceSampleRate,
+} from "@/shared/lib/sentry-privacy";
 
 const dsn = process.env.SENTRY_DSN ?? process.env.NEXT_PUBLIC_SENTRY_DSN;
 
@@ -16,4 +21,6 @@ Sentry.init({
     process.env.SENTRY_TRACES_SAMPLE_RATE ?? process.env.NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE,
   ),
   beforeSend: scrubSentryEvent,
+  beforeSendTransaction: scrubSentryTransaction,
+  beforeBreadcrumb: scrubSentryBreadcrumb,
 });
