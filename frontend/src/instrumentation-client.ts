@@ -2,7 +2,11 @@
 
 import * as Sentry from "@sentry/nextjs";
 
-import { scrubSentryEvent, sentryTraceSampleRate } from "@/shared/lib/sentry-privacy";
+import {
+  scrubSentryBreadcrumb,
+  scrubSentryEvent,
+  sentryTraceSampleRate,
+} from "@/shared/lib/sentry-privacy";
 
 const dsn = process.env.NEXT_PUBLIC_SENTRY_DSN;
 
@@ -18,6 +22,7 @@ Sentry.init({
   replaysOnErrorSampleRate: 1.0,
   integrations: [Sentry.replayIntegration({ maskAllText: true, blockAllMedia: true })],
   beforeSend: scrubSentryEvent,
+  beforeBreadcrumb: scrubSentryBreadcrumb,
 });
 
 export const onRouterTransitionStart = Sentry.captureRouterTransitionStart;

@@ -29,6 +29,28 @@ export function scrubSentryEvent<T extends SanitizableEvent>(event: T): T {
   return event;
 }
 
+interface SanitizableBreadcrumb {
+  data?: Record<string, unknown>;
+}
+
+const BREADCRUMB_URL_KEYS = ["from", "to", "url"] as const;
+
+/**
+ * Remove URL queries and fragments from breadcrumb data. A navigation
+ * breadcrumb records the address before and after a ``history.replaceState``,
+ * so it can carry a one-time sign-in handle from the ``#handle=`` fragment.
+ */
+export function scrubSentryBreadcrumb<T extends SanitizableBreadcrumb>(breadcrumb: T): T {
+  const data = breadcrumb.data;
+  if (data) {
+    for (const key of BREADCRUMB_URL_KEYS) {
+      const value = data[key];
+      if (typeof value === "string") data[key] = value.split(/[?#]/, 1)[0];
+    }
+  }
+  return breadcrumb;
+}
+
 /** Parse an environment sample rate and clamp invalid values to five percent. */
 export function sentryTraceSampleRate(raw: string | undefined): number {
   const parsed = Number(raw ?? "0.05");

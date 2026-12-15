@@ -9,6 +9,7 @@ import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type { McpConnection } from "@/shared/lib/api";
+import type { McpDesktopCallback } from "@/shared/lib/mcp-desktop-finish";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -127,6 +128,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 interface Opened {
   args: unknown[];
   tab: { opener: unknown; location: { href: string }; closed: boolean; close: () => void };
+  // The remembered OAuth return path when the tab opened; a new tab copies it.
+  returnPath: string | null;
 }
 let opened: Opened[] = [];
 dom.window.open = ((...args: unknown[]) => {
@@ -138,7 +141,11 @@ dom.window.open = ((...args: unknown[]) => {
       tab.closed = true;
     },
   };
-  opened.push({ args, tab });
+  opened.push({
+    args,
+    tab,
+    returnPath: dom.window.sessionStorage.getItem("skynet.oauth-return.v1"),
+  });
   return tab;
 }) as unknown as typeof dom.window.open;
 
@@ -157,13 +164,18 @@ for (const level of ["log", "info", "warn", "error", "debug"] as const) {
 const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { McpConnectionsList } = await import("./McpConnectionsList");
+const { startMcpDesktopFinish } = await import("@/shared/lib/mcp-desktop-finish");
 
 after(() => dom.window.close());
 
 let unmount: (() => void) | null = null;
+// The window-wide Mac handler that a fake Mac starts, as the settings provider does.
+let stopMac: (() => void) | null = null;
 afterEach(() => {
   unmount?.();
   unmount = null;
+  stopMac?.();
+  stopMac = null;
   document.body.innerHTML = "";
   calls = [];
   opened = [];
@@ -172,6 +184,7 @@ afterEach(() => {
   delete testWindow.__APP_ENV__;
   delete testWindow.skynetDesktop;
   dom.window.localStorage.clear();
+  dom.window.sessionStorage.clear();
   dom.reconfigure({ url: "https://example.test/" });
 });
 
@@ -287,6 +300,28 @@ void test("web: connect from the directory opens the sign-in in a new tab", asyn
   assert.equal(opened[0]!.tab.location.href, "https://linear.app/oauth/authorize?x=1");
   assert.equal(dom.window.localStorage.getItem("skynet.mcp.pending"), LINEAR_ID);
   assert.match(row(LINEAR_ID).textContent ?? "", /Not connected/);
+});
+
+void test("web: connect forgets a stale return path before it opens the tab", async () => {
+  connections = [];
+  presets = [
+    { name: "linear", title: "Linear", url: "https://mcp.linear.app/mcp", connected: false },
+  ];
+  extra = (call) =>
+    call.method === "POST" && call.path === "/mcp/connections"
+      ? {
+          body: {
+            connection: connection({ status: "pending" }),
+            authorize_url: "https://linear.app/auth",
+          },
+        }
+      : undefined;
+  dom.window.sessionStorage.setItem("skynet.oauth-return.v1", "/submit");
+  await mount();
+  await click(byLabel("Connect Linear"));
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0]!.returnPath, null);
+  assert.equal(dom.window.sessionStorage.getItem("skynet.oauth-return.v1"), null);
 });
 
 void test("web: a failed start closes the blank tab", async () => {
@@ -470,17 +505,30 @@ void test("web callback: a decline shows the error on the pending row, which sta
   assert.match(row(LINEAR_ID).textContent ?? "", /Not connected/);
 });
 
-/** Turn on local mode and fake the Mac preload bridge; returns the event sender. */
+let macFailures = 0;
+
+/**
+ * Turn on local mode, fake the Mac preload bridge and start the window-wide
+ * finish handler, as the settings provider does. Returns the event sender;
+ * `macFailures` counts the calls that open Settings → Connectors.
+ */
 function fakeMac() {
   testWindow.__APP_ENV__ = { localMode: true };
-  const listeners = new Set<(change: unknown) => void>();
-  testWindow.skynetDesktop = {
-    onConnectorsChanged: (listener: (change: unknown) => void) => {
+  const listeners = new Set<(change: McpDesktopCallback) => void>();
+  const bridge = {
+    onConnectorsChanged: (listener: (change: McpDesktopCallback) => void) => {
       listeners.add(listener);
-      return () => listeners.delete(listener);
+      return () => {
+        listeners.delete(listener);
+      };
     },
   };
-  return async (change: unknown) => {
+  testWindow.skynetDesktop = bridge;
+  macFailures = 0;
+  stopMac = startMcpDesktopFinish(bridge, () => {
+    macFailures += 1;
+  });
+  return async (change: McpDesktopCallback) => {
     await React.act(async () => {
       for (const listener of listeners) listener(change);
     });
@@ -519,7 +567,9 @@ void test("mac: connect sends client mac, opens the system browser and finishes 
 
   const handle = "mac-handle_123";
   await send({ status: "authorized", connection: LINEAR_ID, handle, error: null });
-  const finish = calls.find((c) => c.path.endsWith("/finish"));
+  const finishes = calls.filter((c) => c.path.endsWith("/finish"));
+  assert.equal(finishes.length, 1, "only the window-wide handler finishes");
+  const finish = finishes[0];
   assert.deepEqual(finish?.body, { handle });
   assert.ok(!finish?.url.includes(handle));
   for (const line of logged) assert.ok(!line.includes(handle), "handle in a log");
@@ -553,6 +603,34 @@ void test("mac: a failed event refreshes the list and shows the error on the row
   assert.equal(afterCount, before + 1);
   assert.match(row(LINEAR_ID).textContent ?? "", /The sign-in did not complete\./);
   assert.match(row(LINEAR_ID).textContent ?? "", /Not connected/);
+  assert.equal(macFailures, 1);
+});
+
+void test("mac: a sign-in finishes after Settings closes, and a failure shows when it opens", async () => {
+  const send = fakeMac();
+  connections = [connection({ status: "pending" })];
+  extra = (call) => {
+    if (call.method === "POST" && call.path === `/mcp/connections/${LINEAR_ID}/finish`) {
+      connections = [connection()];
+      return { body: connection() };
+    }
+    return undefined;
+  };
+  // No list is mounted: the user closed Settings during the browser sign-in.
+  await send({ status: "authorized", connection: LINEAR_ID, handle: "late-handle", error: null });
+  assert.equal(calls.filter((c) => c.path.endsWith("/finish")).length, 1);
+  assert.equal(macFailures, 0);
+
+  await send({
+    status: "failed",
+    connection: LINEAR_ID,
+    handle: null,
+    error: "mcp_connection.declined",
+  });
+  assert.equal(macFailures, 1, "a failure opens Settings → Connectors");
+  connections = [connection({ status: "pending" })];
+  await mount();
+  assert.match(row(LINEAR_ID).textContent ?? "", /The sign-in did not complete\./);
 });
 
 void test("mac: a focus with no event says the connection did not finish, until the next connect", async () => {

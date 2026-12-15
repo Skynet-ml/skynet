@@ -15,7 +15,14 @@ import {
   type McpConnectionStart,
   type McpDirectoryEntry,
 } from "@/shared/lib/api";
+import {
+  onMcpDesktopResult,
+  takeUnseenMcpDesktopFailure,
+  type McpDesktopCallback,
+  type McpDesktopResult,
+} from "@/shared/lib/mcp-desktop-finish";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { forgetOAuthReturn } from "@/shared/lib/oauth-return";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
@@ -44,18 +51,8 @@ const MAC_EVENT_GRACE_MS = 1500;
 
 const NAME_RE = /^[a-z][a-z0-9_-]{0,39}$/;
 
-/** The callback result that the web redirect or the Mac deep link carries. */
-interface McpCallback {
-  status: "authorized" | "failed";
-  connection: string | null;
-  handle: string | null;
-  error: string | null;
-}
-
-/** The shape of the Mac preload bridge for connector sign-ins (`desktop/src/preload`). */
-type DesktopConnectorsBridge = {
-  onConnectorsChanged?: (listener: (change: McpCallback) => void) => () => void;
-};
+/** The callback result that the web redirect carries; the Mac deep link has the same shape. */
+type McpCallback = McpDesktopCallback;
 
 const notifyConnectorsChanged = () => window.dispatchEvent(new Event(CONNECTORS_CHANGED_EVENT));
 
@@ -438,53 +435,77 @@ export function McpConnectionsList() {
     // The presets are fixed; the rows below hide the ones that are already added.
   }, []);
 
-  const handleCallback = React.useCallback(
-    async (callback: McpCallback) => {
-      const id = callback.connection ?? pendingRef.current ?? readPending();
+  // Show a finished or failed sign-in on its row.
+  const showResult = React.useCallback(
+    (result: McpDesktopResult) => {
+      const id = result.ok
+        ? result.connection.id
+        : (result.connection ?? pendingRef.current ?? readPending());
       setPending(null);
       setNotFinished(false);
       writePending(null);
-      if (callback.status === "authorized" && callback.connection && callback.handle) {
-        const connectionId = callback.connection;
-        try {
-          const connection = await finishMcpConnection(connectionId, callback.handle);
-          replace(connectionId, connection);
-          setCallbackErrors(({ [connectionId]: _, ...rest }) => rest);
-          toast.success(
-            formatMsg("connectors.toast.provider_connected", { provider: connection.title }),
-            TOAST_OPTIONS,
-          );
-          notifyConnectorsChanged();
-        } catch (err) {
-          const code = err instanceof ApiError ? err.code : null;
-          if (code) setCallbackErrors((prev) => ({ ...prev, [connectionId]: code }));
-          toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
-          refetch();
-        }
+      if (result.ok) {
+        const connection = result.connection;
+        replace(connection.id, connection);
+        setCallbackErrors(({ [connection.id]: _, ...rest }) => rest);
+        toast.success(
+          formatMsg("connectors.toast.provider_connected", { provider: connection.title }),
+          TOAST_OPTIONS,
+        );
+        notifyConnectorsChanged();
         return;
       }
-      const errorKey = callback.error ?? "mcp_connection.declined";
-      if (id) setCallbackErrors((prev) => ({ ...prev, [id]: errorKey }));
-      toast.error(knownErrorCodeMessage(errorKey) ?? msg("connectors.toast.failed"), TOAST_OPTIONS);
+      if (id && result.error)
+        setCallbackErrors((prev) => ({ ...prev, [id]: result.error as string }));
+      const fallback = msg("connectors.toast.failed");
+      toast.error(
+        result.cause !== undefined
+          ? userErrorMessage(result.cause, fallback)
+          : (knownErrorCodeMessage(result.error ?? "") ?? fallback),
+        TOAST_OPTIONS,
+      );
       refetch();
     },
     [replace, refetch],
   );
 
-  // Web: the callback lands on this page, in the tab that the sign-in opened.
+  // Web: the callback lands on this page, in the tab that the sign-in opened,
+  // and this list finishes it.
   React.useEffect(() => {
     if (local) return;
     const callback = takeWebCallback();
-    if (callback) void handleCallback(callback);
+    if (!callback) return;
+    void (async () => {
+      if (callback.status === "authorized" && callback.connection && callback.handle) {
+        const connectionId = callback.connection;
+        try {
+          showResult({
+            ok: true,
+            connection: await finishMcpConnection(connectionId, callback.handle),
+          });
+        } catch (cause) {
+          const error = cause instanceof ApiError ? (cause.code ?? null) : null;
+          showResult({ ok: false, connection: connectionId, error, cause });
+        }
+        return;
+      }
+      showResult({
+        ok: false,
+        connection: callback.connection,
+        error: callback.error ?? "mcp_connection.declined",
+      });
+    })();
     // Runs once on mount: the URL is read and cleared in the same pass.
   }, []);
 
-  // Mac: the deep link reaches this window through the preload bridge.
+  // Mac: the window-wide handler (`shared/lib/mcp-desktop-finish`) finishes the
+  // sign-in; this list only shows the result, also one that came while it was closed.
   React.useEffect(() => {
     if (!local) return;
-    const bridge = (window as unknown as { skynetDesktop?: DesktopConnectorsBridge }).skynetDesktop;
-    return bridge?.onConnectorsChanged?.((change) => void handleCallback(change));
-  }, [local, handleCallback]);
+    const missed = takeUnseenMcpDesktopFailure();
+    if (missed) showResult(missed);
+    return onMcpDesktopResult(showResult);
+  }, [local, showResult]);
 
   // Back from the browser with a sign-in still open.
   React.useEffect(() => {
@@ -512,6 +533,9 @@ export function McpConnectionsList() {
   const begin = async (key: string, start: () => Promise<McpConnectionStart>) => {
     setNotFinished(false);
     setStarting(key);
+    // The new tab copies this tab's sessionStorage. A return path left there by
+    // another sign-in would send the callback away before this list finishes it.
+    if (!local) forgetOAuthReturn();
     // A tab opened in the click keeps the popup blocker away; the URL comes after the request.
     const tab = local ? null : window.open("", "_blank");
     try {

@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { desktopConnectorsBridge, startMcpDesktopFinish } from "@/shared/lib/mcp-desktop-finish";
 import { parseOAuthFinish } from "@/shared/lib/oauth-finish";
 import { takeOAuthReturn } from "@/shared/lib/oauth-return";
 
@@ -47,7 +48,7 @@ export function SettingsModalProvider({ children }: { children: React.ReactNode 
     // URL fragment also stays, and that tab returns to the saved path after it.
     const pending = parseOAuthFinish(url.hash) !== null;
     const back = requestedTab === "connectors" && !pending ? takeOAuthReturn() : null;
-    const failed = url.searchParams.has("connector_error") || url.searchParams.has("mcp_error");
+    const failed = url.searchParams.has("connector_error");
     if (back && !failed) {
       window.location.replace(back);
       return;
@@ -68,6 +69,14 @@ export function SettingsModalProvider({ children }: { children: React.ReactNode 
     setGuided(false);
     setOpenState(true);
   }, []);
+
+  // The Mac app finishes connector sign-ins here, so a sign-in also finishes
+  // after the user closes Settings. A failure opens Connectors to show the error.
+  React.useEffect(() => {
+    const bridge = desktopConnectorsBridge();
+    if (!bridge) return;
+    return startMcpDesktopFinish(bridge, () => openTo("connectors"));
+  }, [openTo]);
 
   const openGuided = React.useCallback((tab: string) => {
     setTargetTab(tab);

@@ -3,7 +3,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { scrubSentryEvent, sentryTraceSampleRate } from "./sentry-privacy.ts";
+import {
+  scrubSentryBreadcrumb,
+  scrubSentryEvent,
+  sentryTraceSampleRate,
+} from "./sentry-privacy.ts";
 
 test("scrubSentryEvent removes identity, secrets, and URL queries", () => {
   const event = {
@@ -33,4 +37,29 @@ test("sentryTraceSampleRate accepts bounded values and defaults invalid input", 
   assert.equal(sentryTraceSampleRate("1"), 1);
   assert.equal(sentryTraceSampleRate("2"), 0.05);
   assert.equal(sentryTraceSampleRate("nope"), 0.05);
+});
+
+test("scrubSentryBreadcrumb removes queries and fragments from breadcrumb URLs", () => {
+  const navigation = {
+    category: "navigation",
+    data: {
+      from: "/?settings=connectors&mcp=authorized&connection=c1#handle=h-secret",
+      to: "/?settings=connectors",
+    },
+  };
+  assert.deepEqual(scrubSentryBreadcrumb(navigation), {
+    category: "navigation",
+    data: { from: "/", to: "/" },
+  });
+
+  const fetchCrumb = {
+    category: "fetch",
+    data: { url: "https://api.skynetml.com/mcp/connections?x=1#handle=h", status_code: 200 },
+  };
+  assert.deepEqual(scrubSentryBreadcrumb(fetchCrumb).data, {
+    url: "https://api.skynetml.com/mcp/connections",
+    status_code: 200,
+  });
+
+  assert.deepEqual(scrubSentryBreadcrumb({ category: "ui.click" }), { category: "ui.click" });
 });
