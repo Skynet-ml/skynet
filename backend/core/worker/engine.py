@@ -2031,7 +2031,6 @@ class BackgroundWorker:
             iteration_calls=calls_per_iteration(tracker.get(-1)),
         )
         if pace.stop and snapshot.state == "attached" and not tracker.get("_budget_stopped"):
-            tracker["_budget_stopped"] = True
             logger.info(
                 "Optimization %s: %s cents left cannot fund another %s-call round at %s cents per call; stopping",
                 optimization_id,
@@ -2040,6 +2039,8 @@ class BackgroundWorker:
                 pace.cents_per_call,
             )
             runtime.service.stop_admission(runtime.budget_id, runtime.username, reason=STOP_REASON_BUDGET_REACHED)
+            # Mark the stop only after it lands, so a failed write is retried on the next tick (SKY-1254).
+            tracker["_budget_stopped"] = True
         tracker["_paced_calls"] = done_calls
         tracker["_pace"] = pace_metrics(pace)
         return tracker["_pace"]
