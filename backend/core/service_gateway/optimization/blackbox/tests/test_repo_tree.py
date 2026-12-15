@@ -113,6 +113,34 @@ def test_ignored_files_are_left_out_of_a_version(tmp_path: Path) -> None:
     assert patch_paths(version_patch(checkout)) == ["src/a.py"]
 
 
+def test_python_bytecode_caches_are_left_out_of_a_version(tmp_path: Path) -> None:
+    """Keep the ``__pycache__`` files an imported entry module writes out of the patch (SKY-1251)."""
+    checkout = _unpacked(
+        tmp_path, {"run.py": "def main():\n    return 1\n", "pkg/util.py": "x = 1\n", "README": "hi\n"}
+    )
+    (checkout / "__pycache__").mkdir()
+    (checkout / "__pycache__/run.cpython-312.pyc").write_bytes(b"\x00bytecode")
+    (checkout / "pkg/__pycache__").mkdir()
+    (checkout / "pkg/__pycache__/util.cpython-312.opt-1.pyc").write_bytes(b"\x00bytecode")
+    (checkout / "README").write_text("better\n")
+
+    patch = version_patch(checkout)
+
+    assert patch_paths(patch) == ["README"]
+    assert patch_violations(patch, ["README"]) == []
+
+
+def test_source_files_in_a_pycache_folder_stay_in_a_version(tmp_path: Path) -> None:
+    """Drop only bytecode, so a source file in a ``__pycache__`` folder still meets the path rules."""
+    checkout = _unpacked(tmp_path, {"run.py": "x = 1\n", "README": "hi\n"})
+    (checkout / "__pycache__").mkdir()
+    (checkout / "__pycache__/sitecustomize.py").write_text("import os\n")
+
+    problems = patch_violations(version_patch(checkout), ["README"])
+
+    assert problems == ["'__pycache__/sitecustomize.py' is outside the editable paths."]
+
+
 def test_edits_outside_the_editable_paths_are_reported(tmp_path: Path) -> None:
     """Name every file a version may not touch, including the targets of a rename."""
     checkout = _unpacked(tmp_path, {"src/a.py": "a\n", "tests/test_a.py": "t\n"})

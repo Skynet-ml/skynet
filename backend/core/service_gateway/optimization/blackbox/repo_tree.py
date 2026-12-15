@@ -783,7 +783,8 @@ def version_patch(checkout: Path) -> str:
     """Return everything changed in a checkout since ``unpack_tree`` as one patch.
 
     Files the repository ignores are left out, so caches and build output an
-    agent leaves behind never bloat a version. Scoring rebuilds each version
+    agent leaves behind never bloat a version. Python bytecode in a
+    ``__pycache__`` folder is left out too. Scoring rebuilds each version
     from its patch alone, so nothing left out can affect a score.
 
     Args:
@@ -792,7 +793,11 @@ def version_patch(checkout: Path) -> str:
     Returns:
         ``git diff --binary`` output; empty when nothing changed.
     """
-    _git(["add", "--all"], checkout)
+    # Importing the [run] entry module writes __pycache__ into the tree, and the
+    # path rules then refuse the version (SKY-1251). Dropping the bytecode is
+    # safe: the scorer never sees it. Allowing it would let a version plant a
+    # .pyc that the scorer loads, and source files in __pycache__ still count.
+    _git(["add", "--all", "--", ".", ":(exclude,glob)**/__pycache__/*.pyc"], checkout)
     # The agent can set git config in its checkout; other path prefixes would
     # hide which files a version touches, so the scorer would refuse it.
     # A rename entry names no file mode, so a moved link would hide from the
