@@ -49,7 +49,8 @@ const MAX_SCRUB_LENGTH = 100_000;
 /**
  * Say whether a share path that follows ``before`` starts a path. It does at
  * the start of the text, after a character that cannot be in a path, or after
- * a host (``https://host``, ``host.com`` or ``host:3000``), with an optional
+ * a URL authority (``https://host``) or a bare host (``host.com`` or
+ * ``host:3000``), with an optional
  * app prefix such as ``/chat`` or ``/api/v1``. So an OS path such as
  * ``/usr/share/zoneinfo`` or ``src/app/(public)/share`` is not a share link.
  *
@@ -68,6 +69,9 @@ function shareTokenStartsPath(before: string): boolean {
     .replace(SHARE_APP_PREFIX_AT_END, "")
     .replace(/\/+$/, "");
   if (rest === "" || !/[\w.~%)\\-]$/.test(rest)) return true;
+  // Any URL authority, such as http://[::1]:3000 or http://my_host. The look
+  // back is short, so this check stays cheap.
+  if (/[A-Za-z][\w+.-]*:\/\/[^/\s?#]*$/.test(rest)) return true;
   const host = /[A-Za-z0-9.-]+(?::\d+)?$/.exec(rest);
   if (!host) return false;
   const lead = rest.slice(0, host.index);
@@ -96,12 +100,38 @@ function scrubUrl(value: string): string {
   return withoutShareToken(value.split(/[?#]/, 1)[0] ?? "");
 }
 
+// Replay normalizes console arguments to depth 7 inside two wrapper levels,
+// so the scrub must reach deeper than that.
+const MAX_SCRUB_DEPTH = 10;
+
+/**
+ * Say whether the scrub must leave an object as it is: a built-in type that
+ * Sentry shows in another way, or a DOM node with its large React graph.
+ */
+function isOpaqueObject(value: object): boolean {
+  return (
+    value instanceof Date ||
+    value instanceof Error ||
+    value instanceof RegExp ||
+    value instanceof Map ||
+    value instanceof Set ||
+    value instanceof WeakMap ||
+    value instanceof WeakSet ||
+    value instanceof Promise ||
+    value instanceof ArrayBuffer ||
+    ArrayBuffer.isView(value) ||
+    (typeof Node !== "undefined" && value instanceof Node) ||
+    (typeof window !== "undefined" && value === window)
+  );
+}
+
 /**
  * Return ``value`` with share tokens replaced in every string, to a fixed
  * depth. It never changes its input: console breadcrumbs hold the caller's
- * own objects, which can be frozen. It copies only the arrays and plain
- * objects on the path to a changed string, and it leaves class instances as
- * they are.
+ * own objects, which can be frozen. It copies only the objects on the path
+ * to a changed string. A class instance becomes a plain object of its own
+ * enumerable properties, and a ``URL`` becomes its scrubbed string. Built-in
+ * types that Sentry shows in another way, and DOM nodes, stay as they are.
  *
  * Args:
  *   value: Any value.
@@ -111,12 +141,19 @@ function scrubUrl(value: string): string {
  * Returns:
  *   The same value when nothing changed, otherwise a scrubbed copy.
  */
-function withoutShareTokensDeep<V>(value: V, depth = 6, ancestors = new Set<object>()): V {
+function withoutShareTokensDeep<V>(
+  value: V,
+  depth = MAX_SCRUB_DEPTH,
+  ancestors = new Set<object>(),
+): V {
   if (typeof value === "string") return withoutShareToken(value) as V;
   if (depth <= 0 || !value || typeof value !== "object") return value;
+  if (value instanceof URL) {
+    const href = withoutShareToken(value.href);
+    return (href === value.href ? value : href) as V;
+  }
+  if (isOpaqueObject(value)) return value;
   const isArray = Array.isArray(value);
-  const proto: unknown = Object.getPrototypeOf(value);
-  if (!isArray && proto !== Object.prototype && proto !== null) return value;
   if (ancestors.has(value)) return "[Circular ~]" as V;
   ancestors.add(value);
   const source = value as Record<string, unknown>;
@@ -301,25 +338,55 @@ export function scrubReplayRecordingEvent<T extends SanitizableRecordingEvent>(e
  *   False when Replay must not record at this URL.
  */
 export function replayAllowedForUrl(href: string): boolean {
+  // The URL parser drops tabs and new lines and reads "\" as "/", so the
+  // checks must see the text in the same way.
+  const cleaned = href.replace(/[\t\r\n]/g, "");
   let url: URL;
-  let text = href;
   try {
-    url = new URL(href, "http://localhost");
-    // A sign-in redirect can carry a share link encoded once or twice.
-    for (let round = 0; round < 3; round += 1) {
-      const decoded = decodeURIComponent(text);
-      if (decoded === text) break;
-      text = decoded;
-    }
+    url = new URL(cleaned, "http://localhost");
   } catch {
     return false;
   }
-  text = text.replace(/\\\//g, "/");
-  if (text.includes("/share/") || /[?&]sharetoken=/i.test(text)) return false;
+  for (const text of [cleaned, url.pathname + url.search + url.hash]) {
+    const decoded = decodeForCheck(text);
+    if (decoded === null) return false;
+    if (decoded.includes("/share/") || /[?&]sharetoken=/i.test(decoded)) return false;
+  }
+  for (const key of url.searchParams.keys()) {
+    if (key.replace(/[\t\r\n]/g, "").toLowerCase() === "sharetoken") return false;
+  }
   return !url.hash
     .replace(/^#/, "")
     .split("&")
     .some((part) => part.includes("="));
+}
+
+/**
+ * Decode URL text up to 3 times, because a sign-in redirect can carry a
+ * share link encoded once or twice. Then drop tabs and new lines and turn
+ * backslashes into slashes.
+ *
+ * Args:
+ *   text: The URL text.
+ *
+ * Returns:
+ *   The normalized text, or null when the text does not decode.
+ */
+function decodeForCheck(text: string): string | null {
+  let decoded = text;
+  try {
+    for (let round = 0; round < 3; round += 1) {
+      const next = decodeURIComponent(decoded);
+      if (next === decoded) break;
+      decoded = next;
+    }
+  } catch {
+    return null;
+  }
+  return decoded
+    .replace(/[\t\r\n]/g, "")
+    .replace(/\\\//g, "/")
+    .replace(/\\/g, "/");
 }
 
 /**

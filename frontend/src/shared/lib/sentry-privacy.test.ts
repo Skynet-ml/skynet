@@ -525,3 +525,60 @@ test("handleRouterTransitionStart stops Replay before it traces a share route ch
   handleRouterTransitionStart("/share/tok-secret", "traverse", sentry);
   assert.deepEqual(calls, ["capture /settings push", "stop", "capture /share/tok-secret traverse"]);
 });
+
+test("scrubReplayRecordingEvent scrubs a share token deep inside a console argument", () => {
+  const argument = { items: [{ share: { x: { path: "/chat/share/tok-secret" } } }] };
+  const crumb = {
+    type: 5,
+    timestamp: 1,
+    data: { tag: "breadcrumb", payload: { category: "console", data: { arguments: [argument] } } },
+  };
+  const scrubbed = scrubReplayRecordingEvent(crumb);
+  assert.doesNotMatch(JSON.stringify(scrubbed), /tok-secret/);
+  assert.equal(argument.items[0]!.share.x.path, "/chat/share/tok-secret");
+});
+
+test("share token scrub accepts any URL authority before the share path", () => {
+  for (const host of ["http://[::1]:3000", "http://my_host", "https://user@h_1.local:8443"]) {
+    assert.equal(
+      scrubSentryBreadcrumb({ message: `GET ${host}/share/tok-secret` }).message,
+      `GET ${host}/share/[token]`,
+    );
+  }
+  const letters = "a".repeat(200_000);
+  for (const message of [`http://${letters}/share/tok`, `http://[${letters}/share/tok`]) {
+    const started = performance.now();
+    scrubSentryBreadcrumb({ message });
+    assert.ok(performance.now() - started < 200);
+  }
+});
+
+test("share token scrub copies class instances and URL objects that hold a token", () => {
+  class Payload {
+    path = "/share/tok-secret";
+    keep = 1;
+  }
+  const payload = new Payload();
+  const link = new URL("https://skynetml.com/share/tok-secret");
+  const date = new Date(0);
+  const crumb = { category: "console", data: { arguments: [payload, link, date] } };
+  const args = scrubSentryBreadcrumb(crumb).data.arguments as unknown[];
+  assert.deepEqual(args[0], { path: "/share/[token]", keep: 1 });
+  assert.equal(args[1], "https://skynetml.com/share/[token]");
+  assert.equal(args[2], date);
+  assert.equal(payload.path, "/share/tok-secret");
+  assert.equal(link.href, "https://skynetml.com/share/tok-secret");
+  const plainUrl = new URL("https://skynetml.com/settings");
+  const same = scrubSentryBreadcrumb({ data: { arguments: [plainUrl] } }).data
+    .arguments as unknown[];
+  assert.equal(same[0], plainUrl);
+});
+
+test("replayAllowedForUrl sees share paths hidden by tabs, new lines and backslashes", () => {
+  assert.equal(replayAllowedForUrl("/sh\tare/tok-secret"), false);
+  assert.equal(replayAllowedForUrl("\\share\\tok-secret"), false);
+  assert.equal(replayAllowedForUrl("/share\n/tok-secret"), false);
+  assert.equal(replayAllowedForUrl("/x?next=%2Fsh%09are%2Ftok-secret"), false);
+  assert.equal(replayAllowedForUrl("/submit?share%0AToken=tok-secret"), false);
+  assert.equal(replayAllowedForUrl("/settings\\profile"), true);
+});
