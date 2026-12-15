@@ -93,6 +93,10 @@ class McpOAuthError(ValueError):
     connector setup errors. The params never hold a token, secret or response body.
     """
 
+    # Set only when a callback state matched a pending sign-in (SKY-1244), so
+    # the failed redirect can name the row; never a code, token or handle.
+    connection_id: str | None = None
+
     def __init__(self, code: str, status: int, **params: str) -> None:
         """Keep the i18n key, its params and the HTTP status for the router.
 
@@ -780,7 +784,8 @@ def authorize_connection(state: str, code: str, iss: str | None = None) -> tuple
     Raises:
         McpOAuthError: ``state_invalid`` for an unknown or used state, ``state_expired`` for an old one;
             ``issuer_mismatch`` when ``iss`` names another server; ``issuer_missing``
-            when the server promised ``iss`` and sent none.
+            when the server promised ``iss`` and sent none. Only the issuer failures
+            carry the ``connection_id``.
     """
     if not state or not code:
         raise McpOAuthError("mcp_connection.state_invalid", 400)
@@ -809,6 +814,8 @@ def authorize_connection(state: str, code: str, iss: str | None = None) -> tuple
         # must never see its fresh state overwritten by this one.
         if failure is not None:
             session.commit()
+            if not expired and "code" not in pending:
+                failure.connection_id = row.id
             raise failure
         handle = secrets.token_urlsafe(32)
         row.pending_state_hash = _handle_hash(handle)
@@ -816,6 +823,32 @@ def authorize_connection(state: str, code: str, iss: str | None = None) -> tuple
         row.pending_expires_at = datetime.now(UTC) + _STATE_TTL
         session.commit()
         return row.id, handle
+
+
+def pending_connection_id(state: str) -> str | None:
+    """Return the connection a live sign-in state belongs to, for a declined callback.
+
+    It reads only: a declined callback leaves the state as it is.
+
+    Args:
+        state: The ``state`` value from the callback, which may be unknown or forged.
+
+    Returns:
+        The connection id, or ``None`` for an empty, unknown, used or expired state.
+    """
+    if not state:
+        return None
+    with Session(_db()) as session:
+        row = (
+            session.query(McpServerConnectionModel)
+            .filter(McpServerConnectionModel.pending_state_hash == _state_hash(state))
+            .first()
+        )
+        if row is None or row.pending_encrypted is None:
+            return None
+        if (_aware(row.pending_expires_at) or datetime.min.replace(tzinfo=UTC)) < datetime.now(UTC):
+            return None
+        return row.id
 
 
 def finish_connection(username: str, connection_id: str, handle: str) -> str:
