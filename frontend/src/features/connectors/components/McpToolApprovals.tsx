@@ -50,12 +50,20 @@ export function McpToolApprovals({
   }, [connection.id, nonce]);
 
   const setMode = async (tool: string, mode: McpToolApproval) => {
-    const before = tools;
+    const before = tools?.find((t) => t.name === tool)?.approval;
     setTools((list) => list?.map((t) => (t.name === tool ? { ...t, approval: mode } : t)) ?? list);
     try {
       onChange(await updateMcpConnection(connection.id, { tool_approvals: { [tool]: mode } }));
     } catch (err) {
-      setTools(before);
+      // Undo only this save: other tools, or a later save of this tool, keep their mode.
+      if (before !== undefined) {
+        setTools(
+          (list) =>
+            list?.map((t) =>
+              t.name === tool && t.approval === mode ? { ...t, approval: before } : t,
+            ) ?? list,
+        );
+      }
       toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
     }
   };

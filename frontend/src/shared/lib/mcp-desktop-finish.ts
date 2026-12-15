@@ -25,7 +25,13 @@ export type McpDesktopResult =
   | { ok: true; connection: McpConnection }
   | { ok: false; connection: string | null; error: string | null; cause?: unknown };
 
-type Listener = (result: McpDesktopResult) => void;
+/**
+ * A message for the connectors list: the finish of a sign-in started (the
+ * list stops its "not finished" timer), or its result.
+ */
+export type McpDesktopMessage = { finishing: string } | McpDesktopResult;
+
+type Listener = (message: McpDesktopMessage) => void;
 
 const listeners = new Set<Listener>();
 // A failure that arrived while no list was open. The list shows it when it opens.
@@ -38,10 +44,10 @@ export function desktopConnectorsBridge(): DesktopConnectorsBridge | null {
 }
 
 /**
- * Listen for Mac sign-in results.
+ * Listen for Mac sign-in messages.
  *
  * Args:
- *   listener: Called with each result.
+ *   listener: Called with each message.
  *
  * Returns:
  *   A function that stops the listener.
@@ -60,9 +66,9 @@ export function takeUnseenMcpDesktopFailure(): McpDesktopResult | null {
   return failure;
 }
 
-function publish(result: McpDesktopResult): void {
-  if (!result.ok && listeners.size === 0) unseenFailure = result;
-  for (const listener of listeners) listener(result);
+function publish(message: McpDesktopMessage): void {
+  if ("ok" in message && !message.ok && listeners.size === 0) unseenFailure = message;
+  for (const listener of listeners) listener(message);
 }
 
 /**
@@ -84,6 +90,8 @@ export function startMcpDesktopFinish(
   const unsubscribe = bridge.onConnectorsChanged?.((change) => {
     void (async () => {
       if (change.status === "authorized" && change.connection && change.handle) {
+        // The finish can take longer than the list's "not finished" wait.
+        publish({ finishing: change.connection });
         try {
           publish({ ok: true, connection: await finish(change.connection, change.handle) });
           return;

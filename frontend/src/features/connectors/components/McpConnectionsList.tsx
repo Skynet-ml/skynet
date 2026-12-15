@@ -19,6 +19,7 @@ import {
   onMcpDesktopResult,
   takeUnseenMcpDesktopFailure,
   type McpDesktopCallback,
+  type McpDesktopMessage,
   type McpDesktopResult,
 } from "@/shared/lib/mcp-desktop-finish";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -432,7 +433,7 @@ export function McpConnectionsList() {
     return () => {
       cancelled = true;
     };
-    // The presets are fixed; the rows below hide the ones that are already added.
+    // The presets are fixed; `available` below hides the ones that are already added.
   }, []);
 
   // Show a finished or failed sign-in on its row.
@@ -504,7 +505,15 @@ export function McpConnectionsList() {
     if (!local) return;
     const missed = takeUnseenMcpDesktopFailure();
     if (missed) showResult(missed);
-    return onMcpDesktopResult(showResult);
+    return onMcpDesktopResult((message: McpDesktopMessage) => {
+      if ("ok" in message) {
+        showResult(message);
+        return;
+      }
+      // The sign-in came back and its finish runs now: it is no longer "not finished".
+      setPending(null);
+      setNotFinished(false);
+    });
   }, [local, showResult]);
 
   // Back from the browser with a sign-in still open.
@@ -570,7 +579,9 @@ export function McpConnectionsList() {
     void begin(connection.id, () => reconnectMcpConnection(connection.id, client));
 
   const names = new Set(connections.map((c) => c.name));
-  const available = directory.filter((preset) => !names.has(preset.name) && !preset.connected);
+  // Until the list loads, no preset is known to be free.
+  const listShown = connections.length > 0 || (!loading && !error);
+  const available = listShown ? directory.filter((preset) => !names.has(preset.name)) : [];
 
   return (
     <section aria-labelledby="mcp-connections-heading" className="flex flex-col gap-2.5">

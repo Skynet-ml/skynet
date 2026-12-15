@@ -8,7 +8,7 @@ import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
-import type { McpConnection } from "@/shared/lib/api";
+import type { McpConnection, McpToolApproval, finishMcpConnection } from "@/shared/lib/api";
 import type { McpDesktopCallback } from "@/shared/lib/mcp-desktop-finish";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -418,6 +418,29 @@ void test("disconnect asks first, then deletes the row", async () => {
   assert.ok(!document.querySelector(`[data-mcp-connection="${LINEAR_ID}"]`));
 });
 
+void test("a disconnected preset shows again under the directory", async () => {
+  connections = [connection()];
+  presets = [
+    { name: "linear", title: "Linear", url: "https://mcp.linear.app/mcp", connected: true },
+  ];
+  extra = (call) => {
+    if (call.method !== "DELETE") return undefined;
+    connections = [];
+    return { status: 204, body: null };
+  };
+  await mount();
+  assert.ok(!document.querySelector('[aria-label="Connect Linear"]'));
+  await click(byLabel("Disconnect Linear"));
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+  assert.ok(dialog);
+  const confirm = [...dialog.querySelectorAll<HTMLElement>("button")].find(
+    (b) => b.textContent?.trim() === "Disconnect",
+  );
+  assert.ok(confirm);
+  await click(confirm);
+  assert.ok(byLabel("Connect Linear"));
+});
+
 void test("the switch turns the connection off with PATCH", async () => {
   connections = [connection()];
   extra = (call) =>
@@ -465,6 +488,47 @@ void test("a tool mode change calls PATCH with that tool only", async () => {
   assert.equal(approve.getAttribute("aria-checked"), "true");
 });
 
+void test("a failed tool save puts back only that tool, not a save that worked", async () => {
+  connections = [connection()];
+  extra = (call) => {
+    if (call.method === "GET" && call.path === `/mcp/connections/${LINEAR_ID}/tools`) {
+      return {
+        body: {
+          tools: [
+            { name: "search_issues", description: "Search", approval: "prompt" },
+            { name: "create_issue", description: null, approval: "prompt" },
+          ],
+        },
+      };
+    }
+    if (call.method === "PATCH") {
+      const approvals = (call.body as { tool_approvals: Record<string, McpToolApproval> })
+        .tool_approvals;
+      if ("create_issue" in approvals) return { status: 500, body: { detail: "boom" } };
+      return { body: connection({ tool_approvals: approvals }) };
+    }
+    return undefined;
+  };
+  await mount();
+  await click(byLabel("Tools of Linear"));
+  const approveOf = (tool: string) => {
+    const el = [
+      ...byLabel(`How runs call ${tool}`).querySelectorAll<HTMLElement>('[role="radio"]'),
+    ].find((b) => b.textContent?.trim() === "Approve");
+    assert.ok(el);
+    return el;
+  };
+  // Both saves start before either answers.
+  await React.act(async () => {
+    approveOf("create_issue").dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+    approveOf("search_issues").dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+  });
+  await React.act(flush);
+  assert.equal(calls.filter((c) => c.method === "PATCH").length, 2);
+  assert.equal(approveOf("create_issue").getAttribute("aria-checked"), "false");
+  assert.equal(approveOf("search_issues").getAttribute("aria-checked"), "true");
+});
+
 void test("web callback: the handle is read from the fragment, cleared, and sent in the body", async () => {
   const handle = "h4ndle_secret-VALUE";
   dom.reconfigure({
@@ -510,9 +574,10 @@ let macFailures = 0;
 /**
  * Turn on local mode, fake the Mac preload bridge and start the window-wide
  * finish handler, as the settings provider does. Returns the event sender;
- * `macFailures` counts the calls that open Settings → Connectors.
+ * `macFailures` counts the calls that open Settings → Connectors. `finish`
+ * replaces the finish request, for a slow server.
  */
-function fakeMac() {
+function fakeMac(finish?: typeof finishMcpConnection) {
   testWindow.__APP_ENV__ = { localMode: true };
   const listeners = new Set<(change: McpDesktopCallback) => void>();
   const bridge = {
@@ -525,9 +590,13 @@ function fakeMac() {
   };
   testWindow.skynetDesktop = bridge;
   macFailures = 0;
-  stopMac = startMcpDesktopFinish(bridge, () => {
-    macFailures += 1;
-  });
+  stopMac = startMcpDesktopFinish(
+    bridge,
+    () => {
+      macFailures += 1;
+    },
+    finish,
+  );
   return async (change: McpDesktopCallback) => {
     await React.act(async () => {
       for (const listener of listeners) listener(change);
@@ -656,5 +725,41 @@ void test("mac: a focus with no event says the connection did not finish, until 
     /Connection not finished\. Click Connect to try again\./,
   );
   await click(byLabel("Reconnect Linear"));
+  assert.doesNotMatch(document.body.textContent ?? "", /Connection not finished/);
+});
+
+void test("mac: a finish slower than the focus wait shows no 'not finished' message", async () => {
+  let answer: (() => void) | undefined;
+  const send = fakeMac(async () => {
+    await new Promise<void>((done) => {
+      answer = done;
+    });
+    connections = [connection()];
+    return connection();
+  });
+  connections = [connection({ status: "pending" })];
+  extra = (call) =>
+    call.method === "POST" && call.path.endsWith("/reconnect")
+      ? {
+          body: {
+            connection: connection({ status: "pending" }),
+            authorize_url: "https://linear.app/auth",
+          },
+        }
+      : undefined;
+  await mount();
+  await click(byLabel("Reconnect Linear"));
+  await React.act(async () => {
+    dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
+  });
+  await send({ status: "authorized", connection: LINEAR_ID, handle: "slow-handle", error: null });
+  await React.act(() => new Promise((done) => setTimeout(done, 1700)));
+  assert.doesNotMatch(document.body.textContent ?? "", /Connection not finished/);
+  assert.ok(answer, "the finish started");
+  await React.act(async () => {
+    answer?.();
+  });
+  await React.act(flush);
+  assert.match(row(LINEAR_ID).textContent ?? "", /Connected/);
   assert.doesNotMatch(document.body.textContent ?? "", /Connection not finished/);
 });
