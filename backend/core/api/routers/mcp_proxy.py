@@ -23,7 +23,8 @@ in-sandbox guest proxy, not on this API.
 
 Calls run on the proxy's own small thread limiter, not on the shared thread
 pool, and one user can hold only a few of its slots, so slow MCP servers cannot
-starve the other routes.
+starve the other routes. A token refresh runs before the broker's deadline
+starts, under its own total deadline of 20 seconds for the token endpoint.
 """
 
 from __future__ import annotations
@@ -73,9 +74,10 @@ _APPROVAL_REQUIRED = -32002
 _DISABLED = -32003
 _BUSY = -32004
 
-# Each call can hold a thread for the broker's total deadline, plus the short
-# session-end cap after a success; these caps keep the proxy's worst case small
-# next to the shared pool of 40 threads.
+# Each call can hold a thread for a token refresh (the token endpoint's 20 s
+# total deadline), then the broker's total deadline, plus the short session-end
+# cap after a success; these caps keep the proxy's worst case small next to the
+# shared pool of 40 threads.
 PROXY_THREADS = 8
 PER_USER_CALLS = 4
 
@@ -227,7 +229,7 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
         raise DomainError("mcp_connection.not_found", status=404)
     try:
         message = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return _reply(None, error=_error(_PARSE_ERROR, "The request body is not valid JSON."))
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
         return _reply(None, error=_error(_INVALID_REQUEST, "The request is not one MCP JSON-RPC request."))

@@ -53,9 +53,10 @@ class McpEndpointAuthError(ValueError):
         """Keep whether the endpoint asks for a wider grant, with a token-free message.
 
         Args:
-            insufficient_scope: True for a 403 or an ``insufficient_scope``
-                challenge, so the user must grant more scopes; False when the
-                token is no longer valid.
+            insufficient_scope: True for a 403 that does not name
+                ``invalid_token``, or for any ``insufficient_scope`` challenge,
+                so the user must grant more scopes; False when the token is no
+                longer valid.
         """
         super().__init__("The MCP endpoint refused the stored credential.")
         self.insufficient_scope = insufficient_scope

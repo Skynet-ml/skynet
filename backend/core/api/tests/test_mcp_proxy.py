@@ -369,6 +369,17 @@ def test_other_methods_and_bad_bodies_get_json_rpc_errors(api: TestClient, oauth
     assert oauth_server.mcp_methods == []
 
 
+def test_a_deeply_nested_body_gets_the_parse_error(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """Answer the JSON-RPC parse error, not a server error, when the JSON nesting is too deep to parse."""
+    connection_id = _connect(api, oauth_server)
+
+    nested = api.post(f"/v1/mcp/{connection_id}", content=b"[" * 200000, headers={"content-type": "application/json"})
+
+    assert nested.status_code == 200
+    assert nested.json()["error"]["code"] == -32700
+    assert oauth_server.mcp_methods == []
+
+
 def test_the_body_cap_and_timeout_match_the_broker(
     api: TestClient,
     oauth_server: OAuthServerState,  # noqa: F811

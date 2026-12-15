@@ -21,6 +21,7 @@ connections carry no Skynet per-call meter: a run pays only for its sandbox.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -81,6 +82,12 @@ _STATE_TTL = timedelta(minutes=10)
 # Refresh a little early so a token does not expire between the check and the tool call.
 _REFRESH_MARGIN = timedelta(seconds=60)
 _TIMEOUT = httpx.Timeout(15.0)
+# The httpx timeout is per read, so an OAuth server that drips bytes could hold
+# the caller's thread, its database connection and the connection row lock
+# without end (SKY-1233). Every OAuth request also has this total deadline and
+# body cap.
+_TOTAL_SECONDS = 20.0
+_MAX_RESPONSE_BYTES = 1024 * 1024
 _REFRESH_REFUSED_ERRORS = frozenset({"invalid_grant", "invalid_client", "unauthorized_client"})
 
 _engine: Engine | None = None
@@ -221,8 +228,41 @@ def _require_https(url: str) -> None:
         raise McpOAuthError("mcp_connection.blocked_address", 502)
 
 
+async def _send(method: str, url: str, address: str, **kwargs: Any) -> httpx.Response:
+    """Send one request to the pinned address and read at most the body cap.
+
+    Args:
+        method: HTTP method.
+        url: Target URL.
+        address: The pinned IP address for the URL's host.
+        **kwargs: Extra ``httpx`` request arguments.
+
+    Returns:
+        The response with its decoded body read into memory.
+
+    Raises:
+        ValueError: When the body is larger than the cap.
+    """
+    async with (
+        httpx.AsyncClient(
+            transport=_PinnedTransport(url, address), follow_redirects=False, trust_env=False, timeout=_TIMEOUT
+        ) as client,
+        client.stream(method, url, **kwargs) as response,
+    ):
+        body = bytearray()
+        async for chunk in response.aiter_bytes():
+            body.extend(chunk)
+            if len(body) > _MAX_RESPONSE_BYTES:
+                raise ValueError("The OAuth response is too large.")
+    # The body is already decoded, so the copy must not decode it again.
+    headers = response.headers.copy()
+    for name in ("content-encoding", "content-length", "transfer-encoding"):
+        headers.pop(name, None)
+    return httpx.Response(response.status_code, headers=headers, content=bytes(body), request=response.request)
+
+
 def _fetch(method: str, url: str, *, code: str, label: str, **kwargs: Any) -> httpx.Response:
-    """Send one OAuth request to a pinned address with redirects off.
+    """Send one OAuth request to a pinned address with redirects off, under a total deadline.
 
     Args:
         method: HTTP method.
@@ -235,19 +275,28 @@ def _fetch(method: str, url: str, *, code: str, label: str, **kwargs: Any) -> ht
         The full response.
 
     Raises:
-        McpOAuthError: When the URL breaks the SSRF policy or the request fails.
+        McpOAuthError: When the URL breaks the SSRF policy, or the request
+            fails, passes the total deadline or sends too large a body.
     """
     _require_https(url)
     try:
         address = _pinned_address(url, settings.discover_allow_private, label=label)
     except ValueError as error:
         raise McpOAuthError("mcp_connection.blocked_address", 502) from error
+
+    async def bounded() -> httpx.Response:
+        """Run the request under the total deadline.
+
+        Returns:
+            The full response.
+        """
+        async with asyncio.timeout(_TOTAL_SECONDS):
+            return await _send(method, url, address, **kwargs)
+
+    # Callers run on worker threads with no event loop, as the broker's dispatch does.
     try:
-        with httpx.Client(
-            transport=_PinnedTransport(url, address), follow_redirects=False, trust_env=False, timeout=_TIMEOUT
-        ) as client:
-            return client.request(method, url, **kwargs)
-    except (httpx.HTTPError, ValueError) as error:
+        return asyncio.run(bounded())
+    except (httpx.HTTPError, ValueError, TimeoutError) as error:
         raise McpOAuthError(code, 502) from error
 
 

@@ -1072,6 +1072,71 @@ def test_a_network_failure_on_refresh_sets_failed(
     assert (_stored(connections).status, _stored(connections).last_error) == (client.STATUS_CONNECTED, None)
 
 
+def test_a_dripping_token_endpoint_is_cut_at_the_total_deadline(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stop a refresh whose token endpoint sends one byte at a time, at the total deadline, and set failed."""
+    oauth_server.expires_in = 30
+    _sign_in(oauth_server)
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    done = threading.Event()
+
+    def drip() -> None:
+        """Answer one request with headers, then one body byte every 50 ms until the test ends."""
+        conn, _ = listener.accept()
+        with conn:
+            conn.recv(65536)
+            try:
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n")
+                while not done.wait(0.05):
+                    conn.sendall(b" ")
+            except OSError:
+                return
+
+    server = threading.Thread(target=drip, daemon=True)
+    server.start()
+    with Session(connections) as session:
+        row = session.query(McpServerConnectionModel).filter_by(name="tracker").one()
+        assert row.credentials_encrypted is not None
+        credentials = client._decrypt(row.credentials_encrypted)
+        credentials["token_endpoint"] = f"http://127.0.0.1:{listener.getsockname()[1]}/token"
+        row.credentials_encrypted = client._encrypt(credentials)
+        session.commit()
+    monkeypatch.setattr(client, "_TOTAL_SECONDS", 0.5)
+
+    started = time.monotonic()
+    try:
+        with pytest.raises(client.McpOAuthError) as cut:
+            _token("alice", "tracker")
+        elapsed = time.monotonic() - started
+    finally:
+        done.set()
+        server.join(timeout=5)
+        listener.close()
+
+    assert cut.value.code == "mcp_connection.exchange_failed"
+    assert elapsed < 5
+    row = _stored(connections)
+    assert (row.status, row.last_error) == (client.STATUS_FAILED, "mcp_connection.exchange_failed")
+
+
+def test_a_too_large_token_answer_is_refused(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refuse a token answer above the body cap and set failed."""
+    oauth_server.expires_in = 30
+    _sign_in(oauth_server)
+    monkeypatch.setattr(client, "_MAX_RESPONSE_BYTES", 16)
+
+    with pytest.raises(client.McpOAuthError) as refused:
+        _token("alice", "tracker")
+
+    assert refused.value.code == "mcp_connection.exchange_failed"
+    assert _stored(connections).status == client.STATUS_FAILED
+
+
 def test_a_bad_token_body_on_refresh_sets_failed(
     oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
