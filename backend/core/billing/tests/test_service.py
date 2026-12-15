@@ -974,6 +974,66 @@ def test_webhook_is_idempotent_on_redelivery(engine: object, webhook_ready: None
         assert len(rows) == 1
 
 
+def _delayed_checkout_events(event_type: str) -> tuple[dict, dict]:
+    """Build the unpaid completion and the later async result for one delayed checkout.
+
+    Args:
+        event_type: The async result type, ``checkout.session.async_payment_succeeded``
+            or ``checkout.session.async_payment_failed``.
+
+    Returns:
+        ``(completed, result)``: the unpaid ``checkout.session.completed`` event and
+        the async result event for the same session.
+    """
+    completed = _checkout_event("evt_done", "u@x.com", 500, payment_intent="pi_ach")
+    completed["data"]["object"]["payment_status"] = "unpaid"
+    result = _checkout_event("evt_async", "u@x.com", 500, payment_intent="pi_ach")
+    result["type"] = event_type
+    if event_type.endswith("failed"):
+        result["data"]["object"]["payment_status"] = "unpaid"
+    return completed, result
+
+
+def test_webhook_credits_delayed_payment_once_on_async_success(engine: object, webhook_ready: None) -> None:
+    """A delayed payment credits only when it settles, and a redelivery credits nothing more."""
+    _seed_customer(engine, "u@x.com")
+    service = StripeBillingService(engine=engine)
+    completed, succeeded = _delayed_checkout_events("checkout.session.async_payment_succeeded")
+    _deliver(service, completed)
+    assert _balance(engine, "u@x.com") == 0
+    _deliver(service, succeeded)
+    _deliver(service, succeeded)
+    assert _balance(engine, "u@x.com") == 500
+    rows = _ledger_rows(engine, "u@x.com", "topup")
+    assert [(row.stripe_event_id, row.stripe_payment_intent_id) for row in rows] == [("evt_async", "pi_ach")]
+
+
+def test_webhook_async_payment_failed_credits_nothing(engine: object, webhook_ready: None) -> None:
+    """A delayed payment that fails never credits the wallet."""
+    _seed_customer(engine, "u@x.com")
+    service = StripeBillingService(engine=engine)
+    completed, failed = _delayed_checkout_events("checkout.session.async_payment_failed")
+    for event in (completed, failed, failed):
+        _deliver(service, event)
+    assert _balance(engine, "u@x.com") == 0
+    assert _ledger_rows(engine, "u@x.com", "topup") == []
+
+
+def test_webhook_async_success_after_paid_completion_does_not_double_credit(
+    engine: object, webhook_ready: None
+) -> None:
+    """A purchase that the paid completion credited is not credited again by an async success."""
+    _seed_customer(engine, "u@x.com")
+    service = StripeBillingService(engine=engine)
+    completed = _checkout_event("evt_done", "u@x.com", 500, payment_intent="pi_same")
+    succeeded = _checkout_event("evt_async", "u@x.com", 500, payment_intent="pi_same")
+    succeeded["type"] = "checkout.session.async_payment_succeeded"
+    for event in (completed, succeeded):
+        _deliver(service, event)
+    assert _balance(engine, "u@x.com") == 500
+    assert len(_ledger_rows(engine, "u@x.com", "topup")) == 1
+
+
 def test_custom_checkout_rejects_out_of_bounds_amount(engine: object) -> None:
     """Amounts outside the custom bounds are a 400 before any Stripe call."""
     service = StripeBillingService(engine=engine)
