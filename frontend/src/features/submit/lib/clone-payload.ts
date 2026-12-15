@@ -1,3 +1,4 @@
+import { SUBSCRIPTION_CLIS, subscriptionPick } from "@/shared/lib/cli-providers";
 import type { ModelConfig } from "@/shared/types/api";
 import type { OptimizerChoice } from "@/shared/types/unified-run";
 import type {
@@ -47,6 +48,16 @@ function modelConfig(value: unknown): ModelConfig | null {
     extra: Object.keys(extra).length > 0 ? extra : undefined,
     ...(economy === true && { economy_mode: true }),
   };
+}
+
+/**
+ * The task model of a stored repository run on a CLI subscription (SKY-1217).
+ * The server stores it as `task_subscription_cli` alone, so the clone rebuilds
+ * the picker's row for it.
+ */
+function subscriptionTaskModel(value: unknown): ModelConfig | null {
+  const cli = SUBSCRIPTION_CLIS.find((known) => known === value);
+  return cli ? { name: subscriptionPick(cli), subscription_cli: cli } : null;
 }
 
 function sameValue(left: unknown, right: unknown): boolean {
@@ -206,7 +217,9 @@ function cloneLegacyBlackbox(payload: ClonePayload): Omit<CloneSlices, "meta"> {
     },
     // Stored payloads may be dumped by alias or by field name.
     optimizer: {
-      taskModel: modelConfig(payload.task_model_config ?? payload.task_model_settings),
+      taskModel:
+        subscriptionTaskModel(payload.task_subscription_cli) ??
+        modelConfig(payload.task_model_config ?? payload.task_model_settings),
       reflectionModel: modelConfig(
         payload.reflection_model_config ?? payload.reflection_model_settings,
       ),

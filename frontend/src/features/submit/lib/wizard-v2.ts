@@ -799,6 +799,23 @@ export function fileProposerCommand(
   return proposerCommand;
 }
 
+/**
+ * The task model a repository run sends (SKY-1217). A repository run sends no
+ * task model, except one from a CLI subscription in the Mac app: each candidate
+ * box then mounts that CLI's login, so the user's code can call the CLI.
+ *
+ * Args:
+ *   taskModel: The wizard's task model.
+ *
+ * Returns:
+ *   The model name and its subscription, or null for any other task model.
+ */
+export function repoTaskModelConfig(taskModel: ModelConfig | null): ModelConfig | null {
+  return taskModel?.subscription_cli
+    ? { name: taskModel.name, subscription_cli: taskModel.subscription_cli }
+    : null;
+}
+
 const FILE_PROPOSER_OPTIMIZERS: ReadonlySet<string> = new Set([
   "autoresearch",
   "gepa",

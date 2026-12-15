@@ -1329,7 +1329,10 @@ async def run_copy(cli: CliProvider, settings: Settings, *, lifetime_seconds: fl
         lifetime_seconds: How long the sandbox can run.
 
     Yields:
-        The mount that puts the copy at ``/home/user``, and the login environment.
+        The copy's mount, and the login environment. The sandbox broker
+        mounts the copy at ``/mnt/skynet-login``, not at the guest path
+        given here. Then it copies the mount to ``/home/user`` as root and
+        gives that copy to the box user (SKY-1217).
 
     Raises:
         LoginFolderError: The login cannot last the sandbox, or has no token,

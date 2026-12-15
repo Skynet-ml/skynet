@@ -88,6 +88,7 @@ from ..sandbox.sweep import remove_idle_sandbox_networks, remove_orphan_containe
 from ..service_gateway.embedding_pipeline import embed_finished_job
 from ..service_gateway.optimization.blackbox.loop_tools import runs_harness_step
 from ..service_gateway.optimization.blackbox.repo_tree import REPO_SNAPSHOT_KEY
+from ..service_gateway.optimization.blackbox.sandbox_broker import login_cli
 from ..service_gateway.optimization.blackbox.service import has_loop_route, validate_blackbox_payload
 from ..service_gateway.optimization.trajectory import GEPA_STATE_FILENAME
 from ..storage import JobStore
@@ -988,6 +989,7 @@ class BackgroundWorker:
                     image=sandbox_image,
                     provider=payload_dict.get("sandbox_provider"),
                     parent_hosts=(PACKAGE_REGISTRY_HOSTS if is_repo_payload(payload_dict) else ()),
+                    login_cli=login_cli(payload_dict, local_mode=settings.local_mode),
                 )
                 checkpoint_tracker.update(sandbox_image=sandbox_image)
                 parent_payload = resolve_execution_credentials(

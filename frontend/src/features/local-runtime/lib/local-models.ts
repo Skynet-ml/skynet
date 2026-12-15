@@ -4,8 +4,14 @@
  * whole catalog, the Local side its OpenRouter rows, which the Mac's own
  * backend runs.
  */
+import {
+  SUBSCRIPTION_CLIS,
+  type SubscriptionCli,
+  subscriptionFromPick,
+  subscriptionPick,
+} from "@/shared/lib/cli-providers";
 import { effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
-import type { CatalogModel } from "@/shared/types/api";
+import type { BlackboxHarness, BlackboxProposer, CatalogModel } from "@/shared/types/api";
 import type { RunUsageRow } from "@/shared/types/run-usage";
 
 /**
@@ -169,14 +175,62 @@ export function usageCostNoteKey(
     : "usage_tab.subscription_note_local";
 }
 
-/** A model picker group: Skynet credits or the user's own keys. */
-export type MenuModelGroup = "credits" | "byok";
+/** A model picker group: Skynet credits, the user's own keys, or the user's own CLI subscriptions. */
+export type MenuModelGroup = "credits" | "byok" | "subscriptions";
 
 /** The heading of each model picker group. */
 export const MENU_GROUP_LABELS = {
   credits: "agent.model_menu.group_credits",
   byok: "agent.model_menu.group_byok",
+  subscriptions: "agent.model_menu.group_subscriptions",
 } as const satisfies Record<MenuModelGroup, string>;
+
+/** The harness that runs a subscription proposer; the backend pairs the two. */
+export const SUBSCRIPTION_HARNESS = "antigravity_cli" satisfies BlackboxHarness;
+
+/**
+ * The picker rows of the signed-in subscriptions. A row's value is its
+ * subscription pick, so a task model from it sends that name with
+ * `subscription_cli`; the CLI uses its own default model.
+ */
+export function subscriptionModels(signedIn: readonly SubscriptionCli[]): CatalogModel[] {
+  return SUBSCRIPTION_CLIS.filter((cli) => signedIn.includes(cli)).map((cli) => ({
+    value: subscriptionPick(cli),
+    label: "Antigravity",
+    provider: "google",
+    supports_thinking: false,
+    supports_vision: false,
+    available: true,
+  }));
+}
+
+/**
+ * The proposer after a host CLI menu pick. A subscription item runs the
+ * proposer on that subscription in a box, so it clears any host CLI. Any other
+ * item drops a subscription and its harness, then applies `hostPatch`.
+ */
+export function subscriptionProposer(
+  proposer: BlackboxProposer,
+  value: string,
+  hostPatch: Partial<BlackboxProposer>,
+): BlackboxProposer {
+  const cli = subscriptionFromPick(value);
+  if (cli) {
+    return {
+      ...proposer,
+      harness: SUBSCRIPTION_HARNESS,
+      subscription_cli: cli,
+      host_cli: undefined,
+      host_cli_auto: undefined,
+    };
+  }
+  return {
+    ...proposer,
+    subscription_cli: undefined,
+    ...(proposer.harness === SUBSCRIPTION_HARNESS && { harness: undefined }),
+    ...hostPatch,
+  };
+}
 
 /** The model picker group a listed model belongs to. */
 export function menuModelGroup(model: CatalogModel): MenuModelGroup {

@@ -41,7 +41,7 @@ function backendLevels(source: string, name: string): string[] | null {
   return keys.length ? keys : [...block.matchAll(/"(\w+)"/g)].map((m) => m[1]!);
 }
 
-test("the picker offers every harness the backend accepts, in its order, minus custom", () => {
+test("the picker offers every harness the backend accepts, in its order, minus custom and the subscription one", () => {
   const models = read("backend/core/models/blackbox.py");
   const ids = Object.fromEntries(
     [...models.matchAll(/^(BLACKBOX_HARNESS_\w+) = "(\w+)"$/gm)].map((m) => [m[1], m[2]]),
@@ -52,7 +52,7 @@ test("the picker offers every harness the backend accepts, in its order, minus c
   );
   assert.deepEqual(
     BLACKBOX_HARNESSES,
-    order.filter((id) => id !== "custom"),
+    order.filter((id) => id !== "custom" && id !== "antigravity_cli"),
   );
 });
 

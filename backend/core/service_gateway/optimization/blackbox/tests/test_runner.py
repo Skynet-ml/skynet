@@ -2420,6 +2420,47 @@ def test_the_root_supervisor_takes_home_and_user_from_etc_passwd_without_nss(
     assert "pwd" not in runner.__dict__
 
 
+@pytest.mark.parametrize(
+    ("login", "entry_path", "home", "path"),
+    [
+        (True, "/image/bin:/usr/bin", "/home/user", "/image/bin:/usr/bin:/home/user/.local/bin"),
+        (True, None, "/home/user", "/root/bin:/home/user/.local/bin"),
+        (False, "/image/bin:/usr/bin", "/home/box", "/image/bin:/usr/bin"),
+    ],
+    ids=["login", "login-image-path", "no-login"],
+)
+def test_a_login_box_entry_keeps_the_login_home_and_gets_its_bin_last(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, login: bool, entry_path: str | None, home: str, path: str
+) -> None:
+    """Give the switched entry the login copy as HOME and its CLI last on PATH; a box with no login keeps today's.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Pytest monkeypatch.
+        login: Whether the box mounts a CLI login (SKY-1217).
+        entry_path: The image's entry PATH, or ``None`` for a user image that names none.
+        home: The entry's expected HOME.
+        path: The entry's expected PATH.
+    """
+    passwd = tmp_path / "passwd"
+    passwd.write_text(f"box:x:{os.getuid()}:7::/home/box:/bin/sh\n")
+    monkeypatch.setattr(runner, "_PASSWD_FILE", str(passwd))
+    monkeypatch.setattr(runner.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(runner, "_has_capabilities", lambda: True)
+    monkeypatch.setattr(runner, "_block_privilege_gain", lambda: None)
+    monkeypatch.chdir(tmp_path)
+    env = {"HOME": "/root", "PATH": "/root/bin"}
+    if entry_path is not None:
+        env[runner.ENV_ENTRY_PATH] = entry_path
+    if login:
+        env[runner.ENV_LOGIN_HOME] = "/home/user"
+
+    assert runner._entry_user(env)["user"] == os.getuid()
+
+    assert env["HOME"] == home
+    assert env["PATH"] == path
+
+
 def test_the_entry_does_not_start_when_no_new_privs_cannot_be_set(tmp_path: Path) -> None:
     """A root supervisor that cannot set no_new_privs refuses the run and never starts the entry.
 
