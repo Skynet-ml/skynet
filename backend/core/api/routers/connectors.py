@@ -1301,6 +1301,8 @@ def create_connectors_router(*, job_store) -> APIRouter:
         code: str | None = None,
         state: str | None = None,
         error: str | None = None,
+        installation_id: str | None = None,
+        setup_action: str | None = None,
     ) -> RedirectResponse:
         """Pass the state and code to the web app, which finishes the sign-in.
 
@@ -1313,12 +1315,18 @@ def create_connectors_router(*, job_store) -> APIRouter:
             code: Authorization code.
             state: The encrypted state minted at start.
             error: The provider's error code when the user declined.
+            installation_id: Set by GitHub when the user returns from installing the GitHub App.
+            setup_action: Set by GitHub with ``installation_id`` (``install`` or ``update``).
 
         Returns:
             A redirect with an error code, or with the state and code in the fragment.
         """
         if provider not in registry.OAUTH_PROVIDERS:
             return _settings_redirect("connectors.unknown_provider")
+        # An App install started on github.com returns here with a code but no state or PKCE
+        # verifier, so the code is not traded; the existing link keeps working.
+        if provider == "github" and not error and not state and (installation_id or setup_action):
+            return _settings_redirect()
         if error or not code or not state:
             return _settings_redirect("connectors.oauth_failed")
         return _finish_redirect(provider, state, code)
