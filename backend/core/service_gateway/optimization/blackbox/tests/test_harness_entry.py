@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -24,6 +25,7 @@ def _spec(
     install: str | None = None,
     run_command: str = "true",
     protected_env: dict[str, str] | None = None,
+    output_format: str = "raw",
 ) -> HarnessSpec:
     """Build a fake harness whose launch gives fixed parts.
 
@@ -33,6 +35,7 @@ def _spec(
         install: The install command.
         run_command: The run command.
         protected_env: The env added on top for a protected run.
+        output_format: The harness output format.
 
     Returns:
         The spec.
@@ -64,7 +67,7 @@ def _spec(
         launch=launch,
         binary="fake",
         version="1",
-        output_format="raw",
+        output_format=output_format,
         protected_env=protected_env or {},
     )
 
@@ -226,6 +229,135 @@ def test_a_failed_file_write_stops_the_harness_command(harness: str, tmp_path: P
 
     assert result.returncode != 0
     assert "ran" not in result.stdout
+
+
+def _pi_end(stop_reason: str) -> str:
+    """Build one Pi ``message_end`` line for an assistant reply.
+
+    Args:
+        stop_reason: The reply's ``stopReason``.
+
+    Returns:
+        The JSON line.
+    """
+    message = {"role": "assistant", "content": [{"type": "text", "text": "half"}], "stopReason": stop_reason}
+    return json.dumps({"type": "message_end", "message": message})
+
+
+def _opencode_step(reason: str) -> str:
+    """Build one OpenCode ``step_finish`` line.
+
+    Args:
+        reason: The AI SDK finish reason.
+
+    Returns:
+        The JSON line.
+    """
+    return json.dumps({"type": "step_finish", "part": {"reason": reason}})
+
+
+def _codex_failed(message: str) -> str:
+    """Build one Codex ``turn.failed`` line.
+
+    Args:
+        message: The error message.
+
+    Returns:
+        The JSON line.
+    """
+    return json.dumps({"type": "turn.failed", "error": {"message": message}})
+
+
+_CODEX_CUT = _codex_failed("Incomplete response returned, reason: max_output_tokens")
+
+
+@pytest.mark.parametrize(
+    ("output_format", "lines", "cut"),
+    [
+        ("pi", [_pi_end("length")], True),
+        # A cut reply that the agent followed with a finished one is not a cut answer.
+        ("pi", [_pi_end("length"), _pi_end("stop")], False),
+        ("pi", [_pi_end("toolUse")], False),
+        ("opencode", [_opencode_step("tool-calls"), _opencode_step("length")], True),
+        ("opencode", [_opencode_step("stop")], False),
+        ("codex", [_CODEX_CUT], True),
+        ("codex", [_codex_failed("stream disconnected")], False),
+        ("codex", [_CODEX_CUT, json.dumps({"type": "turn.completed"})], False),
+        ("raw", [_pi_end("length")], False),
+    ],
+)
+def test_a_reply_cut_at_the_output_limit_fails_the_live_step(
+    output_format: str, lines: list[str], cut: bool, tmp_path: Path
+) -> None:
+    """A reply that the model's output limit cut is not a finished answer, so the step fails (SKY-1222).
+
+    Args:
+        output_format: The harness output format.
+        lines: The JSON lines that the harness prints.
+        cut: Whether the last reply is cut.
+        tmp_path: The working folder.
+    """
+    output = tmp_path / "out.jsonl"
+    output.write_text("\n".join(lines) + "\n")
+    spec = _spec(run_command=f'cat "{output}"', output_format=output_format)
+
+    result = _run(harness_entry(spec, "m", _GATEWAY, None), tmp_path, APP_HARNESS_DIR=str(tmp_path / "h"))
+
+    assert result.stdout == output.read_text()
+    assert (result.returncode != 0) is cut
+    assert ("cut at its output limit" in result.stderr) is cut
+
+
+def test_the_live_step_keeps_the_harness_exit_code(tmp_path: Path) -> None:
+    """A harness that fails keeps its own exit code and output after the cut check wraps it."""
+    spec = _spec(run_command="echo partial; exit 5", output_format="pi")
+
+    result = _run(harness_entry(spec, "m", _GATEWAY, None), tmp_path, APP_HARNESS_DIR=str(tmp_path / "h"))
+
+    assert result.returncode == 5
+    assert result.stdout == "partial\n"
+
+
+def test_the_live_step_prompt_states_the_step_time_limit(tmp_path: Path) -> None:
+    """The harness reads its prompt with the step limit, so the agent can finish before it (SKY-1222).
+
+    Args:
+        tmp_path: The working folder.
+    """
+    task = tmp_path / "task.md"
+    task.write_text("Make it faster.")
+    spec = _spec(run_command='cat "$ASCENT_TASK"')
+
+    result = _run(
+        harness_entry(spec, "m", _GATEWAY, None, timeout_seconds=1800),
+        tmp_path,
+        APP_HARNESS_DIR=str(tmp_path / "h"),
+        ASCENT_TASK=str(task),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == (
+        "Make it faster.\n\nStep limit: 1800 seconds. The step stops at this limit, so finish before it.\n"
+    )
+
+
+def test_an_entry_with_no_step_limit_leaves_the_prompt_as_it_is(tmp_path: Path) -> None:
+    """Without a time limit the entry adds no line to the task file.
+
+    Args:
+        tmp_path: The working folder.
+    """
+    task = tmp_path / "task.md"
+    task.write_text("task")
+
+    result = _run(
+        harness_entry(_spec(run_command='cat "$ASCENT_TASK"'), "m", _GATEWAY, None),
+        tmp_path,
+        APP_HARNESS_DIR=str(tmp_path / "h"),
+        ASCENT_TASK=str(task),
+    )
+
+    assert result.stdout == "task"
 
 
 def test_build_launch_keeps_the_model_id_and_adds_the_protected_env() -> None:
