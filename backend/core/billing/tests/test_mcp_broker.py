@@ -273,6 +273,8 @@ def test_connector_tokens_reach_only_tool_paths() -> None:
         (401, 'Bearer error="invalid_token"', False),
         (401, 'Bearer error="insufficient_scope", scope="write"', True),
         (403, 'Bearer error="insufficient_scope", scope="write"', True),
+        (403, 'Bearer error="invalid_token"', False),
+        (403, "", True),
     ],
 )
 def test_endpoint_refusal_raises_a_typed_auth_error(

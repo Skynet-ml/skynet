@@ -261,6 +261,22 @@ def test_a_rejected_token_needs_reauthentication(api: TestClient, oauth_server: 
 
     assert answer["error"]["code"] == -32001
     assert answer["error"]["data"] == _auth_data("reauthentication_required", connection_id)
+    view = get_connection(TEST_USER.username, connection_id)
+    assert view is not None
+    assert view.status == "needs_auth"
+
+
+def test_a_403_invalid_token_needs_reauthentication(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """Answer ``reauthentication_required`` when the server answers 403 with an ``invalid_token`` challenge."""
+    connection_id = _connect(api, oauth_server)
+    oauth_server.mcp_failure = (403, 'Bearer error="invalid_token"')
+
+    answer = _call(api, connection_id, _rpc("tools/list"))
+
+    assert answer["error"]["data"] == _auth_data("reauthentication_required", connection_id)
+    view = get_connection(TEST_USER.username, connection_id)
+    assert view is not None
+    assert view.status == "needs_auth"
 
 
 def test_a_narrow_grant_needs_an_oauth_upgrade(

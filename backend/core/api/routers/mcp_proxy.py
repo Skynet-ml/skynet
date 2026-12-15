@@ -51,6 +51,7 @@ from ...billing.mcp_oauth_client import (
     McpOAuthError,
     access_token_and_url,
     get_connection,
+    mark_needs_auth,
 )
 from ...config import settings
 from ...i18n_en import t_en
@@ -267,8 +268,10 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
         )
         answer = broker.dispatch(message)
     except McpEndpointAuthError as error:
-        reason = OAUTH_UPGRADE_REQUIRED if error.insufficient_scope else REAUTHENTICATION_REQUIRED
-        return _auth_error(identity, view, reason, str(error))
+        if error.insufficient_scope:
+            return _auth_error(identity, view, OAUTH_UPGRADE_REQUIRED, str(error))
+        mark_needs_auth(user.username, connection_id)
+        return _auth_error(identity, view, REAUTHENTICATION_REQUIRED, str(error))
     except ValueError as error:
         # The broker's own refusals are fixed, token-free sentences. A subclass,
         # such as a pydantic validation error, can quote the server's answer.

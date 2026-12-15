@@ -400,7 +400,11 @@ class McpToolsBroker:
             )
             if refusal is not None:
                 challenge = refusal.headers.get("www-authenticate", "")
-                raise McpEndpointAuthError(refusal.status_code == 403 or "insufficient_scope" in challenge) from error
+                # A 403 that names ``invalid_token`` refuses the token, as the Settings tools list reads it.
+                insufficient_scope = (
+                    refusal.status_code == 403 and "invalid_token" not in challenge
+                ) or "insufficient_scope" in challenge
+                raise McpEndpointAuthError(insufficient_scope) from error
             raise ValueError("The selected MCP endpoint could not complete the tool request.") from error
 
     def dispatch(self, body: Mapping[str, Any]) -> ModelHTTPResult:
