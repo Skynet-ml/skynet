@@ -493,7 +493,7 @@ def stage_repository(
         elif mac_git is not None:
             remote, git_env = git_access.remote_and_env(mac_git, repo["repository"])
             try:
-                snapshot = clone_snapshot(commit, workdir, remote, git_env)
+                snapshot = clone_snapshot(commit, workdir, remote, git_env, allow_local_submodules=False)
             except RepoFetchError as error:
                 raise git_access.access_error(error, mac_git) from error
         else:

@@ -331,7 +331,9 @@ def fetch_snapshot(
     return clone_snapshot(commit, workdir, remote or f"{origin}/{repository}.git", git_auth_env(token, origin, user))
 
 
-def clone_snapshot(commit: str, workdir: Path, remote: str, environment: dict[str, str]) -> RepoSnapshot:
+def clone_snapshot(
+    commit: str, workdir: Path, remote: str, environment: dict[str, str], *, allow_local_submodules: bool = True
+) -> RepoSnapshot:
     """Clone ``remote`` at ``commit`` with a ready git environment, then pack the tree.
 
     The Mac's own git access (SKY-1249) calls this with its own environment
@@ -342,6 +344,10 @@ def clone_snapshot(commit: str, workdir: Path, remote: str, environment: dict[st
         workdir: Empty parent-owned folder the clone and archive go in.
         remote: The clone URL.
         environment: The git environment for every git command.
+        allow_local_submodules: Whether a submodule may point at a path on this
+            machine. The Mac's own git passes ``False``: with the user's own
+            credentials, a hostile repository could copy another repository from
+            the Mac into the run.
 
     Returns:
         The packed snapshot.
@@ -356,7 +362,12 @@ def clone_snapshot(commit: str, workdir: Path, remote: str, environment: dict[st
     _git(["remote", "add", "origin", remote], checkout, environment)
     _git(["fetch", "--quiet", "--depth", "1", "origin", commit], checkout, environment)
     _git(["-c", "advice.detachedHead=false", "checkout", "--quiet", "FETCH_HEAD"], checkout, environment)
-    _git(["-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive"], checkout, environment)
+    file_protocol = "always" if allow_local_submodules else "never"
+    _git(
+        ["-c", f"protocol.file.allow={file_protocol}", "submodule", "update", "--init", "--recursive"],
+        checkout,
+        environment,
+    )
     lfs = _uses_lfs(checkout)
     if lfs:
         if shutil.which("git-lfs") is None:

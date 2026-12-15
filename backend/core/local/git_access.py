@@ -7,6 +7,11 @@ the standard ``gh``, ``git`` and ``ssh`` commands. It never reads a credential
 file, adds no Skynet token, and never lets a command ask for input.
 
 The picked method is saved in ``<local state dir>/git-access.json``.
+
+Every command runs with ``GIT_SSH_COMMAND`` set to batch-mode ``ssh``, so ssh
+never asks for a passphrase. That setting replaces a ``core.sshCommand`` from
+the user's git config. A wrapper there may not accept ssh options, so Skynet
+does not add options to it.
 """
 
 from __future__ import annotations
@@ -16,6 +21,8 @@ import os
 import shlex
 import shutil
 import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal, get_args
 
@@ -35,7 +42,9 @@ _EXTRA_PATH = ("/opt/homebrew/bin", "/usr/local/bin")
 _CHECK_TIMEOUT_SECONDS = 15.0
 _LOOKUP_TIMEOUT_SECONDS = 120.0
 _SSH_COMMAND = "ssh -o BatchMode=yes -o ConnectTimeout=15"
-_NO_PROMPT = {"GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1", "GIT_SSH_COMMAND": _SSH_COMMAND}
+# GIT_TERMINAL_PROMPT=0 does not stop an askpass program; empty askpass settings do.
+_NO_ASKPASS = {"GIT_ASKPASS": "", "SSH_ASKPASS": ""}
+_NO_PROMPT = {"GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1", "GIT_SSH_COMMAND": _SSH_COMMAND, **_NO_ASKPASS}
 
 
 def _gh_path() -> str | None:
@@ -94,28 +103,41 @@ def _works(argv: list[str], expect: str | None = None) -> bool:
     return result.returncode == 0
 
 
-def available_methods() -> dict[GitMethod, bool]:
-    """Check which git access methods work on this Mac now.
+def _helper_configured() -> bool:
+    """Tell whether git has a credential helper for github.com.
 
     Returns:
-        Each method mapped to whether it can reach github.com.
+        Whether a helper is configured. The check does not ask the helper for a credential.
     """
-    gh = _gh_path()
-    helper = False
     try:
         found = _run(["git", "config", "--get-urlmatch", "credential.helper", GITHUB_HTTPS], _CHECK_TIMEOUT_SECONDS)
-        helper = found.returncode == 0 and bool(found.stdout.strip())
     except (OSError, subprocess.TimeoutExpired):
-        pass
-    return {
-        "gh": gh is not None and _works([gh, "auth", "status", "--hostname", "github.com"]),
-        "credential_helper": helper,
-        # GitHub ends every ssh login with exit code 1, so its greeting is the proof.
-        "ssh": _works(
-            ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", GITHUB_SSH],
-            expect="successfully authenticated",
-        ),
-    }
+        return False
+    return found.returncode == 0 and bool(found.stdout.strip())
+
+
+def available_methods() -> dict[GitMethod, bool]:
+    """Check which git access methods this Mac has now.
+
+    The checks run at the same time, so the slowest one sets the wait.
+
+    Returns:
+        ``gh`` and ``ssh`` mapped to whether they reach github.com, and
+        ``credential_helper`` mapped to whether a helper is configured for github.com.
+    """
+    gh = _gh_path()
+    with ThreadPoolExecutor(max_workers=len(METHODS)) as pool:
+        checks = {
+            "gh": pool.submit(lambda: gh is not None and _works([gh, "auth", "status", "--hostname", "github.com"])),
+            "credential_helper": pool.submit(_helper_configured),
+            # GitHub ends every ssh login with exit code 1, so its greeting is the proof.
+            "ssh": pool.submit(
+                _works,
+                ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", GITHUB_SSH],
+                "successfully authenticated",
+            ),
+        }
+        return {method: checks[method].result() for method in METHODS}
 
 
 def saved_method(state_dir: str) -> GitMethod | None:
@@ -142,13 +164,22 @@ def save_method(state_dir: str, method: GitMethod | None) -> None:
     Args:
         state_dir: The desktop app's local state folder; must not be empty.
         method: The picked method.
+
+    Raises:
+        OSError: When the file cannot be written; the old choice stays.
     """
     file = Path(state_dir) / GIT_ACCESS_FILE
     file.parent.mkdir(parents=True, exist_ok=True)
     # Write and rename, so a run never reads a half-written file.
-    tmp = file.with_name(f"{file.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps({"method": method}), encoding="utf-8")
-    tmp.replace(file)
+    handle, name = tempfile.mkstemp(dir=file.parent, prefix=f"{file.name}.", suffix=".tmp")
+    tmp = Path(name)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(json.dumps({"method": method}))
+        tmp.replace(file)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def remote_and_env(method: GitMethod, repository: str) -> tuple[str, dict[str, str]]:
@@ -164,7 +195,12 @@ def remote_and_env(method: GitMethod, repository: str) -> tuple[str, dict[str, s
     Raises:
         RepoFetchError: When the method is ``gh`` and the GitHub CLI is not installed.
     """
-    environment = {"GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1", "GIT_SSH_COMMAND": _SSH_COMMAND}
+    environment = {
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_LFS_SKIP_SMUDGE": "1",
+        "GIT_SSH_COMMAND": _SSH_COMMAND,
+        **_NO_ASKPASS,
+    }
     if method == "ssh":
         return f"{GITHUB_SSH}:{repository}.git", environment
     if method == "gh":
@@ -223,7 +259,15 @@ def resolve_commit(method: GitMethod, repository: str, branch: str | None) -> st
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip().splitlines()
         raise access_error(RepoFetchError(f"git ls-remote failed: {detail[-1] if detail else 'no output'}"), method)
-    commit = result.stdout.split("\t", 1)[0].strip()
+    # ls-remote also lists refs that only end with the pattern, such as refs/remotes/origin/HEAD.
+    commit = next(
+        (
+            parts[0]
+            for line in result.stdout.splitlines()
+            if len(parts := line.split("\t")) == 2 and parts[1].strip() == ref
+        ),
+        "",
+    )
     if len(commit) != 40:
         raise RepoFetchError(f"{repository} has no branch '{branch or 'HEAD'}'.")
     return commit

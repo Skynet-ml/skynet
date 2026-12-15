@@ -1,8 +1,9 @@
 """Report what the single-user Mac app needs on this machine. [INTERNAL]
 
-``GET /local/status``, ``GET /local/skills`` and ``GET``/``PUT /local/git-access`` exist only in local mode. Hosted deployments answer 404
-and leave it out of the OpenAPI schema, so the public API contract is the same
-with or without local mode.
+``GET /local/status``, ``GET /local/skills`` and ``GET``/``PUT /local/git-access``
+exist only in local mode. Hosted deployments answer 404 and leave them out of
+the OpenAPI schema, so the public API contract is the same with or without
+local mode.
 """
 
 from __future__ import annotations

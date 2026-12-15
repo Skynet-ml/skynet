@@ -1568,7 +1568,7 @@ def test_a_mac_run_with_a_saved_git_method_uses_the_macs_own_git(
         lookups.append((used, repository, branch))
         return "a" * 40
 
-    def clone(pinned: str, workdir: Path, remote: str, environment: dict[str, str]) -> RepoSnapshot:
+    def clone(pinned: str, workdir: Path, remote: str, environment: dict[str, str], **options: bool) -> RepoSnapshot:
         """Record the clone settings and pack an empty tree.
 
         Args:
@@ -1576,11 +1576,12 @@ def test_a_mac_run_with_a_saved_git_method_uses_the_macs_own_git(
             workdir: The scratch folder.
             remote: The clone URL.
             environment: The git environment.
+            **options: The clone options.
 
         Returns:
             A snapshot of an empty tree at the pinned commit.
         """
-        fetches.append({"remote": remote, "environment": environment})
+        fetches.append({"remote": remote, "environment": environment, **options})
         return RepoSnapshot(commit=pinned, archive=_tree(workdir, {}), readonly_paths=(), size_bytes=1)
 
     monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
@@ -1597,7 +1598,7 @@ def test_a_mac_run_with_a_saved_git_method_uses_the_macs_own_git(
     assert lookups == [(method, "acme/app", "main")]
     assert staged_payload["target"]["repo"]["commit"] == "a" * 40
     remote, environment = git_access.remote_and_env(method, "acme/app")
-    assert fetches == [{"remote": remote, "environment": environment}]
+    assert fetches == [{"remote": remote, "environment": environment, "allow_local_submodules": False}]
     assert not any("extraheader" in value for value in environment.values())
     staged.cleanup()
 
@@ -1613,7 +1614,7 @@ def test_a_mac_clone_that_fails_gives_the_git_login_advice(tmp_path: Path, monke
     monkeypatch.setattr(repo_staging.settings, "local_mode", True)
     monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
 
-    def clone(pinned: str, workdir: Path, remote: str, environment: dict[str, str]) -> RepoSnapshot:
+    def clone(pinned: str, workdir: Path, remote: str, environment: dict[str, str], **options: bool) -> RepoSnapshot:
         """Refuse the clone the way ssh does without a working key.
 
         Args:
@@ -1621,6 +1622,7 @@ def test_a_mac_clone_that_fails_gives_the_git_login_advice(tmp_path: Path, monke
             workdir: The scratch folder.
             remote: The clone URL.
             environment: The git environment.
+            **options: The clone options.
         """
         raise RepoFetchError("git fetch failed: git@github.com: Permission denied (publickey).")
 
@@ -1654,6 +1656,78 @@ def test_a_mac_run_with_no_saved_git_method_keeps_the_token_path(
 
     assert staged_payload["target"]["repo"]["commit"] == "c" * 40
     staged.cleanup()
+
+
+def test_a_saved_git_method_outside_local_mode_keeps_the_token_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hosted worker ignores a git-access file, so only the Mac app uses the Mac's own git.
+
+    Args:
+        tmp_path: A state folder that holds a saved method.
+        monkeypatch: Pytest monkeypatch.
+    """
+    git_access.save_method(str(tmp_path), "ssh")
+    monkeypatch.setattr(repo_staging.settings, "local_mode", False)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(git_access, "resolve_commit", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "clone_snapshot", _no_hosted_token)
+
+    staged_payload, staged = _stage_with({}, monkeypatch)
+
+    assert staged_payload["target"]["repo"]["commit"] == "c" * 40
+    staged.cleanup()
+
+
+def _fixture_git(cwd: Path, *arguments: str) -> str:
+    """Run git in a fixture repository.
+
+    Args:
+        cwd: Repository root.
+        *arguments: Arguments after ``git``.
+
+    Returns:
+        Standard output, stripped.
+    """
+    command = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *arguments]
+    return subprocess.run(command, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_a_mac_clone_refuses_a_submodule_on_a_local_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hostile repository cannot copy another repository from the Mac into the run through a submodule.
+
+    The Mac's own git reaches more than a scoped token does, so its clone never allows the file protocol.
+
+    Args:
+        tmp_path: Scratch folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    private = tmp_path / "private"
+    private.mkdir()
+    _fixture_git(private, "init", "--quiet")
+    (private / "secret.txt").write_text("private\n")
+    _fixture_git(private, "add", "--all")
+    _fixture_git(private, "commit", "--quiet", "-m", "private")
+    app = tmp_path / "app"
+    app.mkdir()
+    _fixture_git(app, "init", "--quiet")
+    _fixture_git(app, "config", "uploadpack.allowAnySHA1InWant", "true")
+    (app / "main.py").write_text("x = 1\n")
+    _fixture_git(app, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", f"file://{private}", "lib")
+    _fixture_git(app, "add", "--all")
+    _fixture_git(app, "commit", "--quiet", "-m", "app")
+    pinned = _fixture_git(app, "rev-parse", "HEAD")
+    state = tmp_path / "state"
+    git_access.save_method(str(state), "credential_helper")
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(state))
+    _, environment = git_access.remote_and_env("credential_helper", "acme/app")
+    monkeypatch.setattr(git_access, "remote_and_env", lambda method, repository: (f"file://{app}", environment))
+    monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
+    monkeypatch.setattr(repo_staging, "github_token", _no_hosted_token)
+
+    with pytest.raises(RepoFetchError, match="Failed to clone 'lib'"):
+        repo_staging.stage_repository(_payload(pinned), username="alice", binding_id="b", engine=None)
 
 
 def test_a_failure_with_a_connection_keeps_the_original_error(monkeypatch: pytest.MonkeyPatch) -> None:

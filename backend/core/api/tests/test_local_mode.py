@@ -737,11 +737,12 @@ def test_local_git_access_lists_saves_and_clears_the_method(
         monkeypatch: Pytest fixture used to turn on local mode and fake the detection.
         tmp_path: The local state folder.
     """
+    # With a state folder set, the 404 can only come from the local-mode gate.
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     assert local_client.get("/local/git-access").status_code == 404
     assert local_client.put("/local/git-access", json={"method": "ssh"}).status_code == 404
 
     monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     found = {"gh": False, "credential_helper": True, "ssh": True}
     monkeypatch.setattr(git_access, "available_methods", lambda: found)
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -70,6 +71,24 @@ def test_the_ssh_method_clones_over_ssh_and_never_prompts() -> None:
     assert "GIT_CONFIG_COUNT" not in environment
 
 
+@pytest.mark.parametrize("method", ["gh", "credential_helper", "ssh"])
+def test_every_method_turns_off_the_askpass_programs(
+    method: git_access.GitMethod, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``GIT_TERMINAL_PROMPT=0`` does not stop an askpass program, so both askpass settings are empty.
+
+    Args:
+        method: The git access method.
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
+
+    _, environment = git_access.remote_and_env(method, "acme/app")
+
+    assert environment["GIT_ASKPASS"] == ""
+    assert environment["SSH_ASKPASS"] == ""
+
+
 def test_the_gh_method_sets_the_gh_helper_for_github_only(monkeypatch: pytest.MonkeyPatch) -> None:
     """The gh method replaces the github.com credential helpers with ``gh auth git-credential``.
 
@@ -126,6 +145,37 @@ def test_the_choice_is_saved_cleared_and_ignored_when_unreadable(tmp_path: Path)
     (tmp_path / git_access.GIT_ACCESS_FILE).write_text("not json", encoding="utf-8")
     assert git_access.saved_method(str(tmp_path)) is None
     assert git_access.saved_method("") is None
+    assert sorted(path.name for path in tmp_path.iterdir()) == [git_access.GIT_ACCESS_FILE]
+
+
+def test_a_failed_save_leaves_no_temporary_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A save that fails before the rename removes its temporary file and keeps the old choice.
+
+    Args:
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    git_access.save_method(str(tmp_path), "ssh")
+
+    def fail(self: Path, target: Path) -> Path:
+        """Fail the rename the way a full disk would.
+
+        Args:
+            self: The temporary file.
+            target: The saved file.
+
+        Raises:
+            OSError: Always.
+        """
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(Path, "replace", fail)
+
+    with pytest.raises(OSError):
+        git_access.save_method(str(tmp_path), "gh")
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == [git_access.GIT_ACCESS_FILE]
+    assert git_access.saved_method(str(tmp_path)) == "ssh"
 
 
 def test_detection_reports_each_method_without_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -149,6 +199,7 @@ def test_detection_reports_each_method_without_prompts(monkeypatch: pytest.Monke
     assert git_access.available_methods() == {"gh": True, "credential_helper": True, "ssh": True}
     assert all(call["timeout"] for call in fake.calls)
     assert all(call["env"]["GIT_TERMINAL_PROMPT"] == "0" for call in fake.calls)
+    assert all(call["env"]["GIT_ASKPASS"] == call["env"]["SSH_ASKPASS"] == "" for call in fake.calls)
     ssh_call = next(call for call in fake.calls if call["argv"][0] == "ssh")
     assert "BatchMode=yes" in ssh_call["argv"]
     assert all(call.get("stdin") == subprocess.DEVNULL for call in fake.calls)
@@ -186,6 +237,33 @@ def test_detection_without_gh_skips_the_gh_check(monkeypatch: pytest.MonkeyPatch
     assert git_access.available_methods() == {"gh": False, "credential_helper": True, "ssh": False}
 
 
+def test_detection_runs_the_checks_at_the_same_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The three checks run in parallel, so the slowest check, not their sum, sets the wait.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    started = threading.Barrier(3, timeout=5)
+
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        """Wait until all three checks have started, then succeed.
+
+        Args:
+            argv: The command line.
+            **kwargs: The ``subprocess.run`` options.
+
+        Returns:
+            A result that every check reads as a success.
+        """
+        started.wait()
+        return _done(0, stdout="osxkeychain\nsuccessfully authenticated")
+
+    monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
+    monkeypatch.setattr(git_access.subprocess, "run", run)
+
+    assert list(git_access.available_methods().items()) == [("gh", True), ("credential_helper", True), ("ssh", True)]
+
+
 def test_resolve_commit_reads_the_branch_with_ls_remote(monkeypatch: pytest.MonkeyPatch) -> None:
     """The commit lookup runs ``git ls-remote`` on the method's remote, with its environment.
 
@@ -202,6 +280,26 @@ def test_resolve_commit_reads_the_branch_with_ls_remote(monkeypatch: pytest.Monk
     fake.answers["git"] = _done(0, stdout=f"{_SHA}\tHEAD\n")
     assert git_access.resolve_commit("ssh", "acme/app", None) == _SHA
     assert fake.calls[1]["argv"][-1] == "HEAD"
+
+
+def test_resolve_commit_takes_only_the_exact_ref(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``git ls-remote`` also lists refs that only end with the asked ref; only the exact ref counts.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    other = "d" * 40
+    fake = _FakeRun({"git": _done(0, stdout=f"{other}\trefs/heads/x/refs/heads/main\n{_SHA}\trefs/heads/main\n")})
+    monkeypatch.setattr(git_access.subprocess, "run", fake)
+
+    assert git_access.resolve_commit("ssh", "acme/app", "main") == _SHA
+
+    fake.answers["git"] = _done(0, stdout=f"{other}\trefs/remotes/origin/HEAD\n{_SHA}\tHEAD\n")
+    assert git_access.resolve_commit("ssh", "acme/app", None) == _SHA
+
+    fake.answers["git"] = _done(0, stdout=f"{other}\trefs/heads/x/refs/heads/main\n")
+    with pytest.raises(RepoFetchError, match="has no branch 'main'"):
+        git_access.resolve_commit("ssh", "acme/app", "main")
 
 
 def test_resolve_commit_failures_give_the_login_advice(monkeypatch: pytest.MonkeyPatch) -> None:
