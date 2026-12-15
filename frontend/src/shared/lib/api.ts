@@ -3600,14 +3600,115 @@ export const setupDraftApi = {
 /**
  * Finish an OAuth sign-in at ``path`` (from ``oauthFinishPath``) with the state
  * and code that the callback passed in the URL fragment. The backend links the
- * account only for the user who started the sign-in. An MCP finish answers
- * with the server name, and a connector finish with the full connector list.
+ * account only for the user who started the sign-in. A connector finish
+ * answers with the full connector list.
  */
 export function finishOAuth(path: string, { state, code }: { state: string; code: string }) {
-  return request<{ name?: string; connectors?: ConnectorStatus[] } | undefined>(path, {
+  return request<{ connectors?: ConnectorStatus[] } | undefined>(path, {
     method: "POST",
     body: JSON.stringify({ state, code }),
   });
+}
+
+/** How a run may call one tool of an MCP server. */
+export type McpToolApproval = "auto" | "prompt" | "approve";
+
+/** The app that starts an MCP sign-in; the callback returns to it. */
+export type McpClientApp = "web" | "mac";
+
+/** One remote MCP server connection, without tokens (``GET /mcp/connections``). */
+export interface McpConnection {
+  id: string;
+  name: string;
+  title: string;
+  server_url: string;
+  /** ``pending``, ``connected``, ``needs_auth`` or ``failed``. */
+  status: string;
+  enabled: boolean;
+  /** An i18n error key, or null. */
+  last_error: string | null;
+  tool_approvals: Record<string, McpToolApproval>;
+}
+
+/** One preset of the connectors directory. */
+export interface McpDirectoryEntry {
+  name: string;
+  title: string;
+  url: string;
+  connected: boolean;
+}
+
+/** One tool that an MCP server lists, with its approval mode. */
+export interface McpTool {
+  name: string;
+  description?: string | null;
+  approval: McpToolApproval;
+}
+
+/** The connection and the URL where the browser signs in. */
+export interface McpConnectionStart {
+  connection: McpConnection;
+  authorize_url: string;
+}
+
+/** List the caller's MCP server connections. */
+export function listMcpConnections() {
+  return request<{ connections: McpConnection[] }>("/mcp/connections");
+}
+
+/** List the MCP server presets, each marked connected or not. */
+export function getMcpDirectory() {
+  return request<{ presets: McpDirectoryEntry[] }>("/mcp/connections/directory");
+}
+
+/** Add a connection from a preset, or from a name and an HTTPS URL, and start its sign-in. */
+export function addMcpConnection(
+  body: { preset: string; client: McpClientApp } | { name: string; url: string; client: McpClientApp },
+) {
+  return request<McpConnectionStart>("/mcp/connections", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+/** Start a new sign-in for one connection. */
+export function reconnectMcpConnection(id: string, client: McpClientApp) {
+  return request<McpConnectionStart>(`/mcp/connections/${encodeURIComponent(id)}/reconnect`, {
+    method: "POST",
+    body: JSON.stringify({ client }),
+  });
+}
+
+/**
+ * Finish a sign-in with the one-time handle from the callback. The handle goes
+ * only in the body, never in the URL, so no server log keeps it.
+ */
+export function finishMcpConnection(id: string, handle: string) {
+  return request<McpConnection>(`/mcp/connections/${encodeURIComponent(id)}/finish`, {
+    method: "POST",
+    body: JSON.stringify({ handle }),
+  });
+}
+
+/** Turn a connection on or off, or set the approval mode of some tools. */
+export function updateMcpConnection(
+  id: string,
+  patch: { enabled?: boolean; tool_approvals?: Record<string, McpToolApproval> },
+) {
+  return request<McpConnection>(`/mcp/connections/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+/** Ask the server for its tools, each with its approval mode. */
+export function listMcpTools(id: string) {
+  return request<{ tools: McpTool[] }>(`/mcp/connections/${encodeURIComponent(id)}/tools`);
+}
+
+/** Revoke the tokens when the server allows it, and delete the connection. */
+export function deleteMcpConnection(id: string) {
+  return request<void>(`/mcp/connections/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 export function getQueueStatus() {
