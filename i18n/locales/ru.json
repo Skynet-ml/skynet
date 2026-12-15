@@ -465,6 +465,8 @@
     "mcp_connection.unknown_connector": "Неизвестный коннектор: {name}. Сначала подключите его как MCP-сервер.",
     "mcp_connection.invalid_preset": "Этого MCP-сервера нет в списке.",
     "mcp_connection.invalid_request": "Укажите пресет либо имя и URL MCP-сервера.",
+    "mcp_connection.invalid_tool_approval": "Укажите имя инструмента длиной от 1 до 128 символов и допустимый режим подтверждения.",
+    "mcp_connection.disabled": "Подключение {name} выключено. Включите его в разделе «Коннекторы».",
     "artifacts.not_found": "Этот артефакт не существует или не принадлежит вам.",
     "artifacts.content_too_large": "Содержимое артефакта превышает лимит 1 МБ.",
     "artifacts.text_unstorable": "Текст содержит символ, который нельзя сохранить.",

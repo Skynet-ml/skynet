@@ -465,6 +465,8 @@
     "mcp_connection.unknown_connector": "不明なコネクタ: {name}。先に MCP サーバーとして接続してください。",
     "mcp_connection.invalid_preset": "この MCP サーバーは一覧にありません。",
     "mcp_connection.invalid_request": "プリセット、または名前と MCP サーバーの URL を指定してください。",
+    "mcp_connection.invalid_tool_approval": "1〜128 文字のツール名と有効な承認モードを指定してください。",
+    "mcp_connection.disabled": "接続 {name} はオフです。コネクタでオンにしてください。",
     "artifacts.not_found": "このアーティファクトは存在しないか、あなたのものではありません。",
     "artifacts.content_too_large": "アーティファクトの内容が 1 MB の上限を超えています。",
     "artifacts.text_unstorable": "テキストに保存できない文字が含まれています。",

@@ -465,6 +465,8 @@
     "mcp_connection.unknown_connector": "अज्ञात कनेक्टर: {name}। पहले इसे MCP सर्वर के रूप में कनेक्ट करें।",
     "mcp_connection.invalid_preset": "यह MCP सर्वर सूची में नहीं है।",
     "mcp_connection.invalid_request": "कोई प्रीसेट दें, या एक नाम और MCP सर्वर URL दें।",
+    "mcp_connection.invalid_tool_approval": "1 से 128 वर्णों का टूल नाम और एक मान्य स्वीकृति मोड दें।",
+    "mcp_connection.disabled": "कनेक्शन {name} बंद है। इसे कनेक्टर में चालू करें।",
     "artifacts.not_found": "यह आर्टिफ़ैक्ट मौजूद नहीं है या आपका नहीं है।",
     "artifacts.content_too_large": "आर्टिफ़ैक्ट की सामग्री 1 MB की सीमा से ज़्यादा है।",
     "artifacts.text_unstorable": "टेक्स्ट में एक ऐसा वर्ण है जिसे सहेजा नहीं जा सकता।",

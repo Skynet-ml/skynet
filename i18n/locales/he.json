@@ -286,6 +286,8 @@
     "mcp_connection.unknown_connector": "המחבר {name} לא מוכר. חברו אותו קודם כשרת MCP.",
     "mcp_connection.invalid_preset": "שרת ה-MCP הזה לא ברשימה.",
     "mcp_connection.invalid_request": "בחרו שרת מהרשימה, או תנו שם וכתובת של שרת MCP.",
+    "mcp_connection.invalid_tool_approval": "תנו שם כלי באורך 1 עד 128 תווים ומצב אישור תקין.",
+    "mcp_connection.disabled": "החיבור {name} כבוי. הפעילו אותו בעמוד החיבורים.",
     "connectors.hf_oauth_state_invalid": "קישור ההתחברות ל-Hugging Face לא תקין או שפג תוקפו. התחילו מחדש.",
     "notifications.slack_not_configured": "Slack עדיין לא הוגדר בשרת הזה.",
     "notifications.slack_not_connected": "Slack לא מחובר. יש להוסיף את {term.appName} ל-Slack קודם.",

@@ -161,6 +161,8 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "mcp_connection.unknown_connector": "Unknown connector: {name}. Connect it as an MCP server first.",
     "mcp_connection.invalid_preset": "This MCP server is not in the list.",
     "mcp_connection.invalid_request": "Give a preset, or a name and an MCP server URL.",
+    "mcp_connection.invalid_tool_approval": "Give a tool name of 1 to 128 characters and a valid approval mode.",
+    "mcp_connection.disabled": "The connection {name} is turned off. Turn it on in Connectors.",
     "connectors.hf_oauth_state_invalid": "The Hugging Face sign-in link is invalid or expired. Start again.",
     "notifications.slack_not_configured": "Slack isn't set up on this server yet.",
     "notifications.slack_not_connected": f"Slack isn't connected. Add {APP_NAME} to Slack first.",

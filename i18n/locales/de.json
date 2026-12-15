@@ -465,6 +465,8 @@
     "mcp_connection.unknown_connector": "Unbekannter Connector: {name}. Verbinde ihn zuerst als MCP-Server.",
     "mcp_connection.invalid_preset": "Dieser MCP-Server ist nicht in der Liste.",
     "mcp_connection.invalid_request": "Gib eine Vorlage an, oder einen Namen und eine MCP-Server-URL.",
+    "mcp_connection.invalid_tool_approval": "Gib einen Werkzeugnamen mit 1 bis 128 Zeichen und einen gültigen Freigabemodus an.",
+    "mcp_connection.disabled": "Die Verbindung {name} ist ausgeschaltet. Schalte sie unter Connectors ein.",
     "artifacts.not_found": "Dieses Artefakt existiert nicht oder gehört nicht Ihnen.",
     "artifacts.content_too_large": "Der Inhalt des Artefakts überschreitet das Limit von 1 MB.",
     "artifacts.text_unstorable": "Der Text enthält ein Zeichen, das nicht gespeichert werden kann.",
