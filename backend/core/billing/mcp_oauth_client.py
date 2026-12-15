@@ -794,17 +794,22 @@ def authorize_connection(state: str, code: str, iss: str | None = None) -> tuple
         if row is None or row.pending_encrypted is None:
             raise McpOAuthError("mcp_connection.state_invalid", 400)
         pending, expired = _take_pending(row)
-        session.commit()
+        failure = None
         if expired or "code" in pending:
-            raise McpOAuthError("mcp_connection.state_expired" if expired else "mcp_connection.state_invalid", 400)
+            failure = McpOAuthError("mcp_connection.state_expired" if expired else "mcp_connection.state_invalid", 400)
         # RFC 9207 stops a mix-up attack: a code from another authorization server
         # must never reach this server's token endpoint. The stored issuer went
         # through pydantic, which adds a slash to a root URL, so a plain == fails.
         # A pending record from before SKY-1231 has no iss_supported flag.
-        if iss is None and pending.get("iss_supported"):
-            raise McpOAuthError("mcp_connection.issuer_missing", 502)
-        if iss is not None and not issuers_match(iss, pending["issuer"]):
-            raise McpOAuthError("mcp_connection.issuer_mismatch", 502)
+        elif iss is None and pending.get("iss_supported"):
+            failure = McpOAuthError("mcp_connection.issuer_missing", 502)
+        elif iss is not None and not issuers_match(iss, pending["issuer"]):
+            failure = McpOAuthError("mcp_connection.issuer_mismatch", 502)
+        # One commit under the lock: a sign-in that starts after this callback
+        # must never see its fresh state overwritten by this one.
+        if failure is not None:
+            session.commit()
+            raise failure
         handle = secrets.token_urlsafe(32)
         row.pending_state_hash = _handle_hash(handle)
         row.pending_encrypted = _encrypt({**pending, "code": code})
@@ -960,14 +965,34 @@ def _refresh_refused(response: httpx.Response) -> bool:
 def access_token(username: str, name: str) -> str:
     """Return a live access token, and refresh it first when it is about to expire.
 
-    The row lock stops two broker calls from spending the same refresh token.
-
     Args:
         username: Owner of the connection.
         name: Connector name.
 
     Returns:
         The bearer token for the broker. It never goes to the box.
+
+    Raises:
+        McpOAuthError: The failures of :func:`access_token_and_url`.
+    """
+    return access_token_and_url(username, name)[0]
+
+
+def access_token_and_url(username: str, name: str) -> tuple[str, str]:
+    """Return a live access token and the server URL it belongs to, from one row read.
+
+    A sign-in under the same name to another URL can land between two reads,
+    so a caller that reads the URL separately could send this token to the
+    wrong server. The row lock also stops two broker calls from spending the
+    same refresh token.
+
+    Args:
+        username: Owner of the connection.
+        name: Connector name.
+
+    Returns:
+        The bearer token for the broker (it never goes to the box) and the
+        server URL that issued it.
 
     Raises:
         McpOAuthError: ``not_connected`` for a missing connection, ``disabled``
@@ -995,7 +1020,7 @@ def access_token(username: str, name: str) -> str:
         if expires_at is None or expires_at - _REFRESH_MARGIN > now:
             row.last_used_at = now
             session.commit()
-            return credentials["access_token"]
+            return credentials["access_token"], credentials["server_url"]
         if not credentials.get("refresh_token"):
             _mark(session, row, STATUS_NEEDS_AUTH, "mcp_connection.reauth_required")
             raise McpOAuthError("mcp_connection.reauth_required", 409, name=name)
@@ -1033,7 +1058,7 @@ def access_token(username: str, name: str) -> str:
         row.last_error = None
         row.last_used_at = row.updated_at = datetime.now(UTC)
         session.commit()
-        return token.access_token
+        return token.access_token, credentials["server_url"]
 
 
 def _mark(session: Session, row: McpServerConnectionModel, status: str, error: str) -> None:

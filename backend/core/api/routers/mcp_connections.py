@@ -36,7 +36,7 @@ from ...billing.mcp_oauth_client import (
     STATUS_FAILED,
     ConnectionView,
     McpOAuthError,
-    access_token,
+    access_token_and_url,
     authorize_connection,
     callback_client,
     disconnect,
@@ -402,15 +402,15 @@ def create_mcp_connections_router() -> APIRouter:
         summary="Start a new OAuth sign-in for an MCP server connection",
     )
     def reconnect_mcp_connection(
-        connection_id: str, body: McpConnectionReconnectRequest, request: Request, user: UserDep
+        connection_id: str, request: Request, user: UserDep, body: McpConnectionReconnectRequest | None = None
     ) -> McpConnectionStartResponse:
         """Return a fresh sign-in URL for one of the caller's connections.
 
         Args:
             connection_id: Connection id.
-            body: The client app.
             request: Incoming request, for the callback URL.
             user: The caller.
+            body: The client app; no body means the web app.
 
         Returns:
             The connection and the authorization URL.
@@ -420,7 +420,13 @@ def create_mcp_connections_router() -> APIRouter:
         """
         view = _owned(user, connection_id)
         return _start(
-            user, request, view.name, view.server_url, preset=view.preset, title=view.title, client=body.client
+            user,
+            request,
+            view.name,
+            view.server_url,
+            preset=view.preset,
+            title=view.title,
+            client=(body or McpConnectionReconnectRequest()).client,
         )
 
     @router.get("/mcp/connections/callback", name="mcp_connection_callback", include_in_schema=False)
@@ -535,14 +541,14 @@ def create_mcp_connections_router() -> APIRouter:
         """
         view = _owned(user, connection_id)
         try:
-            token = access_token(user.username, view.name)
+            token, server_url = access_token_and_url(user.username, view.name)
         except McpOAuthError as error:
             if error.code in _NEEDS_AUTH_CODES:
                 raise DomainError("mcp_connection.needs_auth", status=409, params={"name": view.title}) from error
             raise _http_error(error) from error
         try:
             broker = McpToolsBroker(
-                view.server_url,
+                server_url,
                 check_admission=lambda: None,
                 allow_private=settings.discover_allow_private,
                 token_source=lambda: token,

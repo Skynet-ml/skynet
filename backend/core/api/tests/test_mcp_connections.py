@@ -439,6 +439,8 @@ def test_callback_refuses_a_wrong_issuer_without_a_token_request(
 
     assert _web_query(answer)["error"] == "mcp_connection.issuer_mismatch"
     assert oauth_server.token_forms == []
+    retried = api.get("/mcp/connections/callback", params=params)
+    assert _web_query(retried)["error"] == "mcp_connection.state_invalid"
 
 
 def test_callback_needs_the_issuer_when_the_server_promises_it(
@@ -471,6 +473,20 @@ def test_reconnect_returns_a_fresh_sign_in(api: TestClient, oauth_server: OAuthS
     assert finished.json()["status"] == "connected"
     bad = api.post(f"/mcp/connections/{connection_id}/reconnect", json={"client": "ios"})
     assert bad.status_code == 422
+
+
+def test_reconnect_without_a_body_signs_in_on_the_web(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+) -> None:
+    """Use the web app when the reconnect request has no body."""
+    connection_id = _connect(api, oauth_server)
+
+    answer = api.post(f"/mcp/connections/{connection_id}/reconnect")
+
+    assert answer.status_code == 200
+    callback = api.get("/mcp/connections/callback", params=_approve(answer.json()["authorize_url"]))
+    assert _web_query(callback)["mcp"] == "authorized"
 
 
 def test_update_sets_enabled_and_tool_approvals(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
@@ -535,6 +551,25 @@ def test_tools_lists_the_server_tools_with_their_modes(
     assert "tools/list" in oauth_server.mcp_methods
     for token in oauth_server.access:
         assert token not in answer.text
+
+
+def test_tools_sends_the_token_to_the_server_that_issued_it(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    connections: Any,  # noqa: F811
+) -> None:
+    """Take the broker URL from the same read as the token, not from the row's URL column."""
+    connection_id = _connect(api, oauth_server)
+    # The column now names another server, as during a sign-in to a new URL;
+    # the stored token still belongs to the test server.
+    with Session(connections) as session:
+        session.query(McpServerConnectionModel).filter_by(id=connection_id).one().server_url = "https://a.example/mcp"
+        session.commit()
+
+    answer = api.get(f"/mcp/connections/{connection_id}/tools")
+
+    assert answer.status_code == 200
+    assert "tools/list" in oauth_server.mcp_methods
 
 
 def test_tools_needs_auth_when_the_token_is_not_usable(
