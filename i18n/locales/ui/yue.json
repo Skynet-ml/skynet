@@ -728,7 +728,7 @@
   "tooltip.submit.blackbox.shinka.meta_rec_interval": "每兩次更新備註之間，會經過幾多個版本（1–100）。",
   "tooltip.submit.blackbox.shinka.meta_max_recommendations": "備註最多可以保存幾多個提示（1–20）。",
   "tooltip.submit.blackbox.shinka.max_parallel_evaluations": "幾多個版本會同一時間評分（1–8）。數值越高就越快，但會加重評分器嘅負擔。",
-  "tooltip.submit.blackbox.shinka.max_parallel_proposals": "模型會同一時間提出幾多個改動（1–8）。",
+  "tooltip.submit.blackbox.shinka.max_parallel_proposals": "模型會同一時間提出幾多個改動（1–8）。CLI 訂閱允許嘅數目較少：Codex 1、Claude 2、Antigravity 2。",
   "tooltip.submit.blackbox.shinka.extra_models": "最多可以加多四個最佳化模型。用多個模型嘅時候，ShinkaEvolve 會學到邊個模型最能提升分數，並會更常調用佢。",
   "tooltip.submit.blackbox.proposer_ralph": "AutoResearch 輪次：每次代理會話就係一輪，帶住新嘅指令；新輪次會繼續開始，直至運行預算用完或者進展停滯",
   "optimization.blackbox.badge": "黑盒",

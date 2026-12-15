@@ -437,7 +437,7 @@ function useCliAccess(
           {msg("localUsage.signedOut", { cli: name })}
         </p>
       )}
-      {/* Sign-out deletes only the local copy of the one-year setup-token; Anthropic keeps it valid (A9). */}
+      {/* Sign-out deletes only the local copy of the one-year setup-token; Anthropic keeps it valid (SKY-1246). */}
       {!signedIn && signedOutHere && cli === "claude" && (
         <p className="text-sm text-muted-foreground">{msg("localUsage.revokeClaudeToken")}</p>
       )}

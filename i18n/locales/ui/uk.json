@@ -728,7 +728,7 @@
   "tooltip.submit.blackbox.shinka.meta_rec_interval": "Скільки версій минає між оновленнями нотаток (1–100).",
   "tooltip.submit.blackbox.shinka.meta_max_recommendations": "Скільки підказок можуть містити нотатки (1–20).",
   "tooltip.submit.blackbox.shinka.max_parallel_evaluations": "Скільки версій оцінюються одночасно (1–8). Більше значення означає швидше, але створює більше навантаження на оцінювач.",
-  "tooltip.submit.blackbox.shinka.max_parallel_proposals": "Скільки змін моделі пропонують одночасно (1–8).",
+  "tooltip.submit.blackbox.shinka.max_parallel_proposals": "Скільки змін моделі пропонують одночасно (1–8). Підписка CLI дозволяє менше: Codex 1, Claude 2, Antigravity 2.",
   "tooltip.submit.blackbox.shinka.extra_models": "Додайте до чотирьох додаткових моделей оптимізації. За кількох моделей ShinkaEvolve визначає, яка з них найбільше підвищує оцінки, і викликає її частіше.",
   "tooltip.submit.blackbox.proposer_ralph": "Раунди AutoResearch: кожна сесія агента — це один раунд із новою вказівкою, і нові раунди запускаються, доки не вичерпається бюджет або не зупиниться прогрес",
   "optimization.blackbox.badge": "Чорна скринька",
