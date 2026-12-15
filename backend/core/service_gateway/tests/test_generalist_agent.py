@@ -38,7 +38,7 @@ from core.api.routers.artifacts import ArtifactCreateRequest, create_artifacts_r
 from core.api.routers.setup_draft import SETUP_DRAFT_WRITE_TOOLS
 from core.config import settings
 from core.local.picked_folders import is_picked
-from core.service_gateway.agents import connector_tools, docs_tools, pi_bridge, pi_react, web_tools
+from core.service_gateway.agents import connector_tools, docs_tools, mcp_connector_tools, pi_bridge, pi_react, web_tools
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.code import AgentStoppedError, _agent_error_payload
@@ -3918,6 +3918,54 @@ async def test_wizard_screen_chat_gets_no_connector_tools(monkeypatch: pytest.Mo
 
     allowed = events[0]["data"]["allowed_tools"]
     assert not [name for name in allowed if name.endswith(("_browse", "_import"))]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wizard_state", [WizardState(), WizardState(wizard_screen="brief")])
+async def test_every_chat_screen_gets_the_account_mcp_connector_tools(
+    monkeypatch: pytest.MonkeyPatch, wizard_state: WizardState
+) -> None:
+    """The plain chat and a wizard screen chat both get the account's connector tools; ``auto`` runs unasked (SKY-1242)."""
+    target = _linked_chat(monkeypatch)
+    seen: list[tuple[Any, str]] = []
+
+    async def list_issues() -> str:
+        """Answer as a connector tool.
+
+        Returns:
+            The issues.
+        """
+        return "SKY-1"
+
+    async def toolset(engine: Any, username: str) -> mcp_connector_tools.ConnectorToolset:
+        """Return one ``auto`` connector tool.
+
+        Args:
+            engine: The chat's engine.
+            username: The chat's owner.
+
+        Returns:
+            The toolset.
+        """
+        seen.append((engine, username))
+        tool = dspy.Tool(func=list_issues, name="linear__list_issues", desc="List issues.", args={})
+        return mcp_connector_tools.ConnectorToolset([tool], {"linear__list_issues": "auto"})
+
+    monkeypatch.setattr(generalist_module, "account_connector_tools", toolset)
+    events: list[dict] = []
+
+    await _linked_turn(
+        target,
+        [("linear__list_issues", {}), ("submit", {"assistant_message": "I found SKY-1. What is the task?"})],
+        events,
+        wizard_state=wizard_state,
+    )
+
+    assert seen == [(target.engine, "bob")]
+    assert "linear__list_issues" in events[0]["data"]["allowed_tools"]
+    assert not [e for e in events if e["event"] == "pending_approval"]
+    ends = [e["data"] for e in events if e["event"] == "tool_end"]
+    assert [(e["tool"], e["status"], e["result"]) for e in ends] == [("linear__list_issues", "ok", "SKY-1")]
 
 
 @pytest.mark.asyncio

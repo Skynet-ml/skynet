@@ -18,6 +18,7 @@ from core.service_gateway.agents.generalist import (
     _SAFE_MUTATIONS,
     DATASET_ROWS_TOOL,
 )
+from core.service_gateway.agents.mcp_connector_tools import SEPARATOR, tool_name
 
 # Agent-tagged routes the generalist deliberately does not see. Each one has a
 # reason; a new agent route must be added to a generalist list or here.
@@ -98,3 +99,9 @@ def test_every_agent_route_is_exposed_or_deliberately_hidden(agent_tool_names: s
 def test_chat_tab_tools_are_agent_routes(agent_tool_names: set[str]) -> None:
     """The chat's tab tools of SKY-1149 reach the agent as MCP tools."""
     assert {"open_tab", "start_optimization", "launch_optimization"} <= agent_tool_names
+
+
+def test_connector_tool_names_cannot_shadow_an_agent_route(agent_tool_names: set[str]) -> None:
+    """The account's MCP connector tools (SKY-1242) are a second tool source; their separator keeps them apart."""
+    assert tool_name("linear", "list_issues") == f"linear{SEPARATOR}list_issues"
+    assert sorted(name for name in agent_tool_names if SEPARATOR in name) == []

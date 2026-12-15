@@ -1,0 +1,339 @@
+"""Tests for the chat agent's MCP connector tools (SKY-1242)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from core.billing.mcp_broker import McpToolRefusalError
+from core.billing.mcp_oauth_client import ConnectionView
+from core.billing.model_dispatch import ModelHTTPResult
+from core.config import settings
+from core.service_gateway.agents import mcp_connector_tools as module
+from core.service_gateway.agents.generalist import ApprovalRegistry, _wrap_tool_with_approval
+
+_LISTING = [
+    {"name": "list_issues", "description": "List issues.", "inputSchema": {"type": "object", "properties": {}}},
+    {
+        "name": "create_issue",
+        "description": "Create an issue.",
+        "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]},
+    },
+]
+
+
+class _FakeBroker:
+    """Stand in for ``McpToolsBroker``: record the endpoint and answer from a script."""
+
+    made: list[_FakeBroker] = []
+    call: Callable[[dict[str, Any]], dict[str, Any]] = staticmethod(
+        lambda params: {"content": [{"type": "text", "text": f"ran {params['name']}"}]}
+    )
+
+    def __init__(self, url: str, *, token_source: Callable[[], str], **_kwargs: Any) -> None:
+        """Keep the endpoint and the token source.
+
+        Args:
+            url: The MCP endpoint.
+            token_source: The bearer token source.
+            **_kwargs: The other broker options.
+        """
+        self.url = url
+        self.token_source = token_source
+        self.calls: list[dict[str, Any]] = []
+        _FakeBroker.made.append(self)
+
+    def dispatch(self, body: dict[str, Any]) -> ModelHTTPResult:
+        """Answer ``tools/list`` with the listing and ``tools/call`` with the script.
+
+        Args:
+            body: The JSON-RPC request.
+
+        Returns:
+            The JSON-RPC answer.
+        """
+        if body["method"] == "tools/list":
+            result: dict[str, Any] = {"tools": _LISTING}
+        else:
+            self.calls.append(body["params"])
+            result = type(self).call(body["params"])
+        return ModelHTTPResult(
+            200, "application/json", json.dumps({"jsonrpc": "2.0", "id": 1, "result": result}).encode()
+        )
+
+
+def _view(
+    name: str, *, enabled: bool = True, status: str = "connected", approvals: dict[str, str] | None = None
+) -> Any:
+    """Build one hosted connection view.
+
+    Args:
+        name: Connection name.
+        enabled: Whether the user turned it on.
+        status: Connection status.
+        approvals: Tool approval modes.
+
+    Returns:
+        The view.
+    """
+    return ConnectionView(
+        name=name,
+        server_url=f"https://{name}.example/mcp",
+        status=status,
+        connected_at=datetime.now(UTC),
+        id=f"id-{name}",
+        enabled=enabled,
+        tool_approvals=approvals or {},
+    )
+
+
+@pytest.fixture
+def hosted(monkeypatch: pytest.MonkeyPatch) -> list[_FakeBroker]:
+    """Serve hosted connections through the fake broker.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+
+    Returns:
+        The brokers the module makes.
+    """
+    _FakeBroker.made = []
+    monkeypatch.setattr(_FakeBroker, "call", _FakeBroker.call)
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(module, "McpToolsBroker", _FakeBroker)
+    monkeypatch.setattr(module, "connected_server_url", lambda username, name: f"https://{name}.example/mcp")
+    monkeypatch.setattr(module, "access_token", lambda username, name, url: f"vault-{name}")
+    return _FakeBroker.made
+
+
+def _toolset(views: list[Any], monkeypatch: pytest.MonkeyPatch) -> module.ConnectorToolset:
+    """Build bob's connector tools from hosted views.
+
+    Args:
+        views: The account's connections.
+        monkeypatch: Pytest monkeypatch.
+
+    Returns:
+        The toolset.
+    """
+    monkeypatch.setattr(module, "list_connections", lambda username: views)
+    return asyncio.run(module.account_connector_tools(None, "bob"))
+
+
+def test_hosted_chat_gets_only_the_enabled_connection_tools(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An enabled connection gives its tools as ``<connection>__<tool>``; a disabled one gives none."""
+    toolset = _toolset([_view("linear"), _view("notion", enabled=False)], monkeypatch)
+
+    assert [tool.name for tool in toolset.tools] == ["linear__list_issues", "linear__create_issue"]
+    assert [broker.url for broker in hosted] == ["https://linear.example/mcp"]
+    assert hosted[0].token_source() == "vault-linear"
+    assert asyncio.run(toolset.tools[0].func()) == "ran list_issues"
+    assert hosted[0].calls == [{"name": "list_issues", "arguments": {}}]
+
+
+def test_listing_required_args_stay_required(hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tool keeps the server's schema, so the model sees which args it must send."""
+    toolset = _toolset([_view("linear")], monkeypatch)
+
+    create = toolset.tools[1]
+    assert set(create.args or {}) == {"title"}
+    assert asyncio.run(create.func(title="Bug")) == "ran create_issue"
+    assert hosted[0].calls == [{"name": "create_issue", "arguments": {"title": "Bug"}}]
+
+
+def test_local_mode_calls_the_hosted_proxy_with_the_desktop_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On the Mac the tools go to the hosted proxy with the desktop token, and the vault is never read."""
+
+    def no_vault(*_args: Any) -> str:
+        """Fail on any vault read.
+
+        Args:
+            *_args: Ignored.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("the Mac must not read a provider token")
+
+    _FakeBroker.made = []
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "hosted_api_url", "https://api.hosted.example")
+    monkeypatch.setattr(module, "McpToolsBroker", _FakeBroker)
+    monkeypatch.setattr(module, "connected_server_url", no_vault)
+    monkeypatch.setattr(module, "access_token", no_vault)
+    monkeypatch.setattr(module, "list_connections", no_vault)
+    monkeypatch.setattr(
+        module.hosted_link,
+        "mcp_connections",
+        lambda engine, username: [
+            {"id": "c1", "name": "linear", "status": "connected", "enabled": True, "tool_approvals": {}},
+            {"id": "c2", "name": "notion", "status": "connected", "enabled": False},
+        ],
+    )
+    monkeypatch.setattr(module.hosted_link, "access_token", lambda engine, username: "desktop-token")
+
+    toolset = asyncio.run(module.account_connector_tools(None, "bob"))
+
+    assert [broker.url for broker in _FakeBroker.made] == ["https://api.hosted.example/v1/mcp/c1"]
+    assert _FakeBroker.made[0].token_source() == "desktop-token"
+    assert asyncio.run(toolset.tools[0].func()) == "ran list_issues"
+
+
+def test_approval_follows_the_connection_record(hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch) -> None:
+    """``auto`` runs unasked; ``prompt`` and ``approve`` ask in every trust mode, YOLO included."""
+    toolset = _toolset([_view("linear", approvals={"list_issues": "auto", "create_issue": "approve"})], monkeypatch)
+
+    assert not toolset.needs_approval("linear__list_issues", "ask")
+    assert toolset.needs_approval("linear__create_issue", "yolo")
+    monkeypatch.setattr(module, "DEFAULT_TOOL_APPROVAL", "prompt")
+    unset = _toolset([_view("linear")], monkeypatch)
+    assert unset.needs_approval("linear__list_issues", "yolo")
+
+
+async def _gated_call(tool: Any, events: list[dict], registry: ApprovalRegistry, approve: bool) -> Any:
+    """Call a wrapped tool and answer its approval card.
+
+    Args:
+        tool: The wrapped tool.
+        events: The turn's events.
+        registry: The approval registry.
+        approve: The user's answer.
+
+    Returns:
+        The tool's result.
+    """
+    call = asyncio.create_task(tool.func._async_body())
+    for _ in range(200):
+        await asyncio.sleep(0.01)
+        if any(event["event"] == "pending_approval" for event in events):
+            break
+    pending = next(event["data"] for event in events if event["event"] == "pending_approval")
+    registry.resolve(pending["id"], approve)
+    return await call
+
+
+@pytest.mark.parametrize("mode", ["prompt", "approve"])
+async def test_a_gated_connector_tool_asks_in_yolo_and_runs_after_approval(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """A ``prompt`` or ``approve`` tool sends ``pending_approval`` in YOLO mode and runs once approved."""
+    monkeypatch.setattr(
+        module, "list_connections", lambda username: [_view("linear", approvals={"create_issue": mode})]
+    )
+    toolset = await module.account_connector_tools(None, "bob")
+    events: list[dict] = []
+    registry = ApprovalRegistry()
+    tool = _wrap_tool_with_approval(
+        toolset.tools[1],
+        trust_mode="yolo",
+        registry=registry,
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        needs_approval=toolset.needs_approval,
+    )
+
+    assert await _gated_call(tool, events, registry, approve=True) == "ran create_issue"
+    assert hosted[0].calls == [{"name": "create_issue", "arguments": {}}]
+
+
+async def test_a_declined_connector_call_returns_the_declined_result(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A declined call never reaches the server and returns the declined result."""
+    monkeypatch.setattr(
+        module, "list_connections", lambda username: [_view("linear", approvals={"create_issue": "prompt"})]
+    )
+    toolset = await module.account_connector_tools(None, "bob")
+    events: list[dict] = []
+    registry = ApprovalRegistry()
+    tool = _wrap_tool_with_approval(
+        toolset.tools[1],
+        trust_mode="ask",
+        registry=registry,
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        needs_approval=toolset.needs_approval,
+    )
+
+    result = await _gated_call(tool, events, registry, approve=False)
+
+    assert "declined" in str(result).lower()
+    assert hosted[0].calls == []
+
+
+def test_reauthentication_required_gives_the_reconnect_url(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A proxy refusal for a new sign-in answers with the reconnect URL."""
+    url = "https://app.example/?settings=connectors&connection=id-linear"
+
+    def refuse(params: dict[str, Any]) -> dict[str, Any]:
+        """Refuse the call as the hosted proxy does.
+
+        Args:
+            params: The call params.
+
+        Raises:
+            McpToolRefusalError: Always.
+        """
+        raise McpToolRefusalError(
+            "reauthentication_required", {"reason": "reauthentication_required", "reconnect_url": url}
+        )
+
+    monkeypatch.setattr(_FakeBroker, "call", staticmethod(refuse))
+    toolset = _toolset([_view("linear")], monkeypatch)
+
+    with pytest.raises(RuntimeError, match="reauthentication_required") as raised:
+        asyncio.run(toolset.tools[0].func())
+    assert url in str(raised.value)
+
+
+def test_a_codex_style_auth_failure_result_gives_the_reconnect_url(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ``isError`` result with ``_meta._codex_apps.connector_auth_failure`` answers with the reconnect URL."""
+    url = "https://app.example/?settings=connectors&connection=id-linear"
+    failure = {"auth_reason": "reauthentication_required", "reconnect_url": url}
+    monkeypatch.setattr(
+        _FakeBroker,
+        "call",
+        staticmethod(
+            lambda params: {
+                "content": [{"type": "text", "text": "Sign in again."}],
+                "isError": True,
+                "_meta": {"_codex_apps": {"connector_auth_failure": failure}},
+            }
+        ),
+    )
+    toolset = _toolset([_view("linear")], monkeypatch)
+
+    with pytest.raises(RuntimeError, match="reauthentication_required") as raised:
+        asyncio.run(toolset.tools[0].func())
+    assert url in str(raised.value)
+
+
+def test_a_connection_that_needs_auth_gets_one_authenticate_tool(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connection that needs a new sign-in lists no tools and gives the reconnect link, as Claude Code does."""
+    monkeypatch.setattr(settings, "app_public_url", "https://app.example")
+    toolset = _toolset([_view("linear", status="needs_auth")], monkeypatch)
+
+    assert [tool.name for tool in toolset.tools] == ["linear__authenticate"]
+    assert hosted == []
+    assert not toolset.needs_approval("linear__authenticate", "ask")
+    message = asyncio.run(toolset.tools[0].func())
+    assert "https://app.example/?settings=connectors&connection=id-linear" in message
+
+
+def test_tool_names_keep_only_model_safe_characters() -> None:
+    """A server tool name with dots or spaces becomes a name a model accepts, cut to 64 characters."""
+    assert module.tool_name("linear", "issues.list all") == "linear__issues_list_all"
+    assert len(module.tool_name("linear", "x" * 200)) == 64
