@@ -314,7 +314,7 @@ void describe("SubscriptionsSetup in the tour", () => {
     await withSetup(
       <SubscriptionsSetup variant="tour" />,
       { claude: "not_installed", codex: "signed_in", antigravity: "signed_in" },
-      async ({ backend, click, container, errors, poll }) => {
+      async ({ backend, click, container, errors }) => {
         backend.installWorks = false;
         await click("localUsage.setup.start");
         assert.deepEqual(errors(), ["localUsage.setup.error.install", null, null]);
