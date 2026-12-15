@@ -16,6 +16,7 @@
 
 import { python } from "@codemirror/lang-python";
 import type { SyntaxNode } from "@lezer/common";
+import { subscriptionFromPick } from "@/shared/lib/cli-providers";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import type { ModelConfig } from "@/shared/types/api";
 import type { TokenSourceMode } from "@/features/billing";
@@ -634,8 +635,8 @@ export function aggregateTokenSource(configs: ModelConfig[]): TokenSourceMode {
 /**
  * The models a run calls: the task and reflection models, ShinkaEvolve's
  * extra reflection models, and the reflection model for a calling metric.
- * Roles without a model are left out, and so is a model on a CLI
- * subscription: the user's own login pays for it, so it needs no call hold.
+ * Roles without a model are left out, and so is a subscription model that an
+ * older draft keeps: submit no longer sends one, so it needs no call hold.
  */
 export function runModels(
   optimizer: Pick<
@@ -668,6 +669,8 @@ export function runModels(
     metricCallsModel ? metric : null,
   ].filter(
     (config): config is ModelConfig =>
-      !!config && !config.subscription_cli && !PYTHON_WHITESPACE.test(config.name),
+      !!config &&
+      !subscriptionFromPick(config.name) &&
+      !PYTHON_WHITESPACE.test(config.name),
   );
 }

@@ -192,9 +192,8 @@ def bind_protected_sandbox(
             together with ``image``.
         user_image_repository: The owner's image repository (SKY-888). A
             ``source_image`` needs it and must lie under it.
-        login_cli: The CLI subscription whose login the run's proposer and
-            candidate boxes mount, in a private copy each (SKY-1217); ``None``
-            mounts no login.
+        login_cli: The CLI subscription whose login the run's proposer boxes
+            mount, in a private copy each (SKY-1217); ``None`` mounts no login.
 
     Returns:
         Non-secret deployment identity usable in setup evidence.

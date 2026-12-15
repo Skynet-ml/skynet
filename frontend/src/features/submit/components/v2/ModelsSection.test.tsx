@@ -229,7 +229,7 @@ void describe("ModelsSection model dialogs", () => {
 });
 
 void describe("ModelsSection subscriptions (SKY-1217)", () => {
-  void it("offers a signed-in subscription to the task model on this Mac only", async () => {
+  void it("offers no subscription to the task or optimization models (SKY-1247)", async () => {
     const { JSDOM } = await import("jsdom");
     const { createRoot } = await import("react-dom/client");
     const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -293,20 +293,11 @@ void describe("ModelsSection subscriptions (SKY-1217)", () => {
         "https://api.example.test/local/cli-usage/codex/login-folder",
       ]);
 
+      // Only the proposer runs on a subscription: a candidate box gets no CLI login.
       const task = await open(/task\.label/);
-      const rows = task.subscriptionModels as Array<{ value: string }>;
-      assert.deepEqual(
-        rows.map((row) => row.value),
-        ["subscription:antigravity", "subscription:claude", "subscription:codex"],
-      );
-      // An optimization model never runs on a subscription.
+      assert.equal("subscriptionModels" in task, false);
       const reflection = await open(/reflection\.label/);
-      assert.equal(reflection.subscriptionModels, undefined);
-
-      // A hosted run starts on the web, which has no login folder.
-      await renderAs("hosted");
-      const hostedTask = await open(/task\.label/);
-      assert.equal(hostedTask.subscriptionModels, undefined);
+      assert.equal("subscriptionModels" in reflection, false);
       await React.act(async () => root.unmount());
     } finally {
       Object.assign(globalThis, saved);

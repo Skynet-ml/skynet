@@ -41,33 +41,29 @@ def _refuse_unusable_subscription(proposer: Any, payload: Any) -> None:
 
     Args:
         proposer: The request's proposer, or ``None``.
-        payload: The request, with its ``task_subscription_cli`` and ``sandbox_provider`` when it has them.
+        payload: The request, with its ``sandbox_provider`` when it has one.
 
     Raises:
         AppError: 422 when the run is not local, its provider is not
             ``apple_container``, or the CLI's login folder is not signed in.
     """
-    clis = {
-        cli
-        for cli in (getattr(proposer, "subscription_cli", None), getattr(payload, "task_subscription_cli", None))
-        if cli is not None
-    }
-    if not clis:
+    # Only the proposer runs on a subscription; candidate boxes never get a login (SKY-1247).
+    cli = getattr(proposer, "subscription_cli", None)
+    if cli is None:
         return
     if not settings.local_mode:
         problem = "A CLI subscription runs only in the Mac app."
     elif (getattr(payload, "sandbox_provider", None) or default_provider(settings)) != SUBSCRIPTION_PROVIDER:
         problem = f"A CLI subscription runs only in {SUBSCRIPTION_PROVIDER} boxes."
+    elif login_state(cli, settings)["status"] == "signed_in":
+        return
     else:
-        signed_out = sorted(cli for cli in clis if login_state(cli, settings)["status"] != "signed_in")
-        if not signed_out:
-            return
-        problem = f"Sign in to {', '.join(signed_out)} in the Mac app before a run uses its subscription."
+        problem = f"Sign in to {cli} in the Mac app before a run uses its subscription."
     raise AppError(problem, status_code=422, error_code="SUBSCRIPTION_CLI_UNAVAILABLE")
 
 
 def check_subscription_clis(payload: Any) -> None:
-    """Refuse a proposer or task model on a CLI subscription that the run cannot use.
+    """Refuse a proposer on a CLI subscription that the run cannot use.
 
     Args:
         payload: A black-box (``proposer``) or unified (``optimizer.proposer``) request.

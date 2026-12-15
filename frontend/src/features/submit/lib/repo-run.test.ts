@@ -53,6 +53,7 @@ const {
 } = await import("./repo-run.ts");
 const { BYOK_PROVIDERS, litellmProviderForByok } = await import("../../billing/lib/byok.ts");
 const { prepareModelConfig } = await import("./model-config.ts");
+const { DEFAULT_SHINKA_SETTINGS } = await import("./shinka-settings.ts");
 const { HARNESS_DEFAULT_PICK, harnessPickerValue, pickHarness, usesNativeProposer } = await import(
   "./engine-contract.ts"
 );
@@ -313,6 +314,20 @@ test("a repository run sends economy on the models that chose it, not for the ru
   assert.equal(request.reflection_model_config?.extra?.economy_mode, true);
   assert.equal(request.extra_reflection_model_configs?.[0]?.extra, undefined);
   assert.equal("economy_mode" in request, false);
+});
+
+test("a subscription proposer sends at most its cap of parallel proposals (SKY-1248)", () => {
+  const sent = (cli: "codex" | "claude" | "antigravity" | null, parallel: number) => {
+    const state = repoState();
+    state.optimizer.choice = "shinka_evolve";
+    state.optimizer.shinka = { ...DEFAULT_SHINKA_SETTINGS, max_parallel_proposals: parallel };
+    state.optimizer.proposer = { ...state.optimizer.proposer, subscription_cli: cli };
+    return repoRunRequest(state, options)?.shinka?.max_parallel_proposals;
+  };
+  assert.equal(sent("codex", 2), 1);
+  assert.equal(sent("claude", 4), 2);
+  assert.equal(sent("antigravity", 1), 1);
+  assert.equal(sent(null, 4), 4);
 });
 
 test("a repository run sends its cases only when it needs data", () => {

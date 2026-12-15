@@ -2220,12 +2220,12 @@ def test_binding_hands_the_guest_a_route_and_closes_the_box(tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize("cli", [None, "antigravity", "claude", "codex"])
-def test_binding_mounts_a_task_subscription_login_in_candidate_boxes_only(tmp_path: Path, cli: str | None) -> None:
-    """Mount the task model's CLI login in each candidate box, and never in a metric box (SKY-1217, SKY-1218).
+def test_binding_mounts_no_login_in_candidate_or_metric_boxes(tmp_path: Path, cli: str | None) -> None:
+    """Mount no CLI login in a candidate or metric box, also for a stored task subscription (SKY-1247).
 
     Args:
         tmp_path: Scratch folder.
-        cli: The run's task model subscription, or ``None``.
+        cli: The stored run's task model subscription, or ``None``.
     """
     payload, staged = _binding(tmp_path, None)
     payload["task_subscription_cli"] = cli
@@ -2236,7 +2236,7 @@ def test_binding_mounts_a_task_subscription_login_in_candidate_boxes_only(tmp_pa
     assert gateway.boxes[0].spec.login is False
     workspace = gateway.evaluator._workspace
     workspace.open_candidate("").close()
-    assert gateway.boxes[-1].spec.login is (cli is not None)
+    assert gateway.boxes[-1].spec.login is False
     assert workspace._box_spec("metric", None, services=False).login is False
 
 

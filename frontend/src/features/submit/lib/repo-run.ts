@@ -9,8 +9,15 @@
 import type { LocalEnvStatus } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
 import type { MessageKey } from "@/shared/lib/generated/ui-catalog";
+import { SUBSCRIPTION_MAX_PARALLEL_SESSIONS, type SubscriptionCli } from "@/shared/lib/cli-providers";
 import { secretHostMatches } from "@/shared/lib/secret-hosts";
-import type { BlackboxEngineId, BlackboxRunRequest, BlackboxScorer, ModelConfig } from "@/shared/types/api";
+import type {
+  BlackboxEngineId,
+  BlackboxRunRequest,
+  BlackboxScorer,
+  BlackboxShinkaSettings,
+  ModelConfig,
+} from "@/shared/types/api";
 import type { HardeningJob, HardeningStatus } from "@/shared/types/hardening";
 import { normalizedSplit } from "./inputs-mode";
 import { prepareModelConfig } from "./model-config";
@@ -19,7 +26,6 @@ import {
   envReplaceNames,
   isLocalRepo,
   parseAllowedHosts,
-  repoTaskModelConfig,
   undecidedEnvClashes,
   type RepoDraft,
   type WizardV2State,
@@ -489,6 +495,26 @@ function withByokProvider(metric: ModelConfig, reflection: ModelConfig): ModelCo
   return routable ? { ...metric, byok_provider: provider } : metric;
 }
 
+/**
+ * The ShinkaEvolve settings with at most the subscription's parallel proposer
+ * sessions (SKY-1248). The server refuses more, and the default asks for 2.
+ *
+ * Args:
+ *   settings: The wizard's ShinkaEvolve settings.
+ *   cli: The proposer's CLI subscription, or none.
+ *
+ * Returns:
+ *   The settings, with `max_parallel_proposals` lowered to the cap when needed.
+ */
+function cappedShinka(
+  settings: BlackboxShinkaSettings | null,
+  cli: SubscriptionCli | null | undefined,
+): BlackboxShinkaSettings | null {
+  const cap = cli ? SUBSCRIPTION_MAX_PARALLEL_SESSIONS[cli] : null;
+  if (!settings || cap === null || settings.max_parallel_proposals <= cap) return settings;
+  return { ...settings, max_parallel_proposals: cap };
+}
+
 /** The repository run request, or null while the wizard cannot run it yet. */
 export function repoRunRequest(
   state: WizardV2State,
@@ -605,14 +631,14 @@ export function repoRunRequest(
           },
       setup_command: repo.setupCommand.trim() || null,
     },
-    // The server takes a task model only for agent targets; the wizard keeps
-    // one by default, so a repository run forwards only a CLI subscription (SKY-1217).
-    task_model_config: repoTaskModelConfig(optimizer.taskModel),
+    // The server takes a task model only for agent targets, and the wizard
+    // keeps one by default, so a repository run sends none (SKY-1247).
+    task_model_config: null,
     reflection_model_config: prepareModelConfig(optimizer.reflectionModel),
     extra_reflection_model_configs: shinka
       ? optimizer.extraReflectionModels.filter(hasModel).map(prepareModelConfig)
       : [],
-    shinka: shinka ? optimizer.shinka : null,
+    shinka: shinka ? cappedShinka(optimizer.shinka, optimizer.proposer.subscription_cli) : null,
     token_source: tokenSource,
     is_private: meta.isPrivate,
     max_cost_cents: maxCostCents ?? undefined,

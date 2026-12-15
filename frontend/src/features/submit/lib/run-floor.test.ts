@@ -296,6 +296,17 @@ test("a calling metric uses the reflection model for the run floor", () => {
   );
 });
 
+test("an older draft's subscription task model needs no call hold", () => {
+  const reflection = { name: "openai/gpt-5" };
+  const optimizer = {
+    choice: "gepa" as const,
+    taskModel: { name: "subscription:claude", subscription_cli: "claude" },
+    reflectionModel: reflection,
+    extraReflectionModels: [],
+  };
+  assert.deepEqual(runModels(optimizer, false), [reflection]);
+});
+
 test("the floor prices the literal model declared by the metric", () => {
   const optimizer = {
     choice: "gepa" as const,
@@ -485,18 +496,5 @@ test("an unmatched metric model takes the reflection source, and a matched one i
       "from openascent import llm\nllm(model='openai/gpt-5')",
     ).at(-1),
     matched,
-  );
-});
-
-test("a task model on a CLI subscription gets no call hold", () => {
-  const optimizer = {
-    choice: "autoresearch" as const,
-    taskModel: { name: "subscription:antigravity", subscription_cli: "antigravity" as const },
-    reflectionModel: { name: "openai/r" },
-    extraReflectionModels: [],
-  };
-  assert.deepEqual(
-    runModels(optimizer, false).map((model) => model.name),
-    ["openai/r"],
   );
 });

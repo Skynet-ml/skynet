@@ -10,6 +10,7 @@ import pytest
 from core.api import preflight_execution
 from core.api.preflight_execution import WizardPreflightRequest, _perform_preflight
 from core.api.routers.execution_budgets import CHUNK_CENTS
+from core.exceptions import ServiceError
 from core.local.cli_login_folders import GUEST_HOME, RunLogin
 from core.sandbox.resources import HostMount
 from core.service_gateway.optimization.blackbox import sandbox_broker
@@ -155,8 +156,8 @@ async def _copy(cli: str, settings: Any, *, lifetime_seconds: float = 0.0) -> As
     yield RunLogin(HostMount(f"/copies/{cli}", GUEST_HOME), {})
 
 
-def test_a_task_subscription_check_opens_its_candidate_box_with_the_login(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Bind the task model's CLI login in the Mac app, so the check's candidate box opens with it (SKY-1217)."""
+def test_a_task_subscription_check_binds_no_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bind no CLI login for a stored task subscription, so no candidate box can mount one (SKY-1247)."""
     runtime = _Runtime()
     brokers: list[SandboxBroker] = []
     budgets: Any = object()
@@ -179,7 +180,7 @@ def test_a_task_subscription_check_opens_its_candidate_box_with_the_login(monkey
         return {"image": "image", "lifetime_seconds": kwargs["lifetime_seconds"]}
 
     def verify(gateway: Any, payload: dict[str, Any], *, scope: str, identity: str, unchecked: Any) -> dict[str, Any]:
-        """Open a candidate box as ``bind_repo_scorer`` asks for one when the task model has a subscription.
+        """Ask for a candidate box with a CLI login, as the removed task subscription path did.
 
         Args:
             gateway: Unused.
@@ -191,7 +192,8 @@ def test_a_task_subscription_check_opens_its_candidate_box_with_the_login(monkey
         Returns:
             Passed readiness checks.
         """
-        brokers[0].parent_runtime(()).open(SandboxSpec(lifetime_seconds=60, operation_key="candidate", login=True))
+        with pytest.raises(ServiceError, match="cannot mount a CLI login"):
+            brokers[0].parent_runtime(()).open(SandboxSpec(lifetime_seconds=60, operation_key="candidate", login=True))
         return dict(PASSED)
 
     monkeypatch.setattr(preflight_execution.settings, "local_mode", True)
@@ -220,5 +222,5 @@ def test_a_task_subscription_check_opens_its_candidate_box_with_the_login(monkey
     )
 
     assert status == "succeeded"
-    assert runtime.specs[0].mounts == (HostMount("/copies/antigravity", sandbox_broker._LOGIN_MOUNT),)
+    assert runtime.specs == []
     brokers[0].close()
