@@ -132,6 +132,24 @@ def test_the_credential_helper_method_keeps_the_users_git_config() -> None:
     assert environment["GIT_TERMINAL_PROMPT"] == "0"
 
 
+@pytest.mark.parametrize(
+    ("method", "expected"),
+    [
+        ("ssh", "ssh://git@github.com/acme/app.git"),
+        ("gh", "https://github.com/acme/app.git/info/lfs"),
+        ("credential_helper", "https://github.com/acme/app.git/info/lfs"),
+    ],
+)
+def test_every_method_pins_lfs_to_the_runs_own_repository(method: git_access.GitMethod, expected: str) -> None:
+    """The LFS endpoint uses the method's own transport and names only the run's repository on github.com.
+
+    Args:
+        method: The git access method.
+        expected: The pinned LFS endpoint.
+    """
+    assert git_access.lfs_url(method, "acme/app") == expected
+
+
 def test_the_choice_is_saved_cleared_and_ignored_when_unreadable(tmp_path: Path) -> None:
     """The saved method survives a reread, ``None`` clears it, and a bad file reads as no choice.
 

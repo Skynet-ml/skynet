@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import shutil
 import subprocess
 import tarfile
 import zipfile
@@ -39,6 +41,7 @@ from ..github_repo import (
 )
 from ..vault import ConnectorVault
 
+_APP_LFS = "https://github.com/acme/app.git/info/lfs"
 _GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
 
 
@@ -129,6 +132,7 @@ def _github_rewrites(app: Path, library: Path) -> dict[str, str]:
     """
     pairs = [
         (f"url.file://{app}.insteadOf", "https://github.com/acme/app.git"),
+        (f"url.file://{app}.insteadOf", "ssh://git@github.com/acme/app.git"),
         (f"url.file://{library}.insteadOf", "https://github.com/acme/lib.git"),
         (f"url.file://{library}.insteadOf", "git@github.com:acme/lib.git"),
     ]
@@ -155,6 +159,7 @@ def test_a_github_only_clone_accepts_a_github_submodule(tmp_path: Path, url: str
         tmp_path / "work",
         "https://github.com/acme/app.git",
         _github_rewrites(tmp_path / "app", library),
+        lfs_url=_APP_LFS,
         github_submodules_only=True,
     )
 
@@ -180,6 +185,7 @@ def test_a_github_only_clone_refuses_a_submodule_on_another_host(tmp_path: Path)
             tmp_path / "work",
             "https://github.com/acme/app.git",
             _github_rewrites(tmp_path / "app", library),
+            lfs_url=_APP_LFS,
             github_submodules_only=True,
         )
 
@@ -200,6 +206,7 @@ def test_a_github_only_clone_refuses_a_nested_submodule_on_another_host(tmp_path
             tmp_path / "work",
             "https://github.com/acme/app.git",
             _github_rewrites(tmp_path / "app", tmp_path / "library"),
+            lfs_url=_APP_LFS,
             github_submodules_only=True,
         )
 
@@ -231,6 +238,8 @@ def test_a_github_only_clone_refuses_a_nested_submodule_on_another_host(tmp_path
         ("../other/../lib", None),
         ("../../other/./lib", None),
         ("../lib/extra", None),
+        ("..//lib", None),
+        ("../..//lib", None),
         ("https://gitlab.com/acme/lib.git", None),
         ("https://github.com.example.com/acme/lib.git", None),
         ("https://github.com@example.com/acme/lib.git", None),
@@ -282,6 +291,7 @@ def test_a_github_only_clone_refuses_a_relative_submodule_that_leaves_github(tmp
             tmp_path / "work",
             "https://github.com/acme/app.git",
             _github_rewrites(tmp_path / "app", library),
+            lfs_url=_APP_LFS,
             github_submodules_only=True,
         )
 
@@ -289,6 +299,98 @@ def test_a_github_only_clone_refuses_a_relative_submodule_that_leaves_github(tmp
 def test_a_relative_submodule_needs_a_github_superproject() -> None:
     """Refuse a relative submodule URL when the superproject itself is not on github.com."""
     assert github_repo._github_submodule("../lib.git", None) is None
+
+
+@pytest.mark.parametrize("style", ["url", "path"])
+def test_fetch_refuses_a_submodule_that_names_a_local_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, style: str
+) -> None:
+    """Refuse a submodule with a local path when the clone comes from a host (SKY-1250, CVE-2022-39253)."""
+    library, _ = _repository(tmp_path / "library", {"secret.txt": "private\n"})
+    app, _ = _repository(tmp_path / "app", {"src/app.py": "x = 1\n"})
+    url = f"file://{library}" if style == "url" else str(library)
+    _git(app, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", url, "vendor/lib")
+    _git(app, "commit", "--quiet", "-m", "submodule")
+    pinned = _git(app, "rev-parse", "HEAD")
+    # Serve the host URL from the local fixture, so the clone takes the production (non-test) remote path.
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.file://{app}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/acme/app.git")
+
+    with pytest.raises(RepoFetchError, match="clone 'vendor/lib'"):
+        fetch_snapshot("acme/app", pinned, None, tmp_path / "work")
+
+
+@pytest.mark.skipif(shutil.which("git-lfs") is None, reason="git-lfs is not installed, so the LFS pull cannot run.")
+@pytest.mark.parametrize("form", ["lfs-url", "lfs-path", "origin-lfsurl"])
+def test_fetch_ignores_a_repository_lfs_url_that_names_a_local_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """Never read LFS objects from a host store that ``.lfsconfig`` names (SKY-1250)."""
+    secret = b"host secret\n"
+    oid = hashlib.sha256(secret).hexdigest()
+    store, _ = _repository(tmp_path / "store", {"readme.txt": "store\n"})
+    objects = store / ".git" / "lfs" / "objects" / oid[:2] / oid[2:4]
+    objects.mkdir(parents=True)
+    (objects / oid).write_bytes(secret)
+    config = {
+        "lfs-url": f"[lfs]\n\turl = file://{store}\n",
+        "lfs-path": f"[lfs]\n\turl = {store}\n",
+        "origin-lfsurl": f'[remote "origin"]\n\tlfsurl = file://{store}\n',
+    }[form]
+    pointer = f"version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {len(secret)}\n"
+    app, pinned = _repository(
+        tmp_path / "app",
+        {".gitattributes": "s.bin filter=lfs diff=lfs merge=lfs -text\n", ".lfsconfig": config, "s.bin": pointer},
+    )
+    # Serve the host URL from the local fixture, so the clone takes the production (non-test) remote path.
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.file://{app}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/acme/app.git")
+
+    # The forced lfs.url wins, and the insteadOf rewrite keeps it off the network.
+    with pytest.raises(RepoFetchError, match=r"fetch some objects from 'file://.*/app/info/lfs'"):
+        fetch_snapshot("acme/app", pinned, None, tmp_path / "work")
+
+
+@pytest.mark.skipif(shutil.which("git-lfs") is None, reason="git-lfs is not installed, so the LFS pull cannot run.")
+@pytest.mark.parametrize("pin", [_APP_LFS, "ssh://git@github.com/acme/app.git"])
+@pytest.mark.parametrize(
+    "config",
+    [
+        "[lfs]\n\turl = https://lfs.example.com/acme/x\n",
+        "[lfs]\n\turl = ssh://git@lfs.example.com/acme/x.git\n",
+        '[remote "origin"]\n\tlfsurl = ssh://git@lfs.example.com/acme/x.git\n',
+    ],
+)
+def test_a_mac_git_clone_keeps_lfs_on_the_runs_own_repository(tmp_path: Path, pin: str, config: str) -> None:
+    """A ``.lfsconfig`` on another host loses to the pinned endpoint of the run's repository (SKY-1249).
+
+    The Mac's own git can sign in to any host, so LFS must never follow the repository's choice.
+
+    Args:
+        tmp_path: Scratch folder.
+        pin: The HTTPS or SSH endpoint of ``acme/app`` on github.com.
+        config: The hostile ``.lfsconfig``.
+    """
+    pointer = f"version https://git-lfs.github.com/spec/v1\noid sha256:{'a' * 64}\nsize 7\n"
+    app, pinned = _repository(
+        tmp_path / "app",
+        {".gitattributes": "s.bin filter=lfs diff=lfs merge=lfs -text\n", ".lfsconfig": config, "s.bin": pointer},
+    )
+
+    # The pin is rewritten to the local app, so a pull that obeyed it fails there and never on lfs.example.com.
+    with pytest.raises(RepoFetchError, match=r"file://.*/app") as raised:
+        clone_snapshot(
+            pinned,
+            tmp_path / "work",
+            "https://github.com/acme/app.git",
+            _github_rewrites(app, tmp_path / "none"),
+            lfs_url=pin,
+            allow_local_submodules=False,
+            github_submodules_only=True,
+        )
+    assert "lfs.example.com" not in str(raised.value)
 
 
 def test_fetch_failure_explains_without_leaking_the_token(tmp_path: Path) -> None:

@@ -1599,7 +1599,13 @@ def test_a_mac_run_with_a_saved_git_method_uses_the_macs_own_git(
     assert staged_payload["target"]["repo"]["commit"] == "a" * 40
     remote, environment = git_access.remote_and_env(method, "acme/app")
     assert fetches == [
-        {"remote": remote, "environment": environment, "allow_local_submodules": False, "github_submodules_only": True}
+        {
+            "remote": remote,
+            "environment": environment,
+            "lfs_url": git_access.lfs_url(method, "acme/app"),
+            "allow_local_submodules": False,
+            "github_submodules_only": True,
+        }
     ]
     assert not any("extraheader" in value for value in environment.values())
     staged.cleanup()

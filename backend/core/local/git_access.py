@@ -226,6 +226,24 @@ def remote_and_env(method: GitMethod, repository: str) -> tuple[str, dict[str, s
     return f"{GITHUB_HTTPS}/{repository}.git", environment
 
 
+def lfs_url(method: GitMethod, repository: str) -> str:
+    """Return the only Git LFS endpoint a clone with this method may contact.
+
+    A repository's ``.lfsconfig`` could send the Mac's SSH key or credential
+    helper to any host, so the clone pins this endpoint on the command line.
+
+    Args:
+        method: The picked method.
+        repository: ``owner/name`` on github.com.
+
+    Returns:
+        The SSH endpoint for ``ssh``, else the HTTPS endpoint, of the run's own repository.
+    """
+    if method == "ssh":
+        return f"ssh://{GITHUB_SSH}/{repository}.git"
+    return f"{GITHUB_HTTPS}/{repository}.git/info/lfs"
+
+
 def access_error(error: RepoFetchError, method: GitMethod) -> RepoFetchError:
     """Add the method and the sign-in advice to a git failure.
 

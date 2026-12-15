@@ -496,7 +496,13 @@ def stage_repository(
             remote, git_env = git_access.remote_and_env(mac_git, repo["repository"])
             try:
                 snapshot = clone_snapshot(
-                    commit, workdir, remote, git_env, allow_local_submodules=False, github_submodules_only=True
+                    commit,
+                    workdir,
+                    remote,
+                    git_env,
+                    lfs_url=git_access.lfs_url(mac_git, repo["repository"]),
+                    allow_local_submodules=False,
+                    github_submodules_only=True,
                 )
             except RepoSubmoduleError:
                 raise

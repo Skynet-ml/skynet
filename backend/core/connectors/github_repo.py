@@ -335,7 +335,17 @@ def fetch_snapshot(
             or the packed tree is larger than the limit.
     """
     origin, user = git_host(provider)
-    return clone_snapshot(commit, workdir, remote or f"{origin}/{repository}.git", git_auth_env(token, origin, user))
+    # A hostile repository can name a local path as a submodule and copy a host
+    # repository into the snapshot (CVE-2022-39253, SKY-1250). Only a local test remote may.
+    local = remote is not None and remote.startswith("file://")
+    return clone_snapshot(
+        commit,
+        workdir,
+        remote or f"{origin}/{repository}.git",
+        git_auth_env(token, origin, user),
+        allow_local_submodules=local,
+        lfs_url=None if local else f"{origin}/{repository}.git/info/lfs",
+    )
 
 
 def clone_snapshot(
@@ -344,6 +354,7 @@ def clone_snapshot(
     remote: str,
     environment: dict[str, str],
     *,
+    lfs_url: str | None,
     allow_local_submodules: bool = True,
     github_submodules_only: bool = False,
 ) -> RepoSnapshot:
@@ -357,6 +368,9 @@ def clone_snapshot(
         workdir: Empty parent-owned folder the clone and archive go in.
         remote: The clone URL.
         environment: The git environment for every git command.
+        lfs_url: The only Git LFS endpoint the clone may contact, or ``None``
+            to let the repository's ``.lfsconfig`` choose. Only a local test
+            remote passes ``None``.
         allow_local_submodules: Whether a submodule may point at a path on this
             machine. The Mac's own git passes ``False``: with the user's own
             credentials, a hostile repository could copy another repository from
@@ -375,6 +389,9 @@ def clone_snapshot(
         RepoFetchError: When the clone fails, LFS content cannot be fetched,
             or the packed tree is larger than the limit.
     """
+    # A checkout that smudges LFS files would follow the repository's .lfsconfig; only the
+    # pinned ``lfs pull`` below may fetch LFS content.
+    environment = {**environment, "GIT_LFS_SKIP_SMUDGE": "1"}
     checkout = workdir / "checkout"
     checkout.mkdir(parents=True)
     _git(["init", "--quiet"], checkout, environment)
@@ -394,7 +411,10 @@ def clone_snapshot(
     if lfs:
         if shutil.which("git-lfs") is None:
             raise RepoFetchError("The repository uses Git LFS, which this server cannot fetch.")
-        _git(["lfs", "pull"], checkout, environment)
+        # A repository's .lfsconfig can point LFS at any store or host; a command-line
+        # lfs.url wins over it (SKY-1250).
+        pin = [] if lfs_url is None else ["-c", f"lfs.url={lfs_url}"]
+        _git([*pin, "lfs", "pull"], checkout, environment)
     readonly = _readonly_paths(checkout, environment, lfs)
     archive = workdir / "tree.tgz"
     with tarfile.open(archive, "w:gz") as packed:
