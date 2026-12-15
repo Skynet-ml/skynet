@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, screen, shell, type IpcMainInvokeEvent } from "electron";
-import { APP_SCHEME, appUrlFromArgv, appWindowUrl, HOSTED_APP_ORIGINS, hostedAppOrigin, parseLinkCallback, appDocsUrl } from "./app-url";
+import { APP_SCHEME, appUrlFromArgv, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, parseConnectorsCallback, parseLinkCallback, appDocsUrl } from "./app-url";
 import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder } from "./folders";
 import { type EmailResult, HostedLinkClient, type SignInProvider, type LinkCheck, parseEmailVerify, watchLink } from "./hosted-link";
 import { isOpenAppUrl, parseTheme, pickTheme, type Theme } from "./theme";
@@ -602,8 +602,37 @@ async function openSignInPage(): Promise<void> {
   }
 }
 
-/** The browser opened skynet://link/callback: finish the link, or show the retry card. */
+/** True when the window shows the local web app (not the onboarding page). */
+function showsWebApp(): boolean {
+  const current = win?.webContents.getURL();
+  return !!current && frontendUrl !== null && appWindowUrl(current, frontendUrl) === current;
+}
+
+/**
+ * The last connector result that the web app did not get yet. A cold start
+ * shows the onboarding page first, so the result waits for the web app.
+ */
+let pendingConnectorsChange: Omit<ConnectorsCallback, "kind"> | null = null;
+
+function sendConnectorsChanged(): void {
+  if (!pendingConnectorsChange || !showsWebApp()) return;
+  win?.webContents.send("connectors:changed", pendingConnectorsChange);
+  pendingConnectorsChange = null;
+}
+
+/**
+ * The browser opened a skynet:// URL: finish the account link, show the
+ * window, or tell the web app that a connector sign-in ended.
+ */
 async function handleAppUrl(raw: string): Promise<void> {
+  const connectors = parseConnectorsCallback(raw);
+  if (connectors) {
+    if (win?.isMinimized()) win.restore();
+    win?.focus();
+    log(`connector sign-in ended: ${connectors.status}`);
+    pendingConnectorsChange = { status: connectors.status, connection: connectors.connection, error: connectors.error };
+    return sendConnectorsChanged();
+  }
   const callback = parseLinkCallback(raw);
   if (!callback) {
     // skynet://open only asks to show the window. No Skynet page sends it
@@ -765,6 +794,7 @@ function createWindow(): void {
   // Full screen hides the traffic lights, so the page needs no room for them.
   const sendInset = () => win?.webContents.send("titlebar:inset", process.platform === "darwin" && !win.isFullScreen());
   win.webContents.on("dom-ready", sendInset);
+  win.webContents.on("did-finish-load", sendConnectorsChanged);
   win.on("enter-full-screen", sendInset);
   win.on("leave-full-screen", sendInset);
   win.webContents.setWindowOpenHandler(({ url }) => {

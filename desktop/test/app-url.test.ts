@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { appUrlFromArgv, appWindowUrl, hostedAppOrigin, LINK_CALLBACK, parseLinkCallback, appDocsUrl } from "../src/main/app-url";
+import {
+  appUrlFromArgv,
+  appWindowUrl,
+  CONNECTORS_CALLBACK,
+  hostedAppOrigin,
+  LINK_CALLBACK,
+  parseConnectorsCallback,
+  parseLinkCallback,
+  appDocsUrl,
+} from "../src/main/app-url";
 
 describe("parseLinkCallback", () => {
   it("reads the code and the state of an approved link", () => {
@@ -32,6 +41,77 @@ describe("parseLinkCallback", () => {
     ]) {
       expect(parseLinkCallback(url), url).toBeNull();
     }
+  });
+});
+
+describe("parseConnectorsCallback", () => {
+  const id = "00000000-0000-4000-8000-000000000000";
+
+  it("reads a connected result", () => {
+    expect(parseConnectorsCallback(`${CONNECTORS_CALLBACK}?status=connected&connection=${id}`)).toEqual({
+      kind: "connectors-callback",
+      status: "connected",
+      connection: id,
+      error: null,
+    });
+  });
+
+  it("reads a failed result, with or without a connection", () => {
+    expect(parseConnectorsCallback(`${CONNECTORS_CALLBACK}?status=failed&error=access_denied`)).toEqual({
+      kind: "connectors-callback",
+      status: "failed",
+      connection: null,
+      error: "access_denied",
+    });
+    expect(parseConnectorsCallback(`${CONNECTORS_CALLBACK}?status=failed&connection=${id}&error=token.exchange_failed`)).toEqual({
+      kind: "connectors-callback",
+      status: "failed",
+      connection: id,
+      error: "token.exchange_failed",
+    });
+  });
+
+  it("drops an error that is not a plain key", () => {
+    for (const error of ["<b>hi</b>", "has space", "x".repeat(65), ""]) {
+      const url = `${CONNECTORS_CALLBACK}?${new URLSearchParams({ status: "failed", error })}`;
+      expect(parseConnectorsCallback(url)?.error, error).toBeNull();
+    }
+  });
+
+  it("refuses a missing or unknown status", () => {
+    expect(parseConnectorsCallback(`${CONNECTORS_CALLBACK}?connection=${id}`)).toBeNull();
+    expect(parseConnectorsCallback(`${CONNECTORS_CALLBACK}?status=ok&connection=${id}`)).toBeNull();
+    expect(parseConnectorsCallback(`${CONNECTORS_CALLBACK}?status=CONNECTED`)).toBeNull();
+  });
+
+  it("refuses a connection that is not a UUID", () => {
+    for (const connection of ["1", "abc", `${id}x`, ` ${id}`, "", "../runs"]) {
+      const url = `${CONNECTORS_CALLBACK}?${new URLSearchParams({ status: "connected", connection })}`;
+      expect(parseConnectorsCallback(url), connection).toBeNull();
+    }
+  });
+
+  it("refuses every other host, path and scheme", () => {
+    for (const url of [
+      "skynet://connectors/callback/?status=connected",
+      "skynet://connectors/other?status=connected",
+      "skynet://connector/callback?status=connected",
+      "skynet://link/callback?status=connected",
+      "skynet://evil@connectors/callback?status=connected",
+      "skynet://connectors:1/callback?status=connected",
+      "skynet:connectors/callback?status=connected",
+      "https://connectors/callback?status=connected",
+      "skynet://open",
+      "not a url",
+      "",
+    ]) {
+      expect(parseConnectorsCallback(url), url).toBeNull();
+    }
+  });
+
+  it("does not take the link and open URLs", () => {
+    expect(parseConnectorsCallback("skynet://link/callback?code=c&state=s")).toBeNull();
+    expect(parseLinkCallback(`${CONNECTORS_CALLBACK}?status=connected`)).toBeNull();
   });
 });
 
