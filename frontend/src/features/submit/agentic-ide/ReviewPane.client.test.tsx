@@ -204,6 +204,52 @@ void test("each saved chat keeps its own pane state, and a chat seen first start
   await ide.unmount();
 });
 
+void test("a new chat keeps its pane tabs over a remount, and a chat with a key clears them", async () => {
+  function Chat({ id }: { id: string }) {
+    const report = useGeneralistPanelStateOptional()?.reportChats;
+    React.useEffect(() => report?.(id, new Set(), new Set()), [report, id]);
+    return null;
+  }
+  const draft = { "a.py": "x = 1\n" };
+  // A resize between the phone and desktop shells mounts the panel and the IDE again.
+  const at = (id: string | null) => (
+    <GeneralistPanelProvider>
+      {id && <Chat id={id} />}
+      <AgenticIde chat={<div />} texts={draft} repo={null} busy={false} onWrite={noop} />
+    </GeneralistPanelProvider>
+  );
+  const chips = (root: ParentNode) =>
+    [...root.querySelectorAll<HTMLElement>("[data-chip]")].map((c) => c.dataset.chip);
+  const active = (root: ParentNode) =>
+    root.querySelector('[data-chip] [aria-current="true"]')?.closest<HTMLElement>("[data-chip]")
+      ?.dataset.chip;
+  const open = (root: ParentNode) =>
+    !root.querySelector<HTMLElement>('section[aria-label="Pane"]')!.hasAttribute("inert");
+
+  const first = await mount(at(null));
+  assert.deepEqual(chips(first.container), ["changes"], "the first change opens the Changes tab");
+  await click(byLabel(first.container, "New tab")[0]!);
+  const tasks = [...first.container.querySelectorAll<HTMLElement>("[data-new-tab] button")].find(
+    (b) => b.textContent?.includes("Tasks"),
+  )!;
+  await click(tasks);
+  assert.deepEqual(chips(first.container), ["changes", "tasks"]);
+  assert.equal(active(first.container), "tasks");
+  await first.unmount();
+
+  const again = await mount(at(null));
+  assert.deepEqual(chips(again.container), ["changes", "tasks"], "the remount keeps the tabs");
+  assert.equal(active(again.container), "tasks", "the remount keeps the selected tab");
+  assert.equal(open(again.container), true, "the remount keeps the pane open");
+  await again.unmount();
+
+  const saved = await mount(at("hosted:blank-clear"));
+  await saved.unmount();
+  const next = await mount(at(null));
+  assert.deepEqual(chips(next.container), ["changes"], "the next new chat starts clean");
+  await next.unmount();
+});
+
 void test("an edit in a file tab writes the file's new text", async () => {
   const edits: Array<[string, string]> = [];
   const pane = await mount(<ReviewPane {...props({ onEdit: (p, t) => edits.push([p, t]) })} />);
