@@ -972,7 +972,11 @@ def test_ctx_propose_records_each_subscription_cli_call(
 
     [(key, evidence)] = recorded
     assert len(key) == 64
-    assert evidence == {"status": status, "usage": {"prompt_tokens": tokens[0], "completion_tokens": tokens[1]}}
+    assert evidence == {
+        "status": status,
+        "model": "openrouter/m",
+        "usage": {"prompt_tokens": tokens[0], "completion_tokens": tokens[1]},
+    }
 
 
 @pytest.mark.parametrize(
@@ -1003,7 +1007,9 @@ def test_a_cli_output_with_wrong_types_counts_the_call_with_no_tokens(
 
     loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
 
-    assert recorded == [{"status": "ok", "usage": {"prompt_tokens": 0, "completion_tokens": 0}}]
+    assert recorded == [
+        {"status": "ok", "model": "openrouter/m", "usage": {"prompt_tokens": 0, "completion_tokens": 0}}
+    ]
 
 
 def test_a_failing_recorder_does_not_fail_the_proposer_step(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1037,6 +1043,47 @@ def test_a_failing_recorder_does_not_fail_the_proposer_step(monkeypatch: pytest.
         "task",
         "parent",  # type: ignore[arg-type]
     )
+
+
+@pytest.mark.parametrize(
+    ("error", "calls"),
+    [(TreeRejectedError("s", "hidden path"), 1), (BoxFailureError("s", "box died"), 0)],
+)
+def test_a_refused_tree_records_a_failed_call_and_a_box_failure_records_none(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, calls: int
+) -> None:
+    """The box refuses a tree after the CLI ran, so that call counts; a dead box may not have run it (SKY-1227).
+
+    Args:
+        monkeypatch: Pytest fixture for the Mac app mode.
+        error: The step's failure.
+        calls: The calls that the step records.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+
+    def keys() -> list[tuple[str, Mapping[str, Any]]]:
+        """Run the failing step twice through a new proposer and return what it recorded.
+
+        Returns:
+            The call keys and their evidence, in order.
+        """
+        recorded: list[tuple[str, Mapping[str, Any]]] = []
+        ctx = _harness_ctx(
+            _Commands({"export ASCENT_MODEL": error}), repo_seed=RepoSeed(tree_id="seed"), budget_route={}
+        )
+        ctx.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": "claude"})
+        ctx.record_cli_call = lambda key, evidence: recorded.append((key, evidence))
+        proposer = loop_tools.HarnessProposer()
+        proposer(ctx, "task", "parent")  # type: ignore[arg-type]
+        proposer(ctx, "task", "parent")  # type: ignore[arg-type]
+        return recorded
+
+    first = keys()
+    assert [evidence for _, evidence in first] == calls * 2 * [
+        {"status": "error", "model": "openrouter/m", "usage": {"prompt_tokens": 0, "completion_tokens": 0}}
+    ]
+    assert len({key for key, _ in first}) == len(first)
+    assert keys() == first
 
 
 def test_two_same_cli_calls_get_two_keys_and_a_resume_gets_the_same_keys(monkeypatch: pytest.MonkeyPatch) -> None:

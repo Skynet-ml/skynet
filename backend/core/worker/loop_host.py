@@ -854,8 +854,9 @@ def host_loop_job(
 def cli_call_recorder(run: Run, payload: Mapping[str, Any]) -> Callable[[str, Mapping[str, Any]], None] | None:
     """Return the recorder of the proposer's subscription CLI calls, for Settings → Usage (SKY-1227).
 
-    Each call adds one zero-cent row in ``execution_usage_evidence`` with the CLI, the call's status and its
-    token counts. The row holds no login, token or file content, and moves no wallet, budget or balance number.
+    Each call adds one zero-cent row in ``execution_usage_evidence`` with the CLI, the model it ran, the call's
+    status and its token counts. The run's usage shows the row as a proposer subscription call of that model. The
+    row holds no login, token or file content, and moves no wallet, budget or balance number.
 
     Args:
         run: The run whose budget holds the rows.
@@ -879,7 +880,7 @@ def cli_call_recorder(run: Run, payload: Mapping[str, Any]) -> Callable[[str, Ma
 
         Args:
             call_key: The call's stable identity.
-            evidence: The call's ``status`` and ``usage``.
+            evidence: The call's ``status``, ``model`` and ``usage``.
         """
         key = f"cli-call:{call_key}"
         document = {"source": "vm_cli", "cli": cli, **evidence}

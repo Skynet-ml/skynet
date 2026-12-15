@@ -36,6 +36,7 @@ from core.billing.budgets import (
 from core.billing.model_gateway import ROUTE_KEY
 from core.billing.openrouter_quotes import price_text_request
 from core.billing.operation_pricing import ChargePolicy, UnpricedOperationError
+from core.billing.run_usage import BILLING_SUBSCRIPTION, ROLE_PROPOSER, aggregate, load_records
 from core.billing.runtime import UsagePendingError
 from core.constants import PROGRESS_LANE_STARTED
 from core.exceptions import (
@@ -2943,3 +2944,34 @@ def test_a_replay_in_a_new_generation_adds_no_row_and_logs_no_warning(
     assert [row.generation for row in rows] == [generation, generation + 1]
     codex = next(item for item in local_cli_usage(engine, "alice")["clis"] if item["cli"] == "codex")
     assert codex["windows"]["5h"]["calls"] == 2
+
+
+def test_a_cli_call_row_shows_its_model_in_the_run_usage_at_no_charge(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The run's usage shows each CLI call as a proposer subscription call of its model, with no charge.
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", True)
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    record = cli_call_recorder(loop._run, {"proposer": {"subscription_cli": "codex"}})
+    assert record is not None
+    usage = {"prompt_tokens": 120, "completion_tokens": 30}
+    record("f" * 64, {"status": "ok", "model": "openai/gpt-5.1-codex", "usage": usage})
+
+    records = [item for item in load_records(engine, owner[1]) if item.policy.get("kind") == "subscription_model"]
+    [row] = aggregate(records, proposer=True)
+    assert (row.role, row.model, row.billing) == (ROLE_PROPOSER, "openai/gpt-5.1-codex", BILLING_SUBSCRIPTION)
+    assert (row.calls, row.input_tokens, row.output_tokens, row.charged_units) == (1, 120, 30, 0)

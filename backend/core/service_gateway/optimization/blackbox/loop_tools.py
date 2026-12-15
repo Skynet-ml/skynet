@@ -419,6 +419,8 @@ class FileProposer:
         ]
         # Reads the token counts of a subscription CLI call from its output (SKY-1227); ``None`` records no call.
         self._cli_output: OutputParser | None = None
+        # The model that the subscription CLI runs, so the run's usage rows name it.
+        self._model = str(options.model or "")
         # Counts each call content, so two calls with the same content get two keys, and a resume, which replays
         # the same calls in any order, gets the same keys again.
         self._cli_seen: dict[str, int] = {}
@@ -526,14 +528,20 @@ class FileProposer:
                 start, script, self._grants, timeout_seconds=_COMMAND_TIMEOUT_SECONDS, env=self._env
             )
         except (TreeRejectedError, BoxFailureError) as error:
+            # The box refuses the tree only after the CLI ran, so that call used the subscription. A box failure
+            # may come before the CLI starts, so it records no call.
+            if isinstance(error, TreeRejectedError):
+                self._record_cli_call([start, script, "tree-rejected"], CommandResult(1))
             # The step committed the failure, so a resume gets the same failed version.
             return start, f"The {self._name} left no usable version: {error}"
-        self._record_cli_call(start, script, result, tree)
+        self._record_cli_call(
+            [start, script, tree, result.exit_code, result.timed_out, result.stdout, result.stderr], result
+        )
         if result.timed_out or result.exit_code != 0:
             return start, _command_failure(self._name, result)
         return tree, None
 
-    def _record_cli_call(self, start: str, script: str, result: CommandResult, tree: str) -> None:
+    def _record_cli_call(self, identity: list[object], result: CommandResult) -> None:
         """Record one subscription CLI call with its status and token counts, so Settings shows it (SKY-1227).
 
         A resume replays the committed step with the same result, so the call key is the same and the recorder
@@ -542,15 +550,12 @@ class FileProposer:
         failure only logs, so it never fails the proposer step.
 
         Args:
-            start: The tree the call started from.
-            script: The step's script; it never holds a key.
-            result: The step's result.
-            tree: The tree the call left.
+            identity: The committed step's start tree, script and outcome; the script never holds a key.
+            result: The step's result; a refused tree counts as a failed result with no output.
         """
         if self._cli_output is None or self._ctx.record_cli_call is None:
             return
         failed = result.timed_out or result.exit_code != 0
-        identity = [start, script, tree, result.exit_code, result.timed_out, result.stdout, result.stderr]
         content = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
         with self._cli_lock:
             count = self._cli_seen.get(content, 0)
@@ -568,7 +573,7 @@ class FileProposer:
         try:
             self._ctx.record_cli_call(
                 hashlib.sha256(f"{content}:{count}".encode()).hexdigest(),
-                {"status": "error" if failed else "ok", "usage": tokens},
+                {"status": "error" if failed else "ok", "model": self._model, "usage": tokens},
             )
         except Exception:
             logger.warning("The %s call was not recorded.", self._name, exc_info=True)
