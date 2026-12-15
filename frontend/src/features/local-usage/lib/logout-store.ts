@@ -4,12 +4,15 @@ import type { CliProvider } from "@/features/billing";
 // panel, so a panel that opens again during a logout still shows the sign-out, and learns how it ends.
 let runningLogouts: ReadonlySet<CliProvider> = new Set();
 let failedLogouts: ReadonlySet<CliProvider> = new Set();
+// The CLIs whose last logout in the app signed them out. The Claude token outlives that logout.
+let endedLogouts: ReadonlySet<CliProvider> = new Set();
 const logoutListeners = new Set<() => void>();
 
 /** Empty the store. Each test starts with an empty store, because the store outlives one mounted panel. */
 export function resetLogoutsForTests() {
   runningLogouts = new Set();
   failedLogouts = new Set();
+  endedLogouts = new Set();
   for (const listener of logoutListeners) listener();
 }
 
@@ -35,6 +38,14 @@ export function setFailedLogout(cli: CliProvider, failed: boolean) {
   logoutListeners.forEach((listener) => listener());
 }
 
+/** Mark a CLI's last logout in the app as signed out or not, and tell the subscribers when that changes. */
+export function setEndedLogout(cli: CliProvider, ended: boolean) {
+  const next = withCli(endedLogouts, cli, ended);
+  if (next === endedLogouts) return;
+  endedLogouts = next;
+  logoutListeners.forEach((listener) => listener());
+}
+
 /** Subscribe to store changes, for `useSyncExternalStore`. Returns the unsubscribe function. */
 export function subscribeLogouts(listener: () => void) {
   logoutListeners.add(listener);
@@ -45,3 +56,5 @@ export function subscribeLogouts(listener: () => void) {
 export const readLogouts = () => runningLogouts;
 /** Read the CLIs whose last logout failed. */
 export const readFailedLogouts = () => failedLogouts;
+/** Read the CLIs whose last logout in the app signed them out. */
+export const readEndedLogouts = () => endedLogouts;

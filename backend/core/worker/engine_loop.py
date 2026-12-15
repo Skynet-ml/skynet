@@ -999,6 +999,7 @@ class EngineLoop:
         *,
         timeout_seconds: float | None = None,
         env: Mapping[str, str] | None = None,
+        login: bool = False,
     ) -> tuple[CommandResult, str]:
         """Run one command in a box over a tree, as one ``command`` step.
 
@@ -1014,6 +1015,8 @@ class EngineLoop:
             timeout_seconds: The limit of the command; ``None`` keeps the sandbox's limit.
             env: Extra environment for this command only. It can hold a scoped model key, so the step's identity
                 and record leave it out.
+            login: Mount the run's CLI subscription login in the box. The step's identity leaves it out: only the
+                subscription proposer's agent step asks for it, and its script already tells that step apart.
 
         Returns:
             The command's result and the tree id after it; on a replay, the committed ones, with no box.
@@ -1052,6 +1055,7 @@ class EngineLoop:
                         refuse=self._holds_hidden,
                         timeout_seconds=timeout_seconds,
                         env=env,
+                        login=login,
                     ),
                 )
                 self._run_outputs.add(after)

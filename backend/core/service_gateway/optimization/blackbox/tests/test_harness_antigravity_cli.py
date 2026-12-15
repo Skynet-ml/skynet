@@ -139,6 +139,7 @@ def test_a_protected_subscription_proposer_step_gets_no_gateway_key() -> None:
         *,
         timeout_seconds: float | None = None,
         env: Mapping[str, str] | None = None,
+        login: bool = False,
     ) -> tuple[CommandResult, str]:
         """Record the step's script and env.
 
@@ -148,6 +149,7 @@ def test_a_protected_subscription_proposer_step_gets_no_gateway_key() -> None:
             grants: The box's grants.
             timeout_seconds: The step's time limit.
             env: The step's extra environment.
+            login: Not used.
 
         Returns:
             A passed step and its tree.

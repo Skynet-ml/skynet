@@ -14,7 +14,6 @@ import logging
 import queue
 import tarfile
 from collections.abc import Iterator, Mapping
-from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -2253,14 +2252,16 @@ def test_the_job_budget_pays_for_the_run_when_the_workspace_points_at_another_bu
 
 
 @pytest.mark.parametrize("subscription", [None, "antigravity"])
-def test_only_a_subscription_proposer_box_asks_for_the_login_and_the_layout_stays_the_same(
+def test_no_host_box_source_asks_for_the_login_and_the_layout_stays_the_same(
     subscription: str | None,
     owner: tuple[User, str, int],
     engine: Engine,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A subscription run keeps the remote run's two box sources; only its proposer boxes ask for the login.
+    """A subscription run keeps the remote run's two box sources, and neither asks for the login.
+
+    Only the proposer's agent step asks for a login box, through ``ctx.run_command`` (SKY-1246).
 
     Args:
         subscription: The proposer's CLI subscription, or ``None``.
@@ -2293,9 +2294,8 @@ def test_only_a_subscription_proposer_box_asks_for_the_login_and_the_layout_stay
 
     assert [event["type"] for event in events][-1] == "result"
     candidates, metrics = specs
-    assert candidates.login is (subscription is not None)
-    assert metrics.login is False
-    assert replace(candidates, login=False) == metrics
+    assert candidates.login is False
+    assert candidates == metrics
 
 
 def test_a_command_with_a_long_limit_gets_a_box_that_outlives_it(

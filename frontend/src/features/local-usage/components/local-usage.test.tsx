@@ -626,6 +626,34 @@ void describe("Sign out", () => {
     });
   });
 
+  void it("tells the user to revoke the Claude token after an in-app sign-out, and only for Claude", async () => {
+    resetLogoutsForTests();
+    const signOut = () => Promise.resolve("signed_out" as const);
+    // The panel always passes both; without a sign-in the view shows only the terminal command.
+    const onSignIn = () => Promise.resolve({ status: "error" as const, url: null, seconds_left: null });
+    const actions = { onSignOut: signOut, onSignIn };
+    try {
+      await inDom(async ({ show, click, container }) => {
+        await show({ report: withQuota("claude", { status: "reconnect", windows: [] }), ...actions });
+        assert.doesNotMatch(container.innerHTML, /localUsage\.revokeClaudeToken/);
+        await show({ ...actions });
+        await click("localUsage.signOut");
+        await show({ report: withQuota("claude", { status: "reconnect", windows: [] }), ...actions });
+        assert.match(container.innerHTML, /localUsage\.revokeClaudeToken/);
+        await show({ ...actions });
+        assert.doesNotMatch(container.innerHTML, /localUsage\.revokeClaudeToken/);
+        await show({ report: withQuota("codex", { status: "ok", windows: [] }), ...actions });
+        await click("Codex");
+        await click("localUsage.signOut");
+        await show({ report: withQuota("codex", { status: "reconnect", windows: [] }), ...actions });
+        assert.match(container.innerHTML, /localUsage\.signedOut/);
+        assert.doesNotMatch(container.innerHTML, /localUsage\.revokeClaudeToken/);
+      });
+    } finally {
+      resetLogoutsForTests();
+    }
+  });
+
   // The view's own note. The panel's shared note shows a late failure: see "shows a late failed logout ...".
   void it("drops a late sign-out result after the user leaves the tab and comes back", async () => {
     let finish: (status: "error") => void = () => {};

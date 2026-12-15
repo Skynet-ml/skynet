@@ -655,6 +655,7 @@ class _LoopBinding:
             *,
             timeout_seconds: float | None = None,
             env: Mapping[str, str] | None = None,
+            login: bool = False,
         ) -> tuple[CommandResult, str]:
             """Run one loop command, with its limit cut so that it times out before its box dies.
 
@@ -664,13 +665,14 @@ class _LoopBinding:
                 grants: The box's network grants.
                 timeout_seconds: The command's limit; ``None`` keeps the sandbox's limit.
                 env: Extra environment for this command only.
+                login: Mount the run's CLI subscription login in the box.
 
             Returns:
                 The command's result and the tree id after it.
             """
             if timeout_seconds is not None:
                 timeout_seconds = command_timeout_seconds(timeout_seconds, self._lifetime)
-            return run(tree_id, command, grants, timeout_seconds=timeout_seconds, env=env)
+            return run(tree_id, command, grants, timeout_seconds=timeout_seconds, env=env, login=login)
 
         return replace(ctx, run_command=run_command)
 
@@ -826,16 +828,13 @@ def host_loop_job(
                 run,
                 engine=engine,
                 trees=trees,
-                # With a subscription proposer, every ``ctx.run_command`` box mounts a private copy of the CLI
-                # login (SKY-1217). Besides the proposer steps, these boxes run the ``[proposer] setup`` command
-                # and its checks (the added-path removal and the seed round trip), and engine utility commands:
-                # seed patch ``git apply``, lab checks, and removal of the lab and setup output. Candidates
-                # run and get scored only in the repository scorer's boxes and the metric boxes, which never
-                # mount a login (SKY-1247). The broker turns the flag into the mount and the vendor's hosts.
+                # Only the subscription proposer's agent step asks ``ctx.run_command`` for a box with a private
+                # copy of the CLI login (SKY-1217, SKY-1246). The other command boxes (the ``[proposer] setup``
+                # command and its checks, seed patch ``git apply``, lab checks, lab removal), the repository
+                # scorer's boxes and the metric boxes never mount it (SKY-1247). The broker turns the flag into
+                # the mount and the vendor's hosts, and refuses it when the run has no subscription.
                 candidates=RuntimeBoxSource(
-                    runtime,
-                    replace(spec, login=bool((payload.get("proposer") or {}).get("subscription_cli"))),
-                    command_lifetime=lambda timeout: command_box_seconds(timeout, lifetime),
+                    runtime, spec, command_lifetime=lambda timeout: command_box_seconds(timeout, lifetime)
                 ),
                 metrics=RuntimeBoxSource(runtime, spec),
                 model=model,

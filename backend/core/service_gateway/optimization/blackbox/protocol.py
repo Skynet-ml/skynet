@@ -628,6 +628,7 @@ class RunCommand(Protocol):
         *,
         timeout_seconds: float | None = None,
         env: Mapping[str, str] | None = None,
+        login: bool = False,
     ) -> tuple[CommandResult, str]:
         """Run a command over a tree.
 
@@ -638,6 +639,8 @@ class RunCommand(Protocol):
             timeout_seconds: The limit of the command; ``None`` keeps the sandbox's limit.
             env: Extra environment for this command only, such as the run's scoped model key. The step log does
                 not keep it.
+            login: Mount a private copy of the run's CLI subscription login in the box. Only the subscription
+                proposer's agent step asks for it (SKY-1246).
 
         Returns:
             The command's result and the tree id after it.
