@@ -73,6 +73,8 @@ def rule_block_record(reason: str) -> dict[str, Any]:
 # The shipped tree's commit. Versions diff against this ref rather than HEAD,
 # so an agent that commits in its checkout cannot hide those edits.
 BASE_REF = "refs/app/base"
+# The git pathspec form of :func:`is_bytecode_cache`; ``*`` does not cross a ``/``.
+_BYTECODE_CACHE_EXCLUDE = ":(exclude,glob)**/__pycache__/*.pyc"
 # The exploit suite ships in the improvement PR, so no version may rewrite it
 # (SKY-356). Same value as ``core.constants.HARDENING_EXPLOITS_DIR``; this
 # module is stdlib-only, so it cannot import that.
@@ -777,10 +779,6 @@ def unpack_tree(chunks: Iterable[str | Path], destination: Path) -> Path:
     _git(["commit", "--quiet", "--allow-empty", "--no-verify", "-m", "base"], destination)
     _git(["update-ref", BASE_REF, "HEAD"], destination)
     return destination
-
-
-# The git pathspec form of :func:`is_bytecode_cache`; ``*`` does not cross a ``/``.
-_BYTECODE_CACHE_EXCLUDE = ":(exclude,glob)**/__pycache__/*.pyc"
 
 
 def is_bytecode_cache(path: str) -> bool:
