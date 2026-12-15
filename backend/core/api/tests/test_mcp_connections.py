@@ -1,7 +1,8 @@
-"""Drive the MCP server connection routes against the local OAuth MCP server."""
+"""Drive the connectors API routes against the local OAuth MCP server."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -10,17 +11,26 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
 from core.billing.mcp_server_presets import PRESETS
-from core.billing.tests.test_mcp_oauth_client import OAuthServerState, connections, oauth_server  # noqa: F401
+from core.billing.tests.test_mcp_oauth_client import (  # noqa: F401
+    OAuthServerState,
+    _tracker_preset,
+    connections,
+    oauth_server,
+)
 from core.config import settings
+from core.storage.models import McpServerConnectionModel
 
 from ..auth import AuthenticatedUser
 from ..errors import DomainError
-from ..routers.mcp_connections import create_mcp_connections_router
-from .conftest import bypass_auth
+from ..routers.mcp_connections import create_mcp_connections_router, get_connectors_user
+from .conftest import TEST_USER
 
 APP_URL = "https://app.example"
+MAC_URL = "skynet://connectors/callback"
+UNKNOWN_ID = "00000000-0000-0000-0000-000000000000"
 
 
 def _app(user: AuthenticatedUser | None = None) -> FastAPI:
@@ -34,7 +44,7 @@ def _app(user: AuthenticatedUser | None = None) -> FastAPI:
     """
     app = FastAPI()
     app.include_router(create_mcp_connections_router())
-    bypass_auth(app, user=user)
+    app.dependency_overrides[get_connectors_user] = lambda: user or TEST_USER
 
     @app.exception_handler(DomainError)
     async def _domain_error(_request: Any, exc: DomainError) -> JSONResponse:
@@ -68,7 +78,7 @@ def bob(api: TestClient) -> TestClient:
     """Give a client that signs in as another user on the same routes.
 
     Returns:
-        A client for bob, who started no sign-in.
+        A client for bob, who owns no connection.
     """
     return TestClient(_app(AuthenticatedUser(username="bob", role="user", groups=())), follow_redirects=False)
 
@@ -77,7 +87,7 @@ def _approve(authorize_url: str) -> dict[str, str]:
     """Approve the sign-in on the server and read the callback query.
 
     Args:
-        authorize_url: The URL the start route returned.
+        authorize_url: The URL the add or reconnect route returned.
 
     Returns:
         The query the server sends back to the callback.
@@ -87,7 +97,7 @@ def _approve(authorize_url: str) -> dict[str, str]:
     return {key: values[0] for key, values in parse_qs(urlsplit(location).query).items()}
 
 
-def _app_query(answer: Any) -> dict[str, str]:
+def _web_query(answer: Any) -> dict[str, str]:
     """Read the web app query from a callback redirect.
 
     Args:
@@ -97,119 +107,377 @@ def _app_query(answer: Any) -> dict[str, str]:
         The query values.
     """
     assert answer.status_code == 303
-    assert answer.headers["location"].startswith(f"{APP_URL}/?")
-    return {key: values[0] for key, values in parse_qs(urlsplit(answer.headers["location"]).query).items()}
+    location = answer.headers["location"]
+    assert location.startswith(f"{APP_URL}/?")
+    assert not urlsplit(location).fragment
+    return {key: values[0] for key, values in parse_qs(urlsplit(location).query).items()}
 
 
-def _app_fragment(answer: Any) -> dict[str, str]:
-    """Read the state and code that a callback redirect puts in the fragment.
+def _mac_query(answer: Any) -> dict[str, str]:
+    """Read the Mac app query from a callback redirect.
 
     Args:
         answer: The callback answer.
 
     Returns:
-        The finish request body.
+        The query values.
     """
-    assert _app_query(answer) == {"settings": "connectors"}
-    fragment = parse_qs(urlsplit(answer.headers["location"]).fragment)
-    assert fragment["oauth_flow"] == ["mcp"]
-    return {"state": fragment["oauth_state"][0], "code": fragment["oauth_code"][0]}
+    assert answer.status_code == 303
+    location = answer.headers["location"]
+    assert location.startswith(f"{MAC_URL}?")
+    assert not urlsplit(location).fragment
+    return {key: values[0] for key, values in parse_qs(urlsplit(location).query).items()}
 
 
-def test_presets_list_the_picker(api: TestClient) -> None:
-    """List every preset with its name, title and URL."""
-    answer = api.get("/mcp/connections/presets")
+def _add(api: TestClient, server: OAuthServerState, **body: Any) -> dict[str, Any]:
+    """Add the ``tracker`` connection with a custom URL.
 
-    assert answer.status_code == 200
-    names = [preset["name"] for preset in answer.json()["presets"]]
-    assert names == list(PRESETS)
+    Args:
+        api: The client.
+        server: The running test server.
+        **body: More body fields, such as ``client``.
+
+    Returns:
+        The add answer body.
+    """
+    answer = api.post("/mcp/connections", json={"name": "tracker", "url": f"{server.base}/mcp", **body})
+    assert answer.status_code == 200, answer.text
+    return answer.json()
 
 
-def test_connect_list_and_disconnect(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
-    """Connect through start, callback and finish, list without tokens, then disconnect."""
-    start = api.post("/mcp/connections/start", json={"name": "tracker", "url": f"{oauth_server.base}/mcp"})
-    assert start.status_code == 200
+def _connect(api: TestClient, server: OAuthServerState) -> str:
+    """Add and sign in the ``tracker`` connection through the web flow.
 
-    callback = api.get("/mcp/connections/callback", params=_approve(start.json()["authorize_url"]))
-    assert oauth_server.token_forms == []
-    finish = api.post("/mcp/connections/finish", json=_app_fragment(callback))
+    Args:
+        api: The client.
+        server: The running test server.
 
-    assert (finish.status_code, finish.json()) == (200, {"name": "tracker"})
-    listing = api.get("/mcp/connections").json()["connections"]
-    assert [(item["name"], item["status"]) for item in listing] == [("tracker", "connected")]
-    assert set(listing[0]) == {"name", "server_url", "status", "connected_at"}
+    Returns:
+        The connection id.
+    """
+    added = _add(api, server)
+    assert _web_query(api.get("/mcp/connections/callback", params=_approve(added["authorize_url"])))["mcp"] == (
+        "connected"
+    )
+    return added["connection"]["id"]
+
+
+def test_add_callback_list_and_delete(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """Add a custom URL, finish on the callback, list without tokens, then delete by id."""
+    added = _add(api, oauth_server)
+    connection = added["connection"]
+    assert (connection["name"], connection["status"], connection["title"]) == ("tracker", "pending", "tracker")
+
+    callback = api.get("/mcp/connections/callback", params=_approve(added["authorize_url"]))
+
+    assert _web_query(callback) == {"settings": "connectors", "mcp": "connected", "connection": connection["id"]}
+    assert len(oauth_server.token_forms) == 1
+    [item] = api.get("/mcp/connections").json()["connections"]
+    assert set(item) == {"id", "name", "title", "server_url", "status", "enabled", "last_error", "tool_approvals"}
+    assert (item["id"], item["status"], item["enabled"]) == (connection["id"], "connected", True)
     for token in oauth_server.access | oauth_server.refresh:
-        assert token not in finish.text
+        assert token not in callback.headers["location"]
         assert token not in api.get("/mcp/connections").text
-    assert api.delete("/mcp/connections/tracker").status_code == 204
+    assert api.delete(f"/mcp/connections/{connection['id']}").status_code == 204
+    assert oauth_server.revoked
     assert api.get("/mcp/connections").json() == {"connections": []}
-    gone = api.delete("/mcp/connections/tracker")
-    assert (gone.status_code, gone.json()["code"]) == (404, "mcp_connection.not_connected")
+    gone = api.delete(f"/mcp/connections/{connection['id']}")
+    assert (gone.status_code, gone.json()["code"]) == (404, "mcp_connection.not_found")
 
 
-def test_callback_reports_a_decline_and_finish_refuses_a_reused_state(
+def test_directory_marks_connected_presets(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """List every preset, and mark one connected only after its sign-in finishes."""
+    _tracker_preset(monkeypatch, oauth_server)
+    before = api.get("/mcp/connections/directory").json()["presets"]
+    assert [preset["name"] for preset in before] == list(PRESETS)
+    assert not any(preset["connected"] for preset in before)
+
+    added = api.post("/mcp/connections", json={"preset": "tracker", "title": "My tracker"})
+    assert added.status_code == 200
+    assert added.json()["connection"]["title"] == "My tracker"
+    pending = {
+        preset["name"]: preset["connected"] for preset in api.get("/mcp/connections/directory").json()["presets"]
+    }
+    assert pending["tracker"] is False
+
+    api.get("/mcp/connections/callback", params=_approve(added.json()["authorize_url"]))
+    after = {preset["name"]: preset["connected"] for preset in api.get("/mcp/connections/directory").json()["presets"]}
+    assert after == {name: name == "tracker" for name in PRESETS}
+
+
+def test_add_passes_the_preset_and_title(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Store the preset and the title the caller gave, and default the title to the preset's."""
+    _tracker_preset(monkeypatch, oauth_server)
+    first = api.post("/mcp/connections", json={"preset": "tracker"}).json()["connection"]
+    assert first["title"] == "Tracker"
+
+    again = api.post("/mcp/connections", json={"preset": "tracker", "title": "Work"}).json()
+    api.get("/mcp/connections/callback", params=_approve(again["authorize_url"]))
+
+    [item] = api.get("/mcp/connections").json()["connections"]
+    assert (item["id"], item["title"], item["status"]) == (first["id"], "Work", "connected")
+
+
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [
+        ({"preset": "nowhere"}, "mcp_connection.invalid_preset"),
+        ({"name": "tracker"}, "mcp_connection.invalid_request"),
+        ({"url": "https://mcp.example/mcp"}, "mcp_connection.invalid_request"),
+        ({"name": "Bad Name", "url": "https://mcp.example/mcp"}, "mcp_connection.invalid_name"),
+        ({"name": "tracker", "url": "ftp://mcp.example/mcp"}, "mcp_connection.invalid_url"),
+    ],
+)
+def test_add_refuses_bad_input_with_a_code(api: TestClient, body: dict[str, str], code: str) -> None:
+    """Answer 422 with the domain error key for a bad preset, name or URL."""
+    answer = api.post("/mcp/connections", json=body)
+    assert (answer.status_code, answer.json()["code"]) == (422, code)
+
+
+def test_add_refuses_http_and_private_addresses_without_the_opt_in(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refuse a plain HTTP URL and a loopback HTTPS URL before any request to the server."""
+    monkeypatch.setattr(settings, "discover_allow_private", False)
+    plain = api.post("/mcp/connections", json={"name": "tracker", "url": f"{oauth_server.base}/mcp"})
+    assert (plain.status_code, plain.json()["code"]) == (422, "mcp_connection.invalid_url")
+    loopback = oauth_server.base.replace("http://", "https://")
+    private = api.post("/mcp/connections", json={"name": "tracker", "url": f"{loopback}/mcp"})
+    assert (private.status_code, private.json()["code"]) == (422, "mcp_connection.blocked_address")
+    assert oauth_server.mcp_methods == []
+    assert oauth_server.clients == {}
+    assert api.get("/mcp/connections").json() == {"connections": []}
+
+
+def test_add_refuses_an_unknown_client_and_a_server_that_needs_registration(
     api: TestClient,
     oauth_server: OAuthServerState,  # noqa: F811
 ) -> None:
-    """Send the browser back with an error code, and refuse a second finish."""
-    declined = api.get("/mcp/connections/callback", params={"error": "access_denied", "state": "x"})
-    assert _app_query(declined)["mcp_error"] == "mcp_connection.declined"
+    """Answer 422 for an unknown client app and 409 for a server without dynamic registration."""
+    unknown = api.post("/mcp/connections", json={"name": "tracker", "url": f"{oauth_server.base}/mcp", "client": "ios"})
+    assert unknown.status_code == 422
 
-    start = api.post("/mcp/connections/start", json={"name": "tracker", "url": f"{oauth_server.base}/mcp"})
-    body = _app_fragment(api.get("/mcp/connections/callback", params=_approve(start.json()["authorize_url"])))
-    assert api.post("/mcp/connections/finish", json=body).status_code == 200
-    reused = api.post("/mcp/connections/finish", json=body)
-    assert (reused.status_code, reused.json()["code"]) == (400, "mcp_connection.state_invalid")
+    oauth_server.registration = False
+    refused = api.post("/mcp/connections", json={"name": "tracker", "url": f"{oauth_server.base}/mcp"})
+    assert (refused.status_code, refused.json()["code"]) == (409, "mcp_connection.registration_required")
+    assert "register first" in refused.json()["detail"]
 
 
-def test_finish_refuses_a_sign_in_that_another_user_started(
+def test_mac_callback_carries_only_status_and_connection(
     api: TestClient,
-    bob: TestClient,
     oauth_server: OAuthServerState,  # noqa: F811
 ) -> None:
-    """Answer 403 when bob finishes alice's sign-in, so his MCP account never joins hers."""
-    start = api.post("/mcp/connections/start", json={"name": "tracker", "url": f"{oauth_server.base}/mcp"})
-    body = _app_fragment(api.get("/mcp/connections/callback", params=_approve(start.json()["authorize_url"])))
+    """Send the Mac app its status and connection id, never the code, the state or a token."""
+    added = _add(api, oauth_server, client="mac")
+    params = _approve(added["authorize_url"])
 
-    hijack = bob.post("/mcp/connections/finish", json=body)
+    callback = api.get("/mcp/connections/callback", params=params)
 
-    assert (hijack.status_code, hijack.json()["code"]) == (403, "mcp_connection.wrong_account")
+    assert _mac_query(callback) == {"status": "connected", "connection": added["connection"]["id"]}
+    location = callback.headers["location"]
+    assert params["code"] not in location
+    assert params["state"] not in location
+    for token in oauth_server.access | oauth_server.refresh:
+        assert token not in location
+    reused = api.get("/mcp/connections/callback", params=params)
+    assert _mac_query(reused) == {"status": "failed", "error": "mcp_connection.state_invalid"}
+    assert len(oauth_server.token_forms) == 1
+
+
+def test_callback_state_works_once(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """Refuse a reused state with a failed redirect and no second token request."""
+    params = _approve(_add(api, oauth_server)["authorize_url"])
+    assert _web_query(api.get("/mcp/connections/callback", params=params))["mcp"] == "connected"
+
+    reused = api.get("/mcp/connections/callback", params=params)
+
+    assert _web_query(reused) == {"settings": "connectors", "mcp": "failed", "error": "mcp_connection.state_invalid"}
+    assert len(oauth_server.token_forms) == 1
+
+
+def test_callback_refuses_unknown_and_expired_states(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    connections: Any,  # noqa: F811
+) -> None:
+    """Redirect with ``failed`` and the error key for an unknown or old state."""
+    unknown = api.get("/mcp/connections/callback", params={"code": "c", "state": "web.never-issued"})
+    assert _web_query(unknown)["error"] == "mcp_connection.state_invalid"
+    mac_unknown = api.get("/mcp/connections/callback", params={"code": "c", "state": "mac.never-issued"})
+    assert _mac_query(mac_unknown) == {"status": "failed", "error": "mcp_connection.state_invalid"}
+
+    params = _approve(_add(api, oauth_server)["authorize_url"])
+    with Session(connections) as session:
+        row = session.query(McpServerConnectionModel).filter_by(name="tracker").one()
+        row.pending_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        session.commit()
+    expired = api.get("/mcp/connections/callback", params=params)
+    assert _web_query(expired) == {"settings": "connectors", "mcp": "failed", "error": "mcp_connection.state_expired"}
     assert oauth_server.token_forms == []
-    assert api.get("/mcp/connections").json() == {"connections": []}
-    assert bob.get("/mcp/connections").json() == {"connections": []}
 
 
 def test_callback_sends_only_codes_to_the_fixed_app_url(api: TestClient) -> None:
     """Drop the server's raw error text and any redirect target from the query."""
-    raw = "access_denied"
-    description = "<script>steal()</script> user said no"
     declined = api.get(
         "/mcp/connections/callback",
-        params={"error": raw, "error_description": description, "state": "x", "redirect_uri": "https://evil.example"},
+        params={
+            "error": "access_denied",
+            "error_description": "<script>steal()</script> user said no",
+            "state": "web.x",
+            "redirect_uri": "https://evil.example",
+        },
     )
 
-    assert _app_query(declined) == {"settings": "connectors", "mcp_error": "mcp_connection.declined"}
+    assert _web_query(declined) == {"settings": "connectors", "mcp": "failed", "error": "mcp_connection.declined"}
     assert "evil" not in declined.headers["location"]
     assert "steal" not in declined.headers["location"]
-    passed = api.get(
-        "/mcp/connections/callback", params={"code": "c", "state": "s", "redirect_uri": "https://evil.example"}
-    )
-    assert _app_fragment(passed) == {"state": "s", "code": "c"}
-    assert "evil" not in passed.headers["location"]
-    unknown = api.post("/mcp/connections/finish", json={"state": "never-issued", "code": "c"})
-    assert (unknown.status_code, unknown.json()["code"]) == (400, "mcp_connection.state_invalid")
+    no_code = api.get("/mcp/connections/callback", params={"state": "mac.x"})
+    assert _mac_query(no_code) == {"status": "failed", "error": "mcp_connection.declined"}
 
 
-def test_start_errors_carry_a_code(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
-    """Answer 422 for a bad request and 409 for a server that needs pre-registration."""
-    unknown = api.post("/mcp/connections/start", json={"preset": "nowhere"})
-    assert (unknown.status_code, unknown.json()["code"]) == (422, "mcp_connection.invalid_preset")
-    missing = api.post("/mcp/connections/start", json={"name": "tracker"})
-    assert (missing.status_code, missing.json()["code"]) == (422, "mcp_connection.invalid_request")
+def test_callback_refuses_a_wrong_issuer_without_a_token_request(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+) -> None:
+    """Refuse an ``iss`` that names another server, before the token endpoint."""
+    params = _approve(_add(api, oauth_server)["authorize_url"])
 
-    oauth_server.registration = False
-    refused = api.post("/mcp/connections/start", json={"name": "tracker", "url": f"{oauth_server.base}/mcp"})
+    answer = api.get("/mcp/connections/callback", params={**params, "iss": "https://attacker.example"})
 
-    assert refused.status_code == 409
-    assert refused.json()["code"] == "mcp_connection.registration_required"
-    assert "register first" in refused.json()["detail"]
+    assert _web_query(answer)["error"] == "mcp_connection.issuer_mismatch"
+    assert oauth_server.token_forms == []
+
+
+def test_callback_needs_the_issuer_when_the_server_promises_it(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+) -> None:
+    """Refuse a missing ``iss`` from an RFC 9207 server, and accept the right one."""
+    oauth_server.iss_supported = True
+    missing = api.get("/mcp/connections/callback", params=_approve(_add(api, oauth_server)["authorize_url"]))
+    assert _web_query(missing)["error"] == "mcp_connection.issuer_missing"
+    assert oauth_server.token_forms == []
+
+    params = _approve(_add(api, oauth_server)["authorize_url"])
+    passed = api.get("/mcp/connections/callback", params={**params, "iss": oauth_server.base})
+    assert _web_query(passed)["mcp"] == "connected"
+
+
+def test_reconnect_returns_a_fresh_sign_in(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """Start a new sign-in for an existing connection, for the client app the caller names."""
+    connection_id = _connect(api, oauth_server)
+
+    answer = api.post(f"/mcp/connections/{connection_id}/reconnect", json={"client": "mac"})
+
+    assert answer.status_code == 200
+    assert answer.json()["connection"]["id"] == connection_id
+    callback = api.get("/mcp/connections/callback", params=_approve(answer.json()["authorize_url"]))
+    assert _mac_query(callback) == {"status": "connected", "connection": connection_id}
+    bad = api.post(f"/mcp/connections/{connection_id}/reconnect", json={"client": "ios"})
+    assert bad.status_code == 422
+
+
+def test_update_sets_enabled_and_tool_approvals(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """Turn a connection off and set tool modes; a field that is not sent stays as it is."""
+    connection_id = _connect(api, oauth_server)
+
+    off = api.patch(f"/mcp/connections/{connection_id}", json={"enabled": False, "tool_approvals": {"add": "auto"}})
+
+    assert off.status_code == 200
+    assert (off.json()["enabled"], off.json()["tool_approvals"]) == (False, {"add": "auto"})
+    kept = api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "prompt"}}).json()
+    assert (kept["enabled"], kept["tool_approvals"]) == (False, {})
+    for body in ({"enabled": "maybe"}, {"tool_approvals": {"add": "always"}}, {"tool_approvals": {"": "auto"}}):
+        assert api.patch(f"/mcp/connections/{connection_id}", json=body).status_code == 422
+
+
+def test_tools_lists_the_server_tools_with_their_modes(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+) -> None:
+    """Ask the server for its tools through the broker, with the stored token."""
+    connection_id = _connect(api, oauth_server)
+    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "auto"}})
+
+    answer = api.get(f"/mcp/connections/{connection_id}/tools")
+
+    assert answer.status_code == 200
+    assert answer.json() == {
+        "tools": [
+            {"name": "add", "description": "Add two numbers.", "approval": "auto"},
+            {"name": "whoami", "description": "Echo the caller's credential.", "approval": "prompt"},
+        ]
+    }
+    assert "tools/list" in oauth_server.mcp_methods
+    for token in oauth_server.access:
+        assert token not in answer.text
+
+
+def test_tools_needs_auth_when_the_token_is_not_usable(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+) -> None:
+    """Answer 409 ``needs_auth`` before the sign-in finishes and after the server refuses a refresh."""
+    pending_id = _add(api, oauth_server)["connection"]["id"]
+    pending = api.get(f"/mcp/connections/{pending_id}/tools")
+    assert (pending.status_code, pending.json()["code"]) == (409, "mcp_connection.needs_auth")
+
+    oauth_server.expires_in = 30
+    oauth_server.refresh_status = 400
+    connection_id = _connect(api, oauth_server)
+    refused = api.get(f"/mcp/connections/{connection_id}/tools")
+    assert (refused.status_code, refused.json()["code"]) == (409, "mcp_connection.needs_auth")
+    assert "tools/list" not in oauth_server.mcp_methods
+
+
+def test_tools_reports_a_disabled_connection_and_a_server_failure(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+) -> None:
+    """Answer 409 ``disabled`` for a connection that is off, and 502 when the server refuses the call."""
+    connection_id = _connect(api, oauth_server)
+    api.patch(f"/mcp/connections/{connection_id}", json={"enabled": False})
+    disabled = api.get(f"/mcp/connections/{connection_id}/tools")
+    assert (disabled.status_code, disabled.json()["code"]) == (409, "mcp_connection.disabled")
+
+    api.patch(f"/mcp/connections/{connection_id}", json={"enabled": True})
+    oauth_server.access.clear()
+    failed = api.get(f"/mcp/connections/{connection_id}/tools")
+    assert (failed.status_code, failed.json()["code"]) == (502, "mcp_connection.tools_unavailable")
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("post", "/mcp/connections/{id}/reconnect", {}),
+        ("patch", "/mcp/connections/{id}", {"enabled": False}),
+        ("get", "/mcp/connections/{id}/tools", None),
+        ("delete", "/mcp/connections/{id}", None),
+    ],
+)
+def test_an_unknown_or_foreign_id_is_not_found(
+    api: TestClient,
+    bob: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    method: str,
+    path: str,
+    body: dict[str, Any] | None,
+) -> None:
+    """Answer 404 for an id that does not exist and for alice's id when bob calls."""
+    connection_id = _connect(api, oauth_server)
+    for client, target in ((api, UNKNOWN_ID), (bob, connection_id)):
+        answer = client.request(method.upper(), path.format(id=target), json=body)
+        assert (answer.status_code, answer.json()["code"]) == (404, "mcp_connection.not_found")
+    [item] = api.get("/mcp/connections").json()["connections"]
+    assert (item["enabled"], item["status"]) == (True, "connected")
+    assert bob.get("/mcp/connections").json() == {"connections": []}

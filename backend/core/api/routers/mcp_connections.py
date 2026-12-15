@@ -1,56 +1,88 @@
-"""Routes that connect a user's account to a remote MCP server with OAuth.
+"""The connectors API: one list of remote MCP server connections for the web app and the Mac app.
 
-``POST /mcp/connections/start`` returns the server's sign-in URL. The browser
-comes back to ``GET /mcp/connections/callback``, which passes the state and
-code to the web app in the URL fragment. The signed-in web app then calls
-``POST /mcp/connections/finish``, which checks that the caller started the
-sign-in and stores the tokens encrypted. A run payload names the connection
-in ``env_connectors``, and the broker on the parent adds the token to each
-tool call, so the token never reaches the box. The ``[services.<name>]``
-wiring in ascent.toml comes with the SKY-354 follow-up.
+``POST /mcp/connections`` adds a connection from a preset or an HTTPS URL and
+returns the server's sign-in URL. The browser comes back to ``GET
+/mcp/connections/callback``, which trades the code for tokens on the server,
+matched by the state of the pending sign-in, and then sends the browser back
+to the web app or to the Mac app (SKY-1232). The Mac redirect never carries a
+code or a token. A run payload names the connection in ``env_connectors``,
+and the broker on the parent adds the token to each tool call, so the token
+never reaches the box.
+
+Every route except the callback accepts the web session and the Mac desktop
+token with the ``connectors`` scope.
 """
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Annotated
+import json
+from typing import Annotated, Literal
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
+from ...billing.mcp_broker import McpToolsBroker
 from ...billing.mcp_oauth_client import (
+    CLIENT_MAC,
+    CLIENT_WEB,
+    DEFAULT_TOOL_APPROVAL,
+    STATUS_CONNECTED,
+    STATUS_FAILED,
+    ConnectionView,
     McpOAuthError,
+    access_token,
+    callback_client,
     disconnect,
     finish_connection,
+    get_connection,
     list_connections,
+    set_enabled,
+    set_tool_approval,
     start_connection,
 )
 from ...billing.mcp_server_presets import PRESETS
 from ...config import settings
 from ..auth import AuthenticatedUser, get_authenticated_user
+from ..desktop_auth import resolve_desktop_session_principal
 from ..errors import DomainError
+from ..token_hashing import DESKTOP_TOKEN_PREFIX
+
+_MAC_CALLBACK_URL = "skynet://connectors/callback"
+# These failures mean the user must sign in again before the server answers.
+_NEEDS_AUTH_CODES = frozenset(
+    {"mcp_connection.not_connected", "mcp_connection.reauth_required", "mcp_connection.vault_key_changed"}
+)
+
+ClientApp = Literal["web", "mac"]
+ToolApproval = Literal["auto", "prompt", "approve"]
+ToolName = Annotated[str, StringConstraints(min_length=1, max_length=128)]
 
 
-# One remote MCP server the picker offers.
-class McpServerPresetResponse(BaseModel):
+# One preset of the directory, marked when the caller has it connected.
+class McpDirectoryEntryResponse(BaseModel):
     name: str
     title: str
     url: str
+    connected: bool
 
 
-# The picker's list of remote MCP servers.
-class McpServerPresetListResponse(BaseModel):
-    presets: list[McpServerPresetResponse]
+# The presets a user can connect with one click.
+class McpDirectoryResponse(BaseModel):
+    presets: list[McpDirectoryEntryResponse]
 
 
-# One finished connection, without tokens.
+# One connection, without tokens.
 class McpConnectionResponse(BaseModel):
+    id: str
     name: str
+    title: str
     server_url: str
     status: str
-    connected_at: datetime
+    enabled: bool
+    last_error: str | None
+    tool_approvals: dict[str, str]
 
 
 # The caller's connections, by name.
@@ -58,34 +90,75 @@ class McpConnectionListResponse(BaseModel):
     connections: list[McpConnectionResponse]
 
 
-# Start a sign-in with a preset, or with a name and any MCP server URL.
-class McpConnectionStartRequest(BaseModel):
+# Add a connection from a preset, or from a name and an HTTPS MCP server URL.
+class McpConnectionCreateRequest(BaseModel):
     preset: str | None = Field(default=None, max_length=40)
     name: str | None = Field(default=None, max_length=40)
     url: str | None = Field(default=None, max_length=2048)
+    title: str | None = Field(default=None, max_length=200)
+    client: ClientApp = CLIENT_WEB
 
 
-# Where the browser goes to sign in.
+# Start a new sign-in for a connection.
+class McpConnectionReconnectRequest(BaseModel):
+    client: ClientApp = CLIENT_WEB
+
+
+# The connection and the URL where the browser signs in.
 class McpConnectionStartResponse(BaseModel):
+    connection: McpConnectionResponse
     authorize_url: str
 
 
-# The state and code that the callback passed to the web app.
-class McpConnectionFinishRequest(BaseModel):
-    state: str = Field(max_length=200)
-    code: str = Field(max_length=2048)
+# Turn a connection on or off, or set the approval mode of some tools.
+class McpConnectionUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    # A cap, so one request cannot start an unbounded number of row writes.
+    tool_approvals: dict[ToolName, ToolApproval] | None = Field(default=None, max_length=500)
 
 
-# The connector name of the finished connection.
-class McpConnectionFinishResponse(BaseModel):
+# One tool of the server, with how a run may call it.
+class McpToolResponse(BaseModel):
     name: str
+    description: str | None = None
+    approval: str
+
+
+# The tools that the server lists.
+class McpToolListResponse(BaseModel):
+    tools: list[McpToolResponse]
+
+
+def get_connectors_user(request: Request, authorization: str | None = Header(default=None)) -> AuthenticatedUser:
+    """Accept the web session, or a Mac desktop token with the ``connectors`` scope.
+
+    Args:
+        request: Incoming request.
+        authorization: HTTP Authorization header.
+
+    Returns:
+        The caller. A desktop caller is never an admin.
+
+    Raises:
+        DomainError: 401 for a missing or invalid credential, or for a desktop
+            token without the ``connectors`` scope.
+    """
+    token = authorization.removeprefix("Bearer ").strip() if authorization else ""
+    if not (authorization or "").startswith("Bearer ") or not token.startswith(DESKTOP_TOKEN_PREFIX):
+        return get_authenticated_user(request, authorization)
+    principal = resolve_desktop_session_principal(request, token, "connectors")
+    request.state.auth_channel = "desktop"
+    return AuthenticatedUser(username=principal.username, role="user", groups=(), desktop=True)
+
+
+UserDep = Annotated[AuthenticatedUser, Depends(get_connectors_user)]
 
 
 def _http_error(error: McpOAuthError) -> DomainError:
     """Turn a sign-in failure into its HTTP answer.
 
     A ``DomainError`` puts ``code`` and ``params`` at the top of the error
-    envelope, where the web app reads them to show the localized message.
+    envelope, where the clients read them to show the localized message.
 
     Args:
         error: The failure with its i18n key and params.
@@ -96,24 +169,108 @@ def _http_error(error: McpOAuthError) -> DomainError:
     return DomainError(error.code, status=error.status, params=error.params)
 
 
-def _app_redirect(fragment: dict[str, str] | None = None, **params: str) -> RedirectResponse:
-    """Send the browser back to the connectors settings of the web app.
+def _response(view: ConnectionView) -> McpConnectionResponse:
+    """Describe one connection for the clients.
 
     Args:
-        fragment: Values for the URL fragment, which the browser does not send
-            to any server or put in a ``Referer`` header.
-        **params: Result values for the query.
+        view: The token-free connection.
 
     Returns:
-        A 303 redirect into the frontend.
+        The response item.
     """
-    query = urlencode({"settings": "connectors", **params})
-    tail = f"#{urlencode(fragment)}" if fragment else ""
-    return RedirectResponse(f"{settings.app_public_url.rstrip('/')}/?{query}{tail}", status_code=303)
+    return McpConnectionResponse(
+        id=view.id,
+        name=view.name,
+        title=view.title,
+        server_url=view.server_url,
+        status=view.status,
+        enabled=view.enabled,
+        last_error=view.last_error,
+        tool_approvals=view.tool_approvals,
+    )
+
+
+def _owned(user: AuthenticatedUser, connection_id: str) -> ConnectionView:
+    """Return the caller's connection, or answer 404.
+
+    Args:
+        user: The caller.
+        connection_id: Connection id from the path.
+
+    Returns:
+        The connection.
+
+    Raises:
+        DomainError: 404 ``not_found`` when it does not exist or belongs to another user.
+    """
+    view = get_connection(user.username, connection_id)
+    if view is None:
+        raise DomainError("mcp_connection.not_found", status=404)
+    return view
+
+
+def _start(
+    user: AuthenticatedUser,
+    request: Request,
+    name: str,
+    url: str,
+    *,
+    preset: str | None,
+    title: str | None,
+    client: str,
+) -> McpConnectionStartResponse:
+    """Start a sign-in and return the connection with its sign-in URL.
+
+    Args:
+        user: The caller.
+        request: Incoming request, for the callback URL.
+        name: Connector name.
+        url: MCP server URL.
+        preset: Preset name, or ``None`` for a URL the user typed.
+        title: Name the clients show, or ``None`` for the default.
+        client: ``web`` or ``mac``.
+
+    Returns:
+        The connection and the authorization URL.
+
+    Raises:
+        DomainError: The sign-in failure, with its key and status.
+    """
+    redirect_uri = str(request.url_for("mcp_connection_callback"))
+    try:
+        authorize_url = start_connection(
+            user.username, name, url, redirect_uri, preset=preset, title=title, client=client
+        )
+    except McpOAuthError as error:
+        raise _http_error(error) from error
+    view = next((item for item in list_connections(user.username) if item.name == name), None)
+    if view is None:
+        raise DomainError("mcp_connection.not_found", status=404)
+    return McpConnectionStartResponse(connection=_response(view), authorize_url=authorize_url)
+
+
+def _callback_redirect(client: str, status: str, **params: str) -> RedirectResponse:
+    """Send the browser back to the app that started the sign-in.
+
+    Only fixed targets and safe values go into the URL: never a code, a
+    token or the server's own error text.
+
+    Args:
+        client: ``web`` or ``mac``.
+        status: ``connected`` or ``failed``.
+        **params: ``connection`` with the id, or ``error`` with an i18n key.
+
+    Returns:
+        A 303 redirect to the web app's connectors settings or to the Mac app.
+    """
+    if client == CLIENT_MAC:
+        return RedirectResponse(f"{_MAC_CALLBACK_URL}?{urlencode({'status': status, **params})}", status_code=303)
+    query = urlencode({"settings": "connectors", "mcp": status, **params})
+    return RedirectResponse(f"{settings.app_public_url.rstrip('/')}/?{query}", status_code=303)
 
 
 def create_mcp_connections_router() -> APIRouter:
-    """Build the MCP server connection routes.
+    """Build the connectors API routes.
 
     Returns:
         A router under ``/mcp/connections``.
@@ -121,74 +278,65 @@ def create_mcp_connections_router() -> APIRouter:
     router = APIRouter()
 
     @router.get(
-        "/mcp/connections/presets",
-        response_model=McpServerPresetListResponse,
-        summary="List the remote MCP servers in the picker",
-    )
-    def list_mcp_presets(
-        user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
-    ) -> McpServerPresetListResponse:
-        """Return the remote MCP servers a user can connect with one click.
-
-        Args:
-            user: Authenticated caller.
-
-        Returns:
-            The presets.
-        """
-        return McpServerPresetListResponse(
-            presets=[McpServerPresetResponse(name=p.name, title=p.title, url=p.url) for p in PRESETS.values()]
-        )
-
-    @router.get(
         "/mcp/connections",
         response_model=McpConnectionListResponse,
         summary="List the caller's MCP server connections",
     )
-    def list_mcp_connections(
-        user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
-    ) -> McpConnectionListResponse:
+    def list_mcp_connections(user: UserDep) -> McpConnectionListResponse:
         """Return the caller's connections without tokens.
 
         Args:
-            user: Authenticated caller.
+            user: The caller.
 
         Returns:
             The connections.
         """
-        return McpConnectionListResponse(
-            connections=[
-                McpConnectionResponse(
-                    name=view.name, server_url=view.server_url, status=view.status, connected_at=view.connected_at
-                )
-                for view in list_connections(user.username)
+        return McpConnectionListResponse(connections=[_response(view) for view in list_connections(user.username)])
+
+    @router.get(
+        "/mcp/connections/directory",
+        response_model=McpDirectoryResponse,
+        summary="List the MCP server presets, each marked connected or not",
+    )
+    def mcp_directory(user: UserDep) -> McpDirectoryResponse:
+        """Return the presets and whether the caller has each one connected.
+
+        Args:
+            user: The caller.
+
+        Returns:
+            The directory.
+        """
+        connected = {view.preset for view in list_connections(user.username) if view.status == STATUS_CONNECTED}
+        return McpDirectoryResponse(
+            presets=[
+                McpDirectoryEntryResponse(name=p.name, title=p.title, url=p.url, connected=p.name in connected)
+                for p in PRESETS.values()
             ]
         )
 
     @router.post(
-        "/mcp/connections/start",
+        "/mcp/connections",
         response_model=McpConnectionStartResponse,
-        summary="Start the OAuth sign-in to a remote MCP server",
+        summary="Add an MCP server connection and start its OAuth sign-in",
     )
-    def start_mcp_connection(
-        body: McpConnectionStartRequest,
-        request: Request,
-        user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
+    def add_mcp_connection(
+        body: McpConnectionCreateRequest, request: Request, user: UserDep
     ) -> McpConnectionStartResponse:
-        """Discover the server, register Skynet with it and return its sign-in URL.
+        """Add a connection from a preset or an HTTPS URL and return its sign-in URL.
 
         Args:
-            body: A preset, or a name and a server URL.
+            body: A preset, or a name and a server URL, and the client app.
             request: Incoming request, for the callback URL.
-            user: Authenticated caller.
+            user: The caller.
 
         Returns:
-            The authorization URL.
+            The pending connection and the authorization URL.
 
         Raises:
-            DomainError: 422 for an unknown preset or a bad name or URL; 409
-                when the server needs a pre-registered client; 502 when
-                discovery fails.
+            DomainError: 422 for an unknown preset, a bad name or URL, or a URL
+                that resolves to a private or loopback address; 409 when the
+                server needs a pre-registered client; 502 when discovery fails.
         """
         if body.preset is not None:
             preset = PRESETS.get(body.preset)
@@ -199,89 +347,166 @@ def create_mcp_connections_router() -> APIRouter:
             name, url = body.name, body.url
         else:
             raise _http_error(McpOAuthError("mcp_connection.invalid_request", 422))
-        redirect_uri = str(request.url_for("mcp_connection_callback"))
-        try:
-            authorize_url = start_connection(user.username, name, url, redirect_uri)
-        except McpOAuthError as error:
-            raise _http_error(error) from error
-        return McpConnectionStartResponse(authorize_url=authorize_url)
+        return _start(user, request, name, url, preset=body.preset, title=body.title, client=body.client)
+
+    @router.post(
+        "/mcp/connections/{connection_id}/reconnect",
+        response_model=McpConnectionStartResponse,
+        summary="Start a new OAuth sign-in for an MCP server connection",
+    )
+    def reconnect_mcp_connection(
+        connection_id: str, body: McpConnectionReconnectRequest, request: Request, user: UserDep
+    ) -> McpConnectionStartResponse:
+        """Return a fresh sign-in URL for one of the caller's connections.
+
+        Args:
+            connection_id: Connection id.
+            body: The client app.
+            request: Incoming request, for the callback URL.
+            user: The caller.
+
+        Returns:
+            The connection and the authorization URL.
+
+        Raises:
+            DomainError: 404 for an unknown connection; the sign-in failures of the add route.
+        """
+        view = _owned(user, connection_id)
+        return _start(
+            user, request, view.name, view.server_url, preset=view.preset, title=view.title, client=body.client
+        )
 
     @router.get("/mcp/connections/callback", name="mcp_connection_callback", include_in_schema=False)
     def mcp_connection_callback(
         code: str | None = None,
         state: str | None = None,
+        iss: str | None = None,
         error: str | None = None,
     ) -> RedirectResponse:
-        """Pass the state and code to the web app, which finishes the sign-in.
+        """Finish the sign-in on the server and send the browser back to its app.
 
-        This route has no session, because auth is a bearer header. So it
-        trades no code itself: the signed-in finish route checks that the
-        caller started the sign-in, which blocks an account-link hijack.
+        The callback has no Skynet session, so the hashed state of the pending
+        sign-in names the connection. The state works once.
 
         Args:
             code: Authorization code.
             state: The state from the start step.
+            iss: The RFC 9207 issuer of the code, when the server sends one.
             error: The server's error code when the user declined.
 
         Returns:
-            A redirect with an error code, or with the state and code in the fragment.
+            A redirect with ``connected`` and the connection id, or with
+            ``failed`` and an error key.
         """
+        client = callback_client(state or "")
         if error or not code or not state:
-            return _app_redirect(mcp_error="mcp_connection.declined")
-        return _app_redirect({"oauth_flow": "mcp", "oauth_state": state, "oauth_code": code})
+            return _callback_redirect(client, STATUS_FAILED, error="mcp_connection.declined")
+        try:
+            connection_id = finish_connection(state, code, iss)
+        except McpOAuthError as failure:
+            return _callback_redirect(client, STATUS_FAILED, error=failure.code)
+        return _callback_redirect(client, STATUS_CONNECTED, connection=connection_id)
 
-    @router.post(
-        "/mcp/connections/finish",
-        response_model=McpConnectionFinishResponse,
-        summary="Finish the OAuth sign-in to a remote MCP server",
+    @router.patch(
+        "/mcp/connections/{connection_id}",
+        response_model=McpConnectionResponse,
+        summary="Turn an MCP server connection on or off, or set tool approvals",
     )
-    def finish_mcp_connection(
-        body: McpConnectionFinishRequest,
-        user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
-    ) -> McpConnectionFinishResponse:
-        """Trade the code for tokens when the caller started this sign-in.
+    def update_mcp_connection(
+        connection_id: str, body: McpConnectionUpdateRequest, user: UserDep
+    ) -> McpConnectionResponse:
+        """Change ``enabled`` and the approval modes of the given tools.
 
         Args:
-            body: The state and code from the callback.
-            user: Authenticated caller.
+            connection_id: Connection id.
+            body: The new state; a field that is not set stays as it is.
+            user: The caller.
 
         Returns:
-            The connector name.
+            The changed connection.
 
         Raises:
-            DomainError: 400 for an unknown, used or old state; 403 when
-                another user started the sign-in; 502 when the exchange fails;
-                503 when the vault is not configured.
+            DomainError: 404 for an unknown connection.
         """
-        try:
-            name = finish_connection(user.username, body.state, body.code)
-        except McpOAuthError as error:
-            raise _http_error(error) from error
-        return McpConnectionFinishResponse(name=name)
+        _owned(user, connection_id)
+        # Each setter answers False when a parallel delete removed the row.
+        found = body.enabled is None or set_enabled(user.username, connection_id, body.enabled)
+        for tool, mode in (body.tool_approvals or {}).items():
+            found = found and set_tool_approval(user.username, connection_id, tool, mode)
+        if not found:
+            raise DomainError("mcp_connection.not_found", status=404)
+        return _response(_owned(user, connection_id))
 
-    @router.delete(
-        "/mcp/connections/{name}",
-        status_code=204,
-        summary="Disconnect a remote MCP server and delete its tokens",
+    @router.get(
+        "/mcp/connections/{connection_id}/tools",
+        response_model=McpToolListResponse,
+        summary="List the tools of an MCP server connection with their approval modes",
     )
-    def delete_mcp_connection(
-        name: str,
-        user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
-    ) -> Response:
-        """Revoke the tokens when the server allows it, then delete them.
+    def list_mcp_tools(connection_id: str, user: UserDep) -> McpToolListResponse:
+        """Ask the server for its tools through the broker, with the caller's token.
 
         Args:
-            name: Connector name.
-            user: Authenticated caller.
+            connection_id: Connection id.
+            user: The caller.
+
+        Returns:
+            The tools and the approval mode of each.
+
+        Raises:
+            DomainError: 404 for an unknown connection; 409 ``needs_auth``
+                when the token is not usable; 409 ``disabled`` for a
+                connection that is off; 502 when the server does not answer.
+        """
+        view = _owned(user, connection_id)
+        try:
+            token = access_token(user.username, view.name)
+        except McpOAuthError as error:
+            if error.code in _NEEDS_AUTH_CODES:
+                raise DomainError("mcp_connection.needs_auth", status=409, params={"name": view.title}) from error
+            raise _http_error(error) from error
+        try:
+            broker = McpToolsBroker(
+                view.server_url,
+                check_admission=lambda: None,
+                allow_private=settings.discover_allow_private,
+                token_source=lambda: token,
+            )
+            answer = broker.dispatch({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        except ValueError as error:
+            raise DomainError("mcp_connection.tools_unavailable", status=502, params={"name": view.title}) from error
+        tools = json.loads(answer.body)["result"]["tools"]
+        return McpToolListResponse(
+            tools=[
+                McpToolResponse(
+                    name=tool["name"],
+                    description=tool.get("description"),
+                    approval=view.tool_approvals.get(tool["name"], DEFAULT_TOOL_APPROVAL),
+                )
+                for tool in tools
+            ]
+        )
+
+    @router.delete(
+        "/mcp/connections/{connection_id}",
+        status_code=204,
+        summary="Disconnect an MCP server and delete the connection",
+    )
+    def delete_mcp_connection(connection_id: str, user: UserDep) -> Response:
+        """Revoke the tokens when the server allows it, then delete the connection.
+
+        Args:
+            connection_id: Connection id.
+            user: The caller.
 
         Returns:
             An empty 204 answer.
 
         Raises:
-            DomainError: 404 when the caller has no such connection.
+            DomainError: 404 for an unknown connection.
         """
-        if not disconnect(user.username, name):
-            raise _http_error(McpOAuthError("mcp_connection.not_connected", 404, name=name))
+        view = _owned(user, connection_id)
+        if not disconnect(user.username, view.name):
+            raise DomainError("mcp_connection.not_found", status=404)
         return Response(status_code=204)
 
     return router
