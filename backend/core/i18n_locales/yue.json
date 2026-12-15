@@ -466,7 +466,7 @@
     "mcp_connection.invalid_preset": "呢個 MCP 伺服器唔喺清單入面。",
     "mcp_connection.invalid_request": "請提供預設，或者名稱同 MCP 伺服器網址。",
     "mcp_connection.invalid_tool_approval": "請提供 1 至 128 個字元嘅工具名稱，同有效嘅批准模式。",
-    "mcp_connection.disabled": "連接 {name} 已經關閉。請喺連接器入面開啟。",
+    "mcp_connection.disabled": "連線 {name} 已經關閉。請喺連接器入面開啟。",
     "artifacts.not_found": "呢個成品唔存在，或者唔係你嘅。",
     "artifacts.content_too_large": "成品內容超過 1 MB 上限。",
     "artifacts.text_unstorable": "文字入面有一個儲存唔到嘅字元。",

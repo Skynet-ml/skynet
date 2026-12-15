@@ -349,7 +349,6 @@ def test_sign_in_uses_pkce_resource_and_dynamic_registration(oauth_server: OAuth
     assert exchange["resource"] == f"{oauth_server.base}/mcp"
     assert exchange["code_verifier"]
     row = _stored(connections)
-    assert row is not None
     assert row.status == client.STATUS_CONNECTED
     assert row.pending_state_hash is None
     assert row.pending_encrypted is None
@@ -443,7 +442,6 @@ def test_authorize_url_carries_resource_and_the_state_stays_hashed(
     assert query["code_challenge_method"] == "S256"
     assert query["redirect_uri"] == REDIRECT_URI
     row = _stored(connections)
-    assert row is not None
     assert row.pending_state_hash not in (None, query["state"])
     pending = row.pending_encrypted or ""
     callback = parse_qs(urlsplit(httpx.get(authorize_url, trust_env=False).headers["location"]).query)
@@ -642,7 +640,6 @@ def test_another_user_cannot_finish_a_sign_in(oauth_server: OAuthServerState, co
     assert (hijack.value.code, hijack.value.status) == ("mcp_connection.wrong_account", 403)
     assert oauth_server.token_forms == []
     row = _stored(connections)
-    assert row is not None
     assert (row.credentials_encrypted, row.pending_state_hash) == (None, None)
     with pytest.raises(client.McpOAuthError) as reused:
         client.finish_connection("alice", callback["state"][0], callback["code"][0])
@@ -830,7 +827,6 @@ def test_a_configured_pre_registered_client_comes_first(
     [exchange] = oauth_server.token_forms
     assert (exchange["client_id"], exchange["client_secret"]) == ("pre-client", secret)
     row = _stored(connections)
-    assert row is not None
     assert (row.client_registration, row.preset, row.title) == ("preregistered", "tracker", "Tracker")
     assert secret not in _decrypted(row)
     oauth_server.expires_in = 30
@@ -888,7 +884,6 @@ def test_dynamic_registration_is_the_last_choice(oauth_server: OAuthServerState,
 
     assert len(oauth_server.clients) == 1
     row = _stored(connections)
-    assert row is not None
     assert (row.client_registration, row.preset, row.title, row.enabled, row.tool_approvals) == (
         "dcr",
         None,
@@ -996,6 +991,28 @@ def test_a_legacy_reauth_status_reads_as_needs_auth(oauth_server: OAuthServerSta
     assert token.value.code == "mcp_connection.reauth_required"
     assert [view.status for view in client.list_connections("alice")] == [client.STATUS_NEEDS_AUTH]
     assert oauth_server.token_forms[1:] == []
+
+
+def test_an_empty_title_from_an_old_pod_falls_back_to_the_name(
+    oauth_server: OAuthServerState, connections: Any
+) -> None:
+    """Show the name for a row and a pending sign-in that an old pod wrote with no title."""
+    state, code = _callback(oauth_server)
+    with Session(connections) as session:
+        row = session.query(McpServerConnectionModel).filter_by(name="tracker").one()
+        pending = client._decrypt(row.pending_encrypted or "")
+        del pending["title"]
+        row.pending_encrypted = client._encrypt(pending)
+        row.title = ""
+        session.commit()
+
+    assert client.finish_connection("alice", state, code) == "tracker"
+    assert _stored(connections).title == "tracker"
+
+    with Session(connections) as session:
+        session.query(McpServerConnectionModel).filter_by(name="tracker").one().title = ""
+        session.commit()
+    assert [view.title for view in client.list_connections("alice")] == ["tracker"]
 
 
 def test_set_enabled_turns_a_connection_off_and_on(oauth_server: OAuthServerState, connections: Any) -> None:

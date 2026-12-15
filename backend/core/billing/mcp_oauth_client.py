@@ -776,7 +776,7 @@ def finish_connection(username: str, state: str, code: str, iss: str | None = No
         # A sign-in that started before SKY-1231 has no registration in its pending payload.
         row.client_registration = credentials.get("client_registration", REGISTRATION_DCR)
         row.preset = credentials.get("preset")
-        row.title = credentials.get("title") or row.title
+        row.title = credentials.get("title") or row.title or row.name
         row.created_at = now
         row.updated_at = now
         session.commit()
@@ -860,9 +860,10 @@ def access_token(username: str, name: str) -> str:
 
     Raises:
         McpOAuthError: ``not_connected`` for a missing connection, ``disabled``
-            when the user turned the connection off, ``reauth_required`` when the server refuses the refresh (the row
-            becomes ``needs_auth``), or ``exchange_failed`` when the refresh
-            fails another way (the row becomes ``failed`` with ``last_error``).
+            when the user turned the connection off, ``reauth_required`` when
+            the server refuses the refresh (the row becomes ``needs_auth``), or
+            ``exchange_failed`` when the refresh fails another way (the row
+            becomes ``failed`` with ``last_error``).
     """
     with Session(_db()) as session:
         row = (
@@ -965,7 +966,7 @@ def list_connections(username: str) -> list[ConnectionView]:
                 status=_status(row),
                 connected_at=row.created_at,
                 id=row.id,
-                title=row.title,
+                title=row.title or row.name,
                 preset=row.preset,
                 enabled=row.enabled,
                 tool_approvals=dict(row.tool_approvals or {}),
