@@ -284,13 +284,13 @@ def _callback_redirect(client: str, status: str, **params: str) -> RedirectRespo
 
 
 def _token_refused(error: BaseException) -> bool:
-    """Tell whether the MCP server refused the bearer token, from the broker's error chain.
+    """Tell whether the MCP server refused the bearer token.
 
-    The broker classifies a 401 or 403 as :class:`McpEndpointAuthError`. The
-    hosted proxy reads the same error, so both routes treat one answer the
-    same way: a refusal without ``insufficient_scope`` means the grant is gone,
-    for example revoked at the provider before expiry. A wider-scope refusal
-    keeps the row connected.
+    The broker raises :class:`McpEndpointAuthError` itself for a 401 or 403,
+    so the error arrives unwrapped. The hosted proxy reads the same error, so
+    both routes treat one answer the same way: a refusal without
+    ``insufficient_scope`` means the grant is gone, for example revoked at the
+    provider before expiry. A wider-scope refusal keeps the row connected.
 
     Args:
         error: The error the broker raised.
@@ -298,19 +298,7 @@ def _token_refused(error: BaseException) -> bool:
     Returns:
         ``True`` when the server refused the token.
     """
-    pending: list[BaseException] = [error]
-    seen: set[int] = set()
-    while pending:
-        current = pending.pop()
-        if id(current) in seen:
-            continue
-        seen.add(id(current))
-        if isinstance(current, McpEndpointAuthError) and not current.insufficient_scope:
-            return True
-        if isinstance(current, BaseExceptionGroup):
-            pending.extend(current.exceptions)
-        pending.extend(item for item in (current.__cause__, current.__context__) if item is not None)
-    return False
+    return isinstance(error, McpEndpointAuthError) and not error.insufficient_scope
 
 
 def create_mcp_connections_router() -> APIRouter:

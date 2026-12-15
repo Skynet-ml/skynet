@@ -231,6 +231,10 @@ def _require_https(url: str) -> None:
 async def _send(method: str, url: str, address: str, **kwargs: Any) -> httpx.Response:
     """Send one request to the pinned address and read at most the body cap.
 
+    The request asks for an unencoded body and refuses any other, so the cap
+    counts the bytes on the wire: a decoder would expand a small compressed
+    body past the cap inside one chunk.
+
     Args:
         method: HTTP method.
         url: Target URL.
@@ -238,23 +242,27 @@ async def _send(method: str, url: str, address: str, **kwargs: Any) -> httpx.Res
         **kwargs: Extra ``httpx`` request arguments.
 
     Returns:
-        The response with its decoded body read into memory.
+        The response with its raw body read into memory.
 
     Raises:
-        ValueError: When the body is larger than the cap.
+        ValueError: When the body is encoded or larger than the cap.
     """
+    headers = httpx.Headers(kwargs.pop("headers", None))
+    headers["Accept-Encoding"] = "identity"
     async with (
         httpx.AsyncClient(
             transport=_PinnedTransport(url, address), follow_redirects=False, trust_env=False, timeout=_TIMEOUT
         ) as client,
-        client.stream(method, url, **kwargs) as response,
+        client.stream(method, url, headers=headers, **kwargs) as response,
     ):
+        if response.headers.get("content-encoding", "").strip().lower() not in ("", "identity"):
+            raise ValueError("The OAuth response has a content encoding.")
         body = bytearray()
-        async for chunk in response.aiter_bytes():
+        async for chunk in response.aiter_raw():
             body.extend(chunk)
             if len(body) > _MAX_RESPONSE_BYTES:
                 raise ValueError("The OAuth response is too large.")
-    # The body is already decoded, so the copy must not decode it again.
+    # The body is already de-chunked, so the copy must not read the framing headers again.
     headers = response.headers.copy()
     for name in ("content-encoding", "content-length", "transfer-encoding"):
         headers.pop(name, None)

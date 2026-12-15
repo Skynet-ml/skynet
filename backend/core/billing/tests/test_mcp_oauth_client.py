@@ -10,6 +10,7 @@ hides a wrong header or URL.
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import json
 import logging
@@ -1135,6 +1136,52 @@ def test_a_too_large_token_answer_is_refused(
 
     assert refused.value.code == "mcp_connection.exchange_failed"
     assert _stored(connections).status == client.STATUS_FAILED
+
+
+def _encoded_answer(
+    monkeypatch: pytest.MonkeyPatch, encoding: str, body: bytes
+) -> tuple[pytest.ExceptionInfo[client.McpOAuthError], list[httpx.Request]]:
+    """Fetch through a stub server that answers with an encoded body.
+
+    Args:
+        monkeypatch: Replaces the pinned transport and address lookup.
+        encoding: The ``Content-Encoding`` header of the answer.
+        body: The encoded body bytes on the wire.
+
+    Returns:
+        The refusal and the requests the stub server saw.
+    """
+    seen: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        """Record the request and answer with the encoded body."""
+        seen.append(request)
+        return httpx.Response(200, headers={"Content-Encoding": encoding}, content=body)
+
+    monkeypatch.setattr(settings, "discover_allow_private", True)
+    monkeypatch.setattr(client, "_pinned_address", lambda *_args, **_kwargs: "127.0.0.1")
+    monkeypatch.setattr(client, "_PinnedTransport", lambda *_args: httpx.MockTransport(answer))
+    with pytest.raises(client.McpOAuthError) as refused:
+        client._fetch("POST", "https://auth.example/token", code="mcp_connection.exchange_failed", label="token")
+    return refused, seen
+
+
+def test_a_gzip_answer_that_expands_past_the_cap_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse a gzip body that is small on the wire but expands past the cap, and ask for no encoding."""
+    bomb = gzip.compress(b"0" * (client._MAX_RESPONSE_BYTES * 4))
+    assert len(bomb) < client._MAX_RESPONSE_BYTES
+
+    refused, seen = _encoded_answer(monkeypatch, "gzip", bomb)
+
+    assert (refused.value.code, refused.value.status) == ("mcp_connection.exchange_failed", 502)
+    assert [request.headers["accept-encoding"] for request in seen] == ["identity"]
+
+
+def test_a_chained_gzip_answer_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse a body with a chained ``gzip, gzip`` encoding."""
+    refused, _ = _encoded_answer(monkeypatch, "gzip, gzip", gzip.compress(gzip.compress(b"{}")))
+
+    assert (refused.value.code, refused.value.status) == ("mcp_connection.exchange_failed", 502)
 
 
 def test_a_bad_token_body_on_refresh_sets_failed(
