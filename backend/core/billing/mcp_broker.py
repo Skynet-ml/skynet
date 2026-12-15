@@ -192,6 +192,7 @@ class McpToolsBroker:
         headers: Mapping[str, str] | None = None,
         meter: Callable[[str, Mapping[str, Any], ToolCall], dict[str, Any]] | None = None,
         token_source: Callable[[], str] | None = None,
+        deadline_seconds: float | None = None,
     ) -> None:
         """Retain endpoint credentials and resolve a permitted destination outside the guest.
 
@@ -201,8 +202,7 @@ class McpToolsBroker:
             auth_header: Optional endpoint credential never passed to authored code.
             tool_filter: Selected tool names, or None for the endpoint's exposed roster.
             allow_private: Deployment's existing private-discovery policy.
-            timeout_seconds: Per-read timeout, and the total deadline for one upstream
-                session (connect, initialize and the request), without tool-call retries.
+            timeout_seconds: Per-request timeout without tool-call retries.
             authorize_tool: Optional blocking approval gate for a live chat call.
             headers: Optional parent-held credential headers, such as a provider API key header.
             meter: Optional hook that pays for one tool call; it gets the tool name, the
@@ -211,6 +211,10 @@ class McpToolsBroker:
             token_source: Optional parent-side source of a current OAuth access token. The
                 broker asks it before each request, so a refreshed token takes effect at
                 once, and adds it as a bearer header that the guest never sees.
+            deadline_seconds: Optional total deadline for one upstream session
+                (connect, initialize and the request), and the MCP read timeout.
+                ``None`` keeps no total deadline, so a long run tool call that
+                streams progress still completes.
         """
         self.url = url
         self.address = _pinned_address(url, allow_private)
@@ -225,6 +229,7 @@ class McpToolsBroker:
         self.tool_filter = tuple(tool_filter) if tool_filter else None
         self.check_admission = check_admission
         self.timeout_seconds = timeout_seconds
+        self.deadline_seconds = deadline_seconds
         self.authorize_tool = authorize_tool
         self._tool_names: set[str] | None = None
         self._roster_lock = threading.Lock()
@@ -277,7 +282,7 @@ class McpToolsBroker:
             The redacted protocol result.
 
         Raises:
-            TimeoutError: When the whole session passes ``timeout_seconds``.
+            TimeoutError: When the whole session passes ``deadline_seconds``.
         """
         headers, redactions = credentials or (self.headers, self._redactions)
         self.check_admission()
@@ -285,14 +290,21 @@ class McpToolsBroker:
             headers=headers, timeout=httpx.Timeout(self.timeout_seconds, read=self.timeout_seconds)
         )
         # The httpx timeout is per read, so a server that drips bytes could hold
-        # the caller's thread without end; the total deadline stops it (SKY-1233).
-        # The SDK's own close-time DELETE would run outside that deadline, so the
-        # broker sends it itself, under its own short cap, and only after a success.
+        # the caller's thread without end; the optional total deadline stops it
+        # (SKY-1233). With a deadline, the SDK's own close-time DELETE would run
+        # outside it, so the broker sends it itself, under its own short cap,
+        # and only after a success.
+        deadline = self.deadline_seconds
+        read_timeout = timedelta(seconds=deadline) if deadline is not None else None
         async with client:
             async with (
-                asyncio.timeout(self.timeout_seconds),
-                streamable_http_client(self.url, http_client=client, terminate_on_close=False) as (read, write, sid),
-                ClientSession(read, write, read_timeout_seconds=timedelta(seconds=self.timeout_seconds)) as session,
+                asyncio.timeout(deadline),
+                streamable_http_client(self.url, http_client=client, terminate_on_close=deadline is None) as (
+                    read,
+                    write,
+                    sid,
+                ),
+                ClientSession(read, write, read_timeout_seconds=read_timeout) as session,
             ):
                 initialized = await session.initialize()
                 self.check_admission()
@@ -302,7 +314,7 @@ class McpToolsBroker:
                     if call is not None:
                         call.sent = True
                     result = await session.call_tool(params["name"], arguments=dict(params.get("arguments") or {}))
-                session_id = sid()
+                session_id = sid() if deadline is not None else None
             await self._end_session(client, session_id, str(initialized.protocolVersion))
         return redact_secret_value(
             result.model_dump(mode="json", by_alias=True, exclude_none=True),

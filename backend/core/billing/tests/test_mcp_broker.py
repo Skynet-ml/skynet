@@ -309,8 +309,15 @@ def test_default_timeout_is_the_shared_limit(remote: list[httpx.Request]) -> Non
     assert broker.timeout_seconds == mcp_broker.DEFAULT_TIMEOUT_SECONDS == 30
 
 
-def test_a_slow_session_stops_at_the_total_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Stop a session whose steps each fit the read timeout but together pass the deadline."""
+@pytest.mark.parametrize("deadline", [None, 0.5])
+def test_a_slow_session_stops_only_at_an_opted_in_deadline(
+    monkeypatch: pytest.MonkeyPatch, deadline: float | None
+) -> None:
+    """Finish a slow multi-step session without a deadline, and stop it with one.
+
+    A run tool call through the model gateway sets no deadline, so it can
+    stream progress for longer; the hosted proxy sets one.
+    """
 
     async def slow(request: httpx.Request) -> httpx.Response:
         """Answer each step a little under the deadline, so only their sum passes it."""
@@ -333,8 +340,13 @@ def test_a_slow_session_stops_at_the_total_deadline(monkeypatch: pytest.MonkeyPa
         lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 443))],
     )
     monkeypatch.setattr(mcp_broker.httpx, "AsyncHTTPTransport", lambda **_kwargs: httpx.MockTransport(slow))
-    broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None, timeout_seconds=0.5)
+    broker = mcp_broker.McpToolsBroker(
+        "https://tools.example/mcp", check_admission=lambda: None, timeout_seconds=0.5, deadline_seconds=deadline
+    )
 
+    if deadline is None:
+        assert json.loads(broker.dispatch(_rpc("tools/list")).body)["result"] == {"tools": []}
+        return
     with pytest.raises(ValueError, match="could not complete the tool request") as raised:
         broker.dispatch(_rpc("tools/list"))
 
@@ -388,7 +400,7 @@ def _session_server(monkeypatch: pytest.MonkeyPatch, stall: set[str]) -> list[st
 def test_a_stalled_session_sends_no_delete_after_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     """Return at the deadline when tools/list stalls, with no slow session DELETE after it."""
     seen = _session_server(monkeypatch, {"tools/list"})
-    broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None, timeout_seconds=0.5)
+    broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None, deadline_seconds=0.5)
 
     started = time.monotonic()
     with pytest.raises(ValueError, match="could not complete the tool request"):
@@ -402,7 +414,7 @@ def test_a_finished_session_ends_with_a_capped_delete(monkeypatch: pytest.Monkey
     """End the server's session after a success, and stop waiting for a slow DELETE answer."""
     seen = _session_server(monkeypatch, set())
     monkeypatch.setattr(mcp_broker, "_END_SESSION_SECONDS", 0.2)
-    broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None, timeout_seconds=5)
+    broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None, deadline_seconds=5)
 
     started = time.monotonic()
     listing = json.loads(broker.dispatch(_rpc("tools/list")).body)

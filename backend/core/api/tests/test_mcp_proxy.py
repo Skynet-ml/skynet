@@ -324,20 +324,20 @@ def test_the_body_cap_and_timeout_match_the_broker(
     """Refuse a body above the broker's cap with 413, and leave the broker's timeout as it is."""
     connection_id = _connect(api, oauth_server)
     assert mcp_proxy.MAX_REQUEST_BYTES == mcp_broker.MAX_REQUEST_BYTES
-    timeouts: list[float] = []
+    timeouts: list[tuple[float, float | None]] = []
     original = mcp_broker.McpToolsBroker.__init__
 
     def spy(self: mcp_broker.McpToolsBroker, *args: Any, **kwargs: Any) -> None:
         """Record the timeout of each broker that the proxy builds."""
         original(self, *args, **kwargs)
-        timeouts.append(self.timeout_seconds)
+        timeouts.append((self.timeout_seconds, self.deadline_seconds))
 
     monkeypatch.setattr(mcp_broker.McpToolsBroker, "__init__", spy)
     _call(api, connection_id, _rpc("tools/list"))
     monkeypatch.setattr(mcp_proxy, "MAX_REQUEST_BYTES", 64)
     large = api.post(f"/v1/mcp/{connection_id}", json=_rpc("tools/list", {"pad": "x" * 64}))
 
-    assert timeouts == [mcp_broker.DEFAULT_TIMEOUT_SECONDS]
+    assert timeouts == [(mcp_broker.DEFAULT_TIMEOUT_SECONDS, mcp_broker.DEFAULT_TIMEOUT_SECONDS)]
     assert large.status_code == 413
     assert large.json()["error"]["code"] == -32600
     assert oauth_server.mcp_methods.count("tools/list") == 1
@@ -393,7 +393,7 @@ def test_calls_run_on_the_proxy_limiter_with_a_per_user_cap(
     oauth_server: OAuthServerState,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Run each call on the proxy's own thread limiter, and answer 429 above the per-user cap."""
+    """Run calls on the proxy limiter; answer 429 above the per-user cap before any body read."""
     connection_id = _connect(api, oauth_server)
     limiters: list[Any] = []
     original = mcp_proxy.anyio.to_thread.run_sync
@@ -413,12 +413,36 @@ def test_calls_run_on_the_proxy_limiter_with_a_per_user_cap(
             limiters.append(limiter)
         return await original(*args, limiter=limiter, **kwargs)
 
+    reads: list[int] = []
+    read_body = mcp_proxy._read_body
+
+    async def counted(request: Any) -> bytes | None:
+        """Count the body reads.
+
+        Args:
+            request: Incoming request.
+
+        Returns:
+            The body, or ``None`` above the cap.
+        """
+        reads.append(1)
+        return await read_body(request)
+
     monkeypatch.setattr(mcp_proxy.anyio.to_thread, "run_sync", spy)
+    monkeypatch.setattr(mcp_proxy, "_read_body", counted)
+    monkeypatch.setattr(mcp_proxy, "PER_USER_CALLS", 1)
+    _call(api, connection_id, _rpc("tools/list"))
+    monkeypatch.setattr(mcp_proxy, "MAX_REQUEST_BYTES", 64)
+    large = api.post(f"/v1/mcp/{connection_id}", json=_rpc("tools/list", {"pad": "x" * 64}))
+    monkeypatch.setattr(mcp_proxy, "MAX_REQUEST_BYTES", mcp_broker.MAX_REQUEST_BYTES)
+    # A cap of 1 lets this call through only when the 413 above freed its slot.
     _call(api, connection_id, _rpc("tools/list"))
     monkeypatch.setattr(mcp_proxy, "PER_USER_CALLS", 0)
     busy = api.post(f"/v1/mcp/{connection_id}", json=_rpc("tools/list"))
 
-    assert [limiter.total_tokens for limiter in limiters] == [mcp_proxy.PROXY_THREADS]
+    assert [limiter.total_tokens for limiter in limiters] == [mcp_proxy.PROXY_THREADS] * 2
+    assert large.status_code == 413
     assert busy.status_code == 429
     assert busy.json()["error"]["code"] == -32004
-    assert oauth_server.mcp_methods.count("tools/list") == 1
+    assert len(reads) == 3
+    assert oauth_server.mcp_methods.count("tools/list") == 2

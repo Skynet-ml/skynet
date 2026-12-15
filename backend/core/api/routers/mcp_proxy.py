@@ -39,6 +39,7 @@ from fastapi.responses import JSONResponse
 
 from ...billing.mcp_broker import (
     ALLOWED_METHODS,
+    DEFAULT_TIMEOUT_SECONDS,
     MAX_REQUEST_BYTES,
     EndpointResolutionError,
     McpEndpointAuthError,
@@ -237,6 +238,7 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
             check_admission=lambda: None,
             allow_private=settings.discover_allow_private,
             token_source=lambda: token,
+            deadline_seconds=DEFAULT_TIMEOUT_SECONDS,
         )
         answer = broker.dispatch(message)
     except McpEndpointAuthError as error:
@@ -286,15 +288,17 @@ def create_mcp_proxy_router() -> APIRouter:
             DomainError: 401 for a missing or invalid credential, or a desktop
                 token without ``connectors``; 404 for an unknown or foreign connection.
         """
-        raw = await _read_body(request)
-        if raw is None:
-            error = _error(_INVALID_REQUEST, "The MCP request exceeds the supported size.")
-            return JSONResponse({"jsonrpc": "2.0", "id": None, "error": error}, status_code=413)
+        # The cap comes before the body read, so one user cannot make the server
+        # read many large bodies at the same time.
         if active[user.username] >= PER_USER_CALLS:
             error = _error(_BUSY, "Too many MCP requests are in progress. Try again soon.")
             return JSONResponse({"jsonrpc": "2.0", "id": None, "error": error}, status_code=429)
         active[user.username] += 1
         try:
+            raw = await _read_body(request)
+            if raw is None:
+                error = _error(_INVALID_REQUEST, "The MCP request exceeds the supported size.")
+                return JSONResponse({"jsonrpc": "2.0", "id": None, "error": error}, status_code=413)
             return await anyio.to_thread.run_sync(_serve, user, connection_id, raw, limiter=limiter)
         finally:
             active[user.username] -= 1
