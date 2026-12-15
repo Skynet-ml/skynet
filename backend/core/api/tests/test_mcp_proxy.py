@@ -358,23 +358,110 @@ def test_a_tool_outside_the_server_roster_gets_the_broker_refusal(
     assert "tools/call" not in oauth_server.mcp_methods
 
 
-def test_the_token_goes_to_the_server_that_issued_it(
+def _move_column(engine: Any, connection_id: str, url: str) -> None:
+    """Point the row's URL column at another server, as a sign-in to a new URL does.
+
+    Args:
+        engine: The test database engine.
+        connection_id: Connection to change.
+        url: The new server URL.
+    """
+    with Session(engine) as session:
+        session.query(McpServerConnectionModel).filter_by(id=connection_id).one().server_url = url
+        session.commit()
+
+
+_CHANGED = {"code": -32603, "message": "The connection changed. Send the request again."}
+
+
+def test_a_token_from_another_server_is_not_forwarded(
     api: TestClient,
     oauth_server: OAuthServerState,  # noqa: F811
     connections: Any,  # noqa: F811
 ) -> None:
-    """Take the broker URL from the same read as the token, not from the row's URL column."""
+    """Refuse the call when the policy row and the token name different servers, and send nothing."""
     connection_id = _connect(api, oauth_server)
-    # The column now names another server, as during a sign-in to a new URL;
-    # the stored token still belongs to the test server.
-    with Session(connections) as session:
-        session.query(McpServerConnectionModel).filter_by(id=connection_id).one().server_url = "https://a.example/mcp"
-        session.commit()
+    _move_column(connections, connection_id, "https://a.example/mcp")
 
     answer = _call(api, connection_id, _rpc("tools/list"))
 
-    assert [tool["name"] for tool in answer["result"]["tools"]] == ["add", "whoami"]
-    assert "tools/list" in oauth_server.mcp_methods
+    assert answer["error"] == _CHANGED
+    assert "tools/list" not in oauth_server.mcp_methods
+
+
+@pytest.mark.parametrize("change", ["token_url", "row"])
+def test_a_tool_call_refuses_a_server_change_between_the_reads(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    connections: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    """Refuse an ``auto`` tool call when the server changes after the policy read, and send nothing."""
+    connection_id = _connect(api, oauth_server)
+    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "auto"}})
+    original = mcp_proxy.access_token_and_url
+
+    def moved(username: str, name: str) -> tuple[str, str]:
+        """Change the server after the policy read, then read the token.
+
+        Args:
+            username: The caller.
+            name: The connection name.
+
+        Returns:
+            The token and the URL of the server that issued it.
+        """
+        if change == "row":
+            _move_column(connections, connection_id, "https://b.example/mcp")
+            return original(username, name)
+        token, _ = original(username, name)
+        return token, "https://b.example/mcp"
+
+    monkeypatch.setattr(mcp_proxy, "access_token_and_url", moved)
+
+    answer = _call(api, connection_id, _rpc("tools/call", {"name": "add", "arguments": {"a": 1, "b": 1}}))
+
+    assert answer["error"] == _CHANGED
+    assert "tools/list" not in oauth_server.mcp_methods
+    assert "tools/call" not in oauth_server.mcp_methods
+
+
+def test_an_approval_change_between_the_reads_applies(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    connections: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refuse a tool call when the user sets the tool to ``approve`` after the first policy read."""
+    connection_id = _connect(api, oauth_server)
+    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "auto"}})
+    original = mcp_proxy.access_token_and_url
+
+    def edited(username: str, name: str) -> tuple[str, str]:
+        """Set the tool to ``approve``, then read the token.
+
+        Args:
+            username: The caller.
+            name: The connection name.
+
+        Returns:
+            The token and the URL of the server that issued it.
+        """
+        with Session(connections) as session:
+            session.query(McpServerConnectionModel).filter_by(id=connection_id).one().tool_approvals = {
+                "add": "approve"
+            }
+            session.commit()
+        return original(username, name)
+
+    monkeypatch.setattr(mcp_proxy, "access_token_and_url", edited)
+
+    answer = _call(api, connection_id, _rpc("tools/call", {"name": "add", "arguments": {"a": 1, "b": 1}}))
+
+    assert answer["error"]["code"] == -32002
+    assert answer["error"]["data"] == {"reason": "approval_required", "tool": "add", "approval": "approve"}
+    assert "tools/call" not in oauth_server.mcp_methods
 
 
 def test_calls_run_on_the_proxy_limiter_with_a_per_user_cap(

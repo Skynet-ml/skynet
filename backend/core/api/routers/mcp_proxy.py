@@ -160,6 +160,30 @@ def _disabled(identity: Any, view: ConnectionView) -> Response:
     return _reply(identity, error=_error(_DISABLED, message, {"reason": "disabled"}))
 
 
+def _policy_refusal(identity: Any, view: ConnectionView, method: str, params: dict[str, Any]) -> Response | None:
+    """Apply the connection's policy: a disabled connection, or a tool that is not in ``auto`` mode.
+
+    Args:
+        identity: The request id.
+        view: The connection, as one read saw it.
+        method: The JSON-RPC method.
+        params: The JSON-RPC params.
+
+    Returns:
+        The JSON-RPC error answer, or ``None`` when the policy allows the call.
+    """
+    if not view.enabled:
+        return _disabled(identity, view)
+    if method != "tools/call":
+        return None
+    tool = str(params.get("name") or "")
+    mode = view.tool_approvals.get(tool, DEFAULT_TOOL_APPROVAL)
+    if mode == _AUTO:
+        return None
+    data = {"reason": "approval_required", "tool": tool, "approval": mode}
+    return _reply(identity, error=_error(_APPROVAL_REQUIRED, "This tool needs an approval to run.", data))
+
+
 async def _read_body(request: Request) -> bytes | None:
     """Read the request body, and stop as soon as it passes the broker's cap.
 
@@ -209,14 +233,9 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
         return _reply(identity, error=_error(_METHOD_NOT_FOUND, "Method not found."))
     if not isinstance(params, dict):
         return _reply(identity, error=_error(_INVALID_PARAMS, "The request params must be a JSON object."))
-    if not view.enabled:
-        return _disabled(identity, view)
-    if method == "tools/call":
-        tool = str(params.get("name") or "")
-        mode = view.tool_approvals.get(tool, DEFAULT_TOOL_APPROVAL)
-        if mode != _AUTO:
-            data = {"reason": "approval_required", "tool": tool, "approval": mode}
-            return _reply(identity, error=_error(_APPROVAL_REQUIRED, "This tool needs an approval to run.", data))
+    refusal = _policy_refusal(identity, view, method, params)
+    if refusal is not None:
+        return refusal
     try:
         # One row read gives the token and the server that issued it, so the
         # token never goes to another URL. It also stamps ``last_used_at``.
@@ -228,6 +247,16 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
         if reason is not None:
             return _auth_error(identity, view, reason, error.message)
         return _reply(identity, error=_error(_INTERNAL_ERROR, error.message))
+    # The policy above comes from an earlier read. A sign-in to another URL, or
+    # a disconnect and re-add under the same name, between the two reads would
+    # run the new server's tools under the old policy, so fail closed. A policy
+    # edit in that window must also apply, so check the policy again.
+    current = get_connection(user.username, connection_id)
+    if current is None or token_url != view.server_url or current.server_url != view.server_url:
+        return _reply(identity, error=_error(_INTERNAL_ERROR, "The connection changed. Send the request again."))
+    refusal = _policy_refusal(identity, current, method, params)
+    if refusal is not None:
+        return refusal
     try:
         broker = McpToolsBroker(
             token_url,
