@@ -214,6 +214,14 @@ def test_a_github_only_clone_refuses_a_nested_submodule_on_another_host(tmp_path
         ("../../other/lib", "other/lib"),
         ("./lib", None),
         ("../../../lib", None),
+        ("../../../evil.com/y", None),
+        ("../../../evil.com/y.git", None),
+        ("../../../../evil.com/y", None),
+        ("../../evil.com", None),
+        ("./../lib.git", "acme/lib"),
+        ("../other/../lib", None),
+        ("../../other/./lib", None),
+        ("../lib/extra", None),
         ("https://gitlab.com/acme/lib.git", None),
         ("https://github.com.example.com/acme/lib.git", None),
         ("https://github.com@example.com/acme/lib.git", None),
@@ -234,6 +242,39 @@ def test_github_submodule_accepts_only_github_com_repositories(url: str, expecte
         expected: The repository, or ``None`` for a refusal.
     """
     assert github_repo._github_submodule(url, "acme/app") == expected
+
+
+@pytest.mark.parametrize("remote", ["https://github.com/acme/app.git", "git@github.com:acme/app.git"])
+def test_a_relative_submodule_cannot_climb_past_the_host(remote: str) -> None:
+    """Refuse extra ``../`` parts, which git does not stop at the host, for an HTTPS or SSH parent.
+
+    Args:
+        remote: The superproject's clone URL.
+    """
+    parent = github_repo._github_submodule(remote, None)
+
+    assert parent == "acme/app"
+    assert github_repo._github_submodule("../../../evil.com/y", parent) is None
+    assert github_repo._github_submodule("../../other/lib.git", parent) == "other/lib"
+
+
+def test_a_github_only_clone_refuses_a_relative_submodule_that_leaves_github(tmp_path: Path) -> None:
+    """Refuse ``../../../localhost/y``: git would resolve it to ``https://localhost/y``.
+
+    Args:
+        tmp_path: Scratch folder.
+    """
+    library, library_commit = _repository(tmp_path / "library", {"lib.py": "LIB = 1\n"})
+    pinned = _app_with_submodule(tmp_path / "app", "../../../localhost/y", library_commit)
+
+    with pytest.raises(RepoSubmoduleError, match=r"'lib' points at \.\./\.\./\.\./localhost/y"):
+        clone_snapshot(
+            pinned,
+            tmp_path / "work",
+            "https://github.com/acme/app.git",
+            _github_rewrites(tmp_path / "app", library),
+            github_submodules_only=True,
+        )
 
 
 def test_a_relative_submodule_needs_a_github_superproject() -> None:

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import base64
 import os
-import posixpath
 import re
 import shutil
 import subprocess
@@ -423,8 +422,19 @@ def _github_submodule(url: str, parent: str | None) -> str | None:
     if url.startswith(("./", "../")):
         if parent is None:
             return None
-        # git resolves a relative URL against the parent's URL as if it were a folder.
-        path = posixpath.normpath(posixpath.join("/", parent, url)).lstrip("/")
+        # git resolves a relative URL against the parent's URL as if it were a folder, and
+        # does not stop at the host: a third ``../`` removes the host. So only 1 or 2 leading
+        # ``../`` keep the URL on github.com.
+        parts = url.split("/")
+        while parts[0] == ".":
+            parts.pop(0)
+        climb = 0
+        while parts and parts[0] == "..":
+            parts.pop(0)
+            climb += 1
+        if climb not in {1, 2}:
+            return None
+        path = "/".join([*parent.split("/")[: 2 - climb], *parts])
     else:
         prefix = next((prefix for prefix in _GITHUB_SUBMODULE_PREFIXES if url.startswith(prefix)), None)
         if prefix is None:
