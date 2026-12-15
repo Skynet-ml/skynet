@@ -263,3 +263,45 @@ def test_connector_tokens_reach_only_tool_paths() -> None:
         model_forwarder(
             {"_skynet_connector_routes": {"maps": {"url": "https://mapstools.googleapis.com/v1", "token": "t"}}}
         )
+
+
+@pytest.mark.parametrize(
+    ("status", "challenge", "insufficient_scope"),
+    [
+        (401, 'Bearer error="invalid_token"', False),
+        (401, 'Bearer error="insufficient_scope", scope="write"', True),
+        (403, 'Bearer error="insufficient_scope", scope="write"', True),
+    ],
+)
+def test_endpoint_refusal_raises_a_typed_auth_error(
+    monkeypatch: pytest.MonkeyPatch, status: int, challenge: str, insufficient_scope: bool
+) -> None:
+    """Tell a refused token from a grant that needs more scopes, with a token-free message."""
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        """Refuse every request, and echo the credential into the body."""
+        body = {"error": request.headers["authorization"]}
+        return httpx.Response(status, headers={"WWW-Authenticate": challenge}, json=body)
+
+    monkeypatch.setattr(
+        mcp_broker.socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 443))],
+    )
+    monkeypatch.setattr(mcp_broker.httpx, "AsyncHTTPTransport", lambda **_kwargs: httpx.MockTransport(refuse))
+    broker = mcp_broker.McpToolsBroker(
+        "https://tools.example/mcp", check_admission=lambda: None, token_source=lambda: "parent-only-secret"
+    )
+
+    with pytest.raises(mcp_broker.McpEndpointAuthError) as raised:
+        broker.dispatch(_rpc("tools/list"))
+
+    assert raised.value.insufficient_scope is insufficient_scope
+    assert "parent-only-secret" not in str(raised.value)
+
+
+def test_default_timeout_is_the_shared_limit(remote: list[httpx.Request]) -> None:
+    """Give every broker the shared default timeout, which the hosted proxy relies on."""
+    broker = mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None)
+
+    assert broker.timeout_seconds == mcp_broker.DEFAULT_TIMEOUT_SECONDS == 30

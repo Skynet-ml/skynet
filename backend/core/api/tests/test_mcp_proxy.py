@@ -1,0 +1,356 @@
+"""Drive the hosted MCP proxy against the local OAuth MCP server (SKY-1233)."""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+from fastapi.testclient import TestClient
+
+from core.billing import mcp_broker
+from core.billing.mcp_oauth_client import configure_mcp_connections, get_connection
+from core.billing.tests.test_mcp_oauth_client import (  # noqa: F401
+    OAuthServerState,
+    connections,
+    oauth_server,
+)
+from core.config import settings
+
+from ..auth import AuthenticatedUser
+from ..errors import DomainError
+from ..routers import mcp_proxy
+from ..routers.mcp_connections import create_mcp_connections_router, get_connectors_user
+from .conftest import TEST_USER
+from .test_desktop_link import _bearer, _code, _link, harness  # noqa: F401
+from .test_mcp_connections import _add, _connect
+
+APP_URL = "https://app.example"
+UNKNOWN_ID = "00000000-0000-0000-0000-000000000000"
+
+
+def _app(user: AuthenticatedUser | None = None) -> FastAPI:
+    """Mount the connectors API and the proxy for one user with the app's coded error envelope.
+
+    Args:
+        user: The caller, or ``None`` for the default test user.
+
+    Returns:
+        The app.
+    """
+    app = FastAPI()
+    app.include_router(create_mcp_connections_router())
+    app.include_router(mcp_proxy.create_mcp_proxy_router())
+    app.dependency_overrides[get_connectors_user] = lambda: user or TEST_USER
+
+    @app.exception_handler(DomainError)
+    async def _domain_error(_request: Any, exc: DomainError) -> JSONResponse:
+        """Answer with ``code`` at the top level, as the app envelope does.
+
+        Args:
+            _request: The request.
+            exc: The coded error.
+
+        Returns:
+            The error answer.
+        """
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail, "code": exc.code})
+
+    return app
+
+
+@pytest.fixture
+def api(connections: Any, monkeypatch: pytest.MonkeyPatch) -> TestClient:  # noqa: F811
+    """Mount the routes for the test user on the bound connection store.
+
+    Returns:
+        The client.
+    """
+    monkeypatch.setattr(settings, "app_public_url", APP_URL)
+    return TestClient(_app(), follow_redirects=False)
+
+
+def _rpc(method: str, params: dict[str, Any] | None = None, identity: int | None = 1) -> dict[str, Any]:
+    """Build one MCP JSON-RPC message.
+
+    Args:
+        method: The MCP method.
+        params: The params, if any.
+        identity: The request id, or ``None`` for a notification.
+
+    Returns:
+        The message.
+    """
+    message: dict[str, Any] = {"jsonrpc": "2.0", "method": method, "params": params or {}}
+    if identity is not None:
+        message["id"] = identity
+    return message
+
+
+def _last_used(connection_id: str) -> datetime | None:
+    """Read ``last_used_at`` of one of the test user's connections.
+
+    Args:
+        connection_id: Connection id.
+
+    Returns:
+        The time of the last token use, or ``None``.
+    """
+    view = get_connection(TEST_USER.username, connection_id)
+    assert view is not None
+    return view.last_used_at
+
+
+def _call(api: TestClient, connection_id: str, message: dict[str, Any]) -> dict[str, Any]:
+    """Post one message to the proxy and read the JSON-RPC answer.
+
+    Args:
+        api: The client.
+        connection_id: Connection id.
+        message: The JSON-RPC message.
+
+    Returns:
+        The answer body.
+    """
+    answer = api.post(f"/v1/mcp/{connection_id}", json=message)
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+def _auth_data(reason: str, connection_id: str) -> dict[str, str]:
+    """Return the expected ``data`` of an auth failure.
+
+    Args:
+        reason: The Codex reason name.
+        connection_id: Connection id.
+
+    Returns:
+        The data object.
+    """
+    return {"reason": reason, "reconnect_url": f"{APP_URL}/?settings=connectors&connection={connection_id}"}
+
+
+def test_initialize_list_and_call_reach_the_server(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """Answer initialize, hide no tool in tools/list, run an ``auto`` tool, and stamp ``last_used_at``."""
+    connection_id = _connect(api, oauth_server)
+    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "auto"}})
+
+    initialized = _call(api, connection_id, _rpc("initialize", {"protocolVersion": "2025-06-18"}))
+    notified = api.post(f"/v1/mcp/{connection_id}", json=_rpc("notifications/initialized", identity=None))
+    listed = _call(api, connection_id, _rpc("tools/list", identity=2))
+    before = _last_used(connection_id)
+    called = _call(api, connection_id, _rpc("tools/call", {"name": "add", "arguments": {"a": 2, "b": 3}}, 3))
+    after = _last_used(connection_id)
+
+    assert initialized["id"] == 1
+    assert initialized["result"]["capabilities"] == {"tools": {}}
+    assert (notified.status_code, notified.content) == (202, b"")
+    assert [tool["name"] for tool in listed["result"]["tools"]] == ["add", "whoami"]
+    assert called == {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "result": {"content": [{"type": "text", "text": "5"}], "isError": False},
+    }
+    assert oauth_server.mcp_methods.count("tools/call") == 1
+    assert before is not None
+    assert after is not None
+    assert after > before
+
+
+def test_the_provider_token_is_redacted_everywhere(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Keep the provider token out of a tool result that echoes it, out of error bodies and out of logs."""
+    caplog.set_level(logging.DEBUG)
+    connection_id = _connect(api, oauth_server)
+    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"whoami": "auto"}})
+
+    echoed = api.post(f"/v1/mcp/{connection_id}", json=_rpc("tools/call", {"name": "whoami", "arguments": {}}))
+    tokens = set(oauth_server.access)
+    oauth_server.access.clear()
+    refused = api.post(f"/v1/mcp/{connection_id}", json=_rpc("tools/list"))
+
+    assert "[REDACTED]" in echoed.text
+    assert refused.json()["error"]["data"]["reason"] == "reauthentication_required"
+    assert tokens
+    for token in tokens:
+        assert token not in echoed.text
+        assert token not in refused.text
+        assert token not in caplog.text
+
+
+def test_a_disabled_connection_answers_an_error(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """Answer a JSON-RPC error for a connection that is off, and send nothing to the server."""
+    connection_id = _connect(api, oauth_server)
+    api.patch(f"/mcp/connections/{connection_id}", json={"enabled": False})
+
+    answer = _call(api, connection_id, _rpc("tools/list"))
+
+    assert answer["error"]["code"] == -32003
+    assert answer["error"]["data"] == {"reason": "disabled"}
+    assert oauth_server.mcp_methods == []
+
+
+def test_an_unknown_or_foreign_connection_is_not_found(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """Answer 404 for an id that does not exist and for the test user's id when bob calls."""
+    connection_id = _connect(api, oauth_server)
+    bob = TestClient(_app(AuthenticatedUser(username="bob", role="user", groups=())))
+
+    for client, target in ((api, UNKNOWN_ID), (bob, connection_id)):
+        answer = client.post(f"/v1/mcp/{target}", json=_rpc("tools/list"))
+        assert (answer.status_code, answer.json()["code"]) == (404, "mcp_connection.not_found")
+    assert oauth_server.mcp_methods == []
+
+
+def test_a_desktop_token_needs_the_connectors_scope(harness: Any) -> None:  # noqa: F811
+    """Answer 401 to a Mac token without ``connectors``, and reach the route with it."""
+    client, engine, _ = harness
+    client.app.include_router(mcp_proxy.create_mcp_proxy_router())
+    configure_mcp_connections(engine)
+    try:
+        without = _link(client, scope="identity sync")
+        scoped = _link(client, scope="identity connectors")
+        client.app.dependency_overrides.clear()
+
+        refused = client.post(
+            f"/v1/mcp/{UNKNOWN_ID}", json=_rpc("tools/list"), headers=_bearer(without["access_token"])
+        )
+        allowed = client.post(f"/v1/mcp/{UNKNOWN_ID}", json=_rpc("tools/list"), headers=_bearer(scoped["access_token"]))
+    finally:
+        configure_mcp_connections(None)
+
+    assert (refused.status_code, _code(refused)) == (401, "auth.desktop_token_not_allowed")
+    assert (allowed.status_code, _code(allowed)) == (404, "mcp_connection.not_found")
+
+
+def test_a_pending_connection_needs_a_link(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """Answer ``missing_link`` before the sign-in finishes."""
+    pending_id = _add(api, oauth_server)["connection"]["id"]
+
+    answer = _call(api, pending_id, _rpc("tools/list"))
+
+    assert answer["error"]["code"] == -32001
+    assert answer["error"]["data"] == _auth_data("missing_link", pending_id)
+
+
+def test_a_refused_refresh_needs_reauthentication(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """Answer ``reauthentication_required`` when the server refuses the refresh token."""
+    oauth_server.expires_in = 30
+    oauth_server.refresh_status = 400
+    connection_id = _connect(api, oauth_server)
+
+    answer = _call(api, connection_id, _rpc("tools/list"))
+
+    assert answer["error"]["data"] == _auth_data("reauthentication_required", connection_id)
+    assert oauth_server.mcp_methods == []
+
+
+def test_a_rejected_token_needs_reauthentication(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """Answer ``reauthentication_required`` when the server answers 401 to the stored token."""
+    connection_id = _connect(api, oauth_server)
+    oauth_server.access.clear()
+
+    answer = _call(api, connection_id, _rpc("tools/list"))
+
+    assert answer["error"]["code"] == -32001
+    assert answer["error"]["data"] == _auth_data("reauthentication_required", connection_id)
+
+
+def test_a_narrow_grant_needs_an_oauth_upgrade(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Answer ``oauth_upgrade_required`` when the server asks for more scopes."""
+    connection_id = _connect(api, oauth_server)
+
+    def narrow(self: mcp_broker.McpToolsBroker, body: Any) -> Any:
+        """Refuse like a 403 ``insufficient_scope`` answer, as the broker test shows."""
+        raise mcp_broker.McpEndpointAuthError(insufficient_scope=True)
+
+    monkeypatch.setattr(mcp_broker.McpToolsBroker, "dispatch", narrow)
+
+    answer = _call(api, connection_id, _rpc("tools/list"))
+
+    assert answer["error"]["data"] == _auth_data("oauth_upgrade_required", connection_id)
+
+
+@pytest.mark.parametrize("approvals", [{"add": "approve"}, {"add": "prompt"}, {}])
+def test_a_tool_without_auto_approval_is_refused(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    approvals: dict[str, str],
+) -> None:
+    """Answer ``approval_required`` for ``approve``, ``prompt`` and the default mode, with no server call."""
+    connection_id = _connect(api, oauth_server)
+    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": approvals})
+
+    answer = _call(api, connection_id, _rpc("tools/call", {"name": "add", "arguments": {"a": 1, "b": 1}}))
+
+    assert answer["error"]["code"] == -32002
+    assert answer["error"]["data"] == {
+        "reason": "approval_required",
+        "tool": "add",
+        "approval": approvals.get("add", "prompt"),
+    }
+    assert "tools/call" not in oauth_server.mcp_methods
+
+
+def test_other_methods_and_bad_bodies_get_json_rpc_errors(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """Answer ``method not found`` outside the four methods, and parse and request errors for bad bodies."""
+    connection_id = _connect(api, oauth_server)
+
+    unknown = _call(api, connection_id, _rpc("resources/read", {"uri": "file:///etc/passwd"}))
+    unparsed = api.post(f"/v1/mcp/{connection_id}", content=b"{not json", headers={"content-type": "application/json"})
+    batch = api.post(f"/v1/mcp/{connection_id}", json=[_rpc("tools/list")])
+
+    assert unknown == {"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "Method not found."}}
+    assert unparsed.json()["error"]["code"] == -32700
+    assert batch.json()["error"]["code"] == -32600
+    assert oauth_server.mcp_methods == []
+
+
+def test_the_body_cap_and_timeout_match_the_broker(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refuse a body above the broker's cap with 413, and leave the broker's timeout as it is."""
+    connection_id = _connect(api, oauth_server)
+    assert mcp_proxy.MAX_REQUEST_BYTES == mcp_broker.MAX_REQUEST_BYTES
+    timeouts: list[float] = []
+    original = mcp_broker.McpToolsBroker.__init__
+
+    def spy(self: mcp_broker.McpToolsBroker, *args: Any, **kwargs: Any) -> None:
+        """Record the timeout of each broker that the proxy builds."""
+        original(self, *args, **kwargs)
+        timeouts.append(self.timeout_seconds)
+
+    monkeypatch.setattr(mcp_broker.McpToolsBroker, "__init__", spy)
+    _call(api, connection_id, _rpc("tools/list"))
+    monkeypatch.setattr(mcp_proxy, "MAX_REQUEST_BYTES", 64)
+    large = api.post(f"/v1/mcp/{connection_id}", json=_rpc("tools/list", {"pad": "x" * 64}))
+
+    assert timeouts == [mcp_broker.DEFAULT_TIMEOUT_SECONDS]
+    assert large.status_code == 413
+    assert large.json()["error"]["code"] == -32600
+    assert oauth_server.mcp_methods.count("tools/list") == 1
+
+
+def test_a_tool_outside_the_server_roster_gets_the_broker_refusal(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+) -> None:
+    """Answer the broker's fixed refusal for an ``auto`` tool that the server does not list."""
+    connection_id = _connect(api, oauth_server)
+    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"drop_tables": "auto"}})
+
+    answer = _call(api, connection_id, _rpc("tools/call", {"name": "drop_tables", "arguments": {}}))
+
+    assert answer["error"] == {"code": -32603, "message": "The requested MCP tool is outside the selected roster."}
+    assert "tools/call" not in oauth_server.mcp_methods

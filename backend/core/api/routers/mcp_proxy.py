@@ -1,0 +1,275 @@
+"""The hosted MCP proxy: ``POST /v1/mcp/{connection_id}`` for one of the caller's connections (SKY-1233).
+
+A client, such as a run on the Mac, sends MCP JSON-RPC here with only its
+Skynet credential: the web session, an API key, or a Mac desktop token with
+the ``connectors`` scope. The route forwards the call through
+:class:`McpToolsBroker` to the connection's server with the stored token, so
+the provider token never leaves the server. The broker keeps its rules: DNS
+pinning, the four allowed methods, credential redaction and its timeout. The
+route applies the same body cap as the model gateway.
+
+The connection's policy applies here. A disabled connection answers an error.
+``tools/list`` hides no tool. ``tools/call`` runs only a tool in ``auto`` mode:
+``approve`` and ``prompt`` answer ``approval_required``, because no caller of
+this route can show a prompt and no recorded approval reaches it yet.
+
+When the token is not usable, the JSON-RPC error carries ``data.reason``
+(``missing_link``, ``oauth_upgrade_required`` or ``reauthentication_required``)
+and ``data.reconnect_url``, the web connectors page for the connection.
+
+``guest_model_proxy.MCP_PATH`` is also ``/v1/mcp/``, but that path lives on the
+in-sandbox guest proxy, not on this API.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any
+from urllib.parse import urlencode
+
+from fastapi import APIRouter, Request, Response
+from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
+
+from ...billing.mcp_broker import (
+    ALLOWED_METHODS,
+    MAX_REQUEST_BYTES,
+    EndpointResolutionError,
+    McpEndpointAuthError,
+    McpToolsBroker,
+)
+from ...billing.mcp_oauth_client import (
+    DEFAULT_TOOL_APPROVAL,
+    ConnectionView,
+    McpOAuthError,
+    access_token,
+    get_connection,
+)
+from ...config import settings
+from ...i18n_en import t_en
+from ..auth import AuthenticatedUser
+from ..errors import DomainError
+from .mcp_connections import UserDep
+
+logger = logging.getLogger(__name__)
+
+_PARSE_ERROR = -32700
+_INVALID_REQUEST = -32600
+_METHOD_NOT_FOUND = -32601
+_INVALID_PARAMS = -32602
+_INTERNAL_ERROR = -32603
+# Server-defined JSON-RPC codes, in the -32000 to -32099 range.
+_AUTH_REQUIRED = -32001
+_APPROVAL_REQUIRED = -32002
+_DISABLED = -32003
+
+MISSING_LINK = "missing_link"
+OAUTH_UPGRADE_REQUIRED = "oauth_upgrade_required"
+REAUTHENTICATION_REQUIRED = "reauthentication_required"
+_AUTH_REASONS = {
+    "mcp_connection.not_connected": MISSING_LINK,
+    "mcp_connection.reauth_required": REAUTHENTICATION_REQUIRED,
+    "mcp_connection.vault_key_changed": REAUTHENTICATION_REQUIRED,
+}
+_AUTO = "auto"
+
+
+def _reply(identity: Any, result: dict[str, Any] | None = None, *, error: dict[str, Any] | None = None) -> Response:
+    """Wrap one JSON-RPC result or error in an HTTP 200 answer.
+
+    Args:
+        identity: The request id, or ``None`` when the request had none.
+        result: The result, for a success.
+        error: The JSON-RPC error object, for a failure.
+
+    Returns:
+        The JSON answer.
+    """
+    payload: dict[str, Any] = {"jsonrpc": "2.0", "id": identity}
+    payload.update({"error": error} if error is not None else {"result": result})
+    return JSONResponse(payload)
+
+
+def _error(code: int, message: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Build a JSON-RPC error object.
+
+    Args:
+        code: The JSON-RPC error code.
+        message: A token-free English message.
+        data: Optional machine-readable details.
+
+    Returns:
+        The error object.
+    """
+    return {"code": code, "message": message, **({"data": data} if data is not None else {})}
+
+
+def reconnect_url(view: ConnectionView) -> str:
+    """Return the web connectors page for one connection.
+
+    Args:
+        view: The connection.
+
+    Returns:
+        The absolute URL on the web app.
+    """
+    query = urlencode({"settings": "connectors", "connection": view.id})
+    return f"{settings.app_public_url.rstrip('/')}/?{query}"
+
+
+def _auth_error(identity: Any, view: ConnectionView, reason: str, message: str) -> Response:
+    """Answer an auth failure with its reason and the page where the user signs in again.
+
+    Args:
+        identity: The request id.
+        view: The connection.
+        reason: ``missing_link``, ``oauth_upgrade_required`` or ``reauthentication_required``.
+        message: A token-free English message.
+
+    Returns:
+        The JSON-RPC error answer.
+    """
+    data = {"reason": reason, "reconnect_url": reconnect_url(view)}
+    return _reply(identity, error=_error(_AUTH_REQUIRED, message, data))
+
+
+def _disabled(identity: Any, view: ConnectionView) -> Response:
+    """Answer a call to a connection that the user turned off.
+
+    Args:
+        identity: The request id.
+        view: The connection.
+
+    Returns:
+        The JSON-RPC error answer.
+    """
+    message = t_en("mcp_connection.disabled", name=view.title)
+    return _reply(identity, error=_error(_DISABLED, message, {"reason": "disabled"}))
+
+
+async def _read_body(request: Request) -> bytes | None:
+    """Read the request body, and stop as soon as it passes the broker's cap.
+
+    Args:
+        request: Incoming request.
+
+    Returns:
+        The body, or ``None`` when it is larger than ``MAX_REQUEST_BYTES``.
+    """
+    declared = request.headers.get("content-length")
+    if declared is not None and (not declared.isdigit() or int(declared) > MAX_REQUEST_BYTES):
+        return None
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > MAX_REQUEST_BYTES:
+            return None
+    return bytes(body)
+
+
+def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
+    """Check one JSON-RPC request against the connection's policy and forward it.
+
+    Args:
+        user: The caller.
+        connection_id: Connection id from the path.
+        raw: The request body.
+
+    Returns:
+        The JSON-RPC answer, or an empty 202 for a notification.
+
+    Raises:
+        DomainError: 404 ``mcp_connection.not_found`` for an unknown connection
+            or one that belongs to another user.
+    """
+    view = get_connection(user.username, connection_id)
+    if view is None:
+        raise DomainError("mcp_connection.not_found", status=404)
+    try:
+        message = json.loads(raw)
+    except ValueError:
+        return _reply(None, error=_error(_PARSE_ERROR, "The request body is not valid JSON."))
+    if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
+        return _reply(None, error=_error(_INVALID_REQUEST, "The request is not one MCP JSON-RPC request."))
+    identity, method, params = message.get("id"), message["method"], message.get("params") or {}
+    if method not in ALLOWED_METHODS:
+        return _reply(identity, error=_error(_METHOD_NOT_FOUND, "Method not found."))
+    if not isinstance(params, dict):
+        return _reply(identity, error=_error(_INVALID_PARAMS, "The request params must be a JSON object."))
+    if not view.enabled:
+        return _disabled(identity, view)
+    if method == "tools/call":
+        tool = str(params.get("name") or "")
+        mode = view.tool_approvals.get(tool, DEFAULT_TOOL_APPROVAL)
+        if mode != _AUTO:
+            data = {"reason": "approval_required", "tool": tool, "approval": mode}
+            return _reply(identity, error=_error(_APPROVAL_REQUIRED, "This tool needs an approval to run.", data))
+    try:
+        # It also stamps ``last_used_at``; the proxy has no other write to the row.
+        token = access_token(user.username, view.name)
+    except McpOAuthError as error:
+        if error.code == "mcp_connection.disabled":
+            return _disabled(identity, view)
+        reason = _AUTH_REASONS.get(error.code)
+        if reason is not None:
+            return _auth_error(identity, view, reason, error.message)
+        return _reply(identity, error=_error(_INTERNAL_ERROR, error.message))
+    try:
+        broker = McpToolsBroker(
+            view.server_url,
+            check_admission=lambda: None,
+            allow_private=settings.discover_allow_private,
+            token_source=lambda: token,
+        )
+        answer = broker.dispatch(message)
+    except McpEndpointAuthError as error:
+        reason = OAUTH_UPGRADE_REQUIRED if error.insufficient_scope else REAUTHENTICATION_REQUIRED
+        return _auth_error(identity, view, reason, str(error))
+    except ValueError as error:
+        # The broker's own refusals are fixed, token-free sentences. A subclass,
+        # such as a pydantic validation error, can quote the server's answer.
+        known = type(error) in (ValueError, EndpointResolutionError)
+        text = str(error) if known else "The MCP server could not complete the request."
+        logger.warning("The MCP proxy call for connection %s failed: %s", view.id, type(error).__name__)
+        return _reply(identity, error=_error(_INTERNAL_ERROR, text))
+    if answer.status == 202:
+        return Response(status_code=202)
+    return Response(content=answer.body, media_type="application/json")
+
+
+def create_mcp_proxy_router() -> APIRouter:
+    """Build the hosted MCP proxy route.
+
+    Returns:
+        A router with ``POST /v1/mcp/{connection_id}``.
+    """
+    router = APIRouter()
+
+    @router.post(
+        "/v1/mcp/{connection_id}",
+        response_model=None,
+        summary="Forward one MCP JSON-RPC request to a connected MCP server",
+    )
+    async def mcp_proxy(connection_id: str, request: Request, user: UserDep) -> Response:
+        """Forward one MCP request with the stored token, under the connection's policy.
+
+        Args:
+            connection_id: Connection id.
+            request: Incoming request with the JSON-RPC body.
+            user: The caller.
+
+        Returns:
+            The JSON-RPC answer; 413 for a body above the broker's cap.
+
+        Raises:
+            DomainError: 401 for a missing or invalid credential, or a desktop
+                token without ``connectors``; 404 for an unknown or foreign connection.
+        """
+        raw = await _read_body(request)
+        if raw is None:
+            error = _error(_INVALID_REQUEST, "The MCP request exceeds the supported size.")
+            return JSONResponse({"jsonrpc": "2.0", "id": None, "error": error}, status_code=413)
+        return await run_in_threadpool(_serve, user, connection_id, raw)
+
+    return router

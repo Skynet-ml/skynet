@@ -23,10 +23,30 @@ from .runtime import UsagePendingError
 from .signals import BudgetReached
 
 _METADATA_ADDRESSES = frozenset({ipaddress.ip_address("169.254.169.254"), ipaddress.ip_address("fd00:ec2::254")})
+ALLOWED_METHODS = frozenset({"initialize", "notifications/initialized", "tools/list", "tools/call"})
+# The same cap the model gateway puts on one guest MCP request; the hosted
+# proxy (SKY-1233) applies it too, so both entry points accept the same bodies.
+MAX_REQUEST_BYTES = 32 * 1024 * 1024
+DEFAULT_TIMEOUT_SECONDS = 30.0
 
 
 class EndpointResolutionError(ValueError):
     """Identify temporary endpoint DNS resolution failures."""
+
+
+class McpEndpointAuthError(ValueError):
+    """Report that the MCP endpoint refused the stored credential with a 401 or a 403."""
+
+    def __init__(self, insufficient_scope: bool) -> None:
+        """Keep whether the endpoint asks for a wider grant, with a token-free message.
+
+        Args:
+            insufficient_scope: True for a 403 or an ``insufficient_scope``
+                challenge, so the user must grant more scopes; False when the
+                token is no longer valid.
+        """
+        super().__init__("The MCP endpoint refused the stored credential.")
+        self.insufficient_scope = insufficient_scope
 
 
 def _pinned_address(url: str, allow_private: bool, *, label: str = "MCP endpoint") -> str:
@@ -163,7 +183,7 @@ class McpToolsBroker:
         auth_header: str | None = None,
         tool_filter: list[str] | None = None,
         allow_private: bool = False,
-        timeout_seconds: float = 30,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         authorize_tool: Callable[[str, str, dict[str, Any]], bool] | None = None,
         headers: Mapping[str, str] | None = None,
         meter: Callable[[str, Mapping[str, Any], ToolCall], dict[str, Any]] | None = None,
@@ -298,6 +318,10 @@ class McpToolsBroker:
 
         Returns:
             The actual protocol result from the selected endpoint.
+
+        Raises:
+            McpEndpointAuthError: When the endpoint answers 401 or 403, so the
+                caller can ask the user to sign in again.
         """
         # The token lookup runs before the event loop so a refresh or reauth
         # error keeps its own safe message instead of the generic one below.
@@ -315,6 +339,17 @@ class McpToolsBroker:
                     leaves.append(current)
             if all(isinstance(item, BudgetReached | BudgetError | UsagePendingError) for item in leaves):
                 raise leaves[0] from error
+            refusal = next(
+                (
+                    item.response
+                    for item in leaves
+                    if isinstance(item, httpx.HTTPStatusError) and item.response.status_code in (401, 403)
+                ),
+                None,
+            )
+            if refusal is not None:
+                challenge = refusal.headers.get("www-authenticate", "")
+                raise McpEndpointAuthError(refusal.status_code == 403 or "insufficient_scope" in challenge) from error
             raise ValueError("The selected MCP endpoint could not complete the tool request.") from error
 
     def dispatch(self, body: Mapping[str, Any]) -> ModelHTTPResult:
