@@ -138,6 +138,35 @@ def test_declined_tool_call_never_reaches_remote_endpoint(remote: list[httpx.Req
     assert approvals[0][1:] == ("echo", {"value": "blocked"})
 
 
+def test_a_blocked_tool_call_answers_with_the_gate_reason(remote: list[httpx.Request]) -> None:
+    """A gate that blocks a tool for a reason gives the agent that reason, not ``User declined``."""
+
+    def block(call_id: str, tool_name: str, arguments: dict[str, Any]) -> bool:
+        """Block every tool with a reason.
+
+        Args:
+            call_id: The tool call id.
+            tool_name: Tool name.
+            arguments: The tool arguments.
+
+        Returns:
+            Never.
+
+        Raises:
+            McpToolBlockedError: Always.
+        """
+        raise mcp_broker.McpToolBlockedError("Runs cannot get an approval.")
+
+    broker = mcp_broker.McpToolsBroker(
+        "https://tools.example/mcp", check_admission=lambda: None, tool_filter=["echo"], authorize_tool=block
+    )
+    result = json.loads(broker.dispatch(_rpc("tools/call", {"name": "echo", "arguments": {"value": "x"}})).body)
+
+    calls = [json.loads(request.content) for request in remote if request.method == "POST"]
+    assert sum(body["method"] == "tools/call" for body in calls) == 0
+    assert result["result"] == {"content": [{"type": "text", "text": "Runs cannot get an approval."}], "isError": True}
+
+
 @pytest.mark.parametrize("address", ["127.0.0.1", "10.0.0.1", "169.254.169.254", "::1", "fd00:ec2::254"])
 def test_private_destinations_are_denied_by_default(monkeypatch: pytest.MonkeyPatch, address: str) -> None:
     """Reject private destinations before creating any MCP session."""

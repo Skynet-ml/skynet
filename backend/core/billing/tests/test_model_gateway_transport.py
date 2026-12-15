@@ -1148,12 +1148,15 @@ class _FakeConnectorBroker:
             body: MCP ``tools/call`` request.
 
         Returns:
-            ``{"approved": <gate answer>}``.
+            ``{"approved": <gate answer>}``, with the gate's reason when it blocks the tool.
         """
         if self.error is not None:
             raise self.error
-        approved = self.authorize_tool("call-1", body["params"]["name"], {})
-        return ModelHTTPResult(200, "application/json", json.dumps({"approved": approved}).encode())
+        try:
+            answer: dict[str, Any] = {"approved": self.authorize_tool("call-1", body["params"]["name"], {})}
+        except mcp_broker.McpToolBlockedError as error:
+            answer = {"approved": False, "text": str(error)}
+        return ModelHTTPResult(200, "application/json", json.dumps(answer).encode())
 
 
 def _connection(
@@ -1337,10 +1340,16 @@ def test_a_tool_that_needs_an_approval_is_blocked_with_a_run_log_line(
         "linear"
     ]["token"]
 
-    assert _tool_call(gateway, token, "create_issue") == {"approved": False}
-    assert _tool_call(gateway, token, "create_issue") == {"approved": False}
-    assert _tool_call(gateway, token, "delete_issue") == {"approved": False}
+    blocked = [_tool_call(gateway, token, tool) for tool in ("create_issue", "create_issue", "delete_issue")]
     assert _tool_call(gateway, token, "list_issues") == {"approved": True}
+
+    assert [answer["approved"] for answer in blocked] == [False, False, False]
+    # No user saw the call, so the agent must not read "User declined".
+    assert blocked[0]["text"] == (
+        "The tool create_issue of the connector linear needs an approval, and approvals are not available "
+        "for runs. Do not call it again in this run."
+    )
+    assert "delete_issue" in blocked[2]["text"]
 
     assert [(event, fields["tool"], fields["approval"]) for event, _message, fields in notices] == [
         ("connector.approval_required", "create_issue", "approve"),
@@ -1584,12 +1593,15 @@ def test_a_mac_desktop_token_failure_is_a_tool_error_on_the_mailbox_path(
     assert result.stdout.strip() == "422"
 
 
-def _refusing_proxy(monkeypatch: pytest.MonkeyPatch, error: dict[str, Any]) -> None:
-    """Answer each hosted proxy ``tools/call`` with this JSON-RPC error, as ``mcp_proxy`` does.
+def _refusing_proxy(
+    monkeypatch: pytest.MonkeyPatch, error: dict[str, Any] | None = None, *, refusal: httpx.Response | None = None
+) -> None:
+    """Answer each hosted proxy ``tools/call`` with this JSON-RPC error, as ``mcp_proxy`` does, or this HTTP answer.
 
     Args:
         monkeypatch: Pytest fixture used to replace the broker transport.
         error: The JSON-RPC error object.
+        refusal: The HTTP answer to each tool call, such as a 401 to the desktop token.
     """
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -1615,6 +1627,8 @@ def _refusing_proxy(monkeypatch: pytest.MonkeyPatch, error: dict[str, Any]) -> N
             }
         elif method == "tools/list":
             result = {"tools": [{"name": "x", "inputSchema": {"type": "object"}}]}
+        elif refusal is not None:
+            return refusal
         else:
             return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "error": error})
         return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
@@ -1681,6 +1695,35 @@ def test_a_hosted_proxy_refusal_on_the_mac_writes_one_run_log_notice(
             _tool_call(gateway, token, "x")
 
     assert notices == [(event, fields)]
+
+
+@pytest.mark.parametrize("challenge", ['Bearer error="invalid_token"', "", 'Bearer error="insufficient_scope"'])
+def test_a_hosted_proxy_that_refuses_the_desktop_token_writes_one_hosted_link_notice(
+    gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch, challenge: str
+) -> None:
+    """Hosted refuses the Mac's desktop token, as after the link is revoked: one notice, with no token in it.
+
+    Args:
+        gateway: Funded real HTTP gateway fixture.
+        monkeypatch: Pytest fixture.
+        challenge: The proxy's ``WWW-Authenticate`` header.
+    """
+    _mac_account(monkeypatch, lambda engine, username: "desktop-token")
+    _refusing_proxy(monkeypatch, refusal=httpx.Response(401, headers={"WWW-Authenticate": challenge}))
+    notices: list[tuple[str, str, dict[str, Any]]] = []
+    gateway.run_log = lambda event, message, fields: notices.append((event, message, fields))
+    token = gateway.protect_payload({}, managed_key="upstream-secret", account_connectors=True)[CONNECTOR_ROUTES_KEY][
+        "linear"
+    ]["token"]
+
+    for _ in range(2):
+        with pytest.raises(mcp_broker.McpEndpointAuthError):
+            _tool_call(gateway, token, "x")
+
+    assert [(event, fields) for event, _message, fields in notices] == [
+        ("connector.hosted_link_failed", {"connector": "linear", "reason": "hosted_link.refused"})
+    ]
+    assert "desktop-token" not in json.dumps(notices)
 
 
 class _SlowSet(set):

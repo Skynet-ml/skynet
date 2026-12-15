@@ -82,6 +82,14 @@ class McpToolRefusalError(ValueError):
         self.data = dict(data)
 
 
+class McpToolBlockedError(ValueError):
+    """Block one tool call for a reason the agent reads, when no user was asked.
+
+    A tool approval gate raises it; the broker answers the call with the
+    message as a tool error and never calls the endpoint.
+    """
+
+
 def _pinned_address(url: str, allow_private: bool, *, label: str = "MCP endpoint") -> str:
     """Apply endpoint-discovery policy once and pin its permitted destination address.
 
@@ -500,7 +508,11 @@ class McpToolsBroker:
                 raise ValueError("MCP tool arguments must be a JSON object.")
             arguments = dict(params.get("arguments") or {})
             call_id = uuid.uuid4().hex[:12]
-            approved = self.authorize_tool is None or self.authorize_tool(call_id, tool_name, arguments)
+            declined = "User declined"
+            try:
+                approved = self.authorize_tool is None or self.authorize_tool(call_id, tool_name, arguments)
+            except McpToolBlockedError as error:
+                approved, declined = False, str(error)
             if approved:
                 if self.meter is None:
                     result = self._run_request(method, params, expires=expires)
@@ -509,7 +521,7 @@ class McpToolsBroker:
                         tool_name, arguments, ToolCall(lambda call: self._run_request(method, params, call, expires))
                     )
             else:
-                result = {"content": [{"type": "text", "text": "User declined"}], "isError": True}
+                result = {"content": [{"type": "text", "text": declined}], "isError": True}
         return ModelHTTPResult(
             200, "application/json", json.dumps({"jsonrpc": "2.0", "id": identity, "result": result}).encode()
         )

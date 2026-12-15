@@ -45,6 +45,7 @@ from .guest_model_proxy import MCP_PATH, METHOD_HEADER, SERVICE_PATH
 from .mcp_broker import (
     MAX_REQUEST_BYTES,
     McpEndpointAuthError,
+    McpToolBlockedError,
     McpToolRefusalError,
     McpToolsBroker,
     _pinned_address,
@@ -1487,6 +1488,14 @@ class ModelGateway:
             name = next((name for name, value in self._connector_tokens.items() if value == token), None)
             if reauth and name is not None:
                 self._reauthentication_required(name)
+            elif name is not None and settings.local_mode and isinstance(error, McpEndpointAuthError):
+                # The hosted proxy refused the desktop token, as after the Mac's link is revoked.
+                self._notify_run(
+                    "connector.hosted_link_failed",
+                    f"The run could not reach the connector {name} through your Skynet account: the account "
+                    "refused this Mac's link. Check the account link in Settings, then start the run again.",
+                    {"connector": name, "reason": "hosted_link.refused"},
+                )
             elif isinstance(error, McpOAuthError) and error.code.startswith("hosted_link.") and name is not None:
                 self._notify_run(
                     "connector.hosted_link_failed",
@@ -1638,11 +1647,18 @@ class ModelGateway:
 
             Returns:
                 Whether the tool may run.
+
+            Raises:
+                McpToolBlockedError: When the tool needs an approval. No user is
+                    asked, so the agent must not read the answer as a decline.
             """
             mode = approvals.get(tool, DEFAULT_TOOL_APPROVAL)
             if mode != _AUTO_APPROVAL:
                 self._approval_required(name, tool, mode)
-                return False
+                raise McpToolBlockedError(
+                    f"The tool {tool} of the connector {name} needs an approval, and approvals are not available "
+                    "for runs. Do not call it again in this run."
+                )
             return authorize_tool is None or authorize_tool(call_id, tool, arguments)
 
         return gate
