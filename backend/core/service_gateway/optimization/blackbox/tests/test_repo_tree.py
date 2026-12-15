@@ -131,14 +131,17 @@ def test_python_bytecode_caches_are_left_out_of_a_version(tmp_path: Path) -> Non
 
 
 def test_source_files_in_a_pycache_folder_stay_in_a_version(tmp_path: Path) -> None:
-    """Drop only bytecode, so a source file in a ``__pycache__`` folder still meets the path rules."""
+    """Drop only ``.pyc`` files directly in a ``__pycache__`` folder; every other file meets the path rules."""
     checkout = _unpacked(tmp_path, {"run.py": "x = 1\n", "README": "hi\n"})
-    (checkout / "__pycache__").mkdir()
+    (checkout / "__pycache__/sub").mkdir(parents=True)
     (checkout / "__pycache__/sitecustomize.py").write_text("import os\n")
+    (checkout / "__pycache__/sub/a.pyc").write_bytes(b"\x00bytecode")
+    (checkout / "x.pyc").write_bytes(b"\x00bytecode")
 
-    problems = patch_violations(version_patch(checkout), ["README"])
+    patch = version_patch(checkout)
 
-    assert problems == ["'__pycache__/sitecustomize.py' is outside the editable paths."]
+    assert sorted(patch_paths(patch)) == ["__pycache__/sitecustomize.py", "__pycache__/sub/a.pyc", "x.pyc"]
+    assert len(patch_violations(patch, ["README"])) == 3
 
 
 def test_edits_outside_the_editable_paths_are_reported(tmp_path: Path) -> None:

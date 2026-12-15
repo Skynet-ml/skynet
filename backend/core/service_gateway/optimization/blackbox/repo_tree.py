@@ -779,6 +779,25 @@ def unpack_tree(chunks: Iterable[str | Path], destination: Path) -> Path:
     return destination
 
 
+# The git pathspec form of :func:`is_bytecode_cache`; ``*`` does not cross a ``/``.
+_BYTECODE_CACHE_EXCLUDE = ":(exclude,glob)**/__pycache__/*.pyc"
+
+
+def is_bytecode_cache(path: str) -> bool:
+    """Report whether a path is Python bytecode directly in a ``__pycache__`` folder.
+
+    Versions leave such files out (SKY-1251), so the path rules skip them.
+
+    Args:
+        path: Repository-relative path.
+
+    Returns:
+        Whether the path matches ``**/__pycache__/*.pyc``.
+    """
+    parts = path.split("/")
+    return len(parts) >= 2 and parts[-2] == "__pycache__" and parts[-1].endswith(".pyc")
+
+
 def version_patch(checkout: Path) -> str:
     """Return everything changed in a checkout since ``unpack_tree`` as one patch.
 
@@ -797,7 +816,7 @@ def version_patch(checkout: Path) -> str:
     # path rules then refuse the version (SKY-1251). Dropping the bytecode is
     # safe: the scorer never sees it. Allowing it would let a version plant a
     # .pyc that the scorer loads, and source files in __pycache__ still count.
-    _git(["add", "--all", "--", ".", ":(exclude,glob)**/__pycache__/*.pyc"], checkout)
+    _git(["add", "--all", "--", ".", _BYTECODE_CACHE_EXCLUDE], checkout)
     # The agent can set git config in its checkout; other path prefixes would
     # hide which files a version touches, so the scorer would refuse it.
     # A rename entry names no file mode, so a moved link would hide from the

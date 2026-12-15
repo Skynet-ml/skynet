@@ -46,7 +46,7 @@ from .protocol import (
     score_batch,
     step_entry_refusal,
 )
-from .repo_tree import EXPLOITS_DIR, inside, patch_paths, with_git_headers
+from .repo_tree import EXPLOITS_DIR, inside, is_bytecode_cache, patch_paths, with_git_headers
 from .repo_workspace import GIT
 from .upstream import GEPA_SOURCE
 
@@ -499,7 +499,8 @@ class _HarnessProposer:
 
         File ids alone miss a new symlink, a gitlink, an empty folder and a mode-only change, so this compares the
         full ``(mode, object_id)`` entries. A changed entry must be a file at a path that the path rules allow; an
-        entry that the start tree already held and the step left alone stays allowed.
+        entry that the start tree already held and the step left alone stays allowed. Python bytecode in a
+        ``__pycache__`` folder is skipped: running the entry module writes it, and the scored patch leaves it out.
 
         Args:
             parent: The tree the step started from.
@@ -510,7 +511,10 @@ class _HarnessProposer:
             because ``tree_entries`` leaves them out.
         """
         assert self.ctx.tree_entries is not None
-        before, after = self.ctx.tree_entries(parent), self.ctx.tree_entries(new_tree)
+        before, after = (
+            {path: entry for path, entry in self.ctx.tree_entries(tree).items() if not is_bytecode_cache(path)}
+            for tree in (parent, new_tree)
+        )
         changed = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
         refusal = step_entry_refusal(before, after, lambda path: self.path_problem(path) is None)
         if refusal is not None:
