@@ -30,29 +30,64 @@ interface SanitizableEvent {
 // under /chat, /datasets, /artifacts and the API routes (SKY-1243). The
 // backend makes tokens with secrets.token_urlsafe, so a token ends at the
 // first character outside [A-Za-z0-9_-] and quotes or brackets around it
-// stay. A separator is "/" or its percent-encoded form "%2F".
-const SHARE_SEPARATOR = "(?:/|%2F)";
-const SHARE_PATH_PREFIX =
-  `(?:${SHARE_SEPARATOR}api(?:${SHARE_SEPARATOR}v\\d+)?)?` +
-  `(?:${SHARE_SEPARATOR}(?:agent|artifact-library|artifacts|chat|datasets))?`;
-// The share path must start a path: at the start of the text, after a
-// character that cannot be part of a path, or right after a URL host. So an
-// OS path such as /usr/share/zoneinfo/UTC stays as it is.
-const SHARE_PATH_START = "(?<=^|[^\\w./%-]|[A-Za-z][\\w+.-]*://[^/\\s?#]+|%3A%2F%2F[^/%\\s?#]+)";
-const SHARE_TOKEN_PATTERN = new RegExp(
-  `${SHARE_PATH_START}(${SHARE_PATH_PREFIX}${SHARE_SEPARATOR}share${SHARE_SEPARATOR})[A-Za-z0-9_-]+`,
-  "gi",
-);
-// The share page sends a clone to /submit?shareToken=<token>.
-const SHARE_TOKEN_PARAM_PATTERN = /([?&]shareToken=)[A-Za-z0-9_%-]+/gi;
+// stay. A separator is "/", a JSON-escaped "\/", or "%2F" encoded once or
+// twice. This pattern has no nested or open-ended lookbehind, so it runs in
+// linear time; shareTokenStartsPath checks the text before each match.
+const SHARE_PATH_PATTERN = /(?:\\?\/|%(?:25)?2F)share(?:\\?\/|%(?:25)?2F)([A-Za-z0-9_-]+)/gi;
+// The share page sends a clone to /submit?shareToken=<token>; a sign-in
+// redirect can carry that link encoded once or twice.
+const SHARE_TOKEN_PARAM_PATTERN =
+  /((?:[?&]|%(?:25)?(?:3F|26))shareToken(?:=|%(?:25)?3D))[A-Za-z0-9_-]+/gi;
+const SHARE_APP_PREFIX_AT_END =
+  /(?:\/api(?:\/v\d+)?)?(?:\/(?:agent|artifact-library|artifacts|chat|datasets))?$/i;
+// The checks look only this far back, so each match costs a fixed amount.
+const SHARE_LOOKBACK = 96;
+// Longer text is cut before the scrub, so one huge console message cannot
+// stall the page.
+const MAX_SCRUB_LENGTH = 100_000;
 
 /**
- * Replace the token of every share path, plain or percent-encoded, and every
+ * Say whether a share path that follows ``before`` starts a path. It does at
+ * the start of the text, after a character that cannot be in a path, or after
+ * a host (``https://host``, ``host.com`` or ``host:3000``), with an optional
+ * app prefix such as ``/chat`` or ``/api/v1``. So an OS path such as
+ * ``/usr/share/zoneinfo`` or ``src/app/(public)/share`` is not a share link.
+ *
+ * Args:
+ *   before: The text before the match.
+ *
+ * Returns:
+ *   True when the match is a share link.
+ */
+function shareTokenStartsPath(before: string): boolean {
+  const rest = before
+    .slice(-SHARE_LOOKBACK)
+    .replace(/\\\//g, "/")
+    .replace(/%(?:25)?2F/gi, "/")
+    .replace(/%(?:25)?3A/gi, ":")
+    .replace(SHARE_APP_PREFIX_AT_END, "")
+    .replace(/\/+$/, "");
+  if (rest === "" || !/[\w.~%)\\-]$/.test(rest)) return true;
+  const host = /[A-Za-z0-9.-]+(?::\d+)?$/.exec(rest);
+  if (!host) return false;
+  const lead = rest.slice(0, host.index);
+  if (lead.endsWith("//")) return true;
+  const leadIsBoundary = lead === "" || !/[\w.~%)\\/-]$/.test(lead);
+  return leadIsBoundary && /[.:]/.test(host[0]);
+}
+
+/**
+ * Replace the token of every share link, plain or encoded, and every
  * ``shareToken`` query value with ``[token]``.
  */
 function withoutShareToken(value: string): string {
-  return value
-    .replace(SHARE_TOKEN_PATTERN, "$1[token]")
+  const text = value.length > MAX_SCRUB_LENGTH ? value.slice(0, MAX_SCRUB_LENGTH) : value;
+  return text
+    .replace(SHARE_PATH_PATTERN, (match: string, token: string, offset: number) =>
+      shareTokenStartsPath(text.slice(Math.max(0, offset - SHARE_LOOKBACK), offset))
+        ? `${match.slice(0, match.length - token.length)}[token]`
+        : match,
+    )
     .replace(SHARE_TOKEN_PARAM_PATTERN, "$1[token]");
 }
 
@@ -62,26 +97,40 @@ function scrubUrl(value: string): string {
 }
 
 /**
- * Replace share tokens in every string inside ``value``, to a fixed depth.
+ * Return ``value`` with share tokens replaced in every string, to a fixed
+ * depth. It never changes its input: console breadcrumbs hold the caller's
+ * own objects, which can be frozen. It copies only the arrays and plain
+ * objects on the path to a changed string, and it leaves class instances as
+ * they are.
  *
  * Args:
- *   value: A string, an array, or a plain object.
+ *   value: Any value.
  *   depth: The number of levels still to visit.
+ *   ancestors: The objects above this one, to stop on a cycle.
  *
  * Returns:
- *   The value with its strings scrubbed. Objects and arrays change in place.
+ *   The same value when nothing changed, otherwise a scrubbed copy.
  */
-function withoutShareTokensDeep(value: unknown, depth = 6): unknown {
-  if (typeof value === "string") return withoutShareToken(value);
+function withoutShareTokensDeep<V>(value: V, depth = 6, ancestors = new Set<object>()): V {
+  if (typeof value === "string") return withoutShareToken(value) as V;
   if (depth <= 0 || !value || typeof value !== "object") return value;
-  const record = value as Record<string, unknown>;
-  for (const key of Object.keys(record)) {
-    const next = withoutShareTokensDeep(record[key], depth - 1);
-    // Write only a changed string, so a read-only value that holds no token
-    // stays untouched.
-    if (next !== record[key]) record[key] = next;
+  const isArray = Array.isArray(value);
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (!isArray && proto !== Object.prototype && proto !== null) return value;
+  if (ancestors.has(value)) return "[Circular ~]" as V;
+  ancestors.add(value);
+  const source = value as Record<string, unknown>;
+  let copy: Record<string, unknown> | undefined;
+  for (const key of Object.keys(source)) {
+    const next = withoutShareTokensDeep(source[key], depth - 1, ancestors);
+    if (next === source[key]) continue;
+    copy ??= isArray
+      ? ([...(value as unknown[])] as unknown as Record<string, unknown>)
+      : { ...source };
+    copy[key] = next;
   }
-  return value;
+  ancestors.delete(value);
+  return (copy ?? value) as V;
 }
 
 /**
@@ -106,10 +155,9 @@ export function scrubSentryEvent<T extends SanitizableEvent>(event: T): T {
   event.user = undefined;
   if (event.transaction) event.transaction = scrubUrl(event.transaction);
   if (typeof event.message === "string") event.message = withoutShareToken(event.message);
-  withoutShareTokensDeep(event.logentry);
-  withoutShareTokensDeep(event.tags);
-  withoutShareTokensDeep(event.contexts);
-  withoutShareTokensDeep(event.extra);
+  for (const key of ["logentry", "tags", "contexts", "extra"] as const) {
+    if (event[key] !== undefined) event[key] = withoutShareTokensDeep(event[key]);
+  }
   for (const exception of event.exception?.values ?? []) {
     if (typeof exception.value === "string") {
       exception.value = withoutShareToken(exception.value);
@@ -168,17 +216,17 @@ const URL_DATA_KEYS = [
 const QUERY_DATA_KEYS = ["http.query", "url.query", "http.fragment", "url.fragment"] as const;
 
 /**
- * Remove queries and fragments from the URL fields of a breadcrumb or span,
- * and replace share tokens in all of its data, whatever the key.
+ * Return a copy of breadcrumb or span data without queries and fragments in
+ * its URL fields, and with share tokens replaced under every key.
  */
-function scrubUrlData(data: Record<string, unknown> | undefined): void {
-  if (!data) return;
+function scrubUrlData(data: Record<string, unknown>): Record<string, unknown> {
+  const copy = { ...data };
   for (const key of URL_DATA_KEYS) {
-    const value = data[key];
-    if (typeof value === "string") data[key] = scrubUrl(value);
+    const value = copy[key];
+    if (typeof value === "string") copy[key] = scrubUrl(value);
   }
-  for (const key of QUERY_DATA_KEYS) delete data[key];
-  withoutShareTokensDeep(data);
+  for (const key of QUERY_DATA_KEYS) delete copy[key];
+  return withoutShareTokensDeep(copy);
 }
 
 /**
@@ -190,7 +238,7 @@ export function scrubSentryBreadcrumb<T extends SanitizableBreadcrumb>(breadcrum
   if (typeof breadcrumb.message === "string") {
     breadcrumb.message = withoutShareToken(breadcrumb.message);
   }
-  scrubUrlData(breadcrumb.data);
+  if (breadcrumb.data) breadcrumb.data = scrubUrlData(breadcrumb.data);
   return breadcrumb;
 }
 
@@ -204,9 +252,12 @@ export function scrubSentryTransaction<T extends SanitizableTransaction>(event: 
   for (const span of event.spans ?? []) {
     // An HTTP span description is "GET https://host/path?query".
     if (span.description) span.description = scrubUrl(span.description);
-    scrubUrlData(span.data);
+    if (span.data) span.data = scrubUrlData(span.data);
   }
-  scrubUrlData(event.contexts?.trace?.data);
+  const trace = event.contexts?.trace;
+  if (trace?.data) {
+    event.contexts = { ...event.contexts, trace: { ...trace, data: scrubUrlData(trace.data) } };
+  }
   return event;
 }
 
@@ -227,7 +278,7 @@ export function scrubReplayRecordingEvent<T extends SanitizableRecordingEvent>(e
     if (typeof payload.description === "string") {
       payload.description = scrubUrl(payload.description);
     }
-    scrubUrlData(payload.data);
+    if (payload.data) payload.data = scrubUrlData(payload.data);
   } else if (data?.tag === "breadcrumb") {
     scrubSentryBreadcrumb(payload as SanitizableBreadcrumb);
   }
@@ -251,17 +302,20 @@ export function scrubReplayRecordingEvent<T extends SanitizableRecordingEvent>(e
  */
 export function replayAllowedForUrl(href: string): boolean {
   let url: URL;
-  let decoded: string;
+  let text = href;
   try {
     url = new URL(href, "http://localhost");
-    decoded = decodeURIComponent(url.pathname + url.search + url.hash);
+    // A sign-in redirect can carry a share link encoded once or twice.
+    for (let round = 0; round < 3; round += 1) {
+      const decoded = decodeURIComponent(text);
+      if (decoded === text) break;
+      text = decoded;
+    }
   } catch {
     return false;
   }
-  if (decoded.includes("/share/")) return false;
-  for (const key of url.searchParams.keys()) {
-    if (key.toLowerCase() === "sharetoken") return false;
-  }
+  text = text.replace(/\\\//g, "/");
+  if (text.includes("/share/") || /[?&]sharetoken=/i.test(text)) return false;
   return !url.hash
     .replace(/^#/, "")
     .split("&")
@@ -281,6 +335,30 @@ export function stopReplayForUrl(
   replay: { stop: () => Promise<void> } | undefined,
 ): void {
   if (replay && !replayAllowedForUrl(href)) void replay.stop();
+}
+
+interface RouterTransitionSentry {
+  getReplay: () => { stop: () => Promise<void> } | undefined;
+  captureRouterTransitionStart: (href: string, navigationType: string) => void;
+}
+
+/**
+ * Stop Replay before a route change into a URL it must not record, then
+ * trace the route change. Next calls this for push, replace and back or
+ * forward (``traverse``) navigation.
+ *
+ * Args:
+ *   href: The target URL of the route change.
+ *   navigationType: The Next navigation type.
+ *   sentry: The Sentry functions to call.
+ */
+export function handleRouterTransitionStart(
+  href: string,
+  navigationType: string,
+  sentry: RouterTransitionSentry,
+): void {
+  stopReplayForUrl(href, sentry.getReplay());
+  sentry.captureRouterTransitionStart(href, navigationType);
 }
 
 interface SanitizableReplayEvent extends SanitizableEvent {

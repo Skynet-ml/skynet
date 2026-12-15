@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  handleRouterTransitionStart,
   replayAllowedForUrl,
   scrubReplayEvent,
   scrubReplayRecordingEvent,
@@ -429,4 +430,98 @@ test("scrubSentryEvent replaces share tokens in web stack frames, the message an
   assert.equal(scrubbed.message, "Failed /share/[token]");
   assert.deepEqual(scrubbed.logentry.params, ["/chat/share/[token]"]);
   assert.doesNotMatch(JSON.stringify(scrubbed), /tok-secret/);
+});
+
+test("share token scrub runs in linear time on long strings", () => {
+  const letters = "a".repeat(200_000);
+  for (const message of [
+    letters,
+    `%3A%2F%2F${letters}`,
+    `http://${letters}`,
+    `http://${letters}/share/tok-secret`,
+    "/".repeat(200_000),
+    "%2F".repeat(70_000),
+  ]) {
+    const started = performance.now();
+    scrubSentryBreadcrumb({ message });
+    assert.ok(performance.now() - started < 200, `slow on ${message.slice(0, 12)}`);
+  }
+});
+
+test("scrubSentryBreadcrumb does not change caller-owned objects", () => {
+  const owned = { url: "/share/tok-secret", nested: { list: ["/chat/share/tok-secret"] } };
+  const frozen = Object.freeze({ url: "/share/tok-secret" });
+  const cyclic: Record<string, unknown> = { url: "/share/tok-secret" };
+  cyclic.self = cyclic;
+  const crumb = {
+    category: "console",
+    data: { arguments: [owned, frozen, cyclic], url: "/share/tok-secret?x=1" },
+  };
+  const originalData = crumb.data;
+  const scrubbed = scrubSentryBreadcrumb(crumb);
+  assert.equal(owned.url, "/share/tok-secret");
+  assert.deepEqual(owned.nested.list, ["/chat/share/tok-secret"]);
+  assert.equal(frozen.url, "/share/tok-secret");
+  assert.equal(cyclic.url, "/share/tok-secret");
+  assert.equal(originalData.url, "/share/tok-secret?x=1");
+  const args = scrubbed.data.arguments as Array<Record<string, unknown>>;
+  assert.equal(args[0]!.url, "/share/[token]");
+  assert.deepEqual((args[0]!.nested as { list: string[] }).list, ["/chat/share/[token]"]);
+  assert.equal(args[1]!.url, "/share/[token]");
+  assert.equal(args[2]!.url, "/share/[token]");
+  assert.equal(scrubbed.data.url, "/share/[token]");
+});
+
+test("encoded shareToken values are scrubbed and turn Replay off", () => {
+  const once = "/login?callbackUrl=https%3A%2F%2Fh%2Fsubmit%3Fclone%3Do1%26shareToken%3Dtok-secret";
+  const twice = "/login?callbackUrl=https%253A%252F%252Fh%252Fsubmit%253FshareToken%253Dtok-secret";
+  assert.equal(replayAllowedForUrl(once), false);
+  assert.equal(replayAllowedForUrl(twice), false);
+  assert.equal(
+    scrubSentryBreadcrumb({ message: once }).message,
+    "/login?callbackUrl=https%3A%2F%2Fh%2Fsubmit%3Fclone%3Do1%26shareToken%3D[token]",
+  );
+  assert.equal(
+    scrubSentryBreadcrumb({ message: twice }).message,
+    "/login?callbackUrl=https%253A%252F%252Fh%252Fsubmit%253FshareToken%253D[token]",
+  );
+});
+
+test("share token scrub covers JSON escapes, double slashes, bare hosts and double encoding", () => {
+  const cases: Array<[string, string]> = [
+    ['{"url":"https:\\/\\/h\\/share\\/tok-secret"}', '{"url":"https:\\/\\/h\\/share\\/[token]"}'],
+    ["https://h//share/tok-secret", "https://h//share/[token]"],
+    ["see skynetml.com/share/tok-secret now", "see skynetml.com/share/[token] now"],
+    ["localhost:3000/chat/share/tok-secret", "localhost:3000/chat/share/[token]"],
+    ["next=%252Fshare%252Ftok-secret", "next=%252Fshare%252F[token]"],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(scrubSentryBreadcrumb({ message: input }).message, expected);
+  }
+  assert.equal(replayAllowedForUrl("//share/tok-secret"), false);
+  assert.equal(replayAllowedForUrl("/x?next=%252Fshare%252Ftok-secret"), false);
+  assert.equal(replayAllowedForUrl("/x?u=skynetml.com%2Fshare%2Ftok-secret"), false);
+  assert.equal(replayAllowedForUrl("/x?j=%5C%2Fshare%5C%2Ftok-secret"), false);
+});
+
+test("share token scrub does not treat a closing parenthesis as a path start", () => {
+  const message = "at src/app/(public)/share/ShareView.tsx:10";
+  assert.equal(scrubSentryBreadcrumb({ message }).message, message);
+});
+
+test("handleRouterTransitionStart stops Replay before it traces a share route change", () => {
+  const calls: string[] = [];
+  const sentry = {
+    getReplay: () => ({
+      stop: async () => {
+        calls.push("stop");
+      },
+    }),
+    captureRouterTransitionStart: (href: string, type: string) => {
+      calls.push(`capture ${href} ${type}`);
+    },
+  };
+  handleRouterTransitionStart("/settings", "push", sentry);
+  handleRouterTransitionStart("/share/tok-secret", "traverse", sentry);
+  assert.deepEqual(calls, ["capture /settings push", "stop", "capture /share/tok-secret traverse"]);
 });

@@ -3,6 +3,7 @@
 import * as Sentry from "@sentry/nextjs";
 
 import {
+  handleRouterTransitionStart,
   replayAllowedForUrl,
   scrubReplayEvent,
   scrubReplayRecordingEvent,
@@ -10,7 +11,6 @@ import {
   scrubSentryEvent,
   scrubSentryTransaction,
   sentryTraceSampleRate,
-  stopReplayForUrl,
 } from "@/shared/lib/sentry-privacy";
 
 const dsn = process.env.NEXT_PUBLIC_SENTRY_DSN;
@@ -46,6 +46,5 @@ Sentry.init({
 
 /** Stop Replay before a route change into a share page, then trace the change. */
 export function onRouterTransitionStart(href: string, navigationType: string): void {
-  stopReplayForUrl(href, Sentry.getReplay());
-  Sentry.captureRouterTransitionStart(href, navigationType);
+  handleRouterTransitionStart(href, navigationType, Sentry);
 }
