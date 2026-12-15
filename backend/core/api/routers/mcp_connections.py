@@ -44,6 +44,7 @@ from ...billing.mcp_oauth_client import (
     list_connections,
     mark_needs_auth,
     pending_connection_id,
+    retry_without_scope,
     set_enabled,
     set_tool_approval,
     start_connection,
@@ -426,6 +427,8 @@ def create_mcp_connections_router() -> APIRouter:
 
         The callback has no Skynet session, so it does not trade the code: the
         owner does that with the handle at the finish route. The state works once.
+        An ``invalid_scope`` answer starts the sign-in once more without scopes,
+        as Codex does (SKY-1253).
 
         Args:
             code: Authorization code.
@@ -436,8 +439,13 @@ def create_mcp_connections_router() -> APIRouter:
         Returns:
             A redirect with ``authorized``, the connection id and the handle,
             or with ``failed``, an error key and, when the state matched a live
-            sign-in, the connection id.
+            sign-in, the connection id, or a redirect to the server's sign-in
+            page without scopes.
         """
+        if error == "invalid_scope" and state:
+            retry = retry_without_scope(state)
+            if retry is not None:
+                return RedirectResponse(retry, status_code=303)
         client = callback_client(state or "")
         if error or not code or not state:
             declined = pending_connection_id(state or "")

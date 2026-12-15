@@ -52,13 +52,13 @@ from .mcp_broker import (
     _PinnedTransport,
 )
 from .mcp_oauth_client import (
-    DEFAULT_TOOL_APPROVAL,
     STATUS_CONNECTED,
     STATUS_NEEDS_AUTH,
     McpOAuthError,
     access_token,
     connected_server_url,
     list_connections,
+    unattended_tool_refusal,
 )
 from .model_batch import BatchCollector
 from .model_dispatch import MODEL_ATTEMPT_HEADER, ModelHTTPResult, OpenRouterDispatcher
@@ -332,9 +332,6 @@ class AccountConnector(NamedTuple):
     tool_approvals: dict[str, str]
 
 
-# Only ``auto`` tools run unattended, as on the hosted MCP proxy: a run has no
-# user who can answer an ``approve`` or ``prompt`` question (SKY-1236).
-_AUTO_APPROVAL = "auto"
 # The hosted MCP proxy's reasons for a connection the user must sign in to again.
 _REAUTH_REASONS = frozenset({"reauthentication_required", "missing_link", "oauth_upgrade_required"})
 
@@ -361,6 +358,28 @@ def _desktop_token(engine: Any, username: str) -> str:
     except DomainError as error:
         params = {key: str(value) for key, value in error.params.items()}
         raise McpOAuthError(error.code, error.status_code, **params) from error
+
+
+def _auth_failure_reason(body: bytes) -> str | None:
+    """Read the ``auth_reason`` of a Codex ``connector_auth_failure`` tool result.
+
+    The hosted MCP proxy answers a ``tools/call`` auth failure this way (SKY-1253).
+
+    Args:
+        body: The JSON-RPC answer body.
+
+    Returns:
+        The reason, or ``None`` when the body is not a tool error with an auth failure.
+    """
+    try:
+        result = json.loads(body).get("result")
+        failure = result["_meta"]["_codex_apps"]["connector_auth_failure"]
+    except (ValueError, RecursionError, AttributeError, KeyError, TypeError):
+        return None
+    if result.get("isError") is not True or not isinstance(failure, dict) or failure.get("is_auth_failure") is not True:
+        return None
+    reason = failure.get("auth_reason")
+    return reason if isinstance(reason, str) else None
 
 
 class ModelGateway:
@@ -1456,7 +1475,8 @@ class ModelGateway:
             dispatch: Serves the call.
 
         Returns:
-            The call's answer, unchanged.
+            The call's answer, unchanged. On the Mac, a tool result with the
+            hosted proxy's Codex ``connector_auth_failure`` also writes the notice.
 
         Raises:
             McpOAuthError: The broker's sign-in error, after the run log notice.
@@ -1464,7 +1484,7 @@ class ModelGateway:
             McpToolRefusalError: The hosted proxy refused the call, after the notice.
         """
         try:
-            return dispatch()
+            answer = dispatch()
         except McpToolRefusalError as error:
             name = next((name for name, value in self._connector_tokens.items() if value == token), None)
             # Only the hosted proxy, which the Mac calls, sends these reasons;
@@ -1504,6 +1524,11 @@ class ModelGateway:
                     {"connector": name, "reason": error.code},
                 )
             raise
+        if settings.local_mode and _auth_failure_reason(answer.body) in _REAUTH_REASONS:
+            name = next((name for name, value in self._connector_tokens.items() if value == token), None)
+            if name is not None:
+                self._reauthentication_required(name)
+        return answer
 
     def _notify_run(self, event: str, message: str, fields: dict[str, Any]) -> None:
         """Write one connector notice to the run log, or to the process log without a run.
@@ -1634,11 +1659,12 @@ class ModelGateway:
             authorize_tool: Optional blocking approval gate for protected chat tools.
 
         Returns:
-            A gate that refuses each tool that is not in ``auto`` mode.
+            A gate that runs ``auto`` tools, asks the chat user about the
+            others, and refuses them when no user is present.
         """
 
         def gate(call_id: str, tool: str, arguments: dict[str, Any]) -> bool:
-            """Refuse a tool that is not in ``auto`` mode, then ask the other gate.
+            """Apply the shared approval policy, then ask the other gate.
 
             Args:
                 call_id: The tool call id.
@@ -1649,16 +1675,15 @@ class ModelGateway:
                 Whether the tool may run.
 
             Raises:
-                McpToolBlockedError: When the tool needs an approval. No user is
-                    asked, so the agent must not read the answer as a decline.
+                McpToolBlockedError: When the tool needs an approval and no
+                    user is present, so the agent must not read the answer as a decline.
             """
-            mode = approvals.get(tool, DEFAULT_TOOL_APPROVAL)
-            if mode != _AUTO_APPROVAL:
-                self._approval_required(name, tool, mode)
-                raise McpToolBlockedError(
-                    f"The tool {tool} of the connector {name} needs an approval, and approvals are not available "
-                    "for runs. Do not call it again in this run."
-                )
+            refusal = unattended_tool_refusal(approvals, name, tool)
+            if refusal is not None and authorize_tool is None:
+                self._approval_required(name, tool, refusal[0])
+                raise McpToolBlockedError(refusal[1])
+            # ``prompt`` and ``approve`` ask the chat user each time, as Codex does
+            # with a user present; an ``auto`` tool still meets the chat's own gate.
             return authorize_tool is None or authorize_tool(call_id, tool, arguments)
 
         return gate

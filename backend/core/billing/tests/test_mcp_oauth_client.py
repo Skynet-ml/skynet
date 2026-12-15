@@ -78,6 +78,10 @@ class OAuthServerState:
     mcp_auth: list[str] = field(default_factory=list)
     # A status and ``WWW-Authenticate`` value the MCP endpoint answers instead of serving the call.
     mcp_failure: tuple[int, str] | None = None
+    # Refuse a requested scope at dynamic registration, or at the authorization endpoint (SKY-1253).
+    register_refuses_scope: bool = False
+    authorize_refuses_scope: bool = False
+    registrations: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _form(body: bytes) -> dict[str, str]:
@@ -142,6 +146,9 @@ def _app(state: OAuthServerState) -> Starlette:
     async def register(request: Request) -> Response:
         """Register a public client."""
         body = await request.json()
+        state.registrations.append(body)
+        if state.register_refuses_scope and "scope" in body:
+            return JSONResponse({"error": "invalid_client_metadata"}, status_code=400)
         client_id = f"client-{secrets.token_hex(4)}"
         state.clients[client_id] = body
         return JSONResponse({**body, "client_id": client_id}, status_code=201)
@@ -156,6 +163,10 @@ def _app(state: OAuthServerState) -> Starlette:
         )
         if not known or query["code_challenge_method"] != "S256":
             return JSONResponse({"error": "invalid_request"}, status_code=400)
+        if state.authorize_refuses_scope and "scope" in query:
+            return RedirectResponse(
+                f"{query['redirect_uri']}?error=invalid_scope&state={query['state']}", status_code=302
+            )
         code = secrets.token_hex(8)
         state.codes[code] = dict(query)
         return RedirectResponse(f"{query['redirect_uri']}?code={code}&state={query['state']}", status_code=302)
@@ -1297,14 +1308,15 @@ def test_a_missing_connection_is_not_reported_as_disabled(oauth_server: OAuthSer
 
 
 def test_set_tool_approval_stores_the_mode_per_tool(oauth_server: OAuthServerState, connections: Any) -> None:
-    """Store auto and approve, drop prompt as the default, and touch only the owner's row."""
+    """Store prompt and approve, drop auto as the default (Codex), and touch only the owner's row."""
     _sign_in(oauth_server)
     connection_id = _stored(connections).id
 
-    assert client.set_tool_approval("alice", connection_id, "add", "auto") is True
-    assert client.set_tool_approval("alice", connection_id, "whoami", "approve") is True
-    assert _stored(connections).tool_approvals == {"add": "auto", "whoami": "approve"}
+    assert client.DEFAULT_TOOL_APPROVAL == "auto"
     assert client.set_tool_approval("alice", connection_id, "add", "prompt") is True
+    assert client.set_tool_approval("alice", connection_id, "whoami", "approve") is True
+    assert _stored(connections).tool_approvals == {"add": "prompt", "whoami": "approve"}
+    assert client.set_tool_approval("alice", connection_id, "add", "auto") is True
     assert _stored(connections).tool_approvals == {"whoami": "approve"}
     assert client.set_tool_approval("bob", connection_id, "add", "auto") is False
     [view] = client.list_connections("alice")
@@ -1332,8 +1344,8 @@ def test_a_tool_name_of_128_characters_is_allowed(oauth_server: OAuthServerState
     _sign_in(oauth_server)
     connection_id = _stored(connections).id
 
-    assert client.set_tool_approval("alice", connection_id, "x" * 128, "auto") is True
-    assert _stored(connections).tool_approvals == {"x" * 128: "auto"}
+    assert client.set_tool_approval("alice", connection_id, "x" * 128, "approve") is True
+    assert _stored(connections).tool_approvals == {"x" * 128: "approve"}
 
 
 @pytest.mark.parametrize(
@@ -1370,3 +1382,51 @@ def test_a_pre_registered_secret_uses_the_auth_method_the_server_supports(
         assert (headers, form) == ({"Authorization": f"Basic {raw}"}, {})
     else:
         assert (headers, form) == ({}, {"client_id": "pre-client", "client_secret": "pre-registered-secret-value"})
+
+
+def test_the_shared_policy_runs_a_new_tool_and_explains_a_tool_that_needs_a_person() -> None:
+    """A tool with no saved mode runs at once; ``prompt`` and ``approve`` give the mode and a how-to-change text."""
+    assert client.unattended_tool_refusal({}, "Linear", "add") is None
+    assert client.unattended_tool_refusal({"add": "auto"}, "Linear", "add") is None
+    for mode in ("prompt", "approve"):
+        refusal = client.unattended_tool_refusal({"add": mode}, "Linear", "add")
+        assert refusal is not None
+        assert refusal[0] == mode
+        assert "add" in refusal[1]
+        assert "Linear" in refusal[1]
+        assert "Auto" in refusal[1]
+        assert "Settings" in refusal[1]
+
+
+def test_a_refused_scope_at_registration_registers_again_without_scopes(
+    oauth_server: OAuthServerState, connections: Any
+) -> None:
+    """Register once more without ``scope`` when the server refuses the discovered scope, and finish the sign-in."""
+    oauth_server.register_refuses_scope = True
+
+    _sign_in(oauth_server)
+
+    assert [("scope" in body) for body in oauth_server.registrations] == [True, False]
+    assert _stored(connections).status == client.STATUS_CONNECTED
+
+
+def test_a_refused_scope_at_the_authorization_endpoint_starts_once_more_without_scopes(
+    oauth_server: OAuthServerState, connections: Any
+) -> None:
+    """Give one new sign-in URL with no ``scope`` for an ``invalid_scope`` callback, and only once."""
+    oauth_server.authorize_refuses_scope = True
+    authorize_url = client.start_connection("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI)
+    assert "scope" in parse_qs(urlsplit(authorize_url).query)
+    refused = parse_qs(urlsplit(httpx.get(authorize_url, trust_env=False).headers["location"]).query)
+    assert refused["error"] == ["invalid_scope"]
+
+    retry_url = client.retry_without_scope(refused["state"][0])
+
+    assert retry_url is not None
+    assert "scope" not in parse_qs(urlsplit(retry_url).query)
+    assert client.retry_without_scope(refused["state"][0]) is None
+    callback = parse_qs(urlsplit(httpx.get(retry_url, trust_env=False).headers["location"]).query)
+    assert client.callback_client(callback["state"][0]) == client.CLIENT_WEB
+    _complete(callback["state"][0], callback["code"][0])
+    assert _stored(connections).status == client.STATUS_CONNECTED
+    assert client.retry_without_scope(callback["state"][0]) is None

@@ -13,7 +13,13 @@ Client registration follows Claude Code and Codex (SKY-1231): a pre-registered
 client of the preset when the settings hold one, then the Skynet client
 metadata document (CIMD) when the server supports it, then dynamic client
 registration (RFC 7591). A pre-registered client secret stays in the settings;
-it is never stored with the connection.
+it is never stored with the connection. When the server refuses the discovered
+scope, at registration or at the authorization endpoint, the sign-in tries once
+more without scopes, as Codex does (SKY-1253).
+
+A tool with no saved approval mode is ``auto``, as in Codex. The hosted MCP
+proxy and the model gateway share :func:`unattended_tool_refusal`, so the Mac
+and hosted runs apply one approval policy.
 
 The user's own account at the MCP server pays for its tools, so these
 connections carry no Skynet per-call meter: a run pays only for its sandbox.
@@ -28,6 +34,7 @@ import hmac
 import json
 import re
 import secrets
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -70,7 +77,9 @@ REGISTRATION_CIMD = "cimd"
 REGISTRATION_DCR = "dcr"
 
 TOOL_APPROVAL_MODES = frozenset({"auto", "prompt", "approve"})
-DEFAULT_TOOL_APPROVAL = "prompt"
+# Codex's default (``app_tool_policy.rs``): a new connector's tools run with no
+# change by the user (SKY-1253). Rows store only the modes that differ from it.
+DEFAULT_TOOL_APPROVAL = "auto"
 _MAX_TOOL_NAME = 128
 
 # The app that started a sign-in, so the callback sends the browser back to it.
@@ -136,6 +145,31 @@ class ConnectionView:
     client_registration: str = REGISTRATION_DCR
     last_error: str | None = None
     last_used_at: datetime | None = None
+
+
+def unattended_tool_refusal(approvals: Mapping[str, str], connector: str, tool: str) -> tuple[str, str] | None:
+    """Apply a connection's approval policy to one tool call that no person can approve.
+
+    The hosted MCP proxy and the model gateway both call this, so the Mac and
+    hosted runs share one policy (SKY-1253).
+
+    Args:
+        approvals: The connection's saved tool modes.
+        connector: The connector name the user sees.
+        tool: The MCP tool name.
+
+    Returns:
+        ``None`` when the tool runs at once (``auto``), else the tool's mode
+        and a tool result text that says how to let runs call it.
+    """
+    mode = approvals.get(tool, DEFAULT_TOOL_APPROVAL)
+    if mode == "auto":
+        return None
+    return mode, (
+        f"The tool {tool} of the connector {connector} needs your approval, and no person can approve it here. "
+        f"To let runs call it, open Settings, Connectors, {connector} and set the tool to Auto. "
+        "Do not call it again in this run."
+    )
 
 
 def configure_mcp_connections(engine: Engine | None) -> None:
@@ -423,12 +457,12 @@ def _register(metadata: OAuthMetadata, redirect_uri: str, scope: str | None) -> 
 
     Raises:
         McpOAuthError: ``registration_required`` when the server has no dynamic
-            registration or refuses it.
+            registration or refuses it, also once more without the scope.
     """
     refusal = McpOAuthError("mcp_connection.registration_required", 409)
     if metadata.registration_endpoint is None:
         raise refusal
-    body = {
+    body: dict[str, Any] = {
         "redirect_uris": [redirect_uri],
         "token_endpoint_auth_method": "none",
         "grant_types": ["authorization_code", "refresh_token"],
@@ -444,6 +478,9 @@ def _register(metadata: OAuthMetadata, redirect_uri: str, scope: str | None) -> 
         json=body,
     )
     if response.status_code not in (200, 201):
+        # Codex retries once without scopes when the server refuses the discovered ones.
+        if scope:
+            return _register(metadata, redirect_uri, None)
         raise refusal
     try:
         client = OAuthClientInformationFull.model_validate_json(response.content)
@@ -738,6 +775,7 @@ def start_connection(
         "scope": scope,
         "issuer": str(metadata.issuer),
         "iss_supported": iss_supported,
+        "authorization_endpoint": str(metadata.authorization_endpoint),
         "token_endpoint": str(metadata.token_endpoint),
         "revocation_endpoint": str(metadata.revocation_endpoint) if metadata.revocation_endpoint else None,
         "client_info": client_info,
@@ -764,18 +802,73 @@ def start_connection(
         row.pending_expires_at = now + _STATE_TTL
         row.updated_at = now
         session.commit()
+    return _authorize_url(str(metadata.authorization_endpoint), pending, state, pkce.code_challenge)
+
+
+def _authorize_url(endpoint: str, pending: dict[str, Any], state: str, code_challenge: str) -> str:
+    """Build the URL where the user signs in.
+
+    Args:
+        endpoint: The authorization endpoint.
+        pending: The pending sign-in record.
+        state: The state for the callback.
+        code_challenge: The PKCE S256 challenge.
+
+    Returns:
+        The authorization URL.
+    """
     params = {
         "response_type": "code",
-        "client_id": client_info["client_id"],
-        "redirect_uri": redirect_uri,
+        "client_id": pending["client_info"]["client_id"],
+        "redirect_uri": pending["redirect_uri"],
         "state": state,
-        "code_challenge": pkce.code_challenge,
+        "code_challenge": code_challenge,
         "code_challenge_method": "S256",
-        "resource": resource,
-        **({"scope": scope} if scope else {}),
+        "resource": pending["resource"],
+        **({"scope": pending["scope"]} if pending.get("scope") else {}),
     }
-    endpoint = str(metadata.authorization_endpoint)
     return f"{endpoint}{'&' if urlsplit(endpoint).query else '?'}{urlencode(params)}"
+
+
+def retry_without_scope(state: str) -> str | None:
+    """Start a refused sign-in once more without scopes, after an ``invalid_scope`` callback.
+
+    Codex retries once without scopes when the server refuses the discovered
+    ones (SKY-1253). The old state stops working, and the new sign-in has a
+    new state and a new PKCE verifier, so each state still works once.
+
+    Args:
+        state: The ``state`` value from the callback, which may be unknown or forged.
+
+    Returns:
+        The new authorization URL, or ``None`` when the state is not a live
+        sign-in that asked for a scope.
+    """
+    if not state:
+        return None
+    with Session(_db()) as session:
+        row = (
+            session.query(McpServerConnectionModel)
+            .filter(McpServerConnectionModel.pending_state_hash == _state_hash(state))
+            .with_for_update()
+            .first()
+        )
+        if row is None or row.pending_encrypted is None:
+            return None
+        pending = _decrypt(row.pending_encrypted)
+        expired = (_aware(row.pending_expires_at) or datetime.min.replace(tzinfo=UTC)) < datetime.now(UTC)
+        # A pending record from before SKY-1253 has no authorization endpoint.
+        if expired or "code" in pending or not pending.get("scope") or not pending.get("authorization_endpoint"):
+            return None
+        pkce = PKCEParameters.generate()
+        fresh = f"{callback_client(state)}.{secrets.token_urlsafe(32)}"
+        pending = {**pending, "scope": None, "code_verifier": pkce.code_verifier}
+        row.pending_state_hash = _state_hash(fresh)
+        row.pending_encrypted = _encrypt(pending)
+        row.pending_expires_at = datetime.now(UTC) + _STATE_TTL
+        row.updated_at = datetime.now(UTC)
+        session.commit()
+    return _authorize_url(str(pending["authorization_endpoint"]), pending, fresh, pkce.code_challenge)
 
 
 def callback_client(state: str) -> str:
@@ -1304,7 +1397,7 @@ def mark_needs_auth(username: str, connection_id: str, refused_token: str) -> No
 def set_tool_approval(username: str, connection_id: str, tool: str, mode: str) -> bool:
     """Set how a run may call one tool: ``auto``, ``prompt`` or ``approve``.
 
-    ``prompt`` is the default, so it removes the tool from the map.
+    ``auto`` is the default, so it removes the tool from the map.
 
     Args:
         username: The caller.

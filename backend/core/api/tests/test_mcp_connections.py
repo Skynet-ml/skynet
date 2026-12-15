@@ -599,11 +599,11 @@ def test_update_sets_enabled_and_tool_approvals(api: TestClient, oauth_server: O
     """Turn a connection off and set tool modes; a field that is not sent stays as it is."""
     connection_id = _connect(api, oauth_server)
 
-    off = api.patch(f"/mcp/connections/{connection_id}", json={"enabled": False, "tool_approvals": {"add": "auto"}})
+    off = api.patch(f"/mcp/connections/{connection_id}", json={"enabled": False, "tool_approvals": {"add": "prompt"}})
 
     assert off.status_code == 200
-    assert (off.json()["enabled"], off.json()["tool_approvals"]) == (False, {"add": "auto"})
-    kept = api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "prompt"}}).json()
+    assert (off.json()["enabled"], off.json()["tool_approvals"]) == (False, {"add": "prompt"})
+    kept = api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "auto"}}).json()
     assert (kept["enabled"], kept["tool_approvals"]) == (False, {})
     for body in ({"enabled": "maybe"}, {"tool_approvals": {"add": "always"}}, {"tool_approvals": {"": "auto"}}):
         assert api.patch(f"/mcp/connections/{connection_id}", json=body).status_code == 422
@@ -616,17 +616,17 @@ def test_approvals_reset_when_a_sign_in_moves_the_name_to_another_server(
 ) -> None:
     """Keep tool approvals for a new sign-in to the same URL, and drop them for another URL."""
     connection_id = _connect(api, oauth_server)
-    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "auto"}})
+    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "approve"}})
     _connect(api, oauth_server)
     [same] = api.get("/mcp/connections").json()["connections"]
-    assert same["tool_approvals"] == {"add": "auto"}
+    assert same["tool_approvals"] == {"add": "approve"}
 
     # The approvals now look granted for server A; the next sign-in goes to the test server.
     with Session(connections) as session:
         session.query(McpServerConnectionModel).filter_by(id=connection_id).one().server_url = "https://a.example/mcp"
         session.commit()
     added = _add(api, oauth_server)
-    assert added["connection"]["tool_approvals"] == {"add": "auto"}
+    assert added["connection"]["tool_approvals"] == {"add": "approve"}
     _sign_in(api, added["authorize_url"])
 
     [moved] = api.get("/mcp/connections").json()["connections"]
@@ -643,15 +643,15 @@ def test_tools_lists_the_server_tools_with_their_modes(
 ) -> None:
     """Ask the server for its tools through the broker, with the stored token."""
     connection_id = _connect(api, oauth_server)
-    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "auto"}})
+    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "prompt"}})
 
     answer = api.get(f"/mcp/connections/{connection_id}/tools")
 
     assert answer.status_code == 200
     assert answer.json() == {
         "tools": [
-            {"name": "add", "description": "Add two numbers.", "approval": "auto"},
-            {"name": "whoami", "description": "Echo the caller's credential.", "approval": "prompt"},
+            {"name": "add", "description": "Add two numbers.", "approval": "prompt"},
+            {"name": "whoami", "description": "Echo the caller's credential.", "approval": "auto"},
         ]
     }
     assert "tools/list" in oauth_server.mcp_methods
