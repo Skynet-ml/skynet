@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import json
 import socket
@@ -29,6 +30,8 @@ ALLOWED_METHODS = frozenset({"initialize", "notifications/initialized", "tools/l
 # proxy (SKY-1233) applies it too, so both entry points accept the same bodies.
 MAX_REQUEST_BYTES = 32 * 1024 * 1024
 DEFAULT_TIMEOUT_SECONDS = 30.0
+# The session DELETE runs after the deadline, so it gets its own short cap.
+_END_SESSION_SECONDS = 2.0
 
 
 class EndpointResolutionError(ValueError):
@@ -283,24 +286,44 @@ class McpToolsBroker:
         )
         # The httpx timeout is per read, so a server that drips bytes could hold
         # the caller's thread without end; the total deadline stops it (SKY-1233).
-        async with (
-            asyncio.timeout(self.timeout_seconds),
-            client,
-            streamable_http_client(self.url, http_client=client) as (read, write, _),
-            ClientSession(read, write, read_timeout_seconds=timedelta(seconds=self.timeout_seconds)) as session,
-        ):
-            await session.initialize()
-            self.check_admission()
-            if method == "tools/list":
-                result = await session.list_tools()
-            else:
-                if call is not None:
-                    call.sent = True
-                result = await session.call_tool(params["name"], arguments=dict(params.get("arguments") or {}))
-            return redact_secret_value(
-                result.model_dump(mode="json", by_alias=True, exclude_none=True),
-                redactions,
-            )
+        # The SDK's own close-time DELETE would run outside that deadline, so the
+        # broker sends it itself, under its own short cap, and only after a success.
+        async with client:
+            async with (
+                asyncio.timeout(self.timeout_seconds),
+                streamable_http_client(self.url, http_client=client, terminate_on_close=False) as (read, write, sid),
+                ClientSession(read, write, read_timeout_seconds=timedelta(seconds=self.timeout_seconds)) as session,
+            ):
+                initialized = await session.initialize()
+                self.check_admission()
+                if method == "tools/list":
+                    result = await session.list_tools()
+                else:
+                    if call is not None:
+                        call.sent = True
+                    result = await session.call_tool(params["name"], arguments=dict(params.get("arguments") or {}))
+                session_id = sid()
+            await self._end_session(client, session_id, str(initialized.protocolVersion))
+        return redact_secret_value(
+            result.model_dump(mode="json", by_alias=True, exclude_none=True),
+            redactions,
+        )
+
+    async def _end_session(self, client: httpx.AsyncClient, session_id: str | None, version: str) -> None:
+        """Ask the server to end its session, as the SDK does on close, and give up after a short cap.
+
+        Args:
+            client: The open pinned client, with the request's credential headers.
+            session_id: The server's ``mcp-session-id``, or ``None`` when it set none.
+            version: The negotiated MCP protocol version.
+        """
+        if session_id is None:
+            return
+        headers = {"mcp-session-id": session_id, "mcp-protocol-version": version}
+        # Ending the session is a courtesy: a failure or a slow answer must not fail the call.
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(_END_SESSION_SECONDS):
+                await client.delete(self.url, headers=headers)
 
     def _list(self) -> dict[str, Any]:
         """Record exactly the exposed roster and enforce the owner's optional name filter."""
