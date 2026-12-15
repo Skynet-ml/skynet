@@ -44,7 +44,6 @@ class ConnectorSecret:
     refresh_token: str | None
     expires_at: datetime | None
     auth_method: str
-    # Azure Blob's OAuth link keeps the storage account it opens here; the token alone doesn't name one.
     account_label: str | None = None
 
 

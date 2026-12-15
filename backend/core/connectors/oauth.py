@@ -1,6 +1,6 @@
 """Provider-agnostic OAuth 2.0 authorization-code flow with PKCE.
 
-Google, Microsoft, GitHub, Notion and Supabase share one flow: mint an authorize URL
+Google, GitHub, Notion and Supabase share one flow: mint an authorize URL
 whose encrypted ``state`` carries the initiating user and the PKCE verifier,
 trade the code for tokens, and refresh when a token lapses. Each provider
 describes itself with an :class:`OAuthApp`; the Hugging Face connector
@@ -91,15 +91,13 @@ def _require_client_id(app: OAuthApp) -> str:
     return app.client_id
 
 
-def build_authorize_url(app: OAuthApp, username: str, redirect_uri: str, account_label: str | None = None) -> str:
+def build_authorize_url(app: OAuthApp, username: str, redirect_uri: str) -> str:
     """Start the PKCE authorization-code flow for ``username``.
 
     Args:
         app: The provider's OAuth app.
         username: The app user linking their account.
         redirect_uri: Callback URL registered on the OAuth app.
-        account_label: Label chosen before sign-in (the Azure storage account),
-            carried through ``state`` so the callback stores it.
 
     Returns:
         The URL to send the browser to.
@@ -111,8 +109,6 @@ def build_authorize_url(app: OAuthApp, username: str, redirect_uri: str, account
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
     payload = {"p": app.provider, "u": username, "v": verifier, "r": redirect_uri}
-    if account_label:
-        payload["a"] = account_label
     state_payload = json.dumps(payload).encode("utf-8")
     state = vault_cipher().encrypt(state_payload).decode("ascii")
     params = {
