@@ -46,6 +46,11 @@ const TOAST_OPTIONS = { position: "top-center" } as const;
 // That tab removes this key when the sign-in ends; the first tab then reloads its list.
 const PENDING_KEY = "skynet.mcp.pending";
 
+// The callback tab writes the time here after each finish, so every other tab
+// reloads, also for an older sign-in whose id is no longer the pending one.
+// It holds no id and no handle.
+const CHANGED_KEY = "skynet.mcp.changed";
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // The Mac app focuses the window before it sends the callback event. A focus
@@ -63,6 +68,13 @@ const notifyConnectorsChanged = () => window.dispatchEvent(new Event(CONNECTORS_
 function writePending(id: string) {
   try {
     window.localStorage.setItem(PENDING_KEY, id);
+  } catch {}
+}
+
+/** Tell the other tabs that a web sign-in ended. */
+function announceWebFinish() {
+  try {
+    window.localStorage.setItem(CHANGED_KEY, String(Date.now()));
   } catch {}
 }
 
@@ -492,13 +504,14 @@ export function McpConnectionsList() {
           const error = cause instanceof ApiError ? (cause.code ?? null) : null;
           showResult({ ok: false, connection: connectionId, error, cause });
         }
-        return;
+      } else {
+        showResult({
+          ok: false,
+          connection: callback.connection,
+          error: callback.error ?? "mcp_connection.declined",
+        });
       }
-      showResult({
-        ok: false,
-        connection: callback.connection,
-        error: callback.error ?? "mcp_connection.declined",
-      });
+      announceWebFinish();
     })();
     // Runs once on mount: the URL is read and cleared in the same pass.
   }, []);
@@ -523,11 +536,12 @@ export function McpConnectionsList() {
   }, [local, showResult]);
 
   // Web: the sign-in can end in its tab after this tab got focus back. That
-  // tab removes the pending key, and this tab loads the result.
+  // tab removes the pending key or writes the changed key, and this tab loads the result.
   React.useEffect(() => {
     if (local) return;
     const onStorage = (event: StorageEvent) => {
-      if (event.key === PENDING_KEY && event.newValue === null) refetch();
+      if ((event.key === PENDING_KEY && event.newValue === null) || event.key === CHANGED_KEY)
+        refetch();
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);

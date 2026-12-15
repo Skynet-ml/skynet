@@ -629,6 +629,54 @@ void test("web: a sign-in that ends in its tab after this tab got focus loads th
   assert.match(row(LINEAR_ID).textContent ?? "", /Connected/);
 });
 
+void test("web: the callback tab tells other tabs after each finish, with no id or handle", async () => {
+  dom.reconfigure({
+    url: `https://example.test/?settings=connectors&mcp=authorized&connection=${LINEAR_ID}#handle=tab-handle`,
+  });
+  connections = [connection({ status: "pending" })];
+  extra = (call) =>
+    call.method === "POST" && call.path === `/mcp/connections/${LINEAR_ID}/finish`
+      ? { body: connection() }
+      : undefined;
+  await mount();
+  const changed = dom.window.localStorage.getItem("skynet.mcp.changed");
+  assert.ok(changed && /^\d+$/.test(changed));
+});
+
+void test("web: two sign-ins open, the older one ends in its tab, and this tab reloads", async () => {
+  connections = [
+    connection({ status: "pending" }),
+    connection({ id: GITHUB_ID, name: "github", title: "GitHub", status: "pending" }),
+  ];
+  extra = (call) => {
+    if (call.method !== "POST" || !call.path.endsWith("/reconnect")) return undefined;
+    const id = call.path.split("/")[3];
+    const started = connections.find((c) => c.id === id);
+    return { body: { connection: started, authorize_url: "https://example.test/auth" } };
+  };
+  await mount();
+  await click(byLabel("Reconnect Linear"));
+  await click(byLabel("Reconnect GitHub"));
+  assert.equal(dom.window.localStorage.getItem("skynet.mcp.pending"), GITHUB_ID);
+  // The Linear tab finishes: the pending key stays GitHub's, and the changed key is written.
+  connections = [
+    connection(),
+    connection({ id: GITHUB_ID, name: "github", title: "GitHub", status: "pending" }),
+  ];
+  const lists = () => calls.filter((c) => c.method === "GET" && c.path === "/mcp/connections");
+  const before = lists().length;
+  dom.window.localStorage.setItem("skynet.mcp.changed", "1");
+  await React.act(async () => {
+    dom.window.dispatchEvent(
+      new dom.window.StorageEvent("storage", { key: "skynet.mcp.changed", newValue: "1" }),
+    );
+  });
+  await React.act(flush);
+  assert.equal(lists().length, before + 1);
+  assert.doesNotMatch(row(LINEAR_ID).textContent ?? "", /Not connected/);
+  assert.match(row(GITHUB_ID).textContent ?? "", /Not connected/);
+});
+
 void test("web: a blocked sign-in tab shows an error and starts nothing", async () => {
   connections = [];
   presets = [
