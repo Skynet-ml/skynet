@@ -12,9 +12,7 @@ const simplifiedOnlyCharacters = /[设据优这为个里进还复后发关门开
 const cantoneseEnglishAllowlist = new Set([
   "auth.halo.text_to_sql",
   "auth.login.email_placeholder",
-  "connectors.azure_blob.name",
   "connectors.field.account_placeholder",
-  "connectors.field.connection_placeholder",
   "connectors.field.endpoint_placeholder",
   "connectors.field.foundry_host_placeholder",
   "connectors.field.host_placeholder",

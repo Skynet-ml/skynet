@@ -301,8 +301,6 @@ function ProviderCard({
 }) {
   const cardRef = React.useRef<HTMLDivElement>(null);
   const [formOpen, setFormOpen] = React.useState(false);
-  // The same form collects pasted credentials, or the names a provider needs before its OAuth redirect.
-  const [formMode, setFormMode] = React.useState<"credentials" | "oauth">("credentials");
   const [values, setValues] = React.useState<Record<string, string>>({});
   const [saving, setSaving] = React.useState(false);
   const [starting, setStarting] = React.useState(false);
@@ -320,10 +318,8 @@ function ProviderCard({
 
   const connected = status?.connected ?? false;
   const relay = !status?.oauth_available && (status?.relay_available ?? false);
-  const oauthMode = formMode === "oauth";
-  const fields = oauthMode ? (meta.oauthFields ?? []) : meta.fields;
+  const fields = meta.fields;
   const complete = fields.every((f) => !f.required || (values[f.key] ?? "").trim());
-  const submitLabel = oauthMode ? (meta.oauthButton ?? "") : msg("settings.keys.save");
   const trimmedValues = () =>
     Object.fromEntries(
       fields.map((f) => [f.key, (values[f.key] ?? "").trim()]).filter(([, v]) => v),
@@ -331,14 +327,10 @@ function ProviderCard({
 
   const closeForm = () => {
     setFormOpen(false);
-    setFormMode("credentials");
     setValues({});
   };
 
-  const openForm = (mode: "credentials" | "oauth") => {
-    setFormMode(mode);
-    setFormOpen(true);
-  };
+  const openForm = () => setFormOpen(true);
 
   React.useEffect(() => {
     if (!focused) return;
@@ -346,18 +338,17 @@ function ProviderCard({
     if (connected) return;
     // A bare OAuth or website-link provider has nothing to fill in; its sign-in button is the next step.
     if ((status?.oauth_available || relay) && meta.oauthButton) {
-      if (status?.oauth_available && meta.oauthFields) openForm("oauth");
-      else setSpotlight(true);
+      setSpotlight(true);
     } else if (meta.fields.length > 0) {
-      openForm("credentials");
+      openForm();
     }
     // Runs once per deep link; the form state it sets must not re-trigger it.
   }, [focused]);
 
-  const handleOAuth = async (oauthValues?: Record<string, string>) => {
+  const handleOAuth = async () => {
     setStarting(true);
     try {
-      const { authorize_url } = await meta.startOAuth(oauthValues);
+      const { authorize_url } = await meta.startOAuth();
       window.location.assign(authorize_url);
     } catch (err) {
       toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
@@ -408,10 +399,6 @@ function ProviderCard({
 
   const handleSave = async () => {
     if (!complete || saving || starting) return;
-    if (oauthMode) {
-      await handleOAuth(trimmedValues());
-      return;
-    }
     setSaving(true);
     try {
       const res = await meta.saveCredentials(trimmedValues());
@@ -472,7 +459,7 @@ function ProviderCard({
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  onClick={() => (meta.oauthFields ? openForm("oauth") : void handleOAuth())}
+                  onClick={() => void handleOAuth()}
                   disabled={starting}
                   className={cn(
                     "text-muted-foreground hover:text-foreground",
@@ -528,7 +515,7 @@ function ProviderCard({
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  onClick={() => openForm("credentials")}
+                  onClick={openForm}
                   className="text-muted-foreground hover:text-foreground"
                   aria-label={msg("settings.keys.add")}
                 >
@@ -537,11 +524,6 @@ function ProviderCard({
               </TooltipTrigger>
               <TooltipContent>{msg("settings.keys.add")}</TooltipContent>
             </Tooltip>
-          )}
-          {!connected && meta.fields.length === 0 && status && !status.oauth_available && !relay && (
-            <span className="text-xs text-muted-foreground">
-              {formatMsg("connectors.oauth_only_unavailable", { provider: meta.name })}
-            </span>
           )}
           {connected && (
             <Button
@@ -597,8 +579,8 @@ function ProviderCard({
             );
           })}
           <p className="text-[0.6875rem] text-muted-foreground/70">
-            {oauthMode ? meta.oauthHelp : meta.credentialsHelp}
-            {!oauthMode && meta.helpUrl && (
+            {meta.credentialsHelp}
+            {meta.helpUrl && (
               <>
                 {" "}
                 <a
@@ -614,14 +596,8 @@ function ProviderCard({
             )}
           </p>
           <KeyFormActions
-            submitLabel={submitLabel}
-            submitIcon={
-              oauthMode ? (
-                <SignIn className="size-4" aria-hidden="true" />
-              ) : (
-                <FloppyDisk className="size-4" aria-hidden="true" />
-              )
-            }
+            submitLabel={msg("settings.keys.save")}
+            submitIcon={<FloppyDisk className="size-4" aria-hidden="true" />}
             busy={saving || starting}
             disabled={!complete || saving || starting}
             onSubmit={() => void handleSave()}

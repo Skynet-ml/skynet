@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
@@ -62,10 +61,6 @@ LOCAL_FOLDER_PATH_MAX = 1024
 # Providers whose hosted OAuth link the Mac app can copy (SKY-986).
 RELAY_PROVIDERS = registry.OAUTH_PROVIDERS | {hf.PROVIDER}
 OtherRepoHost = Literal["gitlab", "bitbucket"]
-
-# Some providers resolve a folder's web link with its own API call (OneDrive),
-# so it runs beside the listing instead of after it.
-_web_links = ThreadPoolExecutor(max_workers=8, thread_name_prefix="connector-web-url")
 
 
 class ConnectorStatus(BaseModel):
@@ -703,20 +698,12 @@ def create_connectors_router(*, job_store) -> APIRouter:
             The absolute callback URL registered on that provider's OAuth app.
         """
         google = settings.google_oauth_redirect_uri
-        microsoft = settings.microsoft_oauth_redirect_uri
-        # One Google client serves Sheets and Drive, and one Microsoft app serves
-        # OneDrive and Azure Blob; each derived callback must be registered on the shared client too.
-        derived = {
-            "google_drive": (google, "google_sheets"),
-            "azure_blob": (microsoft, "onedrive"),
-        }
-        if provider in derived:
-            base, segment = derived[provider]
-            configured = base.replace(segment, provider) if base else None
+        # One Google client serves Sheets and Drive; the derived Drive callback must be registered on it too.
+        if provider == "google_drive":
+            configured = google.replace("google_sheets", provider) if google else None
         else:
             configured = {
                 "google_sheets": google,
-                "onedrive": microsoft,
                 "github": settings.github_oauth_redirect_uri,
                 "notion": settings.notion_oauth_redirect_uri,
                 "supabase": settings.supabase_oauth_redirect_uri,
@@ -1262,7 +1249,6 @@ def create_connectors_router(*, job_store) -> APIRouter:
         provider: str,
         request: Request,
         user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
-        body: CredentialsRequest | None = None,
     ) -> OAuthStartResponse:
         """Mint the authorization URL the browser should visit.
 
@@ -1270,23 +1256,19 @@ def create_connectors_router(*, job_store) -> APIRouter:
             provider: Provider slug; one of the OAuth-capable providers.
             request: Incoming request, for deriving the callback URL.
             user: Authenticated caller.
-            body: Fields named before sign-in; only Azure Blob uses them
-                (the storage account and optional container).
 
         Returns:
             The authorize URL.
 
         Raises:
-            DomainError: 400 when the pre-sign-in fields are invalid; 404 when
-                the provider has no OAuth flow; 503 when its OAuth app or the
-                vault is not configured.
+            DomainError: 404 when the provider has no OAuth flow; 503 when its
+                OAuth app or the vault is not configured.
         """
         module = registry.get_provider(provider)
         if provider not in registry.OAUTH_PROVIDERS:
             raise DomainError("connectors.unknown_provider", status=404, provider=provider)
-        account = module.oauth_account(body.fields if body else {}) if hasattr(module, "oauth_account") else None
         url = generic_oauth.build_authorize_url(
-            module.oauth_app(), user.username, _provider_redirect_uri(request, provider), account_label=account
+            module.oauth_app(), user.username, _provider_redirect_uri(request, provider)
         )
         return OAuthStartResponse(authorize_url=url)
 
@@ -1362,7 +1344,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
             provider,
             access_token=tokens.access_token,
             auth_method="oauth",
-            account_label=payload.get("a") or module.fetch_account_label(tokens.access_token),
+            account_label=module.fetch_account_label(tokens.access_token),
             refresh_token=tokens.refresh_token,
             expires_at=tokens.expires_at,
             scopes=tokens.scope,
@@ -1393,15 +1375,8 @@ def create_connectors_router(*, job_store) -> APIRouter:
         """
         module = registry.get_provider(provider)
         secret = _secret(user.username, provider)
-        link = _web_links.submit(module.web_url, secret, location) if hasattr(module, "web_url") else None
         entries = browse_importable(module, secret, location, search)
-        location_url = None
-        if link is not None:
-            try:
-                location_url = link.result()
-            # The link is a convenience; a provider hiccup must not fail the listing.
-            except DomainError:
-                location_url = None
+        location_url = module.web_url(secret, location) if hasattr(module, "web_url") else None
         return BrowseResponse(entries=[BrowseEntry(**vars(e)) for e in entries], location_url=location_url)
 
     @router.get(

@@ -537,21 +537,6 @@ class Settings(BaseSettings):
         alias="BITBUCKET_OAUTH_REDIRECT_URI",
         description="Absolute URL of this backend's /connectors/bitbucket/oauth/callback as registered on the Bitbucket consumer. Unset derives it from the incoming request.",
     )
-    microsoft_oauth_client_id: str | None = Field(
-        default=None,
-        alias="MICROSOFT_OAUTH_CLIENT_ID",
-        description="Application (client) id of the Microsoft Entra app shared by the OneDrive and Azure Blob Storage connectors. Unset hides 'Continue with Microsoft'; OneDrive has no pasted-credential fallback, Azure Blob still takes a connection string or SAS URL.",
-    )
-    microsoft_oauth_client_secret: SecretStr | None = Field(
-        default=None,
-        alias="MICROSOFT_OAUTH_CLIENT_SECRET",
-        description="Client secret of the Microsoft Entra app.",
-    )
-    microsoft_oauth_redirect_uri: str | None = Field(
-        default=None,
-        alias="MICROSOFT_OAUTH_REDIRECT_URI",
-        description="Absolute URL of this backend's /connectors/onedrive/oauth/callback as registered on the Entra app. The Azure Blob callback is derived from it by swapping in /connectors/azure_blob/, so register that on the app too. Unset derives every callback from the incoming request.",
-    )
     notion_oauth_client_id: str | None = Field(
         default=None,
         alias="NOTION_OAUTH_CLIENT_ID",
