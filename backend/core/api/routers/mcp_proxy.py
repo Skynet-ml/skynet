@@ -49,7 +49,7 @@ from ...billing.mcp_oauth_client import (
     DEFAULT_TOOL_APPROVAL,
     ConnectionView,
     McpOAuthError,
-    access_token,
+    access_token_and_url,
     get_connection,
 )
 from ...config import settings
@@ -218,8 +218,9 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
             data = {"reason": "approval_required", "tool": tool, "approval": mode}
             return _reply(identity, error=_error(_APPROVAL_REQUIRED, "This tool needs an approval to run.", data))
     try:
-        # It also stamps ``last_used_at``; the proxy has no other write to the row.
-        token = access_token(user.username, view.name)
+        # One row read gives the token and the server that issued it, so the
+        # token never goes to another URL. It also stamps ``last_used_at``.
+        token, token_url = access_token_and_url(user.username, view.name)
     except McpOAuthError as error:
         if error.code == "mcp_connection.disabled":
             return _disabled(identity, view)
@@ -227,14 +228,9 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
         if reason is not None:
             return _auth_error(identity, view, reason, error.message)
         return _reply(identity, error=_error(_INTERNAL_ERROR, error.message))
-    # access_token() finds the row by name, so the row can change after the
-    # first read. Send the token only to the URL of the row that issued it.
-    current = get_connection(user.username, connection_id)
-    if current is None or current.server_url != view.server_url:
-        return _reply(identity, error=_error(_INTERNAL_ERROR, "The connection changed. Send the request again."))
     try:
         broker = McpToolsBroker(
-            view.server_url,
+            token_url,
             check_admission=lambda: None,
             allow_private=settings.discover_allow_private,
             token_source=lambda: token,

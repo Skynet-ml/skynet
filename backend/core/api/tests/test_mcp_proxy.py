@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import logging
 from datetime import datetime
 from typing import Any
@@ -11,6 +10,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
 from core.billing import mcp_broker
 from core.billing.mcp_oauth_client import configure_mcp_connections, get_connection
@@ -20,6 +20,7 @@ from core.billing.tests.test_mcp_oauth_client import (  # noqa: F401
     oauth_server,
 )
 from core.config import settings
+from core.storage.models import McpServerConnectionModel
 
 from ..auth import AuthenticatedUser
 from ..errors import DomainError
@@ -357,35 +358,23 @@ def test_a_tool_outside_the_server_roster_gets_the_broker_refusal(
     assert "tools/call" not in oauth_server.mcp_methods
 
 
-def test_a_connection_that_changes_server_gets_no_token(
+def test_the_token_goes_to_the_server_that_issued_it(
     api: TestClient,
     oauth_server: OAuthServerState,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
+    connections: Any,  # noqa: F811
 ) -> None:
-    """Refuse the call when the row points to another server after the token lookup."""
+    """Take the broker URL from the same read as the token, not from the row's URL column."""
     connection_id = _connect(api, oauth_server)
-    reads = iter([0, 1])
+    # The column now names another server, as during a sign-in to a new URL;
+    # the stored token still belongs to the test server.
+    with Session(connections) as session:
+        session.query(McpServerConnectionModel).filter_by(id=connection_id).one().server_url = "https://a.example/mcp"
+        session.commit()
 
-    def moved(username: str, identity: str) -> Any:
-        """Return the stored view first, then the same row with a new server URL.
-
-        Args:
-            username: The caller.
-            identity: Connection id.
-
-        Returns:
-            The view.
-        """
-        view = get_connection(username, identity)
-        if next(reads) and view is not None:
-            return dataclasses.replace(view, server_url="https://other.example/mcp")
-        return view
-
-    monkeypatch.setattr(mcp_proxy, "get_connection", moved)
     answer = _call(api, connection_id, _rpc("tools/list"))
 
-    assert answer["error"] == {"code": -32603, "message": "The connection changed. Send the request again."}
-    assert "tools/list" not in oauth_server.mcp_methods
+    assert [tool["name"] for tool in answer["result"]["tools"]] == ["add", "whoami"]
+    assert "tools/list" in oauth_server.mcp_methods
 
 
 def test_calls_run_on_the_proxy_limiter_with_a_per_user_cap(
