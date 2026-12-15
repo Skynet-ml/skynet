@@ -1166,6 +1166,60 @@ def test_a_subscription_proposer_runs_at_most_its_cap_of_cli_sessions(
     assert peak[0] == blackbox_models.SUBSCRIPTION_MAX_PARALLEL_SESSIONS[cli]
 
 
+def test_a_session_that_waits_for_the_cli_cap_is_charged_only_its_own_spend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A session reads the budget room only after the cap lets it in, so it pays no other session's spend."""
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    commands = _Commands()
+    guard = threading.Lock()
+    spent = [0.0]
+    reads = [0]
+    second_read = threading.Event()
+
+    def room() -> float:
+        """Return the run budget's room, and flag the second read.
+
+        Returns:
+            The room in US dollars.
+        """
+        with guard:
+            reads[0] += 1
+            if reads[0] >= 2:
+                second_read.set()
+            return 10.0 - spent[0]
+
+    def cli_step(tree: str, command: str, grants: tuple[Grant, ...] = (), **kwargs: Any) -> tuple[CommandResult, str]:
+        """Spend one dollar per CLI step, after a short wait for the other session to read the room.
+
+        Args:
+            tree: The tree the command starts from.
+            command: The shell command.
+            grants: The box's grants.
+            **kwargs: The time limit and the environment.
+
+        Returns:
+            The fake command's result and tree.
+        """
+        if not command.startswith("export ASCENT_MODEL"):
+            return commands(tree, command, grants, **kwargs)
+        # Before the fix the waiting session read the room here; with it, the wait times out.
+        second_read.wait(0.3)
+        with guard:
+            spent[0] += 1.0
+        return CommandResult(0, "done"), "after"
+
+    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route={})
+    ctx.run_command = cli_step
+    ctx.remaining_cost_usd = room
+    ctx.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": "codex"})
+    proposer = loop_tools.HarnessProposer()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda label: proposer(ctx, "task", "parent", session=label), ["a", "b"]))
+
+    assert proposer.cost_usd("a") == pytest.approx(1.0)
+    assert proposer.cost_usd("b") == pytest.approx(1.0)
+
+
 def test_ctx_propose_records_no_cli_call_without_a_subscription() -> None:
     """A routed proposer step uses no CLI login, so it records no CLI call (SKY-1227)."""
     recorded: list[tuple[str, Mapping[str, Any]]] = []

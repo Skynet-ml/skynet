@@ -835,9 +835,10 @@ class HarnessProposer:
             base = file.base(tree)
         start = put_lab(ctx, base, lab, {**lab_files, TASK_FILE: task_text.encode("utf-8")})
         # A box step commits no cost, so the spend is the drop of the run budget's room around the step. Each
-        # room read is a committed step, so a resume replays the same two values and gets the same cost.
-        room = ctx.remaining_cost_usd() if ctx.remaining_cost_usd is not None else None
+        # room read is a committed step, so a resume replays the same two values and gets the same cost. The first
+        # read comes after the session cap lets the step in, so a waiting session is not charged what others spend.
         with self._sessions:
+            room = ctx.remaining_cost_usd() if ctx.remaining_cost_usd is not None else None
             after, failure = file.run(start, task_lab=lab)
         if room is not None and ctx.remaining_cost_usd is not None:
             with self._lock:
