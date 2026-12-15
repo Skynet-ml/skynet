@@ -18,6 +18,17 @@ export type SubscriptionCli = "antigravity" | "claude" | "codex";
 /** Every CLI subscription a run can use; the backend's `subscription_cli` values. */
 export const SUBSCRIPTION_CLIS: readonly SubscriptionCli[] = ["antigravity", "claude", "codex"];
 
+/**
+ * The most proposer sessions a run opens at once on each CLI subscription
+ * (SKY-1248). The server refuses a higher `max_parallel_proposals`; keep these
+ * in step with `SUBSCRIPTION_MAX_PARALLEL_SESSIONS` in backend/core/models/blackbox.py.
+ */
+export const SUBSCRIPTION_MAX_PARALLEL_SESSIONS: Readonly<Record<SubscriptionCli, number>> = {
+  antigravity: 2,
+  claude: 2,
+  codex: 1,
+};
+
 // Radix Select needs one string per item, so a subscription item in the
 // subscription menu carries this prefix.
 const SUBSCRIPTION_PICK_PREFIX = "subscription:";

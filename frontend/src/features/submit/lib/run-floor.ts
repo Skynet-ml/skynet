@@ -668,6 +668,6 @@ export function runModels(
     metricCallsModel ? metric : null,
   ].filter(
     (config): config is ModelConfig =>
-      !!config && !config.subscription_cli && !PYTHON_WHITESPACE.test(config.name),
+      !!config && !PYTHON_WHITESPACE.test(config.name),
   );
 }

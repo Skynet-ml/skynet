@@ -171,20 +171,21 @@ def _refuse_gateway_key(env: Mapping[str, str]) -> None:
 
 
 def login_cli(payload: dict[str, Any], *, local_mode: bool) -> CliProvider | None:
-    """Name the CLI whose login the run's proposer and candidate boxes mount (SKY-1217).
+    """Name the CLI whose login the run's proposer boxes mount (SKY-1217).
 
     Args:
         payload: The run's payload.
         local_mode: Whether the worker runs in the Mac app.
 
     Returns:
-        The proposer's or the task model's CLI subscription, or ``None`` when
-        the run has none or the worker is hosted.
+        The proposer's CLI subscription, or ``None`` when the run has none or
+        the worker is hosted.
     """
     # Submit accepts a subscription only in local mode; a hosted worker never mounts a login.
     if not local_mode:
         return None
-    return (payload.get("proposer") or {}).get("subscription_cli") or payload.get("task_subscription_cli")
+    # A stored run's ``task_subscription_cli`` is ignored: no box that runs the user's code gets a login (SKY-1247).
+    return (payload.get("proposer") or {}).get("subscription_cli")
 
 
 def _relative_path(value: Any) -> str:
@@ -711,7 +712,7 @@ class SandboxBroker:
             self._guest_hosts = frozenset(allowed_hosts)
 
     def allow_login(self, cli: CliProvider, settings: Settings) -> None:
-        """Let proposer and candidate boxes mount a private copy of a CLI's login folder (SKY-1217).
+        """Let proposer boxes mount a private copy of a CLI's login folder (SKY-1217, SKY-1247).
 
         A box that asks for it gets a fresh copy of the master folder at
         ``/home/user`` and the vendor's login hosts. The copy never goes back

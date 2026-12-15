@@ -1117,6 +1117,55 @@ def test_two_same_cli_calls_get_two_keys_and_a_resume_gets_the_same_keys(monkeyp
     assert keys() == first
 
 
+@pytest.mark.parametrize("cli", ["codex", "claude", "antigravity"])
+def test_a_subscription_proposer_runs_at_most_its_cap_of_cli_sessions(
+    monkeypatch: pytest.MonkeyPatch, cli: str
+) -> None:
+    """Parallel lanes share one proposer, which runs no more CLI sessions than the cap (SKY-1248).
+
+    Args:
+        monkeypatch: Pytest fixture for the Mac app mode.
+        cli: The proposer's subscription.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    commands = _Commands()
+    guard = threading.Lock()
+    running = [0]
+    peak = [0]
+
+    def cli_step(tree: str, command: str, grants: tuple[Grant, ...] = (), **kwargs: Any) -> tuple[CommandResult, str]:
+        """Count the CLI steps that run at the same time.
+
+        Args:
+            tree: The tree the command starts from.
+            command: The shell command.
+            grants: The box's grants.
+            **kwargs: The time limit and the environment.
+
+        Returns:
+            The fake command's result and tree.
+        """
+        if not command.startswith("export ASCENT_MODEL"):
+            return commands(tree, command, grants, **kwargs)
+        with guard:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        threading.Event().wait(0.05)
+        with guard:
+            running[0] -= 1
+        return CommandResult(0, "done"), "after"
+
+    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route={})
+    ctx.run_command = cli_step
+    ctx.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": cli})
+    proposer = loop_tools.HarnessProposer()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda _: proposer(ctx, "task", "parent"), range(4)))
+
+    assert peak[0] == blackbox_models.SUBSCRIPTION_MAX_PARALLEL_SESSIONS[cli]
+
+
 def test_ctx_propose_records_no_cli_call_without_a_subscription() -> None:
     """A routed proposer step uses no CLI login, so it records no CLI call (SKY-1227)."""
     recorded: list[tuple[str, Mapping[str, Any]]] = []

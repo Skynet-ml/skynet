@@ -3514,7 +3514,6 @@ def bind_repo_scorer(
             run_image=staged.box_user_images.get("run") or (staged.box_images.get("run") or {}).get("image"),
             metric_image=staged.box_user_images.get("metric") or (staged.box_images.get("metric") or {}).get("image"),
             metric_python=(staged.box_images.get("metric") or {}).get("python"),
-            candidate_login=bool(payload.get("task_subscription_cli")),
         ),
         str(scorer_spec.get("metric_code") or ""),
         timeout_seconds=float(scorer_spec["timeout_seconds"]),

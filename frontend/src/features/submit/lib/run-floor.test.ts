@@ -487,16 +487,3 @@ test("an unmatched metric model takes the reflection source, and a matched one i
     matched,
   );
 });
-
-test("a task model on a CLI subscription gets no call hold", () => {
-  const optimizer = {
-    choice: "autoresearch" as const,
-    taskModel: { name: "subscription:antigravity", subscription_cli: "antigravity" as const },
-    reflectionModel: { name: "openai/r" },
-    extraReflectionModels: [],
-  };
-  assert.deepEqual(
-    runModels(optimizer, false).map((model) => model.name),
-    ["openai/r"],
-  );
-});

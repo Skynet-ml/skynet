@@ -41,17 +41,14 @@ def _refuse_unusable_subscription(proposer: Any, payload: Any) -> None:
 
     Args:
         proposer: The request's proposer, or ``None``.
-        payload: The request, with its ``task_subscription_cli`` and ``sandbox_provider`` when it has them.
+        payload: The request, with its ``sandbox_provider`` when it has one.
 
     Raises:
         AppError: 422 when the run is not local, its provider is not
             ``apple_container``, or the CLI's login folder is not signed in.
     """
-    clis = {
-        cli
-        for cli in (getattr(proposer, "subscription_cli", None), getattr(payload, "task_subscription_cli", None))
-        if cli is not None
-    }
+    # Only the proposer runs on a subscription; candidate boxes never get a login (SKY-1247).
+    clis = {cli for cli in (getattr(proposer, "subscription_cli", None),) if cli is not None}
     if not clis:
         return
     if not settings.local_mode:

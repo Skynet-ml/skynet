@@ -4,7 +4,6 @@ import * as React from "react";
 import { Key } from "@/shared/ui/icons";
 import { useByokKeys, litellmProviderForByok, runKeysByProvider } from "@/features/billing";
 import { isLocalMode } from "@/shared/lib/runtime-env";
-import { subscriptionFromPick } from "@/features/local-runtime";
 import { useSettingsModal } from "@/features/settings";
 import {
   getByokModelCatalog,
@@ -65,8 +64,6 @@ interface ModelConfigModalProps {
    * code may not call. With it, Save takes an empty model.
    */
   noneLabel?: string;
-  /** The picker's My subscriptions group: the Mac app's signed-in CLI subscriptions (SKY-1217). */
-  subscriptionModels?: CatalogModel[];
 }
 
 /**
@@ -75,7 +72,7 @@ interface ModelConfigModalProps {
  */
 function initialDraft(config: ModelConfig, local: boolean): ModelConfig {
   const draft = withoutInlineConnection(config);
-  return local && draft.token_source !== "byok" && !draft.subscription_cli
+  return local && draft.token_source !== "byok"
     ? withoutInlineConnection({ ...draft, name: "", token_source: "managed" })
     : draft;
 }
@@ -109,7 +106,6 @@ export function ModelConfigModal({
   remote = false,
   harnessEfforts = null,
   noneLabel,
-  subscriptionModels,
 }: ModelConfigModalProps) {
   const { keys, loading: keysLoading } = useByokKeys();
   const { openTo } = useSettingsModal();
@@ -256,10 +252,7 @@ export function ModelConfigModal({
   };
 
   const handleSave = () => {
-    if (draft.subscription_cli) {
-      // The CLI runs its own model on the user's plan, so no setting applies.
-      onSave({ name: draft.name, subscription_cli: draft.subscription_cli });
-    } else if (nameOnly) {
+    if (nameOnly) {
       onSave({ name: draft.name });
     } else if (effortOnly) {
       onSave({
@@ -341,7 +334,6 @@ export function ModelConfigModal({
                         ...(!next && {
                           token_source: "managed",
                           byok_provider: undefined,
-                          subscription_cli: undefined,
                         }),
                       },
                 );
@@ -351,8 +343,6 @@ export function ModelConfigModal({
                   ...current,
                   token_source: group === "byok" ? "byok" : "managed",
                   byok_provider: group === "byok" ? (model.byok_provider ?? undefined) : undefined,
-                  subscription_cli:
-                    group === "subscriptions" ? subscriptionFromPick(model.value) : undefined,
                   // A new model starts at its own values: the last model's
                   // output limit may be past what this one allows.
                   ...(!effortOnly && model.value !== draft.name && startingParams(model)),
@@ -367,7 +357,6 @@ export function ModelConfigModal({
               // which this computer's key list does not hold.
               byokProviders={remote ? undefined : byokProviders}
               noneLabel={noneLabel}
-              subscriptionModels={subscriptionModels}
               placeholder={msg("auto.features.submit.components.modelconfigmodal.literal.3")}
             />
           </div>

@@ -80,7 +80,6 @@ type Editing = {
   modelDefaultsOnly?: boolean;
   harnessEfforts?: readonly string[] | null;
   noneLabel?: string;
-  subscriptions?: boolean;
 };
 
 /**
@@ -224,11 +223,7 @@ export function ModelsSection({
           config={taskModel ?? emptyModelConfig()}
           className={MOBILE_MODEL_CHIP_CLASS}
           roleLabel={taskLabel}
-          // A subscription task model is no catalog row, so its row names it.
-          catalogModels={[
-            ...(catalog?.models ?? []),
-            ...subscriptionModels(withSaved(taskModel?.subscription_cli)),
-          ]}
+          catalogModels={catalog?.models}
           onClick={() =>
             setEditing({
               config: taskModel ?? emptyModelConfig(),
@@ -239,7 +234,6 @@ export function ModelsSection({
               label: taskLabel,
               // Run code may call no model, so the task model may be none.
               noneLabel: t("submit.v2.optimizer.models.task.none"),
-              subscriptions: true,
             })
           }
           onRemove={taskModel?.name ? () => patchOptimizer({ taskModel: null }) : undefined}
@@ -500,11 +494,6 @@ export function ModelsSection({
           remote={runSource === "hosted"}
           harnessEfforts={editing.harnessEfforts}
           noneLabel={editing.noneLabel}
-          subscriptionModels={
-            editing.subscriptions && runSource !== "hosted"
-              ? subscriptionModels(withSaved(editing.config.subscription_cli))
-              : undefined
-          }
         />
       )}
     </div>

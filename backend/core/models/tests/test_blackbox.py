@@ -12,8 +12,8 @@ from core.models import blackbox as blackbox_models
 from core.models.blackbox import (
     CLAUDE_CODE_LOCAL_ONLY,
     CLAUDE_CODE_NO_EFFORT,
-    MIXED_SUBSCRIPTIONS,
     STORED_PAYLOAD_CONTEXT,
+    SUBSCRIPTION_MAX_PARALLEL_SESSIONS,
     TARGET_RETIRED,
     BlackboxProposer,
     BlackboxRepoSecret,
@@ -22,6 +22,7 @@ from core.models.blackbox import (
     BlackboxShinkaSettings,
     BlackboxTarget,
 )
+from core.models.common import SUBSCRIPTION_PROPOSER_ONLY, ModelConfig
 
 
 def _payload(**overrides: Any) -> dict[str, Any]:
@@ -755,32 +756,32 @@ def test_a_stored_run_with_the_removed_proposer_fields_still_loads() -> None:
     assert "host_cli" not in again.proposer.model_dump()
 
 
-def test_a_subscription_task_model_moves_out_of_the_task_model_config() -> None:
-    """A repository run takes a subscription task model, and no task model config with no key stays."""
-    request = BlackboxRunRequest.model_validate(
-        _repo_request(task_model_config={"name": "antigravity", "subscription_cli": "antigravity"})
-    )
-
-    assert request.task_subscription_cli == "antigravity"
-    assert request.task_model_settings is None
-    again = BlackboxRunRequest.model_validate(request.model_dump(by_alias=True))
-    assert again.task_subscription_cli == "antigravity"
-    assert again.task_model_settings is None
-
-
-@pytest.mark.parametrize("field", ["reflection_model_config", "extra_reflection_model_configs"])
-def test_an_optimization_model_cannot_be_a_subscription(field: str) -> None:
-    """Refuse a subscription as an optimization model, because only box code can use the login.
+@pytest.mark.parametrize("cli", ["antigravity", "claude", "codex"])
+@pytest.mark.parametrize("field", ["task_model_config", "reflection_model_config", "extra_reflection_model_configs"])
+def test_no_model_config_runs_on_a_subscription(field: str, cli: str) -> None:
+    """Refuse a CLI subscription on every model config; only the proposer takes one (SKY-1246, SKY-1247).
 
     Args:
-        field: The optimization model field.
+        field: The model config field.
+        cli: The CLI subscription.
     """
-    config = {"name": "antigravity", "subscription_cli": "antigravity"}
+    config = {"name": cli, "subscription_cli": cli}
     overrides: dict[str, Any] = {field: [config] if field.startswith("extra") else config}
     if field.startswith("extra"):
         overrides["strategy"] = {"mode": "single", "engine": "shinka_evolve"}
-    with pytest.raises(ValidationError, match="not an optimization model"):
+    with pytest.raises(ValidationError, match=SUBSCRIPTION_PROPOSER_ONLY):
         BlackboxRunRequest.model_validate(_repo_request(**overrides))
+
+
+def test_a_stored_run_loses_its_task_subscription() -> None:
+    """Load a stored run's task subscription without it, so no candidate box mounts a login (SKY-1247)."""
+    stored = _repo_request(task_subscription_cli="antigravity")
+
+    request = BlackboxRunRequest.model_validate(stored, context=STORED_PAYLOAD_CONTEXT)
+
+    assert "task_subscription_cli" not in request.model_dump()
+    config = ModelConfig.model_validate({"name": "codex", "subscription_cli": "codex"}, context=STORED_PAYLOAD_CONTEXT)
+    assert "subscription_cli" not in config.model_dump()
 
 
 @pytest.mark.parametrize(
@@ -837,45 +838,80 @@ def test_a_claude_or_codex_subscription_refuses_another_harness(
         BlackboxRunRequest.model_validate(_repo_request(proposer=proposer))
 
 
-@pytest.mark.parametrize("cli", ["claude", "codex"])
-def test_a_claude_or_codex_task_model_moves_out_of_the_task_model_config(cli: str) -> None:
-    """Take a claude or codex subscription task model, as for Antigravity (SKY-1218).
-
-    Args:
-        cli: The task model's subscription.
-    """
-    request = BlackboxRunRequest.model_validate(_repo_request(task_model_config={"name": cli, "subscription_cli": cli}))
-
-    assert request.task_subscription_cli == cli
-    assert request.task_model_settings is None
-
-
-def test_the_proposer_and_the_task_model_share_one_subscription(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Refuse two different subscriptions in one run, because a run mounts one CLI login (SKY-1218).
-
-    Args:
-        monkeypatch: Pytest fixture for the server mode.
-    """
-    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
-    same = _repo_request(
-        proposer={"subscription_cli": "codex"}, task_model_config={"name": "codex", "subscription_cli": "codex"}
-    )
-    assert BlackboxRunRequest.model_validate(same).task_subscription_cli == "codex"
-
-    mixed = _repo_request(
-        proposer={"subscription_cli": "claude"}, task_model_config={"name": "codex", "subscription_cli": "codex"}
-    )
-    with pytest.raises(ValidationError) as refused:
-        BlackboxRunRequest.model_validate(mixed)
-    assert [error["msg"] for error in refused.value.errors()] == [f"Value error, {MIXED_SUBSCRIPTIONS}"]
-
-
 def test_the_scorer_model_cannot_be_a_subscription() -> None:
-    """Refuse a subscription as the scorer's model, because the metric box never mounts the login (SKY-1217)."""
+    """Refuse a subscription as the scorer's model, because the metric box never mounts the login (SKY-1247)."""
     scorer = {
         "kind": "python",
         "metric_code": "def score(repo_path):\n    return 1.0\n",
         "model": {"name": "antigravity", "subscription_cli": "antigravity"},
     }
-    with pytest.raises(ValidationError, match="not the scorer's model"):
+    with pytest.raises(ValidationError, match=SUBSCRIPTION_PROPOSER_ONLY):
         BlackboxRunRequest.model_validate(_repo_request(scorer=scorer))
+
+
+def _shinka_request(cli: str, shinka: dict[str, Any]) -> dict:
+    """Build a single ShinkaEvolve repository run with a subscription proposer.
+
+    Args:
+        cli: The proposer's CLI subscription.
+        shinka: The ShinkaEvolve settings the client sends.
+
+    Returns:
+        The request payload.
+    """
+    return _repo_request(
+        proposer={"subscription_cli": cli},
+        strategy={"mode": "single", "engine": "shinka_evolve"},
+        shinka=shinka,
+    )
+
+
+@pytest.mark.parametrize(("cli", "cap"), [("codex", 1), ("claude", 2), ("antigravity", 2)])
+def test_a_subscription_proposer_caps_parallel_proposals(monkeypatch: pytest.MonkeyPatch, cli: str, cap: int) -> None:
+    """Lower the default to the CLI's cap, keep the cap, and refuse one more (SKY-1248).
+
+    Args:
+        monkeypatch: Pytest fixture for the server mode.
+        cli: The proposer's CLI subscription.
+        cap: The CLI's parallel session cap.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    assert SUBSCRIPTION_MAX_PARALLEL_SESSIONS[cli] == cap
+
+    defaulted = BlackboxRunRequest.model_validate(_shinka_request(cli, {}))
+    at_cap = BlackboxRunRequest.model_validate(_shinka_request(cli, {"max_parallel_proposals": cap}))
+
+    assert defaulted.shinka is not None
+    assert defaulted.shinka.max_parallel_proposals == cap
+    assert at_cap.shinka is not None
+    assert at_cap.shinka.max_parallel_proposals == cap
+    again = BlackboxRunRequest.model_validate(defaulted.model_dump(by_alias=True))
+    assert again.shinka is not None
+    assert again.shinka.max_parallel_proposals == cap
+    with pytest.raises(ValidationError, match=f"at most {cap} parallel proposals"):
+        BlackboxRunRequest.model_validate(_shinka_request(cli, {"max_parallel_proposals": cap + 1}))
+
+
+def test_a_stored_subscription_run_drops_to_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Load a stored run above the cap at the cap, so it still resumes (SKY-1248).
+
+    Args:
+        monkeypatch: Pytest fixture for the server mode.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    stored = _shinka_request("codex", {"max_parallel_proposals": 4})
+
+    request = BlackboxRunRequest.model_validate(stored, context=STORED_PAYLOAD_CONTEXT)
+
+    assert request.shinka is not None
+    assert request.shinka.max_parallel_proposals == 1
+
+
+def test_a_model_route_proposer_keeps_its_parallel_proposals() -> None:
+    """Leave the parallel proposals of a proposer with no subscription as the client sent them."""
+    request = BlackboxRunRequest.model_validate(
+        _repo_request(strategy={"mode": "single", "engine": "shinka_evolve"}, shinka={"max_parallel_proposals": 6})
+    )
+
+    assert request.shinka is not None
+    assert request.shinka.max_parallel_proposals == 6

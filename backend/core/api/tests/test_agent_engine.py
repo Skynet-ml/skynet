@@ -268,7 +268,7 @@ def _subscription_request(*, proposer: bool = True, task: bool = False, provider
 
     Args:
         proposer: Whether the proposer runs on the subscription.
-        task: Whether the task model runs on the subscription.
+        task: Whether the request carries a stored run's task subscription, which no box uses (SKY-1247).
         provider: The request's sandbox provider.
 
     Returns:
@@ -311,19 +311,30 @@ def _logins(monkeypatch: pytest.MonkeyPatch, status: str) -> list[str]:
 
 
 @pytest.mark.usefixtures("hosted")
-@pytest.mark.parametrize(("proposer", "task"), [(True, False), (False, True)])
-def test_a_hosted_run_refuses_a_subscription(monkeypatch: pytest.MonkeyPatch, proposer: bool, task: bool) -> None:
-    """Refuse a subscription proposer or task model outside the Mac app with a 422, and check no login.
+def test_a_hosted_run_refuses_a_subscription(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse a subscription proposer outside the Mac app with a 422, and check no login.
 
     Args:
         monkeypatch: Pytest's patch fixture.
-        proposer: Whether the proposer runs on the subscription.
-        task: Whether the task model runs on the subscription.
     """
     checked = _logins(monkeypatch, "signed_in")
     with pytest.raises(AppError, match="only in the Mac app") as refused:
-        agent_engine.check_subscription_clis(_subscription_request(proposer=proposer, task=task))
+        agent_engine.check_subscription_clis(_subscription_request())
     assert refused.value.status_code == 422
+    assert checked == []
+
+
+@pytest.mark.usefixtures("hosted")
+def test_a_task_subscription_alone_needs_no_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check no login for a stored task subscription, because no box mounts it any more (SKY-1247).
+
+    Args:
+        monkeypatch: Pytest's patch fixture.
+    """
+    checked = _logins(monkeypatch, "signed_out")
+
+    agent_engine.check_subscription_clis(_subscription_request(proposer=False, task=True))
+
     assert checked == []
 
 
@@ -353,9 +364,7 @@ def test_a_subscription_needs_a_signed_in_login(monkeypatch: pytest.MonkeyPatch,
     """
     checked = _logins(monkeypatch, status)
     with pytest.raises(AppError, match="Sign in to antigravity") as refused:
-        agent_engine.check_subscription_clis(
-            _subscription_request(proposer=False, task=True, provider="apple_container")
-        )
+        agent_engine.check_subscription_clis(_subscription_request(provider="apple_container"))
     assert refused.value.status_code == 422
     assert checked == ["antigravity"]
 
@@ -368,7 +377,7 @@ def test_a_signed_in_subscription_proposer_is_accepted(monkeypatch: pytest.Monke
         monkeypatch: Pytest's patch fixture.
     """
     checked = _logins(monkeypatch, "signed_in")
-    request = _subscription_request(task=True, provider="apple_container")
+    request = _subscription_request(provider="apple_container")
 
     agent_engine.check_subscription_clis(request)
 
