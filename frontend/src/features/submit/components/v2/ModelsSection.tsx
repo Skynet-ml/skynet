@@ -469,6 +469,7 @@ export function ModelsSection({
           onChange={(next) => patchOptimizer({ shinka: next })}
           open={shinkaOpen}
           onOpenChange={setShinkaOpen}
+          subscriptionCli={proposer.subscription_cli}
           label={t(
             resolved === "auto"
               ? "submit.v2.optimizer.shinka.title_auto"

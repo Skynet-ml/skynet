@@ -201,9 +201,9 @@ const SUBSCRIPTION_ROWS = {
 } as const satisfies Record<SubscriptionCli, { label: string; provider: string }>;
 
 /**
- * The picker rows of the signed-in subscriptions. A row's value is its
- * subscription pick, so a task model from it sends that name with
- * `subscription_cli`; the CLI uses its own default model.
+ * The proposer menu's rows of the signed-in subscriptions. A row's value is
+ * its subscription pick, which runs the proposer on that subscription; the
+ * CLI uses its own default model.
  */
 export function subscriptionModels(signedIn: readonly SubscriptionCli[]): CatalogModel[] {
   return SUBSCRIPTION_CLIS.filter((cli) => signedIn.includes(cli)).map((cli) => ({

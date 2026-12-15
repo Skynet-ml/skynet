@@ -296,6 +296,17 @@ test("a calling metric uses the reflection model for the run floor", () => {
   );
 });
 
+test("an older draft's subscription task model needs no call hold", () => {
+  const reflection = { name: "openai/gpt-5" };
+  const optimizer = {
+    choice: "gepa" as const,
+    taskModel: { name: "subscription:claude", subscription_cli: "claude" },
+    reflectionModel: reflection,
+    extraReflectionModels: [],
+  };
+  assert.deepEqual(runModels(optimizer, false), [reflection]);
+});
+
 test("the floor prices the literal model declared by the metric", () => {
   const optimizer = {
     choice: "gepa" as const,

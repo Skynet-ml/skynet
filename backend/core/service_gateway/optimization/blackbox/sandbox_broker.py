@@ -39,8 +39,8 @@ _MAX_FILE_BYTES = 16 * 1024 * 1024
 _IMAGE_PATH_PREFIX = "/usr/local/libexec/skynet-path-guard:/app/.venv/bin"
 # The PATH of Skynet's box image, with the login copy's bin folder last, so the CLI is on PATH and never
 # shadows a box command or the path guard. A box env replaces the image PATH, so it must spell it out. The broker
-# does not know a user image's PATH, so that box keeps it and each box user command adds _LOGIN_BIN last. The
-# [run] entry gets neither PATH: the root supervisor reads runner.ENV_LOGIN_HOME instead (SKY-1217).
+# does not know a user image's PATH, so that box keeps it and each box user command adds _LOGIN_BIN last
+# (SKY-1217). Only proposer boxes mount a login, so no [run] entry runs in one (SKY-1247).
 _LOGIN_PATH = (
     f"{_IMAGE_PATH_PREFIX}:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin:{GUEST_HOME}/.local/bin"
 )
@@ -752,7 +752,7 @@ class SandboxBroker:
         run_login = bridge_run(
             copy.enter_async_context, run_copy(cli, settings, lifetime_seconds=spec.lifetime_seconds)
         )
-        env = {"HOME": GUEST_HOME, runner.ENV_LOGIN_HOME: GUEST_HOME}
+        env = {"HOME": GUEST_HOME}
         if spec.user_image is None:
             env["PATH"] = _LOGIN_PATH
         hosts = tuple(sorted({*spec.allowed_hosts, *VENDORS[cli].login_hosts}))

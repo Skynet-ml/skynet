@@ -28,7 +28,7 @@ from core.local.cli_login_folders import GUEST_HOME, VENDORS, RunLogin
 from core.sandbox.resources import HostMount
 from core.sandbox.snapshots import BuiltSnapshot, SnapshotCache
 
-from .. import runner, sandbox_broker
+from .. import sandbox_broker
 from ..harness import ENV_API_KEY
 from ..remote_sandbox import RemoteSandboxRuntime, RemoteSandboxSession
 from ..repo_scorer import _STAGE_LAYOUT_SECONDS
@@ -745,7 +745,6 @@ def test_a_box_with_no_login_gets_no_mount_and_no_login_hosts(copies: _FakeCopie
         assert spec.allowed_hosts == ()
         assert spec.network_disabled is True
         assert "HOME" not in spec.env
-        assert runner.ENV_LOGIN_HOME not in spec.env
     assert copies.made == []
 
 
@@ -1007,10 +1006,7 @@ def test_the_login_copy_command_refuses_a_home_with_files_and_fills_an_empty_one
 
 
 def test_a_user_image_login_box_keeps_the_image_path_first_and_adds_the_login_bin_last(copies: _FakeCopies) -> None:
-    """Keep a user image's own PATH, add the copy's bin folder after it in each box user command, and not as root.
-
-    Both box kinds name the login home, so the root supervisor gives the [run] entry that HOME and bin (SKY-1217).
-    """
+    """Keep a user image's own PATH, add the copy's bin folder after it in each box user command, and not as root."""
     runtime = FakeRuntime()
     broker = SandboxBroker(runtime, image=IMAGE, max_lifetime_seconds=120)
     broker.allow_login("antigravity", Settings())
@@ -1018,8 +1014,8 @@ def test_a_user_image_login_box_keeps_the_image_path_first_and_adds_the_login_bi
         SandboxSpec(lifetime_seconds=60, operation_key="candidate", login=True, user_image=UserImage("user@sha256:b"))
     )
     skynet_image = broker.parent_runtime(()).open(SandboxSpec(lifetime_seconds=60, operation_key="k", login=True))
-    assert runtime.specs[0].env == {"HOME": GUEST_HOME, runner.ENV_LOGIN_HOME: GUEST_HOME}
-    assert runtime.specs[1].env[runner.ENV_LOGIN_HOME] == GUEST_HOME
+    assert runtime.specs[0].env == {"HOME": GUEST_HOME}
+    assert runtime.specs[1].env["HOME"] == GUEST_HOME
     login_bin = f'export PATH="${{PATH:+$PATH:}}{GUEST_HOME}/.local/bin"\n'
     assert box.run("agy --version").stdout == f"{login_bin}agy --version"
     box.run("supervise", sudo=True)
