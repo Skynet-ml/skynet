@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import threading
 from pathlib import Path
@@ -68,7 +69,7 @@ def test_the_ssh_method_clones_over_ssh_and_never_prompts() -> None:
     assert remote == "git@github.com:acme/app.git"
     assert "BatchMode=yes" in environment["GIT_SSH_COMMAND"]
     assert environment["GIT_TERMINAL_PROMPT"] == "0"
-    assert "GIT_CONFIG_COUNT" not in environment
+    assert not any("credential" in value for value in environment.values())
 
 
 @pytest.mark.parametrize("method", ["gh", "credential_helper", "ssh"])
@@ -103,7 +104,7 @@ def test_the_gh_method_sets_the_gh_helper_for_github_only(monkeypatch: pytest.Mo
     remote, environment = git_access.remote_and_env("gh", "acme/app")
 
     assert remote == "https://github.com/acme/app.git"
-    assert environment["GIT_CONFIG_COUNT"] == "2"
+    assert environment["GIT_CONFIG_COUNT"] == "3"
     assert environment["GIT_CONFIG_KEY_0"] == environment["GIT_CONFIG_KEY_1"] == "credential.https://github.com.helper"
     # The empty entry clears the helpers from the user's git config for github.com first.
     assert environment["GIT_CONFIG_VALUE_0"] == ""
@@ -128,7 +129,7 @@ def test_the_credential_helper_method_keeps_the_users_git_config() -> None:
     remote, environment = git_access.remote_and_env("credential_helper", "acme/app")
 
     assert remote == "https://github.com/acme/app.git"
-    assert "GIT_CONFIG_COUNT" not in environment
+    assert not any("credential" in value for value in environment.values())
     assert environment["GIT_TERMINAL_PROMPT"] == "0"
 
 
@@ -148,6 +149,41 @@ def test_every_method_pins_lfs_to_the_runs_own_repository(method: git_access.Git
         expected: The pinned LFS endpoint.
     """
     assert git_access.lfs_url(method, "acme/app") == expected
+
+
+@pytest.mark.parametrize(
+    ("method", "blocked", "url"),
+    [
+        ("gh", "ssh", "ssh://git@127.0.0.1:1/acme/lib.git"),
+        ("credential_helper", "ssh", "git@127.0.0.1:acme/lib.git"),
+        ("ssh", "https", "https://127.0.0.1:1/acme/lib.git"),
+    ],
+)
+def test_git_uses_only_the_picked_methods_transport(
+    method: git_access.GitMethod, blocked: str, url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A submodule URL on the other transport fails, so it never reaches the SSH key or the HTTPS helper.
+
+    Args:
+        method: The git access method.
+        blocked: The transport git must refuse.
+        url: A URL on that transport.
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
+    _, environment = git_access.remote_and_env(method, "acme/app")
+
+    result = subprocess.run(
+        ["git", "ls-remote", url],
+        env={**os.environ, **environment},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert f"transport '{blocked}' not allowed" in result.stderr
 
 
 def test_the_choice_is_saved_cleared_and_ignored_when_unreadable(tmp_path: Path) -> None:

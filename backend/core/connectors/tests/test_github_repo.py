@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 import shutil
 import subprocess
 import tarfile
@@ -135,6 +136,7 @@ def _github_rewrites(app: Path, library: Path) -> dict[str, str]:
         (f"url.file://{app}.insteadOf", "ssh://git@github.com/acme/app.git"),
         (f"url.file://{library}.insteadOf", "https://github.com/acme/lib.git"),
         (f"url.file://{library}.insteadOf", "git@github.com:acme/lib.git"),
+        (f"url.file://{library}.insteadOf", "https://github.com/ACME/lib.git"),
     ]
     environment = {"GIT_CONFIG_COUNT": str(len(pairs))}
     for index, (key, value) in enumerate(pairs):
@@ -143,7 +145,10 @@ def _github_rewrites(app: Path, library: Path) -> dict[str, str]:
     return environment
 
 
-@pytest.mark.parametrize("url", ["https://github.com/acme/lib.git", "git@github.com:acme/lib.git", "../lib.git"])
+@pytest.mark.parametrize(
+    "url",
+    ["https://github.com/acme/lib.git", "git@github.com:acme/lib.git", "../lib.git", "https://github.com/ACME/lib.git"],
+)
 def test_a_github_only_clone_accepts_a_github_submodule(tmp_path: Path, url: str) -> None:
     """Clone a submodule on github.com, in the HTTPS, SSH or relative form, when only github.com is allowed.
 
@@ -160,6 +165,7 @@ def test_a_github_only_clone_accepts_a_github_submodule(tmp_path: Path, url: str
         "https://github.com/acme/app.git",
         _github_rewrites(tmp_path / "app", library),
         lfs_url=_APP_LFS,
+        allow_local_submodules=True,
         github_submodules_only=True,
     )
 
@@ -186,6 +192,7 @@ def test_a_github_only_clone_refuses_a_submodule_on_another_host(tmp_path: Path)
             "https://github.com/acme/app.git",
             _github_rewrites(tmp_path / "app", library),
             lfs_url=_APP_LFS,
+            allow_local_submodules=True,
             github_submodules_only=True,
         )
 
@@ -207,6 +214,7 @@ def test_a_github_only_clone_refuses_a_nested_submodule_on_another_host(tmp_path
             "https://github.com/acme/app.git",
             _github_rewrites(tmp_path / "app", tmp_path / "library"),
             lfs_url=_APP_LFS,
+            allow_local_submodules=True,
             github_submodules_only=True,
         )
 
@@ -292,8 +300,51 @@ def test_a_github_only_clone_refuses_a_relative_submodule_that_leaves_github(tmp
             "https://github.com/acme/app.git",
             _github_rewrites(tmp_path / "app", library),
             lfs_url=_APP_LFS,
+            allow_local_submodules=True,
             github_submodules_only=True,
         )
+
+
+@pytest.mark.parametrize("url", ["https://github.com/other-owner/private", "../../other-owner/private"])
+def test_a_github_only_clone_refuses_a_submodule_of_another_owner(tmp_path: Path, url: str) -> None:
+    """Refuse a submodule of another github.com owner: the Mac's credentials may read that owner's private repositories.
+
+    Args:
+        tmp_path: Scratch folder.
+        url: A submodule URL on github.com under another owner.
+    """
+    library, library_commit = _repository(tmp_path / "library", {"lib.py": "LIB = 1\n"})
+    pinned = _app_with_submodule(tmp_path / "app", url, library_commit)
+
+    with pytest.raises(
+        RepoSubmoduleError, match=r"'lib' points at .*other-owner/private.*owner of the run's repository"
+    ):
+        clone_snapshot(
+            pinned,
+            tmp_path / "work",
+            "https://github.com/acme/app.git",
+            _github_rewrites(tmp_path / "app", library),
+            lfs_url=_APP_LFS,
+            allow_local_submodules=True,
+            github_submodules_only=True,
+        )
+    assert not (tmp_path / "work" / "checkout" / "lib" / "lib.py").exists()
+
+
+def test_lfs_detection_skips_a_gitattributes_that_is_not_a_regular_file(tmp_path: Path) -> None:
+    """A symlinked or special ``.gitattributes`` is never read: it could point at a host file or block the read.
+
+    Args:
+        tmp_path: Scratch folder.
+    """
+    outside = tmp_path / "outside"
+    outside.write_text("* filter=lfs diff=lfs merge=lfs -text\n")
+    root = tmp_path / "checkout"
+    (root / "pipe").mkdir(parents=True)
+    (root / ".gitattributes").symlink_to(outside)
+    os.mkfifo(root / "pipe" / ".gitattributes")
+
+    assert github_repo._uses_lfs(root) is False
 
 
 def test_a_relative_submodule_needs_a_github_superproject() -> None:
@@ -391,6 +442,7 @@ def test_a_mac_git_clone_keeps_lfs_on_the_runs_own_repository(tmp_path: Path, pi
             github_submodules_only=True,
         )
     assert "lfs.example.com" not in str(raised.value)
+    assert ".lfsconfig" in str(raised.value)
 
 
 def test_fetch_failure_explains_without_leaking_the_token(tmp_path: Path) -> None:

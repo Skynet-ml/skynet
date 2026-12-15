@@ -195,7 +195,8 @@ def remote_and_env(method: GitMethod, repository: str) -> tuple[str, dict[str, s
         repository: ``owner/name`` on github.com.
 
     Returns:
-        ``(remote, environment)``. The environment adds no token.
+        ``(remote, environment)``. The environment adds no token, and git may
+        use only the method's own transport.
 
     Raises:
         RepoFetchError: When the method is ``gh`` and the GitHub CLI is not installed.
@@ -206,23 +207,23 @@ def remote_and_env(method: GitMethod, repository: str) -> tuple[str, dict[str, s
         "GIT_SSH_COMMAND": _SSH_COMMAND,
         **_NO_ASKPASS,
     }
-    if method == "ssh":
-        return f"{GITHUB_SSH}:{repository}.git", environment
+    config: list[tuple[str, str]] = []
     if method == "gh":
         gh = _gh_path()
         if gh is None:
             raise RepoFetchError(f"The GitHub CLI (gh) is not installed on this Mac. {NO_ACCESS_ADVICE}")
         key = f"credential.{GITHUB_HTTPS}.helper"
         # An empty helper entry first clears the helpers from the user's git config, as `gh auth setup-git` does.
-        environment.update(
-            {
-                "GIT_CONFIG_COUNT": "2",
-                "GIT_CONFIG_KEY_0": key,
-                "GIT_CONFIG_VALUE_0": "",
-                "GIT_CONFIG_KEY_1": key,
-                "GIT_CONFIG_VALUE_1": f"!{shlex.quote(gh)} auth git-credential",
-            }
-        )
+        config += [(key, ""), (key, f"!{shlex.quote(gh)} auth git-credential")]
+    # A submodule on the other transport would reach the SSH key or the HTTPS helper that
+    # the user did not pick; git refuses that transport for the whole clone.
+    config.append(("protocol.https.allow" if method == "ssh" else "protocol.ssh.allow", "never"))
+    environment["GIT_CONFIG_COUNT"] = str(len(config))
+    for index, (key, value) in enumerate(config):
+        environment[f"GIT_CONFIG_KEY_{index}"] = key
+        environment[f"GIT_CONFIG_VALUE_{index}"] = value
+    if method == "ssh":
+        return f"{GITHUB_SSH}:{repository}.git", environment
     return f"{GITHUB_HTTPS}/{repository}.git", environment
 
 

@@ -269,9 +269,32 @@ def _uses_lfs(root: Path) -> bool:
     for attributes in root.rglob(".gitattributes"):
         if ".git" in attributes.relative_to(root).parts[:-1]:
             continue
+        # A symlink could read a host file, and a FIFO would block the read; git ignores both too.
+        if attributes.is_symlink() or not attributes.is_file():
+            continue
         if "filter=lfs" in attributes.read_text(encoding="utf-8", errors="replace"):
             return True
     return False
+
+
+def _names_lfs_server(root: Path, environment: dict[str, str]) -> bool:
+    """Report whether the checkout's ``.lfsconfig`` sets its own LFS server.
+
+    Args:
+        root: Checkout root.
+        environment: Git environment.
+
+    Returns:
+        Whether ``.lfsconfig`` is a regular file that sets ``lfs.url`` or a remote's ``lfsurl``.
+    """
+    config = root / ".lfsconfig"
+    if config.is_symlink() or not config.is_file():
+        return False
+    try:
+        _git(["config", "--file", ".lfsconfig", "--get-regexp", r"^(lfs\.url|remote\..*\.lfsurl)$"], root, environment)
+    except RepoFetchError:
+        return False
+    return True
 
 
 def _readonly_paths(root: Path, environment: dict[str, str], lfs: bool) -> tuple[str, ...]:
@@ -355,7 +378,7 @@ def clone_snapshot(
     environment: dict[str, str],
     *,
     lfs_url: str | None,
-    allow_local_submodules: bool = True,
+    allow_local_submodules: bool = False,
     github_submodules_only: bool = False,
 ) -> RepoSnapshot:
     """Clone ``remote`` at ``commit`` with a ready git environment, then pack the tree.
@@ -400,7 +423,9 @@ def clone_snapshot(
     _git(["-c", "advice.detachedHead=false", "checkout", "--quiet", "FETCH_HEAD"], checkout, environment)
     file_protocol = "always" if allow_local_submodules else "never"
     if github_submodules_only:
-        _update_github_submodules(checkout, _github_submodule(remote, None), environment, file_protocol)
+        repository = _github_submodule(remote, None)
+        owner = None if repository is None else repository.split("/")[0]
+        _update_github_submodules(checkout, repository, owner, environment, file_protocol)
     else:
         _git(
             ["-c", f"protocol.file.allow={file_protocol}", "submodule", "update", "--init", "--recursive"],
@@ -414,7 +439,15 @@ def clone_snapshot(
         # A repository's .lfsconfig can point LFS at any store or host; a command-line
         # lfs.url wins over it (SKY-1250).
         pin = [] if lfs_url is None else ["-c", f"lfs.url={lfs_url}"]
-        _git([*pin, "lfs", "pull"], checkout, environment)
+        try:
+            _git([*pin, "lfs", "pull"], checkout, environment)
+        except RepoFetchError as error:
+            if lfs_url is None or not _names_lfs_server(checkout, environment):
+                raise
+            raise RepoFetchError(
+                f"{error} The repository's .lfsconfig names another LFS server. Skynet ignores it "
+                f"and fetches LFS files only from {lfs_url}, so put the LFS files there."
+            ) from error
     readonly = _readonly_paths(checkout, environment, lfs)
     archive = workdir / "tree.tgz"
     with tarfile.open(archive, "w:gz") as packed:
@@ -468,18 +501,20 @@ def _github_submodule(url: str, parent: str | None) -> str | None:
 
 
 def _update_github_submodules(
-    root: Path, repository: str | None, environment: dict[str, str], file_protocol: str
+    root: Path, repository: str | None, owner: str | None, environment: dict[str, str], file_protocol: str
 ) -> None:
-    """Check out the submodules level by level, and refuse any that is not on github.com.
+    """Check out the submodules level by level, and refuse any outside the run owner's github.com repositories.
 
     Args:
         root: The checkout that holds the submodules.
         repository: ``owner/name`` of that checkout on github.com, or ``None``.
+        owner: The github.com owner of the run's repository, or ``None``.
         environment: Git environment.
         file_protocol: The ``protocol.file.allow`` value.
 
     Raises:
-        RepoSubmoduleError: When a submodule points anywhere but github.com.
+        RepoSubmoduleError: When a submodule points anywhere but a github.com
+            repository of ``owner``.
     """
     if not (root / ".gitmodules").is_file():
         return
@@ -499,6 +534,14 @@ def _update_github_submodules(
                 f"The submodule '{entry.get('path', name)}' points at {url}. "
                 "A run that uses this Mac's git fetches submodules only from github.com."
             )
+        # The Mac's credentials can read every repository the user can; a submodule of
+        # another owner could copy a private repository into the run (SKY-1249).
+        if owner is None or submodule.split("/")[0].lower() != owner.lower():
+            raise RepoSubmoduleError(
+                f"The submodule '{entry.get('path', name)}' points at {url}. "
+                "A run that uses this Mac's git fetches submodules only from the github.com "
+                "owner of the run's repository."
+            )
         resolved[entry.get("path", name).strip("/")] = submodule
     _git(["-c", f"protocol.file.allow={file_protocol}", "submodule", "update", "--init"], root, environment)
     # Recurse only into the paths git checked out: a .gitmodules path with no gitlink can name any folder.
@@ -506,7 +549,7 @@ def _update_github_submodules(
     for path in checked_out:
         if path.strip("/") not in resolved:
             raise RepoSubmoduleError(f"The submodule '{path}' has no URL that this Mac's git can check.")
-        _update_github_submodules(root / path, resolved[path.strip("/")], environment, file_protocol)
+        _update_github_submodules(root / path, resolved[path.strip("/")], owner, environment, file_protocol)
 
 
 def commit_diff(
