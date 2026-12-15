@@ -100,7 +100,8 @@ export function ShinkaSettingsPanel({
       >
         <NumberInput
           id={id}
-          value={s[field]}
+          // The capped value is what the run sends (cappedShinka in repo-run.ts).
+          value={field === "max_parallel_proposals" ? Math.min(s[field], max) : s[field]}
           onChange={(value) => updateShinka({ [field]: value })}
           min={min}
           max={max}
