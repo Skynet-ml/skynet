@@ -588,6 +588,7 @@ def stage_repository(
             "install_command": None,
             # The file's command replaces the subscription harness too, so its boxes get no login (SKY-1217).
             "subscription_cli": None,
+            "subscription_model": None,
         }
     if environment.constraints is not None:
         result["background"] = "\n\n".join(
@@ -704,6 +705,7 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
             run_command=shlex.join(environment.proposer_entry),
             install_command=None,
             subscription_cli=None,
+            subscription_model=None,
         )
     proposer = BlackboxProposer.model_validate(stored)
     proposer_role = environment.constraints.proposer if environment.constraints is not None else None

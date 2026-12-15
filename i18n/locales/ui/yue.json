@@ -3736,6 +3736,8 @@
   "subscription.cli.claude": "Claude Code",
   "subscription.cli.antigravity": "Antigravity",
   "subscription.proposer.label": "喺我嘅 CLI 上運行提議器",
+  "subscription.proposer.model_default": "CLI 預設",
+  "subscription.proposer.model_label": "CLI 模型",
   "subscription.proposer.off": "停用（沙盒提議器）",
   "submit.budget.local_note": "每次調用模型都由你嘅 CLI 計劃支付。{term.appName} 唔收任何費用。",
   "submit.budget.local_note_limit": "上限按 API 價格計算調用。",

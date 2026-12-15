@@ -36,6 +36,7 @@ from pydantic import (
 )
 
 from ..config import settings
+from ..local.cli_catalog import MAX_MODEL_NAME_LENGTH, MODEL_NAME_PATTERN
 from .common import STORED_PAYLOAD_KEY, ModelConfig, SplitFractions, SubscriptionCli
 from .results import LMActivity, ModelTokenUsage
 from .scorer_dependencies import ScorerDependencyLock
@@ -789,6 +790,8 @@ class BlackboxProposer(BaseModel):
     # The CLI subscription whose login the proposer box mounts (SKY-1217). Each one needs its own harness, in
     # ``SUBSCRIPTION_HARNESSES``.
     subscription_cli: SubscriptionCli | None = None
+    # The subscription CLI's own ``--model`` argument (SKY-1190); ``None`` runs the CLI's default model.
+    subscription_model: str | None = Field(default=None, max_length=MAX_MODEL_NAME_LENGTH, pattern=MODEL_NAME_PATTERN)
 
     @model_validator(mode="before")
     @classmethod
@@ -845,7 +848,8 @@ class BlackboxProposer(BaseModel):
         Raises:
             ValueError: When the harness is unknown or retired, Claude Code
                 runs outside the Mac app, a custom harness has no run command,
-                or the subscription CLI does not match the harness.
+                the subscription CLI does not match the harness, or a
+                subscription model has no subscription CLI.
         """
         if self.harness in BLACKBOX_LOCAL_HARNESSES:
             _ensure_claude_code_is_local(info)
@@ -861,6 +865,8 @@ class BlackboxProposer(BaseModel):
         if self.subscription_cli is not None and SUBSCRIPTION_HARNESSES[self.subscription_cli] != self.harness:
             paired = SUBSCRIPTION_HARNESSES[self.subscription_cli]
             raise ValueError(f"The {self.subscription_cli} subscription_cli needs the {paired} harness.")
+        if self.subscription_model is not None and self.subscription_cli is None:
+            raise ValueError("A subscription_model needs a subscription_cli.")
         return self
 
     # No return annotation: with one, openapi.json would lose the model's own schema.

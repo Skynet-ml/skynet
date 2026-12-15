@@ -578,6 +578,27 @@ def test_a_run_that_writes_harness_steps_passes_the_setup_check_with_a_files_pro
     ]
 
 
+def test_the_files_proposer_drops_the_picked_cli_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The file's proposer command replaces the subscription, so the picked CLI model goes too (SKY-1190).
+
+    Args:
+        monkeypatch: Pytest fixture for the fake fetch and the Mac app mode.
+    """
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    payload = {
+        **_payload("c" * 40),
+        "strategy": {"mode": "single", "engine": BLACKBOX_ENGINE_AUTORESEARCH},
+        "proposer": {"subscription_cli": "codex", "subscription_model": "gpt-6.3-astra"},
+    }
+
+    staged_payload, staged = _stage_with(_ENTRY_ONLY, monkeypatch, payload=payload)
+    staged.cleanup()
+
+    assert staged_payload["proposer"]["subscription_cli"] is None
+    assert staged_payload["proposer"]["subscription_model"] is None
+    assert staged_payload["proposer"]["run_command"] == "node agent.js"
+
+
 @pytest.mark.parametrize(
     "engine", ["gepa", "best_of_n", BLACKBOX_ENGINE_SHINKA_EVOLVE, "auto"], ids=lambda engine: engine
 )

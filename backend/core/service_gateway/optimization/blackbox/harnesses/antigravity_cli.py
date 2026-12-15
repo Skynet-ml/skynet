@@ -16,6 +16,7 @@ from ..harness_bridge import parse_plain_output
 from . import HarnessSpec, register
 from .base import (
     ANSWER_FILE,
+    CLI_MODEL_ARG,
     ENV_ANSWER_FILE,
     ENV_HARNESS_DIR,
     ENV_PROMPT_FILE,
@@ -61,7 +62,7 @@ _RUN_COMMAND = (
     f'python3 -c {shlex.quote(_EVENT_SCRIPT)} > "${ENV_HARNESS_DIR}/{INPUT_FILE}" && '
     "{ agy --output-format stream-json --input-format stream-json"
     f' --settings "$(cat "${ENV_HARNESS_DIR}/{SETTINGS_FILE}")"'
-    " --disable-slash-commands --dangerously-skip-permissions"
+    f" --disable-slash-commands --dangerously-skip-permissions {CLI_MODEL_ARG}"
     f' < "${ENV_HARNESS_DIR}/{INPUT_FILE}" > "${ENV_HARNESS_DIR}/{OUTPUT_FILE}"; status=$?; '
     f'python3 -c {shlex.quote(_RESULT_SCRIPT)} "${ENV_HARNESS_DIR}/{OUTPUT_FILE}"; exit $status; }}'
 )
@@ -76,8 +77,9 @@ def _antigravity_cli_launch(
 ) -> HarnessLaunch:
     """Build the launch that runs one agy turn with the box's mounted login.
 
-    agy uses its own default model and effort, so the launch ignores the run's
-    model, gateway and effort. It reads no ``[proposer] mcp`` servers.
+    agy runs the proposer's picked ``APP_CLI_MODEL`` (SKY-1190), or its own
+    default model with no pick, at its own default effort. The launch ignores
+    the run's model, gateway and effort. It reads no ``[proposer] mcp`` servers.
 
     Args:
         model: The run's model id; not used.

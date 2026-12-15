@@ -3736,6 +3736,8 @@
   "subscription.cli.claude": "Claude Code",
   "subscription.cli.antigravity": "Antigravity",
   "subscription.proposer.label": "प्रस्तावक को मेरे CLI पर चलाएँ",
+  "subscription.proposer.model_default": "CLI का डिफ़ॉल्ट",
+  "subscription.proposer.model_label": "CLI मॉडल",
   "subscription.proposer.off": "बंद (सैंडबॉक्स प्रस्तावक)",
   "submit.budget.local_note": "हर मॉडल कॉल का भुगतान आपका CLI प्लान करता है। {term.appName} कोई शुल्क नहीं लेता।",
   "submit.budget.local_note_limit": "सीमा कॉल को उनकी API कीमत पर गिनती है।",

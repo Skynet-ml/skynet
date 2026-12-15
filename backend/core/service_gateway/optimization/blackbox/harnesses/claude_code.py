@@ -23,6 +23,7 @@ from . import HarnessSpec, register
 from .base import (
     _PROMPT_ARG,
     ANSWER_FILE,
+    CLI_MODEL_ARG,
     ENV_ANSWER_FILE,
     ENV_HARNESS_DIR,
     ENV_MODEL,
@@ -83,7 +84,8 @@ def _claude_code_launch(
 
     Args:
         model: The run's model id. The launch passes it only as ``ASCENT_MODEL``: it is the run's routed
-            optimization model, which a Claude plan does not offer, so Claude Code uses its own default model.
+            optimization model, which a Claude plan does not offer. Claude Code runs the proposer's picked
+            ``APP_CLI_MODEL``, or its own default model with no pick (SKY-1190).
         gateway: Not used. The model calls go to Anthropic on the user's subscription, not through the gateway.
         reasoning_effort: Must be empty. The harness declares no effort level.
         mcp_servers: Must be empty. The MCP relay is a gateway path, and this harness has no gateway.
@@ -116,6 +118,7 @@ def _claude_code_launch(
             # ``--setting-sources`` picks only among the settings files; the
             # ``--settings`` file is the separate "flag" source and always loads.
             '${APP_GUARD_CODEX:+--settings "$APP_GUARD_CODEX"} '
+            f"{CLI_MODEL_ARG} "
             # ``--mcp-config`` takes many values, so ``--`` stops it from taking the prompt.
             f"-- {_PROMPT_ARG}"
         ),

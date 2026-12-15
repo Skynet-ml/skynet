@@ -3879,6 +3879,8 @@
   "subscription.cli.claude": "Claude Code",
   "subscription.cli.antigravity": "Antigravity",
   "subscription.proposer.label": "Run the proposer on my CLI",
+  "subscription.proposer.model_default": "The CLI's default",
+  "subscription.proposer.model_label": "CLI model",
   "subscription.proposer.off": "Off (sandboxed proposer)",
   "local_auth.signing_in": "Signing in to this computer…",
   "local_auth.failed": "Could not sign in to the local app. Check that the local server is running, then reload.",

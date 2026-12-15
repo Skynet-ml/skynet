@@ -932,6 +932,35 @@ def test_ctx_propose_gives_a_subscription_step_no_gateway_key(
         assert "CLAUDE_CODE_OAUTH_TOKEN=" not in command
 
 
+@pytest.mark.parametrize(
+    ("cli", "model"),
+    [("antigravity", "gemini-4-neon"), ("claude", "claude-opus-5-5"), ("codex", "gpt-6.3-astra"), ("codex", None)],
+)
+def test_ctx_propose_passes_the_picked_cli_model(monkeypatch: pytest.MonkeyPatch, cli: str, model: str | None) -> None:
+    """A subscription step runs the CLI with the picked ``--model``, and with none it runs the CLI's default (SKY-1190).
+
+    Args:
+        monkeypatch: Pytest fixture for the Mac app mode that claude_code needs.
+        cli: The proposer's subscription.
+        model: The picked CLI model, or ``None`` for the CLI's default.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    commands = _Commands()
+    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route={})
+    ctx.native_options.proposer = BlackboxProposer.model_validate(
+        {"subscription_cli": cli, "subscription_model": model}
+    )
+
+    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
+
+    [command] = [command for command, _env in commands.envs if "APP_HARNESS_DIR" in command]
+    assert '${APP_CLI_MODEL:+--model "$APP_CLI_MODEL"}' in command
+    if model is None:
+        assert "APP_CLI_MODEL=" not in command
+    else:
+        assert f"export APP_CLI_MODEL={model}" in command
+
+
 _CODEX_JSON = "\n".join(
     [
         json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "done"}}),
