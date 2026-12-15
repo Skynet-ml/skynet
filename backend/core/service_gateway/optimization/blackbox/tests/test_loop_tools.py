@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 
+from core.billing.guest_model_proxy import MCP_TOKEN_ENV
 from core.billing.model_gateway import MCP_RELAY_ROUTE_KEY
 from core.exceptions import ServiceError
 from core.models import blackbox as blackbox_models
@@ -65,6 +66,7 @@ class _Commands:
         self.calls: list[tuple[str, tuple[Grant, ...]]] = []
         self.timeouts: list[tuple[str, float | None]] = []
         self.envs: list[tuple[str, Mapping[str, str] | None]] = []
+        self.logins: list[tuple[str, bool]] = []
 
     def __call__(
         self,
@@ -74,6 +76,7 @@ class _Commands:
         *,
         timeout_seconds: float | None = None,
         env: Mapping[str, str] | None = None,
+        login: bool = False,
     ) -> tuple[CommandResult, str]:
         """Run one fake box command.
 
@@ -83,6 +86,7 @@ class _Commands:
             grants: The box's grants.
             timeout_seconds: The command's time limit; ``None`` keeps the box's limit.
             env: The command's extra environment.
+            login: Whether the box mounts the CLI login.
 
         Returns:
             The result and one fixed tree id, so each box round trip gives the same tree.
@@ -94,6 +98,7 @@ class _Commands:
         self.calls.append((command, grants))
         self.timeouts.append((command, timeout_seconds))
         self.envs.append((command, env))
+        self.logins.append((command, login))
         for start, outcome in self.outcomes.items():
             if command.startswith(start):
                 if isinstance(outcome, Exception):
@@ -932,6 +937,134 @@ def test_ctx_propose_gives_a_subscription_step_no_gateway_key(
         assert "CLAUDE_CODE_OAUTH_TOKEN=" not in command
 
 
+@pytest.mark.parametrize("cli", [None, "codex", "claude", "antigravity"])
+def test_only_the_subscription_agent_step_box_mounts_the_login(
+    monkeypatch: pytest.MonkeyPatch, cli: str | None
+) -> None:
+    """The setup, its checks and the lab removal boxes never mount the CLI login; only the agent step does (SKY-1246).
+
+    Args:
+        monkeypatch: Pytest fixture for the Mac app mode that claude_code needs.
+        cli: The proposer's subscription, or ``None`` for the routed Pi proposer.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    commands = _Commands()
+    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route={})
+    ctx.native_options.proposer = BlackboxProposer.model_validate({"subscription_cli": cli})
+    ctx.native_options.repo["proposer_setup"] = _SETUP
+
+    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
+
+    agent = [login for command, login in commands.logins if "ASCENT_TASK" in command]
+    others = [login for command, login in commands.logins if "ASCENT_TASK" not in command]
+    assert agent == [cli is not None]
+    assert any("mkdir deps" in command for command, _ in commands.logins)
+    assert any(command.startswith("rm -rf") for command, _ in commands.logins)
+    assert others
+    assert not any(others)
+
+
+@pytest.mark.parametrize(
+    ("proposer", "connected"),
+    [
+        ({"harness": "opencode"}, True),
+        ({"harness": "pi"}, False),
+        ({"subscription_cli": "codex"}, False),
+    ],
+)
+def test_ctx_propose_gives_an_mcp_harness_the_account_connectors_through_the_relay(
+    proposer: dict[str, str], connected: bool
+) -> None:
+    """An MCP harness gets each connector's relay url and the relay token in its env, never in the script (SKY-1236).
+
+    A harness that writes no MCP config, and a subscription step with no gateway, get neither.
+
+    Args:
+        proposer: The proposer settings.
+        connected: Whether the step gets the connectors.
+    """
+    commands = _Commands()
+    route = {MCP_RELAY_ROUTE_KEY: {"token": "relay-token", "servers": [], "services": [], "connectors": ["linear"]}}
+    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route=route)
+    ctx.native_options.proposer = BlackboxProposer.model_validate(proposer)
+
+    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
+
+    [(command, env)] = [(command, env) for command, env in commands.envs if "APP_HARNESS_DIR" in command]
+    assert ("/mcp/linear" in command) is connected
+    assert ((env or {}).get(MCP_TOKEN_ENV) == "relay-token") is connected
+    assert "relay-token" not in command
+
+
+def test_ctx_propose_gives_the_setup_command_no_relay_token() -> None:
+    """The repository's ``[proposer] setup`` runs the repository's own code, so it never gets the relay token.
+
+    Only the harness step talks to the connectors (SKY-1236).
+    """
+    commands = _Commands()
+    route = {MCP_RELAY_ROUTE_KEY: {"token": "relay-token", "servers": [], "services": [], "connectors": ["linear"]}}
+    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route=route)
+    ctx.native_options.proposer = BlackboxProposer.model_validate({"harness": "opencode"})
+    ctx.native_options.repo["proposer_setup"] = ["make", "deps"]
+
+    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
+
+    setups = [env for command, env in commands.envs if "make deps" in command]
+    [harness_env] = [env for command, env in commands.envs if "ASCENT_TASK=" in command]
+    assert setups
+    assert all(MCP_TOKEN_ENV not in (env or {}) for env in setups)
+    assert (harness_env or {}).get(MCP_TOKEN_ENV) == "relay-token"
+
+
+@pytest.mark.parametrize(
+    ("cli", "model"),
+    [("antigravity", "gemini-4-neon"), ("claude", "claude-opus-5-5"), ("codex", "gpt-6.3-astra"), ("codex", None)],
+)
+def test_ctx_propose_passes_the_picked_cli_model(monkeypatch: pytest.MonkeyPatch, cli: str, model: str | None) -> None:
+    """A subscription step runs the CLI with the picked ``--model``, and with none it runs the CLI's default (SKY-1190).
+
+    Args:
+        monkeypatch: Pytest fixture for the Mac app mode that claude_code needs.
+        cli: The proposer's subscription.
+        model: The picked CLI model, or ``None`` for the CLI's default.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    commands = _Commands()
+    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route={})
+    ctx.native_options.proposer = BlackboxProposer.model_validate(
+        {"subscription_cli": cli, "subscription_model": model}
+    )
+
+    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
+
+    [command] = [command for command, _env in commands.envs if "APP_HARNESS_DIR" in command]
+    assert '${APP_CLI_MODEL:+--model "$APP_CLI_MODEL"}' in command
+    if model is None:
+        assert "APP_CLI_MODEL=" not in command
+    else:
+        assert f"export APP_CLI_MODEL={model}" in command
+
+
+def test_a_subscription_call_records_the_picked_cli_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The CLI runs the picked model, so its usage row names that model, not the run's model route (SKY-1190).
+
+    Args:
+        monkeypatch: Pytest fixture for the Mac app mode that claude_code needs.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    recorded: list[Mapping[str, Any]] = []
+    ctx = _harness_ctx(_Commands(), repo_seed=RepoSeed(tree_id="seed"), budget_route={})
+    ctx.native_options.proposer = BlackboxProposer.model_validate(
+        {"subscription_cli": "claude", "subscription_model": "claude-opus-5-5"}
+    )
+    ctx.record_cli_call = lambda _key, evidence: recorded.append(evidence)
+
+    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
+
+    [evidence] = recorded
+    assert evidence["model"] == "claude-opus-5-5"
+
+
 _CODEX_JSON = "\n".join(
     [
         json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "done"}}),
@@ -1304,6 +1437,7 @@ class _DirBox:
         *,
         timeout_seconds: float | None = None,
         env: Mapping[str, str] | None = None,
+        login: bool = False,
     ) -> tuple[CommandResult, str]:
         """Write the tree to a folder, run the command there and read the folder back.
 
@@ -1313,11 +1447,12 @@ class _DirBox:
             grants: Not used.
             timeout_seconds: Not used.
             env: The command's extra environment.
+            login: Not used.
 
         Returns:
             The result and the tree that the command left.
         """
-        del grants, timeout_seconds
+        del grants, timeout_seconds, login
         self.commands.append(command)
         work = Path(tempfile.mkdtemp(dir=self.root))
         for path, data in self.trees[tree].items():

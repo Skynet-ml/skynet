@@ -212,6 +212,8 @@
     "auth.invalid_token": "O token de autenticação é inválido ou expirou.",
     "auth.missing_token": "É necessário um token de autenticação.",
     "auth.not_configured": "A autenticação do backend não está configurada.",
+    "auth.desktop_token_not_allowed": "A ligação da app para Mac não pode fazer esta ação. Faça-a no site do {term.appName}.",
+    "desktop.scope_missing": "A ligação da app para Mac não tem a permissão {scope}. Associe novamente a app para Mac.",
     "dataset.column_roles_invalid": "Valores de função inválidos (devem ser 'input', 'output' ou 'ignore'): {bad}",
     "dataset.column_roles_need_input": "Pelo menos uma coluna deve ter a função 'input'.",
     "dataset.column_roles_need_output": "Pelo menos uma coluna deve ter a função 'output'.",

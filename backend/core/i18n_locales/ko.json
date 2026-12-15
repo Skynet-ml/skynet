@@ -212,6 +212,8 @@
     "auth.invalid_token": "인증 토큰이 유효하지 않거나 만료되었습니다.",
     "auth.missing_token": "인증 토큰이 필요합니다.",
     "auth.not_configured": "백엔드 인증이 구성되지 않았습니다.",
+    "auth.desktop_token_not_allowed": "Mac 앱 연결로는 이 작업을 할 수 없습니다. {term.appName} 웹사이트에서 하세요.",
+    "desktop.scope_missing": "Mac 앱 연결에 {scope} 권한이 없습니다. Mac 앱을 다시 연결하세요.",
     "dataset.column_roles_invalid": "유효하지 않은 역할 값입니다('input', 'output' 또는 'ignore' 중 하나여야 함): {bad}",
     "dataset.column_roles_need_input": "최소 한 개의 열은 역할이 'input'이어야 합니다.",
     "dataset.column_roles_need_output": "최소 한 개의 열은 역할이 'output'이어야 합니다.",

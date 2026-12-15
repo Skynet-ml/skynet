@@ -88,8 +88,8 @@ class SandboxSpec:
     mounts: tuple[HostMount, ...] = ()
     # Mount a fresh private copy of the run's CLI login folder (SKY-1217). Only
     # the broker resolves it, into a mount and the vendor's hosts, so the guest
-    # never names a host folder. Proposer and candidate boxes ask for it; a
-    # metric box never does.
+    # never names a host folder. Only the subscription proposer's agent step
+    # box asks for it (SKY-1246); no other box does.
     login: bool = False
 
 

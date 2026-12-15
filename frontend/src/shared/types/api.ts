@@ -452,6 +452,9 @@ export interface BlackboxProposer {
   // Mac app only: run the proposer on this CLI subscription in a box, with the
   // CLI's own harness: antigravity_cli, claude_code or codex (SKY-1217, SKY-1218).
   subscription_cli?: "antigravity" | "claude" | "codex" | null;
+  // Mac app only: the subscription CLI's own --model (SKY-1190). Without it the
+  // CLI runs its default model.
+  subscription_model?: string | null;
 }
 
 export type BlackboxShinkaParentSelection = "weighted" | "power_law" | "beam_search";

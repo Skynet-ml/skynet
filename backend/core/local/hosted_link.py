@@ -18,7 +18,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 from cryptography.fernet import InvalidToken
@@ -661,6 +661,44 @@ def hosted_get(engine: Engine, username: str, path: str, *, absent_code: str | N
     """
     body = hosted_request(engine, username, "GET", path, absent_code=absent_code)
     return body if isinstance(body, dict) else {}
+
+
+def mcp_connections(engine: Engine, username: str) -> list[dict[str, Any]]:
+    """List the linked account's MCP connections on hosted, without tokens (SKY-1236).
+
+    Args:
+        engine: Local database.
+        username: The local user.
+
+    Returns:
+        One item for each connection, with its id, name, status, ``enabled``
+        and ``tool_approvals``; items that are not objects are left out.
+
+    Raises:
+        DomainError: The errors of :func:`hosted_request`.
+    """
+    connections = hosted_get(engine, username, "/mcp/connections").get("connections")
+    return [item for item in connections if isinstance(item, dict)] if isinstance(connections, list) else []
+
+
+def mcp_proxy_url(connection_id: str) -> str:
+    """Return the hosted MCP proxy URL of one connection.
+
+    The Mac sends its runs' calls there with the desktop token, so the
+    provider token stays on hosted.
+
+    Args:
+        connection_id: Hosted connection id.
+
+    Returns:
+        ``<hosted api>/v1/mcp/<connection id>``.
+
+    Raises:
+        DomainError: 503 ``hosted_link.not_configured`` when the build has no hosted API URL.
+    """
+    if not settings.hosted_api_url:
+        raise DomainError("hosted_link.not_configured", status=503)
+    return f"{settings.hosted_api_url.rstrip('/')}/v1/mcp/{quote(connection_id, safe='')}"
 
 
 def unlink(engine: Engine, username: str) -> bool:

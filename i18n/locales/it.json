@@ -212,6 +212,8 @@
     "auth.invalid_token": "Il token di autenticazione non è valido o è scaduto.",
     "auth.missing_token": "Il token di autenticazione è obbligatorio.",
     "auth.not_configured": "L'autenticazione del backend non è configurata.",
+    "auth.desktop_token_not_allowed": "Il collegamento dell'app per Mac non può eseguire questa azione. Eseguila sul sito di {term.appName}.",
+    "desktop.scope_missing": "Il collegamento dell'app per Mac non ha l'autorizzazione {scope}. Collega di nuovo l'app per Mac.",
     "dataset.column_roles_invalid": "Valori di ruolo non validi (devono essere 'input', 'output' o 'ignore'): {bad}",
     "dataset.column_roles_need_input": "Almeno una colonna deve avere il ruolo 'input'.",
     "dataset.column_roles_need_output": "Almeno una colonna deve avere il ruolo 'output'.",

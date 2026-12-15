@@ -19,6 +19,9 @@ const {
   usageChargedKey,
   usageCostNoteKey,
   isLocalModelRefusal,
+  CLI_MODEL_DEFAULT,
+  cliModelOptions,
+  cliModelProposer,
   KEY_RETRY_MAX_MS,
   keyRetryDelayMs,
   LOCAL_MODEL_REFUSED_CODE,
@@ -263,6 +266,39 @@ test("each subscription pick sets its own harness, and dropping it clears only t
   // A codex harness that the user picked, with no subscription, stays.
   const routed = { harness: "codex" as const };
   assert.equal(subscriptionProposer(routed, SUBSCRIPTION_OFF).harness, "codex");
+});
+
+test("a CLI model pick sets the proposer's subscription_model; the default item clears it (SKY-1190)", () => {
+  const onPlan = subscriptionProposer({}, subscriptionPick("codex"));
+  const picked = cliModelProposer(onPlan, "gpt-6.3-astra");
+  assert.equal(picked.subscription_model, "gpt-6.3-astra");
+  assert.equal(picked.subscription_cli, "codex");
+  assert.equal(cliModelProposer(picked, CLI_MODEL_DEFAULT).subscription_model, undefined);
+
+  // The same subscription keeps its model; another subscription or none drops it,
+  // because the server refuses a model without a subscription.
+  assert.equal(
+    subscriptionProposer(picked, subscriptionPick("codex")).subscription_model,
+    "gpt-6.3-astra",
+  );
+  assert.equal(
+    subscriptionProposer(picked, subscriptionPick("claude")).subscription_model,
+    undefined,
+  );
+  assert.equal(subscriptionProposer(picked, SUBSCRIPTION_OFF).subscription_model, undefined);
+});
+
+test("the CLI model menu keeps a saved model the CLI no longer lists (SKY-1190)", () => {
+  const models = [
+    { id: "gpt-6.3-astra", label: "GPT-6.3 Astra" },
+    { id: "gpt-6.1-sol", label: "GPT-6.1 Sol" },
+  ];
+  assert.deepEqual(cliModelOptions(models, "gpt-6.1-sol"), models);
+  assert.deepEqual(cliModelOptions(models, null), models);
+  assert.deepEqual(cliModelOptions(models, "gpt-5-old"), [
+    ...models,
+    { id: "gpt-5-old", label: "gpt-5-old" },
+  ]);
 });
 
 test("a pick from the other side is hidden but kept; an omitted pick on its own side is stale", () => {

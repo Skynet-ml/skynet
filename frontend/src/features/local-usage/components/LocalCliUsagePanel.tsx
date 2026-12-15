@@ -53,8 +53,10 @@ import {
   type CliResetOutcome,
 } from "../lib/cli-usage";
 import {
+  readEndedLogouts,
   readFailedLogouts,
   readLogouts,
+  setEndedLogout,
   setFailedLogout,
   setRunningLogout,
   subscribeLogouts,
@@ -321,6 +323,7 @@ function useCliAccess(
     readFailedLogouts,
   ).has(cli);
   const signOutFailed = ownSignOutFailed || sharedSignOutFailed;
+  const signedOutHere = useSyncExternalStore(subscribeLogouts, readEndedLogouts, readEndedLogouts).has(cli);
   // A request that ends after the user moves to another tab or account state must not write its own result
   // there, also when the user comes back to the same tab before it ends. So each reset counts, not the account
   // text. The panel's shared sign-out note has its own rule, below.
@@ -341,6 +344,12 @@ function useCliAccess(
   useEffect(() => {
     if (!signedIn && !loggingOut) setFailedLogout(cli, false);
   }, [cli, signedIn, loggingOut]);
+  // A new sign-in replaces the revoked-token advice; only a change to signed in clears it.
+  const wasSignedIn = useRef(`${cli}:${signedIn}`);
+  useEffect(() => {
+    if (signedIn && wasSignedIn.current === `${cli}:false`) setEndedLogout(cli, false);
+    wasSignedIn.current = `${cli}:${signedIn}`;
+  }, [cli, signedIn]);
   // The shared note shows also when the logout fails after the user comes back to the tab, because the
   // failure puts the CLI back to signed in. It goes when the user leaves the tab, so it does not stay forever.
   const lastCli = useRef(cli);
@@ -398,6 +407,8 @@ function useCliAccess(
     const started = shown;
     setSignOutFailed(false);
     const status = await track(() => onSignOut(cli).catch((): CliLogoutStatus => "error"));
+    // Set before the check below: the revoke note must show also when the account state changed meanwhile.
+    setEndedLogout(cli, status === "signed_out");
     if (liveShown.current !== started) return;
     setSignOutFailed(status !== "signed_out");
   };
@@ -425,6 +436,10 @@ function useCliAccess(
           <Warning className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           {msg("localUsage.signedOut", { cli: name })}
         </p>
+      )}
+      {/* Sign-out deletes only the local copy of the one-year setup-token; Anthropic keeps it valid (SKY-1246). */}
+      {!signedIn && signedOutHere && cli === "claude" && (
+        <p className="text-sm text-muted-foreground">{msg("localUsage.revokeClaudeToken")}</p>
       )}
       <p aria-live="polite" className="text-xs text-muted-foreground empty:hidden">
         {result?.status === "started" && (

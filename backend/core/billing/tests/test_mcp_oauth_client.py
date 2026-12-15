@@ -851,10 +851,12 @@ def gateway(tmp_path: Path, connections: Any) -> Iterator[ModelGateway]:
 
 
 def test_gateway_routes_a_service_name_to_the_oauth_broker_without_the_token(
-    oauth_server: OAuthServerState, gateway: ModelGateway
+    oauth_server: OAuthServerState, connections: Any, gateway: ModelGateway
 ) -> None:
     """Give the box only a scoped route, and serve its calls with the owner's token."""
     token = _sign_in(oauth_server)
+    # A run calls only tools in ``auto`` mode (SKY-1236).
+    assert client.set_tool_approval("alice", _stored(connections).id, "add", "auto") is True
 
     protected = gateway.protect_payload(
         {"env_connectors": ["tracker"]}, managed_key="upstream-secret", allow_private_tools=True

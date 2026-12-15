@@ -273,6 +273,7 @@ def _recorder(loop: EngineLoop, edit: Callable[[str, Any], Any] | None = None) -
         *,
         timeout_seconds: float | None = None,
         env: Mapping[str, str] | None = None,
+        login: bool = False,
     ) -> tuple[CommandResult, str]:
         """Record the command, run it, and edit its result.
 
@@ -282,12 +283,13 @@ def _recorder(loop: EngineLoop, edit: Callable[[str, Any], Any] | None = None) -
             grants: The command's grants.
             timeout_seconds: The command's time limit.
             env: The command's environment.
+            login: Whether the box mounts the CLI login.
 
         Returns:
             The command result and the tree it left.
         """
         commands.append(command)
-        result, tree = run(tree_id, command, grants, timeout_seconds=timeout_seconds, env=env)
+        result, tree = run(tree_id, command, grants, timeout_seconds=timeout_seconds, env=env, login=login)
         return (result if edit is None else edit(command, result)), tree
 
     loop.run = recorded

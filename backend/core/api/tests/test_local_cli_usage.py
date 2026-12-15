@@ -114,3 +114,26 @@ def test_login_folder_routes_pass_the_cli_and_the_code(monkeypatch: pytest.Monke
     assert response.json() == {"status": "sent"}
     assert calls == [("state", "codex"), ("install", "antigravity"), ("claude", "abc#1")]
     assert client.get("/local/cli-usage/gemini/login-folder").status_code == 422
+
+
+def test_models_route_is_404_outside_local_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hosted deployments answer 404, keep the model list route out of the schema, and read no list (SKY-1190)."""
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(local_cli_usage_router, "read_cli_models", lambda *_a: pytest.fail("list read"))
+    client = _client()
+    assert client.get("/local/cli-usage/codex/models").status_code == 404
+    app = client.app
+    assert isinstance(app, FastAPI)
+    assert "/local/cli-usage/{cli}/models" not in app.openapi()["paths"]
+
+
+def test_models_route_answers_the_cli_model_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In local mode the route gives the CLI id to the model list reader and answers its list (SKY-1190)."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    calls: list[str] = []
+    listed = {"source": "cli", "models": [{"id": "gpt-6-sol", "label": "GPT-6 Sol"}]}
+    monkeypatch.setattr(local_cli_usage_router, "read_cli_models", lambda cli, _s: calls.append(cli) or listed)
+    client = _client()
+    assert client.get("/local/cli-usage/codex/models").json() == listed
+    assert calls == ["codex"]
+    assert client.get("/local/cli-usage/gemini/models").status_code == 422

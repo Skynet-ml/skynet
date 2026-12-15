@@ -3,11 +3,13 @@
 import * as Sentry from "@sentry/nextjs";
 
 import {
+  handleRouterTransitionStart,
   replayAllowedForUrl,
   scrubReplayEvent,
   scrubReplayRecordingEvent,
   scrubSentryBreadcrumb,
   scrubSentryEvent,
+  scrubSentrySpan,
   scrubSentryTransaction,
   sentryTraceSampleRate,
 } from "@/shared/lib/sentry-privacy";
@@ -28,7 +30,7 @@ Sentry.init({
     // A client event processor: Replay sends its replay_event through it, not
     // through beforeSend.
     { name: "ScrubReplayEvent", processEvent: scrubReplayEvent },
-    ...(replayAllowedForUrl(window.location.hash)
+    ...(replayAllowedForUrl(window.location.href)
       ? [
           Sentry.replayIntegration({
             maskAllText: true,
@@ -40,7 +42,12 @@ Sentry.init({
   ],
   beforeSend: scrubSentryEvent,
   beforeSendTransaction: scrubSentryTransaction,
+  // Standalone web vital spans skip beforeSendTransaction.
+  beforeSendSpan: scrubSentrySpan,
   beforeBreadcrumb: scrubSentryBreadcrumb,
 });
 
-export const onRouterTransitionStart = Sentry.captureRouterTransitionStart;
+/** Stop Replay before a route change into a share page, then trace the change. */
+export function onRouterTransitionStart(href: string, navigationType: string): void {
+  handleRouterTransitionStart(href, navigationType, Sentry);
+}

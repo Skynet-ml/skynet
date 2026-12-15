@@ -212,6 +212,8 @@
     "auth.invalid_token": "Токен аутентификации недействителен или просрочен.",
     "auth.missing_token": "Требуется токен аутентификации.",
     "auth.not_configured": "Аутентификация на сервере не настроена.",
+    "auth.desktop_token_not_allowed": "Привязка приложения для Mac не позволяет выполнить это действие. Выполните его на сайте {term.appName}.",
+    "desktop.scope_missing": "У привязки приложения для Mac нет разрешения {scope}. Привяжите приложение для Mac снова.",
     "dataset.column_roles_invalid": "Недопустимые значения роли (должно быть 'input', 'output' или 'ignore'): {bad}",
     "dataset.column_roles_need_input": "Хотя бы один столбец должен иметь роль 'input'.",
     "dataset.column_roles_need_output": "Хотя бы один столбец должен иметь роль 'output'.",

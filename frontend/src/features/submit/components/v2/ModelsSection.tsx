@@ -34,6 +34,10 @@ import { tip } from "@/shared/lib/tooltips";
 import { cn } from "@/shared/lib/utils";
 import { defaultOpen, useExperienceLevel } from "@/features/experience";
 import {
+  CLI_MODEL_DEFAULT,
+  type CliModel,
+  cliModelOptions,
+  cliModelProposer,
   SUBSCRIPTION_CLIS,
   SUBSCRIPTION_OFF,
   type SubscriptionCli,
@@ -114,6 +118,32 @@ function useSignedInSubscriptions(): SubscriptionCli[] {
 }
 
 /**
+ * The model names that a subscription CLI offers, in its own picker order
+ * (SKY-1190). The Mac backend reads them in the login-folder helper VM, or
+ * from its static list. A failed read lists none; the default item still runs.
+ */
+function useCliModels(cli: SubscriptionCli | null | undefined): CliModel[] {
+  const [models, setModels] = React.useState<CliModel[]>([]);
+  React.useEffect(() => {
+    setModels([]);
+    if (!cli || !isLocalMode()) return;
+    let cancelled = false;
+    fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage/${cli}/models`, {
+      method: "GET",
+    })
+      .then(async (res) => (res.ok ? ((await res.json()) as { models?: CliModel[] }) : null))
+      .then((body) => {
+        if (!cancelled) setModels(body?.models ?? []);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [cli]);
+  return models;
+}
+
+/**
  * The proposer harness picker's value, and whether it lists the default item.
  *
  * Args:
@@ -175,6 +205,7 @@ export function ModelsSection({
 
   const { taskModel, reflectionModel, extraReflectionModels, proposer, shinka, sandboxProvider } =
     state.optimizer;
+  const cliModels = useCliModels(runSource === "hosted" ? null : proposer.subscription_cli);
   const resolved = resolveOptimizer(choice);
   const nativeProposer = usesNativeProposer(choice);
   // With `titled`, the section's own title is the h4, so this heading nests one level below it.
@@ -381,7 +412,7 @@ export function ModelsSection({
                   // A harness pick ends a subscription proposer; the server
                   // refuses a subscription with any other harness.
                   const picked = pickHarness(
-                    { ...proposer, subscription_cli: undefined },
+                    { ...proposer, subscription_cli: undefined, subscription_model: undefined },
                     value as BlackboxHarness | typeof HARNESS_DEFAULT_PICK,
                   );
                   patchOptimizer({ proposer: picked });
@@ -453,6 +484,33 @@ export function ModelsSection({
                             {msg("agent.model_menu.group_subscriptions")}
                           </span>
                         </span>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+            )}
+            {isLocalMode() && proposer.subscription_cli && (
+              <Field
+                label={msg("subscription.proposer.model_label")}
+                htmlFor="v2-proposer-cli-model"
+              >
+                <Select
+                  value={proposer.subscription_model ?? CLI_MODEL_DEFAULT}
+                  onValueChange={(value) =>
+                    patchOptimizer({ proposer: cliModelProposer(proposer, value) })
+                  }
+                >
+                  <SelectTrigger id="v2-proposer-cli-model" className={cn("w-full", TOUCH_FIELD)}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={CLI_MODEL_DEFAULT}>
+                      {msg("subscription.proposer.model_default")}
+                    </SelectItem>
+                    {cliModelOptions(cliModels, proposer.subscription_model).map((model) => (
+                      <SelectItem key={model.id} value={model.id}>
+                        <bdi dir="ltr">{model.label}</bdi>
                       </SelectItem>
                     ))}
                   </SelectContent>

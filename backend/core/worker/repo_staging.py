@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session
 from .. import run_log
 from ..api.model_catalog import agent_model_id, catalog_snapshot, lowest_effort_from_low
 from ..billing.budgets import BudgetError
+from ..billing.env_connectors import CONNECTOR_ROUTES_KEY
 from ..billing.model_gateway import EMBEDDING_ROUTE_KEY, MCP_RELAY_ROUTE_KEY, ROUTE_KEY
 from ..billing.operation_pricing import ChargePolicy, UnpricedOperationError, image_build_usd, operation_quote
 from ..billing.protected_credentials import (
@@ -588,6 +589,7 @@ def stage_repository(
             "install_command": None,
             # The file's command replaces the subscription harness too, so its boxes get no login (SKY-1217).
             "subscription_cli": None,
+            "subscription_model": None,
         }
     if environment.constraints is not None:
         result["background"] = "\n\n".join(
@@ -704,6 +706,7 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
             run_command=shlex.join(environment.proposer_entry),
             install_command=None,
             subscription_cli=None,
+            subscription_model=None,
         )
     proposer = BlackboxProposer.model_validate(stored)
     proposer_role = environment.constraints.proposer if environment.constraints is not None else None
@@ -3552,9 +3555,16 @@ def bind_repo_scorer(
     # A version needs both roles' setup, so a skipped role leaves the guest no scorer route.
     if not skip_setup:
         payload["_skynet_evaluator_route"] = gateway.bind_evaluator(scorer)
-    proposer = staged.proposer_role
-    if proposer is not None and (proposer.mcp_servers or proposer.services):
-        proposer_route = _proposer_model_extra(payload).get(ROUTE_KEY)
+    proposer = staged.proposer_role or RoleEnvironment()
+    proposer_route = _proposer_model_extra(payload).get(ROUTE_KEY)
+    # Only the proposer's harness step gets the account connectors. The
+    # candidate and metric boxes, and the proposer's own `[proposer] setup`
+    # step, never do. A repo server of the same name wins.
+    repo_names = {server.name for server in proposer.mcp_servers}
+    connectors = [name for name in payload.get(CONNECTOR_ROUTES_KEY) or {} if name not in repo_names]
+    if not isinstance(proposer_route, dict):
+        connectors = []
+    if proposer.mcp_servers or proposer.services or connectors:
         if not isinstance(proposer_route, dict):
             raise ServiceError("The [proposer] mcp servers and services need the proposer's model route.")
         relay = McpRelay(
@@ -3571,9 +3581,10 @@ def bind_repo_scorer(
         )
         # Beside the proposer's model route: the guest's harness launch reads only that route.
         proposer_route[MCP_RELAY_ROUTE_KEY] = {
-            "token": gateway.bind_mcp_relay(relay)["token"],
+            "token": gateway.bind_mcp_relay(relay, connectors)["token"],
             "servers": [server.name for server in proposer.mcp_servers],
             "services": list(proposer.services),
+            "connectors": connectors,
         }
 
 

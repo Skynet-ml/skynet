@@ -1029,3 +1029,58 @@ def test_hosted_request_posts_json_and_accepts_empty_answer(engine: Engine, host
     assert hosted.echo_bodies == [body]
     assert hosted.refresh_count == 1
     assert hosted_link.hosted_request(engine, _USER, "DELETE", "/desktop/v1/echo/c-1") is None
+
+
+def test_mcp_connections_reads_the_hosted_list(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Mac lists the account's connections from hosted and keeps only object items (SKY-1236).
+
+    Args:
+        engine: Local database.
+        monkeypatch: Pytest fixture used to replace the hosted read.
+    """
+    paths: list[str] = []
+
+    def hosted_get(_engine: Engine, username: str, path: str, **_kwargs: object) -> dict[str, object]:
+        """Answer the hosted list with one connection and one malformed item.
+
+        Args:
+            _engine: Database engine.
+            username: The account.
+            path: The hosted API path.
+            **_kwargs: Other request options.
+
+        Returns:
+            The hosted answer.
+        """
+        assert username == _USER
+        paths.append(path)
+        return {"connections": [{"id": "c-1", "name": "linear", "enabled": True}, "junk"]}
+
+    monkeypatch.setattr(hosted_link, "hosted_get", hosted_get)
+
+    assert hosted_link.mcp_connections(engine, _USER) == [{"id": "c-1", "name": "linear", "enabled": True}]
+    assert paths == ["/mcp/connections"]
+
+
+def test_mcp_proxy_url_points_at_the_hosted_proxy(hosted: FakeHosted) -> None:
+    """The proxy URL is the hosted API's ``/v1/mcp/<id>``, with the id encoded.
+
+    Args:
+        hosted: The fake hosted server, which sets the hosted API URL.
+    """
+    assert hosted_link.mcp_proxy_url("c-1") == f"{API_ORIGIN}/v1/mcp/c-1"
+    assert hosted_link.mcp_proxy_url("a/b") == f"{API_ORIGIN}/v1/mcp/a%2Fb"
+
+
+def test_mcp_proxy_url_needs_a_hosted_api_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A build without a hosted API URL has no proxy URL.
+
+    Args:
+        monkeypatch: Pytest fixture used to clear the setting.
+    """
+    monkeypatch.setattr(settings, "hosted_api_url", "")
+
+    with pytest.raises(DomainError) as exc:
+        hosted_link.mcp_proxy_url("c-1")
+
+    assert exc.value.code == "hosted_link.not_configured"
