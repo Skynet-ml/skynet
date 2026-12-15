@@ -4,8 +4,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  replayAllowedForUrl,
+  scrubReplayRecordingEvent,
   scrubSentryBreadcrumb,
   scrubSentryEvent,
+  scrubSentryTransaction,
   sentryTraceSampleRate,
 } from "./sentry-privacy.ts";
 
@@ -62,4 +65,83 @@ test("scrubSentryBreadcrumb removes queries and fragments from breadcrumb URLs",
   });
 
   assert.deepEqual(scrubSentryBreadcrumb({ category: "ui.click" }), { category: "ui.click" });
+});
+
+test("scrubSentryTransaction removes queries and fragments from the name, spans and trace", () => {
+  const event = {
+    user: { id: "u1" },
+    transaction: "/?settings=connectors#handle=h-secret",
+    request: { url: "https://skynetml.com/?mcp=authorized#handle=h-secret" },
+    spans: [
+      {
+        description: "GET https://api.skynetml.com/mcp/connections?x=1",
+        data: {
+          "http.url": "https://api.skynetml.com/mcp/connections?x=1",
+          "url.full": "https://api.skynetml.com/a?b=c#handle=h-secret",
+          "http.query": "?x=1",
+          "url.fragment": "handle=h-secret",
+          "http.method": "GET",
+        },
+      },
+      { description: "/settings" },
+    ],
+    breadcrumbs: [{ data: { from: "/?a=1#handle=h-secret", to: "/" } }],
+    contexts: { trace: { data: { url: "https://skynetml.com/?x#handle=h-secret" } } },
+  };
+
+  const scrubbed = scrubSentryTransaction(event);
+  assert.equal(scrubbed.user, undefined);
+  assert.equal(scrubbed.transaction, "/");
+  assert.equal(scrubbed.request.url, "https://skynetml.com/");
+  assert.equal(scrubbed.spans[0]!.description, "GET https://api.skynetml.com/mcp/connections");
+  assert.deepEqual(scrubbed.spans[0]!.data, {
+    "http.url": "https://api.skynetml.com/mcp/connections",
+    "url.full": "https://api.skynetml.com/a",
+    "http.method": "GET",
+  });
+  assert.equal(scrubbed.spans[1]!.description, "/settings");
+  assert.deepEqual(scrubbed.breadcrumbs[0]!.data, { from: "/", to: "/" });
+  assert.deepEqual(scrubbed.contexts.trace.data, { url: "https://skynetml.com/" });
+  assert.doesNotMatch(JSON.stringify(scrubbed), /h-secret/);
+});
+
+test("scrubReplayRecordingEvent removes queries and fragments from replay spans and breadcrumbs", () => {
+  const span = {
+    type: 5,
+    timestamp: 1,
+    data: {
+      tag: "performanceSpan",
+      payload: {
+        op: "navigation.push",
+        description: "https://skynetml.com/?mcp=authorized#handle=h-secret",
+        data: { url: "https://skynetml.com/?x=1" },
+      },
+    },
+  };
+  assert.equal(scrubReplayRecordingEvent(span).data.payload.description, "https://skynetml.com/");
+  assert.deepEqual(span.data.payload.data, { url: "https://skynetml.com/" });
+
+  const crumb = {
+    type: 5,
+    timestamp: 1,
+    data: {
+      tag: "breadcrumb",
+      payload: { category: "navigation", data: { from: "/#handle=h-secret", to: "/?a=b" } },
+    },
+  };
+  assert.deepEqual(scrubReplayRecordingEvent(crumb).data.payload.data, { from: "/", to: "/" });
+
+  const other = { type: 3, timestamp: 1, data: { source: 1 } };
+  assert.deepEqual(scrubReplayRecordingEvent(other), {
+    type: 3,
+    timestamp: 1,
+    data: { source: 1 },
+  });
+});
+
+test("replayAllowedForUrl turns Replay off for a page load with a sign-in handle", () => {
+  assert.equal(replayAllowedForUrl(""), true);
+  assert.equal(replayAllowedForUrl("#section"), true);
+  assert.equal(replayAllowedForUrl("#handle=h-secret"), false);
+  assert.equal(replayAllowedForUrl("#a=1&handle=h-secret"), false);
 });
