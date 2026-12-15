@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import hashlib
+import shutil
 import subprocess
 import tarfile
 import zipfile
@@ -94,6 +96,58 @@ def test_fetch_packs_the_pinned_tree_with_submodules_and_marks_them_read_only(tm
     assert "vendor/lib/lib.py" in names
     assert not any(".git" in Path(name).parts for name in names)
     assert not (tmp_path / "work" / "checkout").exists()
+
+
+@pytest.mark.parametrize("style", ["url", "path"])
+def test_fetch_refuses_a_submodule_that_names_a_local_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, style: str
+) -> None:
+    """Refuse a submodule with a local path when the clone comes from a host (SKY-1250, CVE-2022-39253)."""
+    library, _ = _repository(tmp_path / "library", {"secret.txt": "private\n"})
+    app, _ = _repository(tmp_path / "app", {"src/app.py": "x = 1\n"})
+    url = f"file://{library}" if style == "url" else str(library)
+    _git(app, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", url, "vendor/lib")
+    _git(app, "commit", "--quiet", "-m", "submodule")
+    pinned = _git(app, "rev-parse", "HEAD")
+    # Serve the host URL from the local fixture, so the clone takes the production (non-test) remote path.
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.file://{app}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/acme/app.git")
+
+    with pytest.raises(RepoFetchError, match="clone 'vendor/lib'"):
+        fetch_snapshot("acme/app", pinned, None, tmp_path / "work")
+
+
+@pytest.mark.skipif(shutil.which("git-lfs") is None, reason="git-lfs is not installed, so the LFS pull cannot run.")
+@pytest.mark.parametrize("form", ["lfs-url", "lfs-path", "origin-lfsurl"])
+def test_fetch_ignores_a_repository_lfs_url_that_names_a_local_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """Never read LFS objects from a host store that ``.lfsconfig`` names (SKY-1250)."""
+    secret = b"host secret\n"
+    oid = hashlib.sha256(secret).hexdigest()
+    store, _ = _repository(tmp_path / "store", {"readme.txt": "store\n"})
+    objects = store / ".git" / "lfs" / "objects" / oid[:2] / oid[2:4]
+    objects.mkdir(parents=True)
+    (objects / oid).write_bytes(secret)
+    config = {
+        "lfs-url": f"[lfs]\n\turl = file://{store}\n",
+        "lfs-path": f"[lfs]\n\turl = {store}\n",
+        "origin-lfsurl": f'[remote "origin"]\n\tlfsurl = file://{store}\n',
+    }[form]
+    pointer = f"version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {len(secret)}\n"
+    app, pinned = _repository(
+        tmp_path / "app",
+        {".gitattributes": "s.bin filter=lfs diff=lfs merge=lfs -text\n", ".lfsconfig": config, "s.bin": pointer},
+    )
+    # Serve the host URL from the local fixture, so the clone takes the production (non-test) remote path.
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.file://{app}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/acme/app.git")
+
+    # The forced lfs.url wins, and the insteadOf rewrite keeps it off the network.
+    with pytest.raises(RepoFetchError, match=r"fetch some objects from 'file://.*/app/info/lfs'"):
+        fetch_snapshot("acme/app", pinned, None, tmp_path / "work")
 
 
 def test_fetch_failure_explains_without_leaking_the_token(tmp_path: Path) -> None:

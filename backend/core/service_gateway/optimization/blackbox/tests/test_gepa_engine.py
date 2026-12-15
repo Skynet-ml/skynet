@@ -949,6 +949,9 @@ def test_a_run_whose_steps_change_nothing_scores_only_the_parent(tmp_path: Path)
         ((".",), {".OPTIMIZE": "x"}),
         ((".",), {".GIT/config": "x"}),
         ((".",), {"src/.Git/HEAD": "x"}),
+        (("answer.txt", "src"), {"__pycache__/sitecustomize.py": "x"}),
+        (("answer.txt", "src"), {"__pycache__/sub/a.pyc": "x"}),
+        (("answer.txt", "src"), {"x.pyc": "x"}),
     ],
 )
 def test_a_harness_step_that_breaks_a_path_rule_gives_no_version(
@@ -971,6 +974,25 @@ def test_a_harness_step_that_breaks_a_path_rule_gives_no_version(
     )
     proposer = _bind(fake.ctx(tmp_path, repo_seed=seed))
 
+    assert proposer({"c": fake.seed}, {"c": []}, ["c"]) == {}
+    assert proposer.failure is None
+
+
+def test_a_harness_step_that_runs_a_python_entry_module_keeps_its_version(tmp_path: Path) -> None:
+    """Bytecode that importing a module writes into ``__pycache__`` breaks no path rule (SKY-1251).
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+    fake = _FakeTrees(
+        [
+            {"answer.txt": "b\n", "__pycache__/run.cpython-312.pyc": "x", "eval/__pycache__/m.cpython-312.pyc": "x"},
+            {"__pycache__/run.cpython-312.pyc": "y"},
+        ]
+    )
+    proposer = _bind(fake.ctx(tmp_path))
+
+    assert proposer({"c": fake.seed}, {"c": []}, ["c"]) == {"c": "tree-1"}
     assert proposer({"c": fake.seed}, {"c": []}, ["c"]) == {}
     assert proposer.failure is None
 

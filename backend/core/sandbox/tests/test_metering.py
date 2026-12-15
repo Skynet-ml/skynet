@@ -20,6 +20,7 @@ from core.billing.budgets import (
     BudgetService,
 )
 from core.billing.runtime import BudgetRuntime
+from core.billing.signals import BudgetReached
 from core.billing.vercel_usage import VercelSnapshotReservation, VercelUsage
 from core.config import settings
 from core.sandbox import metering
@@ -333,3 +334,36 @@ def test_lease_refuses_an_invalid_slice_count(database: Engine) -> None:
     for boxes in (0, MAX_LEASE_SLICES + 1):
         with pytest.raises(ValueError):
             PoolLease(runtime, VercelUsage(), CREATE, lease_key="pool-g", boxes=boxes)
+
+
+def test_a_refused_run_lease_trips_the_latch_when_stop_admission_fails(
+    database: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run lease above the limit stops the run even when the admission stop fails (SKY-1110)."""
+    service = BudgetService(engine=database)
+    draft = service.create("alice", 1, idempotency_key="run-lease")
+    budget = service.attach_to_job(draft.id, "alice", "run-lease-job", expected_revision=draft.revision)
+    runtime = BudgetRuntime(service, username="alice", budget_id=budget.id, generation=0, phase="run", wait_timeout=0)
+
+    def failing_stop(*args: object, **kwargs: object) -> None:
+        """Fail the stop, as on a short database error.
+
+        Args:
+            *args: Positional arguments of ``BudgetService.stop_admission``.
+            **kwargs: Keyword arguments of ``BudgetService.stop_admission``.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        del args, kwargs
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(service, "stop_admission", failing_stop)
+    per_box = VercelUsage().quote(CREATE).maximum.total
+    boxes = int(Decimal(1) / per_box) + 1
+
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        PoolLease(runtime, VercelUsage(), CREATE, lease_key="pool-run", boxes=boxes)
+    with pytest.raises(BudgetReached):
+        runtime.stop.check()
+    assert _reserved_units(runtime) == 0

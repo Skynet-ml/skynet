@@ -4971,6 +4971,24 @@ def test_artifact_rule_describes_the_app_as_a_static_bundle() -> None:
     assert "Only html, react and app pages can call it." in text
 
 
+def test_artifact_rule_tells_the_agent_an_app_uses_the_bridge() -> None:
+    """The app paragraph says how an app reaches the bridge, so the agent builds one (SKY-1081).
+
+    The staging check of SKY-1055 asked for an app that uses the bridge, and
+    the agent said it cannot. The frame defines ``window.skynet`` before the
+    bundle's index.html runs (``appDocument`` in ``frame-document.ts``).
+    """
+    section = GENERALIST_SYSTEM_PROMPT.split("* Artifacts:")[1].split("\n* ")[0]
+    text = " ".join(section.split())
+    app = text.split("An app is JSON")[1].split("A page gets Skynet data only through the bridge API")[0]
+
+    assert "``window.skynet``" in app
+    assert "before the scripts of its index.html run" in app
+    assert "no import, no package and no script tag" in app
+    assert "A bridge call is not a network call." in app
+    assert "never say that an app cannot use the bridge" in app
+
+
 def test_artifact_rule_states_every_app_manifest_check() -> None:
     """The prompt states each manifest key and each check of ``parse_app`` (SKY-1067, SKY-1055).
 

@@ -3727,7 +3727,13 @@ Capabilities worth knowing about:
   build command, the files are the bundle, and output_dir (default .)
   needs an index.html. An app has no server and opens
   no port. Its page gets data only through the bridge, and its assets
-  use relative paths (./app.js, never /app.js).
+  use relative paths (./app.js, never /app.js). An app can use the
+  bridge below: the frame defines ``window.skynet`` before the scripts
+  of its index.html run, with no import, no package and no script tag,
+  and the app's own scripts call it as an html page does. A bridge call
+  is not a network call. When the user asks for an app that reads or
+  writes data, calls a model, or uses storage, a connector or a job,
+  build it with the bridge; never say that an app cannot use the bridge.
   A page gets Skynet data only through the bridge API on
   ``window.skynet``. Only html, react and app pages can call it. These are
   its only calls. Each returns a Promise; a failed call rejects with an
