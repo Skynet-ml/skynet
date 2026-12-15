@@ -70,6 +70,12 @@ test("signed-out pages load the brand icons and artwork", () => {
   }
 });
 
+test("authorization servers read the OAuth client document signed-out", () => {
+  assert.equal(proxyRoute("staging.skynetml.com", "/oauth/client.json", {}), "pass");
+  assert.equal(proxyRoute("staging.skynetml.com", "/oauth/client.jsonx", {}), "auth");
+  assert.equal(proxyRoute("staging.skynetml.com", "/oauth/other", {}), "auth");
+});
+
 test("an optimization share link stays gated", () => {
   assert.equal(proxyRoute("staging.skynetml.com", "/share/abc123", {}), "auth");
 });
