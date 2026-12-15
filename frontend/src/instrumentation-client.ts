@@ -3,7 +3,7 @@
 import * as Sentry from "@sentry/nextjs";
 
 import {
-  replayAllowedForUrl,
+  replayAllowedForPage,
   scrubReplayEvent,
   scrubReplayRecordingEvent,
   scrubSentryBreadcrumb,
@@ -28,7 +28,7 @@ Sentry.init({
     // A client event processor: Replay sends its replay_event through it, not
     // through beforeSend.
     { name: "ScrubReplayEvent", processEvent: scrubReplayEvent },
-    ...(replayAllowedForUrl(window.location.hash)
+    ...(replayAllowedForPage(window.location.pathname, window.location.hash)
       ? [
           Sentry.replayIntegration({
             maskAllText: true,
