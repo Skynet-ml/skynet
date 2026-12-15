@@ -96,6 +96,26 @@ def test_fetch_packs_the_pinned_tree_with_submodules_and_marks_them_read_only(tm
     assert not (tmp_path / "work" / "checkout").exists()
 
 
+@pytest.mark.parametrize("style", ["url", "path"])
+def test_fetch_refuses_a_submodule_that_names_a_local_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, style: str
+) -> None:
+    """Refuse a submodule with a local path when the clone comes from a host (SKY-1250, CVE-2022-39253)."""
+    library, _ = _repository(tmp_path / "library", {"secret.txt": "private\n"})
+    app, _ = _repository(tmp_path / "app", {"src/app.py": "x = 1\n"})
+    url = f"file://{library}" if style == "url" else str(library)
+    _git(app, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", url, "vendor/lib")
+    _git(app, "commit", "--quiet", "-m", "submodule")
+    pinned = _git(app, "rev-parse", "HEAD")
+    # Serve the host URL from the local fixture, so the clone takes the production (non-test) remote path.
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.file://{app}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/acme/app.git")
+
+    with pytest.raises(RepoFetchError, match="clone 'vendor/lib'"):
+        fetch_snapshot("acme/app", pinned, None, tmp_path / "work")
+
+
 def test_fetch_failure_explains_without_leaking_the_token(tmp_path: Path) -> None:
     """Report a clone failure in plain words and never echo the credential."""
     with pytest.raises(RepoFetchError) as raised:
