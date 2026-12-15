@@ -1,7 +1,8 @@
 """GitHub connector: browse repositories and import a data file from one.
 
-Linking works through a GitHub OAuth app (``repo`` scope so private
-repositories resolve) or a pasted personal access token. Browsing lists the
+Linking works through the Skynet GitHub App when it is configured (user
+tokens that expire and refresh), else a classic GitHub OAuth app (``repo``
+scope so private repositories resolve), or a pasted personal access token. Browsing lists the
 account's repositories, then walks a repository's tree through the contents
 API; CSV, TSV, JSON, JSONL and Parquet files are importable.
 """
@@ -40,12 +41,42 @@ _tree_locks: dict[tuple[str, str, str], threading.Lock] = {}
 _trees_lock = threading.Lock()
 
 
-def oauth_app() -> OAuthApp:
-    """Describe the GitHub OAuth app from settings.
+def app_configured() -> bool:
+    """Report whether the Skynet GitHub App replaces the classic OAuth app.
 
     Returns:
-        The app; ``client_id`` is ``None`` when unconfigured.
+        ``True`` when the App slug, client id and client secret are all set.
     """
+    return bool(settings.github_app_slug and settings.github_app_client_id and settings.github_app_client_secret)
+
+
+def app_install_url() -> str | None:
+    """Link to the page that installs the Skynet GitHub App on more repositories.
+
+    Returns:
+        The install URL, or ``None`` when the App is not configured.
+    """
+    return f"https://github.com/apps/{settings.github_app_slug}/installations/new" if app_configured() else None
+
+
+def oauth_app() -> OAuthApp:
+    """Describe the GitHub OAuth client from settings: the Skynet GitHub App when configured, else the OAuth app.
+
+    Returns:
+        The app; ``client_id`` is ``None`` when neither is configured.
+    """
+    if app_configured():
+        app_secret = settings.github_app_client_secret
+        return OAuthApp(
+            provider=PROVIDER,
+            authorize_url="https://github.com/login/oauth/authorize",
+            token_url="https://github.com/login/oauth/access_token",
+            # A GitHub App's permissions are set on the App, so its authorize URL takes no scope.
+            scopes="",
+            client_id=settings.github_app_client_id,
+            client_secret=app_secret.get_secret_value() if app_secret is not None else None,
+            extra_authorize_params={},
+        )
     secret = settings.github_oauth_client_secret
     return OAuthApp(
         provider=PROVIDER,
