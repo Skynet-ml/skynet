@@ -56,7 +56,7 @@ from ..connectors.vault import vault_cipher
 from ..i18n_en import t_en
 from ..storage.models import McpServerConnectionModel
 from .mcp_broker import EndpointResolutionError, _pinned_address, _PinnedTransport
-from .mcp_server_presets import PRESETS
+from .mcp_server_presets import DATASET_AUTO_APPROVALS, DATASET_PRESETS, PRESETS
 
 STATUS_PENDING = "pending"
 STATUS_CONNECTED = "connected"
@@ -68,6 +68,11 @@ _STATUS_LEGACY_REAUTH = "reauth_required"
 REGISTRATION_PREREGISTERED = "preregistered"
 REGISTRATION_CIMD = "cimd"
 REGISTRATION_DCR = "dcr"
+# A dataset connection (SKY-1240) has no OAuth client.
+REGISTRATION_NONE = "none"
+
+KIND_REMOTE = "remote"
+KIND_DATASET = "dataset"
 
 TOOL_APPROVAL_MODES = frozenset({"auto", "prompt", "approve"})
 DEFAULT_TOOL_APPROVAL = "prompt"
@@ -136,7 +141,7 @@ class ConnectionView:
     client_registration: str = REGISTRATION_DCR
     last_error: str | None = None
     last_used_at: datetime | None = None
-    kind: str = "remote"
+    kind: str = KIND_REMOTE
 
 
 def configure_mcp_connections(engine: Engine | None) -> None:
@@ -983,10 +988,17 @@ def finish_connection(username: str, connection_id: str, handle: str) -> str:
         row = session.get(McpServerConnectionModel, connection_id)
         if row is None:
             raise McpOAuthError("mcp_connection.state_invalid", 400)
+        # A sign-in with the provider's own preset turns its dataset row into
+        # the provider's one connection (SKY-1240 decision D1). The dataset
+        # tools stay the same, so their approvals stay too.
+        upgrade = row.kind == KIND_DATASET and row.preset == credentials.get("preset")
         # Approvals belong to the server the user granted them for. A sign-in
         # under the same name to another URL must not let a tool run unasked.
-        if row.server_url != credentials["server_url"]:
+        if row.server_url != credentials["server_url"] and not upgrade:
             row.tool_approvals = {}
+        if credentials.get("preset") in DATASET_PRESETS:
+            row.tool_approvals = {**DATASET_AUTO_APPROVALS, **(row.tool_approvals or {})}
+        row.kind = KIND_REMOTE
         row.server_url = credentials["server_url"]
         row.credentials_encrypted = _encrypt(credentials)
         row.expires_at = _expiry(token)
@@ -1173,6 +1185,21 @@ def access_token_and_url(username: str, name: str) -> tuple[str, str]:
         row.last_used_at = row.updated_at = datetime.now(UTC)
         session.commit()
         return token.access_token, credentials["server_url"]
+
+
+def touch_connection(username: str, connection_id: str) -> None:
+    """Stamp ``last_used_at`` on a connection that has no token to read, such as a dataset connection.
+
+    Args:
+        username: Owner of the connection.
+        connection_id: The connection id.
+    """
+    now = datetime.now(UTC)
+    with Session(_db()) as session:
+        session.query(McpServerConnectionModel).filter(
+            McpServerConnectionModel.id == connection_id, McpServerConnectionModel.username == username
+        ).update({McpServerConnectionModel.last_used_at: now})
+        session.commit()
 
 
 def _mark(session: Session, row: McpServerConnectionModel, status: str, error: str) -> None:

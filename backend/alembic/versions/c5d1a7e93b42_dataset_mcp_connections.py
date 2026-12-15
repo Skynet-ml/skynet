@@ -10,10 +10,12 @@ named after its provider, with no server URL and no tokens: the credential
 stays in the connector vault. The built-in dataset tools run unattended, so
 the row approves them as ``auto``.
 
-A Notion or Hugging Face remote connection with the same name and preset
-already serves that provider (one connection for each provider), so it gets
-the ``auto`` approvals of the dataset tools instead of a second row. Another
-row with the same name keeps its name, and the provider gets no row.
+A Notion or Hugging Face remote connection with the provider's preset, under
+any name, already serves that provider (one connection for each provider), so
+it gets the ``auto`` approvals of the dataset tools instead of a second row. A
+mode that the row already has stays. Another row with the provider's name
+keeps its name, and the provider gets no row; the log names the skipped pairs.
+A dataset row has no OAuth client, so its ``client_registration`` is ``none``.
 
 The provider list, titles and tool names are copies, not imports, so this
 revision does not change when the code changes.
@@ -21,6 +23,7 @@ revision does not change when the code changes.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -34,6 +37,8 @@ revision: str = "c5d1a7e93b42"
 down_revision: str | Sequence[str] | None = "b8e4f2a06c13"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
+
+logger = logging.getLogger("alembic.runtime.migration")
 
 _TABLE = "mcp_server_connections"
 _TITLES = {
@@ -97,42 +102,51 @@ def upgrade() -> None:
     now = datetime.now(UTC)
     approvals = dict.fromkeys(_TOOLS, "auto")
     for username, provider in linked:
-        row = bind.execute(
-            sa.select(connections.c.id, connections.c.preset, connections.c.tool_approvals).where(
-                connections.c.username == username, connections.c.name == provider
+        own = bind.execute(
+            sa.select(connections.c.id, connections.c.tool_approvals).where(
+                connections.c.username == username, connections.c.preset == provider
             )
-        ).first()
-        if row is None:
-            bind.execute(
-                connections.insert().values(
-                    id=str(uuid4()),
-                    username=username,
-                    name=provider,
-                    title=_TITLES[provider],
-                    preset=provider,
-                    server_url="",
-                    kind="dataset",
-                    status="connected",
-                    enabled=True,
-                    tool_approvals=approvals,
-                    client_registration="dcr",
-                    created_at=now,
-                    updated_at=now,
-                )
-            )
-        elif row.preset == provider:
+        ).all()
+        for row in own:
             bind.execute(
                 connections.update()
                 .where(connections.c.id == row.id)
-                .values(tool_approvals={**(row.tool_approvals or {}), **approvals})
+                .values(tool_approvals={**approvals, **(row.tool_approvals or {})})
             )
+        if own:
+            continue
+        clash = bind.execute(
+            sa.select(connections.c.id).where(connections.c.username == username, connections.c.name == provider)
+        ).first()
+        if clash is not None:
+            logger.warning("Connection %s holds the name %s, so the provider gets no dataset row.", clash.id, provider)
+            continue
+        bind.execute(
+            connections.insert().values(
+                id=str(uuid4()),
+                username=username,
+                name=provider,
+                title=_TITLES[provider],
+                preset=provider,
+                server_url="",
+                kind="dataset",
+                status="connected",
+                enabled=True,
+                tool_approvals=approvals,
+                client_registration="none",
+                created_at=now,
+                updated_at=now,
+            )
+        )
 
 
 def downgrade() -> None:
     """Delete the dataset rows, remove the dataset approvals and drop the column.
 
     A remote row loses the dataset tool approvals, also ones that the user
-    set after the upgrade: the old code has no dataset tools.
+    set after the upgrade: the old code has no dataset tools. A later upgrade
+    makes the dataset rows again, enabled and with ``auto`` approvals, so it
+    turns on again a dataset connection that the user turned off.
     """
     connections, _vault = _tables()
     bind = op.get_bind()

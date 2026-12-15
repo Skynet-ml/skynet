@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from datetime import datetime
@@ -15,7 +16,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from core.billing import mcp_broker, model_gateway
-from core.billing.mcp_oauth_client import configure_mcp_connections, get_connection
+from core.billing.mcp_oauth_client import KIND_DATASET, configure_mcp_connections, get_connection
+from core.billing.mcp_server_presets import DATASET_AUTO_APPROVALS
 from core.billing.tests.test_mcp_oauth_client import (  # noqa: F401
     OAuthServerState,
     connections,
@@ -25,7 +27,7 @@ from core.config import settings
 from core.connectors import dataset_mcp, registry
 from core.connectors.tests.test_dataset_mcp import _fake_provider
 from core.connectors.vault import ConnectorVault
-from core.storage.models import McpServerConnectionModel
+from core.storage.models import McpServerConnectionModel, UserConnectorModel
 
 from ..auth import AuthenticatedUser
 from ..errors import DomainError
@@ -653,9 +655,9 @@ def _dataset_row(engine: Any, provider: str, approvals: dict[str, str] | None = 
         title=provider,
         preset=provider,
         server_url="",
-        kind=dataset_mcp.KIND_DATASET,
+        kind=KIND_DATASET,
         status="connected",
-        tool_approvals=dataset_mcp.AUTO_APPROVALS if approvals is None else approvals,
+        tool_approvals=DATASET_AUTO_APPROVALS if approvals is None else approvals,
     )
     with Session(engine) as session:
         session.add(row)
@@ -724,7 +726,7 @@ def test_a_shared_preset_connection_adds_the_dataset_tools(
         session.query(McpServerConnectionModel).filter_by(id=connection_id).update({"preset": "notion"})
         session.commit()
     _link_provider(connections, monkeypatch, "notion")
-    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": dataset_mcp.AUTO_APPROVALS})
+    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": DATASET_AUTO_APPROVALS})
 
     after = _call(api, connection_id, _rpc("tools/list", identity=2))
     called = _call(api, connection_id, _rpc("tools/call", {"name": "dataset_browse", "arguments": {}}, 3))
@@ -753,3 +755,88 @@ def test_the_settings_tool_list_shows_the_dataset_tools(
         (name, "auto") for name in sorted(dataset_mcp.TOOL_NAMES)
     ]
     assert (disabled.status_code, disabled.json()["code"]) == (409, "mcp_connection.disabled")
+
+
+def test_a_dead_dataset_credential_needs_reauthentication(
+    api: TestClient,
+    connections: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Answer the reconnect error of a remote row for a credential that no longer decrypts, and mark the row."""
+    _link_provider(connections, monkeypatch, "kaggle")
+    connection_id = _dataset_row(connections, "kaggle")
+    with Session(connections) as session:
+        session.query(UserConnectorModel).filter_by(username=TEST_USER.username, provider="kaggle").update(
+            {"secret_ciphertext": b"not-a-fernet-token"}
+        )
+        session.commit()
+    assert _last_used(connection_id) is None
+
+    answer = _call(api, connection_id, _rpc("tools/call", {"name": "dataset_read", "arguments": {"ref": "a"}}))
+
+    assert answer["error"]["code"] == -32001
+    assert answer["error"]["data"] == _auth_data("reauthentication_required", connection_id)
+    assert "Kaggle" in answer["error"]["message"]
+    assert _last_used(connection_id) is not None
+    view = get_connection(TEST_USER.username, connection_id)
+    assert view is not None
+    assert view.status == "needs_auth"
+
+
+def test_a_dead_connector_credential_keeps_a_shared_preset_row_connected(
+    api: TestClient,
+    connections: Any,  # noqa: F811
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Answer a reconnect tool result, not the row's auth error, when only the Notion connector credential died."""
+    connection_id = _connect(api, oauth_server)
+    with Session(connections) as session:
+        session.query(McpServerConnectionModel).filter_by(id=connection_id).update({"preset": "notion"})
+        session.commit()
+    _link_provider(connections, monkeypatch, "notion")
+    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": DATASET_AUTO_APPROVALS})
+    with Session(connections) as session:
+        session.query(UserConnectorModel).filter_by(username=TEST_USER.username, provider="notion").update(
+            {"secret_ciphertext": b"not-a-fernet-token"}
+        )
+        session.commit()
+
+    answer = _call(api, connection_id, _rpc("tools/call", {"name": "dataset_read", "arguments": {"ref": "a"}}))
+
+    assert answer["result"]["isError"] is True
+    assert json.loads(answer["result"]["content"][0]["text"])["reconnect"] is True
+    view = get_connection(TEST_USER.username, connection_id)
+    assert view is not None
+    assert view.status == "connected"
+
+
+def test_a_dataset_connection_cannot_reconnect(
+    api: TestClient,
+    connections: Any,  # noqa: F811
+) -> None:
+    """Refuse the OAuth reconnect of a dataset row, which has no server URL, with a coded 409."""
+    connection_id = _dataset_row(connections, "kaggle")
+
+    answer = api.post(f"/mcp/connections/{connection_id}/reconnect")
+
+    assert (answer.status_code, answer.json()["code"]) == (409, "connectors.reconnect_required")
+
+
+def test_the_settings_tool_list_of_a_shared_preset_merges_the_dataset_tools(
+    api: TestClient,
+    connections: Any,  # noqa: F811
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """List a remote Notion row's server tools and its dataset tools in Settings."""
+    connection_id = _connect(api, oauth_server)
+    with Session(connections) as session:
+        session.query(McpServerConnectionModel).filter_by(id=connection_id).update({"preset": "notion"})
+        session.commit()
+    _link_provider(connections, monkeypatch, "notion")
+
+    listed = api.get(f"/mcp/connections/{connection_id}/tools")
+
+    assert listed.status_code == 200, listed.text
+    assert [tool["name"] for tool in listed.json()["tools"]] == ["add", "whoami", *sorted(dataset_mcp.TOOL_NAMES)]

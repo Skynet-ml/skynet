@@ -42,7 +42,7 @@ from starlette.routing import Route
 from core.billing import mcp_oauth_client as client
 from core.billing.budgets import BudgetService
 from core.billing.mcp_broker import McpToolsBroker
-from core.billing.mcp_server_presets import McpServerPreset
+from core.billing.mcp_server_presets import DATASET_AUTO_APPROVALS, McpServerPreset
 from core.billing.model_gateway import ModelGateway
 from core.billing.runtime import BudgetRuntime
 from core.config import settings
@@ -1370,3 +1370,70 @@ def test_a_pre_registered_secret_uses_the_auth_method_the_server_supports(
         assert (headers, form) == ({"Authorization": f"Basic {raw}"}, {})
     else:
         assert (headers, form) == ({}, {"client_id": "pre-client", "client_secret": "pre-registered-secret-value"})
+
+
+@pytest.mark.parametrize("provider", ["notion", "huggingface"])
+def test_a_preset_sign_in_turns_a_dataset_row_remote_and_keeps_its_approvals(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    """Make the migrated dataset row of a shared preset a remote row, and keep the user's dataset modes."""
+    monkeypatch.setattr(settings, "mcp_linear_client_id", None)
+    monkeypatch.setitem(
+        client.PRESETS,
+        provider,
+        McpServerPreset(
+            provider, provider, f"{oauth_server.base}/mcp", "mcp_linear_client_id", "mcp_linear_client_secret"
+        ),
+    )
+    with Session(connections) as session:
+        row = McpServerConnectionModel(
+            username="alice",
+            name=provider,
+            title=provider,
+            preset=provider,
+            server_url="",
+            kind=client.KIND_DATASET,
+            status="connected",
+            tool_approvals={"dataset_read": "prompt"},
+            client_registration=client.REGISTRATION_NONE,
+        )
+        session.add(row)
+        session.commit()
+        row_id = row.id
+
+    authorize_url = client.start_connection(
+        "alice", provider, f"{oauth_server.base}/mcp", REDIRECT_URI, preset=provider
+    )
+    callback = parse_qs(urlsplit(httpx.get(authorize_url, trust_env=False).headers["location"]).query)
+    connection_id = _complete(callback["state"][0], callback["code"][0])
+
+    stored = _stored(connections, provider)
+    assert connection_id == row_id == stored.id
+    assert (stored.kind, stored.server_url, stored.status) == ("remote", f"{oauth_server.base}/mcp", "connected")
+    assert stored.tool_approvals == {**DATASET_AUTO_APPROVALS, "dataset_read": "prompt"}
+
+
+def test_a_custom_server_under_a_dataset_name_resets_the_approvals(
+    oauth_server: OAuthServerState, connections: Any
+) -> None:
+    """Drop the dataset approvals when a server that is not the provider's preset takes the row."""
+    with Session(connections) as session:
+        session.add(
+            McpServerConnectionModel(
+                username="alice",
+                name="tracker",
+                title="tracker",
+                preset="kaggle",
+                server_url="",
+                kind=client.KIND_DATASET,
+                status="connected",
+                tool_approvals=dict(DATASET_AUTO_APPROVALS),
+                client_registration=client.REGISTRATION_NONE,
+            )
+        )
+        session.commit()
+
+    _sign_in(oauth_server)
+
+    stored = _stored(connections)
+    assert (stored.kind, stored.tool_approvals) == ("remote", {})

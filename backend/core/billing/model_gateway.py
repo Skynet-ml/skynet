@@ -22,7 +22,7 @@ import httpx
 from ..api.errors import DomainError
 from ..api.routers.mcp_proxy import reconnect_url
 from ..config import VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS, app_env, settings
-from ..connectors.dataset_mcp import KIND_DATASET, KIND_REMOTE, DatasetToolsBroker, dataset_provider, is_linked
+from ..connectors.dataset_mcp import DatasetToolsBroker, dataset_provider, is_linked
 from ..exceptions import DETERMINISTIC_FAILURE, INFRASTRUCTURE_INTERRUPTION, InfrastructureInterruptionError
 from ..i18n_en import t_en
 from ..local import hosted_link
@@ -54,6 +54,8 @@ from .mcp_broker import (
 )
 from .mcp_oauth_client import (
     DEFAULT_TOOL_APPROVAL,
+    KIND_DATASET,
+    KIND_REMOTE,
     STATUS_CONNECTED,
     STATUS_NEEDS_AUTH,
     McpOAuthError,

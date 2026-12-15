@@ -31,6 +31,7 @@ from ...connectors import github, github_repo, registry, repo_hosts
 from ...connectors import huggingface as hf
 from ...connectors import oauth as generic_oauth
 from ...connectors.credentials import connector_secret
+from ...connectors.dataset_mcp import link_connection, unlink_connection
 from ...connectors.github_create_repo import CreatedRepository, RepoCreateError, create_repository_with_files
 from ...connectors.pruning import browse_importable
 from ...connectors.transport import label
@@ -437,6 +438,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         token = body.token.strip()
         account = hf.verify_token(token)
         vault.save(user.username, hf.PROVIDER, access_token=token, auth_method="token", account_label=account)
+        link_connection(vault.engine, user.username, hf.PROVIDER)
         return _status(user.username)
 
     @router.delete(
@@ -456,6 +458,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
             The updated connector list.
         """
         vault.remove(user.username, hf.PROVIDER)
+        unlink_connection(vault.engine, user.username, hf.PROVIDER)
         return _status(user.username)
 
     @router.post(
@@ -549,6 +552,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
             expires_at=tokens.expires_at,
             scopes=tokens.scope,
         )
+        link_connection(vault.engine, user.username, hf.PROVIDER)
         return _status(user.username)
 
     @router.get(
@@ -1185,6 +1189,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
             auth_method=credential.auth_method,
             account_label=credential.account_label,
         )
+        link_connection(vault.engine, user.username, provider)
         return _status(user.username)
 
     @router.delete(
@@ -1207,6 +1212,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         """
         registry.get_provider(provider)
         vault.remove(user.username, provider)
+        unlink_connection(vault.engine, user.username, provider)
         return _status(user.username)
 
     @router.post(
@@ -1326,6 +1332,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
             expires_at=tokens.expires_at,
             scopes=tokens.scope,
         )
+        link_connection(vault.engine, user.username, provider)
         return _status(user.username)
 
     @router.get(

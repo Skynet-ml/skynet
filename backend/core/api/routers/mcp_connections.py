@@ -31,6 +31,7 @@ from ...billing.mcp_oauth_client import (
     CLIENT_MAC,
     CLIENT_WEB,
     DEFAULT_TOOL_APPROVAL,
+    KIND_DATASET,
     STATUS_CONNECTED,
     STATUS_FAILED,
     ConnectionView,
@@ -51,7 +52,8 @@ from ...billing.mcp_oauth_client import (
 )
 from ...billing.mcp_server_presets import PRESETS
 from ...config import settings
-from ...connectors.dataset_mcp import KIND_DATASET, DatasetToolsBroker, dataset_provider, is_linked, tool_definitions
+from ...connectors.dataset_mcp import DatasetToolsBroker, dataset_provider, is_linked, tool_definitions
+from ...connectors.transport import label
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..desktop_auth import resolve_desktop_session_principal
 from ..errors import DomainError
@@ -426,9 +428,13 @@ def create_mcp_connections_router() -> APIRouter:
             The connection and the authorization URL.
 
         Raises:
-            DomainError: 404 for an unknown connection; the sign-in failures of the add route.
+            DomainError: 404 for an unknown connection; 409 for a dataset
+                connection, whose credential the user links again in
+                Connectors; the sign-in failures of the add route.
         """
         view = _owned(user, connection_id)
+        if view.kind == KIND_DATASET:
+            raise DomainError("connectors.reconnect_required", status=409, provider=label(view.preset or view.name))
         return _start(
             user,
             request,

@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import json
+import logging
+import time
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlalchemy.orm import Session
 
 from core.api.errors import DomainError
-from core.billing.mcp_broker import McpToolsBroker
+from core.billing.mcp_broker import McpEndpointAuthError, McpToolsBroker
+from core.billing.mcp_oauth_client import KIND_DATASET, REGISTRATION_NONE
+from core.billing.mcp_server_presets import DATASET_AUTO_APPROVALS
 from core.billing.tests.test_mcp_oauth_client import connections  # noqa: F401
 from core.connectors import dataset_mcp, registry
 from core.connectors.base import Entry
 from core.connectors.vault import ConnectorSecret, ConnectorVault
+from core.storage.models import McpServerConnectionModel, UserConnectorModel
 
 SECRET = "kaggle-secret-value-123"
 ROWS = [{"id": index, "text": f"row {index}"} for index in range(5)]
@@ -186,6 +192,8 @@ class _FakeRemote(McpToolsBroker):
     def __init__(self) -> None:
         """Set the fields the dataset broker reads."""
         self.url = "https://mcp.notion.com/mcp"
+        self.address = "203.0.113.1"
+        self.timeout_seconds = 5.0
         self.headers = None
         self._redactions = ()
         self.sent: list[tuple[str, Any]] = []
@@ -218,3 +226,243 @@ def test_a_shared_connection_merges_the_remote_and_dataset_tools(
     assert _payload(local_answer)["rows"] == ROWS
     assert [method for method, _ in remote.sent] == ["tools/list", "tools/call"]
     assert broker.url == remote.url
+
+
+def _spoil_ciphertext(engine: Any, username: str, provider: str) -> None:
+    """Replace a stored credential with bytes that no longer decrypt.
+
+    Args:
+        engine: The test database engine.
+        username: The owner.
+        provider: The provider slug.
+    """
+    with Session(engine) as session:
+        session.query(UserConnectorModel).filter_by(username=username, provider=provider).update(
+            {"secret_ciphertext": b"not-a-fernet-token"}
+        )
+        session.commit()
+
+
+def test_a_provider_fault_is_a_generic_error_without_the_secret(
+    linked: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Hide the text of an unexpected provider error from the model and from the log."""
+    engine, _ = linked
+
+    def explode(secret: ConnectorSecret, ref: str) -> Any:
+        """Fail with the credential in the error text."""
+        raise RuntimeError(f"upstream rejected {secret.access_token}")
+
+    monkeypatch.setattr(registry.PROVIDERS["kaggle"], "import_ref", explode)
+    broker = dataset_mcp.DatasetToolsBroker(engine, "alice", "kaggle", check_admission=lambda: None)
+
+    with caplog.at_level(logging.DEBUG):
+        result = _rpc(broker, "tools/call", {"name": "dataset_read", "arguments": {"ref": "a"}})
+
+    assert result["isError"] is True
+    assert (_payload(result)["code"], _payload(result)["reconnect"]) == ("connectors.provider_error", False)
+    assert SECRET not in json.dumps(result)
+    assert SECRET not in caplog.text
+    assert "RuntimeError" in caplog.text
+
+
+def test_a_bad_ref_does_not_ask_for_a_reconnect(linked: Any) -> None:
+    """Keep ``reconnect`` false for an error that is not about the credential."""
+    engine, _ = linked
+
+    result = dataset_mcp.call_tool(engine, "alice", "kaggle", "dataset_read", {"ref": "missing"})
+
+    assert _payload(result)["reconnect"] is False
+    assert "reconnect" not in _payload(result)["message"].lower()
+
+
+def test_a_dead_credential_raises_only_when_the_caller_asks(linked: Any) -> None:
+    """Raise the reconnect error for the proxy, and return a reconnect result for a run."""
+    engine, _ = linked
+    _spoil_ciphertext(engine, "alice", "kaggle")
+
+    result = dataset_mcp.call_tool(engine, "alice", "kaggle", "dataset_read", {"ref": "a"})
+    with pytest.raises(dataset_mcp.DatasetCredentialError, match="Kaggle") as raised:
+        dataset_mcp.call_tool(engine, "alice", "kaggle", "dataset_read", {"ref": "a"}, reconnect_errors=True)
+
+    assert (_payload(result)["code"], _payload(result)["reconnect"]) == ("connectors.reconnect_required", True)
+    assert raised.value.__cause__ is None
+    assert isinstance(raised.value, McpEndpointAuthError)
+    assert raised.value.insufficient_scope is False
+
+
+def test_a_dead_credential_marks_the_dataset_row_until_a_new_link(linked: Any) -> None:
+    """Mark only the dataset row ``needs_auth``, only when the call raises, until a new link."""
+    engine, _ = linked
+    dataset_mcp.link_connection(engine, "alice", "kaggle")
+    _remote_row(engine, "kaggle-mcp", "kaggle", {})
+    _spoil_ciphertext(engine, "alice", "kaggle")
+
+    dataset_mcp.call_tool(engine, "alice", "kaggle", "dataset_read", {"ref": "a"})
+    quiet = _connection_rows(engine, "alice")
+    with pytest.raises(dataset_mcp.DatasetCredentialError):
+        dataset_mcp.call_tool(engine, "alice", "kaggle", "dataset_read", {"ref": "a"}, reconnect_errors=True)
+    marked = _connection_rows(engine, "alice")
+    dataset_mcp.link_connection(engine, "alice", "kaggle")
+    relinked = _connection_rows(engine, "alice")["kaggle"]
+
+    assert (quiet["kaggle"].status, quiet["kaggle"].last_error) == ("connected", None)
+    assert (marked["kaggle"].status, marked["kaggle"].last_error) == ("needs_auth", "mcp_connection.reauth_required")
+    assert (relinked.status, relinked.last_error) == ("connected", None)
+    assert marked["kaggle-mcp"].status == "connected"
+
+
+def test_an_undecryptable_credential_still_counts_as_linked(linked: Any) -> None:
+    """Tell that a provider is linked without a decrypt, so its tools can ask for a reconnect."""
+    engine, _ = linked
+    _spoil_ciphertext(engine, "alice", "kaggle")
+
+    assert dataset_mcp.is_linked(engine, "alice", "kaggle") is True
+
+
+def test_a_page_stops_before_the_character_cap(linked: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stop a page of wide rows at the cap, and replace a row wider than the cap with a placeholder."""
+    engine, _ = linked
+    wide = "x" * (dataset_mcp.READ_MAX_CHARS // 3)
+    rows = [{"id": index, "text": wide} for index in range(5)]
+    huge = [{"id": 0, "text": "y" * (dataset_mcp.READ_MAX_CHARS + 1)}, {"id": 1, "text": "small"}]
+
+    def import_ref(secret: ConnectorSecret, ref: str) -> tuple[list[dict[str, Any]], dict[str, Any], str]:
+        """Return the wide rows or the huge row."""
+        return (huge if ref == "huge" else rows), {}, "a"
+
+    monkeypatch.setattr(registry.PROVIDERS["kaggle"], "import_ref", import_ref)
+
+    page = _payload(dataset_mcp.call_tool(engine, "alice", "kaggle", "dataset_read", {"ref": "wide"}))
+    single = _payload(dataset_mcp.call_tool(engine, "alice", "kaggle", "dataset_read", {"ref": "huge"}))
+
+    assert (page["row_count"], page["next_offset"]) == (2, 2)
+    assert single["rows"] == [
+        {dataset_mcp.TOO_LARGE_KEY: True, "chars": len(json.dumps(huge[0]))},
+        {"id": 1, "text": "small"},
+    ]
+    assert "y" * 1000 not in json.dumps(single)
+
+
+def test_the_broker_sets_every_base_attribute(linked: Any) -> None:
+    """Set each attribute that the base broker's ``__init__`` sets, with no remote and with one."""
+    engine, _ = linked
+    base = McpToolsBroker("http://127.0.0.1/mcp", check_admission=lambda: None, allow_private=True)
+    local = dataset_mcp.DatasetToolsBroker(engine, "alice", "kaggle", check_admission=lambda: None)
+    shared = dataset_mcp.DatasetToolsBroker(
+        engine, "alice", "kaggle", check_admission=lambda: None, remote=_FakeRemote()
+    )
+
+    assert set(vars(base)) <= set(vars(local))
+    assert set(vars(base)) <= set(vars(shared))
+
+
+def test_a_passed_deadline_stops_a_dataset_tool_before_it_starts(linked: Any) -> None:
+    """Refuse a dataset tool after the deadline, and leave the admission check to ``dispatch``."""
+    engine, calls = linked
+    checks: list[int] = []
+    broker = dataset_mcp.DatasetToolsBroker(engine, "alice", "kaggle", check_admission=lambda: checks.append(1))
+    params = {"name": "dataset_read", "arguments": {"ref": "a"}}
+
+    with pytest.raises(ValueError, match="could not complete"):
+        broker._run_request("tools/call", params, expires=time.monotonic() - 1)
+    broker._run_request("tools/call", params, expires=time.monotonic() + 60)
+
+    assert checks == []
+    assert calls == [("import", "a")]
+
+
+def _connection_rows(engine: Any, username: str) -> dict[str, Any]:
+    """Read a user's connections by name.
+
+    Args:
+        engine: The test database engine.
+        username: The owner.
+
+    Returns:
+        The rows by name.
+    """
+    with Session(engine) as session:
+        rows = session.query(McpServerConnectionModel).filter_by(username=username).all()
+        session.expunge_all()
+    return {row.name: row for row in rows}
+
+
+def _remote_row(engine: Any, name: str, preset: str | None, approvals: dict[str, str]) -> None:
+    """Store a remote connection for alice.
+
+    Args:
+        engine: The test database engine.
+        name: The connection name.
+        preset: The preset slug, or ``None``.
+        approvals: The tool approvals.
+    """
+    with Session(engine) as session:
+        session.add(
+            McpServerConnectionModel(
+                username="alice",
+                name=name,
+                title=name,
+                preset=preset,
+                server_url="https://x.example/mcp",
+                status="connected",
+                tool_approvals=approvals,
+            )
+        )
+        session.commit()
+
+
+def test_link_connection_adds_one_dataset_row(connections: Any) -> None:  # noqa: F811
+    """Add an enabled dataset row with ``auto`` approvals once, and skip an unknown provider."""
+    dataset_mcp.link_connection(connections, "alice", "kaggle")
+    dataset_mcp.link_connection(connections, "alice", "kaggle")
+    dataset_mcp.link_connection(connections, "alice", "unknown")
+
+    rows = _connection_rows(connections, "alice")
+    assert set(rows) == {"kaggle"}
+    row = rows["kaggle"]
+    assert (row.kind, row.preset, row.server_url, row.status, row.enabled) == (
+        KIND_DATASET,
+        "kaggle",
+        "",
+        "connected",
+        True,
+    )
+    assert row.client_registration == REGISTRATION_NONE
+    assert row.tool_approvals == DATASET_AUTO_APPROVALS
+
+
+def test_link_connection_keeps_a_remote_row_and_the_users_modes(
+    connections: Any,  # noqa: F811
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Merge the approvals into a remote Notion row, and add no row next to a name clash."""
+    _remote_row(connections, "work-notion", "notion", {"dataset_read": "prompt", "search": "auto"})
+    _remote_row(connections, "kaggle", None, {})
+
+    with caplog.at_level(logging.WARNING):
+        dataset_mcp.link_connection(connections, "alice", "notion")
+        dataset_mcp.link_connection(connections, "alice", "kaggle")
+
+    rows = _connection_rows(connections, "alice")
+    assert set(rows) == {"work-notion", "kaggle"}
+    assert rows["work-notion"].tool_approvals == {
+        **DATASET_AUTO_APPROVALS,
+        "dataset_read": "prompt",
+        "search": "auto",
+    }
+    assert rows["kaggle"].kind == "remote"
+    assert rows["kaggle"].tool_approvals == {}
+    assert "serves another server" in caplog.text
+
+
+def test_unlink_connection_deletes_only_the_dataset_row(connections: Any) -> None:  # noqa: F811
+    """Delete the dataset row of a provider, keep a remote row, and accept a second unlink."""
+    dataset_mcp.link_connection(connections, "alice", "kaggle")
+    _remote_row(connections, "notion", "notion", {})
+
+    dataset_mcp.unlink_connection(connections, "alice", "kaggle")
+    dataset_mcp.unlink_connection(connections, "alice", "kaggle")
+    dataset_mcp.unlink_connection(connections, "alice", "notion")
+
+    assert set(_connection_rows(connections, "alice")) == {"notion"}

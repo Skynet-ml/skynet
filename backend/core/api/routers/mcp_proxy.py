@@ -54,15 +54,17 @@ from ...billing.mcp_broker import (
 )
 from ...billing.mcp_oauth_client import (
     DEFAULT_TOOL_APPROVAL,
+    KIND_DATASET,
     ConnectionView,
     McpOAuthError,
     access_token_and_url,
     connections_engine,
     get_connection,
     mark_needs_auth,
+    touch_connection,
 )
 from ...config import settings
-from ...connectors.dataset_mcp import KIND_DATASET, DatasetToolsBroker, dataset_provider, is_linked
+from ...connectors.dataset_mcp import DatasetToolsBroker, dataset_provider, is_linked
 from ...i18n_en import t_en
 from ..auth import AuthenticatedUser
 from ..errors import DomainError
@@ -259,7 +261,10 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
             provider,
             check_admission=lambda: None,
             deadline_seconds=DEFAULT_TIMEOUT_SECONDS,
+            reconnect_errors=True,
         )
+        # A remote connection stamps it when it reads its token.
+        touch_connection(user.username, view.id)
         return _dispatch(message, view, broker, user.username)
     try:
         # One row read gives the token and the server that issued it, so the
@@ -295,6 +300,8 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
     engine = connections_engine()
     broker = remote
     if provider is not None and is_linked(engine, user.username, provider):
+        # A dead connector credential stays a tool error here: this row's own
+        # token still works, and its sign-in cannot renew the connector's.
         broker = DatasetToolsBroker(
             engine,
             user.username,

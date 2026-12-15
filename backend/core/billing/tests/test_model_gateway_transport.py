@@ -1335,6 +1335,27 @@ def test_hosted_dataset_connections_get_in_process_dataset_tools(
         _tool_call(gateway, routes["kaggle"]["token"], "dataset_browse")
 
 
+@pytest.mark.parametrize(("preset", "status"), [("kaggle", "pending"), ("unknown", "connected"), (None, "connected")])
+def test_a_dataset_row_that_cannot_serve_is_an_unknown_connector(
+    gateway: ModelGateway,
+    monkeypatch: pytest.MonkeyPatch,
+    connector_brokers: dict[str, _FakeConnectorBroker],
+    preset: str | None,
+    status: str,
+) -> None:
+    """Refuse a dataset row that is not connected or names no dataset provider, and open no broker."""
+    row = dataclasses.replace(_connection("kaggle", "c-1", status=status), server_url="", kind="dataset", preset=preset)
+    asked = _hosted_account(monkeypatch, row)
+    opened: list[str] = []
+    monkeypatch.setattr(gateway_module, "DatasetToolsBroker", lambda *args, **kwargs: opened.append("broker"))
+
+    with pytest.raises(McpOAuthError) as refused:
+        gateway.protect_payload({CONNECTORS_KEY: ["kaggle"]}, managed_key="upstream-secret")
+
+    assert (refused.value.code, refused.value.status) == ("mcp_connection.unknown_connector", 404)
+    assert (asked, opened, connector_brokers) == ([], [], {})
+
+
 def test_mac_run_calls_the_hosted_proxy_with_the_desktop_token(
     gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch, connector_brokers: dict[str, _FakeConnectorBroker]
 ) -> None:

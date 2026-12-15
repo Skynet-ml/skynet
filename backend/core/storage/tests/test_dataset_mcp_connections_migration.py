@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import Connection, create_engine, inspect, text
@@ -59,10 +61,10 @@ def _rows(connection: Connection) -> dict[tuple[str, str], dict[str, Any]]:
         connection: The test database connection.
 
     Returns:
-        The rows' kind, preset, server URL, status, enabled flag and approvals.
+        The rows' kind, preset, server URL, status, enabled flag, approvals and client registration.
     """
     rows = connection.execute(text("SELECT * FROM mcp_server_connections")).mappings()
-    keep = ("kind", "preset", "server_url", "status", "enabled", "tool_approvals")
+    keep = ("kind", "preset", "server_url", "status", "enabled", "tool_approvals", "client_registration")
     return {(row["username"], row["name"]): {key: row[key] for key in keep if key in row} for row in rows}
 
 
@@ -72,14 +74,22 @@ def test_the_copied_providers_match_the_code() -> None:
     assert set(migration._TOOLS) == dataset_mcp.TOOL_NAMES
 
 
-def test_upgrade_downgrade_upgrade(tmp_path: Path) -> None:
+def test_upgrade_downgrade_upgrade(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """Add one dataset row for each linked provider, merge a shared preset, skip a clash, and undo it all."""
+    caplog.set_level(logging.WARNING)
     engine = create_engine(f"sqlite:///{tmp_path / 'app.db'}")
     Base.metadata.create_all(engine)
     with engine.begin() as connection:
         connection.execute(text("ALTER TABLE mcp_server_connections DROP COLUMN kind"))
         for index, (username, provider) in enumerate(
-            [("alice", "kaggle"), ("alice", "notion"), ("alice", "postgres"), ("bob", "kaggle"), ("bob", "unknown")]
+            [
+                ("alice", "kaggle"),
+                ("alice", "notion"),
+                ("alice", "postgres"),
+                ("bob", "kaggle"),
+                ("bob", "unknown"),
+                ("bob", "notion"),
+            ]
         ):
             connection.execute(
                 text(
@@ -89,15 +99,26 @@ def test_upgrade_downgrade_upgrade(tmp_path: Path) -> None:
                 ),
                 {"id": f"v{index}", "username": username, "provider": provider},
             )
-        for row_id, name, preset in [("c1", "notion", "notion"), ("c2", "postgres", None)]:
+        for row_id, username, name, preset, approvals in [
+            ("c1", "alice", "notion", "notion", {"search": "auto"}),
+            ("c2", "alice", "postgres", None, {"search": "auto"}),
+            # The user's own mode for a dataset tool must survive the upgrade.
+            ("c3", "bob", "work-notion", "notion", {"dataset_read": "prompt"}),
+        ]:
             connection.execute(
                 text(
                     "INSERT INTO mcp_server_connections (id, username, name, title, preset, server_url, status, "
-                    "enabled, tool_approvals, client_registration, created_at, updated_at) VALUES (:id, 'alice', "
-                    ":name, :name, :preset, 'https://x.example/mcp', 'connected', 1, '{\"search\": \"auto\"}', "
+                    "enabled, tool_approvals, client_registration, created_at, updated_at) VALUES (:id, :username, "
+                    ":name, :name, :preset, 'https://x.example/mcp', 'connected', 1, :approvals, "
                     "'dcr', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
                 ),
-                {"id": row_id, "name": name, "preset": preset},
+                {
+                    "id": row_id,
+                    "username": username,
+                    "name": name,
+                    "preset": preset,
+                    "approvals": json.dumps(approvals),
+                },
             )
 
     with engine.begin() as connection:
@@ -112,7 +133,13 @@ def test_upgrade_downgrade_upgrade(tmp_path: Path) -> None:
         again = _rows(connection)
 
     approvals = dict.fromkeys(sorted(dataset_mcp.TOOL_NAMES), "auto")
-    assert set(upgraded) == {("alice", "kaggle"), ("alice", "notion"), ("alice", "postgres"), ("bob", "kaggle")}
+    assert set(upgraded) == {
+        ("alice", "kaggle"),
+        ("alice", "notion"),
+        ("alice", "postgres"),
+        ("bob", "kaggle"),
+        ("bob", "work-notion"),
+    }
     kaggle = upgraded[("alice", "kaggle")]
     assert (kaggle["kind"], kaggle["preset"], kaggle["server_url"], kaggle["status"], kaggle["enabled"]) == (
         "dataset",
@@ -122,12 +149,19 @@ def test_upgrade_downgrade_upgrade(tmp_path: Path) -> None:
         1,
     )
     assert _json(kaggle["tool_approvals"]) == approvals
+    assert kaggle["client_registration"] == "none"
+    assert _json(upgraded[("bob", "work-notion")]["tool_approvals"]) == {**approvals, "dataset_read": "prompt"}
+    assert "c2 holds the name postgres" in caplog.text
     assert upgraded[("alice", "notion")]["kind"] == "remote"
     assert _json(upgraded[("alice", "notion")]["tool_approvals"]) == {"search": "auto", **approvals}
     assert _json(upgraded[("alice", "postgres")]["tool_approvals"]) == {"search": "auto"}
-    assert set(downgraded) == {("alice", "notion"), ("alice", "postgres")}
+    assert set(downgraded) == {("alice", "notion"), ("alice", "postgres"), ("bob", "work-notion")}
+    assert _json(downgraded[("bob", "work-notion")]["tool_approvals"]) == {}
     assert _json(downgraded[("alice", "notion")]["tool_approvals"]) == {"search": "auto"}
     assert "kind" not in columns
+    # The downgrade drops the user's own dataset tool mode, as its docstring says.
+    assert _json(again.pop(("bob", "work-notion"))["tool_approvals"]) == approvals
+    upgraded.pop(("bob", "work-notion"))
     assert again == upgraded
 
 
