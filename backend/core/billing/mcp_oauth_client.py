@@ -244,7 +244,7 @@ def _fetch(method: str, url: str, *, code: str, label: str, **kwargs: Any) -> ht
         raise McpOAuthError(code, 502) from error
 
 
-def _first_metadata(urls: list[str], model: type[Any], *, label: str) -> Any | None:
+def _first_metadata(urls: list[str], model: type[Any], *, label: str) -> tuple[Any, dict[str, Any]] | None:
     """Return the first metadata document that parses, in discovery order.
 
     Args:
@@ -253,7 +253,7 @@ def _first_metadata(urls: list[str], model: type[Any], *, label: str) -> Any | N
         label: Endpoint name for safe messages.
 
     Returns:
-        The parsed document, or ``None`` when no candidate serves one.
+        The parsed document and its raw JSON object, or ``None`` when no candidate serves one.
     """
     for url in urls:
         response = _fetch(
@@ -265,22 +265,25 @@ def _first_metadata(urls: list[str], model: type[Any], *, label: str) -> Any | N
         )
         if response.status_code == 200:
             try:
-                return model.model_validate_json(response.content)
+                parsed = model.model_validate_json(response.content)
             except ValidationError:
                 continue
+            raw = json.loads(response.content)
+            return parsed, raw if isinstance(raw, dict) else {}
         if response.status_code >= 500:
             break
     return None
 
 
-def _discover(server_url: str) -> tuple[OAuthMetadata, str, str | None]:
+def _discover(server_url: str) -> tuple[OAuthMetadata, str, str | None, bool]:
     """Find the authorization server, the resource and the scope of an MCP server.
 
     Args:
         server_url: The MCP endpoint.
 
     Returns:
-        The server metadata, the RFC 8707 resource and the scope to ask for.
+        The server metadata, the RFC 8707 resource, the scope to ask for, and
+        whether the server sends the RFC 9207 ``iss`` callback parameter.
 
     Raises:
         McpOAuthError: When discovery fails or the server cannot do PKCE S256.
@@ -304,13 +307,14 @@ def _discover(server_url: str) -> tuple[OAuthMetadata, str, str | None]:
     )
     if probe.status_code != 401:
         raise McpOAuthError("mcp_connection.oauth_unsupported", 502)
-    prm = _first_metadata(
+    found_prm = _first_metadata(
         build_protected_resource_metadata_discovery_urls(
             extract_field_from_www_auth(probe, "resource_metadata"), server_url
         ),
         ProtectedResourceMetadata,
         label="resource metadata endpoint",
     )
+    prm = found_prm[0] if found_prm else None
     resource = resource_url_from_server_url(server_url)
     issuer = None
     if prm is not None:
@@ -318,13 +322,16 @@ def _discover(server_url: str) -> tuple[OAuthMetadata, str, str | None]:
             raise McpOAuthError("mcp_connection.discovery_failed", 502)
         resource = str(prm.resource)
         issuer = str(prm.authorization_servers[0])
-    metadata = _first_metadata(
+    found = _first_metadata(
         build_oauth_authorization_server_metadata_discovery_urls(issuer, server_url),
         OAuthMetadata,
         label="sign-in metadata endpoint",
     )
-    if metadata is None:
+    if found is None:
         raise McpOAuthError("mcp_connection.discovery_failed", 502)
+    metadata, raw_metadata = found
+    # The SDK model drops this RFC 9207 field, so it comes from the raw document.
+    iss_supported = raw_metadata.get("authorization_response_iss_parameter_supported") is True
     parsed = urlsplit(server_url)
     expected = issuer or f"{parsed.scheme}://{parsed.netloc}"
     if not issuers_match(str(metadata.issuer), expected):
@@ -332,7 +339,7 @@ def _discover(server_url: str) -> tuple[OAuthMetadata, str, str | None]:
     if "S256" not in (metadata.code_challenge_methods_supported or []):
         raise McpOAuthError("mcp_connection.pkce_unsupported", 502)
     scope = get_client_metadata_scopes(extract_scope_from_www_auth(probe), prm, metadata)
-    return metadata, resource, scope
+    return metadata, resource, scope, iss_supported
 
 
 def _register(metadata: OAuthMetadata, redirect_uri: str, scope: str | None) -> OAuthClientInformationFull:
@@ -636,7 +643,7 @@ def start_connection(
         title = title or entry.title
     title = (title or name)[:200]
     vault_cipher()
-    metadata, resource, scope = _discover(server_url)
+    metadata, resource, scope, iss_supported = _discover(server_url)
     _require_https(str(metadata.authorization_endpoint))
     client_info, registration = _pick_client(metadata, redirect_uri, scope, preset)
     pkce = PKCEParameters.generate()
@@ -648,6 +655,7 @@ def start_connection(
         "resource": resource,
         "scope": scope,
         "issuer": str(metadata.issuer),
+        "iss_supported": iss_supported,
         "token_endpoint": str(metadata.token_endpoint),
         "revocation_endpoint": str(metadata.revocation_endpoint) if metadata.revocation_endpoint else None,
         "client_info": client_info,
@@ -688,7 +696,7 @@ def start_connection(
     return f"{endpoint}{'&' if urlsplit(endpoint).query else '?'}{urlencode(params)}"
 
 
-def finish_connection(username: str, state: str, code: str) -> str:
+def finish_connection(username: str, state: str, code: str, iss: str | None = None) -> str:
     """Trade the callback code for tokens and store them encrypted.
 
     Each state works once and only for ten minutes. Only the user who started
@@ -699,6 +707,7 @@ def finish_connection(username: str, state: str, code: str) -> str:
         username: The signed-in caller.
         state: The ``state`` value from the callback.
         code: The authorization code from the callback.
+        iss: The RFC 9207 ``iss`` value from the callback, if the server sent one.
 
     Returns:
         The connector name.
@@ -706,6 +715,7 @@ def finish_connection(username: str, state: str, code: str) -> str:
     Raises:
         McpOAuthError: ``state_invalid`` for an unknown or used state, ``state_expired`` for an old one,
             ``wrong_account`` (403) when another user started the sign-in;
+            ``issuer_mismatch`` when ``iss`` is wrong, or missing from a server that promised it;
             ``exchange_failed`` when the token endpoint refuses the code.
     """
     if not state or not code:
@@ -730,6 +740,13 @@ def finish_connection(username: str, state: str, code: str) -> str:
         if expired:
             raise McpOAuthError("mcp_connection.state_expired", 400)
         name = row.name
+    # RFC 9207 stops a mix-up attack: a code from another authorization server
+    # must never reach this server's token endpoint. The stored issuer went
+    # through pydantic, which adds a slash to a root URL, so a plain == fails.
+    if iss is not None and not issuers_match(iss, pending["issuer"]):
+        raise McpOAuthError("mcp_connection.issuer_mismatch", 502)
+    if iss is None and pending.get("iss_supported"):
+        raise McpOAuthError("mcp_connection.issuer_mismatch", 502)
     credentials = {key: pending[key] for key in pending if key != "code_verifier"}
     response = _token_request(
         credentials,
@@ -795,8 +812,9 @@ def connected_server_url(username: str, name: str) -> str | None:
 def _refresh_refused(response: httpx.Response) -> bool:
     """Tell whether the token endpoint refused the refresh token for good.
 
-    Only these RFC 6749 section 5.2 errors mean the user must sign in again.
-    A 408, a 429 or another 4xx answer can pass, so the row keeps its status.
+    Only these RFC 6749 section 5.2 errors mean the user must sign in again,
+    so the row gets ``needs_auth``. Any other non-200 answer, such as a 408,
+    a 429, a 5xx or another 4xx, sets ``failed`` and ``last_error`` instead.
 
     Args:
         response: The token endpoint's answer to the refresh.

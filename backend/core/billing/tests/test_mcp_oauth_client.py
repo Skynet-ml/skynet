@@ -63,6 +63,7 @@ class OAuthServerState:
     refresh_error: str = "invalid_grant"
     issuer: str | None = None
     cimd: bool = False
+    iss_supported: bool = False
     cimd_client_id: str = ""
     preregistered: dict[str, str | None] = field(default_factory=dict)
     token_auth: list[str | None] = field(default_factory=list)
@@ -129,6 +130,8 @@ def _app(state: OAuthServerState) -> Starlette:
         }
         if state.cimd:
             document["client_id_metadata_document_supported"] = True
+        if state.iss_supported:
+            document["authorization_response_iss_parameter_supported"] = True
         if state.registration:
             document["registration_endpoint"] = f"{state.base}/register"
         return JSONResponse(document)
@@ -468,6 +471,64 @@ def test_an_issuer_mismatch_is_refused(oauth_server: OAuthServerState, connectio
     assert _row(connections) is None
 
 
+def _callback(state: OAuthServerState) -> tuple[str, str]:
+    """Start a connection and approve it on the server, without finishing it.
+
+    Args:
+        state: The running test server.
+
+    Returns:
+        The callback state and code.
+    """
+    authorize_url = client.start_connection("alice", "tracker", f"{state.base}/mcp", REDIRECT_URI)
+    callback = parse_qs(urlsplit(httpx.get(authorize_url, trust_env=False).headers["location"]).query)
+    return callback["state"][0], callback["code"][0]
+
+
+@pytest.mark.parametrize("iss_supported", [False, True])
+def test_a_matching_callback_issuer_passes(
+    oauth_server: OAuthServerState, connections: Any, iss_supported: bool
+) -> None:
+    """Accept an RFC 9207 ``iss`` that names the discovered server, with or without a trailing slash."""
+    oauth_server.iss_supported = iss_supported
+    state, code = _callback(oauth_server)
+    assert client.finish_connection("alice", state, code, iss=oauth_server.base) == "tracker"
+    assert _stored(connections).status == client.STATUS_CONNECTED
+
+
+def test_a_wrong_callback_issuer_never_reaches_the_token_endpoint(
+    oauth_server: OAuthServerState, connections: Any
+) -> None:
+    """Refuse a code that another authorization server issued (mix-up attack)."""
+    state, code = _callback(oauth_server)
+    with pytest.raises(client.McpOAuthError) as refused:
+        client.finish_connection("alice", state, code, iss="https://attacker.example")
+    assert refused.value.code == "mcp_connection.issuer_mismatch"
+    assert oauth_server.token_forms == []
+    assert _stored(connections).credentials_encrypted is None
+
+
+def test_a_missing_callback_issuer_fails_when_the_server_promised_it(
+    oauth_server: OAuthServerState, connections: Any
+) -> None:
+    """Refuse a callback without ``iss`` from a server whose metadata says it sends one."""
+    oauth_server.iss_supported = True
+    state, code = _callback(oauth_server)
+    with pytest.raises(client.McpOAuthError) as refused:
+        client.finish_connection("alice", state, code)
+    assert refused.value.code == "mcp_connection.issuer_mismatch"
+    assert oauth_server.token_forms == []
+
+
+def test_a_missing_callback_issuer_passes_when_the_server_never_promised_it(
+    oauth_server: OAuthServerState, connections: Any
+) -> None:
+    """Accept a callback without ``iss`` from a server that does not send one."""
+    state, code = _callback(oauth_server)
+    assert client.finish_connection("alice", state, code) == "tracker"
+    assert len(oauth_server.token_forms) == 1
+
+
 def test_broker_calls_allowed_tools_and_redacts_the_token(
     oauth_server: OAuthServerState, connections: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -616,7 +677,7 @@ def test_an_http_authorization_endpoint_is_refused_without_the_deployment_opt_in
     """Refuse to send the browser to a plain HTTP sign-in page, before registration."""
     monkeypatch.setattr(settings, "discover_allow_private", False)
     metadata = SimpleNamespace(authorization_endpoint="http://auth.example/authorize")
-    monkeypatch.setattr(client, "_discover", lambda server_url: (metadata, server_url, None))
+    monkeypatch.setattr(client, "_discover", lambda server_url: (metadata, server_url, None, False))
     monkeypatch.setattr(client, "_register", lambda *args: pytest.fail("registered with an HTTP server"))
 
     with pytest.raises(client.McpOAuthError) as blocked:

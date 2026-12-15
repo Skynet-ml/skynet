@@ -2480,7 +2480,7 @@ class McpServerConnectionModel(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(40), nullable=False)
-    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False, server_default="")
     preset: Mapped[str | None] = mapped_column(String(40), nullable=True)
     server_url: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
@@ -2488,7 +2488,7 @@ class McpServerConnectionModel(Base):
     tool_approvals: Mapped[dict[str, str]] = mapped_column(
         JSON_STORE, nullable=False, default=dict, server_default=text("'{}'")
     )
-    client_registration: Mapped[str] = mapped_column(String(16), nullable=False)
+    client_registration: Mapped[str] = mapped_column(String(16), nullable=False, server_default="dcr")
     last_error: Mapped[str | None] = mapped_column(String(80), nullable=True)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     credentials_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)

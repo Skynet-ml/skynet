@@ -7,7 +7,8 @@ Create Date: 2026-12-14 12:00:00.000000
 Each connection gets a title, its preset, an enabled flag, tool approvals,
 the client registration method, the last error and the last use. The status
 ``reauth_required`` becomes ``needs_auth``. Every existing row used dynamic
-client registration, and its title is its name.
+client registration, and its title is its name. The server defaults let
+the old code insert rows while a rolling deploy runs.
 """
 
 from __future__ import annotations
@@ -30,11 +31,11 @@ _TABLE = "mcp_server_connections"
 def upgrade() -> None:
     """Add the columns, fill them for existing rows and rename the reauth status."""
     json_type = sa.JSON().with_variant(postgresql.JSONB(), "postgresql")
-    op.add_column(_TABLE, sa.Column("title", sa.String(200), nullable=True))
+    op.add_column(_TABLE, sa.Column("title", sa.String(200), nullable=True, server_default=""))
     op.add_column(_TABLE, sa.Column("preset", sa.String(40), nullable=True))
     op.add_column(_TABLE, sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.true()))
     op.add_column(_TABLE, sa.Column("tool_approvals", json_type, nullable=False, server_default=sa.text("'{}'")))
-    op.add_column(_TABLE, sa.Column("client_registration", sa.String(16), nullable=True))
+    op.add_column(_TABLE, sa.Column("client_registration", sa.String(16), nullable=True, server_default="dcr"))
     op.add_column(_TABLE, sa.Column("last_error", sa.String(80), nullable=True))
     op.add_column(_TABLE, sa.Column("last_used_at", sa.DateTime(timezone=True), nullable=True))
     op.execute(f"UPDATE {_TABLE} SET title = name, client_registration = 'dcr'")
