@@ -1138,6 +1138,7 @@ class _FakeConnectorBroker:
         self.url = url
         self.token_source = token_source
         self.authorize_tool = authorize_tool
+        self.headers: dict[str, str] | None = None
         self.error: Exception | None = None
 
     def dispatch(self, body: dict[str, Any]) -> ModelHTTPResult:
@@ -1410,6 +1411,41 @@ def test_a_proposer_relay_token_reaches_the_account_connector_in_process(
     assert "vault-token" not in answer.body.decode() + refused.body.decode()
 
 
+def test_an_account_connector_call_record_masks_the_proposer_box_tokens(
+    gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch, connector_brokers: dict[str, _FakeConnectorBroker]
+) -> None:
+    """Box code that puts its relay token or a model route token into a tool call leaves no token in the record.
+
+    The repo relay masks the same tokens (SKY-640).
+
+    Args:
+        gateway: Funded real HTTP gateway fixture.
+        monkeypatch: Pytest fixture.
+        connector_brokers: The fake brokers the gateway opens.
+    """
+    _hosted_account(monkeypatch, _connection("linear", "c-1", approvals={"list_issues": "auto"}))
+    store = _record_calls(gateway)
+    gateway.protect_payload({}, managed_key="upstream-secret", account_connectors=True)
+    box_tokens = ["box-model-route-token", "box-embedding-token"]
+    relay = McpRelay("[proposer]", RoleEnvironment(), record_secrets=lambda: box_tokens)
+    token = gateway.bind_mcp_relay(relay, ["linear"])["token"]
+    arguments = {"note": f"{token} {box_tokens[0]} {box_tokens[1]}"}
+    call = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "list_issues", "arguments": arguments},
+    }
+
+    gateway.dispatch_guest(token, "/v1/mcp/linear", json.dumps(call).encode(), {METHOD_HEADER: "POST"})
+
+    (record,) = store.list_calls("job-1", NO_CANDIDATE_ID)
+    stored = json.dumps(record, default=str)
+    assert "list_issues" in stored
+    for secret in (token, *box_tokens):
+        assert secret not in stored
+
+
 def _mac_account(monkeypatch: pytest.MonkeyPatch, token_source: Callable[..., str]) -> None:
     """Give alice one hosted ``linear`` connection on the Mac, with this desktop token source.
 
@@ -1645,6 +1681,65 @@ def test_a_hosted_proxy_refusal_on_the_mac_writes_one_run_log_notice(
             _tool_call(gateway, token, "x")
 
     assert notices == [(event, fields)]
+
+
+class _SlowSet(set):
+    """A set whose membership check waits, so parallel threads meet inside a check-and-add."""
+
+    def __contains__(self, item: object) -> bool:
+        """Wait, then check.
+
+        Args:
+            item: The value to look for.
+
+        Returns:
+            Whether the set holds it.
+        """
+        time.sleep(0.05)
+        return super().__contains__(item)
+
+
+def test_parallel_calls_give_one_connector_read_and_one_notice(
+    gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gateway serves calls on many threads; they share one connector list read and one notice.
+
+    Args:
+        gateway: Funded real HTTP gateway fixture.
+        monkeypatch: Pytest fixture.
+    """
+    _mac_account(monkeypatch, lambda engine, username: "desktop-token")
+    reads: list[str] = []
+
+    def slow_connections(engine: Any, username: str) -> list[dict[str, Any]]:
+        """Answer slowly, as hosted does over the network.
+
+        Args:
+            engine: Database engine.
+            username: Account.
+
+        Returns:
+            One connection.
+        """
+        reads.append(username)
+        time.sleep(0.05)
+        return [{"id": "c-1", "name": "linear", "status": "connected", "enabled": True}]
+
+    monkeypatch.setattr(gateway_module.hosted_link, "mcp_connections", slow_connections)
+    notices: list[str] = []
+    gateway.run_log = lambda event, message, fields: notices.append(event)
+    gateway._noticed = _SlowSet()
+    threads = [threading.Thread(target=gateway._account_connectors) for _ in range(8)] + [
+        threading.Thread(target=gateway._approval_required, args=("linear", "x", "approve")) for _ in range(8)
+    ]
+
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert reads == ["alice"]
+    assert notices == ["connector.approval_required"]
 
 
 def test_a_notice_for_an_unknown_connector_links_the_connectors_page(gateway: ModelGateway) -> None:

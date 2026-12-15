@@ -261,6 +261,10 @@ class McpRelayEndpoint(Protocol):
         """Send one request to a service the role lists and return the masked answer."""
         ...
 
+    def record_secrets(self) -> Collection[str]:
+        """Return the role box's tokens, which each call record must mask."""
+        ...
+
 
 class SandboxControl(Protocol):
     """Describe the parent-owned sandbox boundary without importing optimizer code."""
@@ -399,6 +403,8 @@ class ModelGateway:
         # The account connectors each relay token also opens (SKY-1236).
         self._relay_connectors: dict[str, frozenset[str]] = {}
         self._noticed: set[tuple[str, str, str]] = set()
+        self._notice_lock = threading.Lock()
+        self._account_lock = threading.Lock()
         self._packages: PackageBroker | None = None
         self._package_token = secrets.token_urlsafe(32)
         self._evaluator_token = secrets.token_urlsafe(32)
@@ -1038,7 +1044,8 @@ class ModelGateway:
             return relay.service(unquote(name), rest, method, raw, lowered, recorder)
         name = unquote(path[len(MCP_PATH) :].partition("?")[0])
         if name in self._token_connectors(token):
-            return self._account_connector_call(name, method, raw, lowered)
+            # Box code can put any token it holds into a call, as on the repo relay (SKY-640).
+            return self._account_connector_call(name, method, raw, lowered, (token, *relay.record_secrets()))
         return relay.dispatch(name, method, raw, lowered, recorder)
 
     def _token_connectors(self, token: str) -> frozenset[str]:
@@ -1056,7 +1063,7 @@ class ModelGateway:
         return frozenset()
 
     def _account_connector_call(
-        self, name: str, method: str, raw: bytes, headers: Mapping[str, str]
+        self, name: str, method: str, raw: bytes, headers: Mapping[str, str], box_secrets: Collection[str]
     ) -> ModelHTTPResult:
         """Serve one relayed MCP request with the connector's broker in this process.
 
@@ -1068,6 +1075,7 @@ class ModelGateway:
             method: The HTTP method.
             raw: The request body.
             headers: The lowered request headers, read for the usage tags.
+            box_secrets: The box's relay token and route tokens, which the record masks.
 
         Returns:
             The broker's answer, written as a run call.
@@ -1090,7 +1098,13 @@ class ModelGateway:
             }
             return ModelHTTPResult(400, "application/json", json.dumps(message).encode())
         return self._recorded(
-            connector_token, None, request, lambda: broker.dispatch(request), tools=broker, headers=headers
+            connector_token,
+            None,
+            request,
+            lambda: broker.dispatch(request),
+            tools=broker,
+            headers=headers,
+            record_secrets=box_secrets,
         )
 
     def bind_sandbox(
@@ -1329,6 +1343,7 @@ class ModelGateway:
         *,
         tools: McpToolsBroker | None = None,
         headers: Mapping[str, str] | None = None,
+        record_secrets: Collection[str] = (),
     ) -> ModelHTTPResult:
         """Run one model, tool or evaluator call and write it as a run call.
 
@@ -1345,6 +1360,7 @@ class ModelGateway:
             tools: The tool broker the call goes to, whose bound header and
                 URL query values are secrets for the record.
             headers: The request headers, read only for the usage tags.
+            record_secrets: More values the record masks, such as the calling box's tokens.
 
         Returns:
             The call's answer, unchanged.
@@ -1358,7 +1374,7 @@ class ModelGateway:
         candidate = tags.get("candidate")
         if candidate:
             recorder = recorder.bind(candidate_id=call_candidate_key(candidate, tags.get(LANE_KEY)))
-        secret_values = [token, *self._route_keys.get(token, ())]
+        secret_values = [token, *self._route_keys.get(token, ()), *record_secrets]
         if route is not None:
             kind, target, recorder = "model", route.model, recorder.bind(role=route.role)
         elif tools is not None:
@@ -1490,9 +1506,10 @@ class ModelGateway:
         """
         # A tool the agent calls again and again would fill the run log.
         key = (event, str(fields.get("connector")), str(fields.get("tool")))
-        if key in self._noticed:
-            return
-        self._noticed.add(key)
+        with self._notice_lock:
+            if key in self._noticed:
+                return
+            self._noticed.add(key)
         if self.run_log is None:
             logger.warning("%s %s", message, fields)
         else:
@@ -1535,14 +1552,24 @@ class ModelGateway:
     def _account_connectors(self) -> dict[str, AccountConnector]:
         """Read the account's MCP connections once for this gateway.
 
+        Returns:
+            Each connection by name; empty when the list cannot be read.
+        """
+        # The gateway serves calls on many threads; the lock gives one read.
+        with self._account_lock:
+            if self._account is None:
+                self._account = self._read_account_connectors()
+            return self._account
+
+    def _read_account_connectors(self) -> dict[str, AccountConnector]:
+        """Read the account's MCP connections.
+
         On the Mac they come from hosted, which keeps every provider token; on
         hosted they come from the local table.
 
         Returns:
             Each connection by name; empty when the list cannot be read.
         """
-        if self._account is not None:
-            return self._account
         username = self.runtime.username
         if settings.local_mode:
             try:
@@ -1550,7 +1577,7 @@ class ModelGateway:
             except DomainError as error:
                 logger.warning("The run cannot read the hosted connector list: %s", error.code)
                 rows = []
-            self._account = {
+            return {
                 row["name"]: AccountConnector(
                     id=str(row.get("id") or ""),
                     enabled=row.get("enabled") is not False,
@@ -1560,16 +1587,14 @@ class ModelGateway:
                 for row in rows
                 if isinstance(row.get("name"), str)
             }
-            return self._account
         try:
             views = list_connections(username)
         except RuntimeError:
             # A process that never bound the connection table has no connections.
             views = []
-        self._account = {
+        return {
             view.name: AccountConnector(view.id, view.enabled, view.status, dict(view.tool_approvals)) for view in views
         }
-        return self._account
 
     def account_connector_names(self) -> list[str]:
         """Return the account's connectors a run should get.

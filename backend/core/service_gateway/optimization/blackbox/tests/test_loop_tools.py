@@ -965,6 +965,26 @@ def test_ctx_propose_gives_an_mcp_harness_the_account_connectors_through_the_rel
     assert "relay-token" not in command
 
 
+def test_ctx_propose_gives_the_setup_command_no_relay_token() -> None:
+    """The repository's ``[proposer] setup`` runs the repository's own code, so it never gets the relay token.
+
+    Only the harness step talks to the connectors (SKY-1236).
+    """
+    commands = _Commands()
+    route = {MCP_RELAY_ROUTE_KEY: {"token": "relay-token", "servers": [], "services": [], "connectors": ["linear"]}}
+    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route=route)
+    ctx.native_options.proposer = BlackboxProposer.model_validate({"harness": "opencode"})
+    ctx.native_options.repo["proposer_setup"] = ["make", "deps"]
+
+    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
+
+    setups = [env for command, env in commands.envs if "make deps" in command]
+    [harness_env] = [env for command, env in commands.envs if "ASCENT_TASK=" in command]
+    assert setups
+    assert all(MCP_TOKEN_ENV not in (env or {}) for env in setups)
+    assert (harness_env or {}).get(MCP_TOKEN_ENV) == "relay-token"
+
+
 _CODEX_JSON = "\n".join(
     [
         json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "done"}}),

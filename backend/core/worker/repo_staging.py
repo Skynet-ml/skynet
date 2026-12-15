@@ -3555,8 +3555,9 @@ def bind_repo_scorer(
         payload["_skynet_evaluator_route"] = gateway.bind_evaluator(scorer)
     proposer = staged.proposer_role or RoleEnvironment()
     proposer_route = _proposer_model_extra(payload).get(ROUTE_KEY)
-    # Only the proposer's box gets the account connectors; the boxes that run
-    # the repository's code never do. A repo server of the same name wins.
+    # Only the proposer's harness step gets the account connectors. The
+    # candidate and metric boxes, and the proposer's own `[proposer] setup`
+    # step, never do. A repo server of the same name wins.
     repo_names = {server.name for server in proposer.mcp_servers}
     connectors = [name for name in payload.get(CONNECTOR_ROUTES_KEY) or {} if name not in repo_names]
     if not isinstance(proposer_route, dict):

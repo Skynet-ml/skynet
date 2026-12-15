@@ -323,6 +323,14 @@ class McpRelay:
         self._streams_lock = threading.Lock()
         self._open_streams = 0
 
+    def record_secrets(self) -> tuple[str, ...]:
+        """Return the values each call record of this role box must mask, read now.
+
+        Returns:
+            The role box's tokens, such as its model route tokens.
+        """
+        return tuple(self._record_secrets())
+
     def dispatch(
         self, name: str, method: str, body: bytes, headers: Mapping[str, str], recorder: CallRecorder | None
     ) -> ModelHTTPResult:

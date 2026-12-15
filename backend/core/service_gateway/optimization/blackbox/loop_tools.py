@@ -477,9 +477,11 @@ class FileProposer:
         # A subscription box gets no key at all (SKY-1217, SKY-1218).
         protected = options.budget_route is not None and options.gateway.api_key and not subscription
         self._env = {ENV_API_KEY: options.gateway.api_key, ENV_MODEL: str(options.model or "")} if protected else None
-        if self._env is not None and connectors:
-            # The box's model proxy sends this token on each /v1/mcp/<name> request; the script never holds it.
-            self._env[MCP_TOKEN_ENV] = relay_token
+        # Only the harness step gets the relay token; ``[proposer] setup`` runs the repository's own code. The box's
+        # model proxy sends the token on each /v1/mcp/<name> request; the script never holds it.
+        self._harness_env = (
+            {**self._env, MCP_TOKEN_ENV: relay_token} if self._env is not None and connectors else self._env
+        )
         self._roots: list[str] | None = None
         # Each version's tree with the setup's output, so the next session from it gets that output back.
         self._full: dict[str, str] = {}
@@ -542,7 +544,7 @@ class FileProposer:
         script = "\n".join([*self._exports, f'export ASCENT_TASK="$PWD/{task}"', self._entry])
         try:
             result, tree = self._ctx.run_command(
-                start, script, self._grants, timeout_seconds=_COMMAND_TIMEOUT_SECONDS, env=self._env
+                start, script, self._grants, timeout_seconds=_COMMAND_TIMEOUT_SECONDS, env=self._harness_env
             )
         except (TreeRejectedError, BoxFailureError) as error:
             # The box refuses the tree only after the CLI ran, so that call used the subscription. A box failure
