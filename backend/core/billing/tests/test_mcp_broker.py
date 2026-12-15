@@ -138,6 +138,35 @@ def test_declined_tool_call_never_reaches_remote_endpoint(remote: list[httpx.Req
     assert approvals[0][1:] == ("echo", {"value": "blocked"})
 
 
+def test_a_blocked_tool_call_answers_with_the_gate_reason(remote: list[httpx.Request]) -> None:
+    """A gate that blocks a tool for a reason gives the agent that reason, not ``User declined``."""
+
+    def block(call_id: str, tool_name: str, arguments: dict[str, Any]) -> bool:
+        """Block every tool with a reason.
+
+        Args:
+            call_id: The tool call id.
+            tool_name: Tool name.
+            arguments: The tool arguments.
+
+        Returns:
+            Never.
+
+        Raises:
+            McpToolBlockedError: Always.
+        """
+        raise mcp_broker.McpToolBlockedError("Runs cannot get an approval.")
+
+    broker = mcp_broker.McpToolsBroker(
+        "https://tools.example/mcp", check_admission=lambda: None, tool_filter=["echo"], authorize_tool=block
+    )
+    result = json.loads(broker.dispatch(_rpc("tools/call", {"name": "echo", "arguments": {"value": "x"}})).body)
+
+    calls = [json.loads(request.content) for request in remote if request.method == "POST"]
+    assert sum(body["method"] == "tools/call" for body in calls) == 0
+    assert result["result"] == {"content": [{"type": "text", "text": "Runs cannot get an approval."}], "isError": True}
+
+
 @pytest.mark.parametrize("address", ["127.0.0.1", "10.0.0.1", "169.254.169.254", "::1", "fd00:ec2::254"])
 def test_private_destinations_are_denied_by_default(monkeypatch: pytest.MonkeyPatch, address: str) -> None:
     """Reject private destinations before creating any MCP session."""
@@ -301,6 +330,73 @@ def test_endpoint_refusal_raises_a_typed_auth_error(
         broker.dispatch(_rpc("tools/list"))
 
     assert raised.value.insufficient_scope is insufficient_scope
+    assert "parent-only-secret" not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("data", "refused"),
+    [
+        ({"reason": "reauthentication_required", "reconnect_url": "https://app.example/?settings=connectors"}, True),
+        ({"reason": "approval_required", "tool": "echo", "approval": "approve"}, True),
+        ({"detail": "no reason"}, False),
+        (None, False),
+    ],
+)
+def test_a_json_rpc_error_with_a_reason_raises_a_typed_refusal(
+    monkeypatch: pytest.MonkeyPatch, data: dict[str, Any] | None, refused: bool
+) -> None:
+    """Keep the reason and data of a JSON-RPC error, such as the hosted proxy's sign-in refusal.
+
+    Args:
+        monkeypatch: Pytest fixture used to replace the transport.
+        data: The JSON-RPC error data.
+        refused: Whether the broker raises the typed refusal.
+    """
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """Serve the MCP handshake and the roster, and refuse each tool call.
+
+        Args:
+            request: The broker's request.
+
+        Returns:
+            The JSON-RPC answer.
+        """
+        body = json.loads(request.content)
+        if body["method"] == "notifications/initialized":
+            return httpx.Response(202)
+        if body["method"] == "initialize":
+            result = {
+                "protocolVersion": types.LATEST_PROTOCOL_VERSION,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "proxy", "version": "1"},
+            }
+        elif body["method"] == "tools/list":
+            result = {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}
+        else:
+            error = {"code": -32001, "message": "Sign in again.", **({"data": data} if data is not None else {})}
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "error": error})
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
+
+    monkeypatch.setattr(
+        mcp_broker.socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 443))],
+    )
+    monkeypatch.setattr(mcp_broker.httpx, "AsyncHTTPTransport", lambda **_kwargs: httpx.MockTransport(respond))
+    broker = mcp_broker.McpToolsBroker(
+        "https://tools.example/mcp", check_admission=lambda: None, token_source=lambda: "parent-only-secret"
+    )
+
+    with pytest.raises(ValueError) as raised:
+        broker.dispatch(_rpc("tools/call", {"name": "echo", "arguments": {}}))
+
+    error = raised.value
+    assert isinstance(error, mcp_broker.McpToolRefusalError) is refused
+    if isinstance(error, mcp_broker.McpToolRefusalError):
+        assert data is not None
+        assert error.reason == data["reason"]
+        assert error.data == data
     assert "parent-only-secret" not in str(raised.value)
 
 

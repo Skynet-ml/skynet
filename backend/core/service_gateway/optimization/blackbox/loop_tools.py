@@ -26,6 +26,7 @@ from collections.abc import Mapping
 from contextlib import AbstractContextManager, nullcontext
 from urllib.parse import urlsplit
 
+from ....billing.guest_model_proxy import MCP_TOKEN_ENV
 from ....billing.model_gateway import MCP_RELAY_ROUTE_KEY
 from ....exceptions import ServiceError
 from ....models.blackbox import (
@@ -44,6 +45,7 @@ from .harness import (
     ENV_HARNESS_DIR,
     ENV_MODEL,
     ENV_REASONING_EFFORT,
+    MCP_HARNESSES,
     build_launch,
     harness_entry,
     harness_step_mcp_unsupported,
@@ -429,6 +431,14 @@ class FileProposer:
         # the same calls in any order, gets the same keys again.
         self._cli_seen: dict[str, int] = {}
         self._cli_lock = threading.Lock()
+        mcp_route = (options.budget_route or {}).get(MCP_RELAY_ROUTE_KEY)
+        mcp_route = mcp_route if isinstance(mcp_route, dict) else {}
+        relay_token = str(mcp_route.get("token") or "")
+        # The account's connectors reach the harness through the box's relay, and their tokens stay in the parent
+        # (SKY-1236). A subscription login has no gateway, and a harness outside MCP_HARNESSES writes no MCP config.
+        connectors: tuple[str, ...] = ()
+        if relay_token and options.gateway.api_key and not subscription and harness in MCP_HARNESSES:
+            connectors = tuple(str(name) for name in mcp_route.get("connectors") or ())
         if harness == BLACKBOX_HARNESS_CUSTOM:
             self._entry = options.proposer.run_command or ""
             self._name = "[proposer] entry command"
@@ -446,7 +456,9 @@ class FileProposer:
                     " Start a new run."
                 )
             try:
-                self._entry = harness_entry(spec, str(options.model or ""), options.gateway, effort, subscription_cli)
+                self._entry = harness_entry(
+                    spec, str(options.model or ""), options.gateway, effort, subscription_cli, connectors
+                )
                 if subscription:
                     launch = build_launch(spec, str(options.model or ""), options.gateway, effort, subscription_cli)
                     self._cli_output = launch.parse_output
@@ -467,6 +479,11 @@ class FileProposer:
         # A subscription box gets no key at all (SKY-1217, SKY-1218).
         protected = options.budget_route is not None and options.gateway.api_key and not subscription
         self._env = {ENV_API_KEY: options.gateway.api_key, ENV_MODEL: str(options.model or "")} if protected else None
+        # Only the harness step gets the relay token; ``[proposer] setup`` runs the repository's own code. The box's
+        # model proxy sends the token on each /v1/mcp/<name> request; the script never holds it.
+        self._harness_env = (
+            {**self._env, MCP_TOKEN_ENV: relay_token} if self._env is not None and connectors else self._env
+        )
         self._roots: list[str] | None = None
         # Each version's tree with the setup's output, so the next session from it gets that output back.
         self._full: dict[str, str] = {}
@@ -529,7 +546,12 @@ class FileProposer:
         script = "\n".join([*self._exports, f'export ASCENT_TASK="$PWD/{task}"', self._entry])
         try:
             result, tree = self._ctx.run_command(
-                start, script, self._grants, timeout_seconds=_COMMAND_TIMEOUT_SECONDS, env=self._env, login=self._login
+                start,
+                script,
+                self._grants,
+                timeout_seconds=_COMMAND_TIMEOUT_SECONDS,
+                env=self._harness_env,
+                login=self._login,
             )
         except (TreeRejectedError, BoxFailureError) as error:
             # The box refuses the tree only after the CLI ran, so that call used the subscription. A box failure

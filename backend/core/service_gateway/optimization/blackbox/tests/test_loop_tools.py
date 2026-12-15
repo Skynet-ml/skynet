@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 
+from core.billing.guest_model_proxy import MCP_TOKEN_ENV
 from core.billing.model_gateway import MCP_RELAY_ROUTE_KEY
 from core.exceptions import ServiceError
 from core.models import blackbox as blackbox_models
@@ -961,6 +962,58 @@ def test_only_the_subscription_agent_step_box_mounts_the_login(
     assert any(command.startswith("rm -rf") for command, _ in commands.logins)
     assert others
     assert not any(others)
+
+
+@pytest.mark.parametrize(
+    ("proposer", "connected"),
+    [
+        ({"harness": "opencode"}, True),
+        ({"harness": "pi"}, False),
+        ({"subscription_cli": "codex"}, False),
+    ],
+)
+def test_ctx_propose_gives_an_mcp_harness_the_account_connectors_through_the_relay(
+    proposer: dict[str, str], connected: bool
+) -> None:
+    """An MCP harness gets each connector's relay url and the relay token in its env, never in the script (SKY-1236).
+
+    A harness that writes no MCP config, and a subscription step with no gateway, get neither.
+
+    Args:
+        proposer: The proposer settings.
+        connected: Whether the step gets the connectors.
+    """
+    commands = _Commands()
+    route = {MCP_RELAY_ROUTE_KEY: {"token": "relay-token", "servers": [], "services": [], "connectors": ["linear"]}}
+    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route=route)
+    ctx.native_options.proposer = BlackboxProposer.model_validate(proposer)
+
+    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
+
+    [(command, env)] = [(command, env) for command, env in commands.envs if "APP_HARNESS_DIR" in command]
+    assert ("/mcp/linear" in command) is connected
+    assert ((env or {}).get(MCP_TOKEN_ENV) == "relay-token") is connected
+    assert "relay-token" not in command
+
+
+def test_ctx_propose_gives_the_setup_command_no_relay_token() -> None:
+    """The repository's ``[proposer] setup`` runs the repository's own code, so it never gets the relay token.
+
+    Only the harness step talks to the connectors (SKY-1236).
+    """
+    commands = _Commands()
+    route = {MCP_RELAY_ROUTE_KEY: {"token": "relay-token", "servers": [], "services": [], "connectors": ["linear"]}}
+    ctx = _harness_ctx(commands, repo_seed=RepoSeed(tree_id="seed"), budget_route=route)
+    ctx.native_options.proposer = BlackboxProposer.model_validate({"harness": "opencode"})
+    ctx.native_options.repo["proposer_setup"] = ["make", "deps"]
+
+    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
+
+    setups = [env for command, env in commands.envs if "make deps" in command]
+    [harness_env] = [env for command, env in commands.envs if "ASCENT_TASK=" in command]
+    assert setups
+    assert all(MCP_TOKEN_ENV not in (env or {}) for env in setups)
+    assert (harness_env or {}).get(MCP_TOKEN_ENV) == "relay-token"
 
 
 _CODEX_JSON = "\n".join(
