@@ -1148,15 +1148,12 @@ class _FakeConnectorBroker:
             body: MCP ``tools/call`` request.
 
         Returns:
-            ``{"approved": <gate answer>}``, with the gate's reason when it blocks the tool.
+            ``{"approved": <gate answer>}``.
         """
         if self.error is not None:
             raise self.error
-        try:
-            answer: dict[str, Any] = {"approved": self.authorize_tool("call-1", body["params"]["name"], {})}
-        except mcp_broker.McpToolBlockedError as error:
-            answer = {"approved": False, "text": str(error)}
-        return ModelHTTPResult(200, "application/json", json.dumps(answer).encode())
+        approved = self.authorize_tool("call-1", body["params"]["name"], {})
+        return ModelHTTPResult(200, "application/json", json.dumps({"approved": approved}).encode())
 
 
 def _connection(
@@ -1340,16 +1337,10 @@ def test_a_tool_that_needs_an_approval_is_blocked_with_a_run_log_line(
         "linear"
     ]["token"]
 
-    blocked = [_tool_call(gateway, token, tool) for tool in ("create_issue", "create_issue", "delete_issue")]
+    for tool in ("create_issue", "create_issue", "delete_issue"):
+        with pytest.raises(mcp_broker.McpToolBlockedError):
+            _tool_call(gateway, token, tool)
     assert _tool_call(gateway, token, "list_issues") == {"approved": True}
-
-    assert [answer["approved"] for answer in blocked] == [False, False, False]
-    # No user saw the call, so the agent must not read "User declined".
-    assert blocked[0]["text"] == (
-        "The tool create_issue of the connector linear needs an approval, and approvals are not available "
-        "for runs. Do not call it again in this run."
-    )
-    assert "delete_issue" in blocked[2]["text"]
 
     assert [(event, fields["tool"], fields["approval"]) for event, _message, fields in notices] == [
         ("connector.approval_required", "create_issue", "approve"),
@@ -1695,6 +1686,68 @@ def test_a_hosted_proxy_refusal_on_the_mac_writes_one_run_log_notice(
             _tool_call(gateway, token, "x")
 
     assert notices == [(event, fields)]
+
+
+def test_a_tool_that_needs_an_approval_tells_the_agent_runs_cannot_approve_and_never_reaches_the_endpoint(
+    gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real broker answers a non-auto tool with the gate's reason, not ``User declined``: no user was asked."""
+    _mac_account(monkeypatch, lambda engine, username: "desktop-token")
+    methods: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """Serve the MCP handshake, a roster of ``x`` and ``y``, and each tool call.
+
+        Args:
+            request: The broker's request.
+
+        Returns:
+            The JSON-RPC answer.
+        """
+        if request.method != "POST":
+            return httpx.Response(405)
+        body = json.loads(request.content)
+        methods.append(body["method"])
+        if body["method"] == "notifications/initialized":
+            return httpx.Response(202)
+        if body["method"] == "initialize":
+            result: dict[str, Any] = {
+                "protocolVersion": mcp_types.LATEST_PROTOCOL_VERSION,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "hosted-proxy", "version": "1"},
+            }
+        elif body["method"] == "tools/list":
+            result = {"tools": [{"name": name, "inputSchema": {"type": "object"}} for name in ("x", "y")]}
+        else:
+            result = {"content": [{"type": "text", "text": "ran"}]}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
+
+    monkeypatch.setattr(mcp_broker.httpx, "AsyncHTTPTransport", lambda **_kwargs: httpx.MockTransport(respond))
+    notices: list[tuple[str, dict[str, Any]]] = []
+    gateway.run_log = lambda event, message, fields: notices.append((event, fields))
+    token = gateway.protect_payload({}, managed_key="upstream-secret", account_connectors=True)[CONNECTOR_ROUTES_KEY][
+        "linear"
+    ]["token"]
+
+    answer = _tool_call(gateway, token, "y")
+
+    assert answer["result"] == {
+        "content": [
+            {
+                "type": "text",
+                "text": "The tool y of the connector linear needs an approval, and approvals are not available "
+                "for runs. Do not call it again in this run.",
+            }
+        ],
+        "isError": True,
+    }
+    assert notices == [
+        (
+            "connector.approval_required",
+            {"connector": "linear", "tool": "y", "approval": "prompt", "reason": "approval_required"},
+        )
+    ]
+    assert "tools/call" not in methods
 
 
 @pytest.mark.parametrize("challenge", ['Bearer error="invalid_token"', "", 'Bearer error="insufficient_scope"'])
