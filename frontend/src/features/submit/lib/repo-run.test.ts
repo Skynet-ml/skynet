@@ -188,14 +188,13 @@ test("the harness picker starts empty, so picking Codex sends Codex (SKY-753)", 
   assert.equal(repoRunRequest(state, options)?.proposer?.harness, "codex");
 });
 
-test("the default harness item drops the picked harness and host CLI again (SKY-753)", () => {
+test("the default harness item drops the picked harness again (SKY-753)", () => {
   const state = repoState();
-  state.optimizer.proposer = pickHarness({ ...state.optimizer.proposer, host_cli: "claude" }, "pi");
+  state.optimizer.proposer = pickHarness(state.optimizer.proposer, "pi");
   assert.equal(state.optimizer.proposer.harness, "pi");
 
   state.optimizer.proposer = pickHarness(state.optimizer.proposer, HARNESS_DEFAULT_PICK);
   assert.equal("harness" in state.optimizer.proposer, false);
-  assert.equal("host_cli" in state.optimizer.proposer, false);
   assert.deepEqual(state.optimizer.proposer, { max_candidates_per_iter: 3, ralph: true });
   assert.equal(harnessPickerValue(state.optimizer.proposer), "");
   // With no harness, the repository's [proposer] entry runs again.

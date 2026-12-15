@@ -148,7 +148,7 @@ def _unbound_capability(path: str, capabilities: Mapping[str, Any]) -> bool:
     """Return whether ``path`` names a gateway capability that this gateway does not serve.
 
     Args:
-        path: The request path, such as ``/v1/_host_agent``.
+        path: The request path.
         capabilities: The paths bound with ``bind_capability``.
 
     Returns:
@@ -821,7 +821,7 @@ class ModelGateway:
         """Serve a parent-side endpoint to callers that hold its token.
 
         Args:
-            path: Gateway path such as ``/v1/_host_agent``.
+            path: A ``/v1/_`` gateway path that no built-in endpoint uses.
             handler: Takes the raw request body and lower-cased headers.
             token: The only bearer that reaches the handler; a model route token
                 then gets 403. ``None`` admits any registered route token. The

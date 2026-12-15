@@ -1096,6 +1096,16 @@ body[data-signin] .shell {
   animation: vt-in-right 420ms cubic-bezier(0.32, 0.72, 0, 1) both;
 }
 
+/* Setup done: the step table leaves the same way, and the welcome page comes
+   in from the right as the next page. */
+body[data-starting] .setup {
+  view-transition-name: setup-page;
+}
+
+::view-transition-old(setup-page) {
+  animation: vt-out-left 420ms cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+
 @keyframes vt-out-left {
   to {
     opacity: 0;
@@ -1127,7 +1137,8 @@ body[data-signin] .shell {
     animation: none;
   }
 
-  ::view-transition-old(signin-page) {
+  ::view-transition-old(signin-page),
+  ::view-transition-old(setup-page) {
     animation: vt-fade-out 120ms ease both;
   }
 

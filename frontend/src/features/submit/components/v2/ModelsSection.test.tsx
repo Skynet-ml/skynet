@@ -109,11 +109,7 @@ void describe("harnessPick", () => {
     assert.deepEqual(harnessPick({}, command, "gepa"), { value: "default", defaultItem: true });
   });
 
-  void it("keeps the default item, with no pick, for a host CLI or a command Auto ignores", () => {
-    assert.deepEqual(harnessPick({ host_cli: "claude" }, null, "gepa"), {
-      value: "",
-      defaultItem: true,
-    });
+  void it("keeps the default item, with no pick, for a command Auto ignores", () => {
     assert.deepEqual(harnessPick({}, command, "auto"), { value: "", defaultItem: true });
   });
 });
@@ -231,3 +227,91 @@ void describe("ModelsSection model dialogs", () => {
     }
   });
 });
+
+void describe("ModelsSection subscriptions (SKY-1217)", () => {
+  void it("offers a signed-in subscription to the task model on this Mac only", async () => {
+    const { JSDOM } = await import("jsdom");
+    const { createRoot } = await import("react-dom/client");
+    const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+      url: "https://example.test/",
+    });
+    (dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = {
+      apiUrl: "https://api.example.test",
+      localMode: true,
+    };
+    const saved = {
+      window: globalThis.window,
+      document: globalThis.document,
+      fetch: globalThis.fetch,
+    };
+    const reads: string[] = [];
+    Object.assign(globalThis, {
+      window: dom.window,
+      document: dom.window.document,
+      IS_REACT_ACT_ENVIRONMENT: true,
+      fetch: async (url: string) => {
+        reads.push(url);
+        return new Response(JSON.stringify({ status: "signed_in" }), { status: 200 });
+      },
+    });
+    const state = initialWizardV2State();
+    const wizard = (runSource: string) => ({
+      state,
+      patchOptimizer: () => {},
+      guided: false,
+      runSource,
+      sandboxProviders: { status: "ready", catalog: null },
+      proposerCommand: null,
+    });
+    const container = dom.window.document.createElement("div");
+    dom.window.document.body.append(container);
+    const root = createRoot(container);
+    const renderAs = async (runSource: string) => {
+      (globalThis as { __modelsWizard?: unknown }).__modelsWizard = wizard(runSource);
+      await React.act(async () => {
+        root.render(
+          <TooltipProvider>
+            <ModelsSection key={runSource} choice="gepa" />
+          </TooltipProvider>,
+        );
+      });
+    };
+    const open = async (label: RegExp) => {
+      const chip = [...container.querySelectorAll<HTMLButtonElement>("button[data-chip]")].find(
+        (c) => label.test(c.dataset.chip ?? ""),
+      );
+      assert.ok(chip, `no chip for ${label}`);
+      await React.act(async () => chip.click());
+      return modalProps.at(-1)!;
+    };
+    try {
+      setClientLocale("en");
+      await renderAs("local");
+      assert.deepEqual(reads, [
+        "https://api.example.test/local/cli-usage/antigravity/login-folder",
+        "https://api.example.test/local/cli-usage/claude/login-folder",
+        "https://api.example.test/local/cli-usage/codex/login-folder",
+      ]);
+
+      const task = await open(/task\.label/);
+      const rows = task.subscriptionModels as Array<{ value: string }>;
+      assert.deepEqual(
+        rows.map((row) => row.value),
+        ["subscription:antigravity", "subscription:claude", "subscription:codex"],
+      );
+      // An optimization model never runs on a subscription.
+      const reflection = await open(/reflection\.label/);
+      assert.equal(reflection.subscriptionModels, undefined);
+
+      // A hosted run starts on the web, which has no login folder.
+      await renderAs("hosted");
+      const hostedTask = await open(/task\.label/);
+      assert.equal(hostedTask.subscriptionModels, undefined);
+      await React.act(async () => root.unmount());
+    } finally {
+      Object.assign(globalThis, saved);
+      dom.window.close();
+    }
+  });
+});
+

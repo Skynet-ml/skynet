@@ -14,6 +14,7 @@ import logging
 import queue
 import tarfile
 from collections.abc import Iterator
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -2244,6 +2245,52 @@ def test_the_job_budget_pays_for_the_run_when_the_workspace_points_at_another_bu
     assert [event["type"] for event in events][-1] == "result"
     assert budgets.get(budget_id, "alice").run_spent_cents == 2
     assert budgets.get(other.id, "alice").run_spent_cents == 0
+
+
+@pytest.mark.parametrize("subscription", [None, "antigravity"])
+def test_only_a_subscription_proposer_box_asks_for_the_login_and_the_layout_stays_the_same(
+    subscription: str | None,
+    owner: tuple[User, str, int],
+    engine: Engine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A subscription run keeps the remote run's two box sources; only its proposer boxes ask for the login.
+
+    Args:
+        subscription: The proposer's CLI subscription, or ``None``.
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+    """
+    specs: list[SandboxSpec] = []
+
+    class _Recorder(RuntimeBoxSource):
+        """Record the spec of each box source that the host makes."""
+
+        def __init__(self, runtime: Any, spec: SandboxSpec, **kwargs: Any) -> None:
+            """Record the spec, then make the real source.
+
+            Args:
+                runtime: The box runtime.
+                spec: The source's box spec.
+                **kwargs: The source's other options.
+            """
+            specs.append(spec)
+            super().__init__(runtime, spec, **kwargs)
+
+    monkeypatch.setattr(loop_host, "RuntimeBoxSource", _Recorder)
+    payload = _host_payload(owner, tmp_path, monkeypatch)
+    payload["proposer"] = {**(payload.get("proposer") or {}), "subscription_cli": subscription}
+
+    events = _host(payload, owner, engine, tmp_path, generation=1, model=_Model())
+
+    assert [event["type"] for event in events][-1] == "result"
+    candidates, metrics = specs
+    assert candidates.login is (subscription is not None)
+    assert metrics.login is False
+    assert replace(candidates, login=False) == metrics
 
 
 def test_a_command_with_a_long_limit_gets_a_box_that_outlives_it(

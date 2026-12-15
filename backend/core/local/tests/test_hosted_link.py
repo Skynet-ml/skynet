@@ -117,14 +117,19 @@ def test_link_returns_to_the_app_url(engine: Engine, hosted: FakeHosted) -> None
 
 
 def test_start_with_a_provider_asks_the_hosted_pages_for_it(hosted: FakeHosted) -> None:
-    """A provider button adds ``provider=<name>``; the plain sign-in does not.
+    """A provider button opens the hosted provider redirect; the plain sign-in opens the link page.
 
     Args:
         hosted: The fake hosted server.
     """
-    github = parse_qs(urlsplit(hosted_link.start_link(_USER, device_name="M", provider="github")).query)
-    plain = parse_qs(urlsplit(hosted_link.start_link(_USER, device_name="M")).query)
+    github_url = urlsplit(hosted_link.start_link(_USER, device_name="M", provider="github"))
+    plain_url = urlsplit(hosted_link.start_link(_USER, device_name="M"))
+    github = parse_qs(github_url.query)
+    plain = parse_qs(plain_url.query)
+    assert f"{github_url.scheme}://{github_url.netloc}{github_url.path}" == f"{APP_ORIGIN}/api/auth/desktop-link"
     assert github["provider"] == ["github"]
+    assert github["redirect_uri"] == ["skynet://link/callback"]
+    assert plain_url.path == "/desktop/link"
     assert "provider" not in plain
 
 
@@ -229,6 +234,33 @@ def test_forged_state_is_refused(engine: Engine, hosted: FakeHosted) -> None:
 
     assert exc.value.code == "hosted_link.state_invalid"
     assert hosted.calls == []
+
+
+def test_another_macs_state_is_refused(engine: Engine, hosted: FakeHosted, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A link started by another Mac cannot end on this one, even with its own valid code.
+
+    The hand-off page issues a code with no confirm (SKY-1223), so a site can
+    start a link in the victim's browser with the attacker's own Mac request.
+    The code then reaches this Mac with the attacker's state, which this Mac's
+    vault key did not encrypt, so it is refused before any code exchange.
+
+    Args:
+        engine: Local database.
+        hosted: The fake hosted server.
+        monkeypatch: Pytest fixture used to swap the vault key.
+    """
+    monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
+    attacker_url = hosted_link.start_link("attacker@skynet.local", device_name="Attacker Mac", provider="google")
+    _redirect, code, state = hosted.authorize(attacker_url)
+    monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
+    calls = len(hosted.calls)
+
+    with pytest.raises(DomainError) as exc:
+        hosted_link.finish_link(engine, code=code, state=state)
+
+    assert exc.value.code == "hosted_link.state_invalid"
+    assert len(hosted.calls) == calls
+    assert hosted_link.link_status(engine, _USER) is None
 
 
 def test_expired_state_is_refused(engine: Engine, hosted: FakeHosted, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -786,8 +786,8 @@ export function deleteWorkspaceFile(
  *   choice: The run's optimizer choice.
  *
  * Returns:
- *   The command while the engine runs it and the user picked no built-in agent
- *   and no host CLI, else null: a picked agent replaces the file's command (SKY-753).
+ *   The command while the engine runs it and the user picked no built-in agent,
+ *   else null: a picked agent replaces the file's command (SKY-753).
  */
 export function fileProposerCommand(
   proposer: BlackboxProposer,
@@ -795,8 +795,25 @@ export function fileProposerCommand(
   choice: OptimizerChoice,
 ): readonly string[] | null {
   if (!FILE_PROPOSER_OPTIMIZERS.has(resolveOptimizer(choice))) return null;
-  if (proposer.harness || proposer.host_cli || !proposerCommand?.length) return null;
+  if (proposer.harness || !proposerCommand?.length) return null;
   return proposerCommand;
+}
+
+/**
+ * The task model a repository run sends (SKY-1217). A repository run sends no
+ * task model, except one from a CLI subscription in the Mac app: each candidate
+ * box then mounts that CLI's login, so the user's code can call the CLI.
+ *
+ * Args:
+ *   taskModel: The wizard's task model.
+ *
+ * Returns:
+ *   The model name and its subscription, or null for any other task model.
+ */
+export function repoTaskModelConfig(taskModel: ModelConfig | null): ModelConfig | null {
+  return taskModel?.subscription_cli
+    ? { name: taskModel.name, subscription_cli: taskModel.subscription_cli }
+    : null;
 }
 
 const FILE_PROPOSER_OPTIMIZERS: ReadonlySet<string> = new Set([

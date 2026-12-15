@@ -254,7 +254,7 @@ async function stopServer(child) {
 # keep ASCENT_MODEL_KEY (agent.ts reads it) and EVE_RUNNER_TOKEN (the channel
 # reads it), so the provider removes them, with the project paths, only from
 # the env of the commands it starts. The box process can also hold the tool
-# relay, package relay, candidate and host agent tokens, the task and metric
+# relay, package relay and candidate tokens, the task and metric
 # keys and the ShinkaEvolve route keys, so the provider removes them and their
 # SKYNET_ twins. The native runtime also puts the gateway key in
 # ANTHROPIC_AUTH_TOKEN, so the provider removes it too. eve's contract says
@@ -278,8 +278,6 @@ const DROPPED_ENV = [
   "ASCENT_MODEL_KEY",
   "APP_CANDIDATE_TOKEN",
   "SKYNET_CANDIDATE_TOKEN",
-  "APP_HOST_AGENT_TOKEN",
-  "SKYNET_HOST_AGENT_TOKEN",
   "APP_PACKAGE_RELAY_TOKEN",
   "SKYNET_PACKAGE_RELAY_TOKEN",
   "APP_TOOL_RELAY_TOKEN",

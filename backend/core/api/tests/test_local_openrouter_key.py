@@ -8,7 +8,6 @@ test reaches OpenRouter.
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import logging
 import re
 import socket
@@ -31,11 +30,9 @@ from sqlalchemy.pool import StaticPool
 
 from ... import config
 from ...billing import byok_vault
-from ...billing.tests.test_host_agent import local_settings
 from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...exceptions import ServiceError
 from ...local.cli_catalog import CLI_MODELS
-from ...local.cli_probe import CliStatus
 from ...local.vault_key import VAULT_KEY_FILE
 from ...models import ModelConfig
 from ...service_gateway import language_models
@@ -50,6 +47,7 @@ from ..errors import DomainError
 from ..routers import generalist_agent as agent_mod
 from ..routers.billing import create_billing_router
 from ..routers.generalist_agent import create_generalist_agent_router
+from .test_agent_engine import local_settings
 from .test_generalist_persistence import _SECRET, _fund, _session_token
 
 _USER = "alice@example.com"
@@ -65,28 +63,6 @@ def _engine() -> Engine:
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     return engine
-
-
-def _status(cli: str) -> CliStatus:
-    """Build a CLI status that is not installed.
-
-    Args:
-        cli: The CLI id.
-
-    Returns:
-        The probe result.
-    """
-    return CliStatus(
-        id=cli,
-        path=None,
-        version=None,
-        min_version="0.0.0",
-        version_ok=False,
-        logged_in=None,
-        login_hint="",
-        rate_limited_until=None,
-        models=[],
-    )
 
 
 def _probe(status_code: int) -> httpx.Response:
@@ -144,7 +120,7 @@ def _save(client: TestClient, status_code: int = 200) -> dict[str, Any]:
 
 @pytest.fixture
 def local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[object]]:
-    """Run in local mode with the vault key from the state directory, no ready CLI and no remote sockets.
+    """Run in local mode with the vault key from the state directory and no remote sockets.
 
     Yields:
         The non-loopback addresses something tried to reach; each test checks it stays empty.
@@ -162,7 +138,6 @@ def local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[obje
         code_agent,
     ):
         monkeypatch.setattr(module, "settings", current)
-    monkeypatch.setattr(agent_engine, "probe_clis", lambda _settings: [_status(cli) for cli in CLI_MODELS])
     # An empty cache makes the effortless-model check build a real catalog, which reaches OpenRouter.
     monkeypatch.setattr(model_catalog, "_cached_response", model_catalog.ModelCatalogResponse(providers=[], models=[]))
     monkeypatch.setattr(model_router, "get_catalog_cached", lambda: SimpleNamespace(models=[]))
@@ -292,8 +267,8 @@ def test_save_route_and_clear_the_key(local: list[object]) -> None:
 
 
 @pytest.mark.parametrize("stored", [None, "openrouter", "droid"])
-def test_empty_pick_with_no_ready_cli_runs_on_the_saved_key(local: list[object], stored: str | None) -> None:
-    """Keep an empty pick empty with no ready CLI, so the router runs it on the saved key.
+def test_empty_pick_runs_on_the_saved_key(local: list[object], stored: str | None) -> None:
+    """Keep an empty pick empty, so the router runs it on the saved key; turns never run on a CLI (SKY-1208).
 
     Args:
         local: The blocked remote addresses.
@@ -306,12 +281,10 @@ def test_empty_pick_with_no_ready_cli_runs_on_the_saved_key(local: list[object],
         with Session(engine) as session:
             session.add(AgentEnginePreferenceModel(username=_USER, engine=stored))
             session.commit()
-    assert agent_engine.effective_agent_engine(store, _USER) is None
     assert agent_engine.engine_agent_model(store, _USER, None) is None
     assert model_router.route_local_byok_model(None, job_store=store, username=_USER) is None
 
     _save(client)
-    assert agent_engine.effective_agent_engine(store, _USER) is None
     picked = agent_engine.engine_agent_model(store, _USER, None)
     assert picked is None
     routed = model_router.route_local_byok_model(picked, job_store=store, username=_USER)
@@ -320,26 +293,6 @@ def test_empty_pick_with_no_ready_cli_runs_on_the_saved_key(local: list[object],
 
     client.delete("/billing/byok/keys/openrouter")
     assert model_router.route_local_byok_model(None, job_store=store, username=_USER) is None
-
-
-def test_a_ready_cli_leaves_the_turn_on_the_saved_key(local: list[object], monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the turn on the saved key when a CLI is ready, because turns no longer run on a CLI (SKY-1208).
-
-    Args:
-        local: The blocked remote addresses.
-        monkeypatch: Makes the Codex CLI ready.
-    """
-    ready = dataclasses.replace(_status("codex"), path="/usr/local/bin/codex", version_ok=True)
-    monkeypatch.setattr(agent_engine, "probe_clis", lambda _settings: [ready])
-    store = SimpleNamespace(engine=_engine())
-    client = _client(store)
-    _save(client)
-    assert agent_engine.effective_agent_engine(store, _USER) == "codex"
-    picked = agent_engine.engine_agent_model(store, _USER, None)
-    assert picked is None
-    routed = model_router.route_local_byok_model(picked, job_store=store, username=_USER)
-    assert routed is not None
-    assert (routed.token_source, routed.byok_provider) == (TOKEN_SOURCE_BYOK, "openrouter")
 
 
 def test_explicit_pick_routes_on_the_saved_key_with_the_real_empty_catalog(

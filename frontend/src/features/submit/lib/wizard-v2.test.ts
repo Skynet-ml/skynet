@@ -23,6 +23,7 @@ const {
   emptyRepoDraft,
   fileProposerCommand,
   initialWizardV2State,
+  repoTaskModelConfig,
   optimizerModelsReady,
   defaultModels,
   presetEngine,
@@ -499,9 +500,8 @@ test("the contract file's proposer runs until the user picks a built-in agent (S
   const { proposer } = initialWizardV2State().optimizer;
   // A fresh setup picks no agent, so the file's command is selected by default.
   assert.deepEqual(fileProposerCommand(proposer, command, "autoresearch"), command);
-  // A picked agent or host CLI replaces the file's command (SKY-753).
+  // A picked agent replaces the file's command (SKY-753).
   assert.equal(fileProposerCommand({ ...proposer, harness: "codex" }, command, "autoresearch"), null);
-  assert.equal(fileProposerCommand({ ...proposer, host_cli: "claude" }, command, "autoresearch"), null);
   // A contract with no command, or no answer yet, keeps today's picker.
   assert.equal(fileProposerCommand(proposer, null, "autoresearch"), null);
   assert.equal(fileProposerCommand(proposer, [], "autoresearch"), null);
@@ -611,3 +611,21 @@ test("withTaskPatch drops the draft files when the local folder changes, and kee
   assert.deepEqual(withTaskPatch(base, { repo: localRepo("/Users/me/b") }).workspace.files, {});
   assert.deepEqual(withTaskPatch(base, { repo: { ...emptyRepoDraft(), repository: "acme/bot" } }).workspace.files, {});
 });
+
+test("a repository run sends a task model only from a CLI subscription (SKY-1217)", () => {
+  assert.equal(repoTaskModelConfig(null), null);
+  assert.equal(
+    repoTaskModelConfig({ name: "openrouter/openai/gpt-5.5", token_source: "byok" }),
+    null,
+  );
+  assert.deepEqual(
+    repoTaskModelConfig({
+      name: "subscription:antigravity",
+      subscription_cli: "antigravity",
+      token_source: "managed",
+      economy_mode: true,
+    }),
+    { name: "subscription:antigravity", subscription_cli: "antigravity" },
+  );
+});
+

@@ -1,7 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
-import type { CliStatus } from "./cli-detect";
 import type { RuntimeStatus } from "./container-runtime";
 import type { Timeline } from "./step-timing";
 
@@ -30,7 +29,6 @@ export type SignInPhase = "waiting" | "signed_out" | "unavailable" | "unreachabl
 
 export interface OnboardingState {
   kind: OnboardingKind;
-  clis: CliStatus[];
   runtime: RuntimeStatus | null;
   /** Short progress step while starting, e.g. "postgres". */
   step?: string;
@@ -45,17 +43,15 @@ export interface OnboardingState {
 
 export interface Inputs {
   runtime: RuntimeStatus;
-  clis: CliStatus[];
 }
 
 /**
  * Decide which onboarding screen to show. Only the container runtime gates
- * startup (Postgres and every sandbox run in its VMs). A host CLI is optional:
- * the web app's setup tour and Settings → Usage install and sign in CLIs.
+ * startup (Postgres and every sandbox run in its VMs).
  */
 export function computeOnboardingState(input: Inputs): OnboardingState {
-  const { runtime, clis } = input;
-  const base = { clis, runtime };
+  const { runtime } = input;
+  const base = { runtime };
   if (!runtime.macosOk) return { ...base, kind: "macos_too_old" };
   if (!runtime.path || !runtime.running) return { ...base, kind: "runtime_stopped" };
   return { ...base, kind: "starting" };

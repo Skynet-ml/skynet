@@ -204,8 +204,6 @@ def unsupported_proposer_settings(
             ("run_command", proposer.run_command and proposer.harness != BLACKBOX_HARNESS_CUSTOM),
             # A built-in harness installs itself, and the file's setup runs as ``[proposer] setup``.
             ("install_command", proposer.install_command),
-            # Local mode fills in a host CLI for a proposer with no pick; the step runs the harness in a box.
-            ("host_cli", proposer.host_cli and not proposer.host_cli_auto),
             # A harness that reads its config from its working directory would start every step with none.
             (
                 "harness",
@@ -240,7 +238,6 @@ def _refuse_tool_loop_settings(options: NativeOptions, engine: str, *, mcp_serve
         for name, value in (
             ("run_command", proposer.run_command),
             ("install_command", proposer.install_command),
-            ("host_cli", proposer.host_cli and not proposer.host_cli_auto),
             ("harness", proposer.harness != BlackboxProposer.model_fields["harness"].default),
             ("mcp", mcp_servers),
             ("reasoning_effort", options.reasoning_effort),
@@ -406,6 +403,10 @@ class FileProposer:
         self._lab = lab
         harness = options.proposer.harness
         effort = options.reasoning_effort
+        # A subscription proposer calls the vendor with the box's login copy, so it needs no model route (SKY-1217,
+        # SKY-1218). Codex runs with a route or a subscription, so the proposer's subscription decides, not the harness.
+        subscription_cli = options.proposer.subscription_cli
+        subscription = subscription_cli is not None
         self._exports = [
             f"export {ENV_MODEL}={shlex.quote(str(options.model or ''))}",
             f'export {ENV_HARNESS_DIR}="$PWD/{lab}/{_HARNESS_DIR}"',
@@ -419,7 +420,7 @@ class FileProposer:
             spec = REGISTRY.get(harness)
             if spec is None:
                 raise ServiceError(f"The proposer harness '{harness}' is not a known harness.")
-            if options.budget_route is None or not options.gateway.api_key:
+            if not subscription and (options.budget_route is None or not options.gateway.api_key):
                 # The box gets ASCENT_MODEL_KEY only from the run's budget route, and a harness with no key fails
                 # each step after its box starts. A custom entry may call no model, so it still runs without one.
                 raise ServiceError(
@@ -427,7 +428,7 @@ class FileProposer:
                     " Start a new run."
                 )
             try:
-                self._entry = harness_entry(spec, str(options.model or ""), options.gateway, effort)
+                self._entry = harness_entry(spec, str(options.model or ""), options.gateway, effort, subscription_cli)
             except ValueError as error:
                 raise ServiceError(str(error)) from error
             self._name = f"{harness} proposer harness"
@@ -442,7 +443,8 @@ class FileProposer:
         )
         # The scoped route key goes in the box's environment, not in the script: the step log keeps the script.
         # The model goes there too, so the box's model proxy sees it and refuses a request for another model.
-        protected = options.budget_route is not None and options.gateway.api_key
+        # A subscription box gets no key at all (SKY-1217, SKY-1218).
+        protected = options.budget_route is not None and options.gateway.api_key and not subscription
         self._env = {ENV_API_KEY: options.gateway.api_key, ENV_MODEL: str(options.model or "")} if protected else None
         self._roots: list[str] | None = None
         # Each version's tree with the setup's output, so the next session from it gets that output back.

@@ -11,13 +11,13 @@ import { Input } from "@/shared/ui/primitives/input";
 import {
   RUNNING_STEPS,
   SETUP_CLIS,
-  getFoundClis,
   loadLoginFolders,
   postCliLoginCode,
   readSetups,
   setUpClis,
   subscribeSetups,
   type CliSetup,
+  type SetupError,
 } from "../hooks/use-local-cli-usage";
 
 const STEP_KEYS: Partial<Record<CliSetup["step"], MessageKey>> = {
@@ -34,6 +34,13 @@ const FOLDER_KEYS: Record<NonNullable<CliSetup["folder"]>, MessageKey> = {
   signed_in: "localUsage.setup.status.signed_in",
   signing_in: "localUsage.setup.step.signing_in",
   error: "localUsage.setup.status.error",
+};
+
+const ERROR_KEYS: Record<SetupError, MessageKey> = {
+  check: "localUsage.setup.error.check",
+  install: "localUsage.setup.error.install",
+  sign_in: "localUsage.setup.error.sign_in",
+  timeout: "localUsage.setup.error.timeout",
 };
 
 function statusKey(setup: CliSetup): MessageKey {
@@ -77,8 +84,12 @@ function SignInDetails({ cli, setup }: { cli: CliProvider; setup: CliSetup }) {
           className="flex items-center gap-2"
           onSubmit={(event) => {
             event.preventDefault();
-            const code = codeRef.current?.value.trim();
-            if (code) void send(code);
+            const input = codeRef.current;
+            const code = input?.value.trim();
+            if (!input || !code) return;
+            // The code is one use; the page does not keep it after it goes.
+            input.value = "";
+            void send(code);
           }}
         >
           <Input
@@ -104,33 +115,25 @@ function SignInDetails({ cli, setup }: { cli: CliProvider; setup: CliSetup }) {
 
 /**
  * Add and sign in the user's coding CLIs, so runs use their own subscriptions.
- * The tour card ("tour") checks the CLIs found on the Mac and sets up the
- * checked ones one after the other; Skip moves on and stores nothing.
+ * The tour card ("tour") starts with all three CLIs checked, so the user
+ * unticks the ones they do not use, then sets up the checked ones one after
+ * the other; Skip moves on and stores nothing.
  * Settings ("settings") lists the three CLIs with their state and one action each.
  */
 export function SubscriptionsSetup({ variant, onSkip }: { variant: "tour" | "settings"; onSkip?: () => void }) {
   const setups = useSyncExternalStore(subscribeSetups, readSetups, readSetups);
-  const [checked, setChecked] = useState<ReadonlySet<CliProvider> | null>(null);
+  const [picked, setPicked] = useState<ReadonlySet<CliProvider>>(() => new Set(SETUP_CLIS));
 
   useEffect(() => {
     void loadLoginFolders();
-    if (variant !== "tour") return;
-    let live = true;
-    void getFoundClis().then((found) => {
-      if (live) setChecked((current) => current ?? new Set(found));
-    });
-    return () => {
-      live = false;
-    };
-  }, [variant]);
+  }, []);
 
-  const picked = checked ?? new Set<CliProvider>();
   const busy = SETUP_CLIS.some((cli) => RUNNING_STEPS.has(setups[cli].step));
   const toggle = (cli: CliProvider, on: boolean) => {
     const next = new Set(picked);
     if (on) next.add(cli);
     else next.delete(cli);
-    setChecked(next);
+    setPicked(next);
   };
 
   return (
@@ -177,6 +180,14 @@ export function SubscriptionsSetup({ variant, onSkip }: { variant: "tour" | "set
                   </Button>
                 )}
               </div>
+              {setup.step === "installing" && (
+                <p className="ps-7 text-xs text-muted-foreground">{msg("localUsage.setup.installHint", { cli: name })}</p>
+              )}
+              {setup.step === "failed" && setup.error && (
+                <p role="alert" className="ps-7 text-xs text-destructive">
+                  {msg(ERROR_KEYS[setup.error], { cli: name })}
+                </p>
+              )}
               {setup.step === "signing_in" && <SignInDetails key={setup.url ?? ""} cli={cli} setup={setup} />}
             </li>
           );

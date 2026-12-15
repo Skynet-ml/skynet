@@ -44,6 +44,7 @@ from core.models.blackbox import (
     BLACKBOX_HARNESSES,
     BLACKBOX_REPO_ENGINES,
     MAX_SCORER_RUNS,
+    BlackboxProposer,
     BlackboxRepoSource,
     BlackboxRunRequest,
     BlackboxRunResponse,
@@ -2035,9 +2036,10 @@ def test_budget_backed_native_run_leaves_its_cost_ceiling_to_the_ledger(
 
 
 def test_new_requests_naming_claude_code_are_rejected() -> None:
-    """Refuse Claude Code as a proposer: Skynet no longer runs it."""
+    """Refuse a new Claude Code proposer outside the Mac app (SKY-1218)."""
+    # ``_payload`` loads a stored payload, which skips the Mac app check (SKY-1218).
     with pytest.raises(ValueError, match="Claude Code is no longer available"):
-        _payload(proposer={"harness": "claude_code"})
+        BlackboxProposer.model_validate({"harness": "claude_code"})
 
 
 def test_proposer_accepts_any_offered_harness_and_rejects_unlaunchable_ones() -> None:

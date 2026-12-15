@@ -110,12 +110,6 @@ void describe("hostedRunBlock", () => {
 
   void it("keeps the other Mac-only inputs off the web", () => {
     assert.equal(
-      block({
-        request: request({ proposer: { host_cli: "claude" } } as Partial<BlackboxRunRequest>),
-      }),
-      "submit.v2.run_on.blocked.host_cli",
-    );
-    assert.equal(
       block({ request: request({ staged_dataset_id: "staged-1" }) }),
       "submit.v2.run_on.blocked.staged_data",
     );

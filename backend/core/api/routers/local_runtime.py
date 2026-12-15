@@ -8,13 +8,12 @@ with or without local mode.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
 
 from ...config import settings
-from ...local.cli_probe import docker_status, probe_clis
+from ...local.cli_probe import docker_status
 from ...local.picked_folders import is_picked
 from ...service_gateway.agents.skills import discover_skills
 from ...service_gateway.optimization.blackbox.container_sandbox import container_status
@@ -44,14 +43,14 @@ def create_local_runtime_router() -> APIRouter:
 
     @router.get("/local/status", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     def local_status(user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Report the sandbox runtime, the sandbox image, and each coding CLI.
+        """Report the sandbox runtime and the sandbox image.
 
         Args:
             user: The signed-in local user.
 
         Returns:
             ``{local_mode, version, sandbox_provider, docker | container:
-            {available, error}, sandbox_image, clis: [CliStatus, ...]}``.
+            {available, error}, sandbox_image}``.
             The runtime key is ``container`` for the Apple container provider
             and ``docker`` otherwise.
         """
@@ -66,7 +65,6 @@ def create_local_runtime_router() -> APIRouter:
             "sandbox_provider": provider,
             runtime_key: {"available": available, "error": error},
             "sandbox_image": settings.local_sandbox_image or None,
-            "clis": [asdict(status) for status in probe_clis(settings)],
         }
 
     @router.get("/local/skills", include_in_schema=False, dependencies=[Depends(require_local_mode)])

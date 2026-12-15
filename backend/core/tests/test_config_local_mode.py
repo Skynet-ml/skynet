@@ -13,7 +13,6 @@ import pytest
 from pydantic import ValidationError
 
 from core.config import Settings, local_bind_host
-from core.models.blackbox import BlackboxProposer
 from core.models.common import ModelConfig
 
 _ENV_VARS = (
@@ -247,14 +246,6 @@ def test_subscription_model_id_with_leading_slashes_is_refused(name: str) -> Non
     """
     with pytest.raises(ValidationError, match="no longer supported"):
         ModelConfig(name=name, token_source="byok", byok_provider="openrouter")
-
-
-def test_proposer_naming_droid_is_refused_with_a_clear_error() -> None:
-    """A saved proposer that names Droid as its host CLI fails with the same message."""
-    with pytest.raises(ValidationError, match="Droid is no longer supported"):
-        BlackboxProposer(host_cli="droid")
-
-    assert BlackboxProposer(host_cli="claude").host_cli == "claude"
 
 
 def test_old_droid_bin_env_var_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:

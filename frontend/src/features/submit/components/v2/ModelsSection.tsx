@@ -34,14 +34,15 @@ import { tip } from "@/shared/lib/tooltips";
 import { cn } from "@/shared/lib/utils";
 import { defaultOpen, useExperienceLevel } from "@/features/experience";
 import {
-  HostAgentPermissionField,
-  HostCliChoice,
-  hostCliChoices,
-  hostCliPatch,
-  hostCliValue,
-  isCliProvider,
+  SUBSCRIPTION_CLIS,
+  SUBSCRIPTION_OFF,
+  type SubscriptionCli,
+  subscriptionModels,
+  subscriptionPick,
+  subscriptionProposer,
 } from "@/features/local-runtime";
-import { isLocalMode } from "@/shared/lib/runtime-env";
+import { fetchWithAuthRetry } from "@/shared/lib/api";
+import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { msg } from "@/shared/lib/messages";
 
 import { emptyModelConfig } from "../../constants";
@@ -79,7 +80,39 @@ type Editing = {
   modelDefaultsOnly?: boolean;
   harnessEfforts?: readonly string[] | null;
   noneLabel?: string;
+  subscriptions?: boolean;
 };
+
+/**
+ * The CLI subscriptions signed in to their Mac login folders (SKY-1215). Only
+ * the Mac app has login folders, so the web reads none. A failed read lists
+ * none; the server still refuses a run whose CLI is not signed in.
+ */
+function useSignedInSubscriptions(): SubscriptionCli[] {
+  const [signedIn, setSignedIn] = React.useState<SubscriptionCli[]>([]);
+  React.useEffect(() => {
+    if (!isLocalMode()) return;
+    let cancelled = false;
+    Promise.all(
+      SUBSCRIPTION_CLIS.map(async (cli) => {
+        const res = await fetchWithAuthRetry(
+          `${getRuntimeEnv().apiUrl}/local/cli-usage/${cli}/login-folder`,
+          { method: "GET" },
+        );
+        const body = res.ok ? ((await res.json()) as { status?: string }) : null;
+        return body?.status === "signed_in" ? cli : null;
+      }),
+    )
+      .then((clis) => {
+        if (!cancelled) setSignedIn(clis.filter((cli): cli is SubscriptionCli => cli !== null));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return signedIn;
+}
 
 /**
  * The proposer harness picker's value, and whether it lists the default item.
@@ -91,7 +124,7 @@ type Editing = {
  *
  * Returns:
  *   The file's command pick while the engine runs it, else the picked harness.
- *   With no file command and no host CLI, the default item would only repeat
+ *   With no file command, the default item would only repeat
  *   the default harness, which the list already has, so the picker shows that
  *   harness and lists no default item.
  */
@@ -100,7 +133,7 @@ export function harnessPick(
   proposerCommand: readonly string[] | null,
   choice: OptimizerChoice,
 ): { value: BlackboxHarness | typeof HARNESS_DEFAULT_PICK | ""; defaultItem: boolean } {
-  const defaultItem = !showsDefaultHarness(proposer, proposerCommand);
+  const defaultItem = !showsDefaultHarness(proposerCommand);
   if (fileProposerCommand(proposer, proposerCommand, choice)) {
     return { value: HARNESS_DEFAULT_PICK, defaultItem };
   }
@@ -130,6 +163,13 @@ export function ModelsSection({
   const level = useExperienceLevel();
   const catalog = useModelCatalog(runSource);
   const [editing, setEditing] = React.useState<Editing | null>(null);
+  const signedIn = useSignedInSubscriptions();
+  // A hosted run from the Mac runs on the web, which has no login folder.
+  const subscriptions = runSource === "hosted" ? [] : signedIn;
+  // A saved pick stays listed after a sign-out, so its menu still shows it;
+  // the server refuses the run until the CLI signs in again.
+  const withSaved = (saved: SubscriptionCli | null | undefined) =>
+    saved && !subscriptions.includes(saved) ? [...subscriptions, saved] : subscriptions;
   const [shinkaOpen, setShinkaOpen] = React.useState(() =>
     defaultOpen("wizard.shinka_settings", level),
   );
@@ -144,8 +184,6 @@ export function ModelsSection({
   const showShinka = resolved === "shinka_evolve" || resolved === "auto";
   const taskLabel = t("submit.v2.optimizer.models.task.label");
   const reflectionLabel = t("submit.v2.optimizer.models.reflection.label");
-  const updateProposer = (patch: Partial<typeof proposer>) =>
-    patchOptimizer({ proposer: { ...proposer, ...patch } });
   // Until the user picks a harness, the request sends none: the contract
   // file's [proposer] entry runs if it names one, else the server default, Pi
   // (SKY-753, SKY-1090). The effort limit assumes the default harness, but a file's
@@ -162,7 +200,7 @@ export function ModelsSection({
   const picker = harnessPick(proposer, proposerCommand, choice);
   const fitHarness = (config: ModelConfig) =>
     limitingHarness ? keepHarnessEffort(config, limitingHarness) : config;
-  // A harness, host CLI or engine change can leave a stored effort the new
+  // A harness or engine change can leave a stored effort the new
   // harness refuses; trim it here so every path that changes them is covered.
   React.useEffect(() => {
     if (!reflectionModel || !limitingHarness) return;
@@ -186,7 +224,11 @@ export function ModelsSection({
           config={taskModel ?? emptyModelConfig()}
           className={MOBILE_MODEL_CHIP_CLASS}
           roleLabel={taskLabel}
-          catalogModels={catalog?.models}
+          // A subscription task model is no catalog row, so its row names it.
+          catalogModels={[
+            ...(catalog?.models ?? []),
+            ...subscriptionModels(withSaved(taskModel?.subscription_cli)),
+          ]}
           onClick={() =>
             setEditing({
               config: taskModel ?? emptyModelConfig(),
@@ -197,6 +239,7 @@ export function ModelsSection({
               label: taskLabel,
               // Run code may call no model, so the task model may be none.
               noneLabel: t("submit.v2.optimizer.models.task.none"),
+              subscriptions: true,
             })
           }
           onRemove={taskModel?.name ? () => patchOptimizer({ taskModel: null }) : undefined}
@@ -341,12 +384,13 @@ export function ModelsSection({
               <Select
                 value={picker.value}
                 onValueChange={(value) => {
-                  patchOptimizer({
-                    proposer: pickHarness(
-                      proposer,
-                      value as BlackboxHarness | typeof HARNESS_DEFAULT_PICK,
-                    ),
-                  });
+                  // A harness pick ends a subscription proposer; the server
+                  // refuses a subscription with any other harness.
+                  const picked = pickHarness(
+                    { ...proposer, subscription_cli: undefined },
+                    value as BlackboxHarness | typeof HARNESS_DEFAULT_PICK,
+                  );
+                  patchOptimizer({ proposer: picked });
                 }}
               >
                 <SelectTrigger id="v2-proposer-harness" className={cn("w-full", TOUCH_FIELD)}>
@@ -386,31 +430,40 @@ export function ModelsSection({
               </Select>
             </Field>
             {isLocalMode() && (
-              <Field label={msg("host_agent.cli.label")} htmlFor="v2-proposer-host-cli">
+              <Field label={msg("subscription.proposer.label")} htmlFor="v2-proposer-subscription">
                 <Select
-                  value={hostCliValue(proposer.host_cli)}
+                  value={
+                    proposer.subscription_cli
+                      ? subscriptionPick(proposer.subscription_cli)
+                      : SUBSCRIPTION_OFF
+                  }
                   onValueChange={(value) =>
-                    updateProposer(hostCliPatch(value, proposer.host_permission))
+                    patchOptimizer({ proposer: subscriptionProposer(proposer, value) })
                   }
                 >
-                  <SelectTrigger id="v2-proposer-host-cli" className={cn("w-full", TOUCH_FIELD)}>
+                  <SelectTrigger
+                    id="v2-proposer-subscription"
+                    className={cn("w-full", TOUCH_FIELD)}
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {hostCliChoices().map(({ value, label }) => (
-                      <SelectItem key={value} value={value}>
-                        <HostCliChoice value={value} label={label} />
+                    <SelectItem value={SUBSCRIPTION_OFF}>
+                      {msg("subscription.proposer.off")}
+                    </SelectItem>
+                    {subscriptionModels(withSaved(proposer.subscription_cli)).map((model) => (
+                      <SelectItem key={model.value} value={model.value}>
+                        <span className="flex items-center gap-2">
+                          <span>{model.label}</span>
+                          <span className="text-xs text-muted-foreground">
+                            {msg("agent.model_menu.group_subscriptions")}
+                          </span>
+                        </span>
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
               </Field>
-            )}
-            {isLocalMode() && isCliProvider(proposer.host_cli) && (
-              <HostAgentPermissionField
-                value={proposer.host_permission}
-                onChange={(next) => updateProposer({ host_permission: next })}
-              />
             )}
           </div>
         </section>
@@ -447,6 +500,11 @@ export function ModelsSection({
           remote={runSource === "hosted"}
           harnessEfforts={editing.harnessEfforts}
           noneLabel={editing.noneLabel}
+          subscriptionModels={
+            editing.subscriptions && runSource !== "hosted"
+              ? subscriptionModels(withSaved(editing.config.subscription_cli))
+              : undefined
+          }
         />
       )}
     </div>

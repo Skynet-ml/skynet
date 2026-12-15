@@ -477,7 +477,7 @@ function authCookies(prefix: string | undefined) {
   };
 }
 
-export const { handlers, auth } = NextAuth({
+export const { handlers, auth, signIn } = NextAuth({
   // Unset, Auth.js reads AUTH_SECRET from process.env.
   secret: fileSecrets.AUTH_SECRET,
   providers,

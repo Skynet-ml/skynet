@@ -15,12 +15,15 @@ export {
   usageChargedKey,
   usageCostNoteKey,
   RETIRED_AUTO_MODEL,
+  subscriptionModels,
+  subscriptionProposer,
 } from "./lib/local-models";
 export {
-  hostCliPatch,
-  hostCliValue,
   isCliProvider,
-  withSupportedHostCli,
+  SUBSCRIPTION_CLIS,
+  SUBSCRIPTION_OFF,
+  type SubscriptionCli,
+  subscriptionFromPick,
+  subscriptionPick,
 } from "@/shared/lib/cli-providers";
-export { cliLabel, HostCliChoice, hostCliChoices } from "@/shared/ui/cli-logo";
-export { HostAgentPermissionField } from "./components/HostAgentPermissionField";
+export { cliLabel } from "@/shared/ui/cli-logo";

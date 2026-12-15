@@ -3,49 +3,43 @@
 Claude Code and Codex both report a used percent for their 5-hour and weekly
 windows, and Antigravity for each of its model groups. This is the whole account's use, not only Skynet's.
 
+Every read runs the CLI from its login folder in a helper VM (see
+:func:`.cli_login_folders.read_with_login`). No CLI runs on the host (SKY-1219).
+
 - Claude: ``claude -p /usage``, Claude Code's own local command, prints the
   used percent of each window (see :func:`parse_claude_usage`). It starts no
-  model turn. Skynet never reads Claude Code's sign-in token and never calls
-  an Anthropic endpoint itself (SKY-1209). Claude has no limit reset here.
+  model turn. The VM gets the setup-token only as an environment variable;
+  Skynet never logs it and never calls an Anthropic endpoint itself
+  (SKY-1209). Claude has no limit reset here.
 - Codex: a short ``codex app-server`` session answers ``account/rateLimits/read``.
   :func:`use_codex_reset` uses one of the account's limit resets with
   ``account/rateLimitResetCredit/consume``, only when the user asks for it.
-- Antigravity: ``agy usage`` in an isolated home (see
-  :func:`.cli_probe.antigravity_home`). It prints one tab-separated row for
-  each model group and window: group, window label, percent remaining, reset
-  time. The first group gives the windows; each other group shows as a model
-  limit with its tightest window, like Codex's per-model limits.
+- Antigravity: ``agy usage`` prints one tab-separated row for each model
+  group and window: group, window label, percent remaining, reset time. The
+  first group gives the windows; each other group shows as a model limit
+  with its tightest window, like Codex's per-model limits.
 
 No read starts a model turn, so no read uses the subscription. Each answer
-also names the signed-in account (email and plan), so the user sees which
-subscription the bars belong to.
+also names the signed-in account (email and plan) when the CLI gives it, so
+the user sees which subscription the bars belong to.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import re
-import subprocess
-import tempfile
 import threading
 import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from ..config import Settings
-from .cli_probe import (
-    CLI_IDS,
-    antigravity_home,
-    antigravity_signed_out,
-    cli_binary,
-    cli_env,
-)
+from .cli_login_folders import LoginFolderError, login_change_listeners, read_login_file, read_with_login
+from .cli_probe import CLI_IDS, antigravity_signed_out
 
 _CLAUDE_USAGE_LINE = re.compile(
     r"Current (session|week)(?:\s*\(([^)]*)\))?\s*:\s*(\d+(?:\.\d+)?)\s*%\s*used(.*)", re.IGNORECASE
@@ -65,10 +59,11 @@ _ANTIGRAVITY_NO_RESET = "1970-01-01T00:00:00Z"
 _TIMEOUT_SECONDS = 10.0
 # Claude Code 2.1 takes about 10 s of CPU to start and print ``/usage``.
 _CLAUDE_USAGE_TIMEOUT_SECONDS = 45.0
-_CACHE_SECONDS = 30.0
-# Each Claude read starts a full Claude Code process, so the polled usage tab
-# must not start one every 30 s. A weekly bar moves slowly.
-_CLAUDE_CACHE_SECONDS = 180.0
+# Each read boots a helper VM, so the polled usage tab must not boot one
+# every 30 s. A weekly bar moves slowly.
+_CACHE_SECONDS = 180.0
+# A fresh folder, so ``--setting-sources project`` loads no settings file.
+_IN_TEMP_DIR = 'cd "$(mktemp -d)" && '
 # An ``unavailable`` read shows the last good quota only this long after
 # that good read, so a Mac that was offline overnight does not show old
 # numbers as current.
@@ -184,17 +179,19 @@ def _account(email: Any, plan: Any) -> dict[str, str | None] | None:
     return {"email": email, "plan": plan if isinstance(plan, str) and plan else None}
 
 
-def claude_account() -> dict[str, str | None] | None:
-    """Read the account that Claude Code is signed in as, from its config file.
+def claude_account(settings: Settings) -> dict[str, str | None] | None:
+    """Read the account that Claude Code is signed in as, from the config file in its login folder.
+
+    Args:
+        settings: Settings with the state folder.
 
     Returns:
         ``{email, plan}``, or ``None`` when the file has no account.
     """
-    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
-    path = Path(config_dir) / ".claude.json" if config_dir else Path.home() / ".claude.json"
+    text = read_login_file("claude", settings, ".claude.json")
     try:
-        account = json.loads(path.read_text(encoding="utf-8")).get("oauthAccount")
-    except (OSError, ValueError, AttributeError):
+        account = json.loads(text).get("oauthAccount") if text else None
+    except (ValueError, AttributeError):
         return None
     if not isinstance(account, dict):
         return None
@@ -308,53 +305,41 @@ def read_claude_quota(settings: Settings) -> dict[str, Any]:
     """Read Claude Code's used percent for each window with ``claude -p /usage``.
 
     ``/usage`` is a local command, so it starts no model turn and uses no
-    subscription. Skynet never reads Claude Code's sign-in token.
+    subscription.
 
     Args:
-        settings: Settings with ``claude_bin``.
+        settings: Settings with the image and state folder.
 
     Returns:
-        The quota document: ``reconnect`` when Claude Code is signed out,
-        ``unavailable`` when it cannot run, and ``unknown`` when it prints
-        output this module cannot read.
+        The quota document: ``reconnect`` when Claude Code has no token or is
+        signed out, ``unavailable`` when it cannot run, and ``unknown`` when it
+        prints output this module cannot read.
     """
-    command = [
-        cli_binary("claude", settings),
-        "-p",
-        "/usage",
-        "--no-session-persistence",
-        "--setting-sources",
-        "project",
-        "--strict-mcp-config",
-    ]
-    with tempfile.TemporaryDirectory(prefix="skynet-claude-usage-") as cwd:
-        try:
-            result = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                timeout=_CLAUDE_USAGE_TIMEOUT_SECONDS,
-                cwd=cwd,
-                env=cli_env(),
-                stdin=subprocess.DEVNULL,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return _quota("unavailable", account=claude_account())
+    command = (
+        f"{_IN_TEMP_DIR}claude -p /usage --no-session-persistence --setting-sources project --strict-mcp-config"
+        " </dev/null"
+    )
+    try:
+        result = read_with_login("claude", settings, command, seconds=_CLAUDE_USAGE_TIMEOUT_SECONDS)
+    except LoginFolderError:
+        return _quota("reconnect")
+    if result is None:
+        return _quota("unavailable", account=claude_account(settings))
     parsed = parse_claude_usage(result.stdout + "\n" + result.stderr)
     if parsed["status"] == "reconnect":
         return _quota("reconnect")
-    return _quota(parsed["status"], parsed["windows"], claude_account(), models=parsed["models"])
+    return _quota(parsed["status"], parsed["windows"], claude_account(settings), models=parsed["models"])
 
 
 def _codex_requests(settings: Settings, requests: list[dict[str, Any]]) -> dict[Any, dict[str, Any]]:
-    """Send requests to a short ``codex app-server`` session and collect the answers.
+    """Send requests to a short ``codex app-server`` session in a helper VM and collect the answers.
 
-    Codex can answer in any order, so the session ends only when every
-    request has an answer, or at the timeout.
+    The requests go in through an environment variable, which the provider
+    sends on stdin. stdin stays open until the time limit, because codex
+    stops at end of input, so the session always lasts ``_TIMEOUT_SECONDS``.
 
     Args:
-        settings: Settings with ``codex_bin``.
+        settings: Settings with the image and state folder.
         requests: JSON-RPC requests, each with an ``id`` other than 1.
 
     Returns:
@@ -368,41 +353,20 @@ def _codex_requests(settings: Settings, requests: list[dict[str, Any]]) -> dict[
     ]
     wanted = {request["id"] for request in requests}
     answers: dict[Any, dict[str, Any]] = {}
-    with tempfile.TemporaryDirectory(prefix="skynet-codex-quota-") as cwd:
+    seconds = int(_TIMEOUT_SECONDS)
+    command = (
+        f"{_IN_TEMP_DIR}{{ printf '%s' \"$SKYNET_CODEX_RPC\"; sleep {seconds}; }}"
+        f" | timeout {seconds} codex app-server 2>/dev/null"
+    )
+    rpc = "".join(json.dumps(message) + "\n" for message in messages)
+    result = read_with_login("codex", settings, command, seconds=_TIMEOUT_SECONDS + 5, env={"SKYNET_CODEX_RPC": rpc})
+    for line in (result.stdout if result is not None else "").splitlines():
         try:
-            process = subprocess.Popen(
-                [cli_binary("codex", settings), "app-server"],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                cwd=cwd,
-                env=cli_env(),
-            )
-        except OSError:
-            return answers
-        timer = threading.Timer(_TIMEOUT_SECONDS, process.kill)
-        timer.start()
-        try:
-            if process.stdin is None or process.stdout is None:
-                return answers
-            process.stdin.write("".join(json.dumps(message) + "\n" for message in messages))
-            process.stdin.flush()
-            for line in process.stdout:
-                try:
-                    message = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(message, dict) and message.get("id") in wanted:
-                    answers[message["id"]] = message
-                    if wanted <= answers.keys():
-                        break
-        except OSError:
-            pass
-        finally:
-            timer.cancel()
-            process.kill()
-            process.wait()
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(message, dict) and message.get("id") in wanted:
+            answers[message["id"]] = message
     return answers
 
 
@@ -410,7 +374,7 @@ def _codex_rate_limits(settings: Settings) -> tuple[dict[str, Any] | None, dict[
     """Ask Codex for the account and its rate limits.
 
     Args:
-        settings: Settings with ``codex_bin``.
+        settings: Settings with the image and state folder.
 
     Returns:
         The rate-limit read's ``result`` object and the ``account`` object,
@@ -452,7 +416,7 @@ def use_codex_reset(settings: Settings) -> str:
     again, so the panel shows the refilled limits.
 
     Args:
-        settings: Settings with ``codex_bin``.
+        settings: Settings with the image and state folder.
 
     Returns:
         ``reset``, ``nothingToReset`` (no limit needs a reset; the reset is
@@ -502,7 +466,7 @@ def read_codex_quota(settings: Settings) -> dict[str, Any]:
     """Read Codex's used percent for each window, its model limits and its credits.
 
     Args:
-        settings: Settings with ``codex_bin``.
+        settings: Settings with the image and state folder.
 
     Returns:
         The quota document; ``reconnect`` when Codex is signed out, and
@@ -605,29 +569,18 @@ def read_antigravity_quota(settings: Settings) -> dict[str, Any]:
     """Read Antigravity's used percent for each window from ``agy usage``.
 
     Args:
-        settings: Settings with ``antigravity_bin``.
+        settings: Settings with the image and state folder.
 
     Returns:
         The quota document; ``reconnect`` when agy asks for a sign-in, and
         ``unavailable`` when agy cannot answer or prints no known row.
     """
-    with antigravity_home(os.environ) as env:
-        try:
-            result = subprocess.run(
-                [cli_binary("antigravity", settings), "usage"],
-                capture_output=True,
-                text=True,
-                timeout=_TIMEOUT_SECONDS,
-                env=env,
-                cwd=env["HOME"],
-                stdin=subprocess.DEVNULL,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return _quota("unavailable")
+    result = read_with_login("antigravity", settings, f"{_IN_TEMP_DIR}agy usage </dev/null", seconds=_TIMEOUT_SECONDS)
+    if result is None:
+        return _quota("unavailable")
     if antigravity_signed_out(result.stdout + result.stderr):
         return _quota("reconnect")
-    parsed = parse_antigravity_usage(result.stdout) if result.returncode == 0 else {"windows": [], "models": []}
+    parsed = parse_antigravity_usage(result.stdout) if result.ok else {"windows": [], "models": []}
     if not parsed["windows"]:
         return _quota("unavailable")
     return _quota("ok", parsed["windows"], models=parsed["models"])
@@ -653,8 +606,7 @@ def _cached_quota(cli: str, reader: Callable[[], dict[str, Any]]) -> dict[str, A
         with _cache_lock:
             cached = _cache.get(cli)
             generation = _cache_generation
-        period = _CLAUDE_CACHE_SECONDS if cli == "claude" else _CACHE_SECONDS
-        if cached is not None and time.monotonic() - cached[0] < period:
+        if cached is not None and time.monotonic() - cached[0] < _CACHE_SECONDS:
             return cached[1]
         quota = reader()
         now = time.monotonic()
@@ -698,7 +650,7 @@ def read_cli_quotas(settings: Settings) -> dict[str, dict[str, Any]]:
     """Read every CLI's quota, cached for a short time.
 
     A failed read is cached too, so a page refresh never starts a burst of
-    CLI processes. The CLIs are read in parallel, so the
+    helper VMs. The CLIs are read in parallel, so the
     slowest read, not the sum of all reads, sets the response time.
 
     Args:
@@ -744,3 +696,7 @@ def clear_quota_cache() -> None:
         _cache_generation += 1
         _cache.clear()
         _last_good.clear()
+
+
+# cli_login_folders cannot import this module (it is imported here), so it calls this hook instead.
+login_change_listeners.append(clear_quota_cache)

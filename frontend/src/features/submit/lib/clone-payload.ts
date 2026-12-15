@@ -1,3 +1,4 @@
+import { SUBSCRIPTION_CLIS, subscriptionPick } from "@/shared/lib/cli-providers";
 import type { ModelConfig } from "@/shared/types/api";
 import type { OptimizerChoice } from "@/shared/types/unified-run";
 import type {
@@ -47,6 +48,16 @@ function modelConfig(value: unknown): ModelConfig | null {
     extra: Object.keys(extra).length > 0 ? extra : undefined,
     ...(economy === true && { economy_mode: true }),
   };
+}
+
+/**
+ * The task model of a stored repository run on a CLI subscription (SKY-1217).
+ * The server stores it as `task_subscription_cli` alone, so the clone rebuilds
+ * the picker's row for it.
+ */
+function subscriptionTaskModel(value: unknown): ModelConfig | null {
+  const cli = SUBSCRIPTION_CLIS.find((known) => known === value);
+  return cli ? { name: subscriptionPick(cli), subscription_cli: cli } : null;
 }
 
 function sameValue(left: unknown, right: unknown): boolean {
@@ -107,26 +118,36 @@ const OPTIMIZER_CHOICES: readonly OptimizerChoice[] = [
 const modelConfigs = (value: unknown): ModelConfig[] =>
   Array.isArray(value) ? value.map(modelConfig).filter((m): m is ModelConfig => m !== null) : [];
 
+// Proposer fields the server no longer reads. It refuses an unknown proposer
+// field on a new request, so a clone or a restored draft drops them: the run's
+// tool-call cap and no-score time (SKY-1034) and the Mac host CLI (SKY-1219).
+const REMOVED_PROPOSER_FIELDS = [
+  "max_tool_calls",
+  "max_no_eval_seconds",
+  "host_cli",
+  "host_cli_auto",
+  "host_permission",
+] as const;
+
+/** The proposer without the fields the server no longer reads. */
+export function withoutRemovedProposerFields<T extends object>(proposer: T): T {
+  if (!REMOVED_PROPOSER_FIELDS.some((field) => field in proposer)) return proposer;
+  const kept = { ...proposer } as Record<string, unknown>;
+  for (const field of REMOVED_PROPOSER_FIELDS) delete kept[field];
+  return kept as T;
+}
+
 /** Engine knobs a unified `optimizer` block and a legacy payload store under the same keys. */
 function engineKnobs(source: Record<string, unknown>): Partial<OptimizerSlice> {
   const knobs: Partial<OptimizerSlice> = {};
   if (isRecord(source.budget)) knobs.budget = source.budget as unknown as OptimizerSlice["budget"];
   // A stored proposer keeps no harness the user did not pick, so a clone
-  // still lets the repository's [proposer] entry apply (SKY-753). A host CLI
-  // the server filled in is not a pick either: the clone drops it with its
-  // mark, so a CLI the user picks later is not sent as filled in. A run has
-  // no tool-call cap and no no-score time now, so a clone of an older run
-  // drops both (SKY-1034). No engine reads a candidate count and the wizard
-  // has no field to clear it, so a clone drops that too (SKY-1105).
+  // still lets the repository's [proposer] entry apply (SKY-753). No engine
+  // reads a candidate count and the wizard has no field to clear it, so a
+  // clone drops it (SKY-1105).
   if (isRecord(source.proposer)) {
-    const {
-      host_cli_auto: hostCliAuto,
-      max_tool_calls: _maxToolCalls,
-      max_no_eval_seconds: _maxNoEvalSeconds,
-      max_candidates_per_iter: _maxCandidatesPerIter,
-      ...proposer
-    } = source.proposer;
-    if (hostCliAuto === true) delete proposer.host_cli;
+    const { max_candidates_per_iter: _maxCandidatesPerIter, ...proposer } =
+      withoutRemovedProposerFields(source.proposer);
     knobs.proposer = proposer as unknown as OptimizerSlice["proposer"];
   }
   if (isRecord(source.shinka)) knobs.shinka = source.shinka as unknown as OptimizerSlice["shinka"];
@@ -206,7 +227,9 @@ function cloneLegacyBlackbox(payload: ClonePayload): Omit<CloneSlices, "meta"> {
     },
     // Stored payloads may be dumped by alias or by field name.
     optimizer: {
-      taskModel: modelConfig(payload.task_model_config ?? payload.task_model_settings),
+      taskModel:
+        subscriptionTaskModel(payload.task_subscription_cli) ??
+        modelConfig(payload.task_model_config ?? payload.task_model_settings),
       reflectionModel: modelConfig(
         payload.reflection_model_config ?? payload.reflection_model_settings,
       ),

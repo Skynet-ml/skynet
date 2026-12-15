@@ -21,6 +21,8 @@ export interface SetupStop {
   title: MessageKey;
   /** A line under the title; a stop whose answers explain themselves has none. */
   body?: MessageKey;
+  /** The Mac app's line, where the web line is not true there. */
+  localBody?: MessageKey;
   question?: SetupQuestion;
   /**
    * The Settings tab that holds this stop's setting: the stop opens it and
@@ -86,12 +88,14 @@ export const SETUP_STOPS: readonly SetupStop[] = [
     byokOnly: true,
     webOnly: true,
   },
+  // The policy routes only managed model calls, which the Mac app does not make.
   {
     id: "privacy",
     anchor: "model-privacy",
     settings: "privacy",
     title: "experience.intake.privacy.title",
     question: "privacy",
+    webOnly: true,
   },
   // The stops below ask nothing: the user sets the real controls, or not, and continues.
   {
@@ -100,6 +104,7 @@ export const SETUP_STOPS: readonly SetupStop[] = [
     settings: "connectors",
     title: "experience.setup.connectors.title",
     body: "experience.setup.connectors.body",
+    localBody: "experience.setup.connectors.body_local",
   },
   {
     id: "notifications",
@@ -125,13 +130,13 @@ export const SETUP_STOPS: readonly SetupStop[] = [
 
 /**
  * The stops this user walks: the key stop only follows a "my own key" answer,
- * the Mac app asks no billing question at all, and only the Mac app has the
- * subscriptions stop.
+ * the Mac app asks no billing or privacy question, only the Mac app has the
+ * subscriptions stop, and the Mac app shows its own line where one exists.
  */
 export function setupStops(billing: IntakeAnswers["billing"], local = false): readonly SetupStop[] {
   return SETUP_STOPS.filter(
     (s) => !(local && s.webOnly) && !(!local && s.localOnly) && (!s.byokOnly || billing === "byok"),
-  );
+  ).map((s) => (local && s.localBody ? { ...s, body: s.localBody } : s));
 }
 
 const BILLING_OPTIONS: ReadonlyArray<{

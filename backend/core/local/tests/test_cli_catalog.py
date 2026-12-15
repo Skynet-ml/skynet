@@ -8,7 +8,6 @@ from core.local.cli_catalog import (
     CLI_EFFORTS,
     CLI_FAST,
     CLI_MODELS,
-    MIN_VERSIONS,
     cli_efforts,
     cli_fast,
     cli_model_arg,
@@ -33,9 +32,9 @@ def test_cli_model_arg_rejects_unmapped_slug() -> None:
         cli_model_arg("droid", "anthropic/claude-haiku-4.5")  # type: ignore[arg-type]
 
 
-def test_every_cli_has_models_and_a_minimum_version() -> None:
-    """The catalog and the version table cover the same three CLIs, and Droid is not one."""
-    assert set(CLI_MODELS) == set(MIN_VERSIONS) == {"codex", "claude", "antigravity"}
+def test_every_cli_has_models() -> None:
+    """The catalog covers the three CLIs, and Droid is not one."""
+    assert set(CLI_MODELS) == {"codex", "claude", "antigravity"}
     assert all(CLI_MODELS[cli] for cli in CLI_MODELS)
 
 

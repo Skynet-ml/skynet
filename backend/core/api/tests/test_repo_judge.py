@@ -1935,7 +1935,7 @@ def _fake_open_gates(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (
         "_materialize_repo_cases",
         "_enforce_submission_admission",
-        "fill_proposer_host_cli",
+        "check_subscription_clis",
         "enforce_local_mode_sources",
         "_enforce_balance",
         "_admit_byok_models",
@@ -2538,6 +2538,67 @@ def test_a_judge_session_runs_setup_in_the_image_with_the_setup_packages(
         assert gateway.runtime.charges == []
         assert [(staged.box_sources, staged.box_user_images) for staged in bound] == [({}, {})] * 2
         assert runtime.checks == []
+
+
+@pytest.mark.parametrize(("local_mode", "expected"), [(True, "antigravity"), (False, None)], ids=["local", "cloud"])
+def test_a_judge_session_binds_the_task_subscription_login_in_local_mode(
+    monkeypatch: pytest.MonkeyPatch, local_mode: bool, expected: str | None
+) -> None:
+    """A local judge session binds the task model's CLI login to its boxes; a cloud one binds none (SKY-1217).
+
+    Args:
+        monkeypatch: Replaces the credential, gateway and sandbox steps.
+        local_mode: Whether the server runs on the Mac app.
+        expected: The CLI login the bind must get.
+    """
+    bound: list[dict[str, Any]] = []
+
+    def bind(*args: Any, **kwargs: Any) -> None:
+        """Keep the bind arguments, then stop the attempt before staging.
+
+        Args:
+            *args: Not used.
+            **kwargs: The bind arguments.
+
+        Raises:
+            _Crash: Always, so that nothing stages.
+        """
+        bound.append(kwargs)
+        raise _Crash
+
+    for name, value in {
+        "alias_blackbox_metric_model": lambda payload: None,
+        "resolve_execution_credentials": lambda payload, **kwargs: payload,
+        "prepare_protected_credentials": lambda payload, **kwargs: payload,
+        "ProtectedCredentialVault": lambda **kwargs: None,
+        "ProviderKeyVault": lambda **kwargs: None,
+        "payload_uses_token_source": lambda *args, **kwargs: False,
+        "BudgetService": lambda **kwargs: None,
+        "BudgetRuntime": lambda *args, **kwargs: None,
+        "ModelGateway": lambda budget_runtime: SimpleNamespace(close=lambda: None),
+        "judge_lifetime_seconds": lambda payload, case_count: 60.0,
+        "bind_protected_sandbox": bind,
+    }.items():
+        monkeypatch.setattr(preflight_execution, name, value)
+    monkeypatch.setattr(preflight_execution.settings, "local_mode", local_mode)
+    payload = {"target": {"kind": "repo", "repo": {"repository": "o/r"}}, "task_subscription_cli": "antigravity"}
+
+    with (
+        pytest.raises(_Crash),
+        preflight_execution.judge_scorer(
+            payload,
+            username=USER,
+            budget_id="budget",
+            generation=0,
+            owner_id="judge-s-0",
+            image=_DEFAULT_IMAGE,
+            engine=None,
+            case_count=1,
+        ),
+    ):
+        pass
+
+    assert [kwargs["login_cli"] for kwargs in bound] == [expected]
 
 
 def test_a_train_only_split_searches_and_scores_every_case() -> None:

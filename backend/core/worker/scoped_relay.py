@@ -24,13 +24,11 @@ import httpx
 from ..billing.budgets import BudgetError
 from ..billing.env_connectors import CONNECTOR_ROUTES_KEY, _misplaced_secret, escaped_forms, relay_request
 from ..billing.guest_model_proxy import MCP_PATH, METHOD_HEADER, SERVICE_PATH
-from ..billing.host_agent import HOST_AGENT_PATH, HOST_AGENT_TOKEN_KEY
 from ..billing.mcp_broker import _pinned_address, _PinnedTransport
 from ..billing.model_dispatch import MODEL_ATTEMPT_HEADER, ModelHTTPResult
 from ..billing.model_gateway import MCP_RELAY_ROUTE_KEY, _tool_target
 from ..billing.operation_pricing import UnpricedOperationError
 from ..billing.usage_tags import LANE_KEY, USAGE_TAGS_HEADERS, current_tags
-from ..config import settings
 from ..models.blackbox import BLACKBOX_TARGET_REPO
 from ..service_gateway.optimization.blackbox.repo_constraints import RoleEnvironment, ServiceSpec
 from ..service_gateway.optimization.blackbox.repo_scorer import (
@@ -784,9 +782,6 @@ def model_forwarder(payload: dict[str, Any]) -> Any:
             register(route, model_paths)
             if isinstance(route, dict):
                 register(route.get("embedding"), frozenset({"/v1/embeddings", "/v1/_budget/state"}))
-                if route.get(HOST_AGENT_TOKEN_KEY):
-                    # Only a host proposer's own token reaches the host agent, and only there.
-                    register({**route, "token": route[HOST_AGENT_TOKEN_KEY]}, frozenset({HOST_AGENT_PATH}))
     register(payload.get("_skynet_tools_route"), frozenset({"/v1/_mcp", "/v1/_budget/state"}))
     connector_routes = payload.get(CONNECTOR_ROUTES_KEY)
     if isinstance(connector_routes, dict):
@@ -831,9 +826,6 @@ def model_forwarder(payload: dict[str, Any]) -> Any:
         if token not in routes or path not in routes[token][1]:
             raise ValueError("The guest requested an unknown metered model capability.")
         timeout = evaluator_timeout if path == "/v1/_evaluator" else 600
-        if path == HOST_AGENT_PATH:
-            # One host CLI turn may run for its whole configured limit.
-            timeout = settings.host_agent_timeout_seconds + 30
         with httpx.Client(trust_env=False, timeout=timeout) as client:
             response = client.request(
                 "GET" if path.endswith("/_budget/state") else "POST",

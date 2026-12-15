@@ -35,6 +35,11 @@ export interface ModelConfig {
    * half price. A submit sends it as `extra.economy_mode` (see prepareModelConfig).
    */
   economy_mode?: boolean;
+  /**
+   * Mac app only: a repository run's task model from this CLI subscription.
+   * Each candidate box mounts the CLI's login, and the user's code calls the CLI (SKY-1217, SKY-1218).
+   */
+  subscription_cli?: "antigravity" | "claude" | "codex" | null;
 }
 
 interface ColumnMapping {
@@ -318,6 +323,9 @@ export type BlackboxHarness =
   | "openhands_sdk"
   | "qwen_code"
   | "antigravity_sdk"
+  // Only a subscription proposer runs these (SKY-1217, SKY-1218); the harness menu does not list them.
+  | "antigravity_cli"
+  | "claude_code"
   | "fabric"
   | "terminus"
   | "goose"
@@ -446,13 +454,9 @@ export interface BlackboxProposer {
   run_command?: string | null;
   max_candidates_per_iter?: number | null;
   ralph?: boolean;
-  // Local desktop build only: run the proposer as this signed-in CLI on the
-  // host, confined to the run workspace unless the user grants full access.
-  host_cli?: "codex" | "claude" | "antigravity" | null;
-  // True when the server filled in host_cli, so a repository's [proposer]
-  // entry still applies. A picked host_cli replaces it.
-  host_cli_auto?: boolean;
-  host_permission?: "workspace_only" | "full_access";
+  // Mac app only: run the proposer on this CLI subscription in a box, with the
+  // CLI's own harness: antigravity_cli, claude_code or codex (SKY-1217, SKY-1218).
+  subscription_cli?: "antigravity" | "claude" | "codex" | null;
 }
 
 export type BlackboxShinkaParentSelection = "weighted" | "power_law" | "beam_search";

@@ -135,7 +135,6 @@ interface CliQuota {
 export interface CliUsageEntry {
   cli: CliProvider;
   last_used_at: string | null;
-  cap: { reset_at: string; message: string } | null;
   windows: Record<CliUsageWindow, CliUsageTotals>;
   quota: CliQuota;
 }
@@ -168,11 +167,4 @@ export function formatReset(iso: string, locale: string): string | null {
 /** Format a Codex credit balance as a whole number. */
 export function formatCredits(value: number, locale: string): string {
   return new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(value);
-}
-
-/** Format a backend ISO time in the active locale, or `null` when it does not parse. */
-export function formatTime(iso: string, locale: string): string | null {
-  const time = new Date(iso);
-  if (Number.isNaN(time.getTime())) return null;
-  return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(time);
 }

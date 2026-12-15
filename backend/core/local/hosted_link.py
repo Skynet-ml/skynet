@@ -128,11 +128,12 @@ def start_link(username: str, *, device_name: str, provider: str | None = None) 
     Args:
         username: The local user who will own the link.
         device_name: The Mac name shown on the hosted consent screen.
-        provider: ``"google"`` or ``"github"``: ask the hosted pages to sign
-            in with that provider.
+        provider: ``"google"`` or ``"github"``: sign in with that provider.
 
     Returns:
-        The hosted ``/desktop/link`` URL with PKCE and an encrypted state.
+        The hosted URL with PKCE and an encrypted state: ``/desktop/link``, or
+        ``/api/auth/desktop-link`` for a provider, which redirects to the
+        provider's sign-in page at once (SKY-1223).
 
     Raises:
         DomainError: 503 when the build has no hosted URL or the vault has no key.
@@ -153,9 +154,11 @@ def start_link(username: str, *, device_name: str, provider: str | None = None) 
         "scope": SCOPES,
         "device_name": device_name,
     }
+    path = "/desktop/link"
     if provider:
         params["provider"] = provider
-    return f"{settings.hosted_app_url}/desktop/link?{urlencode(params)}"
+        path = "/api/auth/desktop-link"
+    return f"{settings.hosted_app_url}{path}?{urlencode(params)}"
 
 
 def _open_state(state: str) -> dict[str, str]:

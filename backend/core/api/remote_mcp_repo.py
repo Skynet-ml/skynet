@@ -75,7 +75,7 @@ from ..service_gateway.optimization.blackbox.repo_constraints import (
 )
 from ..service_gateway.optimization.blackbox.service import engine_catalog, validate_job
 from ..storage.models import McpRunDraftModel
-from .agent_engine import fill_proposer_host_cli
+from .agent_engine import check_subscription_clis
 from .auth import AuthenticatedUser
 from .errors import DomainError
 from .mcp_oauth import SCOPE_READ, SCOPE_WRITE
@@ -1137,7 +1137,7 @@ def preflight_draft(
     # gets the BYOK refusal and no budget row (SKY-960). A copy keeps the request as the
     # check reads it; the check runs the same gate again.
     gated = request.model_copy(deep=True)
-    fill_proposer_host_cli(job_store, user.username, gated)
+    check_subscription_clis(gated)
     configs, _ = normalize_model_token_sources(gated)
     _admit_byok_models(
         job_store,
