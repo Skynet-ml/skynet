@@ -323,8 +323,6 @@ void describe("SubscriptionsSetup in the tour", () => {
         await click("localUsage.setup.retry");
         assert.match(container.innerHTML, /localUsage\.setup\.installHint/);
         assert.deepEqual(errors(), [null, null, null], "the retry clears the old error");
-        backend.installHangs = false;
-        await poll();
       },
     );
   });
