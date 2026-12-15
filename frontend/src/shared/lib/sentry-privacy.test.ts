@@ -263,7 +263,7 @@ test("replayAllowedForUrl turns Replay off on a share page or a URL that holds a
   assert.equal(replayAllowedForUrl("/datasets/share/tok-secret#section"), false);
   assert.equal(replayAllowedForUrl("/login?next=/share/tok-secret"), false);
   assert.equal(replayAllowedForUrl("/login?next=%2Fchat%2Fshare%2Ftok-secret"), false);
-  assert.equal(replayAllowedForUrl("/login?next=%E0%A4%A"), false);
+  assert.equal(replayAllowedForUrl("/login?next=%E0%A4%A"), true);
 });
 
 test("stopReplayForUrl stops Replay only on a route change into a disallowed URL", () => {
@@ -581,4 +581,104 @@ test("replayAllowedForUrl sees share paths hidden by tabs, new lines and backsla
   assert.equal(replayAllowedForUrl("/x?next=%2Fsh%09are%2Ftok-secret"), false);
   assert.equal(replayAllowedForUrl("/submit?share%0AToken=tok-secret"), false);
   assert.equal(replayAllowedForUrl("/settings\\profile"), true);
+});
+
+test("share token scrub copies an Error or a CustomEvent that holds a token", () => {
+  const error = new Error("load /share/tok-secret") as Error & { route?: string };
+  error.route = "/chat/share/tok-secret";
+  const clean = new Error("plain");
+  const event = new CustomEvent("open", { detail: { url: "/share/tok-secret" } });
+  const crumb = { category: "console", data: { arguments: [error, clean, event] } };
+  const args = scrubSentryBreadcrumb(crumb).data.arguments as Array<Record<string, unknown>>;
+  assert.equal(args[0]!.name, "Error");
+  assert.equal(args[0]!.message, "load /share/[token]");
+  assert.equal(args[0]!.route, "/chat/share/[token]");
+  assert.match(String(args[0]!.stack), /share\/\[token\]/);
+  assert.equal(args[1], clean);
+  assert.deepEqual(args[2], { type: "open", detail: { url: "/share/[token]" } });
+  assert.equal(error.message, "load /share/tok-secret");
+  assert.equal(error.route, "/chat/share/tok-secret");
+  assert.doesNotMatch(JSON.stringify(args), /tok-secret/);
+});
+
+test("share token scrub visits a shared reference once and caps breadth", () => {
+  let node: unknown = { path: "/share/tok-secret" };
+  for (let level = 0; level < 8; level += 1) {
+    const child = node;
+    node = Array.from({ length: 10 }, () => child);
+  }
+  const started = performance.now();
+  const scrubbed = scrubSentryEvent({ extra: { node } });
+  assert.ok(performance.now() - started < 100);
+  let leaf: unknown = (scrubbed.extra as { node: unknown }).node;
+  for (let level = 0; level < 8; level += 1) leaf = (leaf as unknown[])[9];
+  assert.deepEqual(leaf, { path: "/share/[token]" });
+
+  const wide = Array.from({ length: 1500 }, () => "x");
+  const capped = scrubSentryEvent({ extra: { wide } }).extra.wide as unknown[];
+  assert.equal(capped.length, 1001);
+  assert.equal(capped[1000], "[Truncated ~]");
+});
+
+test("share token scrub replaces unreadable values and does not throw", () => {
+  const { proxy, revoke } = Proxy.revocable({}, {});
+  revoke();
+  const tricky = {
+    get bad(): string {
+      throw new Error("boom");
+    },
+    url: "/share/tok-secret",
+  };
+  const event = { extra: { proxy, tricky } };
+  const scrubbed = scrubSentryEvent(event);
+  const extra = scrubbed.extra as Record<string, Record<string, unknown> | string>;
+  assert.equal(extra.proxy, "[Unreadable ~]");
+  assert.deepEqual(extra.tricky, { bad: "[Unreadable ~]", url: "/share/[token]" });
+  assert.doesNotThrow(() =>
+    scrubSentryBreadcrumb({
+      data: {
+        arguments: [proxy],
+        get odd() {
+          throw new Error("x");
+        },
+      },
+    }),
+  );
+});
+
+test("replayAllowedForUrl decodes safely and checks share paths in any letter case", () => {
+  assert.equal(replayAllowedForUrl("/search?q=100%"), true);
+  assert.equal(replayAllowedForUrl("/search?q=100%25"), true);
+  assert.equal(replayAllowedForUrl("/x?next=%E0%2Fshare%2Ftok-secret"), false);
+  assert.equal(replayAllowedForUrl("/SHARE/tok-secret"), false);
+  assert.equal(replayAllowedForUrl("/Chat/Share/tok-secret"), false);
+});
+
+test("share token scrub handles a bare shareToken and keeps non-URL span text", () => {
+  assert.equal(
+    scrubSentryBreadcrumb({ message: "shareToken=tok-secret&x=1" }).message,
+    "shareToken=[token]&x=1",
+  );
+  assert.equal(
+    scrubSentryBreadcrumb({ message: "/usr/share/zoneinfo/UTC" }).message,
+    "/usr/share/zoneinfo/UTC",
+  );
+  const event = {
+    spans: [
+      { description: "Is it ready? see /share/tok-secret" },
+      { description: "GET https://h/a?b=1" },
+    ],
+  };
+  const spans = scrubSentryTransaction(event).spans;
+  assert.equal(spans[0]!.description, "Is it ready? see /share/[token]");
+  assert.equal(spans[1]!.description, "GET https://h/a");
+});
+
+test("share token scrub cuts only long text that can hold a share link", () => {
+  const plain = "a".repeat(150_000);
+  assert.equal(scrubSentryBreadcrumb({ message: plain }).message, plain);
+  const withShare = `/share/tok-secret ${"a".repeat(150_000)}`;
+  const scrubbed = scrubSentryBreadcrumb({ message: withShare }).message;
+  assert.equal(scrubbed.length, 100_000 - "tok-secret".length + "[token]".length);
+  assert.ok(scrubbed.startsWith("/share/[token] "));
 });

@@ -35,15 +35,16 @@ interface SanitizableEvent {
 // linear time; shareTokenStartsPath checks the text before each match.
 const SHARE_PATH_PATTERN = /(?:\\?\/|%(?:25)?2F)share(?:\\?\/|%(?:25)?2F)([A-Za-z0-9_-]+)/gi;
 // The share page sends a clone to /submit?shareToken=<token>; a sign-in
-// redirect can carry that link encoded once or twice.
+// redirect can carry that link encoded once or twice. A query alone, such as
+// an OpenTelemetry url.query value, starts with the parameter.
 const SHARE_TOKEN_PARAM_PATTERN =
-  /((?:[?&]|%(?:25)?(?:3F|26))shareToken(?:=|%(?:25)?3D))[A-Za-z0-9_-]+/gi;
+  /((?:^|[?&]|%(?:25)?(?:3F|26))shareToken(?:=|%(?:25)?3D))[A-Za-z0-9_-]+/gi;
 const SHARE_APP_PREFIX_AT_END =
   /(?:\/api(?:\/v\d+)?)?(?:\/(?:agent|artifact-library|artifacts|chat|datasets))?$/i;
 // The checks look only this far back, so each match costs a fixed amount.
 const SHARE_LOOKBACK = 96;
-// Longer text is cut before the scrub, so one huge console message cannot
-// stall the page.
+// Longer text that can hold a share link is cut before the scrub, so one
+// huge console message cannot stall the page.
 const MAX_SCRUB_LENGTH = 100_000;
 
 /**
@@ -85,6 +86,9 @@ function shareTokenStartsPath(before: string): boolean {
  * ``shareToken`` query value with ``[token]``.
  */
 function withoutShareToken(value: string): string {
+  // Every share path and shareToken form contains "share", so other text
+  // cannot change and passes through whole.
+  if (!/share/i.test(value)) return value;
   const text = value.length > MAX_SCRUB_LENGTH ? value.slice(0, MAX_SCRUB_LENGTH) : value;
   return text
     .replace(SHARE_PATH_PATTERN, (match: string, token: string, offset: number) =>
@@ -100,9 +104,27 @@ function scrubUrl(value: string): string {
   return withoutShareToken(value.split(/[?#]/, 1)[0] ?? "");
 }
 
+/**
+ * Scrub a span description. An HTTP span description is a URL or a path,
+ * with an optional method ("GET https://host/path?query"), so it loses its
+ * query and fragment. Other text, such as a SQL query, keeps its ``?``.
+ */
+function scrubSpanDescription(value: string): string {
+  return /^(?:[A-Z]+ )?(?:[A-Za-z][\w+.-]*:\/\/|\/)/.test(value)
+    ? scrubUrl(value)
+    : withoutShareToken(value);
+}
+
 // Replay normalizes console arguments to depth 7 inside two wrapper levels,
 // so the scrub must reach deeper than that.
 const MAX_SCRUB_DEPTH = 10;
+// Only this many keys or items of one object are kept, as Sentry does.
+const MAX_SCRUB_BREADTH = 1000;
+const CIRCULAR = "[Circular ~]";
+const TRUNCATED = "[Truncated ~]";
+const UNREADABLE = "[Unreadable ~]";
+
+type ScrubMemo = WeakMap<object, { depth: number; result: unknown }>;
 
 /**
  * Say whether the scrub must leave an object as it is: a built-in type that
@@ -111,7 +133,6 @@ const MAX_SCRUB_DEPTH = 10;
 function isOpaqueObject(value: object): boolean {
   return (
     value instanceof Date ||
-    value instanceof Error ||
     value instanceof RegExp ||
     value instanceof Map ||
     value instanceof Set ||
@@ -130,13 +151,18 @@ function isOpaqueObject(value: object): boolean {
  * depth. It never changes its input: console breadcrumbs hold the caller's
  * own objects, which can be frozen. It copies only the objects on the path
  * to a changed string. A class instance becomes a plain object of its own
- * enumerable properties, and a ``URL`` becomes its scrubbed string. Built-in
- * types that Sentry shows in another way, and DOM nodes, stay as they are.
+ * enumerable properties, an ``Error`` becomes ``{name, message, stack}`` and
+ * its own properties, a ``CustomEvent`` becomes ``{type, detail}``, and a
+ * ``URL`` becomes its scrubbed string. Built-in types that Sentry shows in
+ * another way, and DOM nodes, stay as they are. A property that throws on
+ * read becomes ``[Unreadable ~]``.
  *
  * Args:
  *   value: Any value.
  *   depth: The number of levels still to visit.
  *   ancestors: The objects above this one, to stop on a cycle.
+ *   memo: The result for each object seen, so a shared object is scrubbed
+ *     once.
  *
  * Returns:
  *   The same value when nothing changed, otherwise a scrubbed copy.
@@ -145,29 +171,112 @@ function withoutShareTokensDeep<V>(
   value: V,
   depth = MAX_SCRUB_DEPTH,
   ancestors = new Set<object>(),
+  memo: ScrubMemo = new WeakMap(),
 ): V {
   if (typeof value === "string") return withoutShareToken(value) as V;
   if (depth <= 0 || !value || typeof value !== "object") return value;
+  // A result from a shallower visit reached at least as deep, so it is safe.
+  const cached = memo.get(value);
+  if (cached && cached.depth >= depth) return cached.result as V;
+  if (ancestors.has(value)) return CIRCULAR as V;
+  ancestors.add(value);
+  let result: unknown;
+  try {
+    result = scrubObject(value, depth, ancestors, memo);
+  } catch {
+    // A revoked Proxy throws on every type check.
+    result = UNREADABLE;
+  } finally {
+    ancestors.delete(value);
+  }
+  memo.set(value, { depth, result });
+  return result as V;
+}
+
+/**
+ * Scrub one object for ``withoutShareTokensDeep``.
+ *
+ * Args:
+ *   value: The object.
+ *   depth: The number of levels still to visit, this one included.
+ *   ancestors: The objects above this one, and this one.
+ *   memo: The result for each object seen.
+ *
+ * Returns:
+ *   The same object when nothing changed, otherwise a scrubbed copy.
+ */
+function scrubObject(
+  value: object,
+  depth: number,
+  ancestors: Set<object>,
+  memo: ScrubMemo,
+): unknown {
   if (value instanceof URL) {
     const href = withoutShareToken(value.href);
-    return (href === value.href ? value : href) as V;
+    return href === value.href ? value : href;
+  }
+  if (value instanceof Error) {
+    const keys = [...new Set(["name", "message", "stack", ...Object.keys(value)])];
+    const { entries, changed } = scrubEntries(value, keys, depth, ancestors, memo);
+    return changed ? Object.fromEntries(entries) : value;
+  }
+  if (typeof CustomEvent !== "undefined" && value instanceof CustomEvent) {
+    const { entries, changed } = scrubEntries(value, ["detail"], depth, ancestors, memo);
+    return changed ? { type: value.type, detail: entries[0]?.[1] } : value;
   }
   if (isOpaqueObject(value)) return value;
-  const isArray = Array.isArray(value);
-  if (ancestors.has(value)) return "[Circular ~]" as V;
-  ancestors.add(value);
-  const source = value as Record<string, unknown>;
-  let copy: Record<string, unknown> | undefined;
-  for (const key of Object.keys(source)) {
-    const next = withoutShareTokensDeep(source[key], depth - 1, ancestors);
-    if (next === source[key]) continue;
-    copy ??= isArray
-      ? ([...(value as unknown[])] as unknown as Record<string, unknown>)
-      : { ...source };
-    copy[key] = next;
+  const keys = Object.keys(value);
+  const truncated = keys.length > MAX_SCRUB_BREADTH;
+  const kept = truncated ? keys.slice(0, MAX_SCRUB_BREADTH) : keys;
+  const { entries, changed } = scrubEntries(value, kept, depth, ancestors, memo);
+  if (!changed && !truncated) return value;
+  if (!Array.isArray(value)) {
+    const copy = Object.fromEntries(entries);
+    if (truncated) copy[TRUNCATED] = TRUNCATED;
+    return copy;
   }
-  ancestors.delete(value);
-  return (copy ?? value) as V;
+  const copy: unknown[] = [];
+  for (const [key, next] of entries) (copy as unknown as Record<string, unknown>)[key] = next;
+  if (truncated) copy.push(TRUNCATED);
+  return copy;
+}
+
+/**
+ * Read and scrub the given properties of an object.
+ *
+ * Args:
+ *   source: The object.
+ *   keys: The property names to read.
+ *   depth: The number of levels still to visit, the object included.
+ *   ancestors: The objects above the properties.
+ *   memo: The result for each object seen.
+ *
+ * Returns:
+ *   The scrubbed key and value pairs, and whether any value changed.
+ */
+function scrubEntries(
+  source: object,
+  keys: string[],
+  depth: number,
+  ancestors: Set<object>,
+  memo: ScrubMemo,
+): { entries: Array<[string, unknown]>; changed: boolean } {
+  const entries: Array<[string, unknown]> = [];
+  let changed = false;
+  for (const key of keys) {
+    let original: unknown;
+    try {
+      original = (source as Record<string, unknown>)[key];
+    } catch {
+      entries.push([key, UNREADABLE]);
+      changed = true;
+      continue;
+    }
+    const next = withoutShareTokensDeep(original, depth - 1, ancestors, memo);
+    if (next !== original) changed = true;
+    entries.push([key, next]);
+  }
+  return { entries, changed };
 }
 
 /**
@@ -257,13 +366,17 @@ const QUERY_DATA_KEYS = ["http.query", "url.query", "http.fragment", "url.fragme
  * its URL fields, and with share tokens replaced under every key.
  */
 function scrubUrlData(data: Record<string, unknown>): Record<string, unknown> {
-  const copy = { ...data };
+  // The deep scrub runs first: it replaces a property that throws on read, so
+  // the copy below cannot throw.
+  const scrubbed: unknown = withoutShareTokensDeep(data);
+  if (!scrubbed || typeof scrubbed !== "object") return {};
+  const copy = { ...(scrubbed as Record<string, unknown>) };
   for (const key of URL_DATA_KEYS) {
     const value = copy[key];
     if (typeof value === "string") copy[key] = scrubUrl(value);
   }
   for (const key of QUERY_DATA_KEYS) delete copy[key];
-  return withoutShareTokensDeep(copy);
+  return copy;
 }
 
 /**
@@ -287,8 +400,7 @@ export function scrubSentryBreadcrumb<T extends SanitizableBreadcrumb>(breadcrum
 export function scrubSentryTransaction<T extends SanitizableTransaction>(event: T): T {
   scrubSentryEvent(event);
   for (const span of event.spans ?? []) {
-    // An HTTP span description is "GET https://host/path?query".
-    if (span.description) span.description = scrubUrl(span.description);
+    if (span.description) span.description = scrubSpanDescription(span.description);
     if (span.data) span.data = scrubUrlData(span.data);
   }
   const trace = event.contexts?.trace;
@@ -313,7 +425,7 @@ export function scrubReplayRecordingEvent<T extends SanitizableRecordingEvent>(e
   if (!payload || typeof payload !== "object") return event;
   if (data?.tag === "performanceSpan") {
     if (typeof payload.description === "string") {
-      payload.description = scrubUrl(payload.description);
+      payload.description = scrubSpanDescription(payload.description);
     }
     if (payload.data) payload.data = scrubUrlData(payload.data);
   } else if (data?.tag === "breadcrumb") {
@@ -349,8 +461,7 @@ export function replayAllowedForUrl(href: string): boolean {
   }
   for (const text of [cleaned, url.pathname + url.search + url.hash]) {
     const decoded = decodeForCheck(text);
-    if (decoded === null) return false;
-    if (decoded.includes("/share/") || /[?&]sharetoken=/i.test(decoded)) return false;
+    if (/\/share\//i.test(decoded) || /[?&]sharetoken=/i.test(decoded)) return false;
   }
   for (const key of url.searchParams.keys()) {
     if (key.replace(/[\t\r\n]/g, "").toLowerCase() === "sharetoken") return false;
@@ -364,24 +475,30 @@ export function replayAllowedForUrl(href: string): boolean {
 /**
  * Decode URL text up to 3 times, because a sign-in redirect can carry a
  * share link encoded once or twice. Then drop tabs and new lines and turn
- * backslashes into slashes.
+ * backslashes into slashes. A stray ``%`` or a bad UTF-8 sequence stays as
+ * it is, so a URL such as ``/search?q=100%`` can still record.
  *
  * Args:
  *   text: The URL text.
  *
  * Returns:
- *   The normalized text, or null when the text does not decode.
+ *   The normalized text.
  */
-function decodeForCheck(text: string): string | null {
+function decodeForCheck(text: string): string {
   let decoded = text;
-  try {
-    for (let round = 0; round < 3; round += 1) {
-      const next = decodeURIComponent(decoded);
-      if (next === decoded) break;
-      decoded = next;
-    }
-  } catch {
-    return null;
+  for (let round = 0; round < 3; round += 1) {
+    const next = decoded.replace(/(?:%[0-9A-Fa-f]{2})+/g, (sequence) => {
+      try {
+        return decodeURIComponent(sequence);
+      } catch {
+        // Decode the ASCII bytes alone, so "%E0%2F" still shows its "/".
+        return sequence.replace(/%([0-7][0-9A-Fa-f])/g, (_, hex: string) =>
+          String.fromCharCode(Number.parseInt(hex, 16)),
+        );
+      }
+    });
+    if (next === decoded) break;
+    decoded = next;
   }
   return decoded
     .replace(/[\t\r\n]/g, "")
