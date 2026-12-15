@@ -1,7 +1,7 @@
 """Decode tabular files (CSV, TSV, JSON, JSONL, Parquet) into library rows.
 
-The file-backed connectors (GitHub, S3, GCS, Azure Blob) all end the same
-way: bytes come down, rows go into the dataset library. This module owns
+The file-backed connectors (GitHub, GCS) all end the same way: bytes come
+down, rows go into the dataset library. This module owns
 that last step so every provider parses identically, and it owns the size
 ceiling that keeps a stray multi-gigabyte object from being pulled into
 memory.

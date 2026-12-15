@@ -60,8 +60,8 @@ just test-aws-emulator
 
 - The recipe starts the emulator, then runs `backend/tests/aws_emulator/`
   and `infra/terraform/scripts/tests/test-aws-emulator.sh`.
-- `backend/tests/aws_emulator/` runs the S3 connector and the EC2 sandbox
-  provider against the emulator. The EC2 tests replace only the SSH wait.
+- `backend/tests/aws_emulator/` runs the EC2 sandbox provider against the
+  emulator. The EC2 tests replace only the SSH wait.
 - The shell test runs `deploy_config`, the ECR helpers of `image-key.sh` and
   the commands of `secrets.sh`, with the real `aws` CLI. It needs Bash 5.1
   or newer, as `lib.sh` does. With an older Bash, it skips.

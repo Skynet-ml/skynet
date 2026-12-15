@@ -2,8 +2,6 @@
 
 import type * as React from "react";
 import {
-  Aws,
-  Azure,
   Github,
   GoogleCloud,
   HuggingFace,
@@ -21,7 +19,6 @@ import {
   GoogleSheets,
   Kaggle,
   MySQL,
-  OneDrive,
   Palantir,
   PostgreSQL,
   Supabase,
@@ -65,10 +62,6 @@ export interface ProviderMeta {
   Mark: React.ComponentType<{ size: number }>;
   /** Label of the OAuth button; absent for providers that only take credentials. */
   oauthButton?: string;
-  /** Inputs asked before the OAuth redirect (Azure's storage account); absent when none. */
-  oauthFields?: CredentialField[];
-  /** Hint under the pre-sign-in form. */
-  oauthHelp?: string;
   credentialsHelp: string;
   helpUrl?: string;
   helpUrlLabel?: string;
@@ -76,7 +69,7 @@ export interface ProviderMeta {
   reconnectHint: string;
   toastConnected: string;
   toastDisconnected: string;
-  startOAuth: (fields?: Record<string, string>) => Promise<{ authorize_url: string }>;
+  startOAuth: () => Promise<{ authorize_url: string }>;
   saveCredentials: (fields: Record<string, string>) => Promise<ConnectorListResponse>;
   remove: () => Promise<ConnectorListResponse>;
 }
@@ -91,13 +84,10 @@ export const PROVIDER_GROUPS: Array<{
     category: "files",
     providers: [
       "google_drive",
-      "onedrive",
       "github",
       "gitlab",
       "bitbucket",
-      "s3",
       "gcs",
-      "azure_blob",
     ],
   },
   { category: "docs", providers: ["google_sheets", "notion"] },
@@ -145,7 +135,7 @@ const generic = (
   reconnectHint: formatMsg("connectors.reconnect_hint", { provider: name }),
   toastConnected: formatMsg("connectors.toast.provider_connected", { provider: name }),
   toastDisconnected: formatMsg("connectors.toast.provider_disconnected", { provider: name }),
-  startOAuth: (fields?: Record<string, string>) => startConnectorOAuth(id, fields),
+  startOAuth: () => startConnectorOAuth(id),
   saveCredentials: (fields: Record<string, string>) => saveConnectorCredentials(id, fields),
   remove: () => removeConnector(id),
 });
@@ -269,39 +259,6 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
           },
         ],
       };
-    case "s3":
-      return {
-        ...generic(id, "files", msg("connectors.s3.name")),
-        blurb: msg("connectors.s3.blurb"),
-        Avatar: Aws.Avatar,
-        Mark: Aws.Color,
-        credentialsHelp: msg("connectors.s3.credentials_help"),
-        fields: [
-          {
-            key: "access_key_id",
-            label: msg("connectors.field.access_key_id"),
-            placeholder: msg("connectors.field.access_key_id_placeholder"),
-            required: true,
-          },
-          {
-            key: "secret_access_key",
-            label: msg("connectors.field.secret_access_key"),
-            secret: true,
-            required: true,
-          },
-          {
-            key: "region",
-            label: msg("connectors.field.region"),
-            placeholder: msg("connectors.field.region_placeholder"),
-          },
-          {
-            key: "endpoint_url",
-            label: msg("connectors.field.endpoint_url"),
-            placeholder: msg("connectors.field.endpoint_url_placeholder"),
-          },
-          { key: "bucket", label: msg("connectors.field.bucket") },
-        ],
-      };
     case "gcs":
       return {
         ...generic(id, "files", msg("connectors.gcs.name")),
@@ -310,36 +267,6 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
         Mark: GoogleCloud.Color,
         credentialsHelp: msg("connectors.gcs.credentials_help"),
         fields: [serviceAccountField(), { key: "bucket", label: msg("connectors.field.bucket") }],
-      };
-    case "azure_blob":
-      return {
-        ...generic(id, "files", msg("connectors.azure_blob.name")),
-        blurb: msg("connectors.azure_blob.blurb"),
-        Avatar: Azure.Avatar,
-        Mark: Azure.Color,
-        oauthButton: msg("connectors.azure_blob.oauth_button"),
-        oauthFields: [
-          {
-            key: "account",
-            label: msg("connectors.field.storage_account"),
-            placeholder: msg("connectors.field.storage_account_placeholder"),
-            required: true,
-          },
-          { key: "container", label: msg("connectors.field.container") },
-        ],
-        oauthHelp: msg("connectors.azure_blob.oauth_help"),
-        credentialsHelp: msg("connectors.azure_blob.credentials_help"),
-        fields: [
-          {
-            key: "connection",
-            label: msg("connectors.field.connection"),
-            placeholder: msg("connectors.field.connection_placeholder"),
-            secret: true,
-            multiline: true,
-            required: true,
-          },
-          { key: "container", label: msg("connectors.field.container") },
-        ],
       };
     case "kaggle":
       return {
@@ -364,16 +291,6 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
         oauthButton: msg("connectors.google_drive.oauth_button"),
         credentialsHelp: msg("connectors.google_drive.credentials_help"),
         fields: [serviceAccountField()],
-      };
-    case "onedrive":
-      return {
-        ...generic(id, "files", msg("connectors.onedrive.name")),
-        blurb: msg("connectors.onedrive.blurb"),
-        Avatar: OneDrive.Avatar,
-        Mark: OneDrive.Mark,
-        oauthButton: msg("connectors.onedrive.oauth_button"),
-        credentialsHelp: "",
-        fields: [],
       };
     case "notion":
       return {

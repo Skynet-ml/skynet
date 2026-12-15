@@ -2,8 +2,8 @@
 
 Every provider registered in :mod:`core.connectors.registry` exposes the same
 few functions; this module holds the value types they exchange and the
-file-oriented helpers the object-store style providers (GitHub, S3, GCS,
-Azure Blob) build on.
+file-oriented helpers the object-store style providers (GitHub, GCS) build
+on.
 """
 
 from __future__ import annotations
