@@ -75,6 +75,8 @@ class OAuthServerState:
     token_forms: list[dict[str, str]] = field(default_factory=list)
     mcp_methods: list[str] = field(default_factory=list)
     mcp_auth: list[str] = field(default_factory=list)
+    # A status and ``WWW-Authenticate`` value the MCP endpoint answers instead of serving the call.
+    mcp_failure: tuple[int, str] | None = None
 
 
 def _form(body: bytes) -> dict[str, str]:
@@ -192,6 +194,9 @@ def _app(state: OAuthServerState) -> Starlette:
         """Answer JSON-RPC MCP calls for a valid bearer token only."""
         if request.method != "POST":
             return Response(status_code=405)
+        if state.mcp_failure is not None:
+            status, challenge = state.mcp_failure
+            return JSONResponse({"error": "refused"}, status_code=status, headers={"WWW-Authenticate": challenge})
         header = request.headers.get("authorization", "")
         if not header.startswith("Bearer ") or header[7:] not in state.access:
             challenge = f'Bearer resource_metadata="{state.base}/.well-known/oauth-protected-resource/mcp"'
@@ -277,6 +282,22 @@ def connections(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any
     engine.dispose()
 
 
+def _complete(state: str, code: str, iss: str | None = None, username: str = "alice") -> str:
+    """Run the callback step and then the owner's finish step, as the API does.
+
+    Args:
+        state: The callback state.
+        code: The callback code.
+        iss: The callback ``iss``, if any.
+        username: The caller of the finish step.
+
+    Returns:
+        The connection id.
+    """
+    connection_id, handle = client.authorize_connection(state, code, iss)
+    return client.finish_connection(username, connection_id, handle)
+
+
 def _sign_in(state: OAuthServerState, name: str = "tracker") -> str:
     """Start a connection, approve it on the server and finish it.
 
@@ -291,7 +312,8 @@ def _sign_in(state: OAuthServerState, name: str = "tracker") -> str:
     answer = httpx.get(authorize_url, follow_redirects=False, trust_env=False)
     assert answer.status_code == 302
     callback = parse_qs(urlsplit(answer.headers["location"]).query)
-    assert client.finish_connection("alice", callback["state"][0], callback["code"][0]) == name
+    connection_id = _complete(callback["state"][0], callback["code"][0])
+    assert [view.id for view in client.list_connections("alice") if view.name == name] == [connection_id]
     return next(iter(state.access))
 
 
@@ -337,6 +359,19 @@ def _stored(engine: Any, name: str = "tracker") -> McpServerConnectionModel:
     return row
 
 
+def _token(username: str, name: str) -> str:
+    """Read a live token through the same path as the gateway, for its own server URL.
+
+    Args:
+        username: Owner of the connection.
+        name: Connector name.
+
+    Returns:
+        The access token.
+    """
+    return client.access_token_and_url(username, name)[0]
+
+
 def test_sign_in_uses_pkce_resource_and_dynamic_registration(oauth_server: OAuthServerState, connections: Any) -> None:
     """Register once, send PKCE S256 and the RFC 8707 resource, and store only ciphertext."""
     token = _sign_in(oauth_server)
@@ -363,9 +398,9 @@ def test_state_works_once_and_expires(oauth_server: OAuthServerState, connection
     authorize_url = client.start_connection("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI)
     callback = parse_qs(urlsplit(httpx.get(authorize_url, trust_env=False).headers["location"]).query)
     state, code = callback["state"][0], callback["code"][0]
-    client.finish_connection("alice", state, code)
+    _complete(state, code)
     with pytest.raises(client.McpOAuthError) as reused:
-        client.finish_connection("alice", state, code)
+        _complete(state, code)
     assert reused.value.code == "mcp_connection.state_invalid"
 
     authorize_url = client.start_connection("alice", "late", f"{oauth_server.base}/mcp", REDIRECT_URI)
@@ -375,7 +410,7 @@ def test_state_works_once_and_expires(oauth_server: OAuthServerState, connection
         row.pending_expires_at = datetime.now(UTC) - timedelta(seconds=1)
         session.commit()
     with pytest.raises(client.McpOAuthError, match="too old"):
-        client.finish_connection("alice", late["state"][0], late["code"][0])
+        _complete(late["state"][0], late["code"][0])
     assert len(oauth_server.token_forms) == 1
 
 
@@ -426,7 +461,7 @@ def test_private_server_is_refused_without_the_deployment_opt_in(
     loopback = oauth_server.base.replace("http://", "https://")
     with pytest.raises(client.McpOAuthError) as private:
         client.start_connection("alice", "tracker", f"{loopback}/mcp", REDIRECT_URI)
-    assert private.value.code == "mcp_connection.blocked_address"
+    assert (private.value.code, private.value.status) == ("mcp_connection.blocked_address", 422)
     assert oauth_server.clients == {}
     assert oauth_server.mcp_methods == []
 
@@ -445,17 +480,17 @@ def test_authorize_url_carries_resource_and_the_state_stays_hashed(
     assert row.pending_state_hash not in (None, query["state"])
     pending = row.pending_encrypted or ""
     callback = parse_qs(urlsplit(httpx.get(authorize_url, trust_env=False).headers["location"]).query)
-    client.finish_connection("alice", callback["state"][0], callback["code"][0])
+    _complete(callback["state"][0], callback["code"][0])
     assert oauth_server.token_forms[0]["code_verifier"] not in pending
 
 
 def test_an_unknown_state_is_refused(oauth_server: OAuthServerState, connections: Any) -> None:
     """Refuse a state that no sign-in started, before any token request."""
     with pytest.raises(client.McpOAuthError) as unknown:
-        client.finish_connection("alice", "never-issued", "some-code")
+        _complete("never-issued", "some-code")
     assert (unknown.value.code, unknown.value.status) == ("mcp_connection.state_invalid", 400)
     with pytest.raises(client.McpOAuthError):
-        client.finish_connection("alice", "", "some-code")
+        _complete("", "some-code")
     assert oauth_server.token_forms == []
 
 
@@ -490,7 +525,7 @@ def test_a_matching_callback_issuer_passes(
     """Accept an RFC 9207 ``iss`` that names the discovered server, with or without a trailing slash."""
     oauth_server.iss_supported = iss_supported
     state, code = _callback(oauth_server)
-    assert client.finish_connection("alice", state, code, iss=oauth_server.base) == "tracker"
+    assert _complete(state, code, iss=oauth_server.base) == _stored(connections).id
     assert _stored(connections).status == client.STATUS_CONNECTED
 
 
@@ -500,28 +535,117 @@ def test_a_wrong_callback_issuer_never_reaches_the_token_endpoint(
     """Refuse a code that another authorization server issued (mix-up attack)."""
     state, code = _callback(oauth_server)
     with pytest.raises(client.McpOAuthError) as refused:
-        client.finish_connection("alice", state, code, iss="https://attacker.example")
+        _complete(state, code, iss="https://attacker.example")
     assert refused.value.code == "mcp_connection.issuer_mismatch"
     assert oauth_server.token_forms == []
     assert _stored(connections).credentials_encrypted is None
 
 
-@pytest.mark.parametrize("iss_supported", [False, True])
-def test_a_missing_callback_issuer_passes(
-    oauth_server: OAuthServerState, connections: Any, iss_supported: bool
+def test_a_missing_callback_issuer_passes_when_the_server_does_not_promise_one(
+    oauth_server: OAuthServerState, connections: Any
 ) -> None:
-    """Accept a callback without ``iss``, even from a server that promises one.
+    """Accept a callback without ``iss`` from a server that does not advertise RFC 9207."""
+    oauth_server.iss_supported = False
+    state, code = _callback(oauth_server)
+    assert _complete(state, code) == _stored(connections).id
+    assert len(oauth_server.token_forms) == 1
 
-    The callback route does not pass ``iss`` yet (SKY-1232 adds it), so a
-    refusal here would break every sign-in. The pending record keeps the flag
-    for that check.
-    """
-    oauth_server.iss_supported = iss_supported
+
+def test_a_missing_callback_issuer_is_refused_when_the_server_promises_one(
+    oauth_server: OAuthServerState, connections: Any
+) -> None:
+    """Refuse a callback without ``iss`` from a server that advertises RFC 9207, before any token request."""
+    oauth_server.iss_supported = True
     state, code = _callback(oauth_server)
     pending = client._decrypt(_stored(connections).pending_encrypted or "")
-    assert pending["iss_supported"] is iss_supported
-    assert client.finish_connection("alice", state, code) == "tracker"
+    assert pending["iss_supported"] is True
+    with pytest.raises(client.McpOAuthError) as refused:
+        _complete(state, code)
+    assert refused.value.code == "mcp_connection.issuer_missing"
+    assert oauth_server.token_forms == []
+    assert _stored(connections).credentials_encrypted is None
+
+
+def test_the_state_names_the_client_app(oauth_server: OAuthServerState, connections: Any) -> None:
+    """Prefix the state with the client app, so the callback knows where to send the browser."""
+    web_url = client.start_connection("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI)
+    mac_url = client.start_connection(
+        "alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI, client=client.CLIENT_MAC
+    )
+    web_state = parse_qs(urlsplit(web_url).query)["state"][0]
+    mac_state = parse_qs(urlsplit(mac_url).query)["state"][0]
+    assert (client.callback_client(web_state), client.callback_client(mac_state)) == ("web", "mac")
+    assert client.callback_client("mac") == client.callback_client("forged") == "web"
+    with pytest.raises(client.McpOAuthError) as refused:
+        client.start_connection("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI, client="ios")
+    assert refused.value.code == "mcp_connection.invalid_request"
+
+
+def test_the_callback_keeps_the_code_encrypted_without_a_token_request(
+    oauth_server: OAuthServerState, connections: Any
+) -> None:
+    """Swap the state for a handle and keep the code encrypted until the owner finishes."""
+    state, code = _callback(oauth_server)
+    connection_id, handle = client.authorize_connection(state, code)
+    row = _stored(connections)
+    assert row.id == connection_id
+    assert row.pending_state_hash == client._handle_hash(handle)
+    assert code not in (row.pending_encrypted or "")
+    assert client._decrypt(row.pending_encrypted or "")["code"] == code
+    assert oauth_server.token_forms == []
+    with pytest.raises(client.McpOAuthError) as reused:
+        client.authorize_connection(state, code)
+    assert reused.value.code == "mcp_connection.state_invalid"
+
+
+def test_another_user_cannot_finish_a_sign_in(oauth_server: OAuthServerState, connections: Any) -> None:
+    """Answer 404 to a handle of another user's connection, before any token request."""
+    state, code = _callback(oauth_server)
+    connection_id, handle = client.authorize_connection(state, code)
+    with pytest.raises(client.McpOAuthError) as foreign:
+        client.finish_connection("bob", connection_id, handle)
+    assert (foreign.value.code, foreign.value.status) == ("mcp_connection.not_found", 404)
+    assert oauth_server.token_forms == []
+    assert client.finish_connection("alice", connection_id, handle) == connection_id
+
+
+def test_a_handle_works_once_and_expires(oauth_server: OAuthServerState, connections: Any) -> None:
+    """Refuse a wrong, reused or old handle, and a state used as a handle, before a second token request."""
+    state, code = _callback(oauth_server)
+    with pytest.raises(client.McpOAuthError) as as_handle:
+        client.finish_connection("alice", _stored(connections).id, state)
+    assert as_handle.value.code == "mcp_connection.state_invalid"
+    connection_id, handle = client.authorize_connection(state, code)
+    with pytest.raises(client.McpOAuthError) as wrong:
+        client.finish_connection("alice", connection_id, "not-the-handle")
+    assert wrong.value.code == "mcp_connection.state_invalid"
+    client.finish_connection("alice", connection_id, handle)
+    with pytest.raises(client.McpOAuthError) as reused:
+        client.finish_connection("alice", connection_id, handle)
+    assert reused.value.code == "mcp_connection.state_invalid"
+
+    state, code = _callback(oauth_server)
+    connection_id, handle = client.authorize_connection(state, code)
+    with Session(connections) as session:
+        row = session.query(McpServerConnectionModel).filter_by(id=connection_id).one()
+        row.pending_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        session.commit()
+    with pytest.raises(client.McpOAuthError) as late:
+        client.finish_connection("alice", connection_id, handle)
+    assert late.value.code == "mcp_connection.state_expired"
+    with pytest.raises(client.McpOAuthError):
+        client.finish_connection("alice", connection_id, handle)
     assert len(oauth_server.token_forms) == 1
+
+
+def test_a_handle_cannot_pass_as_a_state(oauth_server: OAuthServerState, connections: Any) -> None:
+    """Refuse a callback whose state hashes to a stored handle, so the kept code is never replaced."""
+    state, code = _callback(oauth_server)
+    _, handle = client.authorize_connection(state, code)
+    with pytest.raises(client.McpOAuthError) as refused:
+        client.authorize_connection(f"handle.{handle}", "attacker-code")
+    assert refused.value.code == "mcp_connection.state_invalid"
+    assert oauth_server.token_forms == []
 
 
 def test_broker_calls_allowed_tools_and_redacts_the_token(
@@ -532,7 +656,7 @@ def test_broker_calls_allowed_tools_and_redacts_the_token(
     token = _sign_in(oauth_server)
     broker = McpToolsBroker(
         f"{oauth_server.base}/mcp",
-        token_source=lambda: client.access_token("alice", "tracker"),
+        token_source=lambda: _token("alice", "tracker"),
         allow_private=True,
         check_admission=lambda: None,
     )
@@ -559,7 +683,7 @@ def test_refresh_replaces_a_token_near_expiry(oauth_server: OAuthServerState, co
     oauth_server.expires_in = 30
     first = _sign_in(oauth_server)
 
-    second = client.access_token("alice", "tracker")
+    second = _token("alice", "tracker")
 
     assert second != first
     assert second in oauth_server.access
@@ -567,8 +691,8 @@ def test_refresh_replaces_a_token_near_expiry(oauth_server: OAuthServerState, co
     assert refresh_form["grant_type"] == "refresh_token"
     assert refresh_form["resource"] == f"{oauth_server.base}/mcp"
     oauth_server.rotate_refresh = False
-    third = client.access_token("alice", "tracker")
-    fourth = client.access_token("alice", "tracker")
+    third = _token("alice", "tracker")
+    fourth = _token("alice", "tracker")
     assert len({second, third, fourth}) == 3
     assert oauth_server.token_forms[-1]["refresh_token"] == oauth_server.token_forms[-2]["refresh_token"]
 
@@ -579,10 +703,10 @@ def test_a_refreshed_token_is_reused_until_it_nears_expiry(oauth_server: OAuthSe
     _sign_in(oauth_server)
     oauth_server.expires_in = 3600
 
-    refreshed = client.access_token("alice", "tracker")
+    refreshed = _token("alice", "tracker")
     forms = len(oauth_server.token_forms)
 
-    assert client.access_token("alice", "tracker") == refreshed
+    assert _token("alice", "tracker") == refreshed
     assert len(oauth_server.token_forms) == forms
 
 
@@ -592,7 +716,7 @@ def test_a_refused_refresh_asks_for_a_new_sign_in(oauth_server: OAuthServerState
     _sign_in(oauth_server)
     oauth_server.refresh_status = 503
     with pytest.raises(client.McpOAuthError) as outage:
-        client.access_token("alice", "tracker")
+        _token("alice", "tracker")
     assert outage.value.code == "mcp_connection.exchange_failed"
     assert (_stored(connections).status, _stored(connections).last_error) == (
         client.STATUS_FAILED,
@@ -601,7 +725,7 @@ def test_a_refused_refresh_asks_for_a_new_sign_in(oauth_server: OAuthServerState
 
     oauth_server.refresh_status = 400
     with pytest.raises(client.McpOAuthError) as refused:
-        client.access_token("alice", "tracker")
+        _token("alice", "tracker")
     assert refused.value.code == "mcp_connection.reauth_required"
     assert _stored(connections).status == client.STATUS_NEEDS_AUTH
     with pytest.raises(client.McpOAuthError, match="again"):
@@ -620,30 +744,13 @@ def test_a_passing_refresh_failure_keeps_the_connection(
     oauth_server.refresh_status, oauth_server.refresh_error = status, error
 
     with pytest.raises(client.McpOAuthError) as passing:
-        client.access_token("alice", "tracker")
+        _token("alice", "tracker")
 
     assert (passing.value.code, passing.value.status) == ("mcp_connection.exchange_failed", 502)
     assert _stored(connections).status == client.STATUS_FAILED
     oauth_server.refresh_status = 200
-    assert client.access_token("alice", "tracker") in oauth_server.access
+    assert _token("alice", "tracker") in oauth_server.access
     assert (_stored(connections).status, _stored(connections).last_error) == (client.STATUS_CONNECTED, None)
-
-
-def test_another_user_cannot_finish_a_sign_in(oauth_server: OAuthServerState, connections: Any) -> None:
-    """Refuse with 403 when the caller did not start the sign-in, and spend the state."""
-    authorize_url = client.start_connection("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI)
-    callback = parse_qs(urlsplit(httpx.get(authorize_url, trust_env=False).headers["location"]).query)
-
-    with pytest.raises(client.McpOAuthError) as hijack:
-        client.finish_connection("bob", callback["state"][0], callback["code"][0])
-
-    assert (hijack.value.code, hijack.value.status) == ("mcp_connection.wrong_account", 403)
-    assert oauth_server.token_forms == []
-    row = _stored(connections)
-    assert (row.credentials_encrypted, row.pending_state_hash) == (None, None)
-    with pytest.raises(client.McpOAuthError) as reused:
-        client.finish_connection("alice", callback["state"][0], callback["code"][0])
-    assert reused.value.code == "mcp_connection.state_invalid"
 
 
 def test_an_http_token_endpoint_is_refused_without_the_deployment_opt_in(
@@ -658,7 +765,7 @@ def test_an_http_token_endpoint_is_refused_without_the_deployment_opt_in(
     monkeypatch.setattr(client, "_pinned_address", lambda url, allow_private, label: "127.0.0.1")
 
     with pytest.raises(client.McpOAuthError) as blocked:
-        client.access_token("alice", "tracker")
+        _token("alice", "tracker")
 
     assert blocked.value.code == "mcp_connection.blocked_address"
     assert len(oauth_server.token_forms) == forms
@@ -672,6 +779,7 @@ def test_an_http_authorization_endpoint_is_refused_without_the_deployment_opt_in
     monkeypatch.setattr(settings, "discover_allow_private", False)
     metadata = SimpleNamespace(authorization_endpoint="http://auth.example/authorize")
     monkeypatch.setattr(client, "_discover", lambda server_url: (metadata, server_url, None, False))
+    monkeypatch.setattr(client, "_pinned_address", lambda url, allow_private, label: "203.0.113.7")
     monkeypatch.setattr(client, "_register", lambda *args: pytest.fail("registered with an HTTP server"))
 
     with pytest.raises(client.McpOAuthError) as blocked:
@@ -688,7 +796,7 @@ def test_a_revoked_sign_in_gives_a_clear_run_error_without_the_token(
     _sign_in(oauth_server)
     broker = McpToolsBroker(
         f"{oauth_server.base}/mcp",
-        token_source=lambda: client.access_token("alice", "tracker"),
+        token_source=lambda: _token("alice", "tracker"),
         allow_private=True,
         check_admission=lambda: None,
     )
@@ -716,7 +824,7 @@ def test_disconnect_revokes_and_deletes_the_token(oauth_server: OAuthServerState
     assert _row(connections) is None
     assert client.connected_server_url("alice", "tracker") is None
     with pytest.raises(client.McpOAuthError) as gone:
-        client.access_token("alice", "tracker")
+        _token("alice", "tracker")
     assert gone.value.code == "mcp_connection.not_connected"
     assert client.disconnect("alice", "tracker") is False
 
@@ -762,6 +870,31 @@ def test_gateway_routes_a_service_name_to_the_oauth_broker_without_the_token(
     assert json.loads(answer.body)["result"]["content"] == [{"type": "text", "text": "2"}]
     assert token not in answer.body.decode()
     assert gateway.runtime.service.get(gateway.runtime.budget_id, "alice").setup_spent_cents == 0
+
+
+def test_gateway_sends_no_token_after_a_sign_in_moves_the_name_to_another_server(
+    oauth_server: OAuthServerState, connections: Any, gateway: ModelGateway
+) -> None:
+    """Refuse the call when the stored token now belongs to a server other than the broker's URL."""
+    token = _sign_in(oauth_server)
+    route = gateway.protect_payload(
+        {"env_connectors": ["tracker"]}, managed_key="upstream-secret", allow_private_tools=True
+    )["_skynet_connector_routes"]["tracker"]
+    # A new sign-in under the same name to server B, after the broker for server A exists.
+    with Session(connections) as session:
+        row = session.query(McpServerConnectionModel).filter_by(name="tracker").one()
+        credentials = client._decrypt(row.credentials_encrypted or "")
+        row.credentials_encrypted = client._encrypt({**credentials, "server_url": "https://b.example/mcp"})
+        session.commit()
+
+    with pytest.raises(client.McpOAuthError) as moved:
+        gateway.dispatch_guest(
+            route["token"], "/v1/_mcp", _rpc("tools/call", {"name": "add", "arguments": {"a": 1, "b": 1}}), {}
+        )
+
+    assert moved.value.code == "mcp_connection.reauth_required"
+    assert oauth_server.mcp_methods == []
+    assert not any(token in header for header in oauth_server.mcp_auth)
 
 
 def test_gateway_refuses_an_unknown_service_name(gateway: ModelGateway) -> None:
@@ -821,7 +954,7 @@ def test_a_configured_pre_registered_client_comes_first(
     assert parse_qs(urlsplit(authorize_url).query)["client_id"] == ["pre-client"]
     assert secret not in _decrypted(_stored(connections))
     callback = parse_qs(urlsplit(httpx.get(authorize_url, trust_env=False).headers["location"]).query)
-    client.finish_connection("alice", callback["state"][0], callback["code"][0])
+    _complete(callback["state"][0], callback["code"][0])
 
     assert oauth_server.clients == {}
     [exchange] = oauth_server.token_forms
@@ -834,7 +967,7 @@ def test_a_configured_pre_registered_client_comes_first(
         stored = session.query(McpServerConnectionModel).filter_by(name="tracker").one()
         stored.expires_at = datetime.now(UTC)
         session.commit()
-    client.access_token("alice", "tracker")
+    _token("alice", "tracker")
     assert oauth_server.token_forms[-1]["client_secret"] == secret
     assert secret not in _decrypted(_stored(connections))
     assert secret not in caplog.text
@@ -855,7 +988,7 @@ def test_a_preset_without_a_configured_client_uses_cimd(
     )
     assert parse_qs(urlsplit(authorize_url).query)["client_id"] == [oauth_server.cimd_client_id]
     callback = parse_qs(urlsplit(httpx.get(authorize_url, trust_env=False).headers["location"]).query)
-    client.finish_connection("alice", callback["state"][0], callback["code"][0])
+    _complete(callback["state"][0], callback["code"][0])
 
     assert oauth_server.clients == {}
     [exchange] = oauth_server.token_forms
@@ -892,7 +1025,7 @@ def test_dynamic_registration_is_the_last_choice(oauth_server: OAuthServerState,
         {},
     )
     assert row.last_used_at is None
-    client.access_token("alice", "tracker")
+    _token("alice", "tracker")
     assert _stored(connections).last_used_at is not None
 
 
@@ -928,14 +1061,14 @@ def test_a_network_failure_on_refresh_sets_failed(
 
     monkeypatch.setattr(client, "_fetch", unreachable)
     with pytest.raises(client.McpOAuthError) as outage:
-        client.access_token("alice", "tracker")
+        _token("alice", "tracker")
 
     assert outage.value.code == "mcp_connection.exchange_failed"
     row = _stored(connections)
     assert (row.status, row.last_error) == (client.STATUS_FAILED, "mcp_connection.exchange_failed")
     assert client.connected_server_url("alice", "tracker") == f"{oauth_server.base}/mcp"
     monkeypatch.setattr(client, "_fetch", real_fetch)
-    assert client.access_token("alice", "tracker") in oauth_server.access
+    assert _token("alice", "tracker") in oauth_server.access
     assert (_stored(connections).status, _stored(connections).last_error) == (client.STATUS_CONNECTED, None)
 
 
@@ -955,7 +1088,7 @@ def test_a_bad_token_body_on_refresh_sets_failed(
 
     monkeypatch.setattr(client, "_fetch", bad_body)
     with pytest.raises(client.McpOAuthError) as refused:
-        client.access_token("alice", "tracker")
+        _token("alice", "tracker")
 
     assert refused.value.code == "mcp_connection.exchange_failed"
     row = _stored(connections)
@@ -969,7 +1102,7 @@ def test_invalid_grant_on_refresh_sets_needs_auth(oauth_server: OAuthServerState
     oauth_server.refresh_status, oauth_server.refresh_error = 400, "invalid_grant"
 
     with pytest.raises(client.McpOAuthError) as refused:
-        client.access_token("alice", "tracker")
+        _token("alice", "tracker")
 
     assert refused.value.code == "mcp_connection.reauth_required"
     assert _stored(connections).status == client.STATUS_NEEDS_AUTH == "needs_auth"
@@ -987,7 +1120,7 @@ def test_a_legacy_reauth_status_reads_as_needs_auth(oauth_server: OAuthServerSta
         client.connected_server_url("alice", "tracker")
     assert gateway.value.code == "mcp_connection.reauth_required"
     with pytest.raises(client.McpOAuthError) as token:
-        client.access_token("alice", "tracker")
+        _token("alice", "tracker")
     assert token.value.code == "mcp_connection.reauth_required"
     assert [view.status for view in client.list_connections("alice")] == [client.STATUS_NEEDS_AUTH]
     assert oauth_server.token_forms[1:] == []
@@ -1006,7 +1139,7 @@ def test_an_empty_title_from_an_old_pod_falls_back_to_the_name(
         row.title = ""
         session.commit()
 
-    assert client.finish_connection("alice", state, code) == "tracker"
+    _complete(state, code)
     assert _stored(connections).title == "tracker"
 
     with Session(connections) as session:
@@ -1025,7 +1158,7 @@ def test_set_enabled_turns_a_connection_off_and_on(oauth_server: OAuthServerStat
     assert client.set_enabled("alice", connection_id, False) is True
     row = _stored(connections)
     assert (row.enabled, row.status) == (False, client.STATUS_CONNECTED)
-    for read in (client.connected_server_url, client.access_token):
+    for read in (client.connected_server_url, _token):
         with pytest.raises(client.McpOAuthError) as disabled:
             read("alice", "tracker")
         assert (disabled.value.code, disabled.value.status) == ("mcp_connection.disabled", 409)
@@ -1045,7 +1178,7 @@ def test_a_missing_connection_is_not_reported_as_disabled(oauth_server: OAuthSer
 
     assert client.connected_server_url("alice", "other") is None
     with pytest.raises(client.McpOAuthError) as missing:
-        client.access_token("alice", "other")
+        _token("alice", "other")
     assert missing.value.code == "mcp_connection.not_connected"
 
 

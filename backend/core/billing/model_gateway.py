@@ -1349,7 +1349,7 @@ class ModelGateway:
                 token = secrets.token_urlsafe(32)
                 self._connectors[token] = McpToolsBroker(
                     url,
-                    token_source=lambda name=name: access_token(self.runtime.username, name),
+                    token_source=lambda name=name, url=url: access_token(self.runtime.username, name, url),
                     allow_private=allow_private,
                     check_admission=self.runtime.check_admission,
                     authorize_tool=authorize_tool,
