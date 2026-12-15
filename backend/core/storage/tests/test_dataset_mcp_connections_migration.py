@@ -1,0 +1,143 @@
+"""Run the SKY-1240 dataset MCP connection migration on SQLite.
+
+The test builds today's tables, drops the new ``kind`` column to get the
+schema before the revision, then runs upgrade, downgrade and upgrade.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy import Connection, create_engine, inspect, text
+
+from ...connectors import dataset_mcp
+from ...connectors.transport import label
+from ..models import Base
+
+_VERSIONS = Path(__file__).resolve().parents[3] / "alembic" / "versions"
+
+
+def _load() -> ModuleType:
+    """Load the migration module from its file.
+
+    Returns:
+        The migration module.
+    """
+    path = _VERSIONS / "c5d1a7e93b42_dataset_mcp_connections.py"
+    spec = importlib.util.spec_from_file_location("sky1240_dataset_mcp_connections", path)
+    assert spec
+    assert spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+migration = _load()
+
+
+def _run(connection: Connection, step: str) -> None:
+    """Run the migration's ``upgrade`` or ``downgrade`` on ``connection``.
+
+    Args:
+        connection: The test database connection.
+        step: ``upgrade`` or ``downgrade``.
+    """
+    with Operations.context(MigrationContext.configure(connection)):
+        getattr(migration, step)()
+
+
+def _rows(connection: Connection) -> dict[tuple[str, str], dict[str, Any]]:
+    """Read every connection row by owner and name.
+
+    Args:
+        connection: The test database connection.
+
+    Returns:
+        The rows' kind, preset, server URL, status, enabled flag and approvals.
+    """
+    rows = connection.execute(text("SELECT * FROM mcp_server_connections")).mappings()
+    keep = ("kind", "preset", "server_url", "status", "enabled", "tool_approvals")
+    return {(row["username"], row["name"]): {key: row[key] for key in keep if key in row} for row in rows}
+
+
+def test_the_copied_providers_match_the_code() -> None:
+    """Keep the migration's provider titles and tool names equal to the code's."""
+    assert {provider: label(provider) for provider in dataset_mcp.PROVIDERS} == migration._TITLES
+    assert set(migration._TOOLS) == dataset_mcp.TOOL_NAMES
+
+
+def test_upgrade_downgrade_upgrade(tmp_path: Path) -> None:
+    """Add one dataset row for each linked provider, merge a shared preset, skip a clash, and undo it all."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'app.db'}")
+    Base.metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE mcp_server_connections DROP COLUMN kind"))
+        for index, (username, provider) in enumerate(
+            [("alice", "kaggle"), ("alice", "notion"), ("alice", "postgres"), ("bob", "kaggle"), ("bob", "unknown")]
+        ):
+            connection.execute(
+                text(
+                    "INSERT INTO user_connectors (id, username, provider, auth_method, secret_ciphertext, "
+                    "created_at, updated_at) VALUES (:id, :username, :provider, 'token', 'x', "
+                    "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                ),
+                {"id": f"v{index}", "username": username, "provider": provider},
+            )
+        for row_id, name, preset in [("c1", "notion", "notion"), ("c2", "postgres", None)]:
+            connection.execute(
+                text(
+                    "INSERT INTO mcp_server_connections (id, username, name, title, preset, server_url, status, "
+                    "enabled, tool_approvals, client_registration, created_at, updated_at) VALUES (:id, 'alice', "
+                    ":name, :name, :preset, 'https://x.example/mcp', 'connected', 1, '{\"search\": \"auto\"}', "
+                    "'dcr', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                ),
+                {"id": row_id, "name": name, "preset": preset},
+            )
+
+    with engine.begin() as connection:
+        _run(connection, "upgrade")
+        upgraded = _rows(connection)
+    with engine.begin() as connection:
+        _run(connection, "downgrade")
+        downgraded = _rows(connection)
+        columns = {column["name"] for column in inspect(connection).get_columns("mcp_server_connections")}
+    with engine.begin() as connection:
+        _run(connection, "upgrade")
+        again = _rows(connection)
+
+    approvals = dict.fromkeys(sorted(dataset_mcp.TOOL_NAMES), "auto")
+    assert set(upgraded) == {("alice", "kaggle"), ("alice", "notion"), ("alice", "postgres"), ("bob", "kaggle")}
+    kaggle = upgraded[("alice", "kaggle")]
+    assert (kaggle["kind"], kaggle["preset"], kaggle["server_url"], kaggle["status"], kaggle["enabled"]) == (
+        "dataset",
+        "kaggle",
+        "",
+        "connected",
+        1,
+    )
+    assert _json(kaggle["tool_approvals"]) == approvals
+    assert upgraded[("alice", "notion")]["kind"] == "remote"
+    assert _json(upgraded[("alice", "notion")]["tool_approvals"]) == {"search": "auto", **approvals}
+    assert _json(upgraded[("alice", "postgres")]["tool_approvals"]) == {"search": "auto"}
+    assert set(downgraded) == {("alice", "notion"), ("alice", "postgres")}
+    assert _json(downgraded[("alice", "notion")]["tool_approvals"]) == {"search": "auto"}
+    assert "kind" not in columns
+    assert again == upgraded
+
+
+def _json(value: Any) -> Any:
+    """Decode a JSON column that SQLite returns as text.
+
+    Args:
+        value: The column value.
+
+    Returns:
+        The decoded value.
+    """
+    return json.loads(value) if isinstance(value, str) else value

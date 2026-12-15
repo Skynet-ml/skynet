@@ -136,6 +136,7 @@ class ConnectionView:
     client_registration: str = REGISTRATION_DCR
     last_error: str | None = None
     last_used_at: datetime | None = None
+    kind: str = "remote"
 
 
 def configure_mcp_connections(engine: Engine | None) -> None:
@@ -160,6 +161,18 @@ def _db() -> Engine:
     if _engine is None:
         raise RuntimeError("MCP server connections are not configured in this process.")
     return _engine
+
+
+def connections_engine() -> Engine:
+    """Return the bound engine, which also holds the dataset connector credentials.
+
+    Returns:
+        The engine from :func:`configure_mcp_connections`.
+
+    Raises:
+        RuntimeError: When the process did not bind one.
+    """
+    return _db()
 
 
 # The catalog is keyed by host since SKY-381, and NAME_PATTERN refuses dots, so
@@ -1199,6 +1212,7 @@ def _view(row: McpServerConnectionModel) -> ConnectionView:
         client_registration=row.client_registration,
         last_error=row.last_error,
         last_used_at=row.last_used_at,
+        kind=row.kind,
     )
 
 

@@ -55,3 +55,9 @@ PRESETS: dict[str, McpServerPreset] = {
         _preset("huggingface", "Hugging Face", "https://huggingface.co/mcp"),
     )
 }
+
+# These presets share their name with a dataset connector provider. One
+# connection per provider serves both the remote tools and the dataset tools
+# (SKY-1240 decision D1), so a connection from one of them also gets the
+# dataset tools when the user linked that provider.
+DATASET_PRESETS: frozenset[str] = frozenset({"notion", "huggingface"})

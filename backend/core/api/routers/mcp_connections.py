@@ -38,6 +38,7 @@ from ...billing.mcp_oauth_client import (
     access_token_and_url,
     authorize_connection,
     callback_client,
+    connections_engine,
     disconnect,
     finish_connection,
     get_connection,
@@ -50,6 +51,7 @@ from ...billing.mcp_oauth_client import (
 )
 from ...billing.mcp_server_presets import PRESETS
 from ...config import settings
+from ...connectors.dataset_mcp import KIND_DATASET, DatasetToolsBroker, dataset_provider, is_linked, tool_definitions
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..desktop_auth import resolve_desktop_session_principal
 from ..errors import DomainError
@@ -199,6 +201,28 @@ def _response(view: ConnectionView) -> McpConnectionResponse:
         enabled=view.enabled,
         last_error=view.last_error,
         tool_approvals=view.tool_approvals,
+    )
+
+
+def _tool_list(view: ConnectionView, tools: list[dict]) -> McpToolListResponse:
+    """Describe a connection's tools with the approval mode of each.
+
+    Args:
+        view: The connection.
+        tools: The MCP tool definitions.
+
+    Returns:
+        The response.
+    """
+    return McpToolListResponse(
+        tools=[
+            McpToolResponse(
+                name=tool["name"],
+                description=tool.get("description"),
+                approval=view.tool_approvals.get(tool["name"], DEFAULT_TOOL_APPROVAL),
+            )
+            for tool in tools
+        ]
     )
 
 
@@ -530,6 +554,11 @@ def create_mcp_connections_router() -> APIRouter:
                 off; 502 when the server does not answer.
         """
         view = _owned(user, connection_id)
+        provider = dataset_provider(view.kind, view.preset)
+        if view.kind == KIND_DATASET:
+            if not view.enabled:
+                raise _http_error(McpOAuthError("mcp_connection.disabled", 409, name=view.name))
+            return _tool_list(view, tool_definitions(provider) if provider is not None else [])
         try:
             token, server_url = access_token_and_url(user.username, view.name)
         except McpOAuthError as error:
@@ -544,23 +573,23 @@ def create_mcp_connections_router() -> APIRouter:
                 token_source=lambda: token,
                 deadline_seconds=DEFAULT_TIMEOUT_SECONDS,
             )
+            engine = connections_engine()
+            if provider is not None and is_linked(engine, user.username, provider):
+                broker = DatasetToolsBroker(
+                    engine,
+                    user.username,
+                    provider,
+                    check_admission=lambda: None,
+                    remote=broker,
+                    deadline_seconds=DEFAULT_TIMEOUT_SECONDS,
+                )
             answer = broker.dispatch({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         except ValueError as error:
             if _token_refused(error):
                 mark_needs_auth(user.username, connection_id, token)
                 raise DomainError("mcp_connection.needs_auth", status=409, params={"name": view.title}) from error
             raise DomainError("mcp_connection.tools_unavailable", status=502, params={"name": view.title}) from error
-        tools = json.loads(answer.body)["result"]["tools"]
-        return McpToolListResponse(
-            tools=[
-                McpToolResponse(
-                    name=tool["name"],
-                    description=tool.get("description"),
-                    approval=view.tool_approvals.get(tool["name"], DEFAULT_TOOL_APPROVAL),
-                )
-                for tool in tools
-            ]
-        )
+        return _tool_list(view, json.loads(answer.body)["result"]["tools"])
 
     @router.delete(
         "/mcp/connections/{connection_id}",
