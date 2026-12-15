@@ -1139,6 +1139,9 @@ class BlackboxRunRequest(BaseModel):
         Raises:
             ValueError: When the request sets more parallel proposals than the CLI allows.
         """
+        # Staging can later replace the subscription proposer with the repository's ``[proposer]`` command, so this
+        # can refuse a value for a run that uses no CLI. The request cannot see the repository file, and the user can
+        # lower the value, so the cap accepts that edge case.
         cli = self.proposer.subscription_cli
         if cli is None or self.shinka is None:
             return

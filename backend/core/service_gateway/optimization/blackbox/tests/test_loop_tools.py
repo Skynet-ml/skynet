@@ -1167,7 +1167,11 @@ def test_a_subscription_proposer_runs_at_most_its_cap_of_cli_sessions(
 
 
 def test_a_session_that_waits_for_the_cli_cap_is_charged_only_its_own_spend(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A session reads the budget room only after the cap lets it in, so it pays no other session's spend."""
+    """A session reads the budget room only after the cap lets it in, so it pays no other session's spend.
+
+    Args:
+        monkeypatch: Pytest fixture for the harness readiness.
+    """
     monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
     commands = _Commands()
     guard = threading.Lock()

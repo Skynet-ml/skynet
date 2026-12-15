@@ -1,3 +1,4 @@
+import { subscriptionFromPick } from "@/shared/lib/cli-providers";
 import { storedOptimizerChoice } from "@/shared/types/unified-run";
 import { emptyRepoDraft, type WizardV2State } from "./wizard-v2";
 
@@ -79,7 +80,19 @@ export function decodeWizardSession(
   if (typeof s.step !== "string" || !steps.includes(s.step)) return null;
   if (typeof s.furthestStep !== "string" || !steps.includes(s.furthestStep)) return null;
   if (!SLICES.every((slice) => s[slice] && typeof s[slice] === "object")) return null;
-  const restored = state as WizardV2State;
+  const decoded = state as WizardV2State;
+  // A draft from before SKY-1246 can hold a CLI subscription as the task model. Only the proposer runs on a
+  // subscription now, so that task model goes back to the Settings default.
+  const restored = subscriptionFromPick(decoded.optimizer.taskModel?.name)
+    ? {
+        ...decoded,
+        optimizer: {
+          ...decoded.optimizer,
+          taskModel: null,
+          followsDefaults: { ...decoded.optimizer.followsDefaults, taskModel: true },
+        },
+      }
+    : decoded;
   const repo = (s.task as Record<string, unknown>).repo;
   if (repo && typeof repo === "object") return restored;
   // A draft from before DSPy program setups were retired has no repository.

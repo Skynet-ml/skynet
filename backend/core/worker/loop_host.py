@@ -827,8 +827,9 @@ def host_loop_job(
                 engine=engine,
                 trees=trees,
                 # With a subscription proposer, every ``ctx.run_command`` box mounts a private copy of the CLI
-                # login (SKY-1217). Besides the proposer steps, these boxes run only engine utility commands:
-                # seed patch ``git apply``, lab checks and lab removal over proposer-written files. Candidates
+                # login (SKY-1217). Besides the proposer steps, these boxes run the ``[proposer] setup`` command
+                # and its checks (the added-path removal and the seed round trip), and engine utility commands:
+                # seed patch ``git apply``, lab checks, and removal of the lab and setup output. Candidates
                 # run and get scored only in the repository scorer's boxes and the metric boxes, which never
                 # mount a login (SKY-1247). The broker turns the flag into the mount and the vendor's hosts.
                 candidates=RuntimeBoxSource(
