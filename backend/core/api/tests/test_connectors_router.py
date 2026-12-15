@@ -137,6 +137,8 @@ def test_relay_is_offered_only_on_a_linked_mac_without_oauth(vault_key: str, mon
     """
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(settings, "github_oauth_client_id", None)
+    for field in ("slug", "client_id", "client_secret"):
+        monkeypatch.setattr(settings, f"github_app_{field}", None)
     client, _ = _make_client()
 
     def relay(body: dict[str, Any]) -> dict[str, bool]:

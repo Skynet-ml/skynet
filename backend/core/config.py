@@ -507,6 +507,21 @@ class Settings(BaseSettings):
         alias="GITHUB_OAUTH_REDIRECT_URI",
         description="Absolute URL of this backend's /connectors/github/oauth/callback as registered on the GitHub app. Unset derives it from the incoming request.",
     )
+    github_app_slug: str | None = Field(
+        default=None,
+        alias="GITHUB_APP_SLUG",
+        description="URL slug of the Skynet GitHub App. With GITHUB_APP_CLIENT_ID and GITHUB_APP_CLIENT_SECRET it moves the GitHub connector from the classic OAuth app to the App's user-to-server tokens, and repository errors link to https://github.com/apps/<slug>/installations/new.",
+    )
+    github_app_client_id: str | None = Field(
+        default=None,
+        alias="GITHUB_APP_CLIENT_ID",
+        description="Client id of the Skynet GitHub App. Used only when all three GITHUB_APP_* settings are set.",
+    )
+    github_app_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="GITHUB_APP_CLIENT_SECRET",
+        description="Client secret of the Skynet GitHub App. The worker also needs it, because App user tokens expire after eight hours and the worker refreshes them.",
+    )
     gitlab_oauth_client_id: str | None = Field(
         default=None,
         alias="GITLAB_OAUTH_CLIENT_ID",

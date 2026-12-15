@@ -6,13 +6,22 @@ import base64
 import subprocess
 import tarfile
 import zipfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+from cryptography.fernet import Fernet
+from pydantic import SecretStr
+from sqlalchemy import create_engine
+from sqlalchemy.pool import StaticPool
 
 from ...api.errors import DomainError
-from .. import transport
+from ...config import settings
+from ...storage.models import Base
+from .. import github, github_repo, oauth, transport
 from ..github_repo import (
     GITHUB_HOST,
     RepoFetchError,
@@ -21,10 +30,12 @@ from ..github_repo import (
     commit_summary,
     fetch_snapshot,
     git_auth_env,
+    github_token,
     list_commits,
     patched_repo_zip,
     resolve_commit,
 )
+from ..vault import ConnectorVault
 
 _GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
 
@@ -281,3 +292,216 @@ def test_resolve_commit_reports_the_rate_limit(monkeypatch: pytest.MonkeyPatch) 
 
     assert str(anonymous.value) == "GitHub's rate limit is reached. Try again later. Connect GitHub to raise the limit."
     assert str(linked.value) == "GitHub's rate limit is reached. Try again later."
+
+
+@pytest.fixture
+def github_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Configure the Skynet GitHub App next to a classic OAuth app."""
+    monkeypatch.setattr(settings, "github_oauth_client_id", "classic-id")
+    monkeypatch.setattr(settings, "github_oauth_client_secret", SecretStr("classic-secret"))
+    monkeypatch.setattr(settings, "github_app_slug", "skynet-ml")
+    monkeypatch.setattr(settings, "github_app_client_id", "app-id")
+    monkeypatch.setattr(settings, "github_app_client_secret", SecretStr("app-secret"))
+
+
+@pytest.fixture
+def no_github_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leave the Skynet GitHub App unconfigured, with only the classic OAuth app."""
+    monkeypatch.setattr(settings, "github_oauth_client_id", "classic-id")
+    monkeypatch.setattr(settings, "github_oauth_client_secret", SecretStr("classic-secret"))
+    for name in ("github_app_slug", "github_app_client_id", "github_app_client_secret"):
+        monkeypatch.setattr(settings, name, None)
+
+
+@pytest.fixture
+def vault(monkeypatch: pytest.MonkeyPatch) -> ConnectorVault:
+    """Build a real connector vault on in-memory SQLite, used by ``github_token``.
+
+    Args:
+        monkeypatch: The test's patcher.
+
+    Returns:
+        The vault.
+    """
+    monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    store = ConnectorVault(engine)
+    monkeypatch.setattr(github_repo, "ConnectorVault", lambda _engine: store)
+    return store
+
+
+def _save(vault: ConnectorVault, access: str, refresh: str, expires_in: timedelta) -> None:
+    """Store a GitHub App user token pair for Alice.
+
+    Args:
+        vault: The vault.
+        access: Access token.
+        refresh: Refresh token.
+        expires_in: Time until the access token expires; negative for an expired one.
+    """
+    vault.save(
+        "alice",
+        "github",
+        access_token=access,
+        auth_method="oauth",
+        account_label="alice",
+        refresh_token=refresh,
+        expires_at=datetime.now(UTC) + expires_in,
+    )
+
+
+def _status(vault: ConnectorVault) -> str:
+    """Read the status of Alice's GitHub link.
+
+    Args:
+        vault: The vault.
+
+    Returns:
+        The stored status.
+    """
+    view = vault.get("alice", "github")
+    assert view is not None
+    return view.status
+
+
+@pytest.mark.usefixtures("github_app")
+def test_oauth_start_uses_the_github_app_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the three App settings set, the GitHub sign-in uses the App client id and sends no scope."""
+    monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
+
+    app = github.oauth_app()
+    query = parse_qs(urlsplit(oauth.build_authorize_url(app, "alice", "https://api.test/cb")).query)
+
+    assert (app.client_id, app.client_secret) == ("app-id", "app-secret")
+    assert query["client_id"] == ["app-id"]
+    assert "scope" not in query
+
+
+@pytest.mark.usefixtures("no_github_app")
+def test_oauth_start_keeps_the_classic_oauth_app_without_the_github_app() -> None:
+    """With the App settings unset, the classic OAuth app and its scopes still drive the sign-in."""
+    app = github.oauth_app()
+
+    assert (app.client_id, app.client_secret, app.scopes) == ("classic-id", "classic-secret", github.SCOPES)
+    assert github.app_install_url() is None
+
+
+@pytest.mark.usefixtures("github_app")
+def test_an_expired_app_token_refreshes_with_its_refresh_token(
+    monkeypatch: pytest.MonkeyPatch, vault: ConnectorVault
+) -> None:
+    """An expired App user token is refreshed with the App client, and the new pair is stored."""
+    _save(vault, "ghu_old", "ghr_old", -timedelta(minutes=1))
+    sent: list[dict[str, str]] = []
+
+    def answer(url: str, *, data: dict[str, str], **_kwargs: Any) -> httpx.Response:
+        """Record the grant and answer like GitHub's token endpoint."""
+        sent.append(data)
+        body = {"access_token": "ghu_new", "refresh_token": "ghr_new", "expires_in": 28800, "scope": ""}
+        return httpx.Response(200, json=body)
+
+    monkeypatch.setattr(oauth.httpx, "post", answer)
+
+    assert github_token(object(), "alice") == "ghu_new"
+    assert sent == [
+        {
+            "grant_type": "refresh_token",
+            "refresh_token": "ghr_old",
+            "client_id": "app-id",
+            "client_secret": "app-secret",
+        }
+    ]
+    stored = vault.resolve("alice", "github")
+    assert stored is not None
+    assert (stored.access_token, stored.refresh_token) == ("ghu_new", "ghr_new")
+    assert stored.expires_at is not None
+    assert stored.expires_at > datetime.now(UTC)
+    assert _status(vault) == "connected"
+
+
+@pytest.mark.usefixtures("github_app")
+def test_a_refused_refresh_token_marks_github_for_reconnect(
+    monkeypatch: pytest.MonkeyPatch, vault: ConnectorVault
+) -> None:
+    """GitHub's ``bad_refresh_token`` answer marks the connector invalid and asks the user to connect again."""
+    _save(vault, "ghu_old", "ghr_old", -timedelta(minutes=1))
+
+    def refuse(*_args: Any, **_kwargs: Any) -> httpx.Response:
+        """Answer like GitHub for a spent or revoked refresh token."""
+        return httpx.Response(200, json={"error": "bad_refresh_token"})
+
+    monkeypatch.setattr(oauth.httpx, "post", refuse)
+
+    with pytest.raises(RepoFetchError, match="Connect GitHub again"):
+        github_token(object(), "alice")
+    assert _status(vault) == "invalid"
+    kept = vault.resolve("alice", "github")
+    assert kept is not None
+    assert kept.access_token == "ghu_old"
+
+
+@pytest.mark.usefixtures("github_app")
+def test_a_refresh_race_loser_uses_the_winners_pair_without_a_refresh(
+    monkeypatch: pytest.MonkeyPatch, vault: ConnectorVault
+) -> None:
+    """A caller that read the expired pair before a parallel refresh saved re-checks under the lock.
+
+    It uses the stored new pair and never sends the spent single-use refresh token.
+    """
+    _save(vault, "ghu_old", "ghr_old", -timedelta(minutes=1))
+    stale = vault.resolve("alice", "github")
+    # The winner refreshes and commits after this caller's first read, before it takes the lock.
+    _save(vault, "ghu_winner", "ghr_winner", timedelta(hours=8))
+    reads = iter([stale])
+    real_resolve = vault.resolve
+    monkeypatch.setattr(vault, "resolve", lambda *args: next(reads, None) or real_resolve(*args))
+
+    def never(*_args: Any, **_kwargs: Any) -> httpx.Response:
+        """Fail the test if the spent refresh token is sent."""
+        raise AssertionError("the spent refresh token was sent")
+
+    monkeypatch.setattr(oauth.httpx, "post", never)
+
+    assert github_token(object(), "alice") == "ghu_winner"
+    assert _status(vault) == "connected"
+    stored = real_resolve("alice", "github")
+    assert stored is not None
+    assert stored.refresh_token == "ghr_winner"
+
+
+def _not_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answer every GitHub API call with a 404.
+
+    Args:
+        monkeypatch: The test's patcher.
+    """
+    monkeypatch.setattr(
+        transport, "CLIENT", httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(404, json={})))
+    )
+
+
+@pytest.mark.usefixtures("github_app")
+def test_a_repository_outside_the_installation_links_to_the_app_install(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 404 with an App user token says where to install the App; a PAT or classic token keeps the plain message."""
+    _not_found(monkeypatch)
+
+    with pytest.raises(RepoFetchError) as app_token:
+        resolve_commit("ghu_token", "acme/app", "main")
+    for other in ("gho_token", "github_pat_token", "ghp_token"):
+        with pytest.raises(RepoFetchError) as raised:
+            resolve_commit(other, "acme/app", "main")
+        assert str(raised.value) == "GitHub could not find acme/app at 'main'."
+
+    assert "https://github.com/apps/skynet-ml/installations/new" in str(app_token.value)
+
+
+@pytest.mark.usefixtures("no_github_app")
+def test_a_missing_repository_has_no_install_link_without_the_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the App, a 404 keeps the plain message."""
+    _not_found(monkeypatch)
+
+    with pytest.raises(RepoFetchError) as raised:
+        resolve_commit("gho_token", "acme/app", "main")
+
+    assert str(raised.value) == "GitHub could not find acme/app at 'main'."

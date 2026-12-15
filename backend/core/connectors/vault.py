@@ -8,6 +8,7 @@ when) work without the key; anything that needs the token itself requires it.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -78,6 +79,39 @@ def vault_cipher() -> Fernet:
     if settings.byok_vault_key is None:
         raise DomainError("connectors.vault_not_configured", status=503)
     return Fernet(settings.byok_vault_key.get_secret_value().encode("utf-8"))
+
+
+def _decrypt(row: UserConnectorModel, cipher: Fernet, provider: str) -> ConnectorSecret:
+    """Decrypt one stored link.
+
+    Args:
+        row: The stored link.
+        cipher: The vault cipher.
+        provider: Provider slug, for the error.
+
+    Returns:
+        The plaintext credentials.
+
+    Raises:
+        DomainError: 409 when the ciphertext no longer decrypts (the vault key
+            was rotated), in which case the user has to reconnect.
+    """
+    try:
+        access = cipher.decrypt(row.secret_ciphertext).decode("utf-8")
+        refresh = cipher.decrypt(row.refresh_ciphertext).decode("utf-8") if row.refresh_ciphertext else None
+    except InvalidToken as exc:
+        raise DomainError("connectors.reconnect_required", status=409, provider=provider) from exc
+    expires_at = row.token_expires_at
+    if expires_at is not None and expires_at.tzinfo is None:
+        # SQLite hands back naive datetimes; treat them as the UTC we wrote.
+        expires_at = expires_at.replace(tzinfo=UTC)
+    return ConnectorSecret(
+        access_token=access,
+        refresh_token=refresh,
+        expires_at=expires_at,
+        auth_method=row.auth_method,
+        account_label=row.account_label,
+    )
 
 
 class ConnectorVault:
@@ -180,6 +214,65 @@ class ConnectorVault:
             session.commit()
         return view
 
+    def refresh_locked(
+        self,
+        username: str,
+        provider: str,
+        renew: Callable[[ConnectorSecret], tuple[ConnectorSecret, str | None] | None],
+    ) -> ConnectorSecret | None:
+        """Read, renew and store the user's link under one row lock.
+
+        A refresh token may be single use (GitHub App tokens are), so two
+        processes must not both send it: the second waits on the lock and then
+        sees the first one's new pair.
+
+        Args:
+            username: Owner of the connector.
+            provider: Provider slug.
+            renew: Gets the locked, decrypted link. Returns it unchanged (the
+                same object) to keep the row, a new link with its granted
+                scopes (``None`` keeps the stored ones) to store it, or
+                ``None`` to mark the link invalid.
+
+        Returns:
+            The link to use, or ``None`` when nothing is linked or ``renew``
+            failed.
+
+        Raises:
+            DomainError: 503 when the vault key is unconfigured; 409 when the
+                ciphertext no longer decrypts.
+        """
+        cipher = vault_cipher()
+        with Session(self._engine) as session:
+            row = (
+                session.query(UserConnectorModel)
+                .filter(UserConnectorModel.username == username, UserConnectorModel.provider == provider)
+                .with_for_update()
+                .first()
+            )
+            if row is None:
+                return None
+            current = _decrypt(row, cipher, provider)
+            renewed = renew(current)
+            if renewed is None:
+                row.status = STATUS_INVALID
+                row.updated_at = datetime.now(UTC)
+                session.commit()
+                return None
+            fresh, scopes = renewed
+            if fresh is not current:
+                row.secret_ciphertext = cipher.encrypt(fresh.access_token.encode("utf-8"))
+                row.refresh_ciphertext = (
+                    cipher.encrypt(fresh.refresh_token.encode("utf-8")) if fresh.refresh_token else None
+                )
+                row.token_expires_at = fresh.expires_at
+                row.auth_method = fresh.auth_method
+                row.scopes = scopes or row.scopes
+                row.status = STATUS_CONNECTED
+                row.updated_at = datetime.now(UTC)
+            session.commit()
+            return fresh
+
     def remove(self, username: str, provider: str) -> None:
         """Forget the user's link to a provider; a no-op when none exists.
 
@@ -226,20 +319,4 @@ class ConnectorVault:
             row = self._row(session, username, provider)
             if row is None:
                 return None
-            cipher = vault_cipher()
-            try:
-                access = cipher.decrypt(row.secret_ciphertext).decode("utf-8")
-                refresh = cipher.decrypt(row.refresh_ciphertext).decode("utf-8") if row.refresh_ciphertext else None
-            except InvalidToken as exc:
-                raise DomainError("connectors.reconnect_required", status=409, provider=provider) from exc
-            expires_at = row.token_expires_at
-            if expires_at is not None and expires_at.tzinfo is None:
-                # SQLite hands back naive datetimes; treat them as the UTC we wrote.
-                expires_at = expires_at.replace(tzinfo=UTC)
-            return ConnectorSecret(
-                access_token=access,
-                refresh_token=refresh,
-                expires_at=expires_at,
-                auth_method=row.auth_method,
-                account_label=row.account_label,
-            )
+            return _decrypt(row, vault_cipher(), provider)

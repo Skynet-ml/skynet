@@ -22,7 +22,7 @@ from typing import Any
 from urllib.parse import quote
 
 from ..api.errors import DomainError
-from .github import API_URL, PROVIDER, _headers, _repo_url, _split_repo, oauth_app
+from .github import API_URL, PROVIDER, _headers, _repo_url, _split_repo, app_install_url, oauth_app
 from .oauth import current_oauth_token
 from .repo_drafts import MAX_ARCHIVE_BYTES, DraftFileError, write_to_checkout
 from .transport import get_json
@@ -106,7 +106,8 @@ def resolve_commit(token: str | None, repository: str, branch: str | None) -> st
 
     Raises:
         RepoRateLimitError: When GitHub's rate limit stops the lookup.
-        RepoFetchError: When GitHub refuses the lookup.
+        RepoFetchError: When GitHub refuses the lookup; a 404 for a GitHub
+            App user token carries the App install URL.
     """
     headers = _headers(token)
     try:
@@ -119,7 +120,13 @@ def resolve_commit(token: str | None, repository: str, branch: str | None) -> st
     except DomainError as error:
         if error.code == "connectors.rate_limited":
             raise RepoRateLimitError(rate_limit_message("GitHub", not token)) from error
-        raise RepoFetchError(f"GitHub could not find {repository} at '{branch or 'its default branch'}'.") from error
+        message = f"GitHub could not find {repository} at '{branch or 'its default branch'}'."
+        install_url = app_install_url()
+        # An App user token (``ghu_``) sees only the repositories the App is installed on,
+        # so a 404 often means a missing install; other tokens see every repository they may read.
+        if token and token.startswith("ghu_") and install_url and error.code == "connectors.not_found":
+            message = f"{message} If the repository exists, install the Skynet GitHub App on it: {install_url}"
+        raise RepoFetchError(message) from error
 
 
 def commit_summary(sha: Any, message: Any, date: Any) -> dict[str, Any] | None:
