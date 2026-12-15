@@ -3739,8 +3739,6 @@
   "usage_tab.subscription_api_rates_note_local": "Этот запуск покрыла ваша подписка, поэтому ничего не списано.",
   "usage_tab.api_rate": "По тарифам API",
   "desktop_link.page_title": "Вход в приложение для Mac",
-  "desktop_link.account_label": "Вы вошли как",
-  "desktop_link.continue": "Перейти в приложение для Mac",
   "desktop_link.returning": "Возвращаемся в приложение для Mac…",
   "desktop_link.error_title": "Не удаётся войти в приложение для Mac",
   "desktop_link.error.invalid_request": "Этот запрос на вход неполный. Войдите заново в приложении для Mac.",

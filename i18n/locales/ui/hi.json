@@ -3739,8 +3739,6 @@
   "usage_tab.subscription_api_rates_note_local": "आपकी सदस्यता ने यह रन कवर किया, इसलिए कुछ भी बिल नहीं हुआ।",
   "usage_tab.api_rate": "API दरों पर",
   "desktop_link.page_title": "Mac ऐप में साइन इन करें",
-  "desktop_link.account_label": "इस रूप में साइन इन",
-  "desktop_link.continue": "Mac ऐप पर जारी रखें",
   "desktop_link.returning": "Mac ऐप पर लौट रहे हैं…",
   "desktop_link.error_title": "Mac ऐप में साइन इन नहीं हो सकता",
   "desktop_link.error.invalid_request": "यह साइन-इन अनुरोध अधूरा है। Mac ऐप में फिर से साइन इन करें।",

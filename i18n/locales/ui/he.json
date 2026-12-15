@@ -3884,8 +3884,6 @@
   "usage_tab.subscription_api_rates_note_local": "המנוי שלכם כיסה את ההרצה הזו, ולכן שום דבר לא חויב.",
   "usage_tab.api_rate": "לפי תעריפי ה-API",
   "desktop_link.page_title": "התחברות לאפליקציית ה-Mac",
-  "desktop_link.account_label": "מחוברים בתור",
-  "desktop_link.continue": "המשיכו לאפליקציית ה-Mac",
   "desktop_link.returning": "חוזרים לאפליקציית ה-Mac…",
   "desktop_link.error_title": "אי אפשר להתחבר לאפליקציית ה-Mac",
   "desktop_link.error.invalid_request": "בקשת ההתחברות הזו אינה שלמה. התחברו מחדש באפליקציית ה-Mac.",

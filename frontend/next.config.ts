@@ -33,6 +33,14 @@ const nextConfig: NextConfig = {
         },
       ],
     },
+    // The Mac sign-in hand-off issues a link code on page load (SKY-1223). A
+    // site that opened this window could otherwise reload it to use up the
+    // account's hourly link codes; COOP cuts its handle on the first load.
+    // X-Frame-Options: DENY above already stops framing.
+    {
+      source: "/desktop/link",
+      headers: [{ key: "Cross-Origin-Opener-Policy", value: "same-origin" }],
+    },
     {
       source: "/favicon.png",
       headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],

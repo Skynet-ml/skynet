@@ -3739,8 +3739,6 @@
   "usage_tab.subscription_api_rates_note_local": "Votre abonnement a couvert cette exécution, donc rien n'a été facturé.",
   "usage_tab.api_rate": "Aux tarifs de l'API",
   "desktop_link.page_title": "Se connecter à l’app Mac",
-  "desktop_link.account_label": "Connecté en tant que",
-  "desktop_link.continue": "Continuer vers l’app Mac",
   "desktop_link.returning": "Retour à l’app Mac…",
   "desktop_link.error_title": "Impossible de se connecter à l’app Mac",
   "desktop_link.error.invalid_request": "Cette demande de connexion est incomplète. Reconnectez-vous dans l’app Mac.",

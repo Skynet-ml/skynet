@@ -3739,8 +3739,6 @@
   "usage_tab.subscription_api_rates_note_local": "此次运行由你的订阅承担，因此没有产生任何费用。",
   "usage_tab.api_rate": "按 API 价格",
   "desktop_link.page_title": "登录 Mac 应用",
-  "desktop_link.account_label": "已登录帐户",
-  "desktop_link.continue": "继续前往 Mac 应用",
   "desktop_link.returning": "正在返回 Mac 应用…",
   "desktop_link.error_title": "无法登录 Mac 应用",
   "desktop_link.error.invalid_request": "此登录请求不完整。请在 Mac 应用中重新登录。",

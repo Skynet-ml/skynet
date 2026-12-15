@@ -76,6 +76,28 @@ export function appSignInParams(provider: AppSignInProvider): Record<string, str
   return provider === "google" ? { prompt: "select_account" } : undefined;
 }
 
+/** Where the provider sign-in of a Mac provider-button request starts and returns to. */
+export type ProviderSignInStart = {
+  provider: AppSignInProvider;
+  /** The ``/desktop/link`` path the provider callback returns to. */
+  redirectTo: string;
+  authorizationParams: Record<string, string> | undefined;
+};
+
+/**
+ * The provider sign-in that ``/api/auth/desktop-link`` starts for the Mac app's
+ * query, or null when the query is not a valid provider-button request.
+ */
+export function providerSignInStart(params: URLSearchParams): ProviderSignInStart | null {
+  const provider = appSignInProvider(params);
+  if (!provider || !parseLinkRequest(params).ok) return null;
+  return {
+    provider,
+    redirectTo: appSignInReturnPath(`/desktop/link?${params.toString()}`),
+    authorizationParams: appSignInParams(provider),
+  };
+}
+
 /** The provider of a post-login path that is a Mac provider-button link request, or null. */
 export function appSignInProviderOfPath(path: string): AppSignInProvider | null {
   const url = new URL(path, "http://x");

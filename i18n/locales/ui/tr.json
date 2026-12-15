@@ -3739,8 +3739,6 @@
   "usage_tab.subscription_api_rates_note_local": "Bu çalıştırmayı aboneliğiniz karşıladı, bu yüzden hiçbir ücret alınmadı.",
   "usage_tab.api_rate": "API ücretleriyle",
   "desktop_link.page_title": "Mac uygulamasında oturum açın",
-  "desktop_link.account_label": "Oturum açan hesap",
-  "desktop_link.continue": "Mac uygulamasına devam et",
   "desktop_link.returning": "Mac uygulamasına dönülüyor…",
   "desktop_link.error_title": "Mac uygulamasında oturum açılamıyor",
   "desktop_link.error.invalid_request": "Bu oturum açma isteği eksik. Mac uygulamasında yeniden oturum açın.",
