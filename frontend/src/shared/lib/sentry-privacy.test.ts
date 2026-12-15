@@ -4,13 +4,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  replayAllowedForPage,
+  replayAllowedForUrl,
   scrubReplayEvent,
   scrubReplayRecordingEvent,
   scrubSentryBreadcrumb,
   scrubSentryEvent,
   scrubSentryTransaction,
   sentryTraceSampleRate,
+  stopReplayForUrl,
 } from "./sentry-privacy.ts";
 
 test("scrubSentryEvent removes identity, secrets, and URL queries", () => {
@@ -140,16 +141,13 @@ test("scrubReplayRecordingEvent removes queries and fragments from replay spans 
   });
 });
 
-test("replayAllowedForPage turns Replay off for a page load with a sign-in handle", () => {
-  assert.equal(replayAllowedForPage("/", ""), true);
-  assert.equal(replayAllowedForPage("/", "#section"), true);
-  assert.equal(replayAllowedForPage("/", "#handle=h-secret"), false);
-  assert.equal(replayAllowedForPage("/", "#a=1&handle=h-secret"), false);
+test("replayAllowedForUrl turns Replay off for a page load with a sign-in handle", () => {
+  assert.equal(replayAllowedForUrl("https://skynetml.com/"), true);
+  assert.equal(replayAllowedForUrl("https://skynetml.com/#section"), true);
+  assert.equal(replayAllowedForUrl("/#handle=h-secret"), false);
+  assert.equal(replayAllowedForUrl("/#a=1&handle=h-secret"), false);
   assert.equal(
-    replayAllowedForPage(
-      "/",
-      "#oauth_flow=connector:github&oauth_state=s-secret&oauth_code=c-secret",
-    ),
+    replayAllowedForUrl("/#oauth_flow=connector:github&oauth_state=s-secret&oauth_code=c-secret"),
     false,
   );
 });
@@ -256,11 +254,83 @@ test("scrubReplay events replace share tokens in URLs and recording spans", () =
   );
 });
 
-test("replayAllowedForPage turns Replay off on a share page", () => {
-  assert.equal(replayAllowedForPage("/", ""), true);
-  assert.equal(replayAllowedForPage("/shared", ""), true);
-  assert.equal(replayAllowedForPage("/share/tok-secret", ""), false);
-  assert.equal(replayAllowedForPage("/chat/share/tok-secret", ""), false);
-  assert.equal(replayAllowedForPage("/datasets/share/tok-secret", "#section"), false);
-  assert.equal(replayAllowedForPage("/", "#handle=h-secret"), false);
+test("replayAllowedForUrl turns Replay off on a share page or a URL that holds a share path", () => {
+  assert.equal(replayAllowedForUrl("https://skynetml.com/shared"), true);
+  assert.equal(replayAllowedForUrl("https://skynetml.com/share/tok-secret"), false);
+  assert.equal(replayAllowedForUrl("/chat/share/tok-secret"), false);
+  assert.equal(replayAllowedForUrl("/datasets/share/tok-secret#section"), false);
+  assert.equal(replayAllowedForUrl("/login?next=/share/tok-secret"), false);
+  assert.equal(replayAllowedForUrl("/login?next=%2Fchat%2Fshare%2Ftok-secret"), false);
+  assert.equal(replayAllowedForUrl("/login?next=%E0%A4%A"), false);
+});
+
+test("stopReplayForUrl stops Replay only on a route change into a disallowed URL", () => {
+  let stops = 0;
+  const replay = {
+    stop: async () => {
+      stops += 1;
+    },
+  };
+  stopReplayForUrl("/settings", replay);
+  assert.equal(stops, 0);
+  stopReplayForUrl("/share/tok-secret", replay);
+  assert.equal(stops, 1);
+  stopReplayForUrl("/share/tok-secret", undefined);
+});
+
+test("scrubSentryEvent replaces share tokens in tags, contexts, extra, exceptions and breadcrumbs", () => {
+  const event = {
+    tags: { url: "https://skynetml.com/share/tok-secret", level: 1 },
+    contexts: {
+      page: { href: "/chat/share/tok-secret", nested: { path: ["/share/tok-secret"] } },
+      trace: { data: { "url.path": "/share/tok-secret" } },
+    },
+    extra: { from: "/datasets/share/tok-secret" },
+    exception: {
+      values: [
+        {
+          value: "Failed to load /share/tok-secret",
+          stacktrace: { frames: [{ filename: "/usr/share/app/x.js" }] },
+        },
+      ],
+    },
+    breadcrumbs: [{ message: "GET /share/tok-secret", data: { "http.path": "/share/tok-secret" } }],
+  };
+  const scrubbed = scrubSentryEvent(event);
+  assert.doesNotMatch(JSON.stringify(scrubbed), /tok-secret/);
+  assert.equal(scrubbed.tags.url, "https://skynetml.com/share/[token]");
+  assert.equal(scrubbed.tags.level, 1);
+  assert.equal(scrubbed.exception.values[0]!.value, "Failed to load /share/[token]");
+  assert.equal(scrubbed.exception.values[0]!.stacktrace.frames[0]!.filename, "/usr/share/app/x.js");
+});
+
+test("scrubSentryTransaction replaces share tokens under any span data key", () => {
+  const event = {
+    spans: [
+      {
+        description: "GET /api",
+        data: {
+          "url.path": "/share/tok-secret?x=1",
+          "http.path": "/chat/share/tok-secret",
+          "next.route": "/share/tok-secret",
+        },
+      },
+    ],
+  };
+  const scrubbed = scrubSentryTransaction(event);
+  assert.deepEqual(scrubbed.spans[0]!.data, {
+    "url.path": "/share/[token]",
+    "http.path": "/chat/share/[token]",
+    "next.route": "/share/[token]",
+  });
+});
+
+test("scrubSentryBreadcrumb replaces share tokens in the message and any data key", () => {
+  const crumb = {
+    category: "console",
+    message: "open /share/tok-secret",
+    data: { arguments: ["/share/tok-secret"] },
+  };
+  const scrubbed = scrubSentryBreadcrumb(crumb);
+  assert.doesNotMatch(JSON.stringify(scrubbed), /tok-secret/);
 });

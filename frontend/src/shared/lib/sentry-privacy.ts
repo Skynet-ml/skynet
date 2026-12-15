@@ -3,6 +3,11 @@
 interface SanitizableEvent {
   user?: unknown;
   transaction?: string;
+  tags?: unknown;
+  contexts?: unknown;
+  extra?: unknown;
+  exception?: { values?: Array<{ value?: string }> };
+  breadcrumbs?: SanitizableBreadcrumb[];
   request?: {
     url?: string;
     headers?: unknown;
@@ -26,12 +31,46 @@ function scrubUrl(value: string): string {
 }
 
 /**
- * Remove user identity, request bodies, cookies, headers, URL queries, and
- * share tokens from the request URL and the transaction name.
+ * Replace share tokens in every string inside ``value``, to a fixed depth.
+ *
+ * Args:
+ *   value: A string, an array, or a plain object.
+ *   depth: The number of levels still to visit.
+ *
+ * Returns:
+ *   The value with its strings scrubbed. Objects and arrays change in place.
+ */
+function withoutShareTokensDeep(value: unknown, depth = 6): unknown {
+  if (typeof value === "string") return withoutShareToken(value);
+  if (depth <= 0 || !value || typeof value !== "object") return value;
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    const next = withoutShareTokensDeep(record[key], depth - 1);
+    // Write only a changed string, so a read-only value that holds no token
+    // stays untouched.
+    if (next !== record[key]) record[key] = next;
+  }
+  return value;
+}
+
+/**
+ * Remove user identity, request bodies, cookies, headers and URL queries, and
+ * replace share tokens in the request URL, the transaction name, tags,
+ * contexts, extra data, exception messages and breadcrumbs. Stack frames stay
+ * as they are: a file path such as ``/usr/share/...`` is not a share link.
  */
 export function scrubSentryEvent<T extends SanitizableEvent>(event: T): T {
   event.user = undefined;
   if (event.transaction) event.transaction = scrubUrl(event.transaction);
+  withoutShareTokensDeep(event.tags);
+  withoutShareTokensDeep(event.contexts);
+  withoutShareTokensDeep(event.extra);
+  for (const exception of event.exception?.values ?? []) {
+    if (typeof exception.value === "string") {
+      exception.value = withoutShareToken(exception.value);
+    }
+  }
+  for (const breadcrumb of event.breadcrumbs ?? []) scrubSentryBreadcrumb(breadcrumb);
   if (event.request) {
     event.request.headers = undefined;
     event.request.cookies = undefined;
@@ -49,6 +88,7 @@ export function scrubSentryEvent<T extends SanitizableEvent>(event: T): T {
 }
 
 interface SanitizableBreadcrumb {
+  message?: string;
   data?: Record<string, unknown>;
 }
 
@@ -59,7 +99,6 @@ interface SanitizableSpan {
 
 interface SanitizableTransaction extends SanitizableEvent {
   spans?: SanitizableSpan[];
-  breadcrumbs?: SanitizableBreadcrumb[];
   contexts?: { trace?: { data?: Record<string, unknown> } };
 }
 
@@ -72,12 +111,17 @@ const URL_DATA_KEYS = [
   "url",
   "http.url",
   "url.full",
+  "url.path",
+  "http.path",
   "http.target",
 ] as const;
 // Data keys that hold only a query or a fragment.
 const QUERY_DATA_KEYS = ["http.query", "url.query", "http.fragment", "url.fragment"] as const;
 
-/** Remove queries, fragments and share tokens from the URL fields of a breadcrumb or span. */
+/**
+ * Remove queries and fragments from the URL fields of a breadcrumb or span,
+ * and replace share tokens in all of its data, whatever the key.
+ */
 function scrubUrlData(data: Record<string, unknown> | undefined): void {
   if (!data) return;
   for (const key of URL_DATA_KEYS) {
@@ -85,6 +129,7 @@ function scrubUrlData(data: Record<string, unknown> | undefined): void {
     if (typeof value === "string") data[key] = scrubUrl(value);
   }
   for (const key of QUERY_DATA_KEYS) delete data[key];
+  withoutShareTokensDeep(data);
 }
 
 /**
@@ -93,6 +138,9 @@ function scrubUrlData(data: Record<string, unknown> | undefined): void {
  * so it can carry a one-time sign-in handle from the ``#handle=`` fragment.
  */
 export function scrubSentryBreadcrumb<T extends SanitizableBreadcrumb>(breadcrumb: T): T {
+  if (typeof breadcrumb.message === "string") {
+    breadcrumb.message = withoutShareToken(breadcrumb.message);
+  }
   scrubUrlData(breadcrumb.data);
   return breadcrumb;
 }
@@ -109,7 +157,6 @@ export function scrubSentryTransaction<T extends SanitizableTransaction>(event: 
     if (span.description) span.description = scrubUrl(span.description);
     scrubUrlData(span.data);
   }
-  for (const breadcrumb of event.breadcrumbs ?? []) scrubSentryBreadcrumb(breadcrumb);
   scrubUrlData(event.contexts?.trace?.data);
   return event;
 }
@@ -121,7 +168,7 @@ interface SanitizableRecordingEvent {
 /**
  * Remove URL queries and fragments from a Session Replay custom event: a
  * performance span (its description is the URL) or a breadcrumb. Replay
- * cannot change the events of its DOM recorder; see ``replayAllowedForPage``.
+ * cannot change the events of its DOM recorder; see ``replayAllowedForUrl``.
  */
 export function scrubReplayRecordingEvent<T extends SanitizableRecordingEvent>(event: T): T {
   const data = event.data as { tag?: unknown; payload?: unknown } | undefined;
@@ -133,24 +180,54 @@ export function scrubReplayRecordingEvent<T extends SanitizableRecordingEvent>(e
     }
     scrubUrlData(payload.data);
   } else if (data?.tag === "breadcrumb") {
-    scrubUrlData(payload.data);
+    scrubSentryBreadcrumb(payload as SanitizableBreadcrumb);
   }
   return event;
 }
 
 /**
- * Say whether Session Replay may record this page load. Its DOM recorder
- * stores ``location.href`` as it is. A share page carries its token in the
- * path, and a fragment with ``key=value`` parameters can carry a secret (an
- * MCP ``handle``, or ``oauth_code`` and ``oauth_state``), so such a page load
- * must not record at all.
+ * Say whether Session Replay may record at this URL. Its DOM recorder stores
+ * ``location.href`` as it is, and nothing can scrub it. So Replay must not
+ * record a share page (its token is in the path), a URL whose query or
+ * fragment holds a share path (a sign-in ``next`` redirect), or a fragment
+ * with ``key=value`` parameters (an MCP ``handle``, or ``oauth_code`` and
+ * ``oauth_state``).
+ *
+ * Args:
+ *   href: An absolute URL, or a path relative to the site.
+ *
+ * Returns:
+ *   False when Replay must not record at this URL.
  */
-export function replayAllowedForPage(pathname: string, hash: string): boolean {
-  if (/\/share\//.test(pathname)) return false;
-  return !hash
+export function replayAllowedForUrl(href: string): boolean {
+  let url: URL;
+  let decoded: string;
+  try {
+    url = new URL(href, "http://localhost");
+    decoded = decodeURIComponent(url.pathname + url.search + url.hash);
+  } catch {
+    return false;
+  }
+  if (decoded.includes("/share/")) return false;
+  return !url.hash
     .replace(/^#/, "")
     .split("&")
     .some((part) => part.includes("="));
+}
+
+/**
+ * Stop Session Replay before a route change into a URL it must not record.
+ * A stopped Replay drops its buffer and stays off until the next page load.
+ *
+ * Args:
+ *   href: The target URL of the route change.
+ *   replay: The running Replay integration, if any.
+ */
+export function stopReplayForUrl(
+  href: string,
+  replay: { stop: () => Promise<void> } | undefined,
+): void {
+  if (replay && !replayAllowedForUrl(href)) void replay.stop();
 }
 
 interface SanitizableReplayEvent extends SanitizableEvent {
