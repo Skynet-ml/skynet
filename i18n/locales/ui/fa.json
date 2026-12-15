@@ -3914,7 +3914,7 @@
   "localUsage.setup.start": "راه‌اندازی",
   "localUsage.setup.installHint": "در حال نصب {cli} روی این Mac. ممکن است چند دقیقه طول بکشد.",
   "localUsage.setup.error.check": "بررسی {cli} روی این Mac ممکن نشد. دوباره تلاش کنید.",
-  "localUsage.setup.error.install": "نصب {cli} ممکن نشد. اتصال اینترنت را بررسی کنید و دوباره تلاش کنید.",
+  "localUsage.setup.error.install": "نصب {cli} ممکن نشد. دوباره تلاش کنید.",
   "localUsage.setup.error.sign_in": "ورود به {cli} تمام نشد. دوباره تلاش کنید.",
   "localUsage.setup.error.timeout": "زمان ورود به {cli} تمام شد. دوباره تلاش کنید و ورود را در صفحهٔ ورود تمام کنید.",
   "localUsage.signInFailed": "شروع ورود ممکن نشد. {command} را در ترمینال اجرا کنید.",

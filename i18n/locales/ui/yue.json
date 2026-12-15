@@ -3914,7 +3914,7 @@
   "localUsage.setup.start": "設定",
   "localUsage.setup.installHint": "而家喺呢部 Mac 安裝緊 {cli}。可能要幾分鐘。",
   "localUsage.setup.error.check": "喺呢部 Mac 檢查唔到 {cli}。再試一次。",
-  "localUsage.setup.error.install": "安裝唔到 {cli}。檢查下你嘅網絡連線，然後再試一次。",
+  "localUsage.setup.error.install": "安裝唔到 {cli}。再試一次。",
   "localUsage.setup.error.sign_in": "{cli} 登入冇完成。再試一次。",
   "localUsage.setup.error.timeout": "{cli} 登入超時。再試一次，喺登入頁面完成佢。",
   "localUsage.signInFailed": "開始唔到登入。喺終端機執行 {command}。",

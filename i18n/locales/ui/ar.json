@@ -3914,7 +3914,7 @@
   "localUsage.setup.start": "إعداد",
   "localUsage.setup.installHint": "جارٍ تثبيت {cli} على جهاز Mac هذا. قد يستغرق ذلك بضع دقائق.",
   "localUsage.setup.error.check": "تعذّر التحقق من {cli} على جهاز Mac هذا. حاول مرة أخرى.",
-  "localUsage.setup.error.install": "تعذّر تثبيت {cli}. تحقق من اتصالك بالإنترنت، ثم حاول مرة أخرى.",
+  "localUsage.setup.error.install": "تعذّر تثبيت {cli}. حاول مرة أخرى.",
   "localUsage.setup.error.sign_in": "لم يكتمل تسجيل الدخول إلى {cli}. حاول مرة أخرى.",
   "localUsage.setup.error.timeout": "انتهت مهلة تسجيل الدخول إلى {cli}. حاول مرة أخرى، وأكمله في صفحة تسجيل الدخول.",
   "localUsage.signInFailed": "تعذّر بدء تسجيل الدخول. شغّل {command} في الطرفية.",

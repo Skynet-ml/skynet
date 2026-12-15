@@ -3914,7 +3914,7 @@
   "localUsage.setup.start": "Configura",
   "localUsage.setup.installHint": "Installazione di {cli} su questo Mac. Può richiedere alcuni minuti.",
   "localUsage.setup.error.check": "Impossibile verificare {cli} su questo Mac. Riprova.",
-  "localUsage.setup.error.install": "Impossibile installare {cli}. Controlla la connessione a internet, poi riprova.",
+  "localUsage.setup.error.install": "Impossibile installare {cli}. Riprova.",
   "localUsage.setup.error.sign_in": "L'accesso a {cli} non è stato completato. Riprova.",
   "localUsage.setup.error.timeout": "Il tempo per l'accesso a {cli} è scaduto. Riprova e completalo nella pagina di accesso.",
   "localUsage.signInFailed": "Impossibile avviare l'accesso. Esegui {command} in un terminale.",

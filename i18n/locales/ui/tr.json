@@ -3914,7 +3914,7 @@
   "localUsage.setup.start": "Kur",
   "localUsage.setup.installHint": "{cli} bu Mac'e kuruluyor. Bu birkaç dakika sürebilir.",
   "localUsage.setup.error.check": "{cli} bu Mac'te denetlenemedi. Tekrar deneyin.",
-  "localUsage.setup.error.install": "{cli} kurulamadı. İnternet bağlantınızı denetleyin, sonra tekrar deneyin.",
+  "localUsage.setup.error.install": "{cli} kurulamadı. Tekrar deneyin.",
   "localUsage.setup.error.sign_in": "{cli} oturum açma işlemi tamamlanmadı. Tekrar deneyin.",
   "localUsage.setup.error.timeout": "{cli} oturum açma süresi doldu. Tekrar deneyin ve oturum açma sayfasında tamamlayın.",
   "localUsage.signInFailed": "Giriş başlatılamadı. Bir terminalde {command} komutunu çalıştırın.",

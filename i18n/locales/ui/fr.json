@@ -3914,7 +3914,7 @@
   "localUsage.setup.start": "Configurer",
   "localUsage.setup.installHint": "Installation de {cli} sur ce Mac. Cela peut prendre quelques minutes.",
   "localUsage.setup.error.check": "Impossible de vérifier {cli} sur ce Mac. Réessayez.",
-  "localUsage.setup.error.install": "Impossible d'installer {cli}. Vérifiez votre connexion internet, puis réessayez.",
+  "localUsage.setup.error.install": "Impossible d'installer {cli}. Réessayez.",
   "localUsage.setup.error.sign_in": "La connexion à {cli} n'est pas allée au bout. Réessayez.",
   "localUsage.setup.error.timeout": "Le délai de connexion à {cli} a expiré. Réessayez et terminez sur la page de connexion.",
   "localUsage.signInFailed": "Impossible de lancer la connexion. Exécutez {command} dans un terminal.",

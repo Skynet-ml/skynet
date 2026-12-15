@@ -3914,7 +3914,7 @@
   "localUsage.setup.start": "Configurar",
   "localUsage.setup.installHint": "Instalando {cli} en este Mac. Puede tardar unos minutos.",
   "localUsage.setup.error.check": "No se pudo comprobar {cli} en este Mac. Inténtalo de nuevo.",
-  "localUsage.setup.error.install": "No se pudo instalar {cli}. Revisa tu conexión a internet e inténtalo de nuevo.",
+  "localUsage.setup.error.install": "No se pudo instalar {cli}. Inténtalo de nuevo.",
   "localUsage.setup.error.sign_in": "El inicio de sesión en {cli} no terminó. Inténtalo de nuevo.",
   "localUsage.setup.error.timeout": "Se agotó el tiempo para iniciar sesión en {cli}. Inténtalo de nuevo y termínalo en la página de inicio de sesión.",
   "localUsage.signInFailed": "No se pudo iniciar el inicio de sesión. Ejecuta {command} en una terminal.",

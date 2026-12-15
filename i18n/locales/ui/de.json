@@ -3914,7 +3914,7 @@
   "localUsage.setup.start": "Einrichten",
   "localUsage.setup.installHint": "{cli} wird auf diesem Mac installiert. Das kann ein paar Minuten dauern.",
   "localUsage.setup.error.check": "{cli} konnte auf diesem Mac nicht geprüft werden. Versuche es erneut.",
-  "localUsage.setup.error.install": "{cli} konnte nicht installiert werden. Prüfe deine Internetverbindung und versuche es dann erneut.",
+  "localUsage.setup.error.install": "{cli} konnte nicht installiert werden. Versuche es erneut.",
   "localUsage.setup.error.sign_in": "Die Anmeldung bei {cli} wurde nicht abgeschlossen. Versuche es erneut.",
   "localUsage.setup.error.timeout": "Die Zeit für die Anmeldung bei {cli} ist abgelaufen. Versuche es erneut und schließe sie auf der Anmeldeseite ab.",
   "localUsage.signInFailed": "Die Anmeldung konnte nicht gestartet werden. Führe {command} in einem Terminal aus.",

@@ -3914,7 +3914,7 @@
   "localUsage.setup.start": "सेट अप करें",
   "localUsage.setup.installHint": "इस Mac पर {cli} इंस्टॉल हो रहा है। इसमें कुछ मिनट लग सकते हैं।",
   "localUsage.setup.error.check": "इस Mac पर {cli} की जाँच नहीं हो सकी। फिर से कोशिश करें।",
-  "localUsage.setup.error.install": "{cli} इंस्टॉल नहीं हो सका। अपना इंटरनेट कनेक्शन जाँचें, फिर से कोशिश करें।",
+  "localUsage.setup.error.install": "{cli} इंस्टॉल नहीं हो सका। फिर से कोशिश करें।",
   "localUsage.setup.error.sign_in": "{cli} में साइन-इन पूरा नहीं हुआ। फिर से कोशिश करें।",
   "localUsage.setup.error.timeout": "{cli} में साइन-इन का समय खत्म हो गया। फिर से कोशिश करें, और साइन-इन पेज पर इसे पूरा करें।",
   "localUsage.signInFailed": "साइन-इन शुरू नहीं हो सका। टर्मिनल में {command} चलाएँ।",

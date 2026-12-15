@@ -4075,7 +4075,7 @@
   "localUsage.setup.start": "הגדרה",
   "localUsage.setup.installHint": "מתקינים את {cli} ב-Mac הזה. זה יכול לקחת כמה דקות.",
   "localUsage.setup.error.check": "לא ניתן לבדוק את {cli} ב-Mac הזה. נסו שוב.",
-  "localUsage.setup.error.install": "לא ניתן להתקין את {cli}. בדקו את החיבור לאינטרנט ונסו שוב.",
+  "localUsage.setup.error.install": "לא ניתן להתקין את {cli}. נסו שוב.",
   "localUsage.setup.error.sign_in": "ההתחברות ל-{cli} לא הסתיימה. נסו שוב.",
   "localUsage.setup.error.timeout": "הזמן להתחברות ל-{cli} נגמר. נסו שוב וסיימו את ההתחברות בדף ההתחברות.",
   "localUsage.signInFailed": "לא ניתן להתחיל את ההתחברות. הריצו את {command} בטרמינל.",

@@ -3914,7 +3914,7 @@
   "localUsage.setup.start": "設定する",
   "localUsage.setup.installHint": "この Mac に {cli} をインストールしています。数分かかることがあります。",
   "localUsage.setup.error.check": "この Mac で {cli} を確認できませんでした。もう一度お試しください。",
-  "localUsage.setup.error.install": "{cli} をインストールできませんでした。インターネット接続を確認してから、もう一度お試しください。",
+  "localUsage.setup.error.install": "{cli} をインストールできませんでした。もう一度お試しください。",
   "localUsage.setup.error.sign_in": "{cli} へのサインインが完了しませんでした。もう一度お試しください。",
   "localUsage.setup.error.timeout": "{cli} へのサインインがタイムアウトしました。もう一度お試しのうえ、サインインページで完了してください。",
   "localUsage.signInFailed": "サインインを開始できませんでした。ターミナルで {command} を実行してください。",

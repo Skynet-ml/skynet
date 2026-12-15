@@ -3914,7 +3914,7 @@
   "localUsage.setup.start": "설정",
   "localUsage.setup.installHint": "이 Mac에 {cli}을(를) 설치하는 중입니다. 몇 분 걸릴 수 있습니다.",
   "localUsage.setup.error.check": "이 Mac에서 {cli}을(를) 확인할 수 없습니다. 다시 시도하세요.",
-  "localUsage.setup.error.install": "{cli}을(를) 설치할 수 없습니다. 인터넷 연결을 확인한 다음 다시 시도하세요.",
+  "localUsage.setup.error.install": "{cli}을(를) 설치할 수 없습니다. 다시 시도하세요.",
   "localUsage.setup.error.sign_in": "{cli} 로그인이 끝나지 않았습니다. 다시 시도하세요.",
   "localUsage.setup.error.timeout": "{cli} 로그인 시간이 초과되었습니다. 다시 시도하고 로그인 페이지에서 완료하세요.",
   "localUsage.signInFailed": "로그인을 시작하지 못했습니다. 터미널에서 {command}을(를) 실행하세요.",

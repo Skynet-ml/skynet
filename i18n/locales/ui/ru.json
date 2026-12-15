@@ -3914,7 +3914,7 @@
   "localUsage.setup.start": "Настроить",
   "localUsage.setup.installHint": "Устанавливаем {cli} на этот Mac. Это может занять несколько минут.",
   "localUsage.setup.error.check": "Не удалось проверить {cli} на этом Mac. Попробуйте ещё раз.",
-  "localUsage.setup.error.install": "Не удалось установить {cli}. Проверьте подключение к интернету и попробуйте ещё раз.",
+  "localUsage.setup.error.install": "Не удалось установить {cli}. Попробуйте ещё раз.",
   "localUsage.setup.error.sign_in": "Вход в {cli} не завершён. Попробуйте ещё раз.",
   "localUsage.setup.error.timeout": "Время входа в {cli} истекло. Попробуйте ещё раз и завершите вход на странице входа.",
   "localUsage.signInFailed": "Не удалось начать вход. Выполните {command} в терминале.",
