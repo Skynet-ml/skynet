@@ -133,19 +133,22 @@ def test_invalid_name_is_not_reported_as_taken(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.parametrize(
-    ("slug", "expected"),
+    ("slug", "token", "expected"),
     [
         (
             "skynet-ml",
+            "ghu_tok",
             "Install the Skynet GitHub App on your account, then retry: https://github.com/apps/skynet-ml/installations/new",
         ),
-        (None, "Connect GitHub again and retry."),
+        ("skynet-ml", "gho_tok", "Connect GitHub again and retry."),
+        ("skynet-ml", "github_pat_tok", "Connect GitHub again and retry."),
+        (None, "ghu_tok", "Connect GitHub again and retry."),
     ],
 )
 def test_refused_create_links_to_the_app_install(
-    monkeypatch: pytest.MonkeyPatch, slug: str | None, expected: str
+    monkeypatch: pytest.MonkeyPatch, slug: str | None, token: str, expected: str
 ) -> None:
-    """A 403 on create points to the App install page when the App is configured, else asks to reconnect."""
+    """A 403 on create points an App user token to the App install page; other tokens are asked to reconnect."""
     monkeypatch.setattr(settings, "github_app_slug", slug)
     monkeypatch.setattr(settings, "github_app_client_id", "app-id")
     monkeypatch.setattr(settings, "github_app_client_secret", SecretStr("app-secret"))
@@ -157,7 +160,7 @@ def test_refused_create_links_to_the_app_install(
     monkeypatch.setattr(github_create_repo, "request", refuse)
 
     with pytest.raises(RepoCreateError) as raised:
-        create_repository("ghu_tok", "starter", private=True)
+        create_repository(token, "starter", private=True)
 
     assert str(raised.value).endswith(expected)
 

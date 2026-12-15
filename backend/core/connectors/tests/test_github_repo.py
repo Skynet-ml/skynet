@@ -15,9 +15,12 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
+from sqlalchemy import create_engine
+from sqlalchemy.pool import StaticPool
 
 from ...api.errors import DomainError
 from ...config import settings
+from ...storage.models import Base
 from .. import github, github_repo, oauth, transport
 from ..github_repo import (
     GITHUB_HOST,
@@ -32,7 +35,7 @@ from ..github_repo import (
     patched_repo_zip,
     resolve_commit,
 )
-from ..vault import ConnectorSecret
+from ..vault import ConnectorVault
 
 _GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
 
@@ -310,55 +313,56 @@ def no_github_app(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(settings, name, None)
 
 
-class _FakeVault:
-    """Hold one GitHub connector in memory, as the connector vault does."""
+@pytest.fixture
+def vault(monkeypatch: pytest.MonkeyPatch) -> ConnectorVault:
+    """Build a real connector vault on in-memory SQLite, used by ``github_token``.
 
-    def __init__(self, secret: ConnectorSecret) -> None:
-        """Store the connector.
-
-        Args:
-            secret: The stored connector.
-        """
-        self.secret = secret
-        self.saved: dict[str, Any] = {}
-        self.invalid = False
-
-    def resolve(self, _username: str, _provider: str) -> ConnectorSecret:
-        """Return the stored connector.
-
-        Returns:
-            The connector.
-        """
-        return self.secret
-
-    def get(self, _username: str, _provider: str) -> None:
-        """Return no secret-free view; the refresh then keeps no label or scopes."""
-
-    def save(self, _username: str, _provider: str, **fields: Any) -> None:
-        """Record the refreshed tokens.
-
-        Args:
-            **fields: The saved fields.
-        """
-        self.saved = fields
-
-    def mark_invalid(self, _username: str, _provider: str) -> None:
-        """Record that the connector needs a reconnect."""
-        self.invalid = True
-
-
-def _expired_app_token() -> ConnectorSecret:
-    """Build a stored App user token that expired a minute ago.
+    Args:
+        monkeypatch: The test's patcher.
 
     Returns:
-        The connector.
+        The vault.
     """
-    return ConnectorSecret(
-        access_token="ghu_old",
-        refresh_token="ghr_old",
-        expires_at=datetime.now(UTC) - timedelta(minutes=1),
+    monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    store = ConnectorVault(engine)
+    monkeypatch.setattr(github_repo, "ConnectorVault", lambda _engine: store)
+    return store
+
+
+def _save(vault: ConnectorVault, access: str, refresh: str, expires_in: timedelta) -> None:
+    """Store a GitHub App user token pair for Alice.
+
+    Args:
+        vault: The vault.
+        access: Access token.
+        refresh: Refresh token.
+        expires_in: Time until the access token expires; negative for an expired one.
+    """
+    vault.save(
+        "alice",
+        "github",
+        access_token=access,
         auth_method="oauth",
+        account_label="alice",
+        refresh_token=refresh,
+        expires_at=datetime.now(UTC) + expires_in,
     )
+
+
+def _status(vault: ConnectorVault) -> str:
+    """Read the status of Alice's GitHub link.
+
+    Args:
+        vault: The vault.
+
+    Returns:
+        The stored status.
+    """
+    view = vault.get("alice", "github")
+    assert view is not None
+    return view.status
 
 
 @pytest.mark.usefixtures("github_app")
@@ -384,9 +388,11 @@ def test_oauth_start_keeps_the_classic_oauth_app_without_the_github_app() -> Non
 
 
 @pytest.mark.usefixtures("github_app")
-def test_an_expired_app_token_refreshes_with_its_refresh_token(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_expired_app_token_refreshes_with_its_refresh_token(
+    monkeypatch: pytest.MonkeyPatch, vault: ConnectorVault
+) -> None:
     """An expired App user token is refreshed with the App client, and the new pair is stored."""
-    vault = _FakeVault(_expired_app_token())
+    _save(vault, "ghu_old", "ghr_old", -timedelta(minutes=1))
     sent: list[dict[str, str]] = []
 
     def answer(url: str, *, data: dict[str, str], **_kwargs: Any) -> httpx.Response:
@@ -396,7 +402,6 @@ def test_an_expired_app_token_refreshes_with_its_refresh_token(monkeypatch: pyte
         return httpx.Response(200, json=body)
 
     monkeypatch.setattr(oauth.httpx, "post", answer)
-    monkeypatch.setattr(github_repo, "ConnectorVault", lambda _engine: vault)
 
     assert github_token(object(), "alice") == "ghu_new"
     assert sent == [
@@ -407,51 +412,62 @@ def test_an_expired_app_token_refreshes_with_its_refresh_token(monkeypatch: pyte
             "client_secret": "app-secret",
         }
     ]
-    assert vault.saved["refresh_token"] == "ghr_new"
-    assert vault.saved["expires_at"] > datetime.now(UTC)
-    assert not vault.invalid
+    stored = vault.resolve("alice", "github")
+    assert stored is not None
+    assert (stored.access_token, stored.refresh_token) == ("ghu_new", "ghr_new")
+    assert stored.expires_at is not None
+    assert stored.expires_at > datetime.now(UTC)
+    assert _status(vault) == "connected"
 
 
 @pytest.mark.usefixtures("github_app")
-def test_a_refused_refresh_token_marks_github_for_reconnect(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_refused_refresh_token_marks_github_for_reconnect(
+    monkeypatch: pytest.MonkeyPatch, vault: ConnectorVault
+) -> None:
     """GitHub's ``bad_refresh_token`` answer marks the connector invalid and asks the user to connect again."""
-    vault = _FakeVault(_expired_app_token())
+    _save(vault, "ghu_old", "ghr_old", -timedelta(minutes=1))
 
     def refuse(*_args: Any, **_kwargs: Any) -> httpx.Response:
         """Answer like GitHub for a spent or revoked refresh token."""
         return httpx.Response(200, json={"error": "bad_refresh_token"})
 
     monkeypatch.setattr(oauth.httpx, "post", refuse)
-    monkeypatch.setattr(github_repo, "ConnectorVault", lambda _engine: vault)
 
     with pytest.raises(RepoFetchError, match="Connect GitHub again"):
         github_token(object(), "alice")
-    assert vault.invalid
-    assert vault.saved == {}
+    assert _status(vault) == "invalid"
+    kept = vault.resolve("alice", "github")
+    assert kept is not None
+    assert kept.access_token == "ghu_old"
 
 
 @pytest.mark.usefixtures("github_app")
-def test_a_refresh_race_loser_uses_the_winners_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    """When a parallel caller spent the single-use refresh token first, the loser uses its stored pair."""
-    vault = _FakeVault(_expired_app_token())
-    winner = ConnectorSecret(
-        access_token="ghu_winner",
-        refresh_token="ghr_winner",
-        expires_at=datetime.now(UTC) + timedelta(hours=8),
-        auth_method="oauth",
-    )
+def test_a_refresh_race_loser_uses_the_winners_pair_without_a_refresh(
+    monkeypatch: pytest.MonkeyPatch, vault: ConnectorVault
+) -> None:
+    """A caller that read the expired pair before a parallel refresh saved re-checks under the lock.
 
-    def refuse_after_the_winner_saved(*_args: Any, **_kwargs: Any) -> httpx.Response:
-        """Store the winner's pair, then refuse the spent refresh token like GitHub."""
-        vault.secret = winner
-        return httpx.Response(200, json={"error": "bad_refresh_token"})
+    It uses the stored new pair and never sends the spent single-use refresh token.
+    """
+    _save(vault, "ghu_old", "ghr_old", -timedelta(minutes=1))
+    stale = vault.resolve("alice", "github")
+    # The winner refreshes and commits after this caller's first read, before it takes the lock.
+    _save(vault, "ghu_winner", "ghr_winner", timedelta(hours=8))
+    reads = iter([stale])
+    real_resolve = vault.resolve
+    monkeypatch.setattr(vault, "resolve", lambda *args: next(reads, None) or real_resolve(*args))
 
-    monkeypatch.setattr(oauth.httpx, "post", refuse_after_the_winner_saved)
-    monkeypatch.setattr(github_repo, "ConnectorVault", lambda _engine: vault)
+    def never(*_args: Any, **_kwargs: Any) -> httpx.Response:
+        """Fail the test if the spent refresh token is sent."""
+        raise AssertionError("the spent refresh token was sent")
+
+    monkeypatch.setattr(oauth.httpx, "post", never)
 
     assert github_token(object(), "alice") == "ghu_winner"
-    assert not vault.invalid
-    assert vault.saved == {}
+    assert _status(vault) == "connected"
+    stored = real_resolve("alice", "github")
+    assert stored is not None
+    assert stored.refresh_token == "ghr_winner"
 
 
 def _not_found(monkeypatch: pytest.MonkeyPatch) -> None:

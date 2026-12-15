@@ -25,7 +25,7 @@ from ..api.errors import DomainError
 from ..config import settings
 from ..local import connector_relay
 from .transport import label
-from .vault import vault_cipher
+from .vault import ConnectorSecret, vault_cipher
 
 if TYPE_CHECKING:
     from .vault import ConnectorVault
@@ -247,6 +247,18 @@ def refresh_tokens(app: OAuthApp, refresh_token: str) -> TokenSet:
     return _token_request(app, {"grant_type": "refresh_token", "refresh_token": refresh_token})
 
 
+def _usable(secret: ConnectorSecret) -> bool:
+    """Report whether a stored token works for at least :data:`REFRESH_LEEWAY` more.
+
+    Args:
+        secret: The stored link.
+
+    Returns:
+        ``True`` for a token with no known expiry or one that expires later.
+    """
+    return secret.expires_at is None or secret.expires_at - REFRESH_LEEWAY > datetime.now(UTC)
+
+
 def current_oauth_token(app: OAuthApp, vault: ConnectorVault, username: str) -> str:
     """Return a usable OAuth access token for ``username``, refreshing when stale.
 
@@ -262,8 +274,7 @@ def current_oauth_token(app: OAuthApp, vault: ConnectorVault, username: str) -> 
         DomainError: 409 ``not_connected`` when nothing is linked; 409
             ``expired`` when the token lapsed and could not be refreshed, in
             which case the connector is marked invalid so the UI prompts a
-            reconnect. A refused refresh first re-reads the vault, so a
-            parallel caller's successful refresh is used instead.
+            reconnect.
     """
     secret = vault.resolve(username, app.provider)
     if secret is None:
@@ -275,35 +286,43 @@ def current_oauth_token(app: OAuthApp, vault: ConnectorVault, username: str) -> 
             vault.mark_invalid(username, app.provider)
             raise DomainError("connectors.expired", status=409, provider=label(app.provider))
         return token
-    if secret.expires_at is None or secret.expires_at - REFRESH_LEEWAY > datetime.now(UTC):
+    if _usable(secret):
         return secret.access_token
     if not secret.refresh_token:
         vault.mark_invalid(username, app.provider)
         raise DomainError("connectors.expired", status=409, provider=label(app.provider))
-    try:
-        fresh = refresh_tokens(app, secret.refresh_token)
-    except DomainError as exc:
-        # GitHub App refresh tokens are single use: when a parallel caller (another worker or web
-        # process) refreshed first, our refresh is refused but the vault already holds its new pair.
-        latest = vault.resolve(username, app.provider)
-        if (
-            latest is not None
-            and latest.refresh_token != secret.refresh_token
-            and latest.expires_at is not None
-            and latest.expires_at - REFRESH_LEEWAY > datetime.now(UTC)
-        ):
-            return latest.access_token
-        vault.mark_invalid(username, app.provider)
-        raise DomainError("connectors.expired", status=409, provider=label(app.provider)) from exc
-    view = vault.get(username, app.provider)
-    vault.save(
-        username,
-        app.provider,
-        access_token=fresh.access_token,
-        auth_method="oauth",
-        account_label=view.account_label if view else None,
-        refresh_token=fresh.refresh_token or secret.refresh_token,
-        expires_at=fresh.expires_at,
-        scopes=fresh.scope or (view.scopes if view else None),
-    )
-    return fresh.access_token
+    refused: list[DomainError] = []
+
+    def renew(current: ConnectorSecret) -> tuple[ConnectorSecret, str | None] | None:
+        """Refresh the locked link unless a parallel caller already did.
+
+        Args:
+            current: The link as stored, read under the row lock.
+
+        Returns:
+            The link to keep with its granted scopes, or ``None`` when it cannot be refreshed.
+        """
+        if _usable(current):
+            return current, None
+        if not current.refresh_token:
+            return None
+        try:
+            fresh = refresh_tokens(app, current.refresh_token)
+        except DomainError as exc:
+            refused.append(exc)
+            return None
+        renewed = ConnectorSecret(
+            access_token=fresh.access_token,
+            refresh_token=fresh.refresh_token or current.refresh_token,
+            expires_at=fresh.expires_at,
+            auth_method="oauth",
+            account_label=current.account_label,
+        )
+        return renewed, fresh.scope
+
+    kept = vault.refresh_locked(username, app.provider, renew)
+    if kept is None:
+        raise DomainError("connectors.expired", status=409, provider=label(app.provider)) from (
+            refused[0] if refused else None
+        )
+    return kept.access_token

@@ -85,7 +85,7 @@ def create_repository(token: str, name: str, *, private: bool, description: str 
 
     Raises:
         RepoCreateError: When the name is taken or GitHub refuses the request;
-            a refusal with the GitHub App configured carries its install URL.
+            a refusal of a GitHub App user token carries the App install URL.
     """
     fields: dict[str, object] = {"name": name, "private": private, "auto_init": False}
     if description:
@@ -101,8 +101,8 @@ def create_repository(token: str, name: str, *, private: bool, description: str 
                 ) from error
             raise RepoCreateError(f"GitHub does not accept '{name}' as a repository name.") from error
         install_url = app_install_url()
-        # An App user token can create a repository only where the App is installed.
-        if install_url and error.code == "connectors.rejected":
+        # An App user token (``ghu_``) can create a repository only where the App is installed.
+        if token.startswith("ghu_") and install_url and error.code == "connectors.rejected":
             raise RepoCreateError(
                 f"GitHub refused to create the repository. Install the Skynet GitHub App on your account, then retry: {install_url}"
             ) from error
