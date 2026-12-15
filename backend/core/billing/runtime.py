@@ -306,8 +306,7 @@ class BudgetRuntime:
         )
         if self.phase == "setup" or not latch:
             return BudgetInsufficientError(message)
-        self.service.stop_admission(self.budget_id, self.username, reason="budget_reached")
-        return self.stop.trip(message)
+        return self._stop_run(message)
 
     def check_admission(self) -> None:
         """Fence unpaid control calls against the same cancellation and recovery authority.
@@ -428,8 +427,26 @@ class BudgetRuntime:
         """
         if self.phase == "setup":
             return error
-        self.service.stop_admission(self.budget_id, self.username, reason="budget_reached")
-        return self.stop.trip(str(error))
+        return self._stop_run(str(error))
+
+    def _stop_run(self, message: str) -> BaseException:
+        """Stop the budget's admission and trip the run's stop latch.
+
+        A later call can find room again, for example after other work
+        settles, so it does not reliably repeat a failed stop. The latch
+        therefore trips even when ``stop_admission`` raises (SKY-1110).
+
+        Args:
+            message: Why the run stops.
+
+        Returns:
+            The stop latch's ``BudgetReached``.
+        """
+        try:
+            self.service.stop_admission(self.budget_id, self.username, reason="budget_reached")
+        finally:
+            stop = self.stop.trip(message)
+        return stop
 
     def extend(
         self,
@@ -480,8 +497,7 @@ class BudgetRuntime:
             except BudgetInsufficientError as error:
                 if self.phase == "setup":
                     raise
-                self.service.stop_admission(self.budget_id, self.username, reason="budget_reached")
-                raise self.stop.trip(str(error)) from error
+                raise self.latch_refusal(error) from error
 
     def execute(
         self,
