@@ -1,15 +1,25 @@
 /** Privacy filters and bounded sampling shared by every Sentry runtime. */
 
+interface SanitizableStackFrame {
+  filename?: string;
+  abs_path?: string;
+}
+
 interface SanitizableEvent {
   user?: unknown;
+  message?: unknown;
+  logentry?: unknown;
   transaction?: string;
   tags?: unknown;
   contexts?: unknown;
   extra?: unknown;
-  exception?: { values?: Array<{ value?: string }> };
+  exception?: {
+    values?: Array<{ value?: string; stacktrace?: { frames?: SanitizableStackFrame[] } }>;
+  };
   breadcrumbs?: SanitizableBreadcrumb[];
   request?: {
     url?: string;
+    query_string?: unknown;
     headers?: unknown;
     cookies?: unknown;
     data?: unknown;
@@ -17,12 +27,33 @@ interface SanitizableEvent {
 }
 
 // A share link carries its secret token in the path: /share/<token>, also
-// under /chat, /datasets and /artifacts (SKY-1243).
-const SHARE_TOKEN_PATTERN = /\/share\/[^/?#\s]+/g;
+// under /chat, /datasets, /artifacts and the API routes (SKY-1243). The
+// backend makes tokens with secrets.token_urlsafe, so a token ends at the
+// first character outside [A-Za-z0-9_-] and quotes or brackets around it
+// stay. A separator is "/" or its percent-encoded form "%2F".
+const SHARE_SEPARATOR = "(?:/|%2F)";
+const SHARE_PATH_PREFIX =
+  `(?:${SHARE_SEPARATOR}api(?:${SHARE_SEPARATOR}v\\d+)?)?` +
+  `(?:${SHARE_SEPARATOR}(?:agent|artifact-library|artifacts|chat|datasets))?`;
+// The share path must start a path: at the start of the text, after a
+// character that cannot be part of a path, or right after a URL host. So an
+// OS path such as /usr/share/zoneinfo/UTC stays as it is.
+const SHARE_PATH_START = "(?<=^|[^\\w./%-]|[A-Za-z][\\w+.-]*://[^/\\s?#]+|%3A%2F%2F[^/%\\s?#]+)";
+const SHARE_TOKEN_PATTERN = new RegExp(
+  `${SHARE_PATH_START}(${SHARE_PATH_PREFIX}${SHARE_SEPARATOR}share${SHARE_SEPARATOR})[A-Za-z0-9_-]+`,
+  "gi",
+);
+// The share page sends a clone to /submit?shareToken=<token>.
+const SHARE_TOKEN_PARAM_PATTERN = /([?&]shareToken=)[A-Za-z0-9_%-]+/gi;
 
-/** Replace the token segment of every ``/share/<token>`` path with ``[token]``. */
+/**
+ * Replace the token of every share path, plain or percent-encoded, and every
+ * ``shareToken`` query value with ``[token]``.
+ */
 function withoutShareToken(value: string): string {
-  return value.replace(SHARE_TOKEN_PATTERN, "/share/[token]");
+  return value
+    .replace(SHARE_TOKEN_PATTERN, "$1[token]")
+    .replace(SHARE_TOKEN_PARAM_PATTERN, "$1[token]");
 }
 
 /** Return the text before the first ``?`` or ``#``, with share tokens replaced. */
@@ -54,14 +85,28 @@ function withoutShareTokensDeep(value: unknown, depth = 6): unknown {
 }
 
 /**
+ * Replace a share token in the web URL of a stack frame. A frame of an inline
+ * script names the page URL. Only a changed URL loses its query, so the query
+ * of a script chunk URL stays for source map lookup.
+ */
+function scrubStackFrame(frame: SanitizableStackFrame): void {
+  for (const key of ["filename", "abs_path"] as const) {
+    const value = frame[key];
+    if (typeof value !== "string" || !/^https?:\/\//i.test(value)) continue;
+    if (withoutShareToken(value) !== value) frame[key] = scrubUrl(value);
+  }
+}
+
+/**
  * Remove user identity, request bodies, cookies, headers and URL queries, and
- * replace share tokens in the request URL, the transaction name, tags,
- * contexts, extra data, exception messages and breadcrumbs. Stack frames stay
- * as they are: a file path such as ``/usr/share/...`` is not a share link.
+ * replace share tokens in the request URL, the transaction name, the message,
+ * the log entry, tags, contexts, extra data, exceptions and breadcrumbs.
  */
 export function scrubSentryEvent<T extends SanitizableEvent>(event: T): T {
   event.user = undefined;
   if (event.transaction) event.transaction = scrubUrl(event.transaction);
+  if (typeof event.message === "string") event.message = withoutShareToken(event.message);
+  withoutShareTokensDeep(event.logentry);
   withoutShareTokensDeep(event.tags);
   withoutShareTokensDeep(event.contexts);
   withoutShareTokensDeep(event.extra);
@@ -69,9 +114,13 @@ export function scrubSentryEvent<T extends SanitizableEvent>(event: T): T {
     if (typeof exception.value === "string") {
       exception.value = withoutShareToken(exception.value);
     }
+    for (const frame of exception.stacktrace?.frames ?? []) scrubStackFrame(frame);
   }
   for (const breadcrumb of event.breadcrumbs ?? []) scrubSentryBreadcrumb(breadcrumb);
   if (event.request) {
+    // The server request data integration adds the raw query, which can hold
+    // a sign-in redirect to a share path.
+    event.request.query_string = undefined;
     event.request.headers = undefined;
     event.request.cookies = undefined;
     event.request.data = undefined;
@@ -189,7 +238,8 @@ export function scrubReplayRecordingEvent<T extends SanitizableRecordingEvent>(e
  * Say whether Session Replay may record at this URL. Its DOM recorder stores
  * ``location.href`` as it is, and nothing can scrub it. So Replay must not
  * record a share page (its token is in the path), a URL whose query or
- * fragment holds a share path (a sign-in ``next`` redirect), or a fragment
+ * fragment holds a share path (a sign-in ``next`` redirect), a query with a
+ * ``shareToken`` key (the clone link of a share page), or a fragment
  * with ``key=value`` parameters (an MCP ``handle``, or ``oauth_code`` and
  * ``oauth_state``).
  *
@@ -209,6 +259,9 @@ export function replayAllowedForUrl(href: string): boolean {
     return false;
   }
   if (decoded.includes("/share/")) return false;
+  for (const key of url.searchParams.keys()) {
+    if (key.toLowerCase() === "sharetoken") return false;
+  }
   return !url.hash
     .replace(/^#/, "")
     .split("&")

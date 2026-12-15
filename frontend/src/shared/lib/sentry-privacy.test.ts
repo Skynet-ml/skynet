@@ -29,6 +29,7 @@ test("scrubSentryEvent removes identity, secrets, and URL queries", () => {
     user: undefined,
     request: {
       url: "https://skynetml.com/submit",
+      query_string: undefined,
       headers: undefined,
       cookies: undefined,
       data: undefined,
@@ -332,5 +333,100 @@ test("scrubSentryBreadcrumb replaces share tokens in the message and any data ke
     data: { arguments: ["/share/tok-secret"] },
   };
   const scrubbed = scrubSentryBreadcrumb(crumb);
+  assert.doesNotMatch(JSON.stringify(scrubbed), /tok-secret/);
+});
+
+test("scrubSentryEvent removes the server request query string", () => {
+  const event = {
+    request: {
+      url: "https://skynetml.com/login",
+      query_string: "callbackUrl=%2Fshare%2Ftok-secret",
+    },
+  };
+  const scrubbed = scrubSentryEvent(event);
+  assert.equal(scrubbed.request.query_string, undefined);
+  assert.doesNotMatch(JSON.stringify(scrubbed), /tok-secret/);
+});
+
+test("replayAllowedForUrl turns Replay off when the query has a shareToken key", () => {
+  assert.equal(replayAllowedForUrl("/submit?clone=o1&shareToken=tok-secret"), false);
+  assert.equal(replayAllowedForUrl("/submit?sharetoken=tok-secret"), false);
+  assert.equal(replayAllowedForUrl("/submit?clone=o1"), true);
+
+  const crumb = { message: "push /submit?clone=o1&shareToken=tok-secret&x=1" };
+  assert.equal(
+    scrubSentryBreadcrumb(crumb).message,
+    "push /submit?clone=o1&shareToken=[token]&x=1",
+  );
+});
+
+test("share token scrub keeps the punctuation around the token", () => {
+  const crumb = { message: 'load "/share/tok-secret", 500 [/chat/share/tok-2] (/share/tok-3)' };
+  assert.equal(
+    scrubSentryBreadcrumb(crumb).message,
+    'load "/share/[token]", 500 [/chat/share/[token]] (/share/[token])',
+  );
+});
+
+test("share token scrub replaces the percent-encoded form", () => {
+  const event = {
+    tags: { next: "/login?callbackUrl=%2Fshare%2Ftok-secret" },
+    extra: { next: "callbackUrl=%2fchat%2fshare%2ftok-secret&x=1" },
+    breadcrumbs: [{ message: "redirect to /login?next=%2Fdatasets%2Fshare%2Ftok-secret" }],
+    exception: { values: [{ value: "bad https%3A%2F%2Fskynetml.com%2Fshare%2Ftok-secret" }] },
+  };
+  const scrubbed = scrubSentryEvent(event);
+  assert.doesNotMatch(JSON.stringify(scrubbed), /tok-secret/);
+  assert.equal(scrubbed.tags.next, "/login?callbackUrl=%2Fshare%2F[token]");
+  assert.equal(scrubbed.extra.next, "callbackUrl=%2fchat%2fshare%2f[token]&x=1");
+});
+
+test("share token scrub keeps OS paths that contain a share directory", () => {
+  const event = {
+    tags: { tz: "/usr/share/zoneinfo/UTC" },
+    breadcrumbs: [{ message: "read /usr/local/share/fonts/a.ttf" }],
+    exception: {
+      values: [{ value: "ENOENT: open '/usr/share/zoneinfo/Asia/Jerusalem'" }],
+    },
+  };
+  const scrubbed = scrubSentryEvent(event);
+  assert.equal(scrubbed.tags.tz, "/usr/share/zoneinfo/UTC");
+  assert.equal(scrubbed.breadcrumbs[0]!.message, "read /usr/local/share/fonts/a.ttf");
+  assert.equal(
+    scrubbed.exception.values[0]!.value,
+    "ENOENT: open '/usr/share/zoneinfo/Asia/Jerusalem'",
+  );
+});
+
+test("scrubSentryEvent replaces share tokens in web stack frames, the message and the log entry", () => {
+  const event = {
+    message: "Failed /share/tok-secret",
+    logentry: { message: "Failed %s", params: ["/chat/share/tok-secret"] },
+    exception: {
+      values: [
+        {
+          value: "x",
+          stacktrace: {
+            frames: [
+              {
+                filename: "https://skynetml.com/share/tok-secret?x=1",
+                abs_path: "https://skynetml.com/share/tok-secret",
+              },
+              { filename: "/usr/share/app/x.js", abs_path: "/usr/share/app/x.js" },
+              { filename: "app:///share/tok-keep.js" },
+            ],
+          },
+        },
+      ],
+    },
+  };
+  const scrubbed = scrubSentryEvent(event);
+  const frames = scrubbed.exception.values[0]!.stacktrace.frames;
+  assert.equal(frames[0]!.filename, "https://skynetml.com/share/[token]");
+  assert.equal(frames[0]!.abs_path, "https://skynetml.com/share/[token]");
+  assert.deepEqual(frames[1], { filename: "/usr/share/app/x.js", abs_path: "/usr/share/app/x.js" });
+  assert.equal(frames[2]!.filename, "app:///share/tok-keep.js");
+  assert.equal(scrubbed.message, "Failed /share/[token]");
+  assert.deepEqual(scrubbed.logentry.params, ["/chat/share/[token]"]);
   assert.doesNotMatch(JSON.stringify(scrubbed), /tok-secret/);
 });
