@@ -309,6 +309,66 @@ class Settings(BaseSettings):
         description="Public URL of the hosted remote MCP server, e.g. https://mcp.skynetml.com/mcp. Its origin "
         "is the OAuth issuer and tokens are bound to it. Empty turns the remote MCP server off.",
     )
+    mcp_linear_client_id: str | None = Field(
+        default=None,
+        alias="MCP_LINEAR_CLIENT_ID",
+        description="Client id of a pre-registered OAuth app for the Linear MCP preset. Unset uses CIMD or dynamic client registration.",
+    )
+    mcp_linear_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_LINEAR_CLIENT_SECRET",
+        description="Client secret of the pre-registered Linear MCP OAuth app. Optional: a public app uses PKCE alone. Never stored in the database.",
+    )
+    mcp_notion_client_id: str | None = Field(
+        default=None,
+        alias="MCP_NOTION_CLIENT_ID",
+        description="Client id of a pre-registered OAuth app for the Notion MCP preset. Unset uses CIMD or dynamic client registration.",
+    )
+    mcp_notion_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_NOTION_CLIENT_SECRET",
+        description="Client secret of the pre-registered Notion MCP OAuth app. Optional: a public app uses PKCE alone. Never stored in the database.",
+    )
+    mcp_sentry_client_id: str | None = Field(
+        default=None,
+        alias="MCP_SENTRY_CLIENT_ID",
+        description="Client id of a pre-registered OAuth app for the Sentry MCP preset. Unset uses CIMD or dynamic client registration.",
+    )
+    mcp_sentry_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_SENTRY_CLIENT_SECRET",
+        description="Client secret of the pre-registered Sentry MCP OAuth app. Optional: a public app uses PKCE alone. Never stored in the database.",
+    )
+    mcp_stripe_client_id: str | None = Field(
+        default=None,
+        alias="MCP_STRIPE_CLIENT_ID",
+        description="Client id of a pre-registered OAuth app for the Stripe MCP preset. Unset uses CIMD or dynamic client registration.",
+    )
+    mcp_stripe_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_STRIPE_CLIENT_SECRET",
+        description="Client secret of the pre-registered Stripe MCP OAuth app. Optional: a public app uses PKCE alone. Never stored in the database.",
+    )
+    mcp_vercel_client_id: str | None = Field(
+        default=None,
+        alias="MCP_VERCEL_CLIENT_ID",
+        description="Client id of a pre-registered OAuth app for the Vercel MCP preset. Unset uses CIMD or dynamic client registration.",
+    )
+    mcp_vercel_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_VERCEL_CLIENT_SECRET",
+        description="Client secret of the pre-registered Vercel MCP OAuth app. Optional: a public app uses PKCE alone. Never stored in the database.",
+    )
+    mcp_huggingface_client_id: str | None = Field(
+        default=None,
+        alias="MCP_HUGGINGFACE_CLIENT_ID",
+        description="Client id of a pre-registered OAuth app for the Hugging Face MCP preset. Unset uses CIMD or dynamic client registration.",
+    )
+    mcp_huggingface_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_HUGGINGFACE_CLIENT_SECRET",
+        description="Client secret of the pre-registered Hugging Face MCP OAuth app. Optional: a public app uses PKCE alone. Never stored in the database.",
+    )
     app_environment: str = Field(
         default="",
         alias="APP_ENVIRONMENT",

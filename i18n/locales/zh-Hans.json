@@ -465,6 +465,8 @@
     "mcp_connection.unknown_connector": "未知连接器：{name}。请先将其作为 MCP 服务器连接。",
     "mcp_connection.invalid_preset": "此 MCP 服务器不在列表中。",
     "mcp_connection.invalid_request": "请提供预设，或提供名称和 MCP 服务器 URL。",
+    "mcp_connection.invalid_tool_approval": "请提供 1 到 128 个字符的工具名称和有效的审批模式。",
+    "mcp_connection.disabled": "连接 {name} 已关闭。请在连接器中开启。",
     "artifacts.not_found": "此产物不存在或不属于你。",
     "artifacts.content_too_large": "产物内容超过 1 MB 的上限。",
     "artifacts.text_unstorable": "文本包含无法保存的字符。",
