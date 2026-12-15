@@ -13,7 +13,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, get_args
 
 from ..config import Settings
 from .cli_catalog import CliProvider, parse_agy_models, parse_codex_models, static_cli_models
@@ -33,10 +33,16 @@ _READERS: dict[str, tuple[str, Callable[[str], list[tuple[str, str]]]]] = {
     "antigravity": (f"{_IN_TEMP_DIR}agy models </dev/null", parse_agy_models),
 }
 
-# Held while a read runs, so a second request waits and takes the cached list instead of booting another VM.
-_lock = threading.Lock()
+# Held while one CLI's read runs, so a second request for that CLI waits and takes the cached list
+# instead of booting another VM. The login listener never takes it: the bridge loop runs the listener
+# while a read waits on that loop, so a shared lock deadlocks both.
+_read_locks: dict[str, threading.Lock] = {cli: threading.Lock() for cli in get_args(CliProvider)}
+# Guards only _cache and _cache_generation, and is never held during a read.
+_cache_lock = threading.Lock()
 # The monotonic expiry time and the list of each CLI.
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
+# Goes up on each login change, so a read that started before the change does not cache its list.
+_cache_generation = 0
 
 
 def _document(source: str, models: list[tuple[str, str]]) -> dict[str, Any]:
@@ -87,20 +93,26 @@ def read_cli_models(cli: CliProvider, settings: Settings) -> dict[str, Any]:
         ``{source, models: [{id, label}]}``: ``id`` is the CLI's own
         ``--model`` argument, and the models are in the CLI's picker order.
     """
-    with _lock:
-        cached = _cache.get(cli)
+    with _read_locks[cli]:
+        with _cache_lock:
+            cached = _cache.get(cli)
+            generation = _cache_generation
         if cached is not None and time.monotonic() < cached[0]:
             return cached[1]
         listed = _read(cli, settings)
         failed = listed["source"] == "static" and cli in _READERS
-        _cache[cli] = (time.monotonic() + (_FALLBACK_CACHE_SECONDS if failed else _CACHE_SECONDS), listed)
+        with _cache_lock:
+            if generation == _cache_generation:
+                _cache[cli] = (time.monotonic() + (_FALLBACK_CACHE_SECONDS if failed else _CACHE_SECONDS), listed)
         return listed
 
 
 def clear_model_cache() -> None:
     """Forget every cached model list, so the next request reads it again."""
-    with _lock:
+    global _cache_generation
+    with _cache_lock:
         _cache.clear()
+        _cache_generation += 1
 
 
 login_change_listeners.append(clear_model_cache)

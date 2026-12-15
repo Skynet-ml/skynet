@@ -423,8 +423,9 @@ class FileProposer:
             self._exports.append(f"export {ENV_CLI_MODEL}={shlex.quote(options.proposer.subscription_model)}")
         # Reads the token counts of a subscription CLI call from its output (SKY-1227); ``None`` records no call.
         self._cli_output: OutputParser | None = None
-        # The model that the subscription CLI runs, so the run's usage rows name it.
-        self._model = str(options.model or "")
+        # The model that the subscription CLI runs, so the run's usage rows name it. With no picked model the CLI
+        # runs its own default, which Skynet does not know, so the row keeps the run's model.
+        self._model = (subscription and options.proposer.subscription_model) or str(options.model or "")
         # Counts each call content, so two calls with the same content get two keys, and a resume, which replays
         # the same calls in any order, gets the same keys again.
         self._cli_seen: dict[str, int] = {}

@@ -961,6 +961,26 @@ def test_ctx_propose_passes_the_picked_cli_model(monkeypatch: pytest.MonkeyPatch
         assert f"export APP_CLI_MODEL={model}" in command
 
 
+def test_a_subscription_call_records_the_picked_cli_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The CLI runs the picked model, so its usage row names that model, not the run's model route (SKY-1190).
+
+    Args:
+        monkeypatch: Pytest fixture for the Mac app mode that claude_code needs.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    recorded: list[Mapping[str, Any]] = []
+    ctx = _harness_ctx(_Commands(), repo_seed=RepoSeed(tree_id="seed"), budget_route={})
+    ctx.native_options.proposer = BlackboxProposer.model_validate(
+        {"subscription_cli": "claude", "subscription_model": "claude-opus-5-5"}
+    )
+    ctx.record_cli_call = lambda _key, evidence: recorded.append(evidence)
+
+    loop_tools.HarnessProposer()(ctx, "task", "parent")  # type: ignore[arg-type]
+
+    [evidence] = recorded
+    assert evidence["model"] == "claude-opus-5-5"
+
+
 _CODEX_JSON = "\n".join(
     [
         json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "done"}}),

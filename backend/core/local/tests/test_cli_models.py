@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from ...sandbox import sync_bridge
 from ...sandbox.environment import ExecResult
-from .. import cli_models
+from .. import cli_login_folders, cli_models
 from ..cli_catalog import static_cli_models
 from ..cli_login_folders import LoginFolderError, login_change_listeners
 
@@ -139,3 +142,120 @@ def test_the_list_is_cached_until_a_login_changes(monkeypatch: pytest.MonkeyPatc
         listener()
     cli_models.read_cli_models("codex", SETTINGS)
     assert len(calls) == 2
+
+
+_CODEX_TEXT = json.dumps({"models": [{"slug": "gpt-6-sol", "visibility": "list", "display_name": "GPT-6-Sol"}]})
+
+
+def test_a_login_change_on_the_bridge_loop_during_a_read_does_not_deadlock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The bridge loop runs the login listeners while a read waits on that loop, and both finish."""
+    started = threading.Event()
+
+    async def slow_read() -> ExecResult:
+        """Wait on the loop as the helper VM read does.
+
+        Returns:
+            A Codex model list.
+        """
+        started.set()
+        await asyncio.sleep(0.5)
+        return ExecResult(exit_code=0, stdout=_CODEX_TEXT)
+
+    def fake(_cli: str, _settings: Any, _command: str, *, seconds: float) -> ExecResult:
+        """Run the read on the bridge loop, as ``read_with_login`` does.
+
+        Args:
+            _cli: Not used.
+            _settings: Not used.
+            _command: Not used.
+            seconds: The time limit.
+
+        Returns:
+            The read's result.
+        """
+        assert seconds > 0
+        return sync_bridge.run(slow_read)
+
+    async def change_login() -> None:
+        """Tell the listeners about a login change from the bridge loop."""
+        cli_login_folders._login_changed()
+
+    monkeypatch.setattr(cli_models, "read_with_login", fake)
+    reader = threading.Thread(target=cli_models.read_cli_models, args=("codex", SETTINGS), daemon=True)
+    reader.start()
+    assert started.wait(5)
+
+    sync_bridge.submit(change_login).result(timeout=5)
+    reader.join(5)
+
+    assert not reader.is_alive()
+
+
+def test_a_list_read_across_a_login_change_is_not_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A login change during a read can change the list, so the next request reads it again."""
+    calls: list[str] = []
+
+    def fake(cli: str, _settings: Any, _command: str, *, seconds: float) -> ExecResult:
+        """Record the read, and change a login during the first one.
+
+        Args:
+            cli: The CLI.
+            _settings: Not used.
+            _command: Not used.
+            seconds: The time limit.
+
+        Returns:
+            A Codex model list.
+        """
+        assert seconds > 0
+        calls.append(cli)
+        if len(calls) == 1:
+            cli_models.clear_model_cache()
+        return ExecResult(exit_code=0, stdout=_CODEX_TEXT)
+
+    monkeypatch.setattr(cli_models, "read_with_login", fake)
+
+    assert cli_models.read_cli_models("codex", SETTINGS)["source"] == "cli"
+    assert cli_models.read_cli_models("codex", SETTINGS)["source"] == "cli"
+    assert len(calls) == 2
+    cli_models.read_cli_models("codex", SETTINGS)
+    assert len(calls) == 2
+
+
+def test_the_claude_list_does_not_wait_on_a_codex_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each CLI has its own read lock, so the static Claude list comes back during a slow Codex read."""
+    release = threading.Event()
+    started = threading.Event()
+
+    def fake(_cli: str, _settings: Any, _command: str, *, seconds: float) -> ExecResult:
+        """Block until the test releases the read.
+
+        Args:
+            _cli: Not used.
+            _settings: Not used.
+            _command: Not used.
+            seconds: The time limit.
+
+        Returns:
+            A Codex model list.
+        """
+        assert seconds > 0
+        started.set()
+        release.wait(5)
+        return ExecResult(exit_code=0, stdout=_CODEX_TEXT)
+
+    monkeypatch.setattr(cli_models, "read_with_login", fake)
+    reader = threading.Thread(target=cli_models.read_cli_models, args=("codex", SETTINGS), daemon=True)
+    reader.start()
+    assert started.wait(5)
+    try:
+        claude: dict[str, Any] = {}
+        other = threading.Thread(
+            target=lambda: claude.update(cli_models.read_cli_models("claude", SETTINGS)), daemon=True
+        )
+        other.start()
+        other.join(2)
+        assert claude.get("source") == "static"
+    finally:
+        release.set()
+        reader.join(5)
