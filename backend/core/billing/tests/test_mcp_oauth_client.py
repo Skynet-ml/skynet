@@ -508,23 +508,20 @@ def test_a_wrong_callback_issuer_never_reaches_the_token_endpoint(
     assert _stored(connections).credentials_encrypted is None
 
 
-def test_a_missing_callback_issuer_fails_when_the_server_promised_it(
-    oauth_server: OAuthServerState, connections: Any
+@pytest.mark.parametrize("iss_supported", [False, True])
+def test_a_missing_callback_issuer_passes(
+    oauth_server: OAuthServerState, connections: Any, iss_supported: bool
 ) -> None:
-    """Refuse a callback without ``iss`` from a server whose metadata says it sends one."""
-    oauth_server.iss_supported = True
-    state, code = _callback(oauth_server)
-    with pytest.raises(client.McpOAuthError) as refused:
-        client.finish_connection("alice", state, code)
-    assert refused.value.code == "mcp_connection.issuer_mismatch"
-    assert oauth_server.token_forms == []
+    """Accept a callback without ``iss``, even from a server that promises one.
 
-
-def test_a_missing_callback_issuer_passes_when_the_server_never_promised_it(
-    oauth_server: OAuthServerState, connections: Any
-) -> None:
-    """Accept a callback without ``iss`` from a server that does not send one."""
+    The callback route does not pass ``iss`` yet (SKY-1232 adds it), so a
+    refusal here would break every sign-in. The pending record keeps the flag
+    for that check.
+    """
+    oauth_server.iss_supported = iss_supported
     state, code = _callback(oauth_server)
+    pending = client._decrypt(_stored(connections).pending_encrypted or "")
+    assert pending["iss_supported"] is iss_supported
     assert client.finish_connection("alice", state, code) == "tracker"
     assert len(oauth_server.token_forms) == 1
 
@@ -958,6 +955,24 @@ def test_invalid_grant_on_refresh_sets_needs_auth(oauth_server: OAuthServerState
 
     assert refused.value.code == "mcp_connection.reauth_required"
     assert _stored(connections).status == client.STATUS_NEEDS_AUTH == "needs_auth"
+
+
+def test_a_legacy_reauth_status_reads_as_needs_auth(oauth_server: OAuthServerState, connections: Any) -> None:
+    """Treat ``reauth_required`` from a pre-SKY-1231 pod like ``needs_auth`` in every reader."""
+    _sign_in(oauth_server)
+    with Session(connections) as session:
+        row = session.query(McpServerConnectionModel).filter_by(name="tracker").one()
+        row.status = "reauth_required"
+        session.commit()
+
+    with pytest.raises(client.McpOAuthError) as gateway:
+        client.connected_server_url("alice", "tracker")
+    assert gateway.value.code == "mcp_connection.reauth_required"
+    with pytest.raises(client.McpOAuthError) as token:
+        client.access_token("alice", "tracker")
+    assert token.value.code == "mcp_connection.reauth_required"
+    assert [view.status for view in client.list_connections("alice")] == [client.STATUS_NEEDS_AUTH]
+    assert oauth_server.token_forms[1:] == []
 
 
 def test_set_enabled_turns_a_connection_off_and_on(oauth_server: OAuthServerState, connections: Any) -> None:

@@ -60,6 +60,8 @@ STATUS_PENDING = "pending"
 STATUS_CONNECTED = "connected"
 STATUS_NEEDS_AUTH = "needs_auth"
 STATUS_FAILED = "failed"
+# Pods from before SKY-1231 still write this during a rolling deploy.
+_STATUS_LEGACY_REAUTH = "reauth_required"
 
 REGISTRATION_PREREGISTERED = "preregistered"
 REGISTRATION_CIMD = "cimd"
@@ -715,7 +717,7 @@ def finish_connection(username: str, state: str, code: str, iss: str | None = No
     Raises:
         McpOAuthError: ``state_invalid`` for an unknown or used state, ``state_expired`` for an old one,
             ``wrong_account`` (403) when another user started the sign-in;
-            ``issuer_mismatch`` when ``iss`` is wrong, or missing from a server that promised it;
+            ``issuer_mismatch`` when ``iss`` names another server;
             ``exchange_failed`` when the token endpoint refuses the code.
     """
     if not state or not code:
@@ -744,8 +746,6 @@ def finish_connection(username: str, state: str, code: str, iss: str | None = No
     # must never reach this server's token endpoint. The stored issuer went
     # through pydantic, which adds a slash to a root URL, so a plain == fails.
     if iss is not None and not issuers_match(iss, pending["issuer"]):
-        raise McpOAuthError("mcp_connection.issuer_mismatch", 502)
-    if iss is None and pending.get("iss_supported"):
         raise McpOAuthError("mcp_connection.issuer_mismatch", 502)
     credentials = {key: pending[key] for key in pending if key != "code_verifier"}
     response = _token_request(
@@ -783,6 +783,18 @@ def finish_connection(username: str, state: str, code: str, iss: str | None = No
     return name
 
 
+def _status(row: McpServerConnectionModel) -> str:
+    """Return the row's status, with the pre-SKY-1231 reauth status read as ``needs_auth``.
+
+    Args:
+        row: The connection row.
+
+    Returns:
+        The status.
+    """
+    return STATUS_NEEDS_AUTH if row.status == _STATUS_LEGACY_REAUTH else row.status
+
+
 def connected_server_url(username: str, name: str) -> str | None:
     """Return the server URL of a usable connection, for the model gateway.
 
@@ -804,7 +816,7 @@ def connected_server_url(username: str, name: str) -> str | None:
         row = _row(session, username, name)
         if row is None or row.credentials_encrypted is None or not row.enabled:
             return None
-        if row.status == STATUS_NEEDS_AUTH:
+        if _status(row) == STATUS_NEEDS_AUTH:
             raise McpOAuthError("mcp_connection.reauth_required", 409, name=name)
         return row.server_url
 
@@ -858,7 +870,7 @@ def access_token(username: str, name: str) -> str:
         )
         if row is None or row.credentials_encrypted is None or not row.enabled:
             raise McpOAuthError("mcp_connection.not_connected", 404, name=name)
-        if row.status == STATUS_NEEDS_AUTH:
+        if _status(row) == STATUS_NEEDS_AUTH:
             raise McpOAuthError("mcp_connection.reauth_required", 409, name=name)
         credentials = _decrypt(row.credentials_encrypted)
         now = datetime.now(UTC)
@@ -941,7 +953,7 @@ def list_connections(username: str) -> list[ConnectionView]:
             ConnectionView(
                 name=row.name,
                 server_url=row.server_url,
-                status=row.status,
+                status=_status(row),
                 connected_at=row.created_at,
                 id=row.id,
                 title=row.title,
