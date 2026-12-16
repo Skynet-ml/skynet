@@ -16,6 +16,7 @@ from sqlalchemy.pool import StaticPool
 from core.api.errors import DomainError
 from core.billing.mcp_oauth_client import STATUS_NEEDS_AUTH
 from core.config import settings
+from core.connectors import dataset_mcp
 from core.connectors.dataset_mcp import PROVIDERS, READ_MAX_CHARS, READ_MAX_ROWS, UNTRUSTED_NOTE, link_connection
 from core.service_gateway.agents import connector_tools as tools_module
 from core.service_gateway.agents.connector_tools import (
@@ -223,8 +224,8 @@ def reader(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         record["saves"].append((provider, name, rows))
         return {"status": "queued"}
 
-    monkeypatch.setattr(tools_module.hf, "import_split", import_split)
-    monkeypatch.setattr(tools_module, "_hf_token", lambda vault, username: "hf-token")
+    monkeypatch.setattr(dataset_mcp.hf, "import_split", import_split)
+    monkeypatch.setattr(dataset_mcp, "_hf_token", lambda vault, username: "hf-token")
     monkeypatch.setattr(tools_module, "save_import", save)
     return record
 
