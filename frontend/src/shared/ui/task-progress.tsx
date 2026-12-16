@@ -31,9 +31,9 @@ export function TaskProgress({
   "aria-label": ariaLabel,
   className,
 }: TaskProgressProps) {
-  const known = value != null && max != null && max > 0;
+  const known = value != null && max != null;
   // Round down, like tqdm: the bar is full only when the task is.
-  const pct = known ? Math.floor(Math.max(0, Math.min(1, value / max)) * 100) : 0;
+  const pct = known && max > 0 ? Math.floor(Math.max(0, Math.min(1, value / max)) * 100) : 0;
   return (
     <div className={cn("flex min-w-0 items-center gap-3 text-sm", className)}>
       {icon && (
