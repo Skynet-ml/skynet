@@ -74,7 +74,6 @@ function list(linked: boolean): { connectors: ConnectorStatus[] } {
         account_label: linked ? "octo-linked" : null,
         auth_method: linked ? "oauth" : null,
         oauth_available: true,
-        relay_available: false,
         picker_available: false,
         connected_at: linked ? "2026-11-07T10:00:00Z" : null,
       },

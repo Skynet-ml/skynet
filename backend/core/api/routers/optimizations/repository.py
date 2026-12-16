@@ -34,6 +34,7 @@ from starlette.background import BackgroundTask
 from ....config import settings
 from ....connectors import repo_hosts
 from ....connectors.github_repo import RepoFetchError, github_token, patched_repo_zip
+from ....connectors.transport import label
 from ....local import git_access
 from ....models import (
     BlackboxRepoArchiveRequest,
@@ -291,11 +292,20 @@ def _read_as_owner(
 
     Raises:
         DomainError: The host's refusal of the anonymous read, or of the owner's
-            read when it failed for another reason than a rejected token.
+            read when it failed for another reason than a rejected token. On
+            the Mac, ``connectors.mac_private_repo`` instead of a bare not-found.
     """
     token = _owner_token(engine, owner, provider)
     if token is None:
-        return read(None)
+        try:
+            return read(None)
+        except DomainError as exc:
+            # The Mac holds no host token, so its anonymous read sees a private repository as missing (SKY-1265).
+            if settings.local_mode and exc.code == "connectors.not_found":
+                raise DomainError(
+                    "connectors.mac_private_repo", status=404, provider=label(repo_hosts.host(provider).PROVIDER)
+                ) from exc
+            raise
     try:
         return read(token)
     except DomainError as exc:
@@ -303,6 +313,24 @@ def _read_as_owner(
         if exc.code != "connectors.rejected":
             raise
         return read(None)
+
+
+def _tree_response(repository: str, commit: str, tree: dict[str, Any]) -> BlackboxRepoTreeResponse:
+    """Build the cached tree answer from a host's tree listing.
+
+    Args:
+        repository: ``owner/name`` of the repository.
+        commit: The pinned commit.
+        tree: The host's ``entries`` and ``truncated`` flag.
+
+    Returns:
+        The tree, sorted by path.
+    """
+    entries = sorted(
+        (BlackboxRepoTreeEntry(path=e["path"], type=e["type"], size=e.get("size")) for e in tree["entries"]),
+        key=lambda entry: entry.path,
+    )
+    return BlackboxRepoTreeResponse(repository=repository, commit=commit, entries=entries, truncated=tree["truncated"])
 
 
 def _file_response(path: str, fetched: dict[str, Any]) -> BlackboxRepoFileResponse:
@@ -642,13 +670,7 @@ def register_repository_routes(router: APIRouter, *, job_store) -> None:
                     lambda token: repo_hosts.host(provider).tree_entries(token, repository, commit),
                     provider,
                 )
-            entries = sorted(
-                (BlackboxRepoTreeEntry(path=e["path"], type=e["type"], size=e.get("size")) for e in tree["entries"]),
-                key=lambda entry: entry.path,
-            )
-            cached = BlackboxRepoTreeResponse(
-                repository=repository, commit=commit, entries=entries, truncated=tree["truncated"]
-            )
+            cached = _tree_response(repository, commit, tree)
             _trees.put(key, cached)
         return _tree_with_drafts(cached, _run_drafts(job_data), _run_deleted(job_data))
 
@@ -678,7 +700,8 @@ def register_repository_routes(router: APIRouter, *, job_store) -> None:
             DomainError: 400 for a path outside the repository; 404 when the
                 run is unknown, inaccessible or not a repository run; 409
                 before its commit is pinned; the host's refusal (409/502) when
-                the file cannot be read.
+                the file cannot be read; on the Mac, 404
+                ``connectors.mac_private_repo`` for a repository it cannot see.
         """
         job_data = load_job_for_user(job_store, optimization_id, current_user)
         clean = clean_repo_path(path)
@@ -699,12 +722,24 @@ def register_repository_routes(router: APIRouter, *, job_store) -> None:
             elif mac_git is not None:
                 fetched = _read_mac_git(lambda: git_access.file_at(mac_git, repository, commit, clean, MAX_FILE_BYTES))
             else:
+                engine = getattr(job_store, "engine", None)
                 fetched = _read_as_owner(
-                    getattr(job_store, "engine", None),
+                    engine,
                     owner,
                     lambda token: repo_hosts.host(provider).file_at(token, repository, commit, clean, MAX_FILE_BYTES),
                     provider,
                 )
+                # The host answers a private repository like a missing file, and the Mac reads with no token.
+                # A tree read tells them apart, and raises the Mac advice before a wrong answer is cached (SKY-1265).
+                tree_key = (owner, provider, repository, commit)
+                if settings.local_mode and fetched["missing"] and _trees.get(tree_key) is None:
+                    tree = _read_as_owner(
+                        engine,
+                        owner,
+                        lambda token: repo_hosts.host(provider).tree_entries(token, repository, commit),
+                        provider,
+                    )
+                    _trees.put(tree_key, _tree_response(repository, commit, tree))
             cached = _file_response(clean, fetched)
             _files.put(key, cached, weight=len(cached.content or ""))
         return cached

@@ -23,7 +23,7 @@ registerHooks({
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
-const { RepoLookupError, RepoPicker, isOtherHostUrl, pastedRepoPath } = await import("./RepoPicker");
+const { RepoLookupError, RepoPicker, githubRepoPath, isOtherHostUrl, pastedRepoPath } = await import("./RepoPicker");
 
 const HEBREW = /[֐-׿]/;
 const otherHost = new ApiError("connectors.other_repo_host", {
@@ -58,6 +58,25 @@ void describe("RepoLookupError", () => {
     setClientLocale("en");
     const html = renderToStaticMarkup(<RepoLookupError error={new Error("socket hang up")} />);
     assert.doesNotMatch(html, /socket hang up/);
+  });
+});
+
+// SKY-1239: the Mac picker takes a typed or pasted GitHub repository when its git cannot list.
+void describe("githubRepoPath", () => {
+  void it("reads owner/name, GitHub web URLs and clone addresses", () => {
+    assert.equal(githubRepoPath("octo/app"), "octo/app");
+    assert.equal(githubRepoPath("https://github.com/octo/app"), "octo/app");
+    assert.equal(githubRepoPath("https://www.github.com/octo/app.git"), "octo/app");
+    assert.equal(githubRepoPath("https://github.com/octo/app/tree/main/src"), "octo/app");
+    assert.equal(githubRepoPath("git@github.com:octo/app.git"), "octo/app");
+  });
+
+  void it("refuses other hosts and text that is no repository", () => {
+    assert.equal(githubRepoPath("https://gitlab.com/octo/app"), null);
+    assert.equal(githubRepoPath("git@gitlab.com:octo/app.git"), null);
+    assert.equal(githubRepoPath("https://github.com/octo"), null);
+    assert.equal(githubRepoPath("octo"), null);
+    assert.equal(githubRepoPath("not a url://x"), null);
   });
 });
 

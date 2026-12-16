@@ -340,7 +340,7 @@ def repository_issues(
             token = _github_token(job_store, username)
         else:
             token = _github_token(job_store, username, provider)
-        if token is None:
+        if token is None and not settings.local_mode:
             notes.append(f"{host} is not connected to this account, so only a public repository can be read.")
         try:
             if provider == github.PROVIDER:
@@ -349,7 +349,17 @@ def repository_issues(
                 tree = repo_hosts.host(provider).tree_entries(token, repo["repository"], ref)
         except DomainError as error:
             issue = f"Cannot read {repo['repository']}{where} on {host} ({error.code})."
-            if token is None:
+            if settings.local_mode and provider == github.PROVIDER:
+                # The Mac keeps no GitHub token, but its run clones with the Mac's own git, which can
+                # read a private repository. So this read cannot block the run (SKY-1265).
+                notes.append(
+                    f"{issue} This check reads only a public repository on the Mac. The run reads the repository"
+                    " with this Mac's git sign-in and stops if git cannot read it."
+                )
+                return [], notes, [], None
+            if settings.local_mode:
+                issue += f" {repo_hosts.mac_advice(provider)}"
+            elif token is None:
                 issue += f" For a private repository, connect {host} in Skynet first."
             return [issue], notes, [], None
     paths = {entry["path"] for entry in tree["entries"]}

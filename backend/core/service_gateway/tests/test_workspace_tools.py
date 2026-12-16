@@ -782,6 +782,59 @@ def test_open_repo_says_only_a_public_repository_reads_without_a_link(monkeypatc
     assert linked_reason == "GitHub refused to list acme/shop."
 
 
+@pytest.mark.parametrize(
+    ("code", "status", "expected"),
+    [
+        ("connectors.not_found", 404, "GitHub refused to list acme/shop. On the Mac, this assistant reads only"),
+        ("connectors.rate_limited", 429, "GitHub's rate limit is reached. Try again later."),
+    ],
+)
+def test_open_repo_on_the_mac_never_says_connect(
+    code: str, status: int, expected: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the Mac, which links no repository host, a refused read gives the Mac advice, not Connect (SKY-1265).
+
+    Args:
+        code: The host's error code.
+        status: The host's HTTP status.
+        expected: The start of the reason.
+        monkeypatch: Pytest fixture.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+
+    def refused(token: str | None, full_name: str, branch: str) -> dict[str, Any]:
+        """Answer like GitHub refusing an anonymous read."""
+        raise DomainError(code, status=status, provider="GitHub")
+
+    monkeypatch.setattr(workspace_tools.github, "tree_entries", refused)
+
+    browser, reason = open_repo({**_REPO_METRIC, "github_connected": False}, None)
+
+    assert browser is None
+    assert reason.startswith(expected)
+    assert "Connect" not in reason
+
+
+def test_open_repo_on_the_mac_reads_a_public_gitlab_repository_without_a_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On the Mac, a GitLab repository reads anonymously instead of asking for a link (SKY-1265)."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    seen: list[str | None] = []
+
+    def tree(token: str | None, full_name: str, ref: str) -> dict[str, Any]:
+        """Return a public tree and record the token."""
+        seen.append(token)
+        return {"entries": [{"path": "README.md", "type": "file", "size": 3}], "truncated": False}
+
+    monkeypatch.setattr(workspace_tools.repo_hosts.host("gitlab"), "tree_entries", tree)
+    monkeypatch.setattr(workspace_tools.RepoBrowser, "preload_key_files", lambda self: None)
+
+    browser, reason = open_repo({**_REPO_METRIC, "repo_provider": "gitlab"}, lambda: None)
+
+    assert reason == ""
+    assert browser is not None
+    assert seen == [None]
+
+
 def test_open_repo_reads_anonymously_when_the_token_lookup_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     """A vault failure while loading the token falls back to an anonymous read, not a failed turn."""
     _fake_github(monkeypatch, [], token_seen=None)

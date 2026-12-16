@@ -1370,10 +1370,9 @@ def connector_vault(harness: Any, monkeypatch: pytest.MonkeyPatch) -> ConnectorV
     return ConnectorVault(engine)
 
 
-def test_connector_relay_returns_the_access_token_only(harness: Any, connector_vault: ConnectorVault) -> None:
-    """The Mac gets the OAuth access token, its label and scopes, never the refresh token (SKY-986)."""
+def test_deleted_relay_route_answers_404(harness: Any, connector_vault: ConnectorVault) -> None:
+    """The deleted relay answers 404 and never hands a connector token to the Mac (SKY-1239)."""
     client, _, _ = harness
-    expires_at = datetime.now(UTC) + timedelta(hours=1)
     connector_vault.save(
         "alice@example.test",
         "github",
@@ -1381,64 +1380,14 @@ def test_connector_relay_returns_the_access_token_only(harness: Any, connector_v
         auth_method="oauth",
         account_label="alice",
         refresh_token="ghr_secret",
-        expires_at=expires_at,
-        scopes="repo",
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
     )
     pair = _link(client)
 
     response = client.get("/desktop/v1/connectors/github", headers=_bearer(pair["access_token"]))
 
-    assert response.status_code == 200
-    body = response.json()
-    assert (body["provider"], body["access_token"], body["account_label"], body["scopes"]) == (
-        "github",
-        "gho_hosted",
-        "alice",
-        "repo",
-    )
-    assert abs(datetime.fromisoformat(body["expires_at"]).replace(tzinfo=UTC) - expires_at) < timedelta(seconds=1)
-    assert "ghr_secret" not in response.text
-
-
-def test_connector_relay_refuses_what_it_cannot_relay(harness: Any, connector_vault: ConnectorVault) -> None:
-    """No link, a pasted token, a lapsed grant and a non-OAuth provider all answer 404."""
-    client, _, _ = harness
-    connector_vault.save(
-        "alice@example.test", "gitlab", access_token="glpat_pasted", auth_method="token", account_label=None
-    )
-    connector_vault.save(
-        "alice@example.test",
-        "bitbucket",
-        access_token="bb_old",
-        auth_method="oauth",
-        account_label=None,
-        expires_at=datetime.now(UTC) - timedelta(minutes=5),
-    )
-    headers = _bearer(_link(client)["access_token"])
-
-    for provider, code in (
-        ("github", "connectors.not_connected"),
-        ("gitlab", "connectors.not_connected"),
-        ("bitbucket", "connectors.not_connected"),
-        ("webhook", "connectors.unknown_provider"),
-    ):
-        response = client.get(f"/desktop/v1/connectors/{provider}", headers=headers)
-        assert (response.status_code, _code(response)) == (404, code), provider
-        assert "glpat_pasted" not in response.text
-        assert "bb_old" not in response.text
-
-
-def test_connector_relay_needs_the_connectors_scope(harness: Any, connector_vault: ConnectorVault) -> None:
-    """A link without the ``connectors`` scope cannot read connector tokens."""
-    client, _, _ = harness
-    connector_vault.save(
-        "alice@example.test", "github", access_token="gho_hosted", auth_method="oauth", account_label=None
-    )
-    pair = _link(client, scope="identity")
-
-    response = client.get("/desktop/v1/connectors/github", headers=_bearer(pair["access_token"]))
-
-    assert (response.status_code, _code(response)) == (403, "desktop.scope_missing")
+    assert response.status_code == 404
+    assert "gho_hosted" not in response.text
 
 
 APP_REDIRECT = "skynet://link/callback"

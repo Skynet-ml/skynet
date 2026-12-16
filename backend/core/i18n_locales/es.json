@@ -119,6 +119,8 @@
     "connectors.other_repo_host": "{host} no es {expected}. Skynet solo se conecta a gitlab.com y Bitbucket Cloud, no a servidores autogestionados. Usa la dirección del repositorio en {expected} o mueve el repositorio a {expected}.",
     "connectors.not_connected": "Conecte primero su cuenta de {provider}.",
     "connectors.not_found": "No se encontró ese elemento en {provider}, o su cuenta no tiene acceso a él.",
+    "connectors.mac_uses_git": "La app de Mac no usa un token de {provider}. Lee los repositorios con el git propio de este Mac, o lee repositorios públicos sin iniciar sesión.",
+    "connectors.mac_private_repo": "No se encontró ese repositorio en {provider}, o es privado. La app de Mac solo muestra archivos de repositorios públicos.",
     "connectors.rate_limited": "Se alcanzó el límite de solicitudes de {provider}. Inténtalo de nuevo más tarde.",
     "connectors.oauth_failed": "El inicio de sesión con {provider} no se completó. Inténtelo de nuevo.",
     "connectors.oauth_not_configured": "El inicio de sesión con {provider} no está configurado en este despliegue. Pegue las credenciales en su lugar.",

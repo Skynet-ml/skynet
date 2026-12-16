@@ -30,7 +30,7 @@ from typing import Annotated, Any, Literal, TypeVar
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from ...billing.mcp_broker import McpEndpointAuthError, McpToolRefusalError, McpToolsBroker
@@ -40,7 +40,7 @@ from ...config import settings
 from ...connectors import github, github_repo, registry, repo_hosts
 from ...connectors import huggingface as hf
 from ...connectors import oauth as generic_oauth
-from ...connectors.credentials import connector_secret
+from ...connectors.credentials import connector_secret, refuse_mac_repo_host
 from ...connectors.dataset_mcp import (
     BROWSE_TOOL,
     HUB_DATASET_FIELDS,
@@ -56,14 +56,16 @@ from ...connectors.dataset_mcp import (
     unlink_connection,
 )
 from ...connectors.github_create_repo import CreatedRepository, RepoCreateError, create_repository_with_files
+from ...connectors.github_repo import RepoFetchError
 from ...connectors.pruning import browse_importable
 from ...connectors.transport import label
 from ...connectors.vault import ConnectorSecret, ConnectorVault
-from ...local import hosted_link
+from ...local import git_access, hosted_link
 from ...local.folder_tree import FolderTreeError, folder_entries
 from ...local.picked_folders import is_picked
 from ...service_gateway.agents.repo_browser import folder_root, read_folder_bytes
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
+from ...worker.repo_staging import mac_git_method
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..dataset_access import ShareRole
 from ..errors import DomainError
@@ -84,8 +86,6 @@ GITHUB_CASES_MAX_BYTES = 5 * 1024 * 1024
 REPO_PATH_MAX = 1024
 # macOS PATH_MAX; a local folder path is never longer.
 LOCAL_FOLDER_PATH_MAX = 1024
-# Providers whose hosted OAuth link the Mac app can copy (SKY-986).
-RELAY_PROVIDERS = registry.OAUTH_PROVIDERS | {hf.PROVIDER}
 # The hosted MCP proxy answers these refusals when the connection must sign in again.
 HOSTED_AUTH_REASONS = frozenset({"reauthentication_required", "missing_link", "oauth_upgrade_required"})
 # One hosted tool call reads a whole item from the provider, so a call may take long.
@@ -146,9 +146,6 @@ class ConnectorStatus(BaseModel):
         default=False, description="Whether the Google Picker can choose the files this OAuth link may read."
     )
     connected_at: str | None = None
-    relay_available: bool = Field(
-        default=False, description="Whether the Mac app can copy this OAuth link from the linked hosted account."
-    )
 
 
 class ConnectorListResponse(BaseModel):
@@ -415,8 +412,8 @@ def _serving_connection(engine: Any, username: str, provider: str) -> dict[str, 
 def hosted_connection(engine: Any, username: str, provider: str) -> dict[str, Any] | None:
     """Pick the hosted connection that serves a provider's dataset tools to this Mac.
 
-    A credential in the Mac's own vault (a pasted key, a local database, a
-    relay copy) wins, so that provider runs in process as before.
+    A credential in the Mac's own vault (a pasted key or a local database)
+    wins, so that provider runs in process as before.
 
     Args:
         engine: The local database engine.
@@ -676,11 +673,11 @@ def create_connectors_router(*, job_store) -> APIRouter:
             The list envelope; one entry per supported provider.
         """
         entries: list[ConnectorStatus] = []
-        linked = settings.local_mode and hosted_link.link_status(job_store.engine, username) is not None
         for provider, available in [(hf.PROVIDER, hf.oauth_available())] + [
             (name, registry.oauth_available(name)) for name in registry.PROVIDERS
         ]:
-            view = vault.get(username, provider)
+            # The Mac never uses an old repository host token, so it does not show it as linked.
+            view = None if settings.local_mode and provider in repo_hosts.HOSTS else vault.get(username, provider)
             entries.append(
                 ConnectorStatus(
                     provider=provider,
@@ -691,7 +688,6 @@ def create_connectors_router(*, job_store) -> APIRouter:
                     oauth_available=available,
                     picker_available=registry.picker_available(provider),
                     connected_at=view.connected_at.isoformat() if view else None,
-                    relay_available=linked and not available and provider in RELAY_PROVIDERS,
                 )
             )
         return ConnectorListResponse(connectors=entries)
@@ -1157,11 +1153,14 @@ def create_connectors_router(*, job_store) -> APIRouter:
             username: The caller.
 
         Returns:
-            The bearer token, or ``None`` when GitHub is not linked.
+            The bearer token, or ``None`` when GitHub is not linked, and
+            always on the Mac, which uses no GitHub token.
 
         Raises:
             DomainError: 409 ``connectors.expired`` when the link expired.
         """
+        if settings.local_mode:
+            return None
         try:
             return _secret(username, github.PROVIDER).access_token
         except DomainError as error:
@@ -1179,7 +1178,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
     def list_github_repositories(
         user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
         search: str = Query(default="", max_length=200),
-    ) -> GithubRepositoriesResponse:
+    ) -> GithubRepositoriesResponse | JSONResponse:
         """List repositories the linked account can see, most recently pushed first.
 
         Args:
@@ -1189,8 +1188,18 @@ def create_connectors_router(*, job_store) -> APIRouter:
 
         Returns:
             The repositories with their visibility, description, language,
-            default branch and last push.
+            default branch and last push. On the Mac, the Mac's own git lists them.
+
+        Raises:
+            HTTPException: 502 on the Mac when its git or ``gh`` fails.
         """
+        if method := mac_git_method(github.PROVIDER):
+            try:
+                repos = git_access.list_repositories(method, search)
+            except RepoFetchError as error:
+                raise HTTPException(status_code=502, detail=str(error)) from error
+            # ``private`` is null for a typed repository that git reads, as the ``/local/git-access`` list sends it.
+            return JSONResponse({"repositories": repos})
         repos = github.list_repositories(_secret(user.username, github.PROVIDER), search)
         return GithubRepositoriesResponse(repositories=[GithubRepository(**r) for r in repos])
 
@@ -1331,8 +1340,16 @@ def create_connectors_router(*, job_store) -> APIRouter:
             repo: The repository as ``owner/name``.
 
         Returns:
-            The default branch and up to 300 branch names.
+            The default branch and up to 300 branch names. On the Mac, the Mac's own git lists them.
+
+        Raises:
+            HTTPException: 502 on the Mac when its git cannot read the repository.
         """
+        if method := mac_git_method(github.PROVIDER):
+            try:
+                return GithubBranchesResponse(**git_access.list_branches(method, repo))
+            except RepoFetchError as error:
+                raise HTTPException(status_code=502, detail=str(error)) from error
         return GithubBranchesResponse(**github.list_branches(_optional_github_token(user.username), repo))
 
     @router.get(
@@ -1638,10 +1655,11 @@ def create_connectors_router(*, job_store) -> APIRouter:
             The updated connector list.
 
         Raises:
-            DomainError: 400 when the provider rejects the credentials; 503
-                when the vault key is unset.
+            DomainError: 400 when the provider rejects the credentials; 409
+                for a repository host on the Mac; 503 when the vault key is unset.
         """
         module = registry.get_provider(provider)
+        refuse_mac_repo_host(provider)
         credential = module.verify_credentials(body.fields)
         known = _modes_to_keep(user.username, provider)
         vault.save(
@@ -1698,12 +1716,14 @@ def create_connectors_router(*, job_store) -> APIRouter:
             The authorize URL.
 
         Raises:
-            DomainError: 404 when the provider has no OAuth flow; 503 when its
-                OAuth app or the vault is not configured.
+            DomainError: 404 when the provider has no OAuth flow; 409 for a
+                repository host on the Mac; 503 when its OAuth app or the vault
+                is not configured.
         """
         module = registry.get_provider(provider)
         if provider not in registry.OAUTH_PROVIDERS:
             raise DomainError("connectors.unknown_provider", status=404, provider=provider)
+        refuse_mac_repo_host(provider)
         url = generic_oauth.build_authorize_url(
             module.oauth_app(), user.username, _provider_redirect_uri(request, provider)
         )
@@ -1778,12 +1798,13 @@ def create_connectors_router(*, job_store) -> APIRouter:
         Raises:
             DomainError: 400 for a forged, expired or other-provider state, or
                 a refused code; 403 when another user started the sign-in;
-                404 when the provider has no OAuth flow; 503 when its OAuth
-                app or the vault is not configured.
+                404 when the provider has no OAuth flow; 409 for a repository
+                host on the Mac; 503 when its OAuth app or the vault is not configured.
         """
         module = registry.get_provider(provider)
         if provider not in registry.OAUTH_PROVIDERS:
             raise DomainError("connectors.unknown_provider", status=404, provider=provider)
+        refuse_mac_repo_host(provider)
         app = module.oauth_app()
         payload = generic_oauth.parse_state(app, body.state)
         # An MCP connection sign-in ends only with its one-time handle.
