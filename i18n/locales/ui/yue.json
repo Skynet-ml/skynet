@@ -428,7 +428,7 @@
   "submit.blackbox.repo.change": "更改",
   "submit.blackbox.repo.open": "喺 {host} 開啟",
   "submit.blackbox.repo.repos_failed": "載入唔到你嘅倉庫。",
-  "submit.blackbox.repo.mac_git_advice": "呢部 Mac 嘅 git 列唔到你嘅 GitHub 儲存庫。請執行 `gh auth login`，或者為 github.com 設定 git 憑證或 SSH 金鑰，然後再試。你仍然可以輸入 owner/name 或者貼上儲存庫網址。",
+  "submit.blackbox.repo.mac_git_advice": "呢部 Mac 嘅 git 列唔到你嘅 GitHub 儲存庫。請執行 gh auth login，或者為 github.com 設定 git 憑證或 SSH 金鑰，然後再試。你仍然可以輸入 owner/name 或者貼上儲存庫網址。",
   "submit.blackbox.repo.repos_empty": "冇符合嘅倉庫。",
   "submit.blackbox.repo.repos_lookup": "喺 {provider} 搵緊呢個倉庫…",
   "submit.blackbox.repo.retry": "再試一次",

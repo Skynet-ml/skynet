@@ -93,18 +93,14 @@ class RepoSnapshot:
     size_bytes: int
 
 
-def mac_git_advice(host: str = "github.com") -> str:
-    """Tell a Mac user how to give this Mac's own git access to a repository host.
-
-    Args:
-        host: The host name, for example ``github.com``.
+def mac_git_advice() -> str:
+    """Tell a Mac user how to give this Mac's own git access to GitHub.
 
     Returns:
         The advice sentence.
     """
-    gh = "Run `gh auth login`, or set" if host == "github.com" else "Set"
     return (
-        f"{gh} up git credentials or an SSH key for {host} on this Mac, then try again."
+        "Run gh auth login, or set up git credentials or an SSH key for github.com on this Mac, then try again."
         " Or run a local folder, or run this repository on the web."
     )
 

@@ -428,7 +428,7 @@
   "submit.blackbox.repo.change": "تغییر",
   "submit.blackbox.repo.open": "باز کردن در {host}",
   "submit.blackbox.repo.repos_failed": "بارگذاری مخزن‌های شما ممکن نشد.",
-  "submit.blackbox.repo.mac_git_advice": "git این Mac نمی‌تواند مخزن‌های GitHub شما را فهرست کند. `gh auth login` را اجرا کنید، یا اعتبارنامه‌های git یا کلید SSH را برای github.com تنظیم کنید و دوباره تلاش کنید. همچنان می‌توانید owner/name را تایپ کنید یا نشانی مخزن را بچسبانید.",
+  "submit.blackbox.repo.mac_git_advice": "git این Mac نمی‌تواند مخزن‌های GitHub شما را فهرست کند. ⁦gh auth login⁩ را اجرا کنید، یا اعتبارنامه‌های git یا کلید SSH را برای github.com تنظیم کنید و دوباره تلاش کنید. همچنان می‌توانید ⁦owner/name⁩ را تایپ کنید یا نشانی مخزن را بچسبانید.",
   "submit.blackbox.repo.repos_empty": "هیچ مخزنی مطابقت ندارد.",
   "submit.blackbox.repo.repos_lookup": "در حال جست‌وجوی این مخزن در {provider}…",
   "submit.blackbox.repo.retry": "دوباره تلاش کنید",

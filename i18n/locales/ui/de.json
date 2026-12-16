@@ -428,7 +428,7 @@
   "submit.blackbox.repo.change": "Ändern",
   "submit.blackbox.repo.open": "Auf {host} öffnen",
   "submit.blackbox.repo.repos_failed": "Ihre Repositories konnten nicht geladen werden.",
-  "submit.blackbox.repo.mac_git_advice": "Git auf diesem Mac kann deine GitHub-Repositorys nicht auflisten. Führe `gh auth login` aus oder richte Git-Zugangsdaten oder einen SSH-Schlüssel für github.com ein und versuche es erneut. Du kannst weiterhin owner/name eingeben oder die Repository-URL einfügen.",
+  "submit.blackbox.repo.mac_git_advice": "Git auf diesem Mac kann deine GitHub-Repositorys nicht auflisten. Führe gh auth login aus oder richte Git-Zugangsdaten oder einen SSH-Schlüssel für github.com ein und versuche es erneut. Du kannst weiterhin owner/name eingeben oder die Repository-URL einfügen.",
   "submit.blackbox.repo.repos_empty": "Keine passenden Repositories.",
   "submit.blackbox.repo.repos_lookup": "Repository wird auf {provider} gesucht…",
   "submit.blackbox.repo.retry": "Erneut versuchen",

@@ -3219,7 +3219,7 @@
   "submit.blackbox.repo.change": "החלפה",
   "submit.blackbox.repo.open": "פתיחה ב-{host}",
   "submit.blackbox.repo.repos_failed": "לא הצלחנו לטעון את המאגרים שלכם.",
-  "submit.blackbox.repo.mac_git_advice": "ה-git של המק הזה לא מצליח להציג את מאגרי GitHub שלכם. הריצו `gh auth login`, או הגדירו פרטי גישה ל-git או מפתח SSH עבור github.com, ונסו שוב. אפשר עדיין להקליד owner/name או להדביק את כתובת המאגר.",
+  "submit.blackbox.repo.mac_git_advice": "ה-git של המק הזה לא מצליח להציג את מאגרי GitHub שלכם. הריצו ⁦gh auth login⁩, או הגדירו פרטי גישה ל-git או מפתח SSH עבור github.com, ונסו שוב. אפשר עדיין להקליד ⁦owner/name⁩ או להדביק את כתובת המאגר.",
   "submit.blackbox.repo.repos_empty": "אין מאגרים תואמים.",
   "submit.blackbox.repo.repos_lookup": "מחפשים את המאגר ב-{provider}…",
   "submit.blackbox.repo.retry": "נסו שוב",

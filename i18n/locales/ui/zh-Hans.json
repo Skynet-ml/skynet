@@ -428,7 +428,7 @@
   "submit.blackbox.repo.change": "更改",
   "submit.blackbox.repo.open": "在 {host} 上打开",
   "submit.blackbox.repo.repos_failed": "无法加载你的仓库。",
-  "submit.blackbox.repo.mac_git_advice": "这台 Mac 的 git 无法列出你的 GitHub 仓库。请运行 `gh auth login`，或为 github.com 设置 git 凭据或 SSH 密钥，然后重试。你仍可以输入 owner/name 或粘贴仓库 URL。",
+  "submit.blackbox.repo.mac_git_advice": "这台 Mac 的 git 无法列出你的 GitHub 仓库。请运行 gh auth login，或为 github.com 设置 git 凭据或 SSH 密钥，然后重试。你仍可以输入 owner/name 或粘贴仓库 URL。",
   "submit.blackbox.repo.repos_empty": "没有匹配的仓库。",
   "submit.blackbox.repo.repos_lookup": "正在 {provider} 上查找该仓库…",
   "submit.blackbox.repo.retry": "重试",

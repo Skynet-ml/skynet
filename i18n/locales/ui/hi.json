@@ -428,7 +428,7 @@
   "submit.blackbox.repo.change": "बदलें",
   "submit.blackbox.repo.open": "{host} पर खोलें",
   "submit.blackbox.repo.repos_failed": "आपकी रिपॉज़िटरी लोड नहीं हो सकीं।",
-  "submit.blackbox.repo.mac_git_advice": "इस Mac का git आपकी GitHub रिपॉज़िटरी की सूची नहीं दिखा सकता। `gh auth login` चलाएँ, या github.com के लिए git क्रेडेंशियल या SSH कुंजी सेट करें, फिर दोबारा कोशिश करें। आप अब भी owner/name लिख सकते हैं या रिपॉज़िटरी का URL चिपका सकते हैं।",
+  "submit.blackbox.repo.mac_git_advice": "इस Mac का git आपकी GitHub रिपॉज़िटरी की सूची नहीं दिखा सकता। gh auth login चलाएँ, या github.com के लिए git क्रेडेंशियल या SSH कुंजी सेट करें, फिर दोबारा कोशिश करें। आप अब भी owner/name लिख सकते हैं या रिपॉज़िटरी का URL चिपका सकते हैं।",
   "submit.blackbox.repo.repos_empty": "कोई मेल खाती रिपॉज़िटरी नहीं।",
   "submit.blackbox.repo.repos_lookup": "{provider} पर वह रिपॉज़िटरी खोजी जा रही है…",
   "submit.blackbox.repo.retry": "फिर से कोशिश करें",

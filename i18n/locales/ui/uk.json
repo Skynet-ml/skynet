@@ -428,7 +428,7 @@
   "submit.blackbox.repo.change": "Змінити",
   "submit.blackbox.repo.open": "Відкрити на {host}",
   "submit.blackbox.repo.repos_failed": "Не вдалося завантажити ваші репозиторії.",
-  "submit.blackbox.repo.mac_git_advice": "Git на цьому Mac не може показати ваші репозиторії GitHub. Виконайте `gh auth login` або налаштуйте облікові дані git чи SSH-ключ для github.com і спробуйте ще раз. Ви й надалі можете ввести owner/name або вставити URL репозиторію.",
+  "submit.blackbox.repo.mac_git_advice": "Git на цьому Mac не може показати ваші репозиторії GitHub. Виконайте gh auth login або налаштуйте облікові дані git чи SSH-ключ для github.com і спробуйте ще раз. Ви й надалі можете ввести owner/name або вставити URL репозиторію.",
   "submit.blackbox.repo.repos_empty": "Немає відповідних репозиторіїв.",
   "submit.blackbox.repo.repos_lookup": "Шукаємо цей репозиторій на {provider}…",
   "submit.blackbox.repo.retry": "Спробувати ще",

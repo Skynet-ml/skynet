@@ -34,6 +34,7 @@ from starlette.background import BackgroundTask
 from ....config import settings
 from ....connectors import repo_hosts
 from ....connectors.github_repo import RepoFetchError, github_token, patched_repo_zip
+from ....connectors.transport import label
 from ....local import git_access
 from ....models import (
     BlackboxRepoArchiveRequest,
@@ -272,11 +273,20 @@ def _read_as_owner(
 
     Raises:
         DomainError: The host's refusal of the anonymous read, or of the owner's
-            read when it failed for another reason than a rejected token.
+            read when it failed for another reason than a rejected token. On
+            the Mac, ``connectors.mac_private_repo`` instead of a bare not-found.
     """
     token = _owner_token(engine, owner, provider)
     if token is None:
-        return read(None)
+        try:
+            return read(None)
+        except DomainError as exc:
+            # The Mac holds no host token, so its anonymous read sees a private repository as missing (SKY-1265).
+            if settings.local_mode and exc.code == "connectors.not_found":
+                raise DomainError(
+                    "connectors.mac_private_repo", status=404, provider=label(repo_hosts.host(provider).PROVIDER)
+                ) from exc
+            raise
     try:
         return read(token)
     except DomainError as exc:

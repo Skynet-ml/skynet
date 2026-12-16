@@ -3219,7 +3219,7 @@
   "submit.blackbox.repo.change": "Change",
   "submit.blackbox.repo.open": "Open on {host}",
   "submit.blackbox.repo.repos_failed": "Couldn't load your repositories.",
-  "submit.blackbox.repo.mac_git_advice": "This Mac's git can't list your GitHub repositories. Run `gh auth login`, or set up git credentials or an SSH key for github.com, then try again. You can still type owner/name or paste the repository URL.",
+  "submit.blackbox.repo.mac_git_advice": "This Mac's git can't list your GitHub repositories. Run gh auth login, or set up git credentials or an SSH key for github.com, then try again. You can still type owner/name or paste the repository URL.",
   "submit.blackbox.repo.repos_empty": "No repositories match.",
   "submit.blackbox.repo.repos_lookup": "Looking for that repository on {provider}…",
   "submit.blackbox.repo.retry": "Try again",

@@ -428,7 +428,7 @@
   "submit.blackbox.repo.change": "Changer",
   "submit.blackbox.repo.open": "Ouvrir sur {host}",
   "submit.blackbox.repo.repos_failed": "Impossible de charger vos dépôts.",
-  "submit.blackbox.repo.mac_git_advice": "Le git de ce Mac ne peut pas lister vos dépôts GitHub. Lancez `gh auth login`, ou configurez des identifiants git ou une clé SSH pour github.com, puis réessayez. Vous pouvez toujours saisir owner/name ou coller l’URL du dépôt.",
+  "submit.blackbox.repo.mac_git_advice": "Le git de ce Mac ne peut pas lister vos dépôts GitHub. Lancez gh auth login, ou configurez des identifiants git ou une clé SSH pour github.com, puis réessayez. Vous pouvez toujours saisir owner/name ou coller l’URL du dépôt.",
   "submit.blackbox.repo.repos_empty": "Aucun dépôt ne correspond.",
   "submit.blackbox.repo.repos_lookup": "Recherche de ce dépôt sur {provider}…",
   "submit.blackbox.repo.retry": "Réessayer",

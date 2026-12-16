@@ -428,7 +428,7 @@
   "submit.blackbox.repo.change": "変更",
   "submit.blackbox.repo.open": "{host} で開く",
   "submit.blackbox.repo.repos_failed": "リポジトリを読み込めませんでした。",
-  "submit.blackbox.repo.mac_git_advice": "この Mac の git では GitHub のリポジトリを一覧表示できません。`gh auth login` を実行するか、github.com 用の git 認証情報または SSH キーを設定してから、もう一度お試しください。owner/name の入力やリポジトリ URL の貼り付けは引き続き使えます。",
+  "submit.blackbox.repo.mac_git_advice": "この Mac の git では GitHub のリポジトリを一覧表示できません。gh auth login を実行するか、github.com 用の git 認証情報または SSH キーを設定してから、もう一度お試しください。owner/name の入力やリポジトリ URL の貼り付けは引き続き使えます。",
   "submit.blackbox.repo.repos_empty": "一致するリポジトリはありません。",
   "submit.blackbox.repo.repos_lookup": "{provider} でリポジトリを検索しています…",
   "submit.blackbox.repo.retry": "再試行",

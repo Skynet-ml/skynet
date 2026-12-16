@@ -39,8 +39,9 @@ from ...connectors import dataset_mcp, kaggle, notion, registry
 from ...connectors import huggingface as hf
 from ...connectors import oauth as generic_oauth
 from ...connectors.base import Credential, Entry
+from ...connectors.github_repo import RepoFetchError
 from ...connectors.vault import ConnectorVault
-from ...local import hosted_link
+from ...local import git_access, hosted_link
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
 from ...storage.models import Base, McpServerConnectionModel, UserConnectorModel
 from ...storage.remote import RemoteDBJobStore
@@ -49,6 +50,7 @@ from ..errors import DomainError
 from ..routers import connectors as connectors_router
 from ..routers.connectors import create_connectors_router
 from ..routers.mcp_connections import create_mcp_connections_router, get_connectors_user
+from ..routers.optimizations import repository as repository_router
 
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
 
@@ -1029,6 +1031,165 @@ def mac(vault_key: str, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(_ProxyBroker, "made", [])
     client, store = _make_client()
     return client, store, fake
+
+
+@pytest.fixture
+def mac_git(vault_key: str, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Run the router as the Mac app, with the Mac's own git method set to ``gh`` and no real git.
+
+    Args:
+        vault_key: Fixture that configures the vault key.
+        monkeypatch: Pytest fixture.
+
+    Returns:
+        The Mac client and store.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(connectors_router, "mac_git_method", lambda provider: "gh")
+    return _make_client()
+
+
+def test_the_mac_lists_github_repositories_with_its_own_git(mac_git: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no saved method, the Mac picker lists and reads GitHub with the Mac's git, never a token (SKY-1265)."""
+    client, store = mac_git
+    ConnectorVault(store.engine).save("alice", "github", access_token="old", auth_method="token", account_label=None)
+    calls: list[tuple[str, str, str]] = []
+
+    def repositories(method: str, search: str) -> list[dict[str, Any]]:
+        """Record the listing and return one repository whose visibility git cannot tell.
+
+        Args:
+            method: The git method.
+            search: The search words.
+
+        Returns:
+            One repository.
+        """
+        calls.append(("repos", method, search))
+        return [{"full_name": "acme/app", "private": None, "default_branch": "main"}]
+
+    def branches(method: str, repo: str) -> dict[str, Any]:
+        """Record the branch listing.
+
+        Args:
+            method: The git method.
+            repo: The repository.
+
+        Returns:
+            The branches.
+        """
+        calls.append(("branches", method, repo))
+        return {"default_branch": "main", "branches": ["main"]}
+
+    monkeypatch.setattr(git_access, "list_repositories", repositories)
+    monkeypatch.setattr(git_access, "list_branches", branches)
+
+    listed = client.get("/connectors/github/repos", params={"search": "acme/app"})
+    branched = client.get("/connectors/github/branches", params={"repo": "acme/app"})
+
+    assert listed.status_code == 200, listed.text
+    assert listed.json() == {"repositories": [{"full_name": "acme/app", "private": None, "default_branch": "main"}]}
+    assert branched.json() == {"default_branch": "main", "branches": ["main"]}
+    assert calls == [("repos", "gh", "acme/app"), ("branches", "gh", "acme/app")]
+
+
+def test_a_mac_git_failure_in_the_picker_is_a_502(mac_git: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A git or gh failure in the Mac picker answers 502 with the git advice."""
+    client, _ = mac_git
+
+    def refuse(*_: Any) -> Any:
+        """Fail the way a signed-out gh fails.
+
+        Args:
+            *_: Ignored arguments.
+
+        Raises:
+            RepoFetchError: Always.
+        """
+        raise RepoFetchError("gh is not signed in. Run gh auth login.")
+
+    monkeypatch.setattr(git_access, "list_repositories", refuse)
+    monkeypatch.setattr(git_access, "list_branches", refuse)
+
+    for path, params in [("/connectors/github/repos", {}), ("/connectors/github/branches", {"repo": "acme/app"})]:
+        response = client.get(path, params=params)
+        assert response.status_code == 502
+        assert "gh auth login" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("provider", ["github", "gitlab", "bitbucket"])
+def test_the_mac_refuses_and_hides_a_repository_host_token(
+    provider: str, mac_git: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Mac saves no repository host token, shows an old one as unlinked and never reads it (SKY-1265)."""
+    client, store = mac_git
+    ConnectorVault(store.engine).save("alice", provider, access_token="old", auth_method="token", account_label="me")
+
+    saved = client.put(f"/connectors/{provider}/credentials", json={"fields": {"token": "new"}})
+    started = client.post(f"/connectors/{provider}/oauth/start")
+    listed = client.get("/connectors")
+    tree = client.get(f"/connectors/{provider}/tree", params={"repo": "acme/app"})
+
+    assert (saved.status_code, saved.json()["code"]) == (409, "connectors.mac_uses_git")
+    assert (started.status_code, started.json()["code"]) == (409, "connectors.mac_uses_git")
+    status = next(entry for entry in listed.json()["connectors"] if entry["provider"] == provider)
+    assert status["connected"] is False
+    if provider != "github":
+        assert (tree.status_code, tree.json()["code"]) == (409, "connectors.mac_uses_git")
+    secret = ConnectorVault(store.engine).resolve("alice", provider)
+    assert secret is not None
+    assert secret.access_token == "old"
+
+
+def test_the_web_still_saves_a_repository_host_token(vault_key: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Outside the Mac app, a pasted GitLab token is checked and saved as before."""
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(
+        registry.PROVIDERS["gitlab"],
+        "verify_credentials",
+        lambda fields: Credential(secret=fields["token"], auth_method="token", account_label="me"),
+    )
+    client, store = _make_client()
+
+    saved = client.put("/connectors/gitlab/credentials", json={"fields": {"token": "glpat"}})
+
+    assert saved.status_code == 200, saved.text
+    secret = ConnectorVault(store.engine).resolve("alice", "gitlab")
+    assert secret is not None
+    assert secret.access_token == "glpat"
+
+
+@pytest.mark.parametrize(
+    ("local_mode", "code"), [(True, "connectors.mac_private_repo"), (False, "connectors.not_found")]
+)
+def test_a_run_file_view_on_the_mac_explains_a_private_repository(
+    local_mode: bool, code: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the Mac, a run's file view that cannot see the repository says why, not a bare not-found (SKY-1265).
+
+    Args:
+        local_mode: Whether the server is the Mac app.
+        code: The error code the view must answer.
+        monkeypatch: Pytest fixture.
+    """
+    monkeypatch.setattr(settings, "local_mode", local_mode)
+
+    def read(token: str | None) -> Any:
+        """Fail the anonymous read the way a host hides a private repository.
+
+        Args:
+            token: The read token.
+
+        Raises:
+            DomainError: Always.
+        """
+        assert token is None
+        raise DomainError("connectors.not_found", status=404, provider="GitLab")
+
+    with pytest.raises(DomainError) as raised:
+        repository_router._read_as_owner(None, "alice", read, "gitlab")
+
+    assert (raised.value.code, raised.value.status_code, raised.value.params["provider"]) == (code, 404, "GitLab")
 
 
 def test_the_mac_reads_a_dataset_through_the_hosted_proxy(mac: Any) -> None:
