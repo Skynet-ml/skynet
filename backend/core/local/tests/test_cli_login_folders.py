@@ -941,12 +941,46 @@ def test_read_with_login_gives_claude_its_token_only_as_env(tmp_path: Path) -> N
     assert result.stdout == "usage"
     (vm,) = FakeEnvironment.instances
     assert vm.spec.allowed_hosts == cli_login_folders.VENDORS["claude"].login_hosts
-    assert vm.stopped
+    _wait_until(lambda: vm.stopped)
     ((command, options),) = vm.commands
     assert command == "claude usage"
     assert TOKEN not in command
     assert options["env"] == {"EXTRA": "1", "CLAUDE_CODE_OAUTH_TOKEN": TOKEN}
     assert options["sudo"] is True
+
+
+def _wait_until(done: Callable[[], bool]) -> None:
+    """Wait up to 5 s for a background step, such as a read's VM removal, to end.
+
+    Args:
+        done: Return ``True`` once the step ended.
+    """
+    deadline = time.monotonic() + 5
+    while not done():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
+def test_read_with_login_returns_before_the_vm_is_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A usage read gives its result at once and removes its VM in the background, not on the user's wait."""
+    settings = _settings(tmp_path)
+    _install(settings, "codex")
+    release = threading.Event()
+
+    async def slow_stop(self: FakeEnvironment) -> None:
+        """Stop only after the test lets it, like a slow VM removal."""
+        await asyncio.to_thread(release.wait, 5)
+        self.stopped = True
+
+    monkeypatch.setattr(FakeEnvironment, "stop", slow_stop)
+    FakeEnvironment.script = lambda *_: ExecResult(exit_code=0, stdout="usage")
+    result = cli_login_folders.read_with_login("codex", settings, "codex usage", seconds=5)
+    assert result is not None
+    assert result.stdout == "usage"
+    (vm,) = FakeEnvironment.instances
+    assert not vm.stopped
+    release.set()
+    _wait_until(lambda: vm.stopped)
 
 
 def test_read_with_login_skips_a_cli_outside_its_login_folder(tmp_path: Path) -> None:

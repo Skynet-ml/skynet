@@ -187,6 +187,8 @@ _locks: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = {}
 _refresh_failed_at: dict[str, float] = {}
 _logins: dict[str, dict[str, Any]] = {}
 _refresher: asyncio.Task[None] | None = None
+# Background VM removals of the usage reads; the set keeps each task alive until it ends.
+_stopping: set[asyncio.Task[None]] = set()
 # Called after each change to a master login. ``cli_quota`` adds its cache clear here,
 # so it can import this module for its helper VM reads without an import cycle.
 login_change_listeners: list[Callable[[], None]] = []
@@ -540,6 +542,8 @@ async def _exec_once(
     command: str,
     seconds: float,
     env: dict[str, str] | None = None,
+    *,
+    stop_later: bool = False,
 ) -> ExecResult | None:
     """Run one command as root in a new helper VM, then remove the VM. The caller holds the vendor lock.
 
@@ -551,6 +555,7 @@ async def _exec_once(
         command: The shell command.
         seconds: The command's time limit.
         env: Extra environment for the command. The provider sends it on stdin, never in a command line.
+        stop_later: Return the result at once and remove the VM in a background task.
 
     Returns:
         The command's result, or ``None`` when the command could not run in the VM.
@@ -568,12 +573,22 @@ async def _exec_once(
             raise LoginFolderError(f"The {cli} helper VM did not start.") from error
         raise
     try:
-        return await environment.exec(command, cwd=GUEST_HOME, env=env, timeout_sec=seconds, sudo=True)
-    except SandboxError:
-        logger.warning("The %s helper VM command failed to run.", cli)
-        return None
-    finally:
+        result = await environment.exec(command, cwd=GUEST_HOME, env=env, timeout_sec=seconds, sudo=True)
+    except BaseException as error:
         await environment.stop()
+        if isinstance(error, SandboxError):
+            logger.warning("The %s helper VM command failed to run.", cli)
+            return None
+        raise
+    if stop_later:
+        # The command ended, so nothing writes the master any more; the 1-4 s
+        # VM removal need not hold the vendor lock or the caller.
+        task = asyncio.get_running_loop().create_task(environment.stop())
+        _stopping.add(task)
+        task.add_done_callback(_stopping.discard)
+    else:
+        await environment.stop()
+    return result
 
 
 async def _signed_in(cli: CliProvider, settings: Settings) -> bool:
@@ -673,7 +688,7 @@ async def _read_with_login(
         if cli == "claude":
             # The same static token a run VM gets; Claude Code never refreshes it.
             extra["CLAUDE_CODE_OAUTH_TOKEN"] = _claude_token(home)
-        return await _exec_once(cli, settings, home, VENDORS[cli].login_hosts, command, seconds, extra)
+        return await _exec_once(cli, settings, home, VENDORS[cli].login_hosts, command, seconds, extra, stop_later=True)
 
 
 def read_with_login(

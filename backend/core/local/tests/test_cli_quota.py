@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import threading
 import time
 from collections.abc import Callable
@@ -145,6 +147,44 @@ def test_codex_reads_both_windows(monkeypatch: pytest.MonkeyPatch) -> None:
         "account/read",
         "account/rateLimits/read",
     ]
+
+
+def test_codex_read_ends_once_codex_answers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The real read command closes codex's input once each request has an answer, not at the time limit."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    # A codex that answers each request at once, then waits for end of input like the real app server.
+    (bin_dir / "codex").write_text(
+        "#!/bin/sh\n"
+        "while IFS= read -r line; do\n"
+        "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\": *\\([0-9]*\\).*/\\1/p')\n"
+        '  [ -n "$id" ] && printf \'{"id":%s,"result":{}}\\n\' "$id"\n'
+        "done\n"
+    )
+    (bin_dir / "timeout").write_text('#!/bin/sh\nshift\nexec "$@"\n')
+    for tool in ("codex", "timeout"):
+        (bin_dir / tool).chmod(0o755)
+
+    def run(_cli: str, _settings: Settings, command: str, *, seconds: float, env: dict[str, str]) -> ExecResult:
+        """Run the read command in a local shell with the fake codex."""
+        path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+        done = subprocess.run(
+            ["sh", "-c", command],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=seconds,
+            env={**env, "PATH": path},
+        )
+        return ExecResult(exit_code=done.returncode, stdout=done.stdout)
+
+    monkeypatch.setattr(cli_quota, "read_with_login", run)
+    started = time.monotonic()
+    answers = cli_quota._codex_requests(
+        Settings(), [{"id": 3, "method": "account/read"}, {"id": 2, "method": "account/rateLimits/read"}]
+    )
+    assert time.monotonic() - started < cli_quota._TIMEOUT_SECONDS / 2
+    assert sorted(answers) == [2, 3]
 
 
 def test_codex_without_an_answer_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -694,8 +734,8 @@ def test_claude_usage_of_another_format_is_unknown(text: str) -> None:
     assert cli_quota.parse_claude_usage(text)["status"] == "unknown"
 
 
-def test_claude_reads_usage_with_the_local_command(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The read runs ``claude -p /usage`` and names the account from the login folder's config file."""
+def test_claude_reads_usage_with_one_haiku_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The read makes one Haiku call, with no ``/usage`` run first, and names the account from the config file."""
     config = json.dumps({"oauthAccount": {"emailAddress": "user@example.com", "planDisplayName": "Max"}})
     monkeypatch.setattr(
         cli_quota,
@@ -710,7 +750,8 @@ def test_claude_reads_usage_with_the_local_command(monkeypatch: pytest.MonkeyPat
     assert quota["account"] == {"email": "user@example.com", "plan": "Max"}
     [(cli, command, _seconds, env)] = fake.calls
     assert (cli, env) == ("claude", {})
-    assert "claude -p /usage --no-session-persistence" in command
+    assert command.count("claude -p") == 1
+    assert "claude -p ok --model haiku" in command
 
 
 def test_claude_read_is_reconnect_unknown_or_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:

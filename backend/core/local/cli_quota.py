@@ -6,11 +6,11 @@ windows, and Antigravity for each of its model groups. This is the whole account
 Every read runs the CLI from its login folder in a helper VM (see
 :func:`.cli_login_folders.read_with_login`). No CLI runs on the host (SKY-1219).
 
-- Claude: ``claude -p /usage``, Claude Code's own local command, prints the
-  used percent of each window (see :func:`parse_claude_usage`). It starts no
-  model turn. The VM gets the setup-token only as an environment variable;
-  Skynet never logs it and never calls an Anthropic endpoint itself
-  (SKY-1209). Claude has no limit reset here.
+- Claude: a one-word Haiku call reports the used percent of each window in
+  its ``rate_limit_event`` (see :func:`parse_claude_usage`), because the
+  setup-token's ``/usage`` has no plan numbers. The VM gets the setup-token
+  only as an environment variable; Skynet never logs it and never calls an
+  Anthropic endpoint itself (SKY-1209). Claude has no limit reset here.
 - Codex: a short ``codex app-server`` session answers ``account/rateLimits/read``.
   :func:`use_codex_reset` uses one of the account's limit resets with
   ``account/rateLimitResetCredit/consume``, only when the user asks for it.
@@ -19,7 +19,7 @@ Every read runs the CLI from its login folder in a helper VM (see
   first group gives the windows; each other group shows as a model limit
   with its tightest window, like Codex's per-model limits.
 
-No read starts a model turn, so no read uses the subscription. Each answer
+Only the Claude read starts a model turn, the smallest one. Each answer
 also names the signed-in account (email and plan) when the CLI gives it, so
 the user sees which subscription the bars belong to.
 """
@@ -57,18 +57,17 @@ _ANTIGRAVITY_PERCENT = re.compile(r"(\d+(?:\.\d+)?)%")
 # agy prints the Unix epoch when a window has no reset time, for example an unused window.
 _ANTIGRAVITY_NO_RESET = "1970-01-01T00:00:00Z"
 _TIMEOUT_SECONDS = 10.0
-# Claude Code 2.1 takes about 10 s of CPU to start and print ``/usage``, and
-# the limits probe after it starts Claude Code a second time.
+# Claude Code 2.1 can take about 10 s of CPU to start on a busy Mac.
 _CLAUDE_USAGE_TIMEOUT_SECONDS = 75.0
 _CLAUDE_FLAGS = "--no-session-persistence --setting-sources project --strict-mcp-config"
-# A setup-token cannot read the account's plan, so ``/usage`` prints only this
-# session's cost. Claude Code still reports the plan windows in the
-# ``rate_limit_event`` of a model call, so the smallest possible call follows.
+# The read always signs in with the setup-token, which cannot read the
+# account's plan, so ``/usage`` prints only this session's cost. Claude Code
+# still reports the plan windows in the ``rate_limit_event`` of a model call,
+# so the read makes only the smallest possible call. A ``/usage`` run first
+# only added one more Claude Code start to every read.
 _CLAUDE_READ = (
-    f'out=$(claude -p /usage {_CLAUDE_FLAGS} </dev/null 2>&1); printf \'%s\\n\' "$out"; '
-    'case "$out" in *"Total duration (API)"*) '
-    f'claude -p ok --model haiku --output-format stream-json --verbose {_CLAUDE_FLAGS}'
-    ' --tools "" --system-prompt "Reply ok" </dev/null ;; esac'
+    f"claude -p ok --model haiku --output-format stream-json --verbose {_CLAUDE_FLAGS}"
+    ' --tools "" --system-prompt "Reply ok" </dev/null 2>&1'
 )
 _CLAUDE_WINDOWS = {"five_hour": "5h", "seven_day": "7d"}
 # Each read boots a helper VM, so the polled usage tab must not boot one
@@ -359,11 +358,10 @@ def parse_claude_usage(text: str, *, now: datetime | None = None) -> dict[str, A
 
 
 def read_claude_quota(settings: Settings) -> dict[str, Any]:
-    """Read Claude Code's used percent for each window with ``claude -p /usage``.
+    """Read Claude Code's used percent for each window from a one-word Haiku call.
 
-    ``/usage`` is a local command and starts no model turn. With a setup-token
-    it has no plan numbers, so a one-word Haiku call reads them from its
-    rate-limit event.
+    With a setup-token ``/usage`` has no plan numbers, so the call's
+    rate-limit event gives them.
 
     Args:
         settings: Settings with the image and state folder.
@@ -390,8 +388,9 @@ def _codex_requests(settings: Settings, requests: list[dict[str, Any]]) -> dict[
     """Send requests to a short ``codex app-server`` session in a helper VM and collect the answers.
 
     The requests go in through an environment variable, which the provider
-    sends on stdin. stdin stays open until the time limit, because codex
-    stops at end of input, so the session always lasts ``_TIMEOUT_SECONDS``.
+    sends on stdin. codex stops at end of input, so stdin stays open until
+    codex wrote an answer line for each request, or until ``_TIMEOUT_SECONDS``.
+    A fixed wait to the time limit made every read last 10 s.
 
     Args:
         settings: Settings with the image and state folder.
@@ -409,9 +408,13 @@ def _codex_requests(settings: Settings, requests: list[dict[str, Any]]) -> dict[
     wanted = {request["id"] for request in requests}
     answers: dict[Any, dict[str, Any]] = {}
     seconds = int(_TIMEOUT_SECONDS)
+    # codex writes one JSON message on each line.
+    answered = "|".join(str(request["id"]) for request in requests)
     command = (
-        f"{_IN_TEMP_DIR}{{ printf '%s' \"$SKYNET_CODEX_RPC\"; sleep {seconds}; }}"
-        f" | timeout {seconds} codex app-server 2>/dev/null"
+        f"{_IN_TEMP_DIR}: > out; {{ printf '%s' \"$SKYNET_CODEX_RPC\"; i=0; "
+        f"while [ $i -lt {seconds * 10} ] && "
+        f'[ "$(grep -cE \'"id": ?({answered})[,}}]\' out)" -lt {len(requests)} ]; do sleep 0.1; i=$((i+1)); done; }}'
+        f" | timeout {seconds} codex app-server >out 2>/dev/null; cat out"
     )
     rpc = "".join(json.dumps(message) + "\n" for message in messages)
     result = read_with_login("codex", settings, command, seconds=_TIMEOUT_SECONDS + 5, env={"SKYNET_CODEX_RPC": rpc})
