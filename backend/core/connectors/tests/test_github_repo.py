@@ -487,11 +487,19 @@ class _RecordAuth(BaseHTTPRequestHandler):
     """Ask for a sign-in like GitHub, refuse every signed-in request, and record each credential."""
 
     seen: list[tuple[str, str | None]] = []
+    # Path prefix to the prefix it redirects to.
+    moved: dict[str, str] = {}
 
     def do_GET(self) -> None:
-        """Record the path and the credential, then ask for a sign-in or refuse the request."""
+        """Record the path and the credential, then redirect, ask for a sign-in or refuse the request."""
         header = self.headers.get("Authorization")
         self.seen.append((self.path, base64.b64decode(header.split(" ")[-1]).decode() if header else None))
+        old = next((old for old in self.moved if self.path.startswith(old)), None)
+        if old is not None:
+            self.send_response(301)
+            self.send_header("Location", self.moved[old] + self.path.removeprefix(old))
+            self.end_headers()
+            return
         self.send_response(404 if header else 401)
         if not header:
             self.send_header("WWW-Authenticate", 'Basic realm="GitHub"')
@@ -518,6 +526,7 @@ def _serve_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str) -
     monkeypatch.setenv("no_proxy", "127.0.0.1")
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     _RecordAuth.seen = []
+    _RecordAuth.moved = {}
     server = ThreadingHTTPServer(("127.0.0.1", 0), _RecordAuth)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     local = f"http://127.0.0.1:{server.server_address[1]}"
@@ -784,6 +793,91 @@ def test_fetch_signs_in_only_to_the_run_owners_submodules_on_other_hosts(
         assert "without your sign-in" in str(raised.value)
     else:
         assert asked == [lookup]
+
+
+@pytest.mark.parametrize("provider", ["github", "gitlab", "bitbucket"])
+def test_a_signed_in_submodule_clone_follows_no_redirect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    """A redirect from the owner's confirmed repository cannot carry the token to another path (SKY-1256).
+
+    Args:
+        tmp_path: Scratch folder.
+        monkeypatch: Points the host at a local server and fakes the host API.
+        provider: The repository host.
+    """
+    origin = github_repo.GIT_HOSTS[provider][0]
+    server = _serve_git(tmp_path, monkeypatch, provider)
+    _RecordAuth.moved = {"/acme/lib.git/": "/victim/lib.git/"}
+    monkeypatch.setattr(
+        github_repo, "get_json", lambda _url, **_kwargs: {"full_name": "acme/lib", "path_with_namespace": "acme/lib"}
+    )
+    _, library_commit = _repository(tmp_path / "library", {"lib.py": "LIB = 1\n"})
+    pinned = _app_with_submodule(tmp_path / "app", f"{origin}/acme/lib.git", library_commit)
+
+    try:
+        with pytest.raises(RepoFetchError):
+            fetch_snapshot(
+                "acme/app", pinned, "tok", tmp_path / "work", remote=f"file://{tmp_path}/app", provider=provider
+            )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert any(path.startswith("/acme/lib.git/") and sent for path, sent in _RecordAuth.seen)
+    assert not any(sent for path, sent in _RecordAuth.seen if not path.startswith("/acme/lib.git/"))
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://acme-user@bitbucket.org/acme/lib.git", "acme/lib"),
+        ("https://acme-user:secret@bitbucket.org/acme/lib.git", "acme/lib"),
+        ("https://bitbucket.org/acme/lib.git", "acme/lib"),
+        ("https://bitbucket.org@evil.example/acme/lib.git", None),
+        ("https://acme-user@bitbucket.org.evil.example/acme/lib.git", None),
+        ("https://a@b@bitbucket.org/acme/lib.git", None),
+        ("https://acme-user@evil.example/bitbucket.org/acme/lib.git", None),
+    ],
+)
+def test_bitbucket_submodule_accepts_the_user_name_bitbucket_puts_in_its_clone_url(
+    url: str, expected: str | None
+) -> None:
+    """Accept ``https://<user>@bitbucket.org/``, the clone URL Bitbucket shows, and no look-alike host.
+
+    Args:
+        url: The submodule URL.
+        expected: The repository, or ``None`` for a refusal.
+    """
+    assert github_repo._host_submodule(url, "acme/app", "bitbucket") == expected
+
+
+def test_a_user_name_in_a_bitbucket_submodule_url_does_not_reach_the_clone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sign in to a same-workspace submodule whose URL names a Bitbucket user, at the URL without that name.
+
+    Args:
+        tmp_path: Scratch folder.
+        monkeypatch: Points Bitbucket at a local server and fakes the API.
+    """
+    server = _serve_git(tmp_path, monkeypatch, "bitbucket")
+    monkeypatch.setattr(github_repo, "get_json", lambda _url, **_kwargs: {"full_name": "acme/lib"})
+    _, library_commit = _repository(tmp_path / "library", {"lib.py": "LIB = 1\n"})
+    pinned = _app_with_submodule(tmp_path / "app", "https://someone@bitbucket.org/acme/lib.git", library_commit)
+
+    try:
+        with pytest.raises(RepoFetchError, match="'lib'") as raised:
+            fetch_snapshot(
+                "acme/app", pinned, "tok", tmp_path / "work", remote=f"file://{tmp_path}/app", provider="bitbucket"
+            )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert not isinstance(raised.value, RepoSubmoduleError)
+    assert {sent for _, sent in _RecordAuth.seen} - {None} == {"x-token-auth:tok"}
+    assert all(path.startswith("/acme/lib.git/") for path, _ in _RecordAuth.seen)
 
 
 def test_patched_zip_holds_the_whole_tree_with_the_patch_applied(tmp_path: Path) -> None:
