@@ -40,7 +40,7 @@ GIT_HOSTS = {
 COMMIT_LIMIT = 20
 COMMIT_TITLE_MAX = 120
 _GIT_TIMEOUT_SECONDS = 900.0
-_GITHUB_SUBMODULE_PREFIXES = ("https://github.com/", "git@github.com:")
+_GITHUB_SUBMODULE_PREFIXES = ("https://github.com/", "git@github.com:", "ssh://git@github.com/")
 _GITHUB_NAME = re.compile(r"[A-Za-z0-9._-]+")
 
 

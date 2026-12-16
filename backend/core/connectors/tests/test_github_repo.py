@@ -138,6 +138,7 @@ def _github_rewrites(app: Path, library: Path) -> dict[str, str]:
         (f"url.file://{library}.insteadOf", "https://github.com/acme/lib.git"),
         (f"url.file://{library}.insteadOf", "git@github.com:acme/lib.git"),
         (f"url.file://{library}.insteadOf", "https://github.com/ACME/lib.git"),
+        (f"url.file://{library}.insteadOf", "ssh://git@github.com/acme/lib.git"),
     ]
     environment = {"GIT_CONFIG_COUNT": str(len(pairs))}
     for index, (key, value) in enumerate(pairs):
@@ -148,7 +149,13 @@ def _github_rewrites(app: Path, library: Path) -> dict[str, str]:
 
 @pytest.mark.parametrize(
     "url",
-    ["https://github.com/acme/lib.git", "git@github.com:acme/lib.git", "../lib.git", "https://github.com/ACME/lib.git"],
+    [
+        "https://github.com/acme/lib.git",
+        "git@github.com:acme/lib.git",
+        "ssh://git@github.com/acme/lib.git",
+        "../lib.git",
+        "https://github.com/ACME/lib.git",
+    ],
 )
 def test_a_github_only_clone_accepts_a_github_submodule(tmp_path: Path, url: str) -> None:
     """Clone a submodule on github.com, in the HTTPS, SSH or relative form, when only github.com is allowed.
@@ -252,7 +259,15 @@ def test_a_github_only_clone_refuses_a_nested_submodule_on_another_host(tmp_path
         ("https://gitlab.com/acme/lib.git", None),
         ("https://github.com.example.com/acme/lib.git", None),
         ("https://github.com@example.com/acme/lib.git", None),
-        ("ssh://git@github.com/acme/lib.git", None),
+        ("ssh://git@github.com/acme/lib.git", "acme/lib"),
+        ("ssh://git@github.com/acme/lib/", "acme/lib"),
+        ("ssh://git@github.com:2222/acme/lib.git", None),
+        ("ssh://git@github.com:22/acme/lib.git", None),
+        ("ssh://evil@github.com/acme/lib.git", None),
+        ("ssh://github.com/acme/lib.git", None),
+        ("ssh://git@evil.com/acme/lib.git", None),
+        ("ssh://git@github.com.evil.com/acme/lib.git", None),
+        ("ssh://git@github.com/acme/lib/extra", None),
         ("http://github.com/acme/lib.git", None),
         ("file:///Users/me/private", None),
         ("/Users/me/private", None),

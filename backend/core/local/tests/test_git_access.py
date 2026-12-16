@@ -193,6 +193,7 @@ def test_git_uses_only_the_picked_methods_transport(
         ("gh", "git@github.com:acme/lib.git", "https://github.com/acme/lib.git"),
         ("credential_helper", "git@github.com:acme/lib.git", "https://github.com/acme/lib.git"),
         ("credential_helper", "ssh://git@github.com/acme/lib.git", "https://github.com/acme/lib.git"),
+        ("ssh", "ssh://git@github.com/acme/lib.git", "ssh://git@github.com/acme/lib.git"),
         ("ssh", "https://gitlab.com/acme/lib.git", "https://gitlab.com/acme/lib.git"),
     ],
 )
