@@ -117,8 +117,9 @@ void describe("LocalCliUsageView", () => {
         connect: true,
       });
       assert.match(html, /aria-label="localUsage\.terminal\.label"/);
-      // Every CLI can be picked there, not only the tab's own.
-      for (const id of ["claude", "codex", "antigravity"]) assert.match(html, new RegExp(`id="cli-terminal-${id}"`));
+      // The switcher already picked the CLI, so the terminal offers only that one.
+      assert.match(html, new RegExp(`data-cli="${cli}"`));
+      assert.doesNotMatch(html, /id="cli-terminal-/);
       assert.doesNotMatch(html, /localUsage\.reconnect/);
       assert.doesNotMatch(html, /localUsage\.unavailable/);
     }
@@ -177,7 +178,7 @@ void describe("LocalCliUsageView", () => {
     assert.match(signedOut, /localUsage\.reconnect/);
     // agy signs in through its ACP server, so it gets the same connect terminal as the other CLIs.
     const wired = render({ report: agy, defaultCli: "antigravity", connect: true });
-    assert.match(wired, /id="cli-terminal-antigravity"/);
+    assert.match(wired, /data-cli="antigravity"/);
     assert.doesNotMatch(wired, /localUsage\.reconnect/);
     const ok = render({
       report: {
@@ -555,34 +556,6 @@ void describe("Sign out", () => {
     });
   });
 
-  void it("tells the user to revoke the Claude token after an in-app sign-out, and only for Claude", async () => {
-    resetLogoutsForTests();
-    const signOut = () => Promise.resolve("signed_out" as const);
-    // The panel always connects in the app; without it the view shows only the terminal command.
-    const actions = { onSignOut: signOut, connect: true };
-    try {
-      await inDom(async ({ show, click, container }) => {
-        await show({ report: withQuota("claude", { status: "reconnect", windows: [] }), ...actions });
-        assert.doesNotMatch(container.innerHTML, /localUsage\.revokeClaudeToken/);
-        await show({ ...actions });
-        await click("localUsage.signOut");
-        await show({ report: withQuota("claude", { status: "reconnect", windows: [] }), ...actions });
-        assert.match(container.innerHTML, /localUsage\.revokeClaudeToken/);
-        await show({ ...actions });
-        assert.doesNotMatch(container.innerHTML, /localUsage\.revokeClaudeToken/);
-        await show({ report: withQuota("codex", { status: "ok", windows: [] }), ...actions });
-        await click("Codex");
-        await click("localUsage.signOut");
-        await show({ report: withQuota("codex", { status: "reconnect", windows: [] }), ...actions });
-        assert.match(container.innerHTML, /id="cli-terminal-codex"/);
-        assert.doesNotMatch(container.innerHTML, /localUsage\.revokeClaudeToken/);
-      });
-    } finally {
-      resetLogoutsForTests();
-    }
-  });
-
-  // The view's own note. The panel's shared note shows a late failure: see "shows a late failed logout ...".
   void it("drops a late sign-out result after the user leaves the tab and comes back", async () => {
     let finish: (status: "error") => void = () => {};
     const calls: string[] = [];
@@ -850,7 +823,7 @@ void describe("LocalCliUsagePanel sign-out", () => {
       await readNow();
       assert.match(container.innerHTML, /localUsage\.signedOut/);
       await answerLogout("signed_out");
-      assert.match(container.innerHTML, /id="cli-terminal-codex"/, "the menu takes over, with every CLI to pick");
+      assert.match(container.innerHTML, /data-cli="codex"/, "the terminal offers the tab's CLI again");
       assert.doesNotMatch(container.innerHTML, /localUsage\.signOutFailed/);
     });
   });

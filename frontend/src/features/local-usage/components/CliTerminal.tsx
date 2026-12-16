@@ -157,10 +157,19 @@ function Line({
   );
 }
 
+type CodeState = "idle" | "sending" | "sent" | "failed";
+
 /** The paste-the-code line: a prompt with a caret, for Claude Code and Antigravity, whose page shows a code. */
-function CodePrompt({ cli }: { cli: CliProvider }) {
+function CodePrompt({
+  cli,
+  sent,
+  setSent,
+}: {
+  cli: CliProvider;
+  sent: CodeState;
+  setSent: (sent: CodeState) => void;
+}) {
   const codeRef = useRef<HTMLInputElement>(null);
-  const [sent, setSent] = useState<"idle" | "sending" | "sent" | "failed">("idle");
   const send = async (code: string) => {
     setSent("sending");
     setSent((await postCliLoginCode(cli, code)) ? "sent" : "failed");
@@ -207,7 +216,6 @@ function CodePrompt({ cli }: { cli: CliProvider }) {
         </Button>
       </form>
       {sent === "sending" && <Line tone="run">{msg("localUsage.terminal.sendingCode")}</Line>}
-      {sent === "sent" && <Line tone="ok">{msg("localUsage.setup.codeSent")}</Line>}
       {sent === "failed" && <Line tone="err">{msg("localUsage.setup.codeFailed")}</Line>}
     </>
   );
@@ -220,6 +228,9 @@ function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; 
   // Codex has one fixed page URL, so its device code is what tells one attempt from the next.
   const page = step === "signing_in" && (cli !== "codex" || setup.userCode) ? setup.url : null;
   const attempt = page && `${page} ${setup.userCode ?? ""}`;
+  // The code belongs to one sign-in page, so a new page starts from idle.
+  const [code, setCode] = useState<{ url: string | null; sent: CodeState }>({ url: null, sent: "idle" });
+  const sent = code.url === setup.url ? code.sent : "idle";
   useEffect(() => {
     if (!page || !attempt || openedPages.has(attempt)) return;
     openedPages.add(attempt);
@@ -259,10 +270,12 @@ function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; 
               </code>
             </Line>
           )}
-          {cli !== "codex" && <CodePrompt key={setup.url} cli={cli} />}
-          <Line tone="run" live>
-            {msg("localUsage.terminal.browserWait")}
-          </Line>
+          {cli !== "codex" && <CodePrompt key={setup.url} cli={cli} sent={sent} setSent={(next) => setCode({ url: setup.url, sent: next })} />}
+          {sent !== "sending" && (
+            <Line tone="run" live>
+              {sent === "sent" ? msg("localUsage.terminal.finishing", { cli: name }) : msg("localUsage.terminal.browserWait")}
+            </Line>
+          )}
         </>
       )}
       {step === "done" && (
@@ -522,7 +535,10 @@ export function CliTerminal({
               <CliLogo cli={chosen} size={14} />
               <span className="min-w-0 flex-1 truncate">{cliLabel(chosen)}</span>
               {leavable !== null && (
-                <span className="shrink-0 text-xs text-muted-foreground/80">{msg("localUsage.terminal.back")}</span>
+                <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground/70">
+                  <kbd className="rounded border border-border px-1 font-mono leading-4 text-muted-foreground">{"esc"}</kbd>
+                  {msg("localUsage.terminal.back")}
+                </span>
               )}
             </div>
           )}

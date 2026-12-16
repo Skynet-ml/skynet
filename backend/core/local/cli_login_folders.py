@@ -173,12 +173,17 @@ VENDORS: dict[CliProvider, _Vendor] = {
             "oauth2.googleapis.com",
             "www.googleapis.com",
             "cloudcode-pa.googleapis.com",
+            "daily-cloudcode-pa.googleapis.com",
         ),
-        status="agy login --status",
+        status="",
         logout="agy logout",
         refresh="",
     ),
 }
+
+# Where agy saves its login. Its own status command verifies the token with
+# Google, so it always fails in the offline status VM; the host checks the file.
+_AGY_TOKEN_FILE = ".gemini/antigravity-cli/antigravity-oauth-token"
 
 # The provider class; tests swap it for a fake with the same async interface.
 environment_factory: Callable[..., Any] = AppleContainerEnvironment
@@ -594,21 +599,26 @@ async def _exec_once(
 async def _signed_in(cli: CliProvider, settings: Settings) -> bool:
     """Check the CLI's login in its master folder. The caller holds the lock.
 
-    For Claude Code, the host checks the token file. Other CLIs run their
-    status command in a helper VM with no network.
+    For Claude Code and Antigravity, the host checks the token file. Codex runs
+    its status command in a helper VM with no network.
 
     Args:
         cli: The vendor CLI.
         settings: Settings with the image and state folder.
 
     Returns:
-        True when the status command exits 0. For Claude Code, when a non-empty token file is there.
+        True when the status command exits 0. For the others, when a non-empty token file is there.
 
     Raises:
         LoginFolderError: The state folder is not set, or the status VM cannot start.
     """
     if cli == "claude":
         return _claude_token_time(master_dir(cli, settings)) is not None
+    if cli == "antigravity":
+        try:
+            return bool(_read_in(master_dir(cli, settings), _AGY_TOKEN_FILE).strip())
+        except (OSError, ValueError):
+            return False
     command = f"{VENDORS[cli].status} >/dev/null 2>&1"
     return await _run_once(cli, settings, master_dir(cli, settings), (), command, _STATUS_SECONDS)
 
@@ -813,6 +823,22 @@ def _login_sink(state: dict[str, Any]) -> Callable[[str, str], None]:
     return sink
 
 
+def _log_sign_in_error(cli: CliProvider, output: str) -> None:
+    """Log the last error line of a finished sign-in, so a failed one can be explained.
+
+    Only agy's ``Error:`` lines are logged: the rest of the output can hold the code or a token.
+
+    Args:
+        cli: The vendor CLI.
+        output: The sign-in command's buffered output.
+    """
+    if cli != "antigravity":
+        return
+    errors = [line.strip() for line in _ANSI.sub("", output).splitlines() if line.strip().startswith("Error:")]
+    if errors:
+        logger.warning("The %s sign-in ended with: %s", cli, errors[-1][:300])
+
+
 async def _login_session(cli: CliProvider, settings: Settings, state: dict[str, Any]) -> None:
     """Run the CLI's sign-in in a helper VM, holding the vendor lock for the whole sign-in.
 
@@ -844,6 +870,7 @@ async def _login_session(cli: CliProvider, settings: Settings, state: dict[str, 
             except SandboxError:
                 logger.warning("The %s sign-in helper VM failed.", cli)
             finally:
+                _log_sign_in_error(cli, state["output"])
                 state["environment"] = None
                 await environment.stop()
     except LoginFolderError:

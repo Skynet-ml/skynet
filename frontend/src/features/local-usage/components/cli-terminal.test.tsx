@@ -467,7 +467,8 @@ void describe("CliTerminal menu", () => {
       await type(" 123-abc ");
       await click("localUsage.setup.sendCode");
       assert.deepEqual(backend.codes, ["123-abc"]);
-      assert.match(container.innerHTML, /localUsage\.setup\.codeSent/);
+      assert.match(container.innerHTML, /localUsage\.terminal\.finishing/);
+      assert.doesNotMatch(container.innerHTML, /localUsage\.terminal\.browserWait/);
       assert.equal(container.querySelector<HTMLInputElement>("input")?.value, "");
       assert.ok(!container.innerHTML.includes("123-abc"), "the code stays in the page");
     });

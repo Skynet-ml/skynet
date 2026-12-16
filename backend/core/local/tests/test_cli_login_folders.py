@@ -264,6 +264,18 @@ def test_state_runs_the_status_command_offline_on_the_master(tmp_path: Path, exi
     assert options["cwd"] == "/home/user"
 
 
+def test_antigravity_state_checks_the_token_file_without_a_vm(tmp_path: Path) -> None:
+    """agy's status command verifies the token online, so the host checks the token file instead."""
+    settings = _settings(tmp_path)
+    home = _install(settings, "antigravity")
+    assert cli_login_folders.login_state("antigravity", settings) == {"status": "signed_out"}
+    token = home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+    token.parent.mkdir(parents=True)
+    token.write_text("{}")
+    assert cli_login_folders.login_state("antigravity", settings) == {"status": "signed_in"}
+    assert FakeEnvironment.instances == []
+
+
 def test_claude_state_checks_the_token_file_without_a_vm(tmp_path: Path) -> None:
     """Claude Code is signed in when its token file is there; the answer has its end date and no token."""
     settings = _settings(tmp_path)
@@ -480,7 +492,10 @@ def test_codex_sign_out_runs_logout_then_the_status_check(tmp_path: Path) -> Non
 def test_sign_out_that_leaves_a_login_is_an_error(tmp_path: Path) -> None:
     """A status check that still finds a login after the logout reports error."""
     settings = _settings(tmp_path)
-    _install(settings, "antigravity")
+    home = _install(settings, "antigravity")
+    token = home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+    token.parent.mkdir(parents=True)
+    token.write_text("{}")
     assert cli_login_folders.sign_out("antigravity", settings) == {"status": "error"}
     assert FakeEnvironment.instances[0].commands[0][0].startswith("agy logout")
 
