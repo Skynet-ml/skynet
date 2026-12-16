@@ -308,6 +308,39 @@ def test_an_lfs_clone_is_clean_without_a_global_lfs_filter(
     assert (folder / ".git" / "hooks" / "pre-push").is_file()
 
 
+@pytest.mark.parametrize("existing_hook", [False, True])
+def test_an_lfs_clone_keeps_its_hooks_out_of_a_global_hooks_folder(
+    tmp_path: Path,
+    lfs_origin: bytes,
+    mac_git: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    existing_hook: bool,
+) -> None:
+    """With a global core.hooksPath, the LFS hooks go into the clone, and the shared folder does not change.
+
+    Args:
+        tmp_path: Temp folder.
+        lfs_origin: The LFS fixture repository's file content.
+        mac_git: The recorded Mac git calls.
+        monkeypatch: Pytest monkeypatch.
+        existing_hook: Whether the shared hooks folder already has a pre-push hook.
+    """
+    shared = tmp_path / "shared-hooks"
+    shared.mkdir()
+    if existing_hook:
+        (shared / "pre-push").write_text("#!/bin/sh\nexit 0\n")
+    config = tmp_path / "global.gitconfig"
+    config.write_text(f"[core]\n\thooksPath = {shared}\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    before = {path.name: path.read_bytes() for path in shared.iterdir()}
+
+    folder, _ = workspace.ensure_clone(str(tmp_path / "state"), "acme/app")
+
+    assert (folder / "model.bin").read_bytes() == lfs_origin
+    assert (folder / ".git" / "hooks" / "pre-push").is_file()
+    assert {path.name: path.read_bytes() for path in shared.iterdir()} == before
+
+
 def test_a_hostile_lfsconfig_cannot_move_the_clones_lfs_endpoint(
     tmp_path: Path, lfs_origin: bytes, mac_git: list[str]
 ) -> None:
