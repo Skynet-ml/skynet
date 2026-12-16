@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -306,6 +307,36 @@ def test_a_reply_cut_at_the_output_limit_fails_the_live_step(
     assert result.stdout == output.read_text()
     assert (result.returncode != 0) is cut
     assert ("cut at its output limit" in result.stderr) is cut
+
+
+@pytest.mark.parametrize(
+    "line",
+    [b"\xff\xfe not utf-8", b"[" * 100_000 + b"]" * 100_000],
+    ids=["invalid-utf-8", "deeply-nested-json"],
+)
+def test_an_unreadable_output_line_does_not_fail_a_finished_step(line: bytes, tmp_path: Path) -> None:
+    """A line that the check cannot parse is skipped, so a harness that exits 0 keeps a passed step (SKY-1222).
+
+    Args:
+        line: The output line that the check cannot parse.
+        tmp_path: The working folder.
+    """
+    output = tmp_path / "out.jsonl"
+    output.write_bytes(line + b"\n" + _pi_end("stop").encode() + b"\n")
+    spec = _spec(run_command=f'cat "{output}"', output_format="pi")
+
+    # Python reads text stdin strictly under a UTF-8 locale; macOS gives C.UTF-8 the lenient C behavior.
+    locale = "C.UTF-8" if sys.platform.startswith("linux") else "en_US.UTF-8"
+    result = subprocess.run(
+        ["bash", "-c", harness_entry(spec, "m", _GATEWAY, None)],
+        cwd=tmp_path,
+        env={"PATH": os.environ["PATH"], "APP_HARNESS_DIR": str(tmp_path / "h"), "LC_ALL": locale},
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == output.read_bytes()
 
 
 def test_the_live_step_keeps_the_harness_exit_code(tmp_path: Path) -> None:

@@ -253,14 +253,15 @@ def _with_relay_config(command: str, files: dict[str, str], gateway: GatewayConf
 # an "Incomplete response" error that names ``max_output_tokens`` (SKY-1170, SKY-1222).
 _CUT_FORMATS = frozenset({"pi", "opencode", "codex"})
 CUT_REPLY = "The model's reply was cut at its output limit, so it is not a finished answer."
-# Runs in the box on the harness's whole output, because the step result may keep only its end.
+# Runs in the box on the harness's whole output, because the step result may keep only its end. It reads bytes
+# and skips any line it cannot parse (bad UTF-8, deep nesting), so a harness that exited 0 is never failed by it.
 _CUT_CHECK = f"""import json,sys
 fmt=sys.argv[1]
 cut=False
-for line in sys.stdin:
+for line in sys.stdin.buffer:
     try:
         event=json.loads(line)
-    except ValueError:
+    except Exception:
         continue
     if not isinstance(event,dict):
         continue
