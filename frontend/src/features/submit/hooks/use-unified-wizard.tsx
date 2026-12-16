@@ -1604,6 +1604,8 @@ export function WizardV2Provider({
       input_fields: inputs.inputFields.length > 0 ? inputs.inputFields : undefined,
       expected_field: inputs.expectedField ?? undefined,
       spending_floor_cents: runFloor?.floorCents,
+      // The agent's Continue refuses a limit above it, as the wizard's own does (SKY-792).
+      wallet_balance_cents: balanceCents ?? undefined,
       cloned_run: cloning || undefined,
     } as const;
     for (const key of Object.keys(outgoing) as Array<keyof typeof outgoing>) {
@@ -1635,6 +1637,7 @@ export function WizardV2Provider({
     wizardCtx,
     state,
     runFloor,
+    balanceCents,
     cloning,
     githubConnected,
     repoCheck,

@@ -77,6 +77,8 @@ export interface WizardState {
   max_cost_cents?: number | null;
   /** The least the spending limit may be: the low end of the run's estimate, in cents. */
   spending_floor_cents?: number;
+  /** The balance that funds the run, in cents; absent while unknown and for a This Mac run. */
+  wallet_balance_cents?: number;
   run_code?: string;
   metric_code?: string;
   /** A repository run's ascent.toml in the setup draft; only the Metric screen's workspace tools write it. */
