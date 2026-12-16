@@ -375,18 +375,29 @@ def mac_git_method(provider: str) -> git_access.GitMethod | None:
     return git_access.saved_method(settings.local_state_dir)
 
 
-def _mac_push_kwargs(mac_git: git_access.GitMethod, repository: str) -> dict[str, Any]:
-    """Return the push options that use the Mac's own git access instead of a token (SKY-1259).
+def _mac_push(
+    mac_git: git_access.GitMethod, repository: str, push: Callable[..., Any], *args: Any, **kwargs: Any
+) -> Any:
+    """Push with the Mac's own git access instead of a token (SKY-1259).
 
     Args:
         mac_git: The saved Mac method from :func:`mac_git_method`.
         repository: ``owner/name`` on github.com.
+        push: :func:`push_version` or :func:`push_candidates`.
+        *args: The push arguments.
+        **kwargs: The push options, without ``remote`` and ``git_env``.
 
     Returns:
-        ``{"remote": ..., "git_env": ...}``.
+        What ``push`` returns.
+
+    Raises:
+        RepoFetchError: When the push fails, with the method and the sign-in advice.
     """
-    remote, git_env = git_access.remote_and_env(mac_git, repository)
-    return {"remote": remote, "git_env": git_env}
+    remote, git_env = git_access.host_remote_and_env(mac_git, repository)
+    try:
+        return push(*args, remote=remote, git_env=git_env, **kwargs)
+    except (RepoFetchError, RepoPublishError) as error:
+        raise git_access.access_error(RepoFetchError(str(error)), mac_git) from error
 
 
 def _anonymous_fetch_error(error: RepoFetchError, provider: str) -> RepoFetchError:
@@ -4429,7 +4440,7 @@ def publish_improvement(
             change: PublishedChange | None
             mac_git = mac_git_method(provider)
             if mac_git is not None:
-                push(None, **_mac_push_kwargs(mac_git, repo["repository"]), **_drafts_kwargs(staged))
+                _mac_push(mac_git, repo["repository"], push, None, **_drafts_kwargs(staged))
                 # Plain git cannot open a pull request; only the gh login can.
                 change = git_access.open_pull_request(repo["repository"], **change_fields) if mac_git == "gh" else None
             else:
@@ -4734,15 +4745,11 @@ def publish_candidates(
     outcome: dict[str, Any]
     try:
         mac_git = mac_git_method(repo_hosts.DEFAULT_PROVIDER)
-        pushed = push_candidates(
-            repo["repository"],
-            repo["commit"],
-            versions,
-            best_id,
-            None if mac_git else github_token(engine, username),
-            **(_mac_push_kwargs(mac_git, repo["repository"]) if mac_git else {}),
-            **_drafts_kwargs(staged),
-        )
+        target = (repo["repository"], repo["commit"], versions, best_id)
+        if mac_git is not None:
+            pushed = _mac_push(mac_git, repo["repository"], push_candidates, *target, None, **_drafts_kwargs(staged))
+        else:
+            pushed = push_candidates(*target, github_token(engine, username), **_drafts_kwargs(staged))
         outcome = {
             "repository": repo["repository"],
             "best_branch": BEST_BRANCH,

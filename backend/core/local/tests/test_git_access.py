@@ -164,6 +164,45 @@ def test_every_method_pins_lfs_to_the_runs_own_repository(method: git_access.Git
     assert git_access.lfs_url(method, "acme/app") == expected
 
 
+@pytest.mark.parametrize("method", ["gh", "credential_helper", "ssh"])
+def test_the_host_environment_turns_off_hooks_and_pins_lfs_and_the_push_url(
+    method: git_access.GitMethod, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A push or checkout on the Mac runs no user hook, uses only the run's LFS endpoint and pushes to the remote.
+
+    Args:
+        method: The git access method.
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
+    remote, environment = git_access.host_remote_and_env(method, "acme/app")
+
+    def configured(key: str) -> str:
+        """Read one git config value with the host environment.
+
+        Args:
+            key: The config key.
+
+        Returns:
+            The value git uses.
+        """
+        found = subprocess.run(
+            ["git", "config", "--get", key],
+            env={**os.environ, **environment},
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        )
+        return found.stdout.strip()
+
+    assert remote == git_access.remote_and_env(method, "acme/app")[0]
+    assert configured("core.hooksPath") == os.devnull
+    assert configured("lfs.url") == git_access.lfs_url(method, "acme/app")
+    assert configured("lfs.pushurl") == git_access.lfs_url(method, "acme/app")
+    assert configured("remote.origin.pushurl") == remote
+
+
 @pytest.mark.parametrize(
     ("method", "blocked", "url"),
     [
@@ -652,6 +691,26 @@ class _FakeGh:
         return self.creates.pop(0)
 
 
+def _listed(number: int, *, cross: bool, owner: str) -> dict[str, Any]:
+    """Build one open pull request as ``gh pr list`` prints it.
+
+    Args:
+        number: The pull request number.
+        cross: Whether its branch is in another repository.
+        owner: The owner of the branch's repository.
+
+    Returns:
+        The pull request.
+    """
+    return {
+        "url": f"https://github.com/acme/app/pull/{number}",
+        "number": number,
+        "isDraft": False,
+        "isCrossRepository": cross,
+        "headRepositoryOwner": {"login": owner},
+    }
+
+
 def _open_pull(monkeypatch: pytest.MonkeyPatch, fake: _FakeGh, **fields: Any) -> Any:
     """Open a pull request with the gh method and a fake ``gh``.
 
@@ -701,13 +760,31 @@ def test_open_pull_request_with_gh_returns_the_open_one(monkeypatch: pytest.Monk
     Args:
         monkeypatch: Pytest monkeypatch.
     """
-    fake = _FakeGh([{"url": "https://github.com/acme/app/pull/3", "number": 3, "isDraft": False}], [])
+    fake = _FakeGh([_listed(3, cross=False, owner="Acme")], [])
 
     change = _open_pull(monkeypatch, fake, base_branch=None)
 
     assert (change.number, change.draft) == (3, False)
     assert len(fake.calls) == 1
     assert "--base" not in fake.calls[0]
+
+
+def test_open_pull_request_with_gh_ignores_a_forks_pull_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fork's open pull request with the same branch name is not the run's, so a new one opens.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    fake = _FakeGh(
+        [_listed(4, cross=True, owner="someone"), _listed(5, cross=False, owner="someone")],
+        [_done(0, stdout="https://github.com/acme/app/pull/7\n")],
+    )
+
+    change = _open_pull(monkeypatch, fake)
+
+    assert change.number == 7
+    listing = fake.calls[0]
+    assert {"isCrossRepository", "headRepositoryOwner"} <= set(listing[listing.index("--json") + 1].split(","))
 
 
 def test_open_pull_request_with_gh_retries_without_draft(monkeypatch: pytest.MonkeyPatch) -> None:

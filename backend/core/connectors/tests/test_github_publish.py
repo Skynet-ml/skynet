@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from ...api.errors import DomainError
 from ...brand import APP_NAME
+from ...local import git_access
 from ...storage.effect_store import EffectStore, StepEffects
 from ...storage.models import Base, JobModel
 from ...storage.object_store import LocalObjectStore
@@ -828,3 +829,37 @@ def test_candidates_with_the_macs_git_environment_use_it_for_every_call(
     assert _git(origin, "rev-parse", BEST_BRANCH) == pushed[BEST_BRANCH]
     assert environments
     assert all(environment.items() >= _MAC_GIT_ENV.items() for environment in environments)
+
+
+def test_a_mac_push_runs_no_user_hook_and_ignores_push_rewrites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Mac's push runs none of the user's global hooks, and a pushInsteadOf rule cannot move it (SKY-1259).
+
+    The user's ``insteadOf`` rule sends the run's github.com remote to a local
+    repository, so the test reaches no real remote.
+    """
+    origin = tmp_path / "origin"
+    pinned = _repository(origin)
+    patch = _patch(origin, pinned)
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    ran = tmp_path / "ran"
+    for name in ("post-checkout", "post-commit", "pre-push"):
+        hook = hooks / name
+        hook.write_text(f"#!/bin/sh\necho {name} >> '{ran}'\n")
+        hook.chmod(0o755)
+    config = tmp_path / "gitconfig"
+    config.write_text(
+        f"[core]\n\thooksPath = {hooks}\n"
+        f'[url "file://{origin}"]\n\tinsteadOf = git@github.com:acme/app.git\n'
+        f'[url "file://{tmp_path / "elsewhere"}/"]\n\tpushInsteadOf = git@github.com:\n'
+    )
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    remote, git_env = git_access.host_remote_and_env("ssh", "acme/app")
+
+    push_version("acme/app", pinned, patch, "skynet/optimize-1", "Apply it", None, remote=remote, git_env=git_env)
+
+    assert _git(origin, "rev-parse", "skynet/optimize-1^") == pinned
+    assert not ran.exists()

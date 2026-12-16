@@ -328,8 +328,44 @@ def test_created_repository_on_the_mac_pushes_with_the_macs_own_git(
         optimization_id="0123456789abcdef",
     )
 
-    remote, environment = git_access.remote_and_env("ssh", "ada/starter")
+    remote, environment = git_access.host_remote_and_env("ssh", "ada/starter")
     [(arguments, options)] = calls
     assert arguments[4] is None
     assert (options["remote"], options["git_env"]) == (remote, environment)
     assert outcome["branches"] == {BEST_BRANCH: "sha"}
+
+
+def test_a_failed_mac_candidate_push_names_the_method_and_the_advice(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A failed candidate push with the Mac's own git names the method and how to fix the sign-in (SKY-1259)."""
+    git_access.save_method(str(tmp_path), "ssh")
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+
+    def refused_push(*args: Any, **kwargs: Any) -> dict[str, str]:
+        """Refuse the push.
+
+        Args:
+            *args: The push arguments.
+            **kwargs: The push options.
+
+        Raises:
+            RepoPublishError: Always.
+        """
+        raise RepoPublishError("git push failed: denied")
+
+    monkeypatch.setattr(repo_staging, "push_candidates", refused_push)
+
+    outcome = repo_staging.publish_candidates(
+        _result(_EDIT, 0.8, [{"candidate": _EDIT, "score": 0.8}]),
+        _payload(True),
+        _staged(tmp_path),
+        username="ada",
+        engine=None,
+        optimization_id="0123456789abcdef",
+    )
+
+    assert outcome is not None
+    assert "git push failed: denied" in outcome["error"]
+    assert git_access.NO_ACCESS_ADVICE in outcome["error"]

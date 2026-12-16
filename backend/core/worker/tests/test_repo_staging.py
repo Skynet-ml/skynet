@@ -3783,7 +3783,10 @@ def test_publishing_pushes_the_version_and_records_the_pull_request(
 
 
 def _mac_publish(
-    method: git_access.GitMethod, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    method: git_access.GitMethod,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception | None = None,
 ) -> tuple[dict[str, Any] | None, list[tuple[tuple[Any, ...], dict[str, Any]]], list[dict[str, Any]]]:
     """Publish an improved result in local mode with a saved Mac git method and fake pushes.
 
@@ -3791,6 +3794,7 @@ def _mac_publish(
         method: The saved git access method.
         tmp_path: The local state folder and scratch folder.
         monkeypatch: Pytest monkeypatch.
+        failure: The error each push raises; ``None`` lets it succeed.
 
     Returns:
         The outcome, the push calls, and the gh pull request calls.
@@ -3802,7 +3806,22 @@ def _mac_publish(
     monkeypatch.setattr(repo_staging, "open_pull_request", _no_hosted_token)
     pushes: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     opened: list[dict[str, Any]] = []
-    monkeypatch.setattr(repo_staging, "push_version", lambda *args, **kwargs: pushes.append((args, kwargs)))
+
+    def fake_push(*args: Any, **kwargs: Any) -> None:
+        """Record the push, then raise ``failure`` when it is set.
+
+        Args:
+            *args: The push arguments.
+            **kwargs: The push options.
+
+        Raises:
+            Exception: ``failure``.
+        """
+        pushes.append((args, kwargs))
+        if failure is not None:
+            raise failure
+
+    monkeypatch.setattr(repo_staging, "push_version", fake_push)
 
     def fake_open(repository: str, **fields: Any) -> PublishedChange:
         """Record the gh pull request instead of opening it.
@@ -3836,12 +3855,32 @@ def test_a_mac_publish_pushes_with_the_macs_own_git(
 
     _, pushes, _ = _mac_publish(method, tmp_path, monkeypatch)
 
-    remote, environment = git_access.remote_and_env(method, "acme/app")
+    remote, environment = git_access.host_remote_and_env(method, "acme/app")
     [(arguments, options)] = pushes
     assert arguments[:4] == ("acme/app", "c" * 40, _EDIT, "skynet/optimize-0123456789ab")
     assert arguments[5] is None
     assert options["remote"] == remote
     assert options["git_env"] == environment
+
+
+@pytest.mark.parametrize("failure", [RepoPublishError("push refused"), RepoFetchError("fetch refused")])
+def test_a_failed_mac_push_names_the_method_and_the_advice(
+    failure: Exception, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed push with the Mac's own git names the method and how to fix the sign-in, as a failed clone does.
+
+    Args:
+        failure: The push error.
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    outcome, _, opened = _mac_publish("ssh", tmp_path, monkeypatch, failure)
+
+    assert outcome is not None
+    assert str(failure) in outcome["error"]
+    assert "the SSH key" in outcome["error"]
+    assert git_access.NO_ACCESS_ADVICE in outcome["error"]
+    assert opened == []
 
 
 def test_a_mac_publish_with_gh_opens_the_pull_request_with_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

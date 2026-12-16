@@ -304,6 +304,36 @@ def lfs_url(method: GitMethod, repository: str) -> str:
     return f"{GITHUB_HTTPS}/{repository}.git/info/lfs"
 
 
+def host_remote_and_env(method: GitMethod, repository: str) -> tuple[str, dict[str, str]]:
+    """Return the remote and git environment for a push or a checkout on the Mac host (SKY-1259).
+
+    The checked-out tree comes from a candidate, so the user's global hooks and
+    the tree's ``.lfsconfig`` must not run or pick a host. An explicit push URL
+    also stops the user's ``pushInsteadOf`` rules, which git applies only
+    without one.
+
+    Args:
+        method: The picked method.
+        repository: ``owner/name`` on github.com.
+
+    Returns:
+        ``(remote, environment)`` as :func:`remote_and_env` gives them, with the
+        hooks off and the LFS endpoints and the ``origin`` push URL pinned.
+
+    Raises:
+        RepoFetchError: As :func:`remote_and_env`.
+    """
+    remote, environment = remote_and_env(method, repository)
+    lfs = lfs_url(method, repository)
+    extra = [("core.hooksPath", os.devnull), ("lfs.url", lfs), ("lfs.pushurl", lfs), ("remote.origin.pushurl", remote)]
+    count = int(environment["GIT_CONFIG_COUNT"])
+    for index, (key, value) in enumerate(extra, start=count):
+        environment[f"GIT_CONFIG_KEY_{index}"] = key
+        environment[f"GIT_CONFIG_VALUE_{index}"] = value
+    environment["GIT_CONFIG_COUNT"] = str(count + len(extra))
+    return remote, environment
+
+
 def access_error(error: RepoFetchError, method: GitMethod) -> RepoFetchError:
     """Add the method and the sign-in advice to a git failure.
 
@@ -485,7 +515,8 @@ def open_pull_request(
 
     The same rules as the hosted :func:`~..connectors.github_publish.open_pull_request`:
     an open pull request for ``head`` (into ``base_branch`` when it is set) is
-    returned, and none is opened. ``gh`` reads its own login, so no token
+    returned, and none is opened; a fork's pull request from a branch with the
+    same name does not count. ``gh`` reads its own login, so no token
     passes through Skynet.
 
     Args:
@@ -504,11 +535,20 @@ def open_pull_request(
     """
     gh = _require_gh()
     target = ["--repo", f"github.com/{repository}", "--head", head, *(["--base", base_branch] if base_branch else [])]
-    listed = _lookup([gh, "pr", "list", *target, "--state", "open", "--json", "url,number,isDraft"], "gh")
+    fields = "url,number,isDraft,isCrossRepository,headRepositoryOwner"
+    listed = _lookup([gh, "pr", "list", *target, "--state", "open", "--json", fields], "gh")
     try:
-        open_ones = json.loads(listed)
+        found_ones = json.loads(listed)
     except ValueError as error:
         raise access_error(RepoFetchError("gh pr list returned no pull request list."), "gh") from error
+    # ``--head`` matches the branch name only, so a fork's pull request from a same-named branch is listed too.
+    owner = repository.split("/", 1)[0].lower()
+    open_ones = [
+        found
+        for found in found_ones
+        if not found.get("isCrossRepository", True)
+        and str((found.get("headRepositoryOwner") or {}).get("login", "")).lower() == owner
+    ]
     if open_ones:
         found = open_ones[0]
         return PublishedChange(branch=head, url=found["url"], number=int(found["number"]), draft=bool(found["isDraft"]))

@@ -622,7 +622,7 @@ def test_archive_on_the_mac_uses_the_saved_git_method(
         response = _client(store).post("/optimizations/repo-run/repository/archive", json={"patch": ""})
 
     assert response.status_code == 200, response.text
-    remote, environment = git_access.remote_and_env("ssh", "acme/app")
+    remote, environment = git_access.host_remote_and_env("ssh", "acme/app")
     [(token, options)] = calls
     assert token is None
     assert (options["remote"], options["git_env"]) == (remote, environment)

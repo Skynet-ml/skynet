@@ -736,7 +736,7 @@ def register_repository_routes(router: APIRouter, *, job_store) -> None:
                     token = _owner_token(getattr(job_store, "engine", None), job_owner(job_data) or "", provider)
                 else:
                     # The Mac app clones with the Mac's own git access, never a Skynet token (SKY-1259).
-                    remote, git_env = git_access.remote_and_env(mac_git, repository)
+                    remote, git_env = git_access.host_remote_and_env(mac_git, repository)
                     clone_kwargs = {"remote": remote, "git_env": git_env}
                 archive = patched_repo_zip(
                     repository,
