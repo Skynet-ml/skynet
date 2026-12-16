@@ -602,11 +602,15 @@ def test_update_sets_enabled_and_tool_approvals(api: TestClient, oauth_server: O
     off = api.patch(f"/mcp/connections/{connection_id}", json={"enabled": False, "tool_approvals": {"add": "prompt"}})
 
     assert off.status_code == 200
-    assert (off.json()["enabled"], off.json()["tool_approvals"]) == (False, {"add": "prompt"})
+    assert (off.json()["enabled"], off.json()["tool_approvals"]) == (False, {"*": "auto", "add": "prompt"})
     kept = api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "auto"}}).json()
-    assert (kept["enabled"], kept["tool_approvals"]) == (False, {})
+    assert (kept["enabled"], kept["tool_approvals"]) == (False, {"*": "auto"})
     for body in ({"enabled": "maybe"}, {"tool_approvals": {"add": "always"}}, {"tool_approvals": {"": "auto"}}):
         assert api.patch(f"/mcp/connections/{connection_id}", json=body).status_code == 422
+    reserved = api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"*": "prompt"}})
+    assert (reserved.status_code, reserved.json()["code"]) == (422, "mcp_connection.invalid_tool_approval")
+    [view] = api.get("/mcp/connections").json()["connections"]
+    assert view["tool_approvals"] == {"*": "auto"}
 
 
 def test_approvals_reset_when_a_sign_in_moves_the_name_to_another_server(
@@ -619,21 +623,21 @@ def test_approvals_reset_when_a_sign_in_moves_the_name_to_another_server(
     api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "approve"}})
     _connect(api, oauth_server)
     [same] = api.get("/mcp/connections").json()["connections"]
-    assert same["tool_approvals"] == {"add": "approve"}
+    assert same["tool_approvals"] == {"*": "auto", "add": "approve"}
 
     # The approvals now look granted for server A; the next sign-in goes to the test server.
     with Session(connections) as session:
         session.query(McpServerConnectionModel).filter_by(id=connection_id).one().server_url = "https://a.example/mcp"
         session.commit()
     added = _add(api, oauth_server)
-    assert added["connection"]["tool_approvals"] == {"add": "approve"}
+    assert added["connection"]["tool_approvals"] == {"*": "auto", "add": "approve"}
     _sign_in(api, added["authorize_url"])
 
     [moved] = api.get("/mcp/connections").json()["connections"]
     assert (moved["id"], moved["server_url"], moved["tool_approvals"]) == (
         connection_id,
         f"{oauth_server.base}/mcp",
-        {},
+        {"*": "auto"},
     )
 
 
@@ -657,6 +661,26 @@ def test_tools_lists_the_server_tools_with_their_modes(
     assert "tools/list" in oauth_server.mcp_methods
     for token in oauth_server.access:
         assert token not in answer.text
+
+
+def test_tools_shows_prompt_for_an_old_row_and_hides_the_default_key(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    connections: Any,  # noqa: F811
+) -> None:
+    """Show ``prompt`` for each tool of a row with no default marker, and no tool named like the marker."""
+    oauth_server.extra_tools.append({"name": "*", "inputSchema": {"type": "object"}})
+    connection_id = _connect(api, oauth_server)
+    with Session(connections) as session:
+        session.query(McpServerConnectionModel).filter_by(id=connection_id).one().tool_approvals = {}
+        session.commit()
+
+    answer = api.get(f"/mcp/connections/{connection_id}/tools")
+
+    assert [(tool["name"], tool["approval"]) for tool in answer.json()["tools"]] == [
+        ("add", "prompt"),
+        ("whoami", "prompt"),
+    ]
 
 
 def test_tools_sends_the_token_to_the_server_that_issued_it(

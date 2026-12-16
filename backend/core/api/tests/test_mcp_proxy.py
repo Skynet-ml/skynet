@@ -353,12 +353,76 @@ def _approval_result(answer: dict[str, Any]) -> str:
 
 
 def test_a_new_tool_runs_with_no_saved_mode(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
-    """Run a tool that the user never set, as Codex does with its ``auto`` default (SKY-1253)."""
+    """Run a read-only tool that the user never set, as Codex does with its ``auto`` default (SKY-1253)."""
     connection_id = _connect(api, oauth_server)
 
     answer = _call(api, connection_id, _rpc("tools/call", {"name": "add", "arguments": {"a": 1, "b": 1}}))
 
     assert answer["result"] == {"content": [{"type": "text", "text": "2"}], "isError": False}
+
+
+@pytest.mark.parametrize("annotations", [{"readOnlyHint": False, "destructiveHint": True}, None])
+def test_an_auto_tool_that_codex_would_ask_about_is_refused(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    annotations: dict[str, Any] | None,
+) -> None:
+    """Refuse a destructive ``auto`` tool, and one with no annotations, after the listing and before the call."""
+    if annotations is None:
+        del oauth_server.tool_annotations["add"]
+    else:
+        oauth_server.tool_annotations["add"] = annotations
+    connection_id = _connect(api, oauth_server)
+
+    text = _approval_result(
+        _call(api, connection_id, _rpc("tools/call", {"name": "add", "arguments": {"a": 1, "b": 1}}))
+    )
+
+    assert "add" in text
+    assert "needs a person's approval" in text
+    assert "tools/list" in oauth_server.mcp_methods
+    assert "tools/call" not in oauth_server.mcp_methods
+
+
+def test_a_connection_from_before_the_default_marker_keeps_prompt(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    connections: Any,  # noqa: F811
+) -> None:
+    """Refuse a read-only tool of a row with no default marker: it stays ``prompt``, and only Auto lets it run."""
+    connection_id = _connect(api, oauth_server)
+    with Session(connections) as session:
+        session.query(McpServerConnectionModel).filter_by(id=connection_id).one().tool_approvals = {}
+        session.commit()
+    call = _rpc("tools/call", {"name": "add", "arguments": {"a": 1, "b": 1}})
+
+    text = _approval_result(_call(api, connection_id, call))
+    assert "Auto" in text
+    assert "tools/call" not in oauth_server.mcp_methods
+    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "auto"}})
+    assert _call(api, connection_id, call)["result"]["isError"] is False
+
+
+def test_a_connection_with_an_empty_title_is_named_by_its_name(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    connections: Any,  # noqa: F811
+) -> None:
+    """Name the connector by its name when its title is empty, in the refusal and in the auth failure."""
+    connection_id = _connect(api, oauth_server)
+    with Session(connections) as session:
+        row = session.query(McpServerConnectionModel).filter_by(id=connection_id).one()
+        row.title = ""
+        row.tool_approvals = {"*": "auto", "add": "prompt"}
+        session.commit()
+
+    text = _approval_result(_call(api, connection_id, _rpc("tools/call", {"name": "add", "arguments": {}})))
+    oauth_server.access.clear()
+    oauth_server.refresh.clear()
+    failure = _auth_failure(_call(api, connection_id, _rpc("tools/call", {"name": "whoami", "arguments": {}})))
+
+    assert "connector tracker" in text
+    assert failure["connector_name"] == "tracker"
 
 
 @pytest.mark.parametrize("mode", ["approve", "prompt"])

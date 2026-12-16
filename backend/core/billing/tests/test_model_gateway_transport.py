@@ -16,6 +16,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -1119,27 +1120,35 @@ def test_no_catalog_entry_reaches_connector_routes(
 class _FakeConnectorBroker:
     """Stand in for one connector broker: keep its wiring, and ask its approval gate on each call."""
 
-    def __init__(
-        self,
-        url: str,
-        *,
-        token_source: Callable[[], str],
-        authorize_tool: Callable[[str, str, dict[str, Any]], bool],
-        **_kwargs: Any,
-    ) -> None:
-        """Keep the URL, the token source and the gate the gateway gave it.
+    def __init__(self, url: str, *, token_source: Callable[[], str], **_kwargs: Any) -> None:
+        """Keep the URL and the token source; the gateway sets the gate next.
 
         Args:
             url: The MCP endpoint the gateway chose.
             token_source: Where the broker gets its bearer token.
-            authorize_tool: The gateway's approval gate.
             **_kwargs: Other broker options, not used here.
         """
         self.url = url
         self.token_source = token_source
-        self.authorize_tool = authorize_tool
+        self.authorize_tool: Callable[[str, str, dict[str, Any]], bool] | None = None
         self.headers: dict[str, str] | None = None
         self.error: Exception | None = None
+        # The listed tools' MCP annotations; a tool that is not here has none.
+        self.annotations: dict[str, Any] = {
+            "list_issues": {"readOnlyHint": True},
+            "delete_issue": {"readOnlyHint": False, "destructiveHint": True},
+        }
+
+    def tool_annotations(self, tool: str) -> Any:
+        """Return one tool's annotations, as ``ConnectorToolsBroker`` does after a listing.
+
+        Args:
+            tool: Tool name.
+
+        Returns:
+            The annotations, or ``None``.
+        """
+        return self.annotations.get(tool)
 
     def dispatch(self, body: dict[str, Any]) -> ModelHTTPResult:
         """Raise the set error, or answer whether the gate let the tool run.
@@ -1152,6 +1161,7 @@ class _FakeConnectorBroker:
         """
         if self.error is not None:
             raise self.error
+        assert self.authorize_tool is not None
         approved = self.authorize_tool("call-1", body["params"]["name"], {})
         return ModelHTTPResult(200, "application/json", json.dumps({"approved": approved}).encode())
 
@@ -1212,7 +1222,7 @@ def connector_brokers(monkeypatch: pytest.MonkeyPatch) -> dict[str, _FakeConnect
         brokers[url] = _FakeConnectorBroker(url, **kwargs)
         return brokers[url]
 
-    monkeypatch.setattr(gateway_module, "McpToolsBroker", build)
+    monkeypatch.setattr(gateway_module, "ConnectorToolsBroker", build)
     return brokers
 
 
@@ -1327,12 +1337,14 @@ def test_mac_run_calls_the_hosted_proxy_with_the_desktop_token(
 def test_a_tool_that_needs_an_approval_is_blocked_with_a_run_log_line(
     gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch, connector_brokers: dict[str, _FakeConnectorBroker]
 ) -> None:
-    """With no user, ``approve`` and ``prompt`` do not run; a tool with no saved mode runs, as in Codex (SKY-1253)."""
+    """No user can approve in a run: ``approve``, ``prompt`` and an ``auto`` tool that Codex would ask about do not run.
+
+    A tool runs unattended only when it is ``auto`` and its annotations mark it
+    read-only, or neither destructive nor open-world (SKY-1253).
+    """
     _hosted_account(
         monkeypatch,
-        _connection(
-            "linear", "c-1", approvals={"create_issue": "approve", "close_issue": "prompt", "list_issues": "auto"}
-        ),
+        _connection("linear", "c-1", approvals={"*": "auto", "create_issue": "approve", "close_issue": "prompt"}),
     )
     notices: list[tuple[str, str, dict[str, Any]]] = []
     gateway.run_log = lambda event, message, fields: notices.append((event, message, fields))
@@ -1343,58 +1355,40 @@ def test_a_tool_that_needs_an_approval_is_blocked_with_a_run_log_line(
     for tool in ("create_issue", "create_issue", "close_issue"):
         with pytest.raises(mcp_broker.McpToolBlockedError, match="Auto"):
             _tool_call(gateway, token, tool)
+    for tool in ("delete_issue", "search_issues"):
+        with pytest.raises(mcp_broker.McpToolBlockedError, match="needs a person's approval"):
+            _tool_call(gateway, token, tool)
     assert _tool_call(gateway, token, "list_issues") == {"approved": True}
-    assert _tool_call(gateway, token, "delete_issue") == {"approved": True}
 
     assert [(event, fields["tool"], fields["approval"]) for event, _message, fields in notices] == [
         ("connector.approval_required", "create_issue", "approve"),
         ("connector.approval_required", "close_issue", "prompt"),
+        ("connector.approval_required", "delete_issue", "auto"),
+        ("connector.approval_required", "search_issues", "auto"),
     ]
     assert all("approval_required" in message for _event, message, _fields in notices)
 
 
-def test_a_tool_that_needs_a_person_asks_the_chat_user_when_one_is_present(
+def test_a_connection_from_before_the_default_marker_keeps_prompt_in_a_run(
     gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch, connector_brokers: dict[str, _FakeConnectorBroker]
 ) -> None:
-    """With a chat approval prompt, ``prompt`` and ``approve`` ask the user and write no run log notice."""
-    _hosted_account(
-        monkeypatch, _connection("linear", "c-1", approvals={"create_issue": "approve", "close_issue": "prompt"})
-    )
-    notices: list[tuple[str, str, dict[str, Any]]] = []
-    gateway.run_log = lambda event, message, fields: notices.append((event, message, fields))
-    asked: list[str] = []
+    """Refuse even a read-only tool of a connection with no default marker: an old row stays ``prompt``."""
+    _hosted_account(monkeypatch, _connection("linear", "c-1"))
+    token = gateway.protect_payload({CONNECTORS_KEY: ["linear"]}, managed_key="upstream-secret")[CONNECTOR_ROUTES_KEY][
+        "linear"
+    ]["token"]
 
-    def answer(call_id: str, tool: str, arguments: dict[str, Any]) -> bool:
-        """Record the question, and approve only ``close_issue``.
-
-        Args:
-            call_id: The tool call id.
-            tool: Tool name.
-            arguments: Tool arguments.
-
-        Returns:
-            The user's answer.
-        """
-        asked.append(tool)
-        return tool == "close_issue"
-
-    token = gateway.protect_payload({CONNECTORS_KEY: ["linear"]}, managed_key="upstream-secret", authorize_tool=answer)[
-        CONNECTOR_ROUTES_KEY
-    ]["linear"]["token"]
-
-    assert _tool_call(gateway, token, "create_issue") == {"approved": False}
-    assert _tool_call(gateway, token, "close_issue") == {"approved": True}
-    assert asked == ["create_issue", "close_issue"]
-    assert notices == []
+    with pytest.raises(mcp_broker.McpToolBlockedError, match="Auto"):
+        _tool_call(gateway, token, "list_issues")
 
 
 def test_a_connector_that_needs_a_new_sign_in_writes_the_reconnect_url(
     gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch, connector_brokers: dict[str, _FakeConnectorBroker]
 ) -> None:
-    """A ``reauthentication_required`` notice with the reconnect URL reaches the run log, at setup and at a call."""
+    """A reconnect notice reaches the run log, at setup and at a call; the call gets the proxy's tool result."""
     _hosted_account(
         monkeypatch,
-        _connection("linear", "c-1", approvals={"list_issues": "auto"}),
+        replace(_connection("linear", "c-1", approvals={"list_issues": "auto"}), title=""),
         _connection("notion", "c-2", status=mcp_oauth_client.STATUS_NEEDS_AUTH),
     )
     monkeypatch.setattr(settings, "app_public_url", "https://app.example.test/")
@@ -1409,8 +1403,22 @@ def test_a_connector_that_needs_a_new_sign_in_writes_the_reconnect_url(
     connector_brokers["https://linear.example/mcp"].error = McpOAuthError(
         "mcp_connection.reauth_required", 409, name="linear"
     )
-    with pytest.raises(McpOAuthError):
-        _tool_call(gateway, routes["linear"]["token"], "list_issues")
+    answer = _tool_call(gateway, routes["linear"]["token"], "list_issues")
+
+    url = "https://app.example.test/?settings=connectors&connection=c-1"
+    assert answer["id"] == 1
+    assert answer["result"]["isError"] is True
+    assert answer["result"]["content"][0]["text"].endswith(f"Sign in to the connector linear again at {url}.")
+    assert answer["result"]["_meta"]["_codex_apps"]["connector_auth_failure"] == {
+        "is_auth_failure": True,
+        "connector_id": "c-1",
+        "connector_name": "linear",
+        "install_url": url,
+        "auth_reason": "reauthentication_required",
+        "link_id": "c-1",
+        "error_code": "mcp_connection.reauth_required",
+        "error_action": "reconnect",
+    }
 
     assert [(event, fields) for event, _message, fields in notices] == [
         (
@@ -1670,7 +1678,9 @@ def _refusing_proxy(
                 "serverInfo": {"name": "hosted-proxy", "version": "1"},
             }
         elif method == "tools/list":
-            result = {"tools": [{"name": "x", "inputSchema": {"type": "object"}}]}
+            result = {
+                "tools": [{"name": "x", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}}]
+            }
         elif refusal is not None:
             return refusal
         elif tool_result is not None:
@@ -1790,7 +1800,7 @@ def test_a_tool_that_needs_an_approval_tells_the_agent_runs_cannot_approve_and_n
         "content": [
             {
                 "type": "text",
-                "text": (mcp_oauth_client.unattended_tool_refusal({"y": "prompt"}, "linear", "y") or ("", ""))[1],
+                "text": (mcp_oauth_client.unattended_tool_refusal({"y": "prompt"}, "linear", "y", None) or ("", ""))[1],
             }
         ],
         "isError": True,

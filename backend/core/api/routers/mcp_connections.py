@@ -30,7 +30,7 @@ from ...billing.mcp_broker import DEFAULT_TIMEOUT_SECONDS, McpEndpointAuthError,
 from ...billing.mcp_oauth_client import (
     CLIENT_MAC,
     CLIENT_WEB,
-    DEFAULT_TOOL_APPROVAL,
+    DEFAULT_MODE_KEY,
     STATUS_CONNECTED,
     STATUS_FAILED,
     ConnectionView,
@@ -48,6 +48,7 @@ from ...billing.mcp_oauth_client import (
     set_enabled,
     set_tool_approval,
     start_connection,
+    tool_approval_mode,
 )
 from ...billing.mcp_server_presets import PRESETS
 from ...config import settings
@@ -505,13 +506,17 @@ def create_mcp_connections_router() -> APIRouter:
             The changed connection.
 
         Raises:
-            DomainError: 404 for an unknown connection.
+            DomainError: 404 for an unknown connection; 422 for the reserved
+                tool name ``DEFAULT_MODE_KEY``.
         """
         _owned(user, connection_id)
         # Each setter answers False when a parallel delete removed the row.
         found = body.enabled is None or set_enabled(user.username, connection_id, body.enabled)
-        for tool, mode in (body.tool_approvals or {}).items():
-            found = found and set_tool_approval(user.username, connection_id, tool, mode)
+        try:
+            for tool, mode in (body.tool_approvals or {}).items():
+                found = found and set_tool_approval(user.username, connection_id, tool, mode)
+        except McpOAuthError as error:
+            raise _http_error(error) from error
         if not found:
             raise DomainError("mcp_connection.not_found", status=404)
         return _response(_owned(user, connection_id))
@@ -564,9 +569,11 @@ def create_mcp_connections_router() -> APIRouter:
                 McpToolResponse(
                     name=tool["name"],
                     description=tool.get("description"),
-                    approval=view.tool_approvals.get(tool["name"], DEFAULT_TOOL_APPROVAL),
+                    approval=tool_approval_mode(view.tool_approvals, tool["name"]),
                 )
                 for tool in tools
+                # The row default's key is not a tool, so Settings cannot show or set it.
+                if tool["name"] != DEFAULT_MODE_KEY
             ]
         )
 

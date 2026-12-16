@@ -20,7 +20,7 @@ from urllib.parse import unquote, urlsplit
 import httpx
 
 from ..api.errors import DomainError
-from ..api.routers.mcp_proxy import reconnect_url
+from ..api.routers.mcp_proxy import AUTH_REASONS, connector_auth_failure, connector_title, reconnect_url
 from ..config import VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS, app_env, settings
 from ..exceptions import DETERMINISTIC_FAILURE, INFRASTRUCTURE_INTERRUPTION, InfrastructureInterruptionError
 from ..i18n_en import t_en
@@ -54,6 +54,7 @@ from .mcp_broker import (
 from .mcp_oauth_client import (
     STATUS_CONNECTED,
     STATUS_NEEDS_AUTH,
+    ConnectorToolsBroker,
     McpOAuthError,
     access_token,
     connected_server_url,
@@ -330,6 +331,7 @@ class AccountConnector(NamedTuple):
     enabled: bool
     status: str
     tool_approvals: dict[str, str]
+    title: str = ""
 
 
 # The hosted MCP proxy's reasons for a connection the user must sign in to again.
@@ -1386,7 +1388,7 @@ class ModelGateway:
             The call's answer, unchanged.
         """
         if tools is not None:
-            dispatch = partial(self._notice_reauthentication, token, dispatch)
+            dispatch = partial(self._notice_reauthentication, token, body, dispatch)
         recorder = self.recorder
         if recorder is None:
             return dispatch()
@@ -1467,16 +1469,21 @@ class ModelGateway:
                 return broker
         return None
 
-    def _notice_reauthentication(self, token: str, dispatch: Callable[[], ModelHTTPResult]) -> ModelHTTPResult:
+    def _notice_reauthentication(
+        self, token: str, body: Mapping[str, Any], dispatch: Callable[[], ModelHTTPResult]
+    ) -> ModelHTTPResult:
         """Serve one tool call, and tell the run log when its connector needs a new sign-in.
 
         Args:
             token: The scoped token the caller sent.
+            body: The JSON-RPC request.
             dispatch: Serves the call.
 
         Returns:
-            The call's answer, unchanged. On the Mac, a tool result with the
-            hosted proxy's Codex ``connector_auth_failure`` also writes the notice.
+            The call's answer. On the Mac, a tool result with the hosted
+            proxy's Codex ``connector_auth_failure`` also writes the notice. On
+            hosted, a connector ``tools/call`` whose sign-in is not usable
+            answers that same tool result, as the hosted proxy does.
 
         Raises:
             McpOAuthError: The broker's sign-in error, after the run log notice.
@@ -1493,6 +1500,8 @@ class ModelGateway:
                 if error.reason in _REAUTH_REASONS:
                     self._reauthentication_required(name)
                 elif error.reason == "approval_required":
+                    # A hosted proxy from before SKY-1253 refuses a tool with this
+                    # error; the current proxy answers a tool result instead.
                     self._approval_required(
                         name, str(error.data.get("tool") or ""), str(error.data.get("approval") or "")
                     )
@@ -1523,12 +1532,47 @@ class ModelGateway:
                     "Check the account link in Settings, then start the run again.",
                     {"connector": name, "reason": error.code},
                 )
-            raise
+            result = self._auth_failure_result(name, body, error)
+            if result is None:
+                raise
+            return result
         if settings.local_mode and _auth_failure_reason(answer.body) in _REAUTH_REASONS:
             name = next((name for name, value in self._connector_tokens.items() if value == token), None)
             if name is not None:
                 self._reauthentication_required(name)
         return answer
+
+    def _auth_failure_result(
+        self, name: str | None, body: Mapping[str, Any], error: McpOAuthError | McpEndpointAuthError
+    ) -> ModelHTTPResult | None:
+        """Build the hosted proxy's ``connector_auth_failure`` tool result for a hosted connector call.
+
+        Args:
+            name: The connector name, or ``None`` for another roster.
+            body: The JSON-RPC request.
+            error: The sign-in or endpoint error.
+
+        Returns:
+            The JSON-RPC answer, or ``None`` on the Mac, for another method,
+            another roster, or a sign-in error that is not about the connector.
+        """
+        if name is None or settings.local_mode or body.get("method") != "tools/call":
+            return None
+        record = self._account_connectors().get(name)
+        if record is None:
+            return None
+        if isinstance(error, McpOAuthError):
+            reason = AUTH_REASONS.get(error.code)
+            if reason is None:
+                return None
+            error_code, message = error.code, error.message
+        elif error.insufficient_scope:
+            reason, error_code, message = "oauth_upgrade_required", "mcp_endpoint.insufficient_scope", str(error)
+        else:
+            reason, error_code, message = "reauthentication_required", "mcp_endpoint.unauthorized", str(error)
+        result = connector_auth_failure(record.id, connector_title(record.title, name), reason, message, error_code)
+        answer = {"jsonrpc": "2.0", "id": body.get("id"), "result": result}
+        return ModelHTTPResult(200, "application/json", json.dumps(answer).encode())
 
     def _notify_run(self, event: str, message: str, fields: dict[str, Any]) -> None:
         """Write one connector notice to the run log, or to the process log without a run.
@@ -1557,10 +1601,15 @@ class ModelGateway:
             tool: Tool name.
             mode: The tool's approval mode.
         """
+        fix = (
+            "Its server does not mark it as safe to run without a person."
+            if mode == "auto"
+            else "Set the tool to run automatically to let runs use it."
+        )
         self._notify_run(
             "connector.approval_required",
             f"approval_required: the tool {tool} of the connector {name} needs an approval, "
-            "so the run did not call it. Set the tool to run automatically to let runs use it.",
+            f"so the run did not call it. {fix}",
             {"connector": name, "tool": tool, "approval": mode, "reason": "approval_required"},
         )
 
@@ -1617,6 +1666,7 @@ class ModelGateway:
                     enabled=row.get("enabled") is not False,
                     status=str(row.get("status") or ""),
                     tool_approvals=dict(row["tool_approvals"]) if isinstance(row.get("tool_approvals"), dict) else {},
+                    title=str(row.get("title") or ""),
                 )
                 for row in rows
                 if isinstance(row.get("name"), str)
@@ -1627,7 +1677,8 @@ class ModelGateway:
             # A process that never bound the connection table has no connections.
             views = []
         return {
-            view.name: AccountConnector(view.id, view.enabled, view.status, dict(view.tool_approvals)) for view in views
+            view.name: AccountConnector(view.id, view.enabled, view.status, dict(view.tool_approvals), view.title)
+            for view in views
         }
 
     def account_connector_names(self) -> list[str]:
@@ -1648,19 +1699,25 @@ class ModelGateway:
     def _approval_gate(
         self,
         name: str,
+        title: str,
         approvals: Mapping[str, str],
+        broker: ConnectorToolsBroker,
         authorize_tool: Callable[[str, str, dict[str, Any]], bool] | None,
     ) -> Callable[[str, str, dict[str, Any]], bool]:
         """Apply the connection's tool approvals before any other gate.
 
+        No person can approve a connector tool during a run, so the gate
+        refuses each tool that the shared policy does not let run unattended.
+
         Args:
             name: Connector name.
-            approvals: The connection's tool modes.
+            title: The connector title the user sees.
+            approvals: The connection's ``tool_approvals``.
+            broker: The connector's broker, which lists the tools and their annotations first.
             authorize_tool: Optional blocking approval gate for protected chat tools.
 
         Returns:
-            A gate that runs ``auto`` tools, asks the chat user about the
-            others, and refuses them when no user is present.
+            A gate that refuses a tool that needs an approval, then asks the other gate.
         """
 
         def gate(call_id: str, tool: str, arguments: dict[str, Any]) -> bool:
@@ -1675,15 +1732,13 @@ class ModelGateway:
                 Whether the tool may run.
 
             Raises:
-                McpToolBlockedError: When the tool needs an approval and no
-                    user is present, so the agent must not read the answer as a decline.
+                McpToolBlockedError: When the tool needs an approval. No user is
+                    asked, so the agent must not read the answer as a decline.
             """
-            refusal = unattended_tool_refusal(approvals, name, tool)
-            if refusal is not None and authorize_tool is None:
+            refusal = unattended_tool_refusal(approvals, title, tool, broker.tool_annotations(tool))
+            if refusal is not None:
                 self._approval_required(name, tool, refusal[0])
                 raise McpToolBlockedError(refusal[1])
-            # ``prompt`` and ``approve`` ask the chat user each time, as Codex does
-            # with a user present; an ``auto`` tool still meets the chat's own gate.
             return authorize_tool is None or authorize_tool(call_id, tool, arguments)
 
         return gate
@@ -1722,7 +1777,7 @@ class ModelGateway:
             raise ValueError("The connector list must be a list of connector names.")
         account = self._account_connectors()
         username = self.runtime.username
-        brokers: dict[str, tuple[str, Callable[[], str], Mapping[str, str]]] = {}
+        brokers: dict[str, tuple[str, Callable[[], str], AccountConnector | None]] = {}
         for name in dict.fromkeys(names):
             record = account.get(name)
             if record is not None and not record.enabled:
@@ -1738,7 +1793,7 @@ class ModelGateway:
                 brokers[name] = (
                     hosted_link.mcp_proxy_url(record.id),
                     partial(_desktop_token, engine, username),
-                    record.tool_approvals,
+                    record,
                 )
                 continue
             try:
@@ -1753,20 +1808,23 @@ class ModelGateway:
             brokers[name] = (
                 url,
                 lambda name=name, url=url: access_token(username, name, url),
-                record.tool_approvals if record is not None else {},
+                record,
             )
         routes: dict[str, dict[str, str]] = {}
-        for name, (url, token_source, approvals) in brokers.items():
+        for name, (url, token_source, record) in brokers.items():
             token = self._connector_tokens.get(name)
             if token is None:
                 token = secrets.token_urlsafe(32)
-                self._connectors[token] = McpToolsBroker(
+                broker = ConnectorToolsBroker(
                     url,
                     token_source=token_source,
                     allow_private=allow_private,
                     check_admission=self.runtime.check_admission,
-                    authorize_tool=self._approval_gate(name, approvals, authorize_tool),
                 )
+                approvals = record.tool_approvals if record is not None else {}
+                title = connector_title(record.title if record is not None else "", name)
+                broker.authorize_tool = self._approval_gate(name, title, approvals, broker, authorize_tool)
+                self._connectors[token] = broker
                 self._connector_tokens[name] = token
             routes[name] = {"url": self.url, "token": token}
         return routes
