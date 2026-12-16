@@ -1302,3 +1302,36 @@ def test_a_probe_from_before_an_edit_records_no_state(
 
     assert not manager._probing
     assert "a" not in manager._states
+
+
+def test_an_edit_between_the_list_read_and_the_probe_records_no_state(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A probe of the config that the list read never saves a state for the edited server."""
+    manager = _manager(tmp_path, security)
+    manager.add_server({"name": "a", "type": "stdio", "command": "x"})
+    _slow_probes(manager, monkeypatch, 0)
+    read = manager.store.read
+    edited: list[bool] = []
+
+    def read_then_edit() -> list[local_mcp.ServerConfig]:
+        """Read the servers, then edit one before the list starts its probes.
+
+        Returns:
+            The servers from before the edit.
+        """
+        servers = read()
+        if not edited:
+            edited.append(True)
+            manager.update_server("a", {"command": "y"})
+        return servers
+
+    monkeypatch.setattr(manager.store, "read", read_then_edit)
+
+    manager.list_servers()
+    deadline = time.monotonic() + 5
+    while manager._probing and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    assert edited
+    assert "a" not in manager._states

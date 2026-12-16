@@ -950,6 +950,10 @@ class LocalMcpManager:
         Returns:
             The views.
         """
+        # Copy the generations before the read: an edit between the two then
+        # changes the generation, and the probe of the old config saves nothing.
+        with self._lock:
+            before = dict(self._generations)
         servers = self.store.read()
         if probe:
             with self._lock:
@@ -959,11 +963,10 @@ class LocalMcpManager:
                     if config.enabled and config.name not in self._states and config.name not in self._probing
                 ]
                 self._probing.update(config.name for config in pending)
-                generations = {config.name: self._generations.get(config.name, 0) for config in pending}
             if pending:
                 pool = concurrent.futures.ThreadPoolExecutor(len(pending), thread_name_prefix="local-mcp-probe")
                 futures = [
-                    pool.submit(self._probe_in_background, config, generations[config.name]) for config in pending
+                    pool.submit(self._probe_in_background, config, before.get(config.name, 0)) for config in pending
                 ]
                 concurrent.futures.wait(futures, timeout=_LIST_PROBE_SECONDS)
                 pool.shutdown(wait=False)
