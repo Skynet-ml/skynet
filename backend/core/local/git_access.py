@@ -639,7 +639,8 @@ def _copy(method: GitMethod, repository: str, commit: str) -> tuple[Path, dict[s
         The copy and the method's git environment.
 
     Raises:
-        RepoFetchError: When git cannot fetch the commit, with the method and the sign-in advice.
+        RepoFetchError: When git cannot fetch the commit, with the method and the sign-in advice,
+            or when the copy's folder cannot be prepared.
     """
     remote, environment = remote_and_env(method, repository)
     with _COPIES_LOCK:
@@ -652,7 +653,12 @@ def _copy(method: GitMethod, repository: str, commit: str) -> tuple[Path, dict[s
         # The copy is ready only after both steps; a failure in either sets it up again next time.
         if not (folder / ".skynet-ready").exists():
             shutil.rmtree(folder, ignore_errors=True)
-            folder.mkdir()
+            try:
+                folder.mkdir()
+            except OSError as error:
+                raise RepoFetchError(
+                    f"This Mac cannot prepare a local copy of {repository}: {error.strerror}."
+                ) from error
             _git_bytes(["init", "--quiet", "--bare"], folder, environment)
             _git_bytes(["remote", "add", "origin", remote], folder, environment)
             (folder / ".skynet-ready").touch()

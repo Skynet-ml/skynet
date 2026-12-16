@@ -1128,3 +1128,20 @@ def test_a_failed_copy_setup_is_tried_again(mac_repo: tuple[str, str], monkeypat
     with pytest.raises(RepoFetchError, match="disk full"):
         git_access.tree_entries("ssh", "acme/app", commit)
     assert git_access.tree_entries("ssh", "acme/app", commit)["entries"]
+
+
+def test_a_failed_copy_reset_is_a_fetch_error(mac_repo: tuple[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """A copy folder that cannot be reset gives a RepoFetchError, which callers show, not a crash (SKY-1262)."""
+    commit, _ = mac_repo
+
+    def stuck(folder: Path, ignore_errors: bool = False) -> None:
+        """Leave the folder in place, as a failed delete does.
+
+        Args:
+            folder: The folder.
+            ignore_errors: Ignored.
+        """
+
+    monkeypatch.setattr(git_access.shutil, "rmtree", stuck)
+    with pytest.raises(RepoFetchError, match="cannot prepare"):
+        git_access.tree_entries("ssh", "acme/app", commit)
