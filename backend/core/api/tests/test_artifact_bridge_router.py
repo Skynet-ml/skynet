@@ -903,8 +903,14 @@ def test_after_the_allow_the_call_runs_and_the_next_call_asks_nothing(harness: _
 def test_on_the_mac_a_connector_call_runs_on_the_hosted_connection(
     harness: _Harness, connector: _Connector, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """On the Mac the page's read tools go through the hosted MCP proxy, after the same grant (SKY-1240)."""
+    """With no credential on the Mac, the page's read tools go through the hosted MCP proxy (SKY-1240)."""
     made: list[tuple[str, dict]] = []
+    hosted_engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(hosted_engine)
+    ConnectorVault(hosted_engine).save(
+        "alice", "kaggle", access_token="alice-key", auth_method="token", account_label=None
+    )
+    ConnectorVault(harness.store.engine).remove("alice", "kaggle")
 
     class _ProxyBroker:
         """Stand in for the broker to the hosted proxy; hosted's own dataset broker answers."""
@@ -929,7 +935,7 @@ def test_on_the_mac_a_connector_call_runs_on_the_hosted_connection(
             """
             made.append((self.url, body["params"]))
             hosted = dataset_mcp.DatasetToolsBroker(
-                harness.store.engine, "alice", "kaggle", check_admission=lambda: None, reconnect_errors=True
+                hosted_engine, "alice", "kaggle", check_admission=lambda: None, reconnect_errors=True
             )
             return hosted.dispatch(body)
 
@@ -945,16 +951,51 @@ def test_on_the_mac_a_connector_call_runs_on_the_hosted_connection(
     first = _call(harness, artifact_id)
     second = _call(harness, artifact_id, {"connector": "kaggle", "tool": "preview", "args": {"ref": "data.csv"}})
     assert first.json() == {
-        "result": {"entries": [{"ref": "data.csv", "name": "data.csv", "kind": "file", "size": 3, "modified": None}]}
+        "result": {
+            "entries": [{"ref": "data.csv", "name": "data.csv", "kind": "file", "size": 3, "modified": None}],
+            "truncated": False,
+        }
     }
     assert second.json() == {
         "result": {"columns": [{"name": "a", "type": "int"}], "rows": [{"a": 1}], "num_rows_total": 1}
     }
+    browse = {"name": "dataset_browse", "arguments": {"path": "", "query": "", "offset": 0}}
     assert made == [
-        ("https://hosted.test/v1/mcp/c-kaggle", {"name": "dataset_browse", "arguments": {"path": "", "query": ""}}),
+        ("https://hosted.test/v1/mcp/c-kaggle", browse),
         ("https://hosted.test/v1/mcp/c-kaggle", {"name": "dataset_preview", "arguments": {"ref": "data.csv"}}),
     ]
     assert "alice-key" not in first.text + second.text
+
+
+def test_on_the_mac_a_local_credential_runs_the_call_in_process(
+    harness: _Harness, connector: _Connector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A credential in the Mac's own vault wins over a hosted connection, as before the proxy (SKY-1240)."""
+
+    def no_proxy(*_args: object, **_kwargs: object) -> None:
+        """Fail the test if the call goes to the hosted proxy.
+
+        Args:
+            *_args: Ignored.
+            **_kwargs: Ignored.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("the call went to the hosted proxy")
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "hosted_api_url", "https://hosted.test")
+    row = {"id": "c-kaggle", "name": "kaggle", "kind": "dataset", "preset": "kaggle", "status": "connected"}
+    monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: [row])
+    monkeypatch.setattr(connectors_router, "McpToolsBroker", no_proxy)
+    artifact_id = harness.artifact()
+    _grant(harness, artifact_id)
+
+    response = _call(harness, artifact_id)
+
+    assert response.status_code == 200, response.text
+    assert connector.calls == [("browse", "alice-key", "")]
 
 
 def test_a_deny_keeps_nothing_so_the_next_call_asks_again(harness: _Harness, connector: _Connector) -> None:

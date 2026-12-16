@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import json
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import patch
@@ -1075,6 +1076,7 @@ def test_the_mac_reads_a_dataset_through_the_hosted_proxy(mac: Any) -> None:
     assert browse.json() == {
         "entries": [{"ref": "owner/data.csv", "name": "data.csv", "kind": "file", "size": 3, "modified": None}],
         "location_url": None,
+        "truncated": False,
     }
     assert preview.json() == {"columns": [{"name": "a", "type": "int"}], "rows": [{"a": 0}], "num_rows_total": 250}
     assert saved.status_code == 200, saved.text
@@ -1126,6 +1128,7 @@ def test_the_mac_raises_the_hosted_tool_error_as_its_own(mac: Any, monkeypatch: 
         (McpToolRefusalError("approval_required", {}), 409, "connectors.tool_not_auto"),
         (McpToolRefusalError("disabled", {}), 409, "mcp_connection.disabled"),
         (McpEndpointAuthError(insufficient_scope=False), 409, "hosted_link.revoked"),
+        (McpEndpointAuthError(insufficient_scope=True), 403, "desktop.scope_missing"),
         (ValueError("The selected MCP endpoint could not complete the tool request."), 503, "hosted_link.unreachable"),
     ],
 )
@@ -1149,11 +1152,12 @@ def test_the_mac_needs_a_hosted_connection_for_the_provider(mac: Any, monkeypatc
 
 
 def test_a_mac_import_refuses_a_row_too_wide_for_a_tool_answer(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The read tool sends a placeholder for a very wide row, so the import stops instead of saving it."""
+    """The read tool sends a placeholder for a very wide row, so the import stops and names the real limit."""
     client, store, _ = mac
     monkeypatch.setattr(dataset_mcp, "READ_MAX_CHARS", 5)
     response = client.post("/connectors/kaggle/import", json={"ref": "data.csv"})
-    assert (response.status_code, response.json()["code"]) == (413, "connectors.import_too_large")
+    assert (response.status_code, response.json()["code"]) == (413, "connectors.row_too_wide")
+    assert response.json()["params"] == {"provider": "Kaggle", "max_chars": 200_000}
     assert DatasetLibraryStore(store.engine, PostgresDatasetBlobStore(store.engine)).list_datasets("alice") == []
 
 
@@ -1185,3 +1189,373 @@ def test_a_mac_hub_split_list_uses_the_hosted_connection(mac: Any, monkeypatch: 
     assert response.json() == {"splits": [{"config": "default", "split": "train", "num_rows": None, "num_bytes": None}]}
     assert _ProxyBroker.made[0].url == "https://hosted.test/v1/mcp/c-hf"
     assert _ProxyBroker.made[0].calls == [{"name": "dataset_browse", "arguments": {"path": "owner/set"}}]
+
+
+def _tool_answer(payload: Any, *, text: str | None = None) -> ModelHTTPResult:
+    """Build the hosted proxy's answer to one ``tools/call``.
+
+    Args:
+        payload: The tool's JSON payload.
+        text: The raw tool text instead of the payload's JSON.
+
+    Returns:
+        The JSON-RPC answer.
+    """
+    result = {"content": [{"type": "text", "text": json.dumps(payload) if text is None else text}], "isError": False}
+    return ModelHTTPResult(200, "application/json", json.dumps({"jsonrpc": "2.0", "id": 1, "result": result}).encode())
+
+
+_HF_ROW = {"id": "c-hf", "name": "huggingface", "kind": "dataset", "preset": "huggingface", "status": "connected"}
+
+
+def _public_hub(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None]]:
+    """Fake the in-process Hub reads, and record the token that each read gets.
+
+    Args:
+        monkeypatch: Pytest fixture.
+
+    Returns:
+        ``(function, token)`` for each read.
+    """
+    tokens: list[tuple[str, str | None]] = []
+
+    def record(name: str, answer: Any) -> Callable[..., Any]:
+        """Build one fake Hub read.
+
+        Args:
+            name: The function name.
+            answer: What the read returns.
+
+        Returns:
+            The fake.
+        """
+
+        def read(token: str | None, *_args: Any) -> Any:
+            """Record the token and answer.
+
+            Args:
+                token: The Hub token, or ``None`` for an anonymous read.
+                *_args: The read arguments.
+
+            Returns:
+                The answer.
+            """
+            tokens.append((name, token))
+            return answer
+
+        return read
+
+    monkeypatch.setattr(hf, "search_datasets", record("search", [{"id": "owner/set"}]))
+    monkeypatch.setattr(hf, "list_splits", record("splits", [{"config": "default", "split": "train"}]))
+    monkeypatch.setattr(hf, "preview_rows", record("preview", {"columns": [], "rows": [], "num_rows_total": 1}))
+    monkeypatch.setattr(hf, "import_split", record("import", ([{"a": 1}], {"column_order": ["a"]})))
+    return tokens
+
+
+def _read_public_hub(client: TestClient) -> list[int]:
+    """Search, list, preview and import one public Hub split.
+
+    Args:
+        client: The Mac client.
+
+    Returns:
+        The status code of each call.
+    """
+    base = "/connectors/huggingface/datasets"
+    split = {"config": "default", "split": "train"}
+    return [
+        client.get(base, params={"search": "set"}).status_code,
+        client.get(f"{base}/owner/set/splits").status_code,
+        client.get(f"{base}/owner/set/preview", params=split).status_code,
+        client.post("/connectors/huggingface/import", json={"repo_id": "owner/set", **split}).status_code,
+    ]
+
+
+def test_a_mac_with_its_own_credential_reads_in_process(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A credential in the Mac's own vault wins: no proxy call, and a very wide row still imports."""
+    client, store, fake = mac
+    ConnectorVault(store.engine).save(
+        "alice", "kaggle", access_token="mac-key", auth_method="token", account_label=None
+    )
+    monkeypatch.setattr(dataset_mcp, "READ_MAX_CHARS", 5)
+
+    browse = client.get("/connectors/kaggle/browse")
+    preview = client.get("/connectors/kaggle/preview", params={"ref": "data.csv"})
+    saved = client.post("/connectors/kaggle/import", json={"ref": "data.csv"})
+
+    assert [browse.status_code, preview.status_code, saved.status_code] == [200, 200, 200], saved.text
+    assert saved.json()["dataset"]["row_count"] == 250
+    assert _ProxyBroker.made == []
+    assert set(fake.tokens) == {"mac-key"}
+
+
+@pytest.mark.parametrize("code", ["hosted_link.not_linked", "hosted_link.not_configured"])
+def test_a_mac_without_a_hosted_link_reads_in_process(mac: Any, monkeypatch: pytest.MonkeyPatch, code: str) -> None:
+    """With no hosted link, the Mac answers as it did before the proxy: not connected, and no proxy call."""
+    client, _, _ = mac
+
+    def refuse(_engine: Any, _username: str) -> list[dict[str, Any]]:
+        """Refuse as hosted_link does with no link.
+
+        Args:
+            _engine: The engine.
+            _username: The user.
+
+        Raises:
+            DomainError: Always.
+        """
+        raise DomainError(code, status=409)
+
+    monkeypatch.setattr(hosted_link, "mcp_connections", refuse)
+    response = client.get("/connectors/kaggle/browse")
+    assert (response.status_code, response.json()["code"]) == (409, "connectors.not_connected")
+    assert _ProxyBroker.made == []
+
+
+@pytest.mark.parametrize("hosted", ["not_linked", "unreachable", "remote_row_without_the_tools"])
+def test_a_mac_reads_the_public_hub_without_a_hosted_dataset_link(
+    mac: Any, monkeypatch: pytest.MonkeyPatch, hosted: str
+) -> None:
+    """Public Hub search, splits, preview and import keep working anonymously when hosted cannot serve them."""
+    client, _, _ = mac
+    tokens = _public_hub(monkeypatch)
+    if hosted == "remote_row_without_the_tools":
+        remote = {**_HF_ROW, "id": "c-hf-mcp", "name": "hf-mcp", "kind": "remote"}
+        monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: [remote])
+
+        def dispatch(self: _ProxyBroker, body: dict[str, Any]) -> ModelHTTPResult:
+            """Refuse the dataset tool as a remote roster without it does.
+
+            Args:
+                self: The broker.
+                body: The JSON-RPC request.
+
+            Raises:
+                ValueError: Always.
+            """
+            self._tool_names = {"hub_search"}
+            raise ValueError("The selected MCP endpoint does not offer that tool.")
+
+        monkeypatch.setattr(_ProxyBroker, "dispatch", dispatch)
+    else:
+
+        def refuse(_engine: Any, _username: str) -> list[dict[str, Any]]:
+            """Refuse as hosted_link does.
+
+            Args:
+                _engine: The engine.
+                _username: The user.
+
+            Raises:
+                DomainError: Always.
+            """
+            raise DomainError(f"hosted_link.{hosted}", status=409)
+
+        monkeypatch.setattr(hosted_link, "mcp_connections", refuse)
+
+    assert _read_public_hub(client) == [200, 200, 200, 200]
+    assert tokens == [("search", None), ("splits", None), ("preview", None), ("import", None)]
+
+
+def test_a_public_hub_split_too_big_for_the_proxy_imports_anonymously(
+    mac: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Hub split over a paged-import limit still imports in process with no token, as before."""
+    client, _, _ = mac
+    tokens = _public_hub(monkeypatch)
+    monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: [_HF_ROW])
+    page = {"rows": [], "num_rows_total": settings.connector_import_max_rows + 1, "rows_digest": "d"}
+    monkeypatch.setattr(_ProxyBroker, "dispatch", lambda self, body: _tool_answer(page))
+    split = {"repo_id": "owner/set", "config": "default", "split": "train"}
+
+    response = client.post("/connectors/huggingface/import", json=split)
+
+    assert response.status_code == 200, response.text
+    assert tokens == [("import", None)]
+
+
+@pytest.mark.parametrize(
+    ("limit", "status", "code", "params"),
+    [
+        ("rows", 413, "connectors.import_too_many_rows", {"max_rows": 100}),
+        ("bytes", 413, "connectors.import_too_large", {"max_mb": 0.0}),
+        ("time", 504, "connectors.import_too_slow", {"provider": "Kaggle", "max_seconds": -1}),
+        ("changed", 409, "connectors.import_changed", {"provider": "Kaggle"}),
+    ],
+)
+def test_a_mac_paged_import_keeps_the_library_limits(
+    mac: Any, monkeypatch: pytest.MonkeyPatch, limit: str, status: int, code: str, params: dict[str, Any]
+) -> None:
+    """Refuse a paged hosted import over the row, byte or time limit, or that changes between pages; save nothing."""
+    client, store, fake = mac
+    if limit == "rows":
+        monkeypatch.setattr(settings, "connector_import_max_rows", 100)
+    elif limit == "bytes":
+        monkeypatch.setattr(settings, "dataset_max_file_bytes", 100)
+    elif limit == "time":
+        monkeypatch.setattr(connectors_router, "HOSTED_IMPORT_SECONDS", -1.0)
+    else:
+        reads = iter(range(10))
+        rows = [{"a": i} for i in range(_HostedKaggle.ROWS)]
+        monkeypatch.setattr(
+            fake, "import_ref", lambda _secret, _ref: ([*rows[next(reads) :]], {"column_order": ["a"]}, "data")
+        )
+
+    response = client.post("/connectors/kaggle/import", json={"ref": "data.csv"})
+
+    assert (response.status_code, response.json()["code"]) == (status, code)
+    assert response.json()["params"] == params
+    assert DatasetLibraryStore(store.engine, PostgresDatasetBlobStore(store.engine)).list_datasets("alice") == []
+    if limit == "rows":
+        # The first page reports the total, so the import stops before it reads more pages.
+        assert len(_ProxyBroker.made) == 1
+
+
+@pytest.mark.parametrize(("pages", "count", "truncated"), [(20, 250, False), (2, 200, True)])
+def test_a_mac_browse_lists_every_page_or_says_it_cut_the_list(
+    mac: Any, monkeypatch: pytest.MonkeyPatch, pages: int, count: int, truncated: bool
+) -> None:
+    """Join the hosted browse pages; past the page cap, the answer says that the list is cut."""
+    client, _, fake = mac
+    entries = [Entry(ref=f"f{index}.csv", name=f"f{index}.csv", kind="file") for index in range(250)]
+    monkeypatch.setattr(fake, "browse", lambda _secret, _location, _search: entries)
+    monkeypatch.setattr(connectors_router, "HOSTED_BROWSE_MAX_PAGES", pages)
+
+    response = client.get("/connectors/kaggle/browse")
+
+    assert response.status_code == 200, response.text
+    assert [entry["ref"] for entry in response.json()["entries"]] == [f"f{index}.csv" for index in range(count)]
+    assert response.json()["truncated"] is truncated
+
+
+@pytest.mark.parametrize("text", ["not json", "[1, 2]"])
+def test_a_mac_refuses_a_tool_answer_that_is_not_a_json_object(
+    mac: Any, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    """A tool answer that is not a JSON object is a typed provider error, not a server crash."""
+    client, _, _ = mac
+    monkeypatch.setattr(_ProxyBroker, "dispatch", lambda self, body: _tool_answer(None, text=text))
+    response = client.get("/connectors/kaggle/preview", params={"ref": "data.csv"})
+    assert (response.status_code, response.json()["code"]) == (502, "connectors.provider_error")
+
+
+@pytest.mark.parametrize(("limit", "sent"), [(5, 5), (100, 30)])
+def test_a_mac_hub_search_sends_the_limit(mac: Any, monkeypatch: pytest.MonkeyPatch, limit: int, sent: int) -> None:
+    """The Mac passes the search limit to the hosted browse tool, up to the tool's own search cap."""
+    client, _, _ = mac
+    monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: [_HF_ROW])
+    page = {"rows": [{"ref": f"o/s{index}"} for index in range(sent)]}
+    monkeypatch.setattr(
+        _ProxyBroker, "dispatch", lambda self, body: self.calls.append(body["params"]) or _tool_answer(page)
+    )
+    response = client.get("/connectors/huggingface/datasets", params={"search": "s", "limit": limit})
+    assert len(response.json()["datasets"]) == sent
+    assert _ProxyBroker.made[0].calls == [{"name": "dataset_browse", "arguments": {"query": "s", "limit": sent}}]
+
+
+def test_a_name_conflict_stores_no_pasted_credential(bound_store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse a dataset link whose name another server holds before the check and the save; keep nothing."""
+    client, store = bound_store
+    _with_mcp_routes(client)
+    with Session(store.engine) as session:
+        session.add(
+            McpServerConnectionModel(
+                username="alice",
+                name="kaggle",
+                title="kaggle",
+                server_url="https://mcp.example/mcp",
+                status="connected",
+                tool_approvals={},
+            )
+        )
+        session.commit()
+    checked: list[dict[str, str]] = []
+    monkeypatch.setattr(kaggle, "verify_credentials", checked.append)
+    body = {"kind": "dataset", "preset": "kaggle", "credentials": {"username": "alice", "key": "kg-secret"}}
+
+    response = client.post("/mcp/connections", json=body)
+
+    assert (response.status_code, response.json()["code"]) == (409, "mcp_connection.name_reserved")
+    assert checked == []
+    assert ConnectorVault(store.engine).get("alice", "kaggle") is None
+
+
+def _start_notion(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
+    """Start a Notion dataset sign-in from the Mac and run the provider callback.
+
+    Args:
+        client: The client with the MCP routes.
+        monkeypatch: Pytest fixture.
+
+    Returns:
+        The connection id and the one-time handle.
+    """
+    monkeypatch.setattr(settings, "notion_oauth_client_id", "notion-client")
+    monkeypatch.setattr(settings, "notion_oauth_redirect_uri", "https://api.example/connectors/notion/oauth/callback")
+    started = client.post("/mcp/connections", json={"kind": "dataset", "preset": "notion", "client": "mac"})
+    state = parse_qs(urlparse(started.json()["authorize_url"]).query)["state"][0]
+    callback = client.get(
+        "/connectors/notion/oauth/callback", params={"code": "c", "state": state}, follow_redirects=False
+    )
+    answer = parse_qs(urlparse(callback.headers["location"]).query)
+    return answer["connection"][0], answer["handle"][0]
+
+
+def test_a_name_conflict_at_the_finish_stores_no_token(bound_store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse the finish when another server took the provider's name, before the token exchange; keep nothing."""
+    client, store = bound_store
+    _with_mcp_routes(client)
+    connection_id, handle = _start_notion(client, monkeypatch)
+    with Session(store.engine) as session:
+        pending = session.get(McpServerConnectionModel, connection_id)
+        assert pending is not None
+        pending.name = "notion-old"
+        session.add(
+            McpServerConnectionModel(
+                username="alice",
+                name="notion",
+                title="notion",
+                server_url="https://mcp.example/mcp",
+                status="connected",
+                tool_approvals={},
+            )
+        )
+        session.commit()
+
+    with patch.object(generic_oauth, "exchange_code") as exchange:
+        response = client.post(f"/mcp/connections/{connection_id}/finish", json={"handle": handle})
+
+    assert (response.status_code, response.json()["code"]) == (409, "mcp_connection.name_reserved")
+    exchange.assert_not_called()
+    assert ConnectorVault(store.engine).get("alice", "notion") is None
+    assert _connection_kinds(store) == [("notion", "remote", None)]
+
+
+def test_a_failed_exchange_leaves_no_pending_dataset_row(bound_store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Delete the new pending dataset row when the provider refuses the code, so no dead row stays."""
+    client, store = bound_store
+    _with_mcp_routes(client)
+    connection_id, handle = _start_notion(client, monkeypatch)
+    assert _connection_kinds(store) == [("notion", "dataset", "notion")]
+
+    refused = DomainError("connectors.oauth_exchange_failed", status=400, provider="Notion")
+    with patch.object(generic_oauth, "exchange_code", side_effect=refused):
+        response = client.post(f"/mcp/connections/{connection_id}/finish", json={"handle": handle})
+
+    assert response.status_code == 400
+    assert _connection_kinds(store) == []
+    assert ConnectorVault(store.engine).get("alice", "notion") is None
+
+
+def test_a_credential_value_has_a_length_cap(bound_store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse a pasted credential value over the cap before any provider check."""
+    client, _ = bound_store
+    _with_mcp_routes(client)
+    checked: list[dict[str, str]] = []
+    monkeypatch.setattr(kaggle, "verify_credentials", checked.append)
+    body = {"kind": "dataset", "preset": "kaggle", "credentials": {"username": "alice", "key": "k" * 16385}}
+
+    response = client.post("/mcp/connections", json=body)
+
+    assert response.status_code == 422
+    assert checked == []

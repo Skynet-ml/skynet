@@ -51,7 +51,7 @@ from ...billing.operation_pricing import UnpricedOperationError
 from ...billing.runtime import UsagePendingError
 from ...config import settings
 from ...connectors import registry
-from ...connectors.dataset_mcp import BROWSE_TOOL, PREVIEW_TOOL
+from ...connectors.dataset_mcp import PREVIEW_TOOL
 from ...connectors.pruning import browse_importable
 from ...connectors.transport import label
 from ...connectors.vault import ConnectorVault
@@ -94,7 +94,7 @@ from .artifact_jobs import (
     start_job,
     stop_job,
 )
-from .connectors import HubPreviewResponse, connector_secret, hosted_dataset_tool
+from .connectors import HubPreviewResponse, connector_secret, hosted_browse, hosted_connection, hosted_dataset_tool
 from .execution_budgets import budget_http_error
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
@@ -917,14 +917,15 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
                 connector_name=label(body.connector),
                 tool=body.tool,
             )
-        if settings.local_mode:
-            # The Mac holds no provider credential (SKY-1240): hosted runs the tool.
+        connection = hosted_connection(job_store.engine, user.username, body.connector)
+        if connection is not None:
+            # A Mac without its own credential for the provider (SKY-1240): hosted runs the tool.
             if isinstance(args, BridgeBrowseArgs):
                 arguments = {"path": args.location, "query": args.search}
-                payload = hosted_dataset_tool(job_store.engine, user.username, body.connector, BROWSE_TOOL, arguments)
-                return BridgeConnectorCallResponse(result={"entries": payload["rows"]})
+                rows, truncated = hosted_browse(job_store.engine, user.username, connection, body.connector, arguments)
+                return BridgeConnectorCallResponse(result={"entries": rows, "truncated": truncated})
             payload = hosted_dataset_tool(
-                job_store.engine, user.username, body.connector, PREVIEW_TOOL, {"ref": args.ref}
+                job_store.engine, user.username, connection, body.connector, PREVIEW_TOOL, {"ref": args.ref}
             )
             return BridgeConnectorCallResponse(result=HubPreviewResponse.model_validate(payload).model_dump())
         secret = connector_secret(vault, user.username, body.connector)
