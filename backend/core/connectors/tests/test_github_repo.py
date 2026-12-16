@@ -285,7 +285,7 @@ def test_github_submodule_accepts_only_github_com_repositories(url: str, expecte
         url: The submodule URL.
         expected: The repository, or ``None`` for a refusal.
     """
-    assert github_repo._github_submodule(url, "acme/app") == expected
+    assert github_repo._host_submodule(url, "acme/app") == expected
 
 
 @pytest.mark.parametrize("remote", ["https://github.com/acme/app.git", "git@github.com:acme/app.git"])
@@ -295,11 +295,11 @@ def test_a_relative_submodule_cannot_climb_past_the_host(remote: str) -> None:
     Args:
         remote: The superproject's clone URL.
     """
-    parent = github_repo._github_submodule(remote, None)
+    parent = github_repo._host_submodule(remote, None)
 
     assert parent == "acme/app"
-    assert github_repo._github_submodule("../../../evil.com/y", parent) is None
-    assert github_repo._github_submodule("../../other/lib.git", parent) == "other/lib"
+    assert github_repo._host_submodule("../../../evil.com/y", parent) is None
+    assert github_repo._host_submodule("../../other/lib.git", parent) == "other/lib"
 
 
 def test_a_github_only_clone_refuses_a_relative_submodule_that_leaves_github(tmp_path: Path) -> None:
@@ -367,7 +367,7 @@ def test_lfs_detection_skips_a_gitattributes_that_is_not_a_regular_file(tmp_path
 
 def test_a_relative_submodule_needs_a_github_superproject() -> None:
     """Refuse a relative submodule URL when the superproject itself is not on github.com."""
-    assert github_repo._github_submodule("../lib.git", None) is None
+    assert github_repo._host_submodule("../lib.git", None) is None
 
 
 @pytest.mark.parametrize("style", ["url", "path"])
@@ -487,11 +487,19 @@ class _RecordAuth(BaseHTTPRequestHandler):
     """Ask for a sign-in like GitHub, refuse every signed-in request, and record each credential."""
 
     seen: list[tuple[str, str | None]] = []
+    # Path prefix to the prefix it redirects to, like a host serves a moved repository.
+    moved: dict[str, str] = {}
 
     def do_GET(self) -> None:
-        """Record the path and the credential, then ask for a sign-in or refuse the request."""
+        """Record the path and the credential, then redirect, ask for a sign-in or refuse the request."""
         header = self.headers.get("Authorization")
         self.seen.append((self.path, base64.b64decode(header.split(" ")[-1]).decode() if header else None))
+        old = next((old for old in self.moved if self.path.startswith(old)), None)
+        if old is not None:
+            self.send_response(301)
+            self.send_header("Location", self.moved[old] + self.path.removeprefix(old))
+            self.end_headers()
+            return
         self.send_response(404 if header else 401)
         if not header:
             self.send_header("WWW-Authenticate", 'Basic realm="GitHub"')
@@ -499,6 +507,38 @@ class _RecordAuth(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: Any) -> None:
         """Keep the test output clean."""
+
+
+def _serve_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, moved: dict[str, str]
+) -> ThreadingHTTPServer:
+    """Point ``provider``'s clone origin at a :class:`_RecordAuth` server, with a user credential helper set.
+
+    Args:
+        tmp_path: Scratch folder for the user's home.
+        monkeypatch: Sets the home, the git config and the host.
+        provider: The repository host to point at the server.
+        moved: Path prefixes the server redirects, see :attr:`_RecordAuth.moved`.
+
+    Returns:
+        The running server; the caller shuts it down.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text(
+        '[credential]\n\thelper = "!f() { echo username=u; echo password=helper-secret; }; f"\n'
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    _RecordAuth.seen = []
+    _RecordAuth.moved = moved
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _RecordAuth)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    user = github_repo.GIT_HOSTS[provider][1]
+    monkeypatch.setitem(github_repo.GIT_HOSTS, provider, (f"http://127.0.0.1:{server.server_address[1]}", user))
+    return server
 
 
 @pytest.mark.parametrize(
@@ -534,20 +574,7 @@ def test_fetch_signs_in_only_to_the_run_owners_submodules(
         fetched: ``owner/name`` git must fetch.
         credential: The only ``user:password`` git may send, or ``None``.
     """
-    home = tmp_path / "home"
-    home.mkdir()
-    (home / ".gitconfig").write_text(
-        '[credential]\n\thelper = "!f() { echo username=u; echo password=helper-secret; }; f"\n'
-    )
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
-    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
-    _RecordAuth.seen = []
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _RecordAuth)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    origin = f"http://127.0.0.1:{server.server_address[1]}"
-    monkeypatch.setitem(github_repo.GIT_HOSTS, "github", (origin, "x-access-token"))
+    server = _serve_git(tmp_path, monkeypatch, "github", {})
     asked: list[str] = []
 
     def lookup(url: str, **_kwargs: Any) -> dict[str, str]:
@@ -583,6 +610,62 @@ def test_fetch_signs_in_only_to_the_run_owners_submodules(
         assert "without your sign-in" in str(raised.value)
     else:
         assert asked == [f"{github.API_URL}/repos/{written.split('/')[0]}/lib"]
+
+
+@pytest.mark.parametrize(
+    ("provider", "repository", "written", "credential"),
+    [
+        ("gitlab", "group/sub/app", "group/other/lib", "oauth2:tok"),
+        ("gitlab", "group/sub/app", "Group/lib", "oauth2:tok"),
+        ("gitlab", "group/sub/app", "group/moved", "oauth2:tok"),
+        ("gitlab", "group/sub/app", "victim/lib", None),
+        ("gitlab", "group/sub/app", "groupie/lib", None),
+        ("bitbucket", "acme/app", "acme/lib", "x-token-auth:tok"),
+        ("bitbucket", "acme/app", "acme/moved", "x-token-auth:tok"),
+        ("bitbucket", "acme/app", "victim/lib", None),
+    ],
+)
+def test_fetch_signs_in_only_to_the_run_owners_submodules_on_other_hosts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    repository: str,
+    written: str,
+    credential: str | None,
+) -> None:
+    """GitLab and Bitbucket send the token only under the run's top-level group or workspace (SKY-1256).
+
+    A path under the owner that redirects away (``*/moved``) must not carry the token along.
+
+    Args:
+        tmp_path: Scratch folder.
+        monkeypatch: Points the host at a local server and sets a credential helper.
+        provider: The repository host.
+        repository: The run's repository path.
+        written: Repository path in the submodule's URL.
+        credential: The only ``user:password`` git may send, or ``None``.
+    """
+    origin = {"gitlab": "https://gitlab.com", "bitbucket": "https://bitbucket.org"}[provider]
+    owner = repository.split("/")[0]
+    server = _serve_git(tmp_path, monkeypatch, provider, {f"/{owner}/moved.git/": "/victim/moved.git/"})
+    _, library_commit = _repository(tmp_path / "library", {"lib.py": "LIB = 1\n"})
+    pinned = _app_with_submodule(tmp_path / "app", f"{origin}/{written}.git", library_commit)
+
+    try:
+        with pytest.raises(RepoFetchError, match="'lib'") as raised:
+            fetch_snapshot(
+                repository, pinned, "tok", tmp_path / "work", remote=f"file://{tmp_path}/app", provider=provider
+            )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert _RecordAuth.seen
+    assert all(path.startswith(f"/{written}.git/") for path, _ in _RecordAuth.seen)
+    assert {sent for _, sent in _RecordAuth.seen} - {None} == ({credential} if credential else set())
+    if credential is None:
+        assert isinstance(raised.value, RepoSubmoduleError)
+        assert "without your sign-in" in str(raised.value)
 
 
 def test_patched_zip_holds_the_whole_tree_with_the_patch_applied(tmp_path: Path) -> None:
