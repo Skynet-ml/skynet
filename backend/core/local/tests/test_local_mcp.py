@@ -1009,6 +1009,58 @@ def test_a_new_url_drops_the_client_secret(tmp_path: Path, security: FakeSecurit
 
 
 @pytest.mark.parametrize(
+    "oauth",
+    [
+        {"client_id": "other-client"},
+        {"client_id": "pre-client", "authorization_server_issuer": "http://other-auth.test"},
+    ],
+)
+def test_a_new_client_or_issuer_drops_the_client_secret(
+    tmp_path: Path, security: FakeSecurity, oauth: dict[str, str]
+) -> None:
+    """The client secret belongs to one client at one issuer, so no other token endpoint gets it."""
+    manager = _manager(tmp_path, security)
+    manager.add_server(
+        {
+            "name": "docs",
+            "type": "http",
+            "url": MCP_URL,
+            "oauth": {"client_id": "pre-client", "client_secret": "pre-secret"},
+        }
+    )
+
+    view = manager.update_server("docs", {"oauth": oauth})
+
+    assert view["oauth"]["client_secret_set"] is False
+    assert security.items == {}
+    kept = manager.update_server("docs", {"oauth": {**oauth, "client_secret": "new-secret"}})
+    assert kept["oauth"]["client_secret_set"] is True
+    assert manager.update_server("docs", {"enabled": False})["oauth"]["client_secret_set"] is True
+
+
+def test_a_new_client_id_signs_in_without_the_old_secret(tmp_path: Path, security: FakeSecurity) -> None:
+    """After a client change, the token request carries no secret of the old client."""
+    auth = FakeAuthServer()
+    manager = _manager(tmp_path, security, auth, browser=auth.browser())
+    manager.add_server(
+        {
+            "name": "docs",
+            "type": "http",
+            "url": MCP_URL,
+            "oauth": {"client_id": "pre-client", "client_secret": "pre-secret"},
+        }
+    )
+    manager.update_server("docs", {"oauth": {"client_id": "other-client"}})
+
+    _sign_in(manager)
+
+    assert auth.authorizations[0]["client_id"] == "other-client"
+    assert auth.token_auth == [None]
+    assert "client_secret" not in auth.token_requests[0]
+    assert auth.token_requests[0]["client_id"] == "other-client"
+
+
+@pytest.mark.parametrize(
     "prm",
     [
         {"resource": "http://evil.test/mcp", "authorization_servers": [ISSUER]},
@@ -1212,3 +1264,41 @@ def test_list_stops_waiting_for_slow_probes(
     assert views[0]["status"] is None
     time.sleep(1.2)
     assert manager.server_view("a")["status"] == local_mcp.STATUS_CONNECTED
+
+
+@pytest.mark.parametrize("change", ["update", "remove"])
+def test_a_probe_from_before_an_edit_records_no_state(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """A list probe that an edit or a removal overtakes leaves no stale state."""
+    manager = _manager(tmp_path, security)
+    manager.add_server({"name": "a", "type": "stdio", "command": "x"})
+    monkeypatch.setattr(local_mcp, "_LIST_PROBE_SECONDS", 0.1)
+    release = threading.Event()
+
+    def probe(config: local_mcp.ServerConfig) -> local_mcp._State:
+        """Wait for the test, then report the old command as connected.
+
+        Args:
+            config: The server.
+
+        Returns:
+            The state.
+        """
+        release.wait(5)
+        return local_mcp._State(local_mcp.STATUS_CONNECTED, None, [])
+
+    monkeypatch.setattr(manager, "_probe", probe)
+    manager.list_servers()
+    if change == "update":
+        manager.update_server("a", {"command": "y"})
+    else:
+        manager.remove_server("a")
+
+    release.set()
+    deadline = time.monotonic() + 5
+    while manager._probing and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    assert not manager._probing
+    assert "a" not in manager._states

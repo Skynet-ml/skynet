@@ -781,10 +781,13 @@ class LocalMcpManager:
             config: The server.
 
         Returns:
-            The account name, from the server name and a URL hash, so a new URL
-            never sends the old secret to another token endpoint.
+            The account name, from the server name, a URL hash, the client id and
+            the issuer, so a new URL, client or issuer never sends the old secret
+            to another token endpoint.
         """
-        return secret_name(f"{store_key(config.name, config.url or '')}|client", "MCP_CLIENT")
+        oauth = config.oauth or OAuthSettings()
+        key = json.dumps([store_key(config.name, config.url or ""), oauth.client_id, oauth.authorization_server_issuer])
+        return secret_name(f"{key}|client", "MCP_CLIENT")
 
     def _name_lock(self, name: str) -> threading.RLock:
         """Return the lock that orders one server's sign-in, sign-out and config changes.
@@ -870,6 +873,7 @@ class LocalMcpManager:
             servers[index] = config
             self.store.write(servers)
         with self._lock:
+            self._generations[name] = self._generations.get(name, 0) + 1
             self._states.pop(name, None)
             self._helper_cache.pop(name, None)
         return self._view(config)
@@ -955,18 +959,22 @@ class LocalMcpManager:
                     if config.enabled and config.name not in self._states and config.name not in self._probing
                 ]
                 self._probing.update(config.name for config in pending)
+                generations = {config.name: self._generations.get(config.name, 0) for config in pending}
             if pending:
                 pool = concurrent.futures.ThreadPoolExecutor(len(pending), thread_name_prefix="local-mcp-probe")
-                futures = [pool.submit(self._probe_in_background, config) for config in pending]
+                futures = [
+                    pool.submit(self._probe_in_background, config, generations[config.name]) for config in pending
+                ]
                 concurrent.futures.wait(futures, timeout=_LIST_PROBE_SECONDS)
                 pool.shutdown(wait=False)
         return [self._view(config) for config in servers]
 
-    def _probe_in_background(self, config: ServerConfig) -> None:
+    def _probe_in_background(self, config: ServerConfig, generation: int) -> None:
         """Probe one server for the list and record its state.
 
         Args:
             config: The server.
+            generation: The server's generation when the probe started.
         """
         try:
             state = self._probe(config)
@@ -974,8 +982,8 @@ class LocalMcpManager:
             with self._lock:
                 self._probing.discard(config.name)
         with self._lock:
-            # A connect, logout or edit while the probe ran knows better.
-            if config.name not in self._states:
+            # A connect, logout, edit or removal while the probe ran knows better.
+            if config.name not in self._states and self._generations.get(config.name, 0) == generation:
                 self._states[config.name] = state
 
     def _set_state(self, name: str, state: _State) -> None:
