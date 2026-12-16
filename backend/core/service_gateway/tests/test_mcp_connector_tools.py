@@ -12,10 +12,16 @@ from typing import Any
 
 import pytest
 
-from core.billing import model_gateway
+from core.billing import mcp_oauth_client, model_gateway
 from core.billing.mcp_broker import McpToolRefusalError
 from core.billing.mcp_oauth_client import ConnectionView, McpOAuthError
 from core.billing.model_dispatch import ModelHTTPResult
+from core.billing.tests.test_mcp_oauth_client import (  # noqa: F401
+    REDIRECT_URI,
+    OAuthServerState,
+    connections,
+    oauth_server,
+)
 from core.config import settings
 from core.service_gateway.agents import mcp_connector_tools as module
 from core.service_gateway.agents.generalist import ApprovalRegistry, _wrap_tool_with_approval
@@ -760,3 +766,32 @@ def test_the_connection_list_is_read_off_the_connector_pool(
 def test_the_desktop_token_comes_from_the_run_path() -> None:
     """The chat and the run share one desktop token reader."""
     assert module._desktop_token is model_gateway._desktop_token
+
+
+def test_hosted_chat_calls_a_server_without_auth_with_no_bearer(
+    oauth_server: OAuthServerState,  # noqa: F811
+    connections: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Call a tool of a no-auth connection from hosted chat, through the real broker."""
+    monkeypatch.setattr(settings, "local_mode", False)
+    oauth_server.no_auth = True
+    mcp_oauth_client.start_connection("bob", "wiki", f"{oauth_server.base}/mcp", REDIRECT_URI)
+    (view,) = mcp_oauth_client.list_connections("bob")
+    connection = module.Connection(view.id, view.name, view.enabled, view.status, {})
+
+    broker = module._broker(None, "bob", connection, 5.0)
+    assert broker is not None
+    answer = json.loads(
+        broker.dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "add", "arguments": {"a": 1, "b": 2}},
+            }
+        ).body
+    )
+
+    assert answer["result"]["content"] == [{"type": "text", "text": "3"}]
+    assert set(oauth_server.mcp_auth) == {""}
