@@ -2112,6 +2112,7 @@ _NOT_TOOLS = frozenset(
         "reference",
         "reflection_model_config",
         "reply_language",
+        "repo_branch",
         "repo_check",
         "repo_provider",
         "repository",
