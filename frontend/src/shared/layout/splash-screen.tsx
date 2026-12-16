@@ -50,8 +50,8 @@ const REDUCED_HOLD_MS = 800;
  */
 export function SplashScreen() {
   const pathname = usePathname();
-  // An agent's consent page is a single focused decision; the brand splash only delays it.
-  const skip = pathname === "/mcp/authorize";
+  // Hand-off pages to an agent or the Mac app end in seconds; the brand splash only delays them.
+  const skip = pathname === "/mcp/authorize" || pathname === "/desktop/link";
   const [phase, setPhase] = useState<"active" | "landed" | "fading" | "revealing" | "done">(
     skip ? "done" : "active",
   );

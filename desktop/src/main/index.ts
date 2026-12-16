@@ -716,6 +716,8 @@ async function handleAppUrl(raw: string): Promise<void> {
     return log("ignored an unknown skynet:// URL");
   }
   if (win?.isMinimized()) win.restore();
+  // The browser is in front; macOS keeps a plain focus() behind it.
+  app.focus({ steal: true });
   win?.focus();
   if (state.kind !== "sign_in" || state.signIn !== "waiting" || !hostedLink || finishingSignIn) {
     return log(`ignored a sign-in callback (state ${state.kind})`);
