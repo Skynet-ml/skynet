@@ -1450,6 +1450,75 @@ void test("the new folder card keeps the picked folder in view", async () => {
   });
 });
 
+// SKY-1258: a GitHub pick made while the saved git method is still loading
+// waits for the read, so a saved method never starts a GitHub sign-in.
+void test("a GitHub pick waits for the Mac git method read before it signs in", async () => {
+  const plain = globalThis.fetch;
+  const calls: string[] = [];
+  let release: (res: Response) => void = () => {};
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.endsWith("/connectors"))
+      return new Response(JSON.stringify({ connectors: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    if (url.endsWith("/local/git-access")) return new Promise<Response>((r) => (release = r));
+    return new Response("{}", { status: 500 });
+  }) as typeof fetch;
+  const signIn = () => calls.filter((url) => url.includes("/oauth/start") || url.includes("/relay"));
+  /** Pick "existing", then GitHub, with the method read still open. */
+  const pickGithub = async (container: HTMLElement) => {
+    const cards = [...container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")];
+    await React.act(async () => cards[0]!.click());
+    const hosts = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    await React.act(async () => hosts[0]!.click());
+  };
+  const empty: RepoDraft = { ...repo, provider: undefined, repository: "" };
+  try {
+    await asDesktop(undefined, true, async () => {
+      // A failed read counts as no method: the held pick then starts the sign-in.
+      {
+        const { container, unmount } = await mount(empty);
+        try {
+          await pickGithub(container);
+          assert.deepEqual(signIn(), []);
+          await React.act(async () => release(new Response("{}", { status: 500 })));
+          assert.equal(signIn().length, 1);
+        } finally {
+          await unmount();
+        }
+      }
+      calls.length = 0;
+      // A saved method: the pick starts no sign-in, also after the read ends.
+      const { container, unmount } = await mount(empty);
+      try {
+        await pickGithub(container);
+        assert.deepEqual(signIn(), []);
+        await React.act(async () =>
+          release(
+            new Response(
+              JSON.stringify({
+                methods: { gh: true, credential_helper: false, ssh: false },
+                selected: "gh",
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            ),
+          ),
+        );
+        assert.deepEqual(signIn(), []);
+        assert.equal(settings?.open ?? false, false);
+        assert.ok(container.querySelector("#bb-repo-name"), "no repository picker");
+      } finally {
+        await unmount();
+      }
+    });
+  } finally {
+    globalThis.fetch = plain;
+  }
+});
+
 // SKY-1258: in the Mac app a saved git method lists GitHub with the Mac's own
 // git, so the pickers show with no GitHub connector link.
 void test("a saved Mac git method shows the GitHub pickers with no connector link", async () => {

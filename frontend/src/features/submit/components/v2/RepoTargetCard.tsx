@@ -413,11 +413,17 @@ export function RepoTargetCard({
   // In the Mac app a saved git method lists GitHub with the Mac's own git login,
   // so the pickers need no GitHub link (SKY-1258). Creating a repository still does.
   const [macGit, setMacGit] = useState(false);
+  // The read, so a GitHub pick made before it ends waits for it. Null on the web.
+  const macGitRead = useRef<Promise<boolean> | null>(null);
   useEffect(() => {
     if (!isLocalMode()) return;
     let cancelled = false;
-    void savedGitMethod(async () => (await getLocalGitAccess()).selected).then((method) => {
-      if (!cancelled) setMacGit(method !== null);
+    const read = savedGitMethod(async () => (await getLocalGitAccess()).selected).then(
+      (method) => method !== null,
+    );
+    macGitRead.current = read;
+    void read.then((saved) => {
+      if (!cancelled) setMacGit(saved);
     });
     return () => {
       cancelled = true;
@@ -643,6 +649,13 @@ export function RepoTargetCard({
       );
       setConnecting(false);
     }
+  };
+
+  /** Start a host's sign-in, unless the Mac's git lists it for the "existing" source. */
+  const pickHost = async (next: RepoHost) => {
+    const read = macGitRead.current;
+    if (read && source !== "new" && next === "github" && (await read)) return;
+    await connect(next);
   };
 
   const name = newName.trim();
@@ -874,7 +887,7 @@ export function RepoTargetCard({
                   commit: "",
                   createdBySkynet: false,
                 });
-              if (source === "new" || !canList(next)) void connect(next);
+              void pickHost(next);
             }}
             className="w-full"
             options={REPO_HOSTS.map((value) => ({
