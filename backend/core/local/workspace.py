@@ -143,22 +143,18 @@ def _lfs_pull(target: Path, environment: dict[str, str], method: git_access.GitM
     Raises:
         RepoFetchError: When Git LFS is not installed or the pull fails.
     """
-    lfs = shutil.which("git-lfs")
-    if lfs is None:
+    if shutil.which("git-lfs") is None:
         raise RepoFetchError(
             "The repository uses Git LFS. Install it on this Mac (brew install git-lfs), then try again."
         )
     pull = {key: value for key, value in environment.items() if key != "GIT_LFS_SKIP_SMUDGE"}
-    program = shlex.quote(lfs)
-    # Without the lfs filter in the user's git config, `lfs pull` downloads the content but skips the checkout.
-    filters = [
-        f"filter.lfs.clean={program} clean -- %f",
-        f"filter.lfs.smudge={program} smudge -- %f",
-        f"filter.lfs.process={program} filter-process",
-        "filter.lfs.required=true",
-    ]
-    options = [part for setting in (f"lfs.url={lfs_url}", *filters) for part in ("-c", setting)]
-    _git(["-C", str(target), *options, "lfs", "pull"], pull, method)
+    # The filter goes into the clone's own config: without it, `lfs pull` skips the checkout, and the
+    # user's later `git status` and `git commit` would treat each LFS file as a changed full file.
+    # The method's environment points core.hooksPath at /dev/null, where git-lfs cannot write its hooks.
+    # The user's own pushes from the clone need the standard LFS pre-push hook to upload LFS files.
+    install = {key: value for key, value in pull.items() if not key.startswith("GIT_CONFIG_")}
+    _git(["-C", str(target), "lfs", "install", "--local"], install, method)
+    _git(["-C", str(target), "-c", f"lfs.url={lfs_url}", "lfs", "pull"], pull, method)
 
 
 def ensure_clone(state_dir: str, repository: str, branch: str | None = None) -> tuple[Path, bool]:
