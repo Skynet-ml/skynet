@@ -1639,6 +1639,14 @@ export type MessageKey =
   | "connectors.gcs.blurb"
   | "connectors.gcs.credentials_help"
   | "connectors.gcs.name"
+  | "connectors.gitAccess.error"
+  | "connectors.gitAccess.method.connector"
+  | "connectors.gitAccess.method.credential_helper"
+  | "connectors.gitAccess.method.gh"
+  | "connectors.gitAccess.method.ssh"
+  | "connectors.gitAccess.subtitle"
+  | "connectors.gitAccess.title"
+  | "connectors.gitAccess.unavailable"
   | "connectors.github.blurb"
   | "connectors.github.credentials_help"
   | "connectors.github.name"
@@ -6418,6 +6426,14 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "connectors.gcs.blurb": "ייבוא קבצים מהדליים שלכם ב-Cloud Storage.",
   "connectors.gcs.credentials_help": "הדביקו את מפתח ה-JSON של חשבון שירות עם הרשאת Storage Object Viewer על הדליים הדרושים. אפשר ליצור מפתח עם gcloud iam service-accounts keys create.",
   "connectors.gcs.name": "Google Cloud Storage",
+  "connectors.gitAccess.error": "לא הצלחנו לקרוא את הגדרות ה-git של ה-Mac הזה.",
+  "connectors.gitAccess.method.connector": "מחבר GitHub",
+  "connectors.gitAccess.method.credential_helper": "Git credential helper",
+  "connectors.gitAccess.method.gh": "התחברות GitHub CLI (gh)",
+  "connectors.gitAccess.method.ssh": "מפתח SSH",
+  "connectors.gitAccess.subtitle": "בחרו איך בוחרי המאגר והענף מתחברים ל-GitHub.",
+  "connectors.gitAccess.title": "Git ב-Mac הזה",
+  "connectors.gitAccess.unavailable": "לא מוגדר ב-Mac הזה",
   "connectors.github.blurb": "ייבוא קובצי CSV, JSON או Parquet מכל מאגר שיש לכם הרשאת קריאה אליו.",
   "connectors.github.credentials_help": "מספיק אסימון מצומצם עם הרשאת קריאה למאגרים הדרושים. אפשר ליצור אחד ב-",
   "connectors.github.name": "GitHub",
@@ -20842,6 +20858,14 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "connectors.gcs.blurb": "Import files from your Cloud Storage buckets.",
   "connectors.gcs.credentials_help": "Paste the JSON key of a service account with Storage Object Viewer on your buckets. Create one with gcloud iam service-accounts keys create.",
   "connectors.gcs.name": "Google Cloud Storage",
+  "connectors.gitAccess.error": "Couldn't read the git setup of this Mac.",
+  "connectors.gitAccess.method.connector": "GitHub connector",
+  "connectors.gitAccess.method.credential_helper": "Git credential helper",
+  "connectors.gitAccess.method.gh": "GitHub CLI (gh) login",
+  "connectors.gitAccess.method.ssh": "SSH key",
+  "connectors.gitAccess.subtitle": "Pick how the repository and branch pickers sign in to GitHub.",
+  "connectors.gitAccess.title": "Git on this Mac",
+  "connectors.gitAccess.unavailable": "Not set up on this Mac",
   "connectors.github.blurb": "Import CSV, JSON or Parquet files from any repository you can read.",
   "connectors.github.credentials_help": "A fine-grained token with read access to the repositories you need is enough. Create one at",
   "connectors.github.name": "GitHub",
