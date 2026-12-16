@@ -15,6 +15,8 @@ import { Spinner } from "@/shared/ui/spinner";
 import {
   RUNNING_STEPS,
   SETUP_CLIS,
+  autoConnectHeld,
+  holdAutoConnect,
   loadLoginFolders,
   postCliLoginCode,
   readSetups,
@@ -405,6 +407,7 @@ export function CliTerminal({
   onPick,
   onDone,
   locked = false,
+  autoConnect = false,
   className,
 }: {
   clis?: readonly CliProvider[];
@@ -416,6 +419,8 @@ export function CliTerminal({
   onDone?: () => void;
   /** A sign-out of the CLI still runs, so no connect may start. */
   locked?: boolean;
+  /** Start the sign-in of the first installed, signed-out CLI at once, one time per app session. */
+  autoConnect?: boolean;
   className?: string;
 }) {
   const reduce = useReducedMotion();
@@ -434,6 +439,20 @@ export function CliTerminal({
   };
   const logs = clis.filter((cli) => setups[cli].step !== "idle");
   const terminalRef = useRef<HTMLElement>(null);
+  // An install changes the user's computer, so a CLI that is not installed waits for Enter. A single CLI
+  // that shows here although its folder says signed in has a sign-in its usage read refused.
+  const autoTarget =
+    !autoConnect || locked || unread || logs.length > 0
+      ? null
+      : (clis.find(
+          (cli) =>
+            !autoConnectHeld(cli) && (setups[cli].folder === "signed_out" || (cli === single && setups[cli].folder === "signed_in")),
+        ) ?? null);
+  useEffect(() => {
+    if (autoTarget === null) return;
+    holdAutoConnect(autoTarget);
+    pick(autoTarget);
+  }, [autoTarget]);
   const view = clis.map((cli) => `${setups[cli].step}:${setups[cli].folder}:${setups[cli].url ?? ""}`).join("|");
   useEffect(() => {
     const terminal = terminalRef.current;

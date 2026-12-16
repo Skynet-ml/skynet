@@ -21,6 +21,7 @@ import { ProgressBar } from "@/shared/ui/progress-bar";
 import { Segmented } from "@/shared/ui/segmented";
 import { Spinner } from "@/shared/ui/spinner";
 import {
+  holdAutoConnect,
   RUNNING_STEPS,
   SETUP_CLIS,
   loadLoginFolders,
@@ -506,6 +507,7 @@ export function LocalCliUsageView({
   onCodexReset,
   onSignOut,
   connect = false,
+  autoConnect = false,
 }: {
   report: CliUsageReport | null;
   loading: boolean;
@@ -517,6 +519,8 @@ export function LocalCliUsageView({
   onSignOut?: (cli: CliProvider) => Promise<CliLogoutStatus>;
   /** Connect a signed-out CLI in the app; false shows the terminal command instead. */
   connect?: boolean;
+  /** Start the sign-in of a signed-out CLI as soon as its tab shows. */
+  autoConnect?: boolean;
 }) {
   const locale = getActiveIntlLocale();
   const reduce = useReducedMotion();
@@ -539,9 +543,12 @@ export function LocalCliUsageView({
     connect,
     onSignOut,
   );
+  // With no usage to switch between, the card is only the terminal: its menu picks the CLI.
+  const bare =
+    terminal && !access.pending && CLI_ORDER.every((each) => showsConnect(setups[each], report?.clis.find((item) => item.cli === each)));
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center gap-1">
+      {!bare && <div className="flex items-center gap-1">
         <Segmented
           value={cli}
           onChange={setCli}
@@ -565,7 +572,7 @@ export function LocalCliUsageView({
           <AccountInfo cli={entry.cli} account={entry.quota.account ?? null} />
         )}
         {access.button && !terminal && <div className="ms-auto">{access.button}</div>}
-      </div>
+      </div>}
       <ComposerLoader active={!report && loading} radius={8}>
         <motion.div
           layout={reduce ? false : "size"}
@@ -579,11 +586,12 @@ export function LocalCliUsageView({
           )}
           {/* Each body fades in on its own; an exit animation would hold the next body back. */}
           {terminal ? (
-            <div key={`terminal-${cli}`} className="flex flex-col gap-3 animate-in fade-in duration-150 motion-reduce:animate-none">
+            <div key={bare ? "terminal" : `terminal-${cli}`} className="flex flex-col gap-3 animate-in fade-in duration-150 motion-reduce:animate-none">
               {access.notes}
               <CliTerminal
-                clis={[cli]}
+                clis={bare ? CLI_ORDER : [cli]}
                 locked={access.pending}
+                autoConnect={autoConnect}
                 reading={setups[cli].step === "done" && entry?.quota.status !== "ok"}
               />
             </div>
@@ -660,6 +668,7 @@ export function LocalCliUsagePanel() {
   const onSignOut = async (cli: CliProvider) => {
     // Show the sign-out on the click: the CLI's logout command can take seconds. When the logout
     // fails, the overlay goes and the panel shows the last read, which has the CLI signed in.
+    holdAutoConnect(cli);
     setFailedLogout(cli, false);
     setRunningLogout(cli, true);
     setSignIn((current) => afterSignOut(current, cli));
@@ -673,7 +682,7 @@ export function LocalCliUsagePanel() {
   };
   return (
     <div className="flex flex-col gap-4" data-setup="cli-subscriptions">
-      <LocalCliUsageView
+      <LocalCliUsageView autoConnect
         report={report}
         loading={loading}
         failed={failed}

@@ -226,8 +226,22 @@ function setSetup(cli: CliProvider, change: Partial<CliSetup>) {
   setupListeners.forEach((listener) => listener());
 }
 
+/** CLIs that already had their one automatic sign-in, or that the user signed out of. */
+const autoConnectHolds = new Set<CliProvider>();
+
+/** Keep a CLI from signing in on its own, so a sign-out by the user stays a sign-out. */
+export function holdAutoConnect(cli: CliProvider) {
+  autoConnectHolds.add(cli);
+}
+
+export function autoConnectHeld(cli: CliProvider): boolean {
+  return autoConnectHolds.has(cli);
+}
+
+
 /** Empty the store. Each test starts with an empty store, because the store outlives one mounted view. */
 export function resetSetupsForTests() {
+  autoConnectHolds.clear();
   setups = { claude: IDLE, codex: IDLE, antigravity: IDLE };
   queue = [];
   running = false;

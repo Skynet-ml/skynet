@@ -283,6 +283,13 @@ void describe("CliTerminal menu", () => {
     });
   });
 
+  void it("starts the sign-in of a signed-out CLI at once when asked to", async () => {
+    await withSetup(<CliTerminal clis={["claude"]} autoConnect />, {}, async ({ container, poll }) => {
+      for (let turn = 0; turn < 5 && !container.querySelector("input"); turn += 1) await poll();
+      assert.ok(container.querySelector("input"), "the sign-in did not start on its own");
+    });
+  });
+
   void it("installs and signs in the picked CLIs one after the other, with each one's output", async () => {
     await withSetup(
       <CliTerminal />,
@@ -623,11 +630,12 @@ void describe("CliTerminal in the Usage panel", () => {
     );
   });
 
-  void it("connects a signed-out CLI from its tab", async () => {
-    await withSetup(<LocalCliUsagePanel />, {}, async ({ backend, container, click }) => {
+  void it("shows only a terminal, with no tabs, and starts the first sign-in at once when no CLI is connected", async () => {
+    await withSetup(<LocalCliUsagePanel />, {}, async ({ backend, container, poll }) => {
+      for (let turn = 0; turn < 5 && backend.calls.length === 0; turn += 1) await poll();
       assert.ok(terminal(container));
+      assert.equal(container.querySelector('[role="radiogroup"]'), null);
       assert.equal(progressbars(container), 0);
-      await click("localUsage.terminal.connect");
       assert.deepEqual(backend.calls, ["login claude"]);
     });
   });
