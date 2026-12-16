@@ -357,7 +357,7 @@ export function SlideToStart({ onStart, starting, disabledReason }: SlideToStart
             <PaperPlaneTilt className="size-[18px] rtl:-scale-x-100" weight="fill" />
           </span>
           {starting && (
-            <Spinner className="absolute size-4 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:delay-300 motion-safe:fill-mode-backwards" />
+            <span className="absolute motion-safe:animate-in motion-safe:fade-in-0 motion-safe:delay-300 motion-safe:fill-mode-backwards"><Spinner className="block size-4" /></span>
           )}
         </button>
       </TooltipButton>
