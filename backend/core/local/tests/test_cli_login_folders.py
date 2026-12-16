@@ -264,13 +264,17 @@ def test_state_runs_the_status_command_offline_on_the_master(tmp_path: Path, exi
     assert options["cwd"] == "/home/user"
 
 
-def test_antigravity_state_checks_the_token_file_without_a_vm(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["antigravity-oauth-token", "antigravity-oauth-token-unified"])
+def test_antigravity_state_checks_the_token_file_without_a_vm(tmp_path: Path, name: str) -> None:
     """agy's status command verifies the token online, so the host checks the token file instead."""
     settings = _settings(tmp_path)
     home = _install(settings, "antigravity")
     assert cli_login_folders.login_state("antigravity", settings) == {"status": "signed_out"}
-    token = home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+    token = home / ".gemini" / "antigravity-cli" / name
     token.parent.mkdir(parents=True)
+    # agy keeps an empty session file next to its token; it is not a login.
+    (token.parent / "antigravity-oauth-token-unified-session").touch()
+    assert cli_login_folders.login_state("antigravity", settings) == {"status": "signed_out"}
     token.write_text("{}")
     assert cli_login_folders.login_state("antigravity", settings) == {"status": "signed_in"}
     assert FakeEnvironment.instances == []

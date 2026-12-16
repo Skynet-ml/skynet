@@ -360,27 +360,6 @@ void describe("CliTerminal menu", () => {
     });
   });
 
-  void it("moves between the actions of a running sign-in with the arrows", async () => {
-    await withSetup(<CliTerminal />, {}, async ({ pick, container }) => {
-      await pick("claude");
-      const input = container.querySelector("input");
-      assert.ok(input, "no code box");
-      // Focus opens a tooltip, and its positioning must settle before the DOM globals go away.
-      const { act } = await import("react");
-      const press = (key: string) =>
-        act(async () => {
-          document.activeElement?.dispatchEvent(
-            new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
-          );
-        });
-      await act(async () => input.focus());
-      await press("ArrowDown");
-      assert.equal(document.activeElement?.getAttribute("aria-label"), "localUsage.setup.sendCode");
-      await press("ArrowUp");
-      assert.equal(document.activeElement, input);
-    });
-  });
-
   void it("starts the sign-in of a signed-out CLI at once when asked to", async () => {
     await withSetup(<CliTerminal clis={["claude"]} autoConnect />, {}, async ({ container, poll }) => {
       for (let turn = 0; turn < 5 && !container.querySelector("input"); turn += 1) await poll();
@@ -462,10 +441,14 @@ void describe("CliTerminal menu", () => {
   });
 
   void it("sends the code from the vendor's page to the running sign-in, then clears the box", async () => {
-    await withSetup(<CliTerminal />, {}, async ({ backend, pick, click, type, container }) => {
+    await withSetup(<CliTerminal />, {}, async ({ backend, pick, type, container }) => {
       await pick("claude");
       await type(" 123-abc ");
-      await click("localUsage.setup.sendCode");
+      assert.equal(container.querySelector("form button"), null, "Enter alone sends the code");
+      const { act } = await import("react");
+      await act(async () => {
+        container.querySelector("form")?.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+      });
       assert.deepEqual(backend.codes, ["123-abc"]);
       assert.match(container.innerHTML, /localUsage\.terminal\.finishing/);
       assert.doesNotMatch(container.innerHTML, /localUsage\.terminal\.browserWait/);
@@ -475,11 +458,15 @@ void describe("CliTerminal menu", () => {
   });
 
   void it("clears the code box also when the backend does not take the code", async () => {
-    await withSetup(<CliTerminal />, {}, async ({ backend, pick, click, type, container }) => {
+    await withSetup(<CliTerminal />, {}, async ({ backend, pick, type, container }) => {
       backend.codeWorks = false;
       await pick("claude");
       await type("456-def");
-      await click("localUsage.setup.sendCode");
+      assert.equal(container.querySelector("form button"), null, "Enter alone sends the code");
+      const { act } = await import("react");
+      await act(async () => {
+        container.querySelector("form")?.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+      });
       assert.equal(container.querySelector<HTMLInputElement>("input")?.value, "");
       assert.match(container.innerHTML, /localUsage\.setup\.codeFailed/);
     });

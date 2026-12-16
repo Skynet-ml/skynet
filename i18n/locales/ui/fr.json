@@ -3948,7 +3948,6 @@
   "localUsage.setup.retry": "Réessayer",
   "localUsage.setup.userCode": "Saisissez ce code sur la page de connexion :",
   "localUsage.setup.codePlaceholder": "Code de la page de connexion",
-  "localUsage.setup.sendCode": "Envoyer le code",
   "localUsage.setup.codeFailed": "Le code n'a pas été accepté. Réessayez.",
   "localUsage.setup.skip": "Ignorer",
   "localUsage.setup.installHint": "Installation de {cli} sur ce Mac. Cela peut prendre quelques minutes.",

@@ -3948,7 +3948,6 @@
   "localUsage.setup.retry": "फिर से कोशिश करें",
   "localUsage.setup.userCode": "साइन-इन पेज पर यह कोड डालें:",
   "localUsage.setup.codePlaceholder": "साइन-इन पेज का कोड",
-  "localUsage.setup.sendCode": "कोड भेजें",
   "localUsage.setup.codeFailed": "कोड स्वीकार नहीं हुआ। फिर से कोशिश करें।",
   "localUsage.setup.skip": "छोड़ें",
   "localUsage.setup.installHint": "इस Mac पर {cli} इंस्टॉल हो रहा है। इसमें कुछ मिनट लग सकते हैं।",

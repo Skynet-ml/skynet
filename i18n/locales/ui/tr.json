@@ -3948,7 +3948,6 @@
   "localUsage.setup.retry": "Tekrar dene",
   "localUsage.setup.userCode": "Bu kodu giriş sayfasına girin:",
   "localUsage.setup.codePlaceholder": "Giriş sayfasındaki kod",
-  "localUsage.setup.sendCode": "Kodu gönder",
   "localUsage.setup.codeFailed": "Kod kabul edilmedi. Tekrar deneyin.",
   "localUsage.setup.skip": "Atla",
   "localUsage.setup.installHint": "{cli} bu Mac'e kuruluyor. Bu birkaç dakika sürebilir.",

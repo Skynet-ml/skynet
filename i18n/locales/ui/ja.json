@@ -3948,7 +3948,6 @@
   "localUsage.setup.retry": "再試行",
   "localUsage.setup.userCode": "サインインページでこのコードを入力してください：",
   "localUsage.setup.codePlaceholder": "サインインページのコード",
-  "localUsage.setup.sendCode": "コードを送信",
   "localUsage.setup.codeFailed": "コードが受け付けられませんでした。もう一度お試しください。",
   "localUsage.setup.skip": "スキップ",
   "localUsage.setup.installHint": "この Mac に {cli} をインストールしています。数分かかることがあります。",

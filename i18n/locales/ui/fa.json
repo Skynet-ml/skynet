@@ -3948,7 +3948,6 @@
   "localUsage.setup.retry": "دوباره تلاش کنید",
   "localUsage.setup.userCode": "این کد را در صفحه ورود وارد کنید:",
   "localUsage.setup.codePlaceholder": "کد صفحه ورود",
-  "localUsage.setup.sendCode": "ارسال کد",
   "localUsage.setup.codeFailed": "کد پذیرفته نشد. دوباره تلاش کنید.",
   "localUsage.setup.skip": "رد کردن",
   "localUsage.setup.installHint": "در حال نصب {cli} روی این Mac. ممکن است چند دقیقه طول بکشد.",

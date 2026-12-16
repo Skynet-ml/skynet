@@ -3948,7 +3948,6 @@
   "localUsage.setup.retry": "Повторить",
   "localUsage.setup.userCode": "Введите этот код на странице входа:",
   "localUsage.setup.codePlaceholder": "Код со страницы входа",
-  "localUsage.setup.sendCode": "Отправить код",
   "localUsage.setup.codeFailed": "Код не принят. Попробуйте ещё раз.",
   "localUsage.setup.skip": "Пропустить",
   "localUsage.setup.installHint": "Устанавливаем {cli} на этот Mac. Это может занять несколько минут.",

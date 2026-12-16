@@ -4109,7 +4109,6 @@
   "localUsage.setup.retry": "ניסיון נוסף",
   "localUsage.setup.userCode": "הזינו את הקוד הזה בדף ההתחברות:",
   "localUsage.setup.codePlaceholder": "הקוד מדף ההתחברות",
-  "localUsage.setup.sendCode": "שליחת הקוד",
   "localUsage.setup.codeFailed": "הקוד לא התקבל. נסו שוב.",
   "localUsage.setup.skip": "דילוג",
   "localUsage.setup.installHint": "מחבר את {cli} ל-Skynet. בפעם הראשונה זה לוקח כמה דקות. ה-{cli} שלך נשאר כמו שהוא.",

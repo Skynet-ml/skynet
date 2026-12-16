@@ -3948,7 +3948,6 @@
   "localUsage.setup.retry": "Erneut versuchen",
   "localUsage.setup.userCode": "Gib diesen Code auf der Anmeldeseite ein:",
   "localUsage.setup.codePlaceholder": "Code von der Anmeldeseite",
-  "localUsage.setup.sendCode": "Code senden",
   "localUsage.setup.codeFailed": "Der Code wurde nicht angenommen. Versuche es erneut.",
   "localUsage.setup.skip": "Überspringen",
   "localUsage.setup.installHint": "{cli} wird auf diesem Mac installiert. Das kann ein paar Minuten dauern.",

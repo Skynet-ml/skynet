@@ -3948,7 +3948,6 @@
   "localUsage.setup.retry": "再試一次",
   "localUsage.setup.userCode": "喺登入頁面輸入呢個代碼：",
   "localUsage.setup.codePlaceholder": "登入頁面上面嘅代碼",
-  "localUsage.setup.sendCode": "傳送代碼",
   "localUsage.setup.codeFailed": "代碼唔成功。再試一次。",
   "localUsage.setup.skip": "略過",
   "localUsage.setup.installHint": "而家喺呢部 Mac 安裝緊 {cli}。可能要幾分鐘。",

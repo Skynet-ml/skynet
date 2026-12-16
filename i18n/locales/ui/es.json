@@ -3948,7 +3948,6 @@
   "localUsage.setup.retry": "Reintentar",
   "localUsage.setup.userCode": "Introduce este código en la página de inicio de sesión:",
   "localUsage.setup.codePlaceholder": "Código de la página de inicio de sesión",
-  "localUsage.setup.sendCode": "Enviar código",
   "localUsage.setup.codeFailed": "No se aceptó el código. Inténtalo de nuevo.",
   "localUsage.setup.skip": "Omitir",
   "localUsage.setup.installHint": "Instalando {cli} en este Mac. Puede tardar unos minutos.",

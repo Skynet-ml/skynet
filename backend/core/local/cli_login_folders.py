@@ -183,7 +183,11 @@ VENDORS: dict[CliProvider, _Vendor] = {
 
 # Where agy saves its login. Its own status command verifies the token with
 # Google, so it always fails in the offline status VM; the host checks the file.
-_AGY_TOKEN_FILE = ".gemini/antigravity-cli/antigravity-oauth-token"
+# Newer agy releases write the ``-unified`` file; older ones wrote the first name.
+_AGY_TOKEN_FILES = (
+    ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+    ".gemini/antigravity-cli/antigravity-oauth-token",
+)
 
 # The provider class; tests swap it for a fake with the same async interface.
 environment_factory: Callable[..., Any] = AppleContainerEnvironment
@@ -615,10 +619,11 @@ async def _signed_in(cli: CliProvider, settings: Settings) -> bool:
     if cli == "claude":
         return _claude_token_time(master_dir(cli, settings)) is not None
     if cli == "antigravity":
-        try:
-            return bool(_read_in(master_dir(cli, settings), _AGY_TOKEN_FILE).strip())
-        except (OSError, ValueError):
-            return False
+        for relative in _AGY_TOKEN_FILES:
+            with contextlib.suppress(OSError, ValueError):
+                if _read_in(master_dir(cli, settings), relative).strip():
+                    return True
+        return False
     command = f"{VENDORS[cli].status} >/dev/null 2>&1"
     return await _run_once(cli, settings, master_dir(cli, settings), (), command, _STATUS_SECONDS)
 

@@ -10,7 +10,7 @@ import { cn } from "@/shared/lib/utils";
 import { CliLogo } from "@/shared/ui/cli-logo";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { AccountInfo } from "./AccountInfo";
-import { ArrowClockwise, ArrowRight, CaretRight, Check, SignIn, Warning } from "@/shared/ui/icons";
+import { ArrowClockwise, CaretRight, Check, SignIn, Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Spinner } from "@/shared/ui/spinner";
 import {
@@ -182,7 +182,7 @@ function CodePrompt({
           event.preventDefault();
           const input = codeRef.current;
           const code = input?.value.trim();
-          if (!input || !code) return;
+          if (!input || !code || sent === "sending") return;
           // The code is one use; the page does not keep it after it goes.
           input.value = "";
           void send(code);
@@ -203,17 +203,6 @@ function CodePrompt({
             placeholder="_"
           />
         </label>
-        <Button
-          type="submit"
-          size="icon-xs"
-          variant="ghost"
-          className={ACTION_CLASS}
-          data-terminal-action
-          aria-label={msg("localUsage.setup.sendCode")}
-          disabled={sent === "sending"}
-        >
-          <ArrowRight className="size-3.5" aria-hidden="true" />
-        </Button>
       </form>
       {sent === "sending" && <Line tone="run">{msg("localUsage.terminal.sendingCode")}</Line>}
       {sent === "failed" && <Line tone="err">{msg("localUsage.setup.codeFailed")}</Line>}

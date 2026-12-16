@@ -3948,7 +3948,6 @@
   "localUsage.setup.retry": "حاول مرة أخرى",
   "localUsage.setup.userCode": "أدخل هذا الرمز في صفحة تسجيل الدخول:",
   "localUsage.setup.codePlaceholder": "الرمز من صفحة تسجيل الدخول",
-  "localUsage.setup.sendCode": "إرسال الرمز",
   "localUsage.setup.codeFailed": "لم يُقبل الرمز. حاول مرة أخرى.",
   "localUsage.setup.skip": "تخطٍّ",
   "localUsage.setup.installHint": "جارٍ تثبيت {cli} على جهاز Mac هذا. قد يستغرق ذلك بضع دقائق.",

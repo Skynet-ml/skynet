@@ -4109,7 +4109,6 @@
   "localUsage.setup.retry": "Try again",
   "localUsage.setup.userCode": "Enter this code on the sign-in page:",
   "localUsage.setup.codePlaceholder": "Code from the sign-in page",
-  "localUsage.setup.sendCode": "Send code",
   "localUsage.setup.codeFailed": "The code did not go through. Try again.",
   "localUsage.setup.skip": "Skip",
   "localUsage.setup.installHint": "Connecting {cli} to Skynet. The first time takes a few minutes. Your own {cli} stays as it is.",
