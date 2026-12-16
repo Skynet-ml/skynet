@@ -287,7 +287,7 @@ function timelinePanel(timeline: Timeline, failure: Failure | null): HTMLElement
     const estimate = step.estimateMs;
     if (phase === "done") {
       time.textContent = stepTime(step.durationMs as number);
-      fill.style.inlineSize = "100%";
+      fill.style.setProperty("--p", "1");
     }
     if (phase === "pending" && estimate !== undefined) time.textContent = `~${stepTime(estimate)}`;
     if (phase === "fail") row.setAttribute("aria-current", "step");
@@ -300,7 +300,7 @@ function timelinePanel(timeline: Timeline, failure: Failure | null): HTMLElement
     // estimate the bar turns to a broken line (onboarding.css).
     if (estimate !== undefined && runningView(0, estimate, seconds).fill) {
       updates.push((now) => {
-        fill.style.inlineSize = `${Math.min(100, Math.max(0, ((now - startedAt) / estimate) * 100))}%`;
+        fill.style.setProperty("--p", String(Math.min(1, Math.max(0, (now - startedAt) / estimate))));
       });
     }
     updates.push((now) => {
@@ -321,7 +321,11 @@ function timelinePanel(timeline: Timeline, failure: Failure | null): HTMLElement
   const list = el("ol", { className: "tl-steps" }, rows);
   card.append(list);
   if (failure) {
-    if (retried) card.classList.add("tl-refailed");
+    if (retried) {
+      card.classList.add("tl-refailed");
+      // The class clips the error while its row opens; afterwards the buttons' tooltips must show.
+      setTimeout(() => card.classList.remove("tl-refailed"), 500);
+    }
     const detail = el("li", { className: "tl-error" }, [failure.detail]);
     const failed = timeline.steps.findIndex((step) => step.name === failure.step);
     if (failed < 0) list.append(detail);
