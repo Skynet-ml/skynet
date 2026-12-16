@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from core.i18n_en import ENGLISH_MESSAGES
+from core.i18n_keys import I18nKey
+
 HEBREW_CHARS = {chr(c) for c in range(0x0590, 0x05FF + 1)}
 
 # Modules allowed to contain raw Hebrew. ``i18n.py`` is the catalog itself.
@@ -39,3 +42,10 @@ def test_backend_hebrew_copy_is_centralized_in_i18n_catalog() -> None:
             offenders.append(str(relative))
 
     assert offenders == []
+
+
+def test_every_connector_key_has_an_english_detail() -> None:
+    """API clients get a sentence in ``detail``, so no connector key may lack English copy."""
+    missing = [k.value for k in I18nKey if k.value.startswith("connectors.") and k.value not in ENGLISH_MESSAGES]
+
+    assert missing == []
