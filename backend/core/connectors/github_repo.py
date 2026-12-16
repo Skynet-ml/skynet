@@ -632,7 +632,8 @@ def _update_owner_submodules(
         provider: The repository host.
 
     Raises:
-        RepoSubmoduleError: When a submodule outside the owner's repositories cannot be read without a credential.
+        RepoSubmoduleError: When a submodule outside the owner's repositories cannot be read without a
+            credential, or when two submodules share one path.
     """
     if not (root / ".gitmodules").is_file():
         return
@@ -642,8 +643,16 @@ def _update_owner_submodules(
         for line in _git(["ls-files", "--stage", "-z"], root, environment).split("\0")
         if line.startswith("160000 ")
     }
+    entries = _gitmodules(root, environment)
+    paths = [entry.get("path", name).strip("/") for name, entry in entries.items()]
+    # git maps a path to one of the names that share it, maybe not the one checked here.
+    shared = next((path for path in paths if paths.count(path) > 1), None)
+    if shared is not None:
+        raise RepoSubmoduleError(
+            f"The submodule path '{shared}' appears more than once in .gitmodules. Give each submodule its own path."
+        )
     resolved: dict[str, str | None] = {}
-    for name, entry in _gitmodules(root, environment).items():
+    for name, entry in entries.items():
         path, url = entry.get("path", name).strip("/"), entry.get("url", "")
         if path not in gitlinks:
             continue
@@ -653,13 +662,23 @@ def _update_owner_submodules(
             # Only GitHub's lookup is wired here; on the other hosts the no-redirect rule alone keeps the owner.
             current = _owner_repository(token, submodule, owner) if provider == "github" else submodule
         signed_in = current is not None
-        _git(["submodule", "init", "--", path], root, environment)
+        # A path like ``l*`` is a pathspec that also matches other submodules unless read literally.
+        _git(["--literal-pathspecs", "submodule", "init", "--", path], root, environment)
         if current or submodule:
             _git(["config", f"submodule.{name}.url", f"{origin}/{current or submodule}.git"], root, environment)
         try:
             no_redirect = ["-c", "http.followRedirects=false"] if signed_in else []
             _git(
-                ["-c", f"protocol.file.allow={file_protocol}", *no_redirect, "submodule", "update", "--", path],
+                [
+                    "-c",
+                    f"protocol.file.allow={file_protocol}",
+                    *no_redirect,
+                    "--literal-pathspecs",
+                    "submodule",
+                    "update",
+                    "--",
+                    path,
+                ],
                 root,
                 environment if signed_in else anonymous,
             )

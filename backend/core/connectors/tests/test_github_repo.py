@@ -523,21 +523,29 @@ def _serve_git(
     Returns:
         The running server; the caller shuts it down.
     """
+    # A dead proxy stops any request that misses the local server from reaching a real host.
+    for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    _RecordAuth.seen = []
+    _RecordAuth.moved = moved
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _RecordAuth)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    local = f"http://127.0.0.1:{server.server_address[1]}"
+    real, user = github_repo.GIT_HOSTS[provider]
+    monkeypatch.setitem(github_repo.GIT_HOSTS, provider, (local, user))
     home = tmp_path / "home"
     home.mkdir()
+    # The user's git config also sends every URL that Skynet leaves unchanged to the local server.
     (home / ".gitconfig").write_text(
         '[credential]\n\thelper = "!f() { echo username=u; echo password=helper-secret; }; f"\n'
+        f'[url "{local}/"]\n\tinsteadOf = {real}/\n'
     )
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
-    _RecordAuth.seen = []
-    _RecordAuth.moved = moved
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _RecordAuth)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    user = github_repo.GIT_HOSTS[provider][1]
-    monkeypatch.setitem(github_repo.GIT_HOSTS, provider, (f"http://127.0.0.1:{server.server_address[1]}", user))
     return server
 
 
@@ -610,6 +618,75 @@ def test_fetch_signs_in_only_to_the_run_owners_submodules(
         assert "without your sign-in" in str(raised.value)
     else:
         assert asked == [f"{github.API_URL}/repos/{written.split('/')[0]}/lib"]
+
+
+def _app_with_submodules(root: Path, gitmodules: str, gitlinks: list[str], library_commit: str) -> str:
+    """Create an app with a hand-written ``.gitmodules`` and a gitlink at each path.
+
+    Args:
+        root: Folder to create.
+        gitmodules: The ``.gitmodules`` text, written as is.
+        gitlinks: Paths to add as gitlinks.
+        library_commit: The commit every gitlink pins.
+
+    Returns:
+        The app's head commit.
+    """
+    app, _ = _repository(root, {"main.py": "x = 1\n", ".gitmodules": gitmodules})
+    for path in gitlinks:
+        _git(app, "update-index", "--add", "--cacheinfo", f"160000,{library_commit},{path}")
+    _git(app, "commit", "--quiet", "-m", "submodules")
+    return _git(app, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("provider", ["github", "gitlab", "bitbucket"])
+@pytest.mark.parametrize(
+    ("gitmodules", "gitlinks"),
+    [
+        (
+            '[submodule "a"]\n\tpath = lib\n\turl = {origin}/acme/lib.git\n'
+            '[submodule "b"]\n\tpath = lib\n\turl = {origin}/victim/private.git\n',
+            ["lib"],
+        ),
+        (
+            '[submodule "a"]\n\tpath = l*\n\turl = {origin}/acme/lib.git\n'
+            '[submodule "b"]\n\tpath = lzevil\n\turl = {origin}/victim/private.git\n',
+            ["l*", "lzevil"],
+        ),
+    ],
+    ids=["same-path", "pathspec"],
+)
+def test_fetch_never_signs_in_to_another_owners_submodule_through_a_checked_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, gitmodules: str, gitlinks: list[str]
+) -> None:
+    """A checked entry of the run owner cannot carry the token to another owner's submodule (SKY-1252).
+
+    Two names can share one path, and git picks one of them. A path like ``l*`` is a
+    pathspec that also matches ``lzevil`` unless git reads it literally.
+
+    Args:
+        tmp_path: Scratch folder.
+        monkeypatch: Points the host at a local server and fakes the GitHub API.
+        provider: The repository host.
+        gitmodules: The ``.gitmodules`` text, with ``{origin}`` for the host.
+        gitlinks: The gitlink paths.
+    """
+    origin = github_repo.GIT_HOSTS[provider][0]
+    server = _serve_git(tmp_path, monkeypatch, provider, {})
+    monkeypatch.setattr(github_repo, "get_json", lambda _url, **_kwargs: {"full_name": "acme/lib"})
+    _, library_commit = _repository(tmp_path / "library", {"lib.py": "LIB = 1\n"})
+    pinned = _app_with_submodules(tmp_path / "app", gitmodules.format(origin=origin), gitlinks, library_commit)
+
+    try:
+        with pytest.raises(RepoFetchError):
+            fetch_snapshot(
+                "acme/app", pinned, "tok", tmp_path / "work", remote=f"file://{tmp_path}/app", provider=provider
+            )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert not any(sent and not path.startswith("/acme/lib.git/") for path, sent in _RecordAuth.seen)
 
 
 @pytest.mark.parametrize(
