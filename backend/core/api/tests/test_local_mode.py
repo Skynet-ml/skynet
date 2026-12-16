@@ -133,6 +133,14 @@ def test_local_skills_lists_the_chat_folder_skills(
     folders: list[str | None] = []
 
     def fake_discover(folder: str | None) -> list[SimpleNamespace]:
+        """Record the folder and return one fixed skill.
+
+        Args:
+            folder: The folder the router asks about.
+
+        Returns:
+            One ``review`` skill.
+        """
         folders.append(folder)
         return [SimpleNamespace(name="review", description="Review the diff.")]
 
