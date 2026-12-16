@@ -1074,3 +1074,33 @@ def test_a_missing_repository_has_no_install_link_without_the_app(monkeypatch: p
         resolve_commit("gho_token", "acme/app", "main")
 
     assert str(raised.value) == "GitHub could not find acme/app at 'main'."
+
+
+def test_patched_zip_with_the_macs_git_environment_uses_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A zip with the Mac's own git method runs every git call with that environment and no token header."""
+    app, pinned = _repository(tmp_path / "app", {"src/app.py": "x = 1\n"})
+    git = github_repo._git
+    environments: list[dict[str, str]] = []
+
+    def recording_git(arguments: list[str], cwd: Path, environment: dict[str, str]) -> str:
+        """Record the environment, then run git.
+
+        Args:
+            arguments: The git arguments.
+            cwd: The working folder.
+            environment: The git environment.
+
+        Returns:
+            The git output.
+        """
+        environments.append(environment)
+        return git(arguments, cwd, environment)
+
+    monkeypatch.setattr(github_repo, "_git", recording_git)
+    mac_env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "skynet.method", "GIT_CONFIG_VALUE_0": "gh"}
+
+    archive = patched_repo_zip("acme/app", pinned, "", None, tmp_path / "work", remote=f"file://{app}", git_env=mac_env)
+
+    assert archive.exists()
+    assert environments
+    assert all(environment.items() >= mac_env.items() for environment in environments)

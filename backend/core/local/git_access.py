@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Literal, get_args
 
 from ..connectors.github import BRANCH_LIMIT, REPO_LIMIT, REPO_NAME, _matches, _repo_summary
+from ..connectors.github_publish import HardeningSummary, PublishedChange, hardening_line
 from ..connectors.github_repo import RepoFetchError
 
 GitMethod = Literal["gh", "credential_helper", "ssh"]
@@ -303,6 +304,36 @@ def lfs_url(method: GitMethod, repository: str) -> str:
     return f"{GITHUB_HTTPS}/{repository}.git/info/lfs"
 
 
+def host_remote_and_env(method: GitMethod, repository: str) -> tuple[str, dict[str, str]]:
+    """Return the remote and git environment for a push or a checkout on the Mac host (SKY-1259).
+
+    The checked-out tree comes from a candidate, so the user's global hooks and
+    the tree's ``.lfsconfig`` must not run or pick a host. An explicit push URL
+    also stops the user's ``pushInsteadOf`` rules, which git applies only
+    without one.
+
+    Args:
+        method: The picked method.
+        repository: ``owner/name`` on github.com.
+
+    Returns:
+        ``(remote, environment)`` as :func:`remote_and_env` gives them, with the
+        hooks off and the LFS endpoints and the ``origin`` push URL pinned.
+
+    Raises:
+        RepoFetchError: As :func:`remote_and_env`.
+    """
+    remote, environment = remote_and_env(method, repository)
+    lfs = lfs_url(method, repository)
+    extra = [("core.hooksPath", os.devnull), ("lfs.url", lfs), ("lfs.pushurl", lfs), ("remote.origin.pushurl", remote)]
+    count = int(environment["GIT_CONFIG_COUNT"])
+    for index, (key, value) in enumerate(extra, start=count):
+        environment[f"GIT_CONFIG_KEY_{index}"] = key
+        environment[f"GIT_CONFIG_VALUE_{index}"] = value
+    environment["GIT_CONFIG_COUNT"] = str(count + len(extra))
+    return remote, environment
+
+
 def access_error(error: RepoFetchError, method: GitMethod) -> RepoFetchError:
     """Add the method and the sign-in advice to a git failure.
 
@@ -469,3 +500,72 @@ def list_repositories(method: GitMethod, search: str) -> list[dict[str, Any]]:
         # ls-remote cannot tell whether the repository is private, so the picker shows that as unknown.
         repos.insert(0, {**_repo_summary({"full_name": needle, "default_branch": default}), "private": None})
     return repos
+
+
+def open_pull_request(
+    repository: str,
+    *,
+    head: str,
+    base_branch: str | None,
+    title: str,
+    body: str,
+    hardening: HardeningSummary | None = None,
+) -> PublishedChange:
+    """Open a draft pull request with the Mac's ``gh`` login, or a regular one where drafts are refused (SKY-1259).
+
+    The same rules as the hosted :func:`~..connectors.github_publish.open_pull_request`:
+    an open pull request for ``head`` (into ``base_branch`` when it is set) is
+    returned, and none is opened; a fork's pull request from a branch with the
+    same name does not count. ``gh`` reads its own login, so no token
+    passes through Skynet.
+
+    Args:
+        repository: ``owner/name`` on github.com.
+        head: The pushed branch.
+        base_branch: Branch to merge into; ``None`` lets GitHub pick the default branch.
+        title: Pull request title.
+        body: Pull request description.
+        hardening: The run's finished hardening job; ``None`` keeps the body as given.
+
+    Returns:
+        The opened or found pull request.
+
+    Raises:
+        RepoFetchError: When ``gh`` is missing, signed out, or GitHub refuses the request.
+    """
+    gh = _require_gh()
+    target = ["--repo", f"github.com/{repository}", "--head", head, *(["--base", base_branch] if base_branch else [])]
+    fields = "url,number,isDraft,isCrossRepository,headRepositoryOwner"
+    listed = _lookup([gh, "pr", "list", *target, "--state", "open", "--json", fields], "gh")
+    try:
+        found_ones = json.loads(listed)
+    except ValueError as error:
+        raise access_error(RepoFetchError("gh pr list returned no pull request list."), "gh") from error
+    # ``--head`` matches the branch name only, so a fork's pull request from a same-named branch is listed too.
+    owner = repository.split("/", 1)[0].lower()
+    open_ones = [
+        found
+        for found in found_ones
+        if not found.get("isCrossRepository", True)
+        and str((found.get("headRepositoryOwner") or {}).get("login", "")).lower() == owner
+    ]
+    if open_ones:
+        found = open_ones[0]
+        return PublishedChange(branch=head, url=found["url"], number=int(found["number"]), draft=bool(found["isDraft"]))
+    if hardening is not None:
+        body = f"{body}\n\n{hardening_line(hardening)}" if body else hardening_line(hardening)
+    create = [gh, "pr", "create", *target, "--title", title, "--body", body]
+    draft = True
+    try:
+        created = _lookup([*create, "--draft"], "gh")
+    except RepoFetchError as error:
+        # Private repositories on free plans refuse drafts.
+        if "draft" not in str(error).lower():
+            raise
+        draft = False
+        created = _lookup(create, "gh")
+    url = created.strip().splitlines()[-1].strip() if created.strip() else ""
+    number = url.rstrip("/").rsplit("/", 1)[-1]
+    if not number.isdigit():
+        raise access_error(RepoFetchError("gh pr create did not report the pull request."), "gh")
+    return PublishedChange(branch=head, url=url, number=int(number), draft=draft)
