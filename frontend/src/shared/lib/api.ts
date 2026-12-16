@@ -3750,6 +3750,72 @@ export function deleteMcpConnection(id: string) {
   return request<void>(`/mcp/connections/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
+/** One MCP server that the Mac app runs itself (``GET /local/mcp/servers``); never a secret. */
+export interface LocalMcpServer {
+  name: string;
+  type: "stdio" | "http";
+  command: string | null;
+  args: string[];
+  /** Environment variable names only; the values stay in the Mac's environment. */
+  env: string[];
+  url: string | null;
+  enabled: boolean;
+  tool_approvals: Record<string, McpToolApproval>;
+  /** ``connected``, ``needs_auth``, ``failed``, ``disabled``, or null before the first probe. */
+  status: string | null;
+  /** An i18n error key, or null. */
+  error: string | null;
+  tools: string[] | null;
+  /** Set while a browser sign-in runs; the backend opens it in the system browser. */
+  authorization_url: string | null;
+}
+
+/** The fields of a new local server: a stdio command, or a URL. */
+export type LocalMcpServerInput =
+  | { name: string; type: "stdio"; command: string; args: string[]; env: string[] }
+  | { name: string; type: "http"; url: string };
+
+const localMcpPath = (name: string) => `/local/mcp/servers/${encodeURIComponent(name)}`;
+
+/** List the Mac's local MCP servers; the backend probes each one with no known state. */
+export function listLocalMcpServers() {
+  return request<{ servers: LocalMcpServer[] }>("/local/mcp/servers");
+}
+
+/** Add one local MCP server. */
+export function addLocalMcpServer(body: LocalMcpServerInput) {
+  return request<LocalMcpServer>("/local/mcp/servers", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+/** Replace some fields of one local server; ``tool_approvals`` replaces the whole map. */
+export function updateLocalMcpServer(
+  name: string,
+  patch: { enabled?: boolean; tool_approvals?: Record<string, McpToolApproval> },
+) {
+  return request<LocalMcpServer>(localMcpPath(name), {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+/** Remove one local server and its stored secrets. */
+export function deleteLocalMcpServer(name: string) {
+  return request<void>(localMcpPath(name), { method: "DELETE" });
+}
+
+/** Reconnect one local server; the backend opens the browser sign-in when it needs one. */
+export function connectLocalMcpServer(name: string) {
+  return request<LocalMcpServer>(`${localMcpPath(name)}/connect`, { method: "POST" });
+}
+
+/** Sign out of one local server: the backend deletes its stored tokens. */
+export function logoutLocalMcpServer(name: string) {
+  return request<LocalMcpServer>(`${localMcpPath(name)}/logout`, { method: "POST" });
+}
+
 export function getQueueStatus() {
   return cachedGet<QueueStatusResponse>("/queue", QUEUE_CACHE_MS);
 }

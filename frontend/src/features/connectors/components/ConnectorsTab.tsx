@@ -46,6 +46,7 @@ import {
   type ProviderCategory,
   type ProviderMeta,
 } from "./providers";
+import { LocalMcpServers } from "./LocalMcpServers";
 import { McpConnectionsList } from "./McpConnectionsList";
 import { LocalGitAccess } from "./LocalGitAccess";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
@@ -624,6 +625,7 @@ export function ConnectorsTab() {
       <p className="text-xs text-muted-foreground">{msg("connectors.subtitle")}</p>
 
       <McpConnectionsList />
+      <LocalMcpServers />
 
       <LocalGitAccess />
 
