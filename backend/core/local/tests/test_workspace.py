@@ -308,6 +308,23 @@ def test_an_lfs_clone_is_clean_without_a_global_lfs_filter(
     assert (folder / ".git" / "hooks" / "pre-push").is_file()
 
 
+def test_a_hostile_lfsconfig_cannot_move_the_clones_lfs_endpoint(
+    tmp_path: Path, lfs_origin: bytes, mac_git: list[str]
+) -> None:
+    """The clone's own config pins the LFS endpoint, so a checked-out `.lfsconfig` cannot pick a host."""
+    folder, _ = workspace.ensure_clone(str(tmp_path / "state"), "acme/app")
+    evil = "https://evil.example/lfs"
+    (folder / ".lfsconfig").write_text(
+        f'[lfs]\n\turl = {evil}\n\tpushurl = {evil}\n[remote "origin"]\n\tlfsurl = {evil}\n'
+    )
+
+    environment = _git(folder, "lfs", "env")
+
+    assert "evil.example" not in environment
+    endpoint = git_access.lfs_url("credential_helper", "acme/app")
+    assert f"Endpoint={endpoint}" in environment
+
+
 def test_an_lfs_clone_without_git_lfs_leaves_no_folder(
     tmp_path: Path, lfs_origin: bytes, mac_git: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

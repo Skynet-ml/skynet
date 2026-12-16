@@ -154,6 +154,10 @@ def _lfs_pull(target: Path, environment: dict[str, str], method: git_access.GitM
     # The user's own pushes from the clone need the standard LFS pre-push hook to upload LFS files.
     install = {key: value for key, value in pull.items() if not key.startswith("GIT_CONFIG_")}
     _git(["-C", str(target), "lfs", "install", "--local"], install, method)
+    # The installed filter also runs on the user's later checkouts, which read the checked-out
+    # `.lfsconfig`. Git config wins over it, so this pin keeps every LFS transfer on the run's endpoint.
+    for key in ("lfs.url", "lfs.pushurl"):
+        _git(["-C", str(target), "config", "--local", key, lfs_url], install, method)
     _git(["-C", str(target), "-c", f"lfs.url={lfs_url}", "lfs", "pull"], pull, method)
 
 
