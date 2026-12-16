@@ -10,6 +10,8 @@ from typing import Any
 
 from .. import keychain
 
+LINE_LIMIT = 4096
+
 
 class FakeSecurity:
     """Stand in for ``/usr/bin/security`` with an in-memory Keychain."""
@@ -39,6 +41,9 @@ class FakeSecurity:
         if self.broken:
             return subprocess.CompletedProcess(argv, 51, "", "security: SecKeychain error")
         if argv[1] == "-i":
+            # ``security -i`` reads each command into a fixed buffer of about 4 KB.
+            if any(len(line) >= LINE_LIMIT for line in stdin.splitlines()):
+                return subprocess.CompletedProcess(argv, 1, "", "security: command line too long")
             words = stdin.split()
             service = stdin.split('"')[1]
             account = words[words.index("-a") + 1]
@@ -131,3 +136,23 @@ def test_a_keychain_save_removes_an_older_file_copy(tmp_path: Path) -> None:
 
     assert store.load("MCP_OAUTH_D") == "new"
     assert json.loads((tmp_path / keychain.FALLBACK_FILE).read_text()) == {}
+
+
+def test_a_large_secret_stays_in_the_keychain_in_parts(tmp_path: Path) -> None:
+    """A secret too long for one ``security -i`` line goes to the Keychain in parts, not to the file."""
+    security = FakeSecurity()
+    store = keychain.SecretStore(tmp_path, runner=security)
+    value = json.dumps({"access_token": "a" * 6000, "refresh_token": "r" * 3000})
+
+    store.save("MCP_OAUTH_E", value)
+
+    assert store.load("MCP_OAUTH_E") == value
+    assert not (tmp_path / keychain.FALLBACK_FILE).exists()
+    assert all(len(line) < LINE_LIMIT for _argv, stdin in security.calls for line in (stdin or "").splitlines())
+    store.save("MCP_OAUTH_E", "short")
+    assert store.load("MCP_OAUTH_E") == "short"
+    assert [account for _service, account in security.items] == ["MCP_OAUTH_E"]
+    store.save("MCP_OAUTH_E", value)
+    store.delete("MCP_OAUTH_E")
+    assert security.items == {}
+    assert store.load("MCP_OAUTH_E") is None

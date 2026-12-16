@@ -8,6 +8,9 @@ own local secrets.
 
 The secret never goes on a command line, where other processes could read it:
 ``security -i`` reads the add command from stdin, with the value in hex.
+That command reads each line into a buffer of about 4 KB, so a longer secret
+goes into several Keychain items: the account item names the part count, and
+the parts are ``<account>.<index>``.
 """
 
 from __future__ import annotations
@@ -28,6 +31,9 @@ SECURITY = "/usr/bin/security"
 FALLBACK_FILE = "mcp_credentials.json"
 _NOT_FOUND = 44
 _TIMEOUT_SECONDS = 10
+# 1,500 characters become 3,000 hex digits, well under the 4 KB line buffer of ``security -i``.
+_PART_SIZE = 1500
+_PARTS_PREFIX = "skynet-keychain-parts:"
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -90,6 +96,61 @@ class SecretStore:
         except (OSError, subprocess.SubprocessError):
             return None
 
+    def _find(self, account: str) -> str | None:
+        """Read one Keychain item.
+
+        Args:
+            account: The Keychain account name.
+
+        Returns:
+            The item's value, or ``None`` when the Keychain does not have it.
+        """
+        result = self._security(["find-generic-password", "-s", SERVICE, "-a", account, "-w"])
+        if result is not None and result.returncode == 0:
+            return result.stdout.removesuffix("\n")
+        return None
+
+    def _add(self, account: str, value: str) -> bool:
+        """Write one Keychain item, short enough for one ``security -i`` line.
+
+        Args:
+            account: The Keychain account name.
+            value: The value; ASCII, so ``security -w`` reads it back as text.
+
+        Returns:
+            Whether the Keychain took it.
+        """
+        command = f'add-generic-password -U -s "{SERVICE}" -a {account} -X {value.encode().hex()}\n'
+        result = self._security(["-i"], stdin=command)
+        return result is not None and result.returncode == 0
+
+    @staticmethod
+    def _part_count(head: str | None) -> int:
+        """Return how many parts an account item names.
+
+        Args:
+            head: The account item's value.
+
+        Returns:
+            The part count, or 0 for a value stored in one item.
+        """
+        if head is None or not head.startswith(_PARTS_PREFIX):
+            return 0
+        try:
+            return int(head.removeprefix(_PARTS_PREFIX))
+        except ValueError:
+            return 0
+
+    def _remove_keychain(self, account: str) -> None:
+        """Delete an account's Keychain item and its parts.
+
+        Args:
+            account: The Keychain account name.
+        """
+        for index in range(self._part_count(self._find(account))):
+            self._security(["delete-generic-password", "-s", SERVICE, "-a", f"{account}.{index}"])
+        self._security(["delete-generic-password", "-s", SERVICE, "-a", account])
+
     def load(self, account: str) -> str | None:
         """Read one secret.
 
@@ -99,9 +160,14 @@ class SecretStore:
         Returns:
             The secret, or ``None`` when neither the Keychain nor the file has it.
         """
-        result = self._security(["find-generic-password", "-s", SERVICE, "-a", account, "-w"])
-        if result is not None and result.returncode == 0:
-            return result.stdout.removesuffix("\n")
+        head = self._find(account)
+        count = self._part_count(head)
+        if count:
+            parts = [self._find(f"{account}.{index}") for index in range(count)]
+            if all(part is not None for part in parts):
+                return "".join(part for part in parts if part is not None)
+        elif head is not None:
+            return head
         return self._read_file().get(account)
 
     def save(self, account: str, value: str) -> None:
@@ -111,11 +177,24 @@ class SecretStore:
             account: The Keychain account name.
             value: The secret; ASCII, so ``security -w`` reads it back as text.
         """
-        command = f'add-generic-password -U -s "{SERVICE}" -a {account} -X {value.encode().hex()}\n'
-        result = self._security(["-i"], stdin=command)
-        if result is not None and result.returncode == 0:
+        old_count = self._part_count(self._find(account))
+        parts = [value[start : start + _PART_SIZE] for start in range(0, len(value), _PART_SIZE)]
+        if len(parts) <= 1:
+            stored = self._add(account, value)
+        else:
+            # The parts go first, so a reader never finds a count with missing parts.
+            stored = all(self._add(f"{account}.{index}", part) for index, part in enumerate(parts)) and self._add(
+                account, f"{_PARTS_PREFIX}{len(parts)}"
+            )
+        if stored:
+            for index in range(len(parts) if len(parts) > 1 else 0, old_count):
+                self._security(["delete-generic-password", "-s", SERVICE, "-a", f"{account}.{index}"])
             self._update_file(lambda data: data.pop(account, None))
             return
+        # An older Keychain copy would win over the file on the next load.
+        for index in range(max(len(parts), old_count)):
+            self._security(["delete-generic-password", "-s", SERVICE, "-a", f"{account}.{index}"])
+        self._security(["delete-generic-password", "-s", SERVICE, "-a", account])
         self._update_file(lambda data: data.__setitem__(account, value))
 
     def delete(self, account: str) -> None:
@@ -124,7 +203,7 @@ class SecretStore:
         Args:
             account: The Keychain account name.
         """
-        self._security(["delete-generic-password", "-s", SERVICE, "-a", account])
+        self._remove_keychain(account)
         self._update_file(lambda data: data.pop(account, None))
 
     def _read_file(self) -> dict[str, str]:
