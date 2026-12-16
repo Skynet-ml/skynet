@@ -149,7 +149,7 @@ def _require_oauth() -> str:
     return settings.hf_oauth_client_id
 
 
-def build_authorize_url(username: str, redirect_uri: str) -> str:
+def build_authorize_url(username: str, redirect_uri: str, *, client: str | None = None) -> str:
     """Start the PKCE authorization-code flow for ``username``.
 
     The PKCE verifier and the initiating user travel inside the encrypted
@@ -158,6 +158,8 @@ def build_authorize_url(username: str, redirect_uri: str) -> str:
     Args:
         username: The app user linking their account.
         redirect_uri: Callback URL registered on the OAuth app.
+        client: ``web`` or ``mac`` when an MCP connection sign-in starts the
+            flow (SKY-1240), so the callback ends it with a completion handle.
 
     Returns:
         The URL to send the browser to.
@@ -168,7 +170,10 @@ def build_authorize_url(username: str, redirect_uri: str) -> str:
     client_id = _require_oauth()
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
-    state_payload = json.dumps({"u": username, "v": verifier, "r": redirect_uri}).encode("utf-8")
+    payload = {"u": username, "v": verifier, "r": redirect_uri}
+    if client is not None:
+        payload["m"] = client
+    state_payload = json.dumps(payload).encode("utf-8")
     state = vault_cipher().encrypt(state_payload).decode("ascii")
     query = urlencode(
         {
@@ -191,7 +196,8 @@ def parse_state(state: str) -> dict[str, str]:
         state: The opaque state parameter.
 
     Returns:
-        The ``{"u": username, "v": verifier, "r": redirect_uri}`` payload.
+        The ``{"u": username, "v": verifier, "r": redirect_uri}`` payload,
+        plus ``"m"`` when an MCP connection sign-in started the flow.
 
     Raises:
         DomainError: 400 when the state is forged, tampered with or older than
@@ -202,7 +208,7 @@ def parse_state(state: str) -> dict[str, str]:
         payload = json.loads(raw)
     except (InvalidToken, ValueError, UnicodeEncodeError) as exc:
         raise DomainError("connectors.hf_oauth_state_invalid", status=400) from exc
-    if not all(isinstance(payload.get(k), str) for k in ("u", "v", "r")):
+    if not all(isinstance(payload.get(k), str) for k in ("u", "v", "r")) or not isinstance(payload.get("m", ""), str):
         raise DomainError("connectors.hf_oauth_state_invalid", status=400)
     return payload
 
