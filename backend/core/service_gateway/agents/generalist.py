@@ -4103,8 +4103,9 @@ _LOCAL_FOLDER_SCREENS = frozenset({"artifact", "metric", "check", "overview"})
 _LOCAL_REPO_HOSTS = (
     "* This is the Mac app. It does not link GitHub, GitLab or Bitbucket and has no Connect button for them. "
     "This overrides every rule above that says to connect or link a host: never tell the user to do that, and "
-    "never ask for a token. For a private GitHub repository, tell them to sign in with ``gh auth login`` on this "
-    "Mac; the run uses this Mac's git sign-in. A private GitLab or Bitbucket repository cannot run from the Mac "
+    "never ask for a token. The run reads a private GitHub repository with this Mac's git sign-in: tell them to run "
+    "``gh auth login``, or set up git credentials or an SSH key for github.com, and to check the method under "
+    "Settings, Connectors, Git on this Mac. A private GitLab or Bitbucket repository cannot run from the Mac "
     "app; offer a local folder or the web app."
 )
 # The GitHub read tools come only with a linked GitHub token, so this rule is its own and leaves with them.
