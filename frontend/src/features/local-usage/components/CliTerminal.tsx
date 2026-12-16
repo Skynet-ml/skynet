@@ -467,7 +467,9 @@ export function CliTerminal({
     const onKey = (event: globalThis.KeyboardEvent) => {
       const focused = document.activeElement;
       if (event.key !== "Escape") return;
-      if (focused !== document.body && !terminalRef.current?.contains(focused)) return;
+      // Anywhere in the dialog around the terminal counts, or Escape would close that dialog instead.
+      const scope = terminalRef.current?.closest('[role="dialog"]') ?? terminalRef.current;
+      if (focused !== document.body && !scope?.contains(focused)) return;
       event.preventDefault();
       event.stopPropagation();
       void cancelSetup(leavable);

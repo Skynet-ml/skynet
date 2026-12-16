@@ -557,7 +557,8 @@ export function LocalCliUsageView({
             <div key={bare ? "terminal" : `terminal-${cli}`} className="flex flex-col gap-3 animate-in fade-in duration-150 motion-reduce:animate-none">
               {access.notes}
               <CliTerminal
-                clis={bare ? CLI_ORDER : [cli]}
+                // A sign-in that the usage read refused connects again in place; else every CLI can be picked.
+                clis={bare || (!access.pending && setups[cli].step !== "done" && setups[cli].folder !== "signed_in") ? CLI_ORDER : [cli]}
                 locked={access.pending}
                 autoConnect={autoConnect}
                 reading={setups[cli].step === "done" && entry?.quota.status !== "ok"}
@@ -636,7 +637,8 @@ export function LocalCliUsagePanel() {
   const onSignOut = async (cli: CliProvider) => {
     // Show the sign-out on the click: the CLI's logout command can take seconds. When the logout
     // fails, the overlay goes and the panel shows the last read, which has the CLI signed in.
-    holdAutoConnect(cli);
+    // After a sign-out the user picks what to connect, so no other CLI may start on its own.
+    SETUP_CLIS.forEach(holdAutoConnect);
     setFailedLogout(cli, false);
     setRunningLogout(cli, true);
     setSignIn((current) => afterSignOut(current, cli));

@@ -173,6 +173,10 @@ async function withSetup(
       backend.codes.push((JSON.parse(String(init?.body)) as { code: string }).code);
       return json({ status: backend.codeWorks ? "sent" : "error" });
     }
+    if (action === "logout") {
+      backend.folders[id] = "signed_out";
+      return json({ status: "signed_out" });
+    }
     return json({});
   };
   mock.timers.enable({ apis: ["setTimeout"] });
@@ -317,6 +321,35 @@ void describe("CliTerminal menu", () => {
       await poll();
       assert.ok(backend.calls.includes("login codex"), "Codex can be picked after Escape");
     });
+  });
+
+  void it("Escape leaves the sign-in also when the focus is elsewhere in the dialog, and the dialog stays", async () => {
+    await withSetup(
+      <div role="dialog">
+        <button type="button" id="outside" />
+        <CliTerminal />
+      </div>,
+      {},
+      async ({ backend, container, pick, poll }) => {
+        await pick("claude");
+        const { act } = await import("react");
+        const outside = container.querySelector<HTMLElement>("#outside");
+        let reached = false;
+        const onDocument = () => {
+          reached = true;
+        };
+        document.addEventListener("keydown", onDocument, true);
+        await act(async () => {
+          outside?.focus();
+          outside?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        });
+        document.removeEventListener("keydown", onDocument, true);
+        assert.equal(reached, false, "the dialog must not see the Escape");
+        await poll();
+        assert.ok(container.querySelector("[role=listbox]"), "the menu did not come back");
+        assert.deepEqual(backend.calls, ["login claude", "logout claude"]);
+      },
+    );
   });
 
   void it("ignores the mouse on the menu", async () => {
@@ -692,6 +725,17 @@ void describe("CliTerminal in the Usage panel", () => {
         assert.equal(progressbars(container), 1, "Codex's usage shows once it is done");
       },
     );
+  });
+
+  void it("shows the menu after a sign-out, and starts no other CLI on its own", async () => {
+    await withSetup(<LocalCliUsagePanel />, { claude: "signed_in" }, async ({ backend, container, click, poll }) => {
+      assert.equal(progressbars(container), 1);
+      await click("localUsage.signOut");
+      for (let turn = 0; turn < 3; turn += 1) await poll();
+      assert.ok(container.querySelector("[role=listbox]"), "the menu does not show");
+      assert.ok(container.querySelector('#cli-terminal-claude[aria-disabled="false"]'), "Claude Code cannot be picked again");
+      assert.deepEqual(backend.calls, ["logout claude"], "no sign-in starts on its own");
+    });
   });
 
   for (const status of ["unknown", "unavailable"] as const) {

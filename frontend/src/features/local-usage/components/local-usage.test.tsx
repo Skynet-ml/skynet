@@ -117,7 +117,8 @@ void describe("LocalCliUsageView", () => {
         connect: true,
       });
       assert.match(html, /aria-label="localUsage\.terminal\.label"/);
-      assert.match(html, /data-cli="\w+"/);
+      // Every CLI can be picked there, not only the tab's own.
+      for (const id of ["claude", "codex", "antigravity"]) assert.match(html, new RegExp(`id="cli-terminal-${id}"`));
       assert.doesNotMatch(html, /localUsage\.reconnect/);
       assert.doesNotMatch(html, /localUsage\.unavailable/);
     }
@@ -176,7 +177,7 @@ void describe("LocalCliUsageView", () => {
     assert.match(signedOut, /localUsage\.reconnect/);
     // agy signs in through its ACP server, so it gets the same connect terminal as the other CLIs.
     const wired = render({ report: agy, defaultCli: "antigravity", connect: true });
-    assert.match(wired, /data-cli="antigravity"/);
+    assert.match(wired, /id="cli-terminal-antigravity"/);
     assert.doesNotMatch(wired, /localUsage\.reconnect/);
     const ok = render({
       report: {
@@ -573,7 +574,7 @@ void describe("Sign out", () => {
         await click("Codex");
         await click("localUsage.signOut");
         await show({ report: withQuota("codex", { status: "reconnect", windows: [] }), ...actions });
-        assert.match(container.innerHTML, /data-cli="codex"/);
+        assert.match(container.innerHTML, /id="cli-terminal-codex"/);
         assert.doesNotMatch(container.innerHTML, /localUsage\.revokeClaudeToken/);
       });
     } finally {
@@ -849,9 +850,8 @@ void describe("LocalCliUsagePanel sign-out", () => {
       await readNow();
       assert.match(container.innerHTML, /localUsage\.signedOut/);
       await answerLogout("signed_out");
-      assert.match(container.innerHTML, /localUsage\.signedOut/);
+      assert.match(container.innerHTML, /id="cli-terminal-codex"/, "the menu takes over, with every CLI to pick");
       assert.doesNotMatch(container.innerHTML, /localUsage\.signOutFailed/);
-      assert.equal(signInButton()?.disabled, false);
     });
   });
 
