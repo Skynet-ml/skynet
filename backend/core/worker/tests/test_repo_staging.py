@@ -136,13 +136,13 @@ def _no_user_git_config(monkeypatch: pytest.MonkeyPatch) -> None:
 def _no_mac_sign_in_probe(monkeypatch: pytest.MonkeyPatch) -> None:
     """Stop any test from probing the developer's own gh, git or SSH sign-in, which calls github.com.
 
-    A test of the Mac's default method sets its own ``available_methods``.
+    A test of the Mac's default method sets its own sign-in checks.
 
     Args:
         monkeypatch: Pytest monkeypatch.
     """
 
-    def refuse() -> dict[str, bool]:
+    def refuse() -> bool:
         """Fail the test that reaches the real sign-in probe.
 
         Raises:
@@ -152,6 +152,8 @@ def _no_mac_sign_in_probe(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(repo_staging, "_MAC_METHOD_CACHE", [])
     monkeypatch.setattr(git_access, "available_methods", refuse)
+    monkeypatch.setattr(git_access, "gh_signed_in", refuse)
+    monkeypatch.setattr(git_access, "ssh_signed_in", refuse)
 
 
 @pytest.fixture(autouse=True)
@@ -1727,43 +1729,65 @@ def test_a_mac_clone_content_failure_keeps_its_message(
 
 
 @pytest.mark.parametrize(
-    ("found", "method"),
+    ("gh", "ssh", "method", "checks"),
     [
-        ({"gh": True, "credential_helper": True, "ssh": True}, "gh"),
-        ({"gh": False, "credential_helper": True, "ssh": True}, "ssh"),
-        ({"gh": False, "credential_helper": True, "ssh": False}, "credential_helper"),
-        ({"gh": False, "credential_helper": False, "ssh": False}, "credential_helper"),
+        (True, True, "gh", ["gh"]),
+        (False, True, "ssh", ["gh", "ssh"]),
+        (False, False, "credential_helper", ["gh", "ssh"]),
     ],
 )
 def test_a_mac_with_no_saved_git_method_uses_its_own_sign_in(
-    found: dict[str, bool], method: git_access.GitMethod, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    gh: bool,
+    ssh: bool,
+    method: git_access.GitMethod,
+    checks: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With no saved method, the Mac uses its own gh login, else SSH, else plain git, as Claude Code does (SKY-1265).
 
+    A passed check stops the search, so a gh login does not wait for the SSH check.
+
     Args:
-        found: What the sign-in probe finds.
+        gh: Whether gh is signed in.
+        ssh: Whether github.com accepts the SSH key.
         method: The method the Mac must use.
+        checks: The checks that must run, in order.
         tmp_path: An empty local state folder.
         monkeypatch: Pytest monkeypatch.
     """
     monkeypatch.setattr(repo_staging.settings, "local_mode", True)
     monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
-    probes: list[bool] = []
+    ran: list[str] = []
 
-    def probe() -> dict[str, bool]:
-        """Return the fake sign-ins and count the probe.
+    def check(name: str, result: bool) -> Callable[[], bool]:
+        """Build a fake sign-in check that records its run.
+
+        Args:
+            name: The check's name.
+            result: What the check finds.
 
         Returns:
-            The fake sign-ins.
+            The fake check.
         """
-        probes.append(True)
-        return found
 
-    monkeypatch.setattr(git_access, "available_methods", probe)
+        def run() -> bool:
+            """Record the run and return the result.
+
+            Returns:
+                The fake result.
+            """
+            ran.append(name)
+            return result
+
+        return run
+
+    monkeypatch.setattr(git_access, "gh_signed_in", check("gh", gh))
+    monkeypatch.setattr(git_access, "ssh_signed_in", check("ssh", ssh))
 
     assert repo_staging.mac_git_method("github") == method
     assert repo_staging.mac_git_method("github") == method
-    assert probes == [True]
+    assert ran == checks
     assert repo_staging.mac_git_method("gitlab") is None
     git_access.save_method(str(tmp_path), "ssh")
     assert repo_staging.mac_git_method("github") == "ssh"
@@ -1782,7 +1806,8 @@ def test_a_mac_github_run_with_no_saved_git_method_clones_with_the_macs_git(
     """
     monkeypatch.setattr(repo_staging.settings, "local_mode", True)
     monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
-    monkeypatch.setattr(git_access, "available_methods", lambda: {"gh": False, "credential_helper": True, "ssh": False})
+    monkeypatch.setattr(git_access, "gh_signed_in", lambda: False)
+    monkeypatch.setattr(git_access, "ssh_signed_in", lambda: False)
     monkeypatch.setattr(github_repo, "current_oauth_token", _no_hosted_token)
     monkeypatch.setattr(repo_staging, "resolve_commit", _no_hosted_token)
     monkeypatch.setattr(repo_staging, "fetch_snapshot", _no_hosted_token)
@@ -1885,7 +1910,8 @@ def test_a_private_mac_repository_without_git_access_gives_the_gh_advice(
     """
     monkeypatch.setattr(repo_staging.settings, "local_mode", True)
     monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
-    monkeypatch.setattr(git_access, "available_methods", lambda: {"gh": False, "credential_helper": True, "ssh": False})
+    monkeypatch.setattr(git_access, "gh_signed_in", lambda: False)
+    monkeypatch.setattr(git_access, "ssh_signed_in", lambda: False)
     monkeypatch.setattr(github_repo, "current_oauth_token", _no_hosted_token)
     monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
 

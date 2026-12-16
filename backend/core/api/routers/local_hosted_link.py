@@ -86,7 +86,7 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
     router = APIRouter()
     engine = job_store.engine
     if settings.local_mode:
-        hosted_link.drop_old_relay_copies(engine)
+        hosted_link.drop_old_mac_tokens(engine)
 
     @router.post("/local/hosted-link/start", include_in_schema=False, dependencies=_LOCAL_ONLY)
     def start(user: AuthenticatedUserDep, body: HostedLinkStartRequest | None = None) -> dict[str, str]:

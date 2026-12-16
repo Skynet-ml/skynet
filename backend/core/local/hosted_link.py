@@ -22,7 +22,7 @@ from urllib.parse import quote, urlencode
 
 import httpx
 from cryptography.fernet import InvalidToken
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine, or_, text
 from sqlalchemy.orm import Session
 
 from ..api.errors import DomainError
@@ -38,6 +38,8 @@ AUTH_METHOD = "desktop_link"
 # The deleted connector relay (SKY-986) saved hosted OAuth tokens on the Mac under
 # this method; the Mac now reaches connectors through the hosted MCP proxy (SKY-1239).
 _OLD_RELAY_METHOD = "oauth_relay"
+# The Mac reads these hosts only with its own git, so it keeps no token for them (SKY-1265).
+_REPO_HOSTS = ("github", "gitlab", "bitbucket")
 CLIENT_ID = "skynet-desktop"
 SCOPES = "identity balance:read sync models connectors web"
 # The Mac app opens the consent page in the default browser, which hands the
@@ -417,10 +419,13 @@ def link_status(engine: Engine, username: str) -> ConnectorView | None:
     return ConnectorVault(engine).get(username, PROVIDER)
 
 
-def drop_old_relay_copies(engine: Engine) -> int:
-    """Delete every provider token that the deleted connector relay copied to this Mac.
+def drop_old_mac_tokens(engine: Engine) -> int:
+    """Delete the provider tokens that the Mac no longer uses.
 
-    The local backend calls this once at start (SKY-1239).
+    These are the tokens that the deleted connector relay copied to this Mac
+    (SKY-1239), and every GitHub, GitLab or Bitbucket token, because the Mac
+    reads repositories only with its own git (SKY-1265). The local backend
+    calls this once at start.
 
     Args:
         engine: Local database.
@@ -431,12 +436,17 @@ def drop_old_relay_copies(engine: Engine) -> int:
     with Session(engine) as session:
         deleted = (
             session.query(UserConnectorModel)
-            .filter(UserConnectorModel.auth_method == _OLD_RELAY_METHOD)
+            .filter(
+                or_(
+                    UserConnectorModel.auth_method == _OLD_RELAY_METHOD,
+                    UserConnectorModel.provider.in_(_REPO_HOSTS),
+                )
+            )
             .delete(synchronize_session=False)
         )
         session.commit()
     if deleted:
-        logger.info("Deleted %d connector tokens that the old relay copied to this Mac", deleted)
+        logger.info("Deleted %d connector tokens that this Mac no longer uses", deleted)
     return deleted
 
 

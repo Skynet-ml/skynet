@@ -419,6 +419,7 @@
   "submit.blackbox.repo.connect_hint": "Connectez GitHub pour optimiser l'un de vos dépôts.",
   "submit.v2.repo.host_label": "Hébergeur du dépôt",
   "submit.v2.repo.host.connect": "Connecter {host}",
+  "submit.v2.repo.host.mac_no_link": "L’app Mac ne relie pas {host}. Choisissez un dossier local, ou lancez ce dépôt sur le web.",
   "submit.v2.repo.host.pick_tip": "Choisissez l’un de vos dépôts {host}.",
   "submit.v2.repo.host.create_tip": "Créez le nouveau dépôt dans votre compte {host}.",
   "submit.v2.repo.host.connect_failed": "Impossible de lancer la connexion à {host}",

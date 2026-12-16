@@ -419,6 +419,7 @@
   "submit.blackbox.repo.connect_hint": "Подключите GitHub, чтобы оптимизировать один из ваших репозиториев.",
   "submit.v2.repo.host_label": "Хостинг репозитория",
   "submit.v2.repo.host.connect": "Подключить {host}",
+  "submit.v2.repo.host.mac_no_link": "Приложение для Mac не подключает {host}. Выберите локальную папку или запустите этот репозиторий в веб-версии.",
   "submit.v2.repo.host.pick_tip": "Выберите один из ваших репозиториев в {host}.",
   "submit.v2.repo.host.create_tip": "Создайте новый репозиторий в своём аккаунте {host}.",
   "submit.v2.repo.host.connect_failed": "Не удалось начать подключение к {host}",

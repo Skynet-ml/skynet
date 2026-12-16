@@ -1908,3 +1908,71 @@ def test_preflight_refuses_byok_only_before_the_wallet_and_the_budget(
     assert (error.get("status"), error["code"]) == (status, code)
     assert record["creates"] == []
     assert record["checks"] == []
+
+
+def _refuse_every_tree_read(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
+    """Make every host hide the repository, like a private repository read with no token.
+
+    Args:
+        monkeypatch: Pytest fixture.
+        host: The host's display name.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(remote_mcp_repo, "_github_token", lambda job_store, username, provider="github": None)
+
+    def refused(token: str | None, name: str, ref: str) -> dict[str, Any]:
+        """Answer like a host that hides a private repository."""
+        raise DomainError("connectors.not_found", status=404, provider=host)
+
+    monkeypatch.setattr(remote_mcp_repo.github, "tree_entries", refused)
+    for provider in ("gitlab", "bitbucket"):
+        monkeypatch.setattr(remote_mcp_repo.repo_hosts.host(provider), "tree_entries", refused)
+
+
+def test_repository_issues_on_the_mac_lets_a_private_github_repository_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On the Mac, a GitHub tree that the anonymous read cannot see is a note, not an issue (SKY-1265).
+
+    The run clones with the Mac's own git, which can read a private repository.
+
+    Args:
+        monkeypatch: Pytest fixture.
+    """
+    _refuse_every_tree_read(monkeypatch, "GitHub")
+    repo = {"provider": "github", "repository": "acme/secret", "branch": "main", "editable_paths": ["src"]}
+
+    issues, notes, top_level, has_contract = remote_mcp_repo.repository_issues(None, "alice", repo)
+
+    assert issues == []
+    assert top_level == []
+    assert has_contract is None
+    assert notes == [
+        "Cannot read acme/secret at 'main' on GitHub (connectors.not_found). This check reads only a public"
+        " repository on the Mac. The run reads the repository with this Mac's git sign-in and stops if git"
+        " cannot read it."
+    ]
+
+
+@pytest.mark.parametrize(("provider", "host"), [("gitlab", "GitLab"), ("bitbucket", "Bitbucket")])
+def test_repository_issues_on_the_mac_gives_the_mac_advice_not_connect(
+    provider: str, host: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the Mac, a hidden GitLab or Bitbucket repository gives the Mac advice, not Connect (SKY-1265).
+
+    Args:
+        provider: The repository host.
+        host: The host's display name.
+        monkeypatch: Pytest fixture.
+    """
+    _refuse_every_tree_read(monkeypatch, host)
+    repo = {"provider": provider, "repository": "acme/secret", "branch": "main", "editable_paths": ["."]}
+
+    issues, notes, top_level, has_contract = remote_mcp_repo.repository_issues(None, "alice", repo)
+
+    assert notes == []
+    assert top_level == []
+    assert has_contract is None
+    assert issues == [
+        f"Cannot read acme/secret at 'main' on {host} (connectors.not_found)."
+        f" {remote_mcp_repo.repo_hosts.mac_advice(provider)}"
+    ]
+    assert "in Skynet first" not in issues[0]

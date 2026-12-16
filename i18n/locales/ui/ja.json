@@ -419,6 +419,7 @@
   "submit.blackbox.repo.connect_hint": "GitHub を接続して、リポジトリを最適化しましょう。",
   "submit.v2.repo.host_label": "リポジトリのホスト",
   "submit.v2.repo.host.connect": "{host} を接続",
+  "submit.v2.repo.host.mac_no_link": "Mac アプリは {host} に接続しません。ローカルフォルダを選ぶか、このリポジトリを Web で実行してください。",
   "submit.v2.repo.host.pick_tip": "{host} のリポジトリを 1 つ選びます。",
   "submit.v2.repo.host.create_tip": "新しいリポジトリを {host} アカウントに作成します。",
   "submit.v2.repo.host.connect_failed": "{host} への接続を開始できませんでした",

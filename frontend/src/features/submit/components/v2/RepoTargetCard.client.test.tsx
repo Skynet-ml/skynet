@@ -76,6 +76,7 @@ const { createRoot } = await import("react-dom/client");
 const { RepoTargetCard, unlinkedRepoHost } = await import("./RepoTargetCard");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { SettingsModalProvider, useSettingsModal } = await import("@/features/settings");
+const { toast } = await import("react-toastify");
 
 // The latest Settings modal state, so a test can see what the card asked it to open.
 let settings: ReturnType<typeof useSettingsModal> | null = null;
@@ -1250,10 +1251,16 @@ void test("the folder card lists .env clashes and a pick goes into the draft (SK
   });
 });
 
-// SKY-1239: the Mac app has no OAuth app and copies no web link. A host with
-// no sign-in there opens Settings on it and starts nothing.
-void test("the Mac app opens Settings on a host it cannot sign in to", async () => {
+// SKY-1265: the Mac links no repository host, and refuses a pasted token for one.
+// A host pick there says so, opens no Settings paste field, and starts nothing.
+void test("the Mac app explains that it links no host, and opens no Settings", async () => {
   const linkedFetch = globalThis.fetch;
+  const showInfo = toast.info;
+  const infos: string[] = [];
+  toast.info = ((text: unknown) => {
+    infos.push(String(text));
+    return "";
+  }) as typeof toast.info;
   const calls: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -1279,15 +1286,16 @@ void test("the Mac app opens Settings on a host it cannot sign in to", async () 
         const hosts = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
         await React.act(async () => hosts[1]!.click());
         assert.ok(!calls.some((url) => url.includes("/oauth/start") || url.includes("/hosted-link/")));
-        assert.equal(settings?.open, true);
-        assert.equal(settings?.targetTab, "connectors");
-        assert.equal(settings?.targetFocus, "gitlab");
+        assert.equal(settings?.open ?? false, false);
+        assert.equal(infos.length, 1);
+        assert.match(infos[0]!, /GitLab/);
       } finally {
         await unmount();
       }
     });
   } finally {
     globalThis.fetch = linkedFetch;
+    toast.info = showInfo;
   }
 });
 

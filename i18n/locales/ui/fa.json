@@ -419,6 +419,7 @@
   "submit.blackbox.repo.connect_hint": "برای بهینه‌سازی یکی از مخزن‌هایتان، GitHub را متصل کنید.",
   "submit.v2.repo.host_label": "میزبان مخزن",
   "submit.v2.repo.host.connect": "اتصال {host}",
+  "submit.v2.repo.host.mac_no_link": "برنامهٔ Mac به {host} متصل نمی‌شود. یک پوشهٔ محلی انتخاب کنید، یا این مخزن را در وب اجرا کنید.",
   "submit.v2.repo.host.pick_tip": "یکی از مخزن‌هایتان در {host} را انتخاب کنید.",
   "submit.v2.repo.host.create_tip": "مخزن جدید را در حساب {host} خود بسازید.",
   "submit.v2.repo.host.connect_failed": "شروع اتصال {host} ممکن نشد",

@@ -341,10 +341,10 @@ def test_deleted_relay_route_answers_404(client: TestClient, engine: Engine, hos
 
 
 @pytest.mark.parametrize("local_mode", [True, False])
-def test_router_start_drops_old_relay_copies_only_on_the_mac(
+def test_router_start_drops_old_mac_tokens_only_on_the_mac(
     engine: Engine, monkeypatch: pytest.MonkeyPatch, local_mode: bool
 ) -> None:
-    """Building the router at start deletes the old relay copies in local mode only (SKY-1239).
+    """Building the router at start deletes the old Mac tokens in local mode only (SKY-1239, SKY-1265).
 
     Args:
         engine: Local database.
@@ -353,7 +353,7 @@ def test_router_start_drops_old_relay_copies_only_on_the_mac(
     """
     cleaned: list[Engine] = []
     monkeypatch.setattr(settings, "local_mode", local_mode)
-    monkeypatch.setattr(hosted_link, "drop_old_relay_copies", cleaned.append)
+    monkeypatch.setattr(hosted_link, "drop_old_mac_tokens", cleaned.append)
 
     create_local_hosted_link_router(job_store=SimpleNamespace(engine=engine))
 

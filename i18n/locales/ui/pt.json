@@ -419,6 +419,7 @@
   "submit.blackbox.repo.connect_hint": "Conecte o GitHub para otimizar um dos seus repositórios.",
   "submit.v2.repo.host_label": "Host do repositório",
   "submit.v2.repo.host.connect": "Conectar {host}",
+  "submit.v2.repo.host.mac_no_link": "A app para Mac não liga o {host}. Escolha uma pasta local, ou execute este repositório na web.",
   "submit.v2.repo.host.pick_tip": "Escolha um dos seus repositórios do {host}.",
   "submit.v2.repo.host.create_tip": "Crie o novo repositório na sua conta do {host}.",
   "submit.v2.repo.host.connect_failed": "Não foi possível iniciar a conexão com o {host}",

@@ -419,6 +419,7 @@
   "submit.blackbox.repo.connect_hint": "Depolarınızdan birini optimize etmek için GitHub'ı bağlayın.",
   "submit.v2.repo.host_label": "Depo barındırıcısı",
   "submit.v2.repo.host.connect": "{host} bağla",
+  "submit.v2.repo.host.mac_no_link": "Mac uygulaması {host} bağlamaz. Yerel bir klasör seçin veya bu depoyu web'de çalıştırın.",
   "submit.v2.repo.host.pick_tip": "{host} depolarınızdan birini seçin.",
   "submit.v2.repo.host.create_tip": "Yeni depoyu {host} hesabınızda oluşturun.",
   "submit.v2.repo.host.connect_failed": "{host} bağlantısı başlatılamadı",

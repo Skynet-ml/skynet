@@ -88,6 +88,9 @@ class _FakeGithub:
         self.calls.append((path, params, auth))
         if auth == "Bearer revoked":
             return _response(401, {"message": "Bad credentials"})
+        if path.startswith("/repos/acme/secret/"):
+            # GitHub answers a private repository to an anonymous caller as not found.
+            return _response(404, {"message": "Not Found"})
         if path == TREE_PATH:
             return _response(
                 200,
@@ -374,6 +377,51 @@ def test_file_missing_at_the_commit_is_not_an_error(store: FakeJobStore, github:
         "missing": True,
         "size": None,
     }
+
+
+def test_a_missing_file_on_the_mac_is_still_missing_when_the_repository_is_public(
+    store: FakeJobStore, github: _FakeGithub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the Mac, a readable tree proves the file is missing, and the answer is cached (SKY-1265)."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    client = _client(store)
+
+    first = client.get("/optimizations/repo-run/repository/file", params={"path": "src/new.py"})
+    second = client.get("/optimizations/repo-run/repository/file", params={"path": "src/new.py"})
+
+    assert first.status_code == 200, first.text
+    assert first.json()["missing"] is True
+    assert second.json() == first.json()
+    assert [call[0] for call in github.calls] == ["/repos/acme/app/contents/src/new.py", TREE_PATH]
+
+
+def test_a_private_repository_file_on_the_mac_gives_the_mac_advice(
+    store: FakeJobStore, github: _FakeGithub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the Mac, a file of a repository the host hides is not reported or cached as missing (SKY-1265)."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    store.seed_job(
+        "private-run",
+        payload={
+            "username": "alice",
+            "target": {
+                "kind": "repo",
+                "repo": {"repository": "acme/secret", "commit": COMMIT, "editable_paths": ["."]},
+            },
+        },
+    )
+    client = _client(store)
+
+    first = client.get("/optimizations/private-run/repository/file", params={"path": "src/main.py"})
+    second = client.get("/optimizations/private-run/repository/file", params={"path": "src/main.py"})
+
+    assert first.status_code == 404
+    assert first.json()["code"] == "connectors.mac_private_repo"
+    assert first.json()["params"]["provider"] == "GitHub"
+    assert second.json()["code"] == "connectors.mac_private_repo"
+    secret_tree = f"/repos/acme/secret/git/trees/{COMMIT}"
+    file_path = "/repos/acme/secret/contents/src/main.py"
+    assert [call[0] for call in github.calls] == [file_path, secret_tree, file_path, secret_tree]
 
 
 @pytest.mark.parametrize("path", ["logo.png", "latin1.txt"])

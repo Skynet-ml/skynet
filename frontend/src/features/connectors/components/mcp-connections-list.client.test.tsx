@@ -1059,12 +1059,29 @@ void test("web: an OAuth dataset preset opens its sign-in in a new tab", async (
 void test("mac: a dataset preset with no OAuth app opens its key form and nothing else", async () => {
   testWindow.__APP_ENV__ = { localMode: true };
   connections = [];
-  links = [link("github")];
+  links = [link("kaggle")];
   await mount();
-  await click(byLabel("Connect GitHub"));
-  assert.ok(document.querySelector('[data-dataset-form="github"]'));
+  await click(byLabel("Connect Kaggle"));
+  assert.ok(document.querySelector('[data-dataset-form="kaggle"]'));
   assert.equal(opened.length, 0);
   assert.ok(!calls.some((c) => c.path.includes("/hosted-link/") || c.path.endsWith("/oauth/start")));
+});
+
+// SKY-1265: the Mac reads repository hosts with its own git and refuses their
+// tokens, so it offers no connect or key field for them. The web still does.
+void test("mac: the repository hosts offer no connect or key field", async () => {
+  const hosts = ["GitHub", "GitLab", "Bitbucket"];
+  links = [link("github"), link("gitlab"), link("bitbucket")];
+  connections = [];
+  testWindow.__APP_ENV__ = { localMode: true };
+  await mount();
+  for (const name of hosts) assert.ok(!document.querySelector(`[aria-label="Connect ${name}"]`), name);
+  assert.ok(byLabel("Connect Kaggle"));
+  unmount?.();
+  document.body.innerHTML = "";
+  delete testWindow.__APP_ENV__;
+  await mount();
+  for (const name of hosts) assert.ok(byLabel(`Connect ${name}`), name);
 });
 
 void test("a credential preset opens an empty form; an error shows a toast, a save reloads", async () => {
@@ -1166,7 +1183,7 @@ void test("a link with no dataset row (a pasted key) shows as connected and remo
   testWindow.__APP_ENV__ = { localMode: true };
   connections = [];
   links = [
-    link("github", {
+    link("kaggle", {
       connected: true,
       status: "connected",
       account_label: "octo-user",
@@ -1174,24 +1191,24 @@ void test("a link with no dataset row (a pasted key) shows as connected and remo
     }),
   ];
   extra = (call) => {
-    if (call.method !== "DELETE" || call.path !== "/connectors/github") return undefined;
-    links = [link("github")];
+    if (call.method !== "DELETE" || call.path !== "/connectors/kaggle") return undefined;
+    links = [link("kaggle")];
     return { body: { connectors: links } };
   };
   await mount();
-  const el = linkRow("github");
+  const el = linkRow("kaggle");
   assert.match(el.textContent ?? "", /Connected/);
   assert.match(el.textContent ?? "", /octo-user/);
   assert.match(el.textContent ?? "", /Built in by Skynet/);
-  assert.ok(!document.querySelector('[aria-label="Connect GitHub"]'));
-  await click(byLabel("Disconnect GitHub"));
+  assert.ok(!document.querySelector('[aria-label="Connect Kaggle"]'));
+  await click(byLabel("Disconnect Kaggle"));
   await confirmDialog();
   assert.deepEqual(
     calls.filter((c) => c.method === "DELETE").map((c) => c.path),
-    ["/connectors/github"],
+    ["/connectors/kaggle"],
   );
-  assert.ok(!document.querySelector('[data-dataset-link="github"]'));
-  assert.ok(byLabel("Connect GitHub"));
+  assert.ok(!document.querySelector('[data-dataset-link="kaggle"]'));
+  assert.ok(byLabel("Connect Kaggle"));
 });
 
 void test("a sign-in provider with fields offers sign-in and a pasted key, also on reconnect", async () => {

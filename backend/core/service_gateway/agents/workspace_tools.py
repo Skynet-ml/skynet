@@ -328,7 +328,8 @@ def open_repo(state: dict[str, Any], github_token: Callable[[], str | None] | No
     if provider not in repo_hosts.HOSTS:
         return None, "The repository host is not supported."
     host = label(provider)
-    # GitHub serves a public repository without a token (SKY-568); the other hosts still need a link.
+    # GitHub serves a public repository without a token (SKY-568); the other hosts still need a link,
+    # except on the Mac, which links no host and reads them anonymously (SKY-1265).
     anonymous_ok = provider == github.PROVIDER
     token: str | None = None
     if github_token is not None:
@@ -336,7 +337,7 @@ def open_repo(state: dict[str, Any], github_token: Callable[[], str | None] | No
             token = github_token() or None
         except Exception as exc:  # a vault or database failure must not fail the whole turn
             logger.info("Setup agent cannot load the %s token: %s", host, type(exc).__name__)
-    if token is None and not anonymous_ok:
+    if token is None and not anonymous_ok and not settings.local_mode:
         return None, f"{host} is not linked, so the repository cannot be read."
     # A draft is a whole-file copy, so it must start from the ref the run uses, not the default branch.
     # Drafts already written stay on the commit they were read at, so the next edit matches them.
@@ -360,6 +361,15 @@ def open_repo(state: dict[str, Any], github_token: Callable[[], str | None] | No
             return None, str(exc)
         if isinstance(exc, DomainError) and exc.code == "connectors.rate_limited":
             return None, rate_limit_message(host, token is None)
+        if settings.local_mode and provider == github.PROVIDER:
+            # The Mac keeps no GitHub token, so the agent reads anonymously, but the run clones
+            # with the Mac's own git, which can read a private repository (SKY-1265).
+            return None, (
+                f"{host} refused to list {repository}. On the Mac, this assistant reads only a public repository."
+                " The run reads the repository with this Mac's git sign-in."
+            )
+        if settings.local_mode:
+            return None, f"{host} refused to list {repository}. {repo_hosts.mac_advice(provider)}"
         if token is None:
             return None, (
                 f"{host} refused to list {repository}. Without a {host} connection, only a public repository"

@@ -42,7 +42,7 @@ GIT_ACCESS_FILE = "git-access.json"
 GITHUB_HTTPS = "https://github.com"
 GITHUB_SSH = "git@github.com"
 NO_ACCESS_ADVICE = (
-    "Run `gh auth login`, or set up git credentials or an SSH key for github.com on this Mac, then try again."
+    "Run gh auth login, or set up git credentials or an SSH key for github.com on this Mac, then try again."
 )
 _LABELS = {"gh": "the GitHub CLI (gh) login", "credential_helper": "the git credential helper", "ssh": "the SSH key"}
 # The Mac app starts the backend with a short PATH, so Homebrew's folders are searched too.
@@ -139,6 +139,28 @@ def _helper_configured() -> bool:
     return found.returncode == 0 and bool(found.stdout.strip())
 
 
+def gh_signed_in() -> bool:
+    """Check that the GitHub CLI is installed and signed in to github.com.
+
+    Returns:
+        Whether ``gh auth status`` passes.
+    """
+    gh = _gh_path()
+    return gh is not None and _works([gh, "auth", "status", "--hostname", "github.com"])
+
+
+def ssh_signed_in() -> bool:
+    """Check that github.com accepts this Mac's SSH key.
+
+    Returns:
+        Whether the SSH login greets the user.
+    """
+    # GitHub ends every ssh login with exit code 1, so its greeting is the proof.
+    return _works(
+        ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", GITHUB_SSH], "successfully authenticated"
+    )
+
+
 def available_methods() -> dict[GitMethod, bool]:
     """Check which git access methods this Mac has now.
 
@@ -148,17 +170,11 @@ def available_methods() -> dict[GitMethod, bool]:
         ``gh`` and ``ssh`` mapped to whether they reach github.com, and
         ``credential_helper`` mapped to whether a helper is configured for github.com.
     """
-    gh = _gh_path()
     with ThreadPoolExecutor(max_workers=len(METHODS)) as pool:
         checks = {
-            "gh": pool.submit(lambda: gh is not None and _works([gh, "auth", "status", "--hostname", "github.com"])),
+            "gh": pool.submit(gh_signed_in),
             "credential_helper": pool.submit(_helper_configured),
-            # GitHub ends every ssh login with exit code 1, so its greeting is the proof.
-            "ssh": pool.submit(
-                _works,
-                ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", GITHUB_SSH],
-                "successfully authenticated",
-            ),
+            "ssh": pool.submit(ssh_signed_in),
         }
         return {method: checks[method].result() for method in METHODS}
 

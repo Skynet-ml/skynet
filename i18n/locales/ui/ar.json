@@ -419,6 +419,7 @@
   "submit.blackbox.repo.connect_hint": "اربط GitHub لتحسين أحد مستودعاتك.",
   "submit.v2.repo.host_label": "مضيف المستودع",
   "submit.v2.repo.host.connect": "ربط {host}",
+  "submit.v2.repo.host.mac_no_link": "تطبيق Mac لا يربط {host}. اختر مجلدًا محليًا، أو شغّل هذا المستودع على الويب.",
   "submit.v2.repo.host.pick_tip": "اختر أحد مستودعاتك على {host}.",
   "submit.v2.repo.host.create_tip": "أنشئ المستودع الجديد في حسابك على {host}.",
   "submit.v2.repo.host.connect_failed": "تعذّر بدء الاتصال بـ {host}",

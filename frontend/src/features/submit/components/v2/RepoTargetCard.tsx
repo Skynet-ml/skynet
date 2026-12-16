@@ -25,7 +25,6 @@ import { selectTriggerClass } from "@/shared/ui/primitives/select";
 import { Segmented } from "@/shared/ui/segmented";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
 import { useConnectors } from "@/features/connectors";
-import { useSettingsModal } from "@/features/settings";
 import {
   createGithubRepository,
   listGithubBranches,
@@ -379,7 +378,6 @@ export function RepoTargetCard({
 }) {
   const t = (key: string, params?: Record<string, string | number>) => v2Msg(key, guided, params);
   const { byProvider, loading } = useConnectors();
-  const { openTo: openSettingsTo } = useSettingsModal();
   const isLinked = (target: RepoHost) => {
     const account = byProvider(target);
     return account?.connected === true && account.status !== "invalid";
@@ -584,10 +582,9 @@ export function RepoTargetCard({
   // Picking a host that has no linked account starts its sign-in; there is no separate connect card.
   const connect = async (target: RepoHost) => {
     if (loading || connecting || isLinked(target)) return;
-    const status = byProvider(target);
-    // The Mac app has no OAuth app of its own: Settings shows how this host links there.
-    if (mac && status && !status.oauth_available) {
-      openSettingsTo("connectors", target);
+    // The Mac links no repository host: it reads GitHub with its own git (SKY-1265).
+    if (mac) {
+      toast.info(msg("submit.v2.repo.host.mac_no_link", { host: HOST_NAMES[target] }));
       return;
     }
     setConnecting(true);
@@ -857,7 +854,9 @@ export function RepoTargetCard({
               label: HOST_NAMES[value],
               icon: <HostMark host={value} size={14} className="size-3.5" />,
               tip: !(source === "new" ? isLinked(value) : canList(value))
-                ? msg("submit.v2.repo.host.connect", { host: HOST_NAMES[value] })
+                ? msg(mac ? "submit.v2.repo.host.mac_no_link" : "submit.v2.repo.host.connect", {
+                    host: HOST_NAMES[value],
+                  })
                 : source === "new"
                   ? msg("submit.v2.repo.host.create_tip", { host: HOST_NAMES[value] })
                   : msg("submit.v2.repo.host.pick_tip", { host: HOST_NAMES[value] }),

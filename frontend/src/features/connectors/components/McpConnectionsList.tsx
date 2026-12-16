@@ -160,6 +160,9 @@ function datasetProvider(connection: McpConnection): ConnectorProvider | null {
 /** How a dataset connector signs in: OAuth on the web. */
 type DatasetSignIn = "oauth";
 
+// The Mac reads repository hosts with its own git and refuses their tokens (SKY-1265).
+const MAC_GIT_HOSTS: ReadonlySet<ConnectorProvider> = new Set(["github", "gitlab", "bitbucket"]);
+
 /** The sign-in of a dataset connector; pasted credentials stay a second way when it has fields. */
 function datasetSignIn(meta: ProviderMeta, status: ConnectorStatus | null): DatasetSignIn | null {
   if (meta.oauthButton && status?.oauth_available) return "oauth";
@@ -1060,7 +1063,7 @@ export function McpConnectionsList({
   const signInOf = (meta: ProviderMeta) => datasetSignIn(meta, links.byProvider(meta.id)) !== null;
   const availableDatasets =
     listShown && linksShown
-      ? DATASET_PROVIDERS.filter((id) => !hasEntry(id))
+      ? DATASET_PROVIDERS.filter((id) => !hasEntry(id) && !(local && MAC_GIT_HOSTS.has(id)))
           .map(providerMeta)
           .filter((meta) => signInOf(meta) || meta.fields.length > 0)
       : [];

@@ -665,7 +665,8 @@ def register_repository_routes(router: APIRouter, *, job_store) -> None:
             DomainError: 400 for a path outside the repository; 404 when the
                 run is unknown, inaccessible or not a repository run; 409
                 before its commit is pinned; the host's refusal (409/502) when
-                the file cannot be read.
+                the file cannot be read; on the Mac, 404
+                ``connectors.mac_private_repo`` for a repository it cannot see.
         """
         job_data = load_job_for_user(job_store, optimization_id, current_user)
         clean = clean_repo_path(path)
@@ -683,12 +684,26 @@ def register_repository_routes(router: APIRouter, *, job_store) -> None:
             if provider == LOCAL_PROVIDER:
                 fetched = _read_local(lambda: snapshot_file(commit, clean, MAX_FILE_BYTES))
             else:
+                engine = getattr(job_store, "engine", None)
                 fetched = _read_as_owner(
-                    getattr(job_store, "engine", None),
+                    engine,
                     owner,
                     lambda token: repo_hosts.host(provider).file_at(token, repository, commit, clean, MAX_FILE_BYTES),
                     provider,
                 )
+                # The host answers a private repository like a missing file, and the Mac reads with no token.
+                # A tree read tells them apart, and raises the Mac advice before a wrong answer is cached (SKY-1265).
+                if (
+                    settings.local_mode
+                    and fetched["missing"]
+                    and _trees.get((owner, provider, repository, commit)) is None
+                ):
+                    _read_as_owner(
+                        engine,
+                        owner,
+                        lambda token: repo_hosts.host(provider).tree_entries(token, repository, commit),
+                        provider,
+                    )
             cached = _file_response(clean, fetched)
             _files.put(key, cached, weight=len(cached.content or ""))
         return cached

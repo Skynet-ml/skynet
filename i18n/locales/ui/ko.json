@@ -419,6 +419,7 @@
   "submit.blackbox.repo.connect_hint": "GitHub를 연결해 리포지토리를 최적화하세요.",
   "submit.v2.repo.host_label": "저장소 호스트",
   "submit.v2.repo.host.connect": "{host} 연결",
+  "submit.v2.repo.host.mac_no_link": "Mac 앱은 {host}에 연결하지 않습니다. 로컬 폴더를 고르거나 이 저장소를 웹에서 실행하세요.",
   "submit.v2.repo.host.pick_tip": "{host} 저장소 하나를 고르세요.",
   "submit.v2.repo.host.create_tip": "{host} 계정에 새 저장소를 만드세요.",
   "submit.v2.repo.host.connect_failed": "{host} 연결을 시작하지 못했습니다",

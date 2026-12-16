@@ -3210,6 +3210,7 @@
   "submit.blackbox.repo.connect_hint": "חברו את GitHub כדי לשפר אחד מהמאגרים שלכם.",
   "submit.v2.repo.host_label": "שירות המאגר",
   "submit.v2.repo.host.connect": "חיבור {host}",
+  "submit.v2.repo.host.mac_no_link": "אפליקציית ה-Mac לא מתחברת ל-{host}. בחרו תיקייה מקומית, או הריצו את המאגר הזה באתר.",
   "submit.v2.repo.host.pick_tip": "בחירת אחד מהמאגרים שלך ב-{host}.",
   "submit.v2.repo.host.create_tip": "יצירת המאגר החדש בחשבון {host} שלך.",
   "submit.v2.repo.host.connect_failed": "לא הצלחנו להתחיל את החיבור ל-{host}",

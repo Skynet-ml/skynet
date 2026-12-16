@@ -419,6 +419,7 @@
   "submit.blackbox.repo.connect_hint": "अपनी किसी रिपॉज़िटरी को ऑप्टिमाइज़ करने के लिए GitHub कनेक्ट करें।",
   "submit.v2.repo.host_label": "रिपॉज़िटरी होस्ट",
   "submit.v2.repo.host.connect": "{host} कनेक्ट करें",
+  "submit.v2.repo.host.mac_no_link": "Mac ऐप {host} से नहीं जुड़ता। कोई स्थानीय फ़ोल्डर चुनें, या इस रिपॉज़िटरी को वेब पर चलाएँ।",
   "submit.v2.repo.host.pick_tip": "अपनी {host} रिपॉज़िटरी में से एक चुनें।",
   "submit.v2.repo.host.create_tip": "नई रिपॉज़िटरी अपने {host} खाते में बनाएँ।",
   "submit.v2.repo.host.connect_failed": "{host} कनेक्शन शुरू नहीं हो सका",

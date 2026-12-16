@@ -70,7 +70,7 @@ class RepoSubmoduleError(RepoContentError):
 
 
 def rate_limit_message(host: str, anonymous: bool) -> str:
-    """Explain a spent rate limit, with the advice to connect only for a read without a token.
+    """Explain a spent rate limit, with the advice to connect only for a read without a token off the Mac.
 
     Args:
         host: The repository host's display name.
@@ -80,7 +80,8 @@ def rate_limit_message(host: str, anonymous: bool) -> str:
         The message for the run's owner.
     """
     message = f"{host}'s rate limit is reached. Try again later."
-    return f"{message} Connect {host} to raise the limit." if anonymous else message
+    # The Mac cannot connect a host (SKY-1265), so that advice would lead nowhere.
+    return f"{message} Connect {host} to raise the limit." if anonymous and not settings.local_mode else message
 
 
 @dataclass(frozen=True)

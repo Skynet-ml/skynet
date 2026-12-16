@@ -419,6 +419,7 @@
   "submit.blackbox.repo.connect_hint": "連接 GitHub 嚟優化你其中一個倉庫。",
   "submit.v2.repo.host_label": "倉庫託管平台",
   "submit.v2.repo.host.connect": "連接 {host}",
+  "submit.v2.repo.host.mac_no_link": "Mac app 唔會連接 {host}。揀一個本機資料夾，或者喺網頁版行呢個儲存庫。",
   "submit.v2.repo.host.pick_tip": "揀你其中一個 {host} 倉庫。",
   "submit.v2.repo.host.create_tip": "喺你嘅 {host} 帳戶建立新倉庫。",
   "submit.v2.repo.host.connect_failed": "開始唔到 {host} 連接",

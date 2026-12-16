@@ -409,8 +409,8 @@ def test_revoked_link_clears_local_data(engine: Engine, hosted: FakeHosted) -> N
     assert vault.get(_USER, "notion") is not None
 
 
-def test_start_drops_the_old_relay_copies_of_every_user(engine: Engine, hosted: FakeHosted) -> None:
-    """The Mac deletes each provider token that the deleted relay copied, and keeps the rest (SKY-1239).
+def test_start_drops_the_old_mac_tokens_of_every_user(engine: Engine, hosted: FakeHosted) -> None:
+    """The Mac deletes old relay copies and repository host tokens, and keeps the rest (SKY-1239, SKY-1265).
 
     Args:
         engine: Local database.
@@ -422,15 +422,21 @@ def test_start_drops_the_old_relay_copies_of_every_user(engine: Engine, hosted: 
     vault.save(
         "other@skynet.local", "google_drive", access_token="ya29.copy", auth_method="oauth_relay", account_label=None
     )
+    vault.save("other@skynet.local", "github", access_token="ghp_pasted", auth_method="token", account_label="o")
+    vault.save(_USER, "gitlab", access_token="glpat_pasted", auth_method="token", account_label="g")
+    vault.save(_USER, "bitbucket", access_token="bb_oauth", auth_method="oauth", account_label="b")
     vault.save(_USER, "notion", access_token="secret_fake", auth_method="token", account_label="n")
 
-    assert hosted_link.drop_old_relay_copies(engine) == 2
+    assert hosted_link.drop_old_mac_tokens(engine) == 5
 
     assert vault.get(_USER, "github") is None
     assert vault.get("other@skynet.local", "google_drive") is None
+    assert vault.get("other@skynet.local", "github") is None
+    assert vault.get(_USER, "gitlab") is None
+    assert vault.get(_USER, "bitbucket") is None
     assert vault.get(_USER, "notion") is not None
     assert hosted_link.link_status(engine, _USER) is not None
-    assert hosted_link.drop_old_relay_copies(engine) == 0
+    assert hosted_link.drop_old_mac_tokens(engine) == 0
 
 
 def test_offline_is_a_clear_error(engine: Engine, hosted: FakeHosted) -> None:

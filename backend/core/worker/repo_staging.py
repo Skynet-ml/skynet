@@ -379,8 +379,10 @@ def _detected_mac_method() -> git_access.GitMethod:
     now = time.monotonic()
     if _MAC_METHOD_CACHE and now - _MAC_METHOD_CACHE[0] < _MAC_METHOD_TTL_SECONDS:
         return _MAC_METHOD_CACHE[1]
-    found = git_access.available_methods()
-    method: git_access.GitMethod = "gh" if found["gh"] else "ssh" if found["ssh"] else "credential_helper"
+    # Each check runs only when the one before it fails, so a gh login answers without the SSH wait.
+    method: git_access.GitMethod = (
+        "gh" if git_access.gh_signed_in() else "ssh" if git_access.ssh_signed_in() else "credential_helper"
+    )
     _MAC_METHOD_CACHE[:] = [now, method]
     return method
 

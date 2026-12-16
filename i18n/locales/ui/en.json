@@ -3210,6 +3210,7 @@
   "submit.blackbox.repo.connect_hint": "Connect GitHub to optimize one of your repositories.",
   "submit.v2.repo.host_label": "Repository host",
   "submit.v2.repo.host.connect": "Connect {host}",
+  "submit.v2.repo.host.mac_no_link": "The Mac app does not link {host}. Pick a local folder, or run this repository on the web.",
   "submit.v2.repo.host.pick_tip": "Pick one of your {host} repositories.",
   "submit.v2.repo.host.create_tip": "Create the new repository in your {host} account.",
   "submit.v2.repo.host.connect_failed": "Couldn't start the {host} connection",
