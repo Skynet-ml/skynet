@@ -55,7 +55,9 @@ if (!process.env.JITI_ALIAS) {
           client_id: `${site}/oauth/client.json`,
           client_name: "Skynet",
           client_uri: site,
-          redirect_uris: [`${api}/mcp/connections/callback`],
+          // The Mac app's loopback listener picks a free port at sign-in;
+          // RFC 8252 lets a loopback redirect use any port.
+          redirect_uris: [`${api}/mcp/connections/callback`, "http://127.0.0.1/callback"],
           grant_types: ["authorization_code", "refresh_token"],
           response_types: ["code"],
           token_endpoint_auth_method: "none",
