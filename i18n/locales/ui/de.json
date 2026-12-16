@@ -4822,7 +4822,6 @@
   "localUsage.terminal.copyCode": "Code kopieren",
   "localUsage.terminal.copied": "Kopiert",
   "localUsage.terminal.done": "Fertig",
-  "localUsage.terminal.keepRemote": "Bei den Remote-Modellen bleiben",
   "localUsage.connect.title": "Eine CLI nutzen, für die du schon zahlst?",
-  "localUsage.connect.body": "Verbinde Claude Code, Codex oder Antigravity, dann nutzen Läufe dein Abo. Du kannst auch bei den Remote-Modellen bleiben und später unter Einstellungen > Nutzung verbinden."
+  "localUsage.connect.body": "Verbinde Claude Code, Codex oder Antigravity, dann nutzen Läufe dein Abo."
 }

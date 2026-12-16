@@ -4822,7 +4822,6 @@
   "localUsage.terminal.copyCode": "העתקת הקוד",
   "localUsage.terminal.copied": "הועתק",
   "localUsage.terminal.done": "סיום",
-  "localUsage.terminal.keepRemote": "להמשיך עם המודלים המרוחקים",
   "localUsage.connect.title": "להשתמש ב-CLI שכבר משלמים עליו?",
-  "localUsage.connect.body": "חברו את Claude Code, Codex או Antigravity, וההרצות ישתמשו במנוי שלכם. אפשר גם להמשיך עם המודלים המרוחקים ולחבר אחר כך בהגדרות > שימוש."
+  "localUsage.connect.body": "חברו את Claude Code, Codex או Antigravity, וההרצות ישתמשו במנוי שלכם."
 }

@@ -4822,7 +4822,6 @@
   "localUsage.terminal.copyCode": "Kodu kopyala",
   "localUsage.terminal.copied": "Kopyalandı",
   "localUsage.terminal.done": "Bitti",
-  "localUsage.terminal.keepRemote": "Uzak modellerle devam et",
   "localUsage.connect.title": "Zaten ödediğiniz bir CLI kullanılsın mı?",
-  "localUsage.connect.body": "Claude Code, Codex veya Antigravity'yi bağlayın, çalıştırmalar planınızı kullansın. Uzak modellerle devam edip daha sonra Ayarlar > Kullanım bölümünden de bağlayabilirsiniz."
+  "localUsage.connect.body": "Claude Code, Codex veya Antigravity'yi bağlayın, çalıştırmalar planınızı kullansın."
 }

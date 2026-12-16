@@ -9,7 +9,7 @@ import { msg, type MessageKey } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { CliLogo } from "@/shared/ui/cli-logo";
 import { CopyButton } from "@/shared/ui/copy-button";
-import { ArrowClockwise, ArrowSquareOut, CaretRight, Check, Warning } from "@/shared/ui/icons";
+import { ArrowClockwise, ArrowRight, ArrowSquareOut, CaretRight, Check, SignIn, Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Spinner } from "@/shared/ui/spinner";
 import {
@@ -61,7 +61,21 @@ export function setupSignedIn(setup: CliSetup): boolean {
 type Tone = "run" | "ok" | "err" | "dim";
 
 /** One output line: a glyph for its kind, then the text. New lines slide in; reduced motion only fades. */
-function Line({ tone, children, live }: { tone: Tone; children: ReactNode; live?: boolean }) {
+function Line({
+  tone,
+  children,
+  live,
+  title,
+  actions,
+}: {
+  tone: Tone;
+  children: ReactNode;
+  live?: boolean;
+  /** The full text of a line that truncates. */
+  title?: string;
+  /** Icon buttons at the end of the line; with them the text stays on one line. */
+  actions?: ReactNode;
+}) {
   const reduce = useReducedMotion();
   return (
     <motion.div
@@ -89,7 +103,10 @@ function Line({ tone, children, live }: { tone: Tone; children: ReactNode; live?
           "·"
         )}
       </span>
-      <span className="min-w-0 flex-1 break-words">{children}</span>
+      <span title={title} className={cn("min-w-0 flex-1", actions ? "truncate" : "break-words")}>
+        {children}
+      </span>
+      {actions && <span className="-my-0.5 flex shrink-0 items-center gap-1">{actions}</span>}
     </motion.div>
   );
 }
@@ -143,8 +160,14 @@ function CodePrompt({ cli }: { cli: CliProvider }) {
             placeholder="_"
           />
         </label>
-        <Button type="submit" size="xs" variant="outline" className="font-sans" disabled={sent === "sending"}>
-          {msg("localUsage.setup.sendCode")}
+        <Button
+          type="submit"
+          size="icon-xs"
+          variant="outline"
+          aria-label={msg("localUsage.setup.sendCode")}
+          disabled={sent === "sending"}
+        >
+          <ArrowRight className="size-3.5" aria-hidden="true" />
         </Button>
       </form>
       {sent === "sending" && <Line tone="run">{msg("localUsage.terminal.sendingCode")}</Line>}
@@ -175,42 +198,45 @@ function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; 
       {step === "signing_in" && !setup.url && <Line tone="run">{msg("localUsage.terminal.starting")}</Line>}
       {step === "signing_in" && setup.url && (
         <>
-          <Line tone="dim">
-            <span className="flex flex-wrap items-center gap-x-2">
-              <a
-                href={setup.url}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 font-medium text-primary underline-offset-2 hover:underline"
-              >
-                {msg("localUsage.signInLink")}
-                <ArrowSquareOut className="size-3.5" aria-hidden="true" />
-              </a>
-              <span className="min-w-0 max-w-full truncate text-muted-foreground/70">{setup.url}</span>
-              <CopyButton
-                text={setup.url}
-                ariaLabel={msg("localUsage.terminal.copyLink")}
-                copiedAriaLabel={msg("localUsage.terminal.copied")}
-                size="icon-xs"
-                className="-my-1"
-              />
-            </span>
+          <Line
+            tone="dim"
+            title={setup.url}
+            actions={
+              <>
+                <CopyButton
+                  text={setup.url}
+                  ariaLabel={msg("localUsage.terminal.copyLink")}
+                  copiedAriaLabel={msg("localUsage.terminal.copied")}
+                  size="icon-xs"
+                  autoTooltip
+                />
+                <Button asChild size="icon-xs" variant="outline" aria-label={msg("localUsage.signInLink")}>
+                  <a href={setup.url} target="_blank" rel="noreferrer">
+                    <ArrowSquareOut className="size-3.5" aria-hidden="true" />
+                  </a>
+                </Button>
+              </>
+            }
+          >
+            {setup.url}
           </Line>
           {setup.userCode && (
-            <Line tone="dim">
-              <span className="flex flex-wrap items-center gap-2">
-                {msg("localUsage.setup.userCode")}
-                <code className="rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-sm font-semibold tracking-[0.2em] text-foreground">
-                  {setup.userCode}
-                </code>
+            <Line
+              tone="dim"
+              actions={
                 <CopyButton
                   text={setup.userCode}
                   ariaLabel={msg("localUsage.terminal.copyCode")}
                   copiedAriaLabel={msg("localUsage.terminal.copied")}
                   size="icon-xs"
-                  className="-my-1"
+                  autoTooltip
                 />
-              </span>
+              }
+            >
+              {msg("localUsage.setup.userCode")}{" "}
+              <code className="rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-sm font-semibold tracking-[0.2em] text-foreground">
+                {setup.userCode}
+              </code>
             </Line>
           )}
           {cli !== "codex" && <CodePrompt key={setup.url} cli={cli} />}
@@ -227,13 +253,22 @@ function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; 
       {step === "done" && reading && <Line tone="run">{msg("localUsage.terminal.reading", { cli: name })}</Line>}
       {step === "failed" && (
         <>
-          <Line tone="err">{msg(ERROR_KEYS[setup.error ?? "sign_in"], { cli: name })}</Line>
-          <div className="ps-5.5 pt-1">
-            <Button size="xs" variant="outline" className="font-sans" onClick={() => void setUpClis([cli])}>
-              <ArrowClockwise className="size-3.5" aria-hidden="true" />
-              {msg("localUsage.setup.retry")}
-            </Button>
-          </div>
+          <Line
+            tone="err"
+            title={msg(ERROR_KEYS[setup.error ?? "sign_in"], { cli: name })}
+            actions={
+              <Button
+                size="icon-xs"
+                variant="outline"
+                aria-label={msg("localUsage.setup.retry")}
+                onClick={() => void setUpClis([cli])}
+              >
+                <ArrowClockwise className="size-3.5" aria-hidden="true" />
+              </Button>
+            }
+          >
+            {msg(ERROR_KEYS[setup.error ?? "sign_in"], { cli: name })}
+          </Line>
         </>
       )}
     </div>
@@ -353,8 +388,6 @@ export function CliTerminal({
   clis = SETUP_CLIS,
   reading = false,
   onPick,
-  onSkip,
-  skipLabel,
   onDone,
   locked = false,
   className,
@@ -364,9 +397,6 @@ export function CliTerminal({
   reading?: boolean;
   /** The user picked a CLI to connect. */
   onPick?: (cli: CliProvider) => void;
-  /** Leave without a connect; absent hides the button. */
-  onSkip?: () => void;
-  skipLabel?: string;
   /** Leave after a CLI signed in; absent hides the button. */
   onDone?: () => void;
   /** A sign-out of the CLI still runs, so no connect may start. */
@@ -393,21 +423,9 @@ export function CliTerminal({
     <div className={cn("flex flex-col gap-3", className)}>
       <section
         aria-label={msg("localUsage.terminal.label")}
-        className="overflow-hidden rounded-xl border border-border bg-[color-mix(in_oklab,var(--muted)_55%,var(--background))] shadow-[inset_0_1px_0_color-mix(in_oklab,var(--foreground)_4%,transparent)]"
+        data-cli={single}
+        className="overflow-hidden rounded-xl border border-border bg-[color-mix(in_oklab,var(--muted)_55%,var(--background))]"
       >
-        <div className="flex items-center gap-2 border-b border-border/70 px-3 py-2">
-          <span aria-hidden="true" className="flex gap-1.5">
-            {[0, 1, 2].map((dot) => (
-              <span key={dot} className="size-2.5 rounded-full bg-foreground/15" />
-            ))}
-          </span>
-          <span dir="ltr" className="flex-1 truncate text-center font-mono text-[11px] text-muted-foreground">
-            {single ? `connect ${single}` : "connect"}
-          </span>
-          <span className="flex size-4 items-center justify-center text-primary">
-            {busy && <Spinner size="xs" />}
-          </span>
-        </div>
         <motion.div
           layout={!reduce}
           transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
@@ -423,19 +441,11 @@ export function CliTerminal({
           ))}
         </motion.div>
       </section>
-      {/* After a sign-in, "Done" is the one way out: a skip next to it would offer the remote models again. */}
-      {((onSkip && !anyDone) || (onDone && anyDone)) && (
-        <div className="flex items-center justify-end gap-2">
-          {onSkip && !anyDone && (
-            <Button size="sm" variant="ghost" onClick={onSkip}>
-              {skipLabel ?? msg("localUsage.setup.skip")}
-            </Button>
-          )}
-          {onDone && anyDone && (
-            <Button size="sm" disabled={busy} onClick={onDone}>
-              {msg("localUsage.terminal.done")}
-            </Button>
-          )}
+      {onDone && anyDone && (
+        <div className="flex justify-end">
+          <Button size="icon-sm" aria-label={msg("localUsage.terminal.done")} disabled={busy} onClick={onDone}>
+            <Check className="size-4" aria-hidden="true" />
+          </Button>
         </div>
       )}
     </div>
@@ -456,28 +466,31 @@ function ConnectLine({
 }) {
   const name = cliLabel(cli);
   if (setup.folder === null) return <Line tone="run">{msg("localUsage.terminal.checking", { cli: name })}</Line>;
+  const text =
+    setup.folder === "not_installed"
+      ? msg("localUsage.terminal.notInstalled", { cli: name })
+      : setup.folder === "error"
+        ? msg("localUsage.setup.error.check", { cli: name })
+        : msg("localUsage.signedOut", { cli: name });
+  const failed = setup.folder === "error";
+  const Icon = failed ? ArrowClockwise : SignIn;
   return (
-    <div className="flex flex-col gap-1.5">
-      <Line tone={setup.folder === "error" ? "err" : "dim"}>
-        {setup.folder === "not_installed"
-          ? msg("localUsage.terminal.notInstalled", { cli: name })
-          : setup.folder === "error"
-            ? msg("localUsage.setup.error.check", { cli: name })
-            : msg("localUsage.signedOut", { cli: name })}
-      </Line>
-      <button
-        type="button"
-        disabled={locked}
-        onClick={() => onPick(cli)}
-        className="group/connect flex w-fit items-center gap-2 rounded-md px-1 py-1 text-foreground transition-colors hover:bg-primary/10 focus-visible:bg-primary/10 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
-      >
-        <CaretRight aria-hidden="true" className="size-3.5 text-primary" />
-        <span>{msg(setup.folder === "error" ? "localUsage.setup.retry" : "localUsage.terminal.connect", { cli: name })}</span>
-        <span
-          aria-hidden="true"
-          className="inline-block h-4 w-2 animate-pulse bg-primary/80 motion-reduce:animate-none"
-        />
-      </button>
-    </div>
+    <Line
+      tone={failed ? "err" : "dim"}
+      title={text}
+      actions={
+        <Button
+          size="icon-xs"
+          variant="outline"
+          disabled={locked}
+          aria-label={msg(failed ? "localUsage.setup.retry" : "localUsage.terminal.connect", { cli: name })}
+          onClick={() => onPick(cli)}
+        >
+          <Icon className="size-3.5" aria-hidden="true" />
+        </Button>
+      }
+    >
+      {text}
+    </Line>
   );
 }

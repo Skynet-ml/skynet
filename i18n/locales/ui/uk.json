@@ -4822,7 +4822,6 @@
   "localUsage.terminal.copyCode": "Копіювати код",
   "localUsage.terminal.copied": "Скопійовано",
   "localUsage.terminal.done": "Готово",
-  "localUsage.terminal.keepRemote": "Залишитися на віддалених моделях",
   "localUsage.connect.title": "Використати CLI, за який ви вже платите?",
-  "localUsage.connect.body": "Підключіть Claude Code, Codex або Antigravity, і запуски використовуватимуть ваш тариф. Можна залишитися на віддалених моделях і підключити пізніше в Налаштування > Використання."
+  "localUsage.connect.body": "Підключіть Claude Code, Codex або Antigravity, і запуски використовуватимуть ваш тариф."
 }

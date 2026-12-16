@@ -4822,7 +4822,6 @@
   "localUsage.terminal.copyCode": "复制验证码",
   "localUsage.terminal.copied": "已复制",
   "localUsage.terminal.done": "完成",
-  "localUsage.terminal.keepRemote": "继续使用远程模型",
   "localUsage.connect.title": "使用你已付费的 CLI？",
-  "localUsage.connect.body": "连接 Claude Code、Codex 或 Antigravity，运行将使用你的套餐。你也可以继续使用远程模型，稍后在 设置 > 用量 中连接。"
+  "localUsage.connect.body": "连接 Claude Code、Codex 或 Antigravity，运行将使用你的套餐。"
 }

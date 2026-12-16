@@ -4822,7 +4822,6 @@
   "localUsage.terminal.copyCode": "複製驗證碼",
   "localUsage.terminal.copied": "已複製",
   "localUsage.terminal.done": "完成",
-  "localUsage.terminal.keepRemote": "繼續用遙距模型",
   "localUsage.connect.title": "用你已經俾緊錢嘅 CLI？",
-  "localUsage.connect.body": "連接 Claude Code、Codex 或者 Antigravity，運行就會用你嘅計劃。你亦可以繼續用遙距模型，之後喺 設定 > 用量 再連接。"
+  "localUsage.connect.body": "連接 Claude Code、Codex 或者 Antigravity，運行就會用你嘅計劃。"
 }

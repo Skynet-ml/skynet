@@ -4822,7 +4822,6 @@
   "localUsage.terminal.copyCode": "कोड कॉपी करें",
   "localUsage.terminal.copied": "कॉपी हो गया",
   "localUsage.terminal.done": "हो गया",
-  "localUsage.terminal.keepRemote": "रिमोट मॉडल ही रखें",
   "localUsage.connect.title": "जिस CLI के लिए आप पहले से भुगतान करते हैं, उसका उपयोग करें?",
-  "localUsage.connect.body": "Claude Code, Codex या Antigravity जोड़ें, और रन आपके प्लान का उपयोग करेंगे। आप रिमोट मॉडल भी रख सकते हैं और बाद में सेटिंग्स > उपयोग में जोड़ सकते हैं।"
+  "localUsage.connect.body": "Claude Code, Codex या Antigravity जोड़ें, और रन आपके प्लान का उपयोग करेंगे।"
 }

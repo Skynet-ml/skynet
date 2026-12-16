@@ -117,7 +117,7 @@ void describe("LocalCliUsageView", () => {
         connect: true,
       });
       assert.match(html, /aria-label="localUsage\.terminal\.label"/);
-      assert.match(html, /connect \w+/);
+      assert.match(html, /data-cli="\w+"/);
       assert.doesNotMatch(html, /localUsage\.reconnect/);
       assert.doesNotMatch(html, /localUsage\.unavailable/);
     }
@@ -176,7 +176,7 @@ void describe("LocalCliUsageView", () => {
     assert.match(signedOut, /localUsage\.reconnect/);
     // agy signs in through its ACP server, so it gets the same connect terminal as the other CLIs.
     const wired = render({ report: agy, defaultCli: "antigravity", connect: true });
-    assert.match(wired, /connect antigravity/);
+    assert.match(wired, /data-cli="antigravity"/);
     assert.doesNotMatch(wired, /localUsage\.reconnect/);
     const ok = render({
       report: {
@@ -573,7 +573,7 @@ void describe("Sign out", () => {
         await click("Codex");
         await click("localUsage.signOut");
         await show({ report: withQuota("codex", { status: "reconnect", windows: [] }), ...actions });
-        assert.match(container.innerHTML, /connect codex/);
+        assert.match(container.innerHTML, /data-cli="codex"/);
         assert.doesNotMatch(container.innerHTML, /localUsage\.revokeClaudeToken/);
       });
     } finally {
@@ -844,7 +844,7 @@ void describe("LocalCliUsagePanel sign-out", () => {
       await remount();
       assert.match(container.innerHTML, /localUsage\.signedOut/);
       const signInButton = () =>
-        [...container.querySelectorAll("button")].find((item) => item.textContent === "localUsage.terminal.connect");
+        [...container.querySelectorAll("button")].find((item) => item.getAttribute("aria-label") === "localUsage.terminal.connect");
       assert.equal(signInButton()?.disabled, true, "no sign-in may start while the logout runs");
       await readNow();
       assert.match(container.innerHTML, /localUsage\.signedOut/);

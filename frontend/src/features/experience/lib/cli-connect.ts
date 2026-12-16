@@ -1,6 +1,6 @@
 /*
- * The one-time question on a Mac app start: connect the user's own coding
- * CLIs, or keep the remote models. Pure, so the gate is tested without a
+ * The question on every Mac app start with no CLI signed in: connect the
+ * user's own coding CLIs, or close it and keep the remote models. Pure, so the gate is tested without a
  * browser; the folder statuses come from the local-usage setup store.
  */
 
@@ -12,17 +12,17 @@ const ANSWER_KEY = "app.cli-connect.answer";
 /** The stored answer, or null when the user never answered (or storage is blocked). */
 export function readCliConnectAnswer(): CliConnectAnswer | null {
   try {
-    const value = window.localStorage.getItem(ANSWER_KEY);
+    const value = window.sessionStorage.getItem(ANSWER_KEY);
     return value === "connect" || value === "remote" ? value : null;
   } catch {
     return null;
   }
 }
 
-/** Store the answer, so the question never shows again on this computer. */
+/** Store the answer for this app launch: a reload stays quiet, and the next start asks again. */
 export function writeCliConnectAnswer(answer: CliConnectAnswer): void {
   try {
-    window.localStorage.setItem(ANSWER_KEY, answer);
+    window.sessionStorage.setItem(ANSWER_KEY, answer);
   } catch {
     // Blocked storage: the question can show once more next time, which is harmless.
   }

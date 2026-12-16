@@ -4822,7 +4822,6 @@
   "localUsage.terminal.copyCode": "Copier le code",
   "localUsage.terminal.copied": "Copié",
   "localUsage.terminal.done": "Terminé",
-  "localUsage.terminal.keepRemote": "Garder les modèles distants",
   "localUsage.connect.title": "Utiliser une CLI que vous payez déjà ?",
-  "localUsage.connect.body": "Connectez Claude Code, Codex ou Antigravity, et les exécutions utiliseront votre forfait. Vous pouvez aussi garder les modèles distants et connecter plus tard dans Paramètres > Utilisation."
+  "localUsage.connect.body": "Connectez Claude Code, Codex ou Antigravity, et les exécutions utiliseront votre forfait."
 }

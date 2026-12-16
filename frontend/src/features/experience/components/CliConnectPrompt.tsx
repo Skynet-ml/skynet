@@ -68,8 +68,6 @@ export function CliConnectPrompt() {
         </DialogHeader>
         <CliTerminal
           onPick={() => writeCliConnectAnswer("connect")}
-          onSkip={close}
-          skipLabel={msg("localUsage.terminal.keepRemote")}
           onDone={close}
         />
       </DialogContent>

@@ -180,15 +180,30 @@ function useSignInSize(): void {
   if (!fromSetup) win.center();
 }
 
+/**
+ * Grow the window to fill the screen before the web app loads. The startup page
+ * fades out first, so it never stretches, and the app's own opening animation
+ * starts at the final size.
+ */
+async function expandToApp(): Promise<void> {
+  if (!win || win.isDestroyed()) return;
+  const reduce = systemPreferences.getAnimationSettings().prefersReducedMotion;
+  const contents = win.webContents;
+  await contents.insertCSS("body { opacity: 0 !important; transition: opacity 160ms ease-out; }").catch(() => undefined);
+  if (!reduce) await new Promise((resolve) => setTimeout(resolve, 160));
+  if (!win || win.isDestroyed()) return;
+  useAppSize();
+  if (!win.isFullScreen()) win.setBounds(screen.getDisplayMatching(win.getBounds()).workArea, !reduce);
+  // After the move: a minimum above the startup size would jump the window first.
+  win.setMinimumSize(APP_SIZE.minWidth, APP_SIZE.minHeight);
+}
+
 function useAppSize(): void {
   if (!win) return;
   stopResize();
   win.setResizable(true);
   win.setMaximizable(true);
   win.setFullScreenable(true);
-  win.setMinimumSize(APP_SIZE.minWidth, APP_SIZE.minHeight);
-  win.setSize(APP_SIZE.width, APP_SIZE.height);
-  win.center();
 }
 
 /**
@@ -578,8 +593,11 @@ async function openApp(): Promise<void> {
   signInUrl = null;
   stopReconnect();
   if (quitting || !frontendUrl || (state.kind !== "starting" && state.kind !== "sign_in")) return;
+  const epoch = linkEpoch;
+  await expandToApp();
+  // A link change or a crash during the expansion owns the window now.
+  if (quitting || epoch !== linkEpoch || !frontendUrl || (state.kind !== "starting" && state.kind !== "sign_in")) return;
   setState({ ...state, kind: "ready", url: frontendUrl, signIn: undefined });
-  useAppSize();
   stopLinkWatch?.();
   const client = hostedLink;
   // Each check asks hosted, so the app is blocked within one interval when

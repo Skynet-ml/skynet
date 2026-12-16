@@ -211,15 +211,13 @@ export function IntakeHost() {
  * The tour's subscriptions stop: the first-start question for a new user. Seeing it counts as the
  * answer "remote" until the user picks a CLI, so the question never comes again after the tour.
  */
-function SubscriptionsStop({ onSkip, onDone }: { onSkip: () => void; onDone: () => void }) {
+function SubscriptionsStop({ onDone }: { onDone: () => void }) {
   React.useEffect(() => {
     if (readCliConnectAnswer() === null) writeCliConnectAnswer("remote");
   }, []);
   return (
     <CliTerminal
       onPick={() => writeCliConnectAnswer("connect")}
-      onSkip={onSkip}
-      skipLabel={msg("localUsage.terminal.keepRemote")}
       onDone={onDone}
     />
   );
@@ -561,8 +559,7 @@ function IntakeSurface() {
         );
       }
       default:
-        // Skip here moves to the next stop and stores no choice; the X still leaves the whole setup.
-        return stop.id === "subscriptions" ? <SubscriptionsStop onSkip={goNext} onDone={goNext} /> : null;
+        return stop.id === "subscriptions" ? <SubscriptionsStop onDone={goNext} /> : null;
     }
   };
 

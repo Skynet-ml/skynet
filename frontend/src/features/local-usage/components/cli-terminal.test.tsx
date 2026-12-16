@@ -180,7 +180,7 @@ async function withSetup(
       container,
       click: async (text) => {
         const target = [...container.querySelectorAll("button")].find(
-          (item) => item.textContent === text && !item.disabled,
+          (item) => (item.textContent === text || item.getAttribute("aria-label") === text) && !item.disabled,
         );
         assert.ok(target, `no enabled ${text} button`);
         await act(async () => target.click());
@@ -233,19 +233,16 @@ const { LocalCliUsagePanel } = await import("./LocalCliUsagePanel");
 const { loadLoginFolders, setUpClis } = await import("../hooks/use-local-cli-usage");
 
 void describe("CliTerminal menu", () => {
-  void it("lists every CLI with its state, and Skip moves on with no install or sign-in", async () => {
-    let skipped = 0;
+  void it("lists every CLI with its state, and starts no install or sign-in before a pick", async () => {
     await withSetup(
-      <CliTerminal onSkip={() => skipped++} />,
+      <CliTerminal />,
       { codex: "not_installed", antigravity: "signed_in" },
-      async ({ backend, click, statuses }) => {
+      async ({ backend, statuses }) => {
         assert.deepEqual(statuses(), [
           "localUsage.setup.status.signed_out",
           "localUsage.setup.status.not_installed",
           "localUsage.setup.status.signed_in",
         ]);
-        await click("localUsage.setup.skip");
-        assert.equal(skipped, 1);
         assert.deepEqual(backend.calls, []);
       },
     );
@@ -556,7 +553,7 @@ void describe("CliTerminal for one CLI", () => {
   void it("offers a retry when the folder read fails", async () => {
     await withSetup(<CliTerminal clis={["claude"]} />, { claude: "error" }, async ({ container }) => {
       assert.match(container.innerHTML, /localUsage\.setup\.error\.check/);
-      assert.ok([...container.querySelectorAll("button")].some((item) => item.textContent === "localUsage.setup.retry"));
+      assert.ok([...container.querySelectorAll("button")].some((item) => item.getAttribute("aria-label") === "localUsage.setup.retry"));
     });
   });
 
@@ -569,7 +566,7 @@ void describe("CliTerminal for one CLI", () => {
       backend.folders.claude = "signed_out";
       const { act } = await import("react");
       await act(async () => loadLoginFolders());
-      assert.ok([...container.querySelectorAll("button")].some((item) => item.textContent === "localUsage.terminal.connect"));
+      assert.ok([...container.querySelectorAll("button")].some((item) => item.getAttribute("aria-label") === "localUsage.terminal.connect"));
     });
   });
 });

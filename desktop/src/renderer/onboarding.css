@@ -737,14 +737,13 @@ body[data-failed]::before {
   background: color-mix(in srgb, var(--primary) 55%, transparent);
 }
 
-/* Past the estimate, the broken line no longer implies a fraction. */
+/* Past the estimate, the full line no longer implies a fraction. */
 .tl-over .tl-fill {
   display: none;
 }
 
 .tl-over .tl-bar {
-  background: repeating-linear-gradient(90deg, var(--primary) 0 6px, transparent 6px 10px);
-  opacity: 0.6;
+  background: color-mix(in oklab, var(--primary) 55%, transparent);
 }
 
 /* Startup intro: "Starting Skynet" and a spinner in the middle of the window.

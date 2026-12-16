@@ -4822,7 +4822,6 @@
   "localUsage.terminal.copyCode": "Copiar o código",
   "localUsage.terminal.copied": "Copiado",
   "localUsage.terminal.done": "Concluído",
-  "localUsage.terminal.keepRemote": "Continuar com os modelos remotos",
   "localUsage.connect.title": "Usar uma CLI que você já paga?",
-  "localUsage.connect.body": "Conecte Claude Code, Codex ou Antigravity, e as execuções usarão seu plano. Você também pode continuar com os modelos remotos e conectar depois em Configurações > Uso."
+  "localUsage.connect.body": "Conecte Claude Code, Codex ou Antigravity, e as execuções usarão seu plano."
 }

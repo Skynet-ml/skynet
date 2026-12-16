@@ -4822,7 +4822,6 @@
   "localUsage.terminal.copyCode": "کپی کد",
   "localUsage.terminal.copied": "کپی شد",
   "localUsage.terminal.done": "تمام",
-  "localUsage.terminal.keepRemote": "ادامه با مدل‌های راه دور",
   "localUsage.connect.title": "از CLI‌ای استفاده کنید که برایش پول می‌دهید؟",
-  "localUsage.connect.body": "Claude Code، Codex یا Antigravity را وصل کنید تا اجراها از اشتراک شما استفاده کنند. می‌توانید با مدل‌های راه دور ادامه دهید و بعداً در تنظیمات > مصرف وصل کنید."
+  "localUsage.connect.body": "Claude Code، Codex یا Antigravity را وصل کنید تا اجراها از اشتراک شما استفاده کنند."
 }

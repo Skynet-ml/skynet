@@ -4822,7 +4822,6 @@
   "localUsage.terminal.copyCode": "نسخ الرمز",
   "localUsage.terminal.copied": "تم النسخ",
   "localUsage.terminal.done": "تم",
-  "localUsage.terminal.keepRemote": "متابعة مع النماذج البعيدة",
   "localUsage.connect.title": "هل تستخدم CLI تدفع مقابله بالفعل؟",
-  "localUsage.connect.body": "اربط Claude Code أو Codex أو Antigravity، وستستخدم عمليات التشغيل خطتك. يمكنك أيضًا متابعة استخدام النماذج البعيدة والربط لاحقًا من الإعدادات > الاستخدام."
+  "localUsage.connect.body": "اربط Claude Code أو Codex أو Antigravity، وستستخدم عمليات التشغيل خطتك."
 }
