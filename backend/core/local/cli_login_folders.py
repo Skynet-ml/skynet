@@ -827,6 +827,7 @@ def _log_sign_in_error(cli: CliProvider, output: str) -> None:
     """Log the last error line of a finished sign-in, so a failed one can be explained.
 
     Only agy's ``Error:`` lines are logged: the rest of the output can hold the code or a token.
+    An error line can echo either, so long unbroken runs are masked.
 
     Args:
         cli: The vendor CLI.
@@ -836,7 +837,7 @@ def _log_sign_in_error(cli: CliProvider, output: str) -> None:
         return
     errors = [line.strip() for line in _ANSI.sub("", output).splitlines() if line.strip().startswith("Error:")]
     if errors:
-        logger.warning("The %s sign-in ended with: %s", cli, errors[-1][:300])
+        logger.warning("The %s sign-in ended with: %s", cli, re.sub(r"[\w+/=%#-]{24,}", "***", errors[-1])[:300])
 
 
 async def _login_session(cli: CliProvider, settings: Settings, state: dict[str, Any]) -> None:
