@@ -107,6 +107,14 @@ void describe("BestVersionTab publish outcome", () => {
     assert.ok(!markup.includes(branch));
   });
 
+  void it("names a branch that is only in the Mac app's local clone, with no link (SKY-875)", () => {
+    const markup = render(PATCH, false, { pull_request: { branch, local_clone: true } }, false);
+    assert.match(markup, /optimization\.blackbox\.repo\.branch_in_clone|only in your local clone/);
+    assert.ok(markup.includes(branch));
+    assert.doesNotMatch(markup, BRANCH_PUSHED);
+    assert.doesNotMatch(markup, /href="https:\/\/github\.com/);
+  });
+
   void it("still shows an opened pull request by its number", () => {
     const markup = render(
       PATCH,

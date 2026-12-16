@@ -413,6 +413,7 @@ def clone_snapshot(
     lfs_url: str | None,
     allow_local_submodules: bool = False,
     github_submodules_only: bool = False,
+    github_repository: str | None = None,
     token_owner: str | None = None,
     api_token: str | None = None,
     provider: str = "github",
@@ -438,6 +439,10 @@ def clone_snapshot(
             on github.com. The Mac's own git passes ``True``: its credentials
             reach every host and every repository the user can read, not only
             the one repository a token scopes.
+        github_repository: ``owner/name`` on github.com of ``remote``, or
+            ``None`` to read it from ``remote``. The Mac app's local clone
+            (SKY-875) names no owner; its submodules then resolve against
+            and come from this github.com repository.
         token_owner: The owner, top-level group or workspace on ``provider``
             whose repositories alone may use the credentials of ``environment``.
             Every other submodule clones with no credential at all. ``None``
@@ -466,9 +471,16 @@ def clone_snapshot(
     _git(["-c", "advice.detachedHead=false", "checkout", "--quiet", "FETCH_HEAD"], checkout, environment)
     file_protocol = "always" if allow_local_submodules else "never"
     if github_submodules_only:
-        repository = _host_submodule(remote, None)
+        if github_repository is not None and _host_submodule(remote, None) is None:
+            # The local clone holds no submodule repositories, and git resolves a relative submodule URL
+            # against origin; so origin names the github.com repository that the owner checks use.
+            _git(["remote", "set-url", "origin", f"{GITHUB_HOST}/{github_repository}.git"], checkout, environment)
+        repository = github_repository or _host_submodule(remote, None)
         owner = None if repository is None else repository.split("/")[0]
-        _update_github_submodules(checkout, repository, owner, environment, file_protocol)
+        # Each submodule's remote is also "origin", and the Mac clone's upload-pack override would reach
+        # github.com over ssh, which refuses it (SKY-875). It belongs only to the reads from the clone.
+        submodules = _without_config(environment, {"remote.origin.uploadpack", "remote.origin.receivepack"})
+        _update_github_submodules(checkout, repository, owner, submodules, file_protocol)
     elif token_owner is not None:
         anonymous = _anonymous_env(workdir / "no-credentials")
         repository = _host_submodule(remote, None, provider)
@@ -729,6 +741,31 @@ def _update_owner_submodules(
         resolved[path] = current or submodule
     for path, submodule in resolved.items():
         _update_owner_submodules(root / path, submodule, owner, token, environment, anonymous, file_protocol, provider)
+
+
+def _without_config(environment: dict[str, str], keys: set[str]) -> dict[str, str]:
+    """Return the git environment without the ``GIT_CONFIG_*`` entries for these keys.
+
+    Args:
+        environment: Git environment with ``GIT_CONFIG_COUNT`` entries, or none.
+        keys: The config keys to drop.
+
+    Returns:
+        A new environment with the other entries renumbered.
+    """
+    count = int(environment.get("GIT_CONFIG_COUNT", "0"))
+    pairs = [
+        (environment[f"GIT_CONFIG_KEY_{index}"], environment[f"GIT_CONFIG_VALUE_{index}"]) for index in range(count)
+    ]
+    kept = [(key, value) for key, value in pairs if key not in keys]
+    numbered = ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+    result = {name: value for name, value in environment.items() if not name.startswith(numbered)}
+    if kept:
+        result["GIT_CONFIG_COUNT"] = str(len(kept))
+    for index, (key, value) in enumerate(kept):
+        result[f"GIT_CONFIG_KEY_{index}"] = key
+        result[f"GIT_CONFIG_VALUE_{index}"] = value
+    return result
 
 
 def _update_github_submodules(

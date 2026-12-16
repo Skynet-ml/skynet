@@ -377,11 +377,16 @@ def push_candidates(
             pushed[branch] = _existing_branch(workdir, branch, head, remote_head, dated) or head
         pushed[BEST_BRANCH] = pushed[candidate_branch(best_id)]
         refspecs = [f"{sha}:refs/heads/{branch}" for branch, sha in pushed.items() if branch != BEST_BRANCH]
-        _git(
-            ["push", "--quiet", "--atomic", "origin", *refspecs, f"+{pushed[BEST_BRANCH]}:refs/heads/{BEST_BRANCH}"],
-            workdir,
-            dated,
-        )
+        _git(["push", "--quiet", "--atomic", "origin", *refspecs], workdir, dated)
+        # The best branch moves in its own push: a remote can refuse only that branch, as the Mac app's
+        # local clone does while the user has it checked out (SKY-875), and the candidates must still land.
+        try:
+            _git(["push", "--quiet", "origin", f"+{pushed[BEST_BRANCH]}:refs/heads/{BEST_BRANCH}"], workdir, dated)
+        except RepoFetchError as error:
+            # Not a sign-in problem: the candidates just went through with the same sign-in.
+            raise RepoPublishError(
+                f"The candidate branches are pushed, but {BEST_BRANCH} could not move: {error}"
+            ) from None
         return pushed
     except RepoFetchError as error:
         raise RepoPublishError(f"Could not push the candidate branches: {error}") from error

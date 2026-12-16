@@ -3,7 +3,8 @@
 In local mode the disk is the truth. A setup chat clones its repository once
 into ``<local state dir>/clones/<owner>/<name>``, and the user and the agent
 change the files there. Skynet never pulls, fetches, merges, resets or pushes
-the folder after the clone: the user decides if and how to push.
+the folder after the clone: the user decides if and how to push. A run only
+adds its result branches to the clone (SKY-875, see :mod:`.clones`).
 
 The clone uses the Mac's own git access (``git_access.method_for``), as every
 other local GitHub read does. Its settings reach git only through the
@@ -26,61 +27,14 @@ import tempfile
 import threading
 from pathlib import Path
 
-from ..connectors.github import PROVIDER, REPO_NAME
+from ..connectors.github import PROVIDER
 from ..connectors.github_repo import RepoFetchError, _uses_lfs
 from . import git_access
+from .clones import WorkspaceError, clone_folder, existing_clone
 
-CLONES_FOLDER = "clones"
 _CLONE_TIMEOUT_SECONDS = 600.0
 _LOCKS_GUARD = threading.Lock()
 _LOCKS: dict[Path, threading.Lock] = {}
-
-
-class WorkspaceError(ValueError):
-    """Explain why Skynet does not clone into a folder."""
-
-
-def clone_folder(state_dir: str, repository: str) -> Path:
-    """Return the folder that holds a repository's clone.
-
-    GitHub names ignore case, and so does the Mac's disk, so the folder name is lower case.
-
-    Args:
-        state_dir: The desktop app's local state folder.
-        repository: ``owner/name`` on github.com.
-
-    Returns:
-        ``<state_dir>/clones/<owner>/<name>``.
-
-    Raises:
-        WorkspaceError: When the state folder is empty or the repository name is not ``owner/name``.
-    """
-    if not state_dir:
-        raise WorkspaceError("The Mac app gave no local state folder.")
-    parts = repository.lower().split("/")
-    # REPO_NAME accepts "." and "..", which would move the folder out of the clones folder.
-    if not REPO_NAME.fullmatch(repository) or any(part in {".", ".."} for part in parts):
-        raise WorkspaceError(f"'{repository}' is not a GitHub repository name (owner/name).")
-    return Path(state_dir) / CLONES_FOLDER / parts[0] / parts[1]
-
-
-def existing_clone(state_dir: str, repository: str) -> Path | None:
-    """Return a repository's clone folder when it exists, without a git command.
-
-    Args:
-        state_dir: The desktop app's local state folder.
-        repository: ``owner/name`` on github.com.
-
-    Returns:
-        The folder, or ``None`` when there is no clone.
-
-    Raises:
-        WorkspaceError: As :func:`clone_folder`.
-    """
-    folder = clone_folder(state_dir, repository)
-    if folder.is_symlink() or not (folder / ".git").is_dir():
-        return None
-    return folder
 
 
 def _lock(folder: Path) -> threading.Lock:

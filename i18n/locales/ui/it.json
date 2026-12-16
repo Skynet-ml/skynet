@@ -391,6 +391,7 @@
   "optimization.blackbox.repo.undo_failed": "Impossibile ripristinare la cartella.",
   "optimization.blackbox.repo.pr_open": "Pull request in bozza #{p1}",
   "optimization.blackbox.repo.branch_pushed": "Branch inviato. Apri una pull request da questo branch:",
+  "optimization.blackbox.repo.branch_in_clone": "Il branch è solo nel tuo clone locale. Skynet non l'ha inviato:",
   "optimization.blackbox.repo.unchanged": "Questa versione è il repository così com'era al commit iniziale.",
   "optimization.blackbox.repo.browser.view_files": "File",
   "optimization.blackbox.repo.browser.view_renders": "Render",
