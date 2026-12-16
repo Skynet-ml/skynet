@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from core.billing import mcp_broker, model_gateway
-from core.billing.mcp_oauth_client import KIND_DATASET, configure_mcp_connections, get_connection
+from core.billing.mcp_oauth_client import KIND_DATASET, configure_mcp_connections, get_connection, set_tool_approval
 from core.billing.mcp_server_presets import DATASET_AUTO_APPROVALS
 from core.billing.tests.test_mcp_oauth_client import (  # noqa: F401
     OAuthServerState,
@@ -710,6 +710,26 @@ def test_a_dataset_connection_keeps_the_connection_policy(
 
     assert refused["error"]["data"]["reason"] == "approval_required"
     assert disabled["error"]["code"] == -32003
+
+
+def test_a_dataset_tool_set_to_ask_asks(
+    api: TestClient,
+    connections: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refuse a dataset tool that the user set to Ask; a missing mode is the Ask mode, never ``auto``."""
+    _link_provider(connections, monkeypatch, "kaggle")
+    connection_id = _dataset_row(connections, "kaggle")
+    assert set_tool_approval(TEST_USER.username, connection_id, "dataset_read", "prompt")
+
+    asked = _call(api, connection_id, _rpc("tools/call", {"name": "dataset_read", "arguments": {"ref": "a"}}))
+    browsed = _call(api, connection_id, _rpc("tools/call", {"name": "dataset_browse", "arguments": {}}, 2))
+
+    view = get_connection(TEST_USER.username, connection_id)
+    assert view is not None
+    assert "dataset_read" not in view.tool_approvals
+    assert asked["error"]["data"]["reason"] == "approval_required"
+    assert browsed["result"]["isError"] is False
 
 
 def test_a_shared_preset_connection_adds_the_dataset_tools(

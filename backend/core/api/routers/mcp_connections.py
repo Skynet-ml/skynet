@@ -90,6 +90,9 @@ _NEEDS_AUTH_CODES = frozenset(
 ClientApp = Literal["web", "mac"]
 ToolApproval = Literal["auto", "prompt", "approve"]
 ToolName = Annotated[str, StringConstraints(min_length=1, max_length=128)]
+# A service account key or a private key in PEM is a few kilobytes.
+CredentialField = Annotated[str, StringConstraints(max_length=64)]
+CredentialValue = Annotated[str, StringConstraints(max_length=16384)]
 
 
 # One preset of the directory, marked when the caller has it connected.
@@ -134,7 +137,7 @@ class McpConnectionCreateRequest(BaseModel):
     title: str | None = Field(default=None, max_length=200)
     client: ClientApp = CLIENT_WEB
     kind: Literal["remote", "dataset"] = "remote"
-    credentials: dict[str, str] | None = Field(default=None, max_length=20)
+    credentials: dict[CredentialField, CredentialValue] | None = Field(default=None, max_length=20)
 
 
 # Start a new sign-in for a connection.
@@ -336,6 +339,24 @@ def _serving(username: str, provider: str) -> ConnectionView:
     raise DomainError("mcp_connection.name_reserved", status=409, params={"name": provider})
 
 
+def _check_name_free(username: str, provider: str) -> None:
+    """Refuse a dataset link that would get no connection, before anything is stored.
+
+    Args:
+        username: The caller.
+        provider: Dataset provider slug.
+
+    Raises:
+        DomainError: 409 ``name_reserved`` when no connection serves the
+            provider and a connection of another server holds its name.
+    """
+    views = list_connections(username)
+    if any(dataset_provider(view.kind, view.preset) == provider and view.status != STATUS_PENDING for view in views):
+        return
+    if any(view.name == provider and view.preset != provider for view in views):
+        raise DomainError("mcp_connection.name_reserved", status=409, params={"name": provider})
+
+
 def _link_dataset_credentials(username: str, provider: str, fields: dict[str, str]) -> ConnectionView:
     """Check pasted credentials with the provider, keep them in the vault and link the connection.
 
@@ -352,6 +373,7 @@ def _link_dataset_credentials(username: str, provider: str, fields: dict[str, st
             the vault key is unset; 409 ``name_reserved`` as in :func:`_serving`.
     """
     engine = connections_engine()
+    _check_name_free(username, provider)
     if provider == hf.PROVIDER:
         secret = fields.get("token", "").strip()
         if not secret:
@@ -412,38 +434,50 @@ def _start_dataset(user: AuthenticatedUser, request: Request, provider: str, cli
     return McpConnectionStartResponse(connection=_response(_owned(user, connection_id)), authorize_url=authorize_url)
 
 
-def _finish_dataset(username: str, pending: dict) -> None:
+def _finish_dataset(username: str, connection_id: str, pending: dict) -> None:
     """Trade a dataset sign-in's code with the provider's OAuth app, keep the tokens and link the connection.
+
+    A failure deletes the connection when this sign-in made it, so no
+    ``pending`` row stays behind; the redeemed handle cannot finish it.
 
     Args:
         username: The caller, who redeemed the handle.
+        connection_id: The connection of the handle.
         pending: The redeemed sign-in from :func:`redeem_handle`.
 
     Raises:
         DomainError: 400 when the provider refuses the code; 503 when its
-            OAuth app or the vault is not configured.
+            OAuth app or the vault is not configured; 409 ``name_reserved``
+            as in :func:`_check_name_free`.
     """
     provider = pending["dataset"]
     code, verifier, redirect_uri = pending["code"], pending["verifier"], pending["redirect_uri"]
-    if provider == hf.PROVIDER:
-        tokens = hf.exchange_code(code, verifier, redirect_uri)
-        account = hf.fetch_userinfo(tokens.access_token)
-    else:
-        module = registry.get_provider(provider)
-        tokens = provider_oauth.exchange_code(module.oauth_app(), code, verifier, redirect_uri)
-        account = module.fetch_account_label(tokens.access_token)
     engine = connections_engine()
-    known = {} if is_linked(engine, username, provider) else None
-    ConnectorVault(engine).save(
-        username,
-        provider,
-        access_token=tokens.access_token,
-        auth_method="oauth",
-        account_label=account,
-        refresh_token=tokens.refresh_token,
-        expires_at=tokens.expires_at,
-        scopes=tokens.scope,
-    )
+    try:
+        _check_name_free(username, provider)
+        if provider == hf.PROVIDER:
+            tokens = hf.exchange_code(code, verifier, redirect_uri)
+            account = hf.fetch_userinfo(tokens.access_token)
+        else:
+            module = registry.get_provider(provider)
+            tokens = provider_oauth.exchange_code(module.oauth_app(), code, verifier, redirect_uri)
+            account = module.fetch_account_label(tokens.access_token)
+        known = {} if is_linked(engine, username, provider) else None
+        ConnectorVault(engine).save(
+            username,
+            provider,
+            access_token=tokens.access_token,
+            auth_method="oauth",
+            account_label=account,
+            refresh_token=tokens.refresh_token,
+            expires_at=tokens.expires_at,
+            scopes=tokens.scope,
+        )
+    except Exception:
+        view = get_connection(username, connection_id)
+        if view is not None and view.kind == KIND_DATASET and view.status == STATUS_PENDING:
+            disconnect(username, view.name)
+        raise
     link_connection(engine, username, provider, approvals=known)
 
 
@@ -705,7 +739,7 @@ def create_mcp_connections_router() -> APIRouter:
         except McpOAuthError as failure:
             raise _http_error(failure) from failure
         if "dataset" in pending:
-            _finish_dataset(user.username, pending)
+            _finish_dataset(user.username, connection_id, pending)
         return _response(_owned(user, connection_id))
 
     @router.patch(
