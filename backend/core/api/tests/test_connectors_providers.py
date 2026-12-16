@@ -50,6 +50,7 @@ from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
 from ...storage.models import McpServerConnectionModel, UserConnectorModel
 from ..auth import get_authenticated_user
+from ..errors import DomainError
 from .test_connectors_pruning import clear_caches, settle_indexes
 from .test_connectors_router import (
     _BOB,
@@ -172,8 +173,9 @@ def test_tabular_parses_each_supported_format() -> None:
     assert parquet.column_schema["column_order"] == ["name", "score"]
     truncated = tabular.parse_table(b"name,score\nada,1\nbo", "a.csv", limit=20, truncated=True)
     assert truncated.rows == [{"name": "ada", "score": "1"}]
-    with pytest.raises(Exception, match="file_unsupported"):
+    with pytest.raises(DomainError) as raised:
         tabular.parse_table(b'{"no": "list"}', "a.json")
+    assert raised.value.code == "connectors.file_unsupported"
 
 
 def test_status_lists_every_provider(vault_key: str, generic_oauth_off: None) -> None:  # noqa: F811
@@ -1238,8 +1240,9 @@ def test_postgres_url_normalises_and_reads_tables(
         )
         == "postgresql+psycopg2://u:p@db.example.com:5432/app"
     )
-    with pytest.raises(Exception, match="invalid_credentials"):
+    with pytest.raises(DomainError) as raised:
         sql_base.normalise_url("mysql://u:p@h/db", {"postgres": "postgresql+psycopg2"}, "postgres")
+    assert raised.value.code == "connectors.invalid_credentials"
 
     with patch("core.connectors.sql_base.make_engine", return_value=engine):
         saved = client.put(
