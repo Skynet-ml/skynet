@@ -391,6 +391,7 @@
   "optimization.blackbox.repo.undo_failed": "フォルダーを元に戻せませんでした。",
   "optimization.blackbox.repo.pr_open": "ドラフトプルリクエスト #{p1}",
   "optimization.blackbox.repo.branch_pushed": "ブランチをプッシュしました。このブランチからプルリクエストを作成してください:",
+  "optimization.blackbox.repo.branch_in_clone": "このブランチはローカルクローンにのみあります。Skynet はプッシュしていません:",
   "optimization.blackbox.repo.unchanged": "このバージョンは、開始コミット時点のリポジトリそのままです。",
   "optimization.blackbox.repo.browser.view_files": "ファイル",
   "optimization.blackbox.repo.browser.view_renders": "レンダー",

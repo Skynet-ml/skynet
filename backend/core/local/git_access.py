@@ -51,6 +51,7 @@ from ..config import settings
 from ..connectors.github import BRANCH_LIMIT, PROVIDER, REPO_LIMIT, REPO_NAME, _matches, _repo_summary
 from ..connectors.github_publish import HardeningSummary, PublishedChange, hardening_line
 from ..connectors.github_repo import RepoFetchError
+from .clones import local_clone
 
 GitMethod = Literal["gh", "credential_helper", "ssh"]
 METHODS: tuple[GitMethod, ...] = get_args(GitMethod)
@@ -68,6 +69,9 @@ _LOOKUP_TIMEOUT_SECONDS = 120.0
 _SSH_COMMAND = "ssh -o BatchMode=yes -o ConnectTimeout=15"
 # GIT_TERMINAL_PROMPT=0 does not stop an askpass program or the Git Credential Manager window.
 _NO_ASKPASS = {"GIT_ASKPASS": "", "SSH_ASKPASS": "", "GCM_INTERACTIVE": "never"}
+_CLONE_GIT = f"git -c core.hooksPath={os.devnull} -c core.fsmonitor=false"
+_CLONE_UPLOAD_PACK = f"{_CLONE_GIT} upload-pack"
+_CLONE_RECEIVE_PACK = f"{_CLONE_GIT} -c receive.denyCurrentBranch=refuse -c receive.autogc=false receive-pack"
 _NO_PROMPT = {"GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1", "GIT_SSH_COMMAND": _SSH_COMMAND, **_NO_ASKPASS}
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 # A symlink's blob is its target path; the GitHub contents API does not serve it as a file either.
@@ -75,8 +79,9 @@ _SYMLINK_MODE = b"120000"
 # Guards only the table below. Each copy has its own lock, held during its fetch,
 # so a slow fetch of one repository never blocks reads of another (SKY-1262).
 _COPIES_LOCK = threading.Lock()
-# (method, repository) -> the bare copy, the commits already fetched into it, and the copy's lock.
-_COPIES: dict[tuple[GitMethod, str], tuple[Path, set[str], threading.Lock]] = {}
+# (method, repository, remote) -> the bare copy, the commits already fetched into it, and the copy's lock.
+# The remote is in the key, so a local clone made after the first read gets its own copy (SKY-875).
+_COPIES: dict[tuple[GitMethod, str, str], tuple[Path, set[str], threading.Lock]] = {}
 _STREAM_CHUNK_BYTES = 64 * 1024
 
 
@@ -307,8 +312,9 @@ def remote_and_env(method: GitMethod, repository: str) -> tuple[str, dict[str, s
         repository: ``owner/name`` on github.com.
 
     Returns:
-        ``(remote, environment)``. The environment adds no token, and git may
-        use only the method's own transport.
+        ``(remote, environment)``. The remote is the Mac app's local clone
+        when one exists, else github.com. The environment adds no token, and
+        git may use only the method's own transport.
 
     Raises:
         RepoFetchError: When the method is ``gh`` and the GitHub CLI is not installed, or
@@ -338,13 +344,56 @@ def remote_and_env(method: GitMethod, repository: str) -> tuple[str, dict[str, s
             (f"url.{GITHUB_HTTPS}/.insteadOf", f"{GITHUB_SSH}:"),
             (f"url.{GITHUB_HTTPS}/.insteadOf", f"ssh://{GITHUB_SSH}/"),
         ]
+    # Once the Mac app cloned the repository (SKY-873), the disk is the truth: branch lists, pins,
+    # reads, run checkouts and result branches all use the clone, also its commits that are not pushed (SKY-875).
+    clone = local_clone(repository)
+    if clone is not None:
+        _check_clone(clone)
+        # Git's local transport runs upload-pack and receive-pack inside the clone with the clone's own
+        # config, and clears this environment for them. The run's push must not start the clone's
+        # hooks or fsmonitor on the host, write its checked-out files, or start a gc there. Every push
+        # goes through a workdir remote named "origin"; git rejects a remote name that is a path.
+        # Reads by the clone's path run the plain upload-pack, which starts no hook.
+        config += [
+            ("remote.origin.uploadpack", _CLONE_UPLOAD_PACK),
+            ("remote.origin.receivepack", _CLONE_RECEIVE_PACK),
+        ]
     environment["GIT_CONFIG_COUNT"] = str(len(config))
     for index, (key, value) in enumerate(config):
         environment[f"GIT_CONFIG_KEY_{index}"] = key
         environment[f"GIT_CONFIG_VALUE_{index}"] = value
+    if clone is not None:
+        return str(clone), environment
     remote = f"{GITHUB_SSH}:{repository}.git" if method == "ssh" else f"{GITHUB_HTTPS}/{repository}.git"
     _check_transport(method, remote, environment)
     return remote, environment
+
+
+def _check_clone(clone: Path) -> None:
+    """Refuse a clone whose git folder reads objects or refs from another repository on disk.
+
+    Args:
+        clone: The Mac app's clone folder.
+
+    Raises:
+        RepoFetchError: When ``.git``, ``.git/objects`` or ``.git/objects/info`` is a symlink or not a
+            folder, or when the clone has an alternates file or a common-dir link.
+    """
+    git_dir = clone / ".git"
+    # A symlink in any of these folders would move the alternates check below to another folder than
+    # the one git reads. A missing objects/info folder holds no alternates file, so git reads none.
+    for folder, required in ((git_dir, True), (git_dir / "objects", True), (git_dir / "objects/info", False)):
+        if folder.is_symlink() or ((required or folder.exists()) and not folder.is_dir()):
+            raise RepoFetchError(
+                f"The local clone at {clone} has a .git folder that is a link or not a folder ({folder.name}). "
+                "Skynet does not run from it. Clone the repository again."
+            )
+    for link in ("objects/info/alternates", "commondir"):
+        if (git_dir / link).exists() or (git_dir / link).is_symlink():
+            raise RepoFetchError(
+                f"The local clone at {clone} reads git objects from another folder (.git/{link}). "
+                "Skynet does not run from it. Remove that file, or clone the repository again."
+            )
 
 
 def _check_transport(method: GitMethod, remote: str, environment: dict[str, str]) -> None:
@@ -692,10 +741,10 @@ def _copy(method: GitMethod, repository: str, commit: str) -> tuple[Path, dict[s
     """
     remote, environment = remote_and_env(method, repository)
     with _COPIES_LOCK:
-        found = _COPIES.get((method, repository))
+        found = _COPIES.get((method, repository, remote))
         if found is None:
             folder = Path(tempfile.mkdtemp(prefix="copy-", dir=_copies_root()))
-            found = _COPIES[(method, repository)] = (folder, set(), threading.Lock())
+            found = _COPIES[(method, repository, remote)] = (folder, set(), threading.Lock())
     folder, fetched, lock = found
     with lock:
         # The copy is ready only after both steps; a failure in either sets it up again next time.
