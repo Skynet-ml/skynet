@@ -91,13 +91,15 @@ def _require_client_id(app: OAuthApp) -> str:
     return app.client_id
 
 
-def build_authorize_url(app: OAuthApp, username: str, redirect_uri: str) -> str:
+def build_authorize_url(app: OAuthApp, username: str, redirect_uri: str, *, client: str | None = None) -> str:
     """Start the PKCE authorization-code flow for ``username``.
 
     Args:
         app: The provider's OAuth app.
         username: The app user linking their account.
         redirect_uri: Callback URL registered on the OAuth app.
+        client: ``web`` or ``mac`` when an MCP connection sign-in starts the
+            flow (SKY-1240), so the callback ends it with a completion handle.
 
     Returns:
         The URL to send the browser to.
@@ -109,6 +111,8 @@ def build_authorize_url(app: OAuthApp, username: str, redirect_uri: str) -> str:
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
     payload = {"p": app.provider, "u": username, "v": verifier, "r": redirect_uri}
+    if client is not None:
+        payload["m"] = client
     state_payload = json.dumps(payload).encode("utf-8")
     state = vault_cipher().encrypt(state_payload).decode("ascii")
     params = {
@@ -136,7 +140,8 @@ def parse_state(app: OAuthApp, state: str) -> dict[str, str]:
 
     Returns:
         The ``{"u": username, "v": verifier, "r": redirect_uri}`` payload,
-        plus ``"a"`` when an account label was chosen before sign-in.
+        plus ``"a"`` when an account label was chosen before sign-in and
+        ``"m"`` when an MCP connection sign-in started the flow.
 
     Raises:
         DomainError: 400 when the state is forged, tampered with, minted for
@@ -149,9 +154,53 @@ def parse_state(app: OAuthApp, state: str) -> dict[str, str]:
         raise DomainError("connectors.oauth_state_invalid", status=400) from exc
     if not all(isinstance(payload.get(k), str) for k in ("p", "u", "v", "r")) or payload["p"] != app.provider:
         raise DomainError("connectors.oauth_state_invalid", status=400)
-    if not isinstance(payload.get("a", ""), str):
+    if not isinstance(payload.get("a", ""), str) or not isinstance(payload.get("m", ""), str):
         raise DomainError("connectors.oauth_state_invalid", status=400)
     return payload
+
+
+def connection_client(state: str) -> str | None:
+    """Return the app of the MCP connection sign-in that minted a state, with no age check.
+
+    The provider callback has no session. It uses this to tell an MCP
+    connection sign-in (SKY-1240) from a plain link. The connection row
+    checks the age, so an old state still ends at the right app.
+
+    Args:
+        state: The ``state`` value from the callback, which may be forged.
+
+    Returns:
+        ``web`` or ``mac``, or ``None`` for a plain link or a state that does not decrypt.
+    """
+    try:
+        payload = json.loads(vault_cipher().decrypt(state.encode("ascii")))
+    except (InvalidToken, ValueError, UnicodeEncodeError, DomainError):
+        return None
+    client = payload.get("m") if isinstance(payload, dict) else None
+    return client if isinstance(client, str) else None
+
+
+def registered_redirect_uri(provider: str) -> str | None:
+    """Return the callback URL that the deployment registered on a provider's OAuth app.
+
+    Args:
+        provider: Provider slug.
+
+    Returns:
+        The configured URL, or ``None`` when the route's own URL is the registered one.
+    """
+    google = settings.google_oauth_redirect_uri
+    # One Google client serves Sheets and Drive; the derived Drive callback must be registered on it too.
+    if provider == "google_drive":
+        return google.replace("google_sheets", provider) if google else None
+    return {
+        "google_sheets": google,
+        "github": settings.github_oauth_redirect_uri,
+        "notion": settings.notion_oauth_redirect_uri,
+        "supabase": settings.supabase_oauth_redirect_uri,
+        "gitlab": settings.gitlab_oauth_redirect_uri,
+        "bitbucket": settings.bitbucket_oauth_redirect_uri,
+    }.get(provider)
 
 
 def _token_request(app: OAuthApp, form: dict[str, str]) -> TokenSet:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from datetime import datetime
@@ -15,7 +16,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from core.billing import mcp_broker, model_gateway
-from core.billing.mcp_oauth_client import KIND_DATASET, configure_mcp_connections, get_connection
+from core.billing.mcp_oauth_client import KIND_DATASET, configure_mcp_connections, get_connection, set_tool_approval
 from core.billing.mcp_server_presets import DATASET_AUTO_APPROVALS
 from core.billing.tests.test_mcp_oauth_client import (  # noqa: F401
     OAuthServerState,
@@ -695,6 +696,36 @@ def test_a_dataset_connection_serves_its_tools_in_process(
     assert DATASET_SECRET not in str(called)
 
 
+def test_only_a_mac_import_gets_a_whole_read(
+    api: TestClient,
+    connections: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Answer every row only to a Mac token with the import header.
+
+    A model on the Mac calls the proxy with the same desktop token, so ``all``
+    in the tool arguments alone gets one page.
+    """
+    _link_provider(connections, monkeypatch, "kaggle")
+    connection_id = _dataset_row(connections, "kaggle")
+    mac = TestClient(
+        _app(AuthenticatedUser(username=TEST_USER.username, role=TEST_USER.role, groups=TEST_USER.groups, desktop=True))
+    )
+    message = _rpc("tools/call", {"name": "dataset_read", "arguments": {"ref": "a", "limit": 2, "all": True}})
+    marker = {dataset_mcp.WHOLE_READ_HEADER: dataset_mcp.WHOLE_READ_VALUE}
+
+    answers = [
+        mac.post(f"/v1/mcp/{connection_id}", json=message, headers=marker),
+        mac.post(f"/v1/mcp/{connection_id}", json=message),
+        mac.post(f"/v1/mcp/{connection_id}", json=message, headers={dataset_mcp.WHOLE_READ_HEADER: "1"}),
+        api.post(f"/v1/mcp/{connection_id}", json=message, headers=marker),
+    ]
+
+    texts = [json.loads(answer.json()["result"]["content"][0]["text"]) for answer in answers]
+    assert (texts[0]["row_count"], "next_offset" in texts[0]) == (texts[0]["num_rows_total"], False)
+    assert [(text["row_count"], text["next_offset"]) for text in texts[1:]] == [(2, 2)] * 3
+
+
 def test_a_dataset_connection_keeps_the_connection_policy(
     api: TestClient,
     connections: Any,  # noqa: F811
@@ -710,6 +741,26 @@ def test_a_dataset_connection_keeps_the_connection_policy(
 
     assert refused["error"]["data"]["reason"] == "approval_required"
     assert disabled["error"]["code"] == -32003
+
+
+def test_a_dataset_tool_set_to_ask_asks(
+    api: TestClient,
+    connections: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refuse a dataset tool that the user set to Ask; a missing mode is the Ask mode, never ``auto``."""
+    _link_provider(connections, monkeypatch, "kaggle")
+    connection_id = _dataset_row(connections, "kaggle")
+    assert set_tool_approval(TEST_USER.username, connection_id, "dataset_read", "prompt")
+
+    asked = _call(api, connection_id, _rpc("tools/call", {"name": "dataset_read", "arguments": {"ref": "a"}}))
+    browsed = _call(api, connection_id, _rpc("tools/call", {"name": "dataset_browse", "arguments": {}}, 2))
+
+    view = get_connection(TEST_USER.username, connection_id)
+    assert view is not None
+    assert "dataset_read" not in view.tool_approvals
+    assert asked["error"]["data"]["reason"] == "approval_required"
+    assert browsed["result"]["isError"] is False
 
 
 def test_a_shared_preset_connection_adds_the_dataset_tools(

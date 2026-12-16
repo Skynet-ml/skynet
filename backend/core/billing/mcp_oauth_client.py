@@ -946,6 +946,78 @@ def start_connection(
     return f"{endpoint}{'&' if urlsplit(endpoint).query else '?'}{urlencode(params)}"
 
 
+def start_dataset_connection(
+    username: str, provider: str, state: str, *, title: str, client: str, verifier: str, redirect_uri: str
+) -> str:
+    """Bind a provider OAuth sign-in to the provider's connection, for a dataset preset (SKY-1240).
+
+    The provider's own OAuth app and its registered callback run the sign-in,
+    so no provider app gets a new redirect URI. The provider state stands in
+    for the MCP state: the callback swaps it for a one-time completion handle
+    with :func:`authorize_connection`, and only the owner redeems the handle.
+
+    Args:
+        username: Owner of the connection.
+        provider: Dataset provider slug; it is also the connection name.
+        state: The encrypted state of the provider authorize URL.
+        title: Name the clients show for a new connection.
+        client: ``web`` or ``mac``: the app the callback sends the browser back to.
+        verifier: The PKCE verifier inside ``state``, for the token request at finish.
+        redirect_uri: The registered callback URL inside ``state``.
+
+    Returns:
+        The connection id.
+
+    Raises:
+        McpOAuthError: 422 for a bad name or client; 409 ``name_reserved``
+            when a connection of another server holds the provider's name.
+    """
+    validate_name(provider)
+    if client not in (CLIENT_WEB, CLIENT_MAC):
+        raise McpOAuthError("mcp_connection.invalid_request", 422)
+    now = datetime.now(UTC)
+    with Session(_db()) as session:
+        lock_user_connections(session, username)
+        rows = (
+            session.query(McpServerConnectionModel)
+            .filter(
+                McpServerConnectionModel.username == username,
+                or_(McpServerConnectionModel.preset == provider, McpServerConnectionModel.name == provider),
+            )
+            .all()
+        )
+        # The row that serves the provider, else an unfinished sign-in under its
+        # name, as in link_connection (decision D1).
+        own = [r for r in rows if r.preset == provider and (r.kind == KIND_DATASET or r.credentials_encrypted)]
+        named = next((r for r in rows if r.name == provider), None)
+        row = own[0] if own else named
+        if row is not None and row.preset != provider:
+            raise McpOAuthError("mcp_connection.name_reserved", 409, name=provider)
+        if row is None:
+            row = McpServerConnectionModel(
+                username=username,
+                name=provider,
+                title=title[:200],
+                preset=provider,
+                server_url="",
+                kind=KIND_DATASET,
+                status=STATUS_PENDING,
+                enabled=True,
+                tool_approvals={},
+                client_registration=REGISTRATION_NONE,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(row)
+        row.pending_state_hash = _state_hash(state)
+        row.pending_encrypted = _encrypt(
+            {"dataset": provider, "client": client, "verifier": verifier, "redirect_uri": redirect_uri}
+        )
+        row.pending_expires_at = now + _STATE_TTL
+        session.commit()
+        return row.id
+
+
 def _holds_auth(row: McpServerConnectionModel) -> bool:
     """Tell whether a connection must keep OAuth, so a probe that passes cannot make it a no-auth one.
 
@@ -1171,12 +1243,26 @@ def finish_connection(username: str, connection_id: str, handle: str) -> str:
         The connection id.
 
     Raises:
+        McpOAuthError: The failures of :func:`redeem_handle` and :func:`complete_connection`.
+    """
+    return complete_connection(username, connection_id, redeem_handle(username, connection_id, handle))
+
+
+def redeem_handle(username: str, connection_id: str, handle: str) -> dict[str, Any]:
+    """Use a completion handle once, for the owner only, and return the kept sign-in.
+
+    Args:
+        username: The signed-in caller.
+        connection_id: Connection id from the callback redirect.
+        handle: The completion handle from the callback redirect.
+
+    Returns:
+        The pending sign-in with its ``code``. A dataset sign-in
+        (SKY-1240) has a ``dataset`` key with the provider slug.
+
+    Raises:
         McpOAuthError: ``not_found`` (404) for an unknown or foreign connection;
-            ``state_invalid`` for a wrong or used handle, ``state_expired`` for an old one;
-            ``exchange_failed`` when the token endpoint refuses the code;
-            ``name_reserved`` (409) when a dataset connection of another
-            preset took the name after the sign-in started; ``provider_taken``
-            (409) when another connection took the preset's provider.
+            ``state_invalid`` for a wrong or used handle, ``state_expired`` for an old one.
     """
     with Session(_db()) as session:
         row = (
@@ -1197,6 +1283,29 @@ def finish_connection(username: str, connection_id: str, handle: str) -> str:
         session.commit()
         if expired:
             raise McpOAuthError("mcp_connection.state_expired", 400)
+    if "code" not in pending:
+        raise McpOAuthError("mcp_connection.state_invalid", 400)
+    return pending
+
+
+def complete_connection(username: str, connection_id: str, pending: dict[str, Any]) -> str:
+    """Trade the code of a redeemed remote sign-in for tokens and store them encrypted.
+
+    Args:
+        username: The signed-in caller, who redeemed the handle.
+        connection_id: The connection of the handle.
+        pending: The payload from :func:`redeem_handle`.
+
+    Returns:
+        The connection id.
+
+    Raises:
+        McpOAuthError: ``exchange_failed`` when the token endpoint refuses the code;
+            ``name_reserved`` (409) when a dataset connection of another
+            preset took the name after the sign-in started; ``provider_taken``
+            (409) when another connection took the preset's provider.
+    """
+    pending = dict(pending)
     code = pending.pop("code", None)
     if code is None:
         raise McpOAuthError("mcp_connection.state_invalid", 400)
