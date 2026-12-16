@@ -144,6 +144,8 @@ function errorBox(error: string, bridge: Bridge, recheck = false): HTMLElement {
 const RETRY_MIN_MS = 1100;
 let retrying = false;
 let retried = false;
+/** Ends the retry look, once it showed long enough and the main process answered. */
+let endRetry: (() => void) | null = null;
 
 function recheckStartup(bridge: Bridge): void {
   if (retrying) return;
@@ -152,11 +154,19 @@ function recheckStartup(bridge: Bridge): void {
     retrying = true;
     row.closest(".timeline")?.classList.add("tl-retrying");
     row.querySelector(".tl-icon")?.replaceChildren(el("span", { className: "spinner" }));
-    setTimeout(() => {
+    const before = lastState;
+    let held = false;
+    endRetry = () => {
+      if (!held || lastState === before) return;
+      endRetry = null;
       retrying = false;
       retried = true;
       if (lastState) show(lastState);
       retried = false;
+    };
+    setTimeout(() => {
+      held = true;
+      endRetry?.();
     }, RETRY_MIN_MS);
   }
   void bridge.recheck();
@@ -729,6 +739,7 @@ function moveToWelcome(): void {
 function render(state: State): void {
   const prev = lastState;
   lastState = state;
+  if (endRetry) return endRetry();
   if (moving || retrying || holdsTimeline(prev, state)) return;
   if (typeof document.startViewTransition === "function" && movesToWelcome(prev, state, onSignInScreen)) return moveToWelcome();
   show(state);

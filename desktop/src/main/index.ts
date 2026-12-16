@@ -70,6 +70,9 @@ if (process.env.SKYNET_DESKTOP_LANG === "en" || process.env.SKYNET_DESKTOP_LANG 
 let win: BrowserWindow | null = null;
 let state: OnboardingState = { kind: "checking", runtime: null };
 let busy = false;
+let recheckQueued = false;
+// The finished startup timeline. It stays on the state while the stack runs, so a later screen does not show the steps as not started.
+let stackTimeline: Timeline | null = null;
 let quitting = false;
 let relaunchAfterQuit = false;
 let runtimeCtx: RuntimeCtx | null = null;
@@ -285,6 +288,10 @@ async function check(): Promise<void> {
     await stopStack();
   } finally {
     busy = false;
+    if (recheckQueued) {
+      recheckQueued = false;
+      if (!quitting) void check();
+    }
   }
 }
 
@@ -437,14 +444,15 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   });
 
   if (quitting) return;
+  stackTimeline = finishSteps(timeline, Date.now());
   try {
-    saveStepTimes(dataDir, finishSteps(timeline, Date.now()));
+    saveStepTimes(dataDir, stackTimeline);
   } catch (err) {
     log(`could not save step times: ${err instanceof Error ? err.message : String(err)}`);
   }
   frontendUrl = feOrigin;
-  watchForCrash(apiProc, "The API");
-  watchForCrash(feProc, "The web app");
+  watchForCrash(apiProc, "The API", "api");
+  watchForCrash(feProc, "The web app", "frontend");
 
   // The app opens only for a Mac linked to a Skynet account. Hosted confirms
   // the link, because the local link row can outlive a revoked link (SKY-329).
@@ -458,7 +466,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   }
   // The crash watcher can show the error step while the check waits; keep it.
   if (quitting || state.kind !== "starting") return;
-  setState({ ...base, kind: "sign_in", signIn: "waiting" });
+  setState({ ...base, kind: "sign_in", signIn: "waiting", timeline: stackTimeline ?? undefined });
   await applyLinkCheck(result);
 }
 
@@ -684,14 +692,19 @@ async function handleAppUrl(raw: string): Promise<void> {
   }
 }
 
-function watchForCrash(proc: ManagedProcess, label: string): void {
+function watchForCrash(proc: ManagedProcess, label: string, step: string): void {
   const timer = setInterval(() => {
     // "starting" too: startStack checks the account after it starts the watchers.
     if (quitting || (state.kind !== "starting" && state.kind !== "ready" && state.kind !== "sign_in")) return clearInterval(timer);
     if (!proc.exited) return;
     clearInterval(timer);
     frontendUrl = null;
-    showOnboarding({ ...state, kind: "error", error: `${label} stopped unexpectedly (exit ${proc.exitCode}). See ${logsDir}.` });
+    // The renderer puts the error under the first running step, so the crashed step runs again here.
+    const timeline = stackTimeline && {
+      ...stackTimeline,
+      steps: stackTimeline.steps.map((s) => (s.name === step ? { name: s.name, startedAt: Date.now() } : s)),
+    };
+    showOnboarding({ ...state, kind: "error", timeline: timeline ?? state.timeline, error: `${label} stopped unexpectedly (exit ${proc.exitCode}). See ${logsDir}.` });
   }, 1_000);
 }
 
@@ -817,7 +830,9 @@ function createWindow(): void {
 
 ipcMain.handle("onboarding:get-state", () => state);
 ipcMain.handle("onboarding:recheck", () => {
-  void check();
+  // A failed check stays busy while it stops the stack. The retry runs after that.
+  if (busy) recheckQueued = true;
+  else void check();
 });
 ipcMain.handle("onboarding:copy-choice", (_event, choice: unknown) => {
   if (copyChoice.offer(state.kind, busy, choice)) void check();
