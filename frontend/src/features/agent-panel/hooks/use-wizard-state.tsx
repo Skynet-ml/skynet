@@ -421,7 +421,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
           changed = true;
         }
       }
-      return changed ? next : prev;
+      return changed ? withoutStaleBranch(prev, next, patch) : prev;
     });
     for (const k of keys) agentWrittenRef.current.add(k);
     setOverridden((prev) => {
@@ -605,6 +605,29 @@ export function useAgentFieldLock(
 }
 
 const DATA_MODES: readonly DataMode[] = ["single", "pairs"];
+
+/**
+ * Drop the held branch when an agent write picks another repository and names no branch.
+ *
+ * Args:
+ *   prev: The shared state before the write.
+ *   next: The shared state with the write merged in.
+ *   patch: The agent's write.
+ *
+ * Returns:
+ *   ``next`` without ``repo_branch`` when the branch belonged to the old repository.
+ */
+export function withoutStaleBranch(
+  prev: WizardState,
+  next: WizardState,
+  patch: Partial<WizardState>,
+): WizardState {
+  if (!patch.repository || patch.repository === prev.repository || "repo_branch" in patch) return next;
+  if (!("repo_branch" in next)) return next;
+  const rest = { ...next };
+  delete rest.repo_branch;
+  return rest;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);

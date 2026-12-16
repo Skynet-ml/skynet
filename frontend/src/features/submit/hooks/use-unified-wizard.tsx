@@ -130,6 +130,7 @@ import {
   repoCheckRefused,
   repoCheckTarget,
   sandboxCatalogForRepo,
+  branchLast,
   withBranch,
   withRepository,
   withTaskPatch,
@@ -1426,7 +1427,7 @@ export function WizardV2Provider({
     // Two repository writes can land in one pulse while `state` is still the
     // render's; the draft written first is the base for the second.
     let repo = state.task.repo;
-    for (const key of keys) {
+    for (const key of branchLast(keys)) {
       switch (key) {
         case "job_name":
           if (typeof shared.job_name === "string") patchMeta({ name: shared.job_name });

@@ -386,6 +386,20 @@ function secretsIssue(secrets: RepoSecretDraft[]): string | null {
   return null;
 }
 
+/**
+ * Order agent-written keys so a branch applies after the repository it belongs to.
+ *
+ * Args:
+ *   keys: The keys of one or more agent writes, in first-written order.
+ *
+ * Returns:
+ *   The same keys, with ``repo_branch`` last when present.
+ */
+export function branchLast(keys: readonly string[]): string[] {
+  if (!keys.includes("repo_branch")) return [...keys];
+  return [...keys.filter((key) => key !== "repo_branch"), "repo_branch"];
+}
+
 /** The draft with another repository picked; a new repository starts from its default branch. */
 export function withRepository(repo: RepoDraft, repository: string): RepoDraft {
   if (repo.repository === repository) return repo;

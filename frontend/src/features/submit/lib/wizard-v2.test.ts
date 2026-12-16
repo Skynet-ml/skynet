@@ -29,6 +29,7 @@ const {
   objectiveIssue,
   repoTaskIssue,
   taskIssue,
+  branchLast,
   withBranch,
   withRepository,
   withTaskPatch,
@@ -419,6 +420,11 @@ test("a repository that needs data keeps Inputs", () => {
     wizardSteps({ ...repo, task: { ...repo.task, needsData: false } }, false),
     withoutInputs,
   );
+});
+
+test("branchLast applies a branch after the repository of a later write", () => {
+  assert.deepEqual(branchLast(["repo_branch", "repository"]), ["repository", "repo_branch"]);
+  assert.deepEqual(branchLast(["job_name", "repository"]), ["job_name", "repository"]);
 });
 
 test("withRepository picks a repository from its default branch", () => {
