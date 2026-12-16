@@ -1593,6 +1593,9 @@ class WizardState(TypedDict, total=False):
     max_cost_cents: int | None
     # The least the spending limit may be: the boxes' opening hold plus spare for the first calls.
     spending_floor_cents: int | None
+    # The balance that funds the run, in cents, as the wizard reads it; set by
+    # the client, absent while unknown and for a This Mac run (SKY-792).
+    wallet_balance_cents: int | None
     run_code: str
     metric_code: str
     # The repository's ascent.toml in the setup draft; only the Metric screen's workspace tools write it (SKY-184).
@@ -2125,6 +2128,7 @@ _SCREEN_SNAPSHOT_EXTRAS: dict[str, frozenset[str]] = {
             "reflection_model_config",
             "max_cost_cents",
             "spending_floor_cents",
+            "wallet_balance_cents",
         }
     ),
     "metric": frozenset(
@@ -2421,9 +2425,7 @@ def _screen_problems(screen: str, state: WizardState) -> list[str]:
     if screen in ("plan", "models") and not _model_ready(state):
         return ["reflection_model_config needs a model"]
     if screen == "budget":
-        short = _limit_below_floor(state)
-        if short:
-            return [short]
+        return [short for short in (_limit_below_floor(state), _limit_above_balance(state)) if short]
     # A repository run has no run.py: its scorer reads the checkout itself.
     if screen == "metric" and not str(state.get("metric_code") or "").strip():
         return ["metric_code must be written"]
@@ -2458,6 +2460,46 @@ def _setup_diagnostics(state: WizardState) -> tuple[list[dict[str, Any]], int]:
     return ascent_toml_diagnostics(text) if text.strip() else ([], 0)
 
 
+def _spending_limit_cents(state: WizardState) -> int | None:
+    """Read the run's spending limit in cents, this turn's write first.
+
+    Args:
+        state: The wizard snapshot with this turn's writes merged in.
+
+    Returns:
+        The limit in cents, or None when it is unset or "no limit".
+    """
+    # This turn's write arrives in dollars; the turn-start snapshot holds cents.
+    patch = cast(dict[str, Any], state)
+    if "spending_limit_usd" in patch:
+        dollars = patch["spending_limit_usd"]
+        return None if not dollars else round(float(dollars) * 100)
+    return state.get("max_cost_cents")
+
+
+def _limit_above_balance(state: WizardState) -> str | None:
+    """Say why the spending limit is more than the balance can pay, if it is.
+
+    A limit the user cannot pay fails at launch, and a setup agent once
+    offered a $100 limit on a $1.86 balance (SKY-792).
+
+    Args:
+        state: The wizard snapshot with this turn's writes merged in.
+
+    Returns:
+        An English line naming both amounts, or None when the limit is unset,
+        "no limit", the balance is unknown, or the balance covers the limit.
+    """
+    balance = state.get("wallet_balance_cents")
+    limit = _spending_limit_cents(state)
+    if not isinstance(balance, int | float) or not limit or limit <= balance:
+        return None
+    return (
+        f"the spending limit ${limit / 100:.2f} is above the user's balance ${balance / 100:.2f}; "
+        "set at most the balance, or ask the user to lower the limit or add funds"
+    )
+
+
 def _limit_below_floor(state: WizardState) -> str | None:
     """Say why the spending limit is too low for the run, if it is.
 
@@ -2471,13 +2513,7 @@ def _limit_below_floor(state: WizardState) -> str | None:
     floor = state.get("spending_floor_cents")
     if not isinstance(floor, int | float) or floor <= 0:
         return None
-    # This turn's write arrives in dollars; the turn-start snapshot holds cents.
-    patch = cast(dict[str, Any], state)
-    if "spending_limit_usd" in patch:
-        dollars = patch["spending_limit_usd"]
-        limit = None if not dollars else round(float(dollars) * 100)
-    else:
-        limit = state.get("max_cost_cents")
+    limit = _spending_limit_cents(state)
     if limit is None or limit >= floor:
         return None
     return (

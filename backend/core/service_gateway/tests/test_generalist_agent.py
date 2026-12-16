@@ -2003,6 +2003,45 @@ def test_budget_screen_refuses_a_limit_below_the_estimate(patch: dict[str, Any],
         assert "$3.70" in problems[0]
 
 
+@pytest.mark.parametrize(
+    ("patch", "blocked"),
+    [
+        ({"spending_limit_usd": 100}, True),
+        ({"max_cost_cents": 10_000}, True),
+        ({"spending_limit_usd": 1.86}, False),
+        # 0 is "no limit", which caps nothing, so the balance limits nothing here.
+        ({"spending_limit_usd": 0}, False),
+        ({"max_cost_cents": None}, False),
+        # A balance the wizard did not send (unknown, or a This Mac run) checks nothing.
+        ({"spending_limit_usd": 100, "wallet_balance_cents": None}, False),
+    ],
+)
+def test_budget_screen_refuses_a_limit_above_the_balance(patch: dict[str, Any], blocked: bool) -> None:
+    """Continue on the budget screen names both amounts when the limit is above the balance (SKY-792)."""
+    state = cast(WizardState, {"spending_floor_cents": 50, "wallet_balance_cents": 186, **patch})
+    problems = _screen_problems("budget", state)
+    assert bool(problems) is blocked
+    if blocked:
+        assert problems == [
+            "the spending limit $100.00 is above the user's balance $1.86; "
+            "set at most the balance, or ask the user to lower the limit or add funds"
+        ]
+
+
+@pytest.mark.asyncio
+async def test_continue_refuses_a_limit_above_the_balance_written_this_turn() -> None:
+    """The agent cannot set a limit the balance cannot pay and continue in the same turn (SKY-792)."""
+    state = {"wizard_screen": "budget", "spending_floor_cents": 50, "wallet_balance_cents": 186}
+    turn = _TurnAuthoringFlag()
+    turn.wizard_patch = {"spending_limit_usd": 100}
+    refusal = await _nav_tools(state, turn)[CONTINUE_TOOL].acall()
+    assert isinstance(refusal, str)
+    assert "above the user's balance $1.86" in refusal
+    turn.wizard_patch = {"spending_limit_usd": 1.5}
+    moved = await _nav_tools(state, turn)[CONTINUE_TOOL].acall()
+    assert not isinstance(moved, str)
+
+
 def test_budget_screen_asks_the_user_for_the_limit() -> None:
     """The one screen that holds the spending limit tells the agent to ask, not pick one."""
     assert "spending_floor_cents" not in SCREEN_FOCUS["plan"]
