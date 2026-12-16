@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import {
   SPLASH_HOLD_MAX_MS,
@@ -50,8 +50,13 @@ const REDUCED_HOLD_MS = 800;
  */
 export function SplashScreen() {
   const pathname = usePathname();
-  // An agent's consent page is a single focused decision; the brand splash only delays it.
-  const skip = pathname === "/mcp/authorize";
+  // Hand-off pages to an agent or the Mac app end in seconds; the brand splash only delays them.
+  // A sign-in for the Mac app can pass through /login on its way to the hand-off page.
+  const callback = useSearchParams()?.get("callbackUrl") ?? "";
+  const skip =
+    pathname === "/mcp/authorize" ||
+    pathname === "/desktop/link" ||
+    (pathname === "/login" && new URL(callback, "http://x").pathname === "/desktop/link");
   const [phase, setPhase] = useState<"active" | "landed" | "fading" | "revealing" | "done">(
     skip ? "done" : "active",
   );
