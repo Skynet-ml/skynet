@@ -1450,6 +1450,84 @@ void test("the new folder card keeps the picked folder in view", async () => {
   });
 });
 
+// SKY-1258: a held GitHub pick signs in once, and only if the user stays on it.
+// It runs first: a read that returns a method stays in memory for the later tests.
+void test("a held GitHub pick drops repeat clicks and a pick the user left", async () => {
+  const plain = globalThis.fetch;
+  const calls: string[] = [];
+  let release: (res: Response) => void = () => {};
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.endsWith("/connectors"))
+      return new Response(JSON.stringify({ connectors: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    if (url.endsWith("/local/git-access")) return new Promise<Response>((r) => (release = r));
+    return new Response("{}", { status: 500 });
+  }) as typeof fetch;
+  const githubSignIns = () =>
+    calls.filter((url) => url.includes("/connectors/github/oauth/start")).length;
+  const empty: RepoDraft = { ...repo, provider: undefined, repository: "" };
+  /** Mount, pick "existing" then GitHub, run `between`, then end the read with no method. */
+  const run = async (between: (container: HTMLElement, unmount: () => Promise<void>) => Promise<void>) => {
+    calls.length = 0;
+    // The folder cards show, so a source change can keep GitHub as the host.
+    const { container, unmount } = await mount(empty, () => {}, "", true);
+    let gone = false;
+    try {
+      const cards = [...container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")];
+      await React.act(async () => cards[0]!.click());
+      const github = container.querySelectorAll<HTMLButtonElement>('[role="radio"]')[0]!;
+      await React.act(async () => github.click());
+      await between(container, async () => {
+        gone = true;
+        await unmount();
+      });
+      // A failed read counts as no method, and is not kept for the next mount.
+      await React.act(async () => release(new Response("{}", { status: 500 })));
+      return githubSignIns();
+    } finally {
+      if (!gone) await unmount();
+    }
+  };
+  try {
+    const bridge: Bridge = { pickFolder: async () => null };
+    await asDesktop(bridge, true, async () => {
+      assert.equal(await run(async () => {}), 1, "a held pick signs in after the read");
+      assert.equal(
+        await run(async (container) => {
+          const github = container.querySelectorAll<HTMLButtonElement>('[role="radio"]')[0]!;
+          await React.act(async () => github.click());
+          await React.act(async () => github.click());
+        }),
+        1,
+        "repeat clicks",
+      );
+      assert.equal(
+        await run(async (container) => {
+          const gitlab = container.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1]!;
+          await React.act(async () => gitlab.click());
+        }),
+        0,
+        "another host",
+      );
+      assert.equal(
+        await run(async (container) => {
+          const cards = [...container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")];
+          await React.act(async () => cards[2]!.click());
+        }),
+        0,
+        "another source",
+      );
+      assert.equal(await run(async (_container, unmount) => unmount()), 0, "unmounted card");
+    });
+  } finally {
+    globalThis.fetch = plain;
+  }
+});
+
 // SKY-1258: a GitHub pick made while the saved git method is still loading
 // waits for the read, so a saved method never starts a GitHub sign-in.
 void test("a GitHub pick waits for the Mac git method read before it signs in", async () => {

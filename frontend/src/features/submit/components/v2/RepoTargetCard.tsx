@@ -651,11 +651,35 @@ export function RepoTargetCard({
     }
   };
 
+  // A GitHub pick held for the git method read: one at a time, and it signs in
+  // only if the card is still mounted on that host and source when the read ends.
+  const heldPick = useRef(false);
+  const mounted = useRef(true);
+  const view = useRef({ host: hostPicked, source, connect });
+  useEffect(() => {
+    view.current = { host: hostPicked, source, connect };
+  });
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   /** Start a host's sign-in, unless the Mac's git lists it for the "existing" source. */
   const pickHost = async (next: RepoHost) => {
     const read = macGitRead.current;
-    if (read && source !== "new" && next === "github" && (await read)) return;
-    await connect(next);
+    if (!read || source === "new" || next !== "github") return connect(next);
+    if (heldPick.current) return;
+    heldPick.current = true;
+    try {
+      if (await read) return;
+    } finally {
+      heldPick.current = false;
+    }
+    const now = view.current;
+    if (!mounted.current || now.host !== next || now.source !== source) return;
+    // The latest render's connect sees the current links and loading state.
+    await now.connect(next);
   };
 
   const name = newName.trim();
