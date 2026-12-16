@@ -751,10 +751,14 @@ def test_a_hub_search_and_split_list_keep_the_hub_details(connections: Any, monk
     assert (splits["rows"][0]["num_rows"], splits["rows"][0]["num_bytes"]) == (7, 90)
 
 
-def test_load_item_refuses_a_malformed_hub_ref_before_the_token_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_load_item_refuses_a_malformed_hub_ref_before_the_token_lookup(
+    connections: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A bad Hugging Face ref fails without a vault read or a token refresh.
 
     Args:
+        connections: The connections fixture, for a real vault.
         monkeypatch: Pytest's patching fixture.
     """
 
@@ -763,5 +767,5 @@ def test_load_item_refuses_a_malformed_hub_ref_before_the_token_lookup(monkeypat
 
     monkeypatch.setattr(dataset_mcp, "_hf_token", _no_lookup)
     with pytest.raises(DomainError) as raised:
-        dataset_mcp.load_item(None, "alice", "huggingface", "a/b")
+        dataset_mcp.load_item(ConnectorVault(connections), "alice", "huggingface", "a/b")
     assert raised.value.code == "connectors.invalid_ref"
