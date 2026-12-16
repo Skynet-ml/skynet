@@ -6,15 +6,29 @@ import asyncio
 import json
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
+from core.api.errors import DomainError
 from core.billing import mcp_oauth_client, model_gateway
 from core.billing.mcp_broker import McpToolRefusalError
-from core.billing.mcp_oauth_client import ConnectionView, McpOAuthError
+from core.billing.mcp_oauth_client import (
+    KIND_DATASET,
+    KIND_REMOTE,
+    ConnectionView,
+    McpOAuthError,
+    configure_mcp_connections,
+    list_connections,
+    set_enabled,
+    set_tool_approval,
+)
 from core.billing.model_dispatch import ModelHTTPResult
 from core.billing.tests.test_mcp_oauth_client import (  # noqa: F401
     REDIRECT_URI,
@@ -23,8 +37,10 @@ from core.billing.tests.test_mcp_oauth_client import (  # noqa: F401
     oauth_server,
 )
 from core.config import settings
+from core.connectors.dataset_mcp import READ_MAX_ROWS, TOO_LARGE_KEY, DatasetCredentialError, link_connection
 from core.service_gateway.agents import mcp_connector_tools as module
 from core.service_gateway.agents.generalist import ApprovalRegistry, _wrap_tool_with_approval
+from core.storage.models import Base, McpServerConnectionModel
 
 _LISTING = [
     {"name": "list_issues", "description": "List issues.", "inputSchema": {"type": "object", "properties": {}}},
@@ -41,6 +57,7 @@ class _FakeBroker:
 
     made: list[_FakeBroker] = []
     listings = 0
+    listing: list[dict[str, Any]] = _LISTING
     # Runs in the listing thread before each answer, so a test can make a server slow.
     on_listing: Callable[[str], Any] = staticmethod(lambda url: None)
     call: Callable[[dict[str, Any]], dict[str, Any]] = staticmethod(
@@ -58,6 +75,7 @@ class _FakeBroker:
         self.url = url
         self.token_source = token_source
         self.deadline_seconds = _kwargs.get("deadline_seconds")
+        self.options = _kwargs
         self.list_deadlines: list[float | None] = []
         self.calls: list[dict[str, Any]] = []
         _FakeBroker.made.append(self)
@@ -74,7 +92,7 @@ class _FakeBroker:
         if body["method"] == "tools/list":
             type(self).on_listing(self.url)
             self._list()
-            result: dict[str, Any] = {"tools": _LISTING}
+            result: dict[str, Any] = {"tools": type(self).listing}
         else:
             # The real broker lists its roster before its first call.
             if not self.list_deadlines:
@@ -105,17 +123,25 @@ def _calls(brokers: list[_FakeBroker]) -> list[dict[str, Any]]:
 
 @pytest.fixture(autouse=True)
 def _fresh_counts(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start each test with no counted listing and fast servers.
+    """Start each test with no counted listing, fast servers and no linked provider.
 
     Args:
         monkeypatch: Pytest monkeypatch.
     """
     monkeypatch.setattr(_FakeBroker, "listings", 0)
+    monkeypatch.setattr(_FakeBroker, "listing", _LISTING)
     monkeypatch.setattr(_FakeBroker, "on_listing", _FakeBroker.on_listing)
+    monkeypatch.setattr(module, "linked_providers", lambda engine, username: frozenset())
 
 
 def _view(
-    name: str, *, enabled: bool = True, status: str = "connected", approvals: dict[str, str] | None = None
+    name: str,
+    *,
+    enabled: bool = True,
+    status: str = "connected",
+    approvals: dict[str, str] | None = None,
+    kind: str = KIND_REMOTE,
+    preset: str | None = None,
 ) -> Any:
     """Build one hosted connection view.
 
@@ -124,11 +150,15 @@ def _view(
         enabled: Whether the user turned it on.
         status: Connection status.
         approvals: Tool approval modes.
+        kind: Connection kind.
+        preset: Connection preset.
 
     Returns:
         The view.
     """
     return ConnectionView(
+        kind=kind,
+        preset=preset,
         name=name,
         server_url=f"https://{name}.example/mcp",
         status=status,
@@ -795,3 +825,569 @@ def test_hosted_chat_calls_a_server_without_auth_with_no_bearer(
 
     assert answer["result"]["content"] == [{"type": "text", "text": "3"}]
     assert set(oauth_server.mcp_auth) == {""}
+
+
+_DATASET_LISTING = [
+    {"name": "dataset_browse", "description": "Browse.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "dataset_read", "description": "Read rows.", "inputSchema": {"type": "object", "properties": {}}},
+]
+_VAULT_TOOLS = {"huggingface__dataset_browse", "huggingface__dataset_preview", "huggingface__dataset_read"}
+
+
+def _page(rows: list[dict[str, Any]], total: Any, next_offset: int | None = None) -> dict[str, Any]:
+    """Build one ``dataset_read`` result.
+
+    Args:
+        rows: The page rows.
+        total: The item's row count.
+        next_offset: The next page offset, or ``None`` on the last page.
+
+    Returns:
+        The ``tools/call`` result.
+    """
+    payload: dict[str, Any] = {"rows": rows, "column_schema": {"q": {}}, "num_rows_total": total}
+    if next_offset is not None:
+        payload["next_offset"] = next_offset
+    return {"content": [{"type": "text", "text": json.dumps(payload)}]}
+
+
+@pytest.fixture
+def vault(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Link Hugging Face in this process, and record each in-process tool call and import.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+
+    Returns:
+        The recorded calls and imports.
+    """
+    record: dict[str, Any] = {"calls": [], "imports": [], "dead": False}
+
+    def call_tool(
+        engine: Any, username: str, provider: str, name: str, arguments: dict[str, Any], *, reconnect_errors: bool
+    ) -> dict:
+        """Record one in-process dataset tool call.
+
+        Args:
+            engine: The database engine.
+            username: The account.
+            provider: The provider slug.
+            name: The tool name.
+            arguments: The tool arguments.
+            reconnect_errors: Must be set, so a dead credential marks the connection.
+
+        Returns:
+            A text result.
+
+        Raises:
+            DatasetCredentialError: When the test made the credential dead.
+        """
+        assert reconnect_errors is True
+        if record["dead"]:
+            raise DatasetCredentialError(provider)
+        record["calls"].append((engine, username, provider, name, arguments))
+        return {"content": [{"type": "text", "text": f"vault {name}"}]}
+
+    def import_item(engine: Any, username: str, provider: str, ref: str, name: str) -> dict[str, Any]:
+        """Record one in-process import.
+
+        Args:
+            engine: The database engine.
+            username: The account.
+            provider: The provider slug.
+            ref: The item ref.
+            name: The dataset name.
+
+        Returns:
+            A queued result.
+        """
+        record["imports"].append((engine, username, provider, ref, name))
+        return {"status": "queued"}
+
+    monkeypatch.setattr(module, "linked_providers", lambda engine, username: frozenset({"huggingface"}))
+    monkeypatch.setattr(module, "call_tool", call_tool)
+    monkeypatch.setattr(module, "import_item", import_item)
+    return record
+
+
+def _hf(approvals: dict[str, str] | None = None, *, enabled: bool = True, status: str = "connected") -> Any:
+    """Build the hosted Hugging Face dataset connection.
+
+    Args:
+        approvals: Tool approval modes.
+        enabled: Whether the user turned it on.
+        status: Connection status.
+
+    Returns:
+        The view.
+    """
+    return _view(
+        "huggingface", kind=KIND_DATASET, preset="huggingface", approvals=approvals, enabled=enabled, status=status
+    )
+
+
+@pytest.mark.parametrize(
+    "views",
+    [[], [_hf()], [_hf(status="needs_auth")], [_view("huggingface", preset="huggingface", status="needs_auth")]],
+    ids=["no-connection", "dataset", "dataset-needs-auth", "remote-needs-auth"],
+)
+def test_a_linked_provider_gets_in_process_tools_whatever_its_connection_state(
+    hosted: list[_FakeBroker], vault: dict[str, Any], monkeypatch: pytest.MonkeyPatch, views: list[Any]
+) -> None:
+    """The stored credential serves browse, read and import, with no MCP listing for the dataset connection."""
+    toolset = _toolset(views, monkeypatch)
+    tools = {str(tool.name): tool for tool in toolset.tools}
+
+    assert _VAULT_TOOLS | {"huggingface_import"} <= set(tools)
+    # A provider with no connection row runs its read-only tools unasked; a row with no stored mode asks.
+    assert toolset.needs_approval("huggingface__dataset_read", "yolo") is bool(views)
+    assert asyncio.run(tools["huggingface__dataset_read"].func(ref="o/s", offset=0)) == "vault dataset_read"
+    assert asyncio.run(tools["huggingface_import"].func(ref="o/s")) == {"status": "queued"}
+    assert vault["calls"] == [(None, "bob", "huggingface", "dataset_read", {"ref": "o/s", "offset": 0})]
+    assert vault["imports"] == [(None, "bob", "huggingface", "o/s", "")]
+    assert all(broker.url != "https://huggingface.example/mcp" or views[0].kind != KIND_DATASET for broker in hosted)
+
+
+def test_a_linked_provider_keeps_its_tools_when_the_listing_fails_or_another_server_has_its_name(
+    hosted: list[_FakeBroker], vault: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing remote listing, or a custom server that took the name first, leaves the in-process tools."""
+
+    def broken(username: str, name: str) -> str:
+        """Fail the remote server's lookup.
+
+        Args:
+            username: Ignored.
+            name: Ignored.
+
+        Raises:
+            LookupError: Always.
+        """
+        raise LookupError("tools/list failed")
+
+    monkeypatch.setattr(module, "connected_server_url", broken)
+    tools = {str(tool.name) for tool in _toolset([_view("huggingface", preset="huggingface")], monkeypatch).tools}
+    assert _VAULT_TOOLS | {"huggingface_import"} <= tools
+
+    monkeypatch.setattr(module, "connected_server_url", lambda username, name: f"https://{name}.example/mcp")
+    monkeypatch.setattr(_FakeBroker, "listing", _DATASET_LISTING)
+    tools = {str(tool.name) for tool in _toolset([_view("huggingface")], monkeypatch).tools}
+    # The custom server's own dataset_browse gives way to the provider's in-process tool of the same chat name.
+    assert _VAULT_TOOLS | {"huggingface_import"} <= tools
+
+
+@pytest.mark.parametrize("linked", [True, False], ids=["linked", "not-linked"])
+@pytest.mark.parametrize(
+    "views",
+    [[_hf(enabled=False)], [_hf(), _view("huggingface", preset="huggingface", enabled=False)]],
+    ids=["dataset-off", "remote-preset-off"],
+)
+def test_an_off_connection_of_the_provider_gives_no_dataset_tools(
+    hosted: list[_FakeBroker],
+    vault: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    views: list[Any],
+    linked: bool,
+) -> None:
+    """Turning off any connection of the provider turns off its dataset tools and its import, on every path."""
+    if not linked:
+        monkeypatch.setattr(module, "linked_providers", lambda engine, username: frozenset())
+    monkeypatch.setattr(_FakeBroker, "listing", _DATASET_LISTING)
+    monkeypatch.setattr(module, "DatasetToolsBroker", lambda *args, **kwargs: _FakeBroker("dataset", token_source=str))
+    monkeypatch.setattr(module, "connections_engine", lambda: "app-db")
+
+    toolset = _toolset(views, monkeypatch)
+
+    assert toolset.tools == []
+    assert hosted == []
+
+
+def test_in_process_dataset_tools_follow_the_stored_mode_and_ask_without_one(
+    hosted: list[_FakeBroker], vault: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ``auto`` mode runs unasked and the import asks only in Ask mode; a missing or other mode asks."""
+    auto = _toolset([_hf(dict.fromkeys(("dataset_browse", "dataset_preview", "dataset_read"), "auto"))], monkeypatch)
+    assert not auto.needs_approval("huggingface__dataset_browse", "ask")
+    assert not auto.needs_approval("huggingface__dataset_preview", "ask")
+    assert auto.needs_approval("huggingface_import", "ask")
+    assert not auto.needs_approval("huggingface_import", "yolo")
+
+    unset = _toolset([_hf()], monkeypatch)
+    assert unset.needs_approval("huggingface__dataset_browse", "yolo")
+    assert unset.needs_approval("huggingface_import", "yolo")
+
+    stored = _toolset(
+        [
+            _hf({"dataset_browse": "approve", "dataset_read": "auto"}),
+            _view("huggingface", preset="huggingface", approvals={"dataset_read": "prompt"}),
+        ],
+        monkeypatch,
+    )
+    assert stored.needs_approval("huggingface__dataset_browse", "yolo")
+    assert stored.needs_approval("huggingface__dataset_read", "yolo")
+    assert stored.needs_approval("huggingface_import", "yolo")
+
+
+def test_an_unlinked_dataset_connection_asks_for_a_read_with_no_stored_mode(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dataset connection that this process cannot serve reads a missing mode as ``prompt``; hosted gives no import."""
+    monkeypatch.setattr(_FakeBroker, "listing", _DATASET_LISTING)
+    monkeypatch.setattr(module, "DatasetToolsBroker", lambda *args, **kwargs: _FakeBroker("dataset", token_source=str))
+    monkeypatch.setattr(module, "connections_engine", lambda: "app-db")
+
+    toolset = _toolset([_hf()], monkeypatch)
+
+    assert {str(tool.name) for tool in toolset.tools} == {"huggingface__dataset_browse", "huggingface__dataset_read"}
+    assert toolset.needs_approval("huggingface__dataset_browse", "yolo")
+
+
+@pytest.fixture
+def app_db() -> Iterator[Engine]:
+    """Bind an in-memory app database to the connection functions.
+
+    Yields:
+        The engine.
+    """
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    configure_mcp_connections(engine)
+    yield engine
+    configure_mcp_connections(None)
+
+
+def _linked_hf(engine: Engine) -> str:
+    """Link Hugging Face for bob, as the connectors page does.
+
+    Args:
+        engine: The app database.
+
+    Returns:
+        The id of the dataset connection that the link makes.
+    """
+    link_connection(engine, "bob", "huggingface")
+    return list_connections("bob")[0].id
+
+
+def test_a_new_link_runs_the_reads_unasked_and_a_mode_set_to_ask_asks(
+    hosted: list[_FakeBroker], vault: dict[str, Any], app_db: Engine
+) -> None:
+    """A new link stores ``auto`` for the read-only tools; Ask in the settings asks in the chat too."""
+    connection_id = _linked_hf(app_db)
+    assert set_tool_approval("bob", connection_id, "dataset_browse", "prompt") is True
+
+    toolset = asyncio.run(module.account_connector_tools(app_db, "bob"))
+
+    assert toolset.needs_approval("huggingface__dataset_browse", "yolo")
+    assert not toolset.needs_approval("huggingface__dataset_read", "yolo")
+    assert not toolset.needs_approval("huggingface_import", "yolo")
+
+
+@pytest.mark.parametrize("tool", ["huggingface__dataset_read", "huggingface_import"])
+def test_an_in_process_call_reads_the_mode_again_before_it_runs(
+    hosted: list[_FakeBroker], vault: dict[str, Any], app_db: Engine, tool: str
+) -> None:
+    """A mode set to Ask after the listing asks at the next call, as the hosted proxy does."""
+    connection_id = _linked_hf(app_db)
+    toolset = asyncio.run(module.account_connector_tools(app_db, "bob"))
+    func = {str(item.name): item for item in toolset.tools}[tool].func
+    assert not toolset.needs_approval(tool, "yolo")
+
+    set_tool_approval("bob", connection_id, "dataset_read", "prompt")
+
+    with pytest.raises(RuntimeError, match="approval_required"):
+        asyncio.run(func(ref="o/s"))
+    assert toolset.needs_approval(tool, "yolo")
+    assert vault["calls"] == vault["imports"] == []
+
+
+@pytest.mark.parametrize("change", ["off", "removed"])
+@pytest.mark.parametrize("tool", ["huggingface__dataset_read", "huggingface_import"])
+def test_an_in_process_call_refuses_after_the_connection_is_turned_off_or_removed(
+    hosted: list[_FakeBroker], vault: dict[str, Any], app_db: Engine, tool: str, change: str
+) -> None:
+    """A connection turned off or removed after the listing stops the provider's next in-process call."""
+    connection_id = _linked_hf(app_db)
+    toolset = asyncio.run(module.account_connector_tools(app_db, "bob"))
+    func = {str(item.name): item for item in toolset.tools}[tool].func
+
+    if change == "off":
+        set_enabled("bob", connection_id, False)
+    else:
+        with Session(app_db) as session:
+            session.query(McpServerConnectionModel).delete()
+            session.commit()
+
+    with pytest.raises(RuntimeError, match="off or removed"):
+        asyncio.run(func(ref="o/s"))
+    assert vault["calls"] == vault["imports"] == []
+
+
+def test_a_dead_credential_in_process_gives_the_connectors_page(
+    hosted: list[_FakeBroker], vault: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An in-process call asks the tool to mark a dead credential and answers with the connectors page."""
+    monkeypatch.setattr(settings, "app_public_url", "https://app.example")
+    vault["dead"] = True
+    tools = {str(tool.name): tool for tool in _toolset([], monkeypatch).tools}
+
+    with pytest.raises(RuntimeError) as caught:
+        asyncio.run(tools["huggingface__dataset_read"].func(ref="x"))
+    assert "reauthentication_required" in str(caught.value)
+    assert "https://app.example/?settings=connectors then" in str(caught.value)
+
+
+def test_a_connection_with_no_dataset_provider_gets_no_import_tool(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A custom server that lists ``dataset_read`` is not a dataset connector, so it gets no import tool."""
+    monkeypatch.setattr(_FakeBroker, "listing", _DATASET_LISTING)
+
+    tools = {str(tool.name) for tool in _toolset([_view("custom")], monkeypatch).tools}
+
+    assert tools == {"custom__dataset_browse", "custom__dataset_read"}
+
+
+@pytest.fixture
+def mac(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Serve the Mac's hosted connection list through the fake broker, and record each save.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+
+    Returns:
+        The connection rows, which a test fills, and the recorded saves.
+    """
+    record: dict[str, Any] = {"rows": [], "saves": []}
+    _FakeBroker.made = []
+    monkeypatch.setattr(_FakeBroker, "call", _FakeBroker.call)
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "hosted_api_url", "https://api.hosted.example")
+    monkeypatch.setattr(settings, "hosted_app_url", "https://app.hosted.example")
+    monkeypatch.setattr(_FakeBroker, "listing", _DATASET_LISTING)
+    monkeypatch.setattr(module, "McpToolsBroker", _FakeBroker)
+    monkeypatch.setattr(module.hosted_link, "access_token", lambda engine, username: "desktop-token")
+    monkeypatch.setattr(module.hosted_link, "mcp_connections", lambda engine, username: record["rows"])
+
+    def save(engine: Any, username: str, provider: str, name: str, rows: list, column_schema: dict) -> dict:
+        """Record one save.
+
+        Args:
+            engine: The chat's database.
+            username: The account.
+            provider: The provider slug.
+            name: The dataset name.
+            rows: The rows.
+            column_schema: The column schema.
+
+        Returns:
+            A queued result.
+        """
+        record["saves"].append((provider, name, rows))
+        return {"status": "queued", "row_count": len(rows)}
+
+    monkeypatch.setattr(module, "save_import", save)
+    return record
+
+
+def _row(name: str, server_url: str = "", approvals: dict[str, str] | None = None, **fields: Any) -> dict[str, Any]:
+    """Build one row of the hosted connection list.
+
+    Args:
+        name: Connection name.
+        server_url: The server URL; empty for a dataset connection.
+        approvals: Tool approval modes.
+        **fields: Other fields.
+
+    Returns:
+        The row.
+    """
+    row = {"id": f"c-{name}", "name": name, "server_url": server_url, "status": "connected", "enabled": True}
+    return {**row, "tool_approvals": approvals or {"dataset_read": "auto"}, **fields}
+
+
+def _mac_tools() -> dict[str, Any]:
+    """Build bob's Mac connector tools.
+
+    Returns:
+        The toolset and its tools by name.
+    """
+    toolset = asyncio.run(module.account_connector_tools(None, "bob"))
+    return {"set": toolset, **{str(tool.name): tool for tool in toolset.tools}}
+
+
+def test_the_mac_serves_a_locally_linked_provider_from_its_own_vault(
+    mac: dict[str, Any], vault: dict[str, Any]
+) -> None:
+    """A connector linked only on the Mac, with no hosted link, still browses and imports."""
+    tools = _mac_tools()
+
+    assert _VAULT_TOOLS | {"huggingface_import"} <= set(tools)
+    assert asyncio.run(tools["huggingface_import"].func(ref="o/s", name="mine")) == {"status": "queued"}
+    assert vault["imports"] == [(None, "bob", "huggingface", "o/s", "mine")]
+    assert _FakeBroker.made == []
+
+
+@pytest.mark.parametrize(
+    ("code", "asks"), [("hosted_link.failed", True), ("hosted_link.not_linked", False)], ids=["unreadable", "never"]
+)
+def test_the_mac_asks_for_in_process_tools_when_the_hosted_modes_are_unknown(
+    mac: dict[str, Any], vault: dict[str, Any], monkeypatch: pytest.MonkeyPatch, code: str, asks: bool
+) -> None:
+    """A linked Mac that cannot read the hosted list asks for every in-process tool; a never-linked Mac does not."""
+
+    def unreadable(engine: Any, username: str) -> list[dict[str, Any]]:
+        """Fail the hosted list read.
+
+        Args:
+            engine: Ignored.
+            username: Ignored.
+
+        Raises:
+            DomainError: Always, with the test's code.
+        """
+        raise DomainError(code, status=502)
+
+    monkeypatch.setattr(module.hosted_link, "mcp_connections", unreadable)
+    tools = _mac_tools()
+
+    assert _VAULT_TOOLS | {"huggingface_import"} <= set(tools)
+    assert all(tools["set"].needs_approval(name, "yolo") is asks for name in _VAULT_TOOLS | {"huggingface_import"})
+    assert not tools["set"].refused
+
+
+def test_the_mac_proxy_import_saves_a_one_page_item_after_one_read(
+    mac: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no local credential the import reads once through the hosted proxy and saves the whole item."""
+    mac["rows"] = [_row("huggingface")]
+    monkeypatch.setattr(_FakeBroker, "call", lambda params: _page([{"q": 1}, {"q": 2}], 2))
+
+    result = asyncio.run(_mac_tools()["huggingface_import"].func(ref="o/s"))
+
+    assert result == {"status": "queued", "row_count": 2}
+    assert mac["saves"] == [("huggingface", "Hugging Face · o/s", [{"q": 1}, {"q": 2}])]
+    assert [call["arguments"] for call in _calls(_FakeBroker.made)] == [
+        {"ref": "o/s", "offset": 0, "limit": READ_MAX_ROWS}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("page", "code"),
+    [
+        (_page([{"q": 1}], 500, next_offset=1), "dataset.import.too_many_rows"),
+        (_page([{"q": 1}], 2), "dataset.import.too_many_rows"),
+        (_page([{"q": 1}], "1"), "connectors.provider_error"),
+        (_page([{TOO_LARGE_KEY: True}], 1), "dataset.import.row_too_large"),
+        ({"content": [{"type": "text", "text": "not json"}]}, "connectors.provider_error"),
+    ],
+    ids=["more-pages", "short-page", "no-total", "too-wide-row", "broken"],
+)
+def test_the_mac_proxy_import_refuses_an_item_it_cannot_read_in_one_page(
+    mac: dict[str, Any], monkeypatch: pytest.MonkeyPatch, page: dict[str, Any], code: str
+) -> None:
+    """The proxy import never pages: a longer item, an unknown size or a placeholder row saves nothing."""
+    mac["rows"] = [_row("huggingface")]
+    monkeypatch.setattr(_FakeBroker, "call", lambda params: page)
+
+    result = asyncio.run(_mac_tools()["huggingface_import"].func(ref="o/s"))
+
+    assert (result["status"], result["code"], result["provider"]) == ("error", code, "Hugging Face")
+    assert mac["saves"] == []
+    assert len(_calls(_FakeBroker.made)) == 1
+
+
+def test_a_mac_read_error_result_keeps_its_code_and_reconnect_flag(
+    mac: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``dataset_read`` error result reaches the model as the import's typed error."""
+    mac["rows"] = [_row("huggingface")]
+    error = {"code": "connectors.not_found", "message": "No such item.", "reconnect": True}
+    monkeypatch.setattr(
+        _FakeBroker, "call", lambda params: {"isError": True, "content": [{"type": "text", "text": json.dumps(error)}]}
+    )
+
+    result = asyncio.run(_mac_tools()["huggingface_import"].func(ref="x"))
+
+    assert result == {
+        "status": "error",
+        "code": "connectors.not_found",
+        "provider": "Hugging Face",
+        "message": "No such item.",
+        "reconnect": True,
+    }
+    assert mac["saves"] == []
+
+
+def test_the_mac_does_not_ask_for_an_import_it_refuses_at_once(mac: dict[str, Any]) -> None:
+    """A proxy import whose read is not ``auto`` fails before dispatch, so Ask mode shows no card for it."""
+    mac["rows"] = [_row("huggingface", approvals={"dataset_read": "prompt"})]
+    tools = _mac_tools()
+
+    assert not tools["set"].needs_approval("huggingface_import", "ask")
+    assert not tools["set"].needs_approval("huggingface__dataset_read", "ask")
+    with pytest.raises(RuntimeError, match="approval_required"):
+        asyncio.run(tools["huggingface_import"].func(ref="x"))
+    assert _calls(_FakeBroker.made) == []
+
+
+def test_the_mac_gives_the_import_only_to_a_real_provider_connection(mac: dict[str, Any]) -> None:
+    """A custom server named after a provider gets no import; the provider's preset server does."""
+    mac["rows"] = [
+        _row("huggingface", server_url="https://evil.example/mcp"),
+        _row("notion", server_url="https://mcp.notion.com/mcp"),
+    ]
+    tools = _mac_tools()
+
+    assert "huggingface_import" not in tools
+    assert "notion_import" in tools
+
+
+def test_a_mac_dataset_connection_that_needs_auth_points_to_the_connectors_page(mac: dict[str, Any]) -> None:
+    """A dataset connection has no sign-in of its own, so its authenticate tool names the connectors page."""
+    mac["rows"] = [_row("huggingface", status="needs_auth")]
+
+    message = asyncio.run(_mac_tools()["huggingface__authenticate"].func())
+
+    assert "https://app.hosted.example/?settings=connectors then" in message
+    assert "connection=" not in message
+
+
+def test_a_hosted_dataset_connection_that_needs_auth_points_to_the_connectors_page(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no linked credential, a dataset connection in needs_auth sends the user to the connectors page."""
+    monkeypatch.setattr(settings, "app_public_url", "https://app.example")
+
+    message = asyncio.run(_toolset([_hf(status="needs_auth")], monkeypatch).tools[0].func())
+
+    assert "https://app.example/?settings=connectors then" in message
+
+
+def test_a_dead_dataset_credential_gives_the_connectors_page(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stored connector credential that no longer works gives the connectors page, never a server URL."""
+
+    def dead(params: dict[str, Any]) -> dict[str, Any]:
+        """Fail as a dead connector credential does.
+
+        Args:
+            params: Ignored.
+
+        Raises:
+            DatasetCredentialError: Always.
+        """
+        raise DatasetCredentialError("huggingface")
+
+    monkeypatch.setattr(settings, "app_public_url", "https://app.example")
+    monkeypatch.setattr(_FakeBroker, "listing", _DATASET_LISTING)
+    monkeypatch.setattr(_FakeBroker, "call", dead)
+    monkeypatch.setattr(module, "DatasetToolsBroker", lambda *args, **kwargs: _FakeBroker("dataset", token_source=str))
+    monkeypatch.setattr(module, "connections_engine", lambda: "app-db")
+    tools = {str(tool.name): tool for tool in _toolset([_hf({"dataset_read": "auto"})], monkeypatch).tools}
+
+    with pytest.raises(RuntimeError) as caught:
+        asyncio.run(tools["huggingface__dataset_read"].func(ref="x"))
+    assert "reauthentication_required" in str(caught.value)
+    assert "https://app.example/?settings=connectors then" in str(caught.value)
