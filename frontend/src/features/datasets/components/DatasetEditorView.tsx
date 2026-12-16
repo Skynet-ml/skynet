@@ -1130,9 +1130,11 @@ export function DatasetEditorView({
                           {/* The row number doubles as the delete affordance: hovering
                           the row swaps it for the trash button, keeping the action
                           at the start of the row instead of a trailing column that
-                          drifts off-screen on wide datasets. */}
+                          drifts off-screen on wide datasets. Below the `sm` viewport
+                          width the button is always visible, so it sits next to the
+                          number instead of on top of it (SKY-1161). */}
                           <TableCell className="relative px-2 py-1 text-xs text-muted-foreground tabular-nums">
-                            <span className="transition-opacity group-hover:opacity-0">
+                            <span className="align-middle transition-opacity sm:group-hover:opacity-0">
                               {rowIdx + 1}
                             </span>
                             <Button
@@ -1140,7 +1142,7 @@ export function DatasetEditorView({
                               size="icon-xs"
                               onClick={() => deleteRow(rowIdx)}
                               aria-label={msg("datasets.editor.delete_row")}
-                              className="absolute inset-y-0 start-1 my-auto text-muted-foreground opacity-100 transition-opacity focus-visible:bg-accent focus-visible:opacity-100 hover:bg-destructive/10 hover:text-destructive sm:opacity-0 sm:group-hover:opacity-100"
+                              className="ms-1 align-middle text-muted-foreground opacity-100 transition-opacity focus-visible:bg-accent focus-visible:opacity-100 hover:bg-destructive/10 hover:text-destructive sm:absolute sm:inset-y-0 sm:start-1 sm:my-auto sm:ms-0 sm:opacity-0 sm:group-hover:opacity-100"
                             >
                               <Trash className="size-3.5" />
                             </Button>
