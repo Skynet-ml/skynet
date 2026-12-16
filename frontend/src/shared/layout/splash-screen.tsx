@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
+import { isDesktopLinkCallback } from "@/shared/lib/oauth-return";
 import {
   SPLASH_HOLD_MAX_MS,
   commitSplashExit,
@@ -56,7 +57,7 @@ export function SplashScreen() {
   const skip =
     pathname === "/mcp/authorize" ||
     pathname === "/desktop/link" ||
-    (pathname === "/login" && new URL(callback, "http://x").pathname === "/desktop/link");
+    (pathname === "/login" && isDesktopLinkCallback(callback));
   const [phase, setPhase] = useState<"active" | "landed" | "fading" | "revealing" | "done">(
     skip ? "done" : "active",
   );
