@@ -49,7 +49,7 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthMetadata, OAuthToke
 from mcp.shared.auth_utils import check_resource_allowed, resource_url_from_server_url
 from mcp.types import LATEST_PROTOCOL_VERSION
 from pydantic import ValidationError
-from sqlalchemy import Engine
+from sqlalchemy import Engine, or_, text
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -57,7 +57,7 @@ from ..connectors.vault import vault_cipher
 from ..i18n_en import t_en
 from ..storage.models import McpServerConnectionModel
 from .mcp_broker import EndpointResolutionError, _pinned_address, _PinnedTransport
-from .mcp_server_presets import PRESETS
+from .mcp_server_presets import DATASET_PRESETS, PRESETS
 
 STATUS_PENDING = "pending"
 STATUS_CONNECTED = "connected"
@@ -69,8 +69,12 @@ _STATUS_LEGACY_REAUTH = "reauth_required"
 REGISTRATION_PREREGISTERED = "preregistered"
 REGISTRATION_CIMD = "cimd"
 REGISTRATION_DCR = "dcr"
-# The server answered ``initialize`` with no 401, so Skynet has no OAuth client and sends no bearer.
+# No OAuth client: a dataset connection (SKY-1240), or a server that answered
+# ``initialize`` with no 401, so Skynet sends no bearer.
 REGISTRATION_NONE = "none"
+
+KIND_REMOTE = "remote"
+KIND_DATASET = "dataset"
 
 TOOL_APPROVAL_MODES = frozenset({"auto", "prompt", "approve"})
 DEFAULT_TOOL_APPROVAL = "prompt"
@@ -139,6 +143,7 @@ class ConnectionView:
     client_registration: str = REGISTRATION_DCR
     last_error: str | None = None
     last_used_at: datetime | None = None
+    kind: str = KIND_REMOTE
 
 
 def configure_mcp_connections(engine: Engine | None) -> None:
@@ -163,6 +168,18 @@ def _db() -> Engine:
     if _engine is None:
         raise RuntimeError("MCP server connections are not configured in this process.")
     return _engine
+
+
+def connections_engine() -> Engine:
+    """Return the bound engine, which also holds the dataset connector credentials.
+
+    Returns:
+        The engine from :func:`configure_mcp_connections`.
+
+    Raises:
+        RuntimeError: When the process did not bind one.
+    """
+    return _db()
 
 
 # The catalog is keyed by host since SKY-381, and NAME_PATTERN refuses dots, so
@@ -747,6 +764,64 @@ def _row(session: Session, username: str, name: str) -> McpServerConnectionModel
     )
 
 
+def lock_user_connections(session: Session, username: str) -> None:
+    """Serialize one user's changes to the connections that serve a provider until the transaction ends.
+
+    A link and a sign-in finish each read the provider's rows and then write
+    one. Without the lock, both can pass the check, and two rows serve one
+    provider, or a link rewrites a row that a finish just made remote.
+    Postgres takes a per-user advisory lock. SQLite takes its write lock at
+    the start: a deferred transaction lets both sides read before either writes.
+
+    Args:
+        session: The new transaction; call before its first statement.
+        username: The owner.
+    """
+    dialect = session.get_bind().dialect.name
+    if dialect == "postgresql":
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"mcp-connections:{username}"}
+        )
+    elif dialect == "sqlite":
+        session.execute(text("BEGIN IMMEDIATE"))
+
+
+def _check_provider_free(session: Session, username: str, name: str, preset: str | None) -> None:
+    """Refuse a second connection that would serve one provider's dataset tools.
+
+    A Notion or Hugging Face preset connection serves the dataset tools of its
+    provider, like the provider's dataset connection does. One provider has
+    one such connection (decision D1), or a run would get the tools twice.
+
+    Args:
+        session: Open session.
+        username: Owner.
+        name: The name of the connection that signs in.
+        preset: The preset of the sign-in.
+
+    Raises:
+        McpOAuthError: 409 ``provider_taken`` when another connection serves the provider.
+    """
+    if preset is None or preset not in DATASET_PRESETS:
+        return
+    other = (
+        session.query(McpServerConnectionModel.id)
+        .filter(
+            McpServerConnectionModel.username == username,
+            McpServerConnectionModel.preset == preset,
+            McpServerConnectionModel.name != name,
+            # A sign-in that never finished has no credentials and serves nothing.
+            or_(
+                McpServerConnectionModel.kind == KIND_DATASET,
+                McpServerConnectionModel.credentials_encrypted.isnot(None),
+            ),
+        )
+        .first()
+    )
+    if other is not None:
+        raise McpOAuthError("mcp_connection.provider_taken", 409, provider=PRESETS[preset].title)
+
+
 def start_connection(
     username: str,
     name: str,
@@ -778,7 +853,10 @@ def start_connection(
     Raises:
         McpOAuthError: When the name, URL, client or preset is invalid, the URL
             resolves to a private or loopback address, or discovery or
-            registration fails.
+            registration fails. 409 ``name_reserved`` when a dataset
+            connection holds the name and the preset is not its own; 409
+            ``provider_taken`` when another connection serves the preset's
+            dataset tools.
     """
     validate_name(name)
     _validate_server_url(server_url)
@@ -791,6 +869,14 @@ def start_connection(
             raise McpOAuthError("mcp_connection.invalid_preset", 422)
         title = title or entry.title
     title = (title or name)[:200]
+    with Session(_db()) as session:
+        held = _row(session, username, name)
+        # Only the provider's own preset may turn a dataset row into a remote
+        # one (decision D1). Another server would take the row, and the linked
+        # connector would have no connection for its tools.
+        if held is not None and held.kind == KIND_DATASET and held.preset != preset:
+            raise McpOAuthError("mcp_connection.name_reserved", 409, name=name)
+        _check_provider_free(session, username, name, preset)
     # Discovery would refuse this address too, but as a 502; the user typed it, so it is bad input.
     try:
         _pinned_address(server_url, settings.discover_allow_private, label="MCP server")
@@ -890,7 +976,11 @@ def _connect_without_auth(username: str, name: str, server_url: str, preset: str
         title: Name the management UI shows.
 
     Raises:
-        McpOAuthError: When a parallel request stored OAuth state on the row after the probe.
+        McpOAuthError: ``discovery_failed`` when a parallel request stored
+            OAuth state on the row after the probe; ``name_reserved`` (409)
+            when a dataset connection of another preset took the name;
+            ``provider_taken`` (409) when another connection took the
+            preset's provider.
     """
     credentials = {
         "server_url": server_url,
@@ -902,15 +992,24 @@ def _connect_without_auth(username: str, name: str, server_url: str, preset: str
     }
     now = datetime.now(UTC)
     with Session(_db()) as session:
+        # The same write steps as finish_connection: the checks in
+        # start_connection ran before the probe, so run them again under the lock.
+        lock_user_connections(session, username)
         row = _row(session, username, name)
+        upgrade = row is not None and row.kind == KIND_DATASET and row.preset == preset
+        if row is not None and row.kind == KIND_DATASET and not upgrade:
+            raise McpOAuthError("mcp_connection.name_reserved", 409, name=name)
+        _check_provider_free(session, username, name, preset)
         if row is None:
             row = McpServerConnectionModel(username=username, name=name, server_url=server_url, status=STATUS_PENDING)
             session.add(row)
         elif _holds_auth(row):
             raise McpOAuthError("mcp_connection.discovery_failed", 502)
-        # Approvals belong to the server the user granted them for, as in a sign-in.
-        if row.server_url != server_url:
+        # Approvals belong to the server the user granted them for, as in a
+        # sign-in. A dataset row of the same preset keeps its dataset tools.
+        if row.server_url != server_url and not upgrade:
             row.tool_approvals = {}
+        row.kind = KIND_REMOTE
         row.server_url = server_url
         row.credentials_encrypted = _encrypt(credentials)
         row.expires_at = None
@@ -1074,7 +1173,10 @@ def finish_connection(username: str, connection_id: str, handle: str) -> str:
     Raises:
         McpOAuthError: ``not_found`` (404) for an unknown or foreign connection;
             ``state_invalid`` for a wrong or used handle, ``state_expired`` for an old one;
-            ``exchange_failed`` when the token endpoint refuses the code.
+            ``exchange_failed`` when the token endpoint refuses the code;
+            ``name_reserved`` (409) when a dataset connection of another
+            preset took the name after the sign-in started; ``provider_taken``
+            (409) when another connection took the preset's provider.
     """
     with Session(_db()) as session:
         row = (
@@ -1116,13 +1218,24 @@ def finish_connection(username: str, connection_id: str, handle: str) -> str:
     credentials["refresh_token"] = token.refresh_token
     now = datetime.now(UTC)
     with Session(_db()) as session:
+        lock_user_connections(session, username)
         row = session.get(McpServerConnectionModel, connection_id)
         if row is None:
             raise McpOAuthError("mcp_connection.state_invalid", 400)
+        # A sign-in with the provider's own preset turns its dataset row into
+        # the provider's one connection (SKY-1240 decision D1). The dataset
+        # tools stay the same, so their approvals stay too.
+        upgrade = row.kind == KIND_DATASET and row.preset == credentials.get("preset")
+        # A dataset connection can take the name after the sign-in started.
+        # Only its own preset may turn it remote, as in start_connection.
+        if row.kind == KIND_DATASET and not upgrade:
+            raise McpOAuthError("mcp_connection.name_reserved", 409, name=row.name)
+        _check_provider_free(session, username, row.name, credentials.get("preset"))
         # Approvals belong to the server the user granted them for. A sign-in
         # under the same name to another URL must not let a tool run unasked.
-        if row.server_url != credentials["server_url"]:
+        if row.server_url != credentials["server_url"] and not upgrade:
             row.tool_approvals = {}
+        row.kind = KIND_REMOTE
         row.server_url = credentials["server_url"]
         row.credentials_encrypted = _encrypt(credentials)
         row.expires_at = _expiry(token)
@@ -1311,6 +1424,21 @@ def access_token_and_url(username: str, name: str) -> tuple[str, str]:
         return token.access_token, credentials["server_url"]
 
 
+def touch_connection(username: str, connection_id: str) -> None:
+    """Stamp ``last_used_at`` on a connection that has no token to read, such as a dataset connection.
+
+    Args:
+        username: Owner of the connection.
+        connection_id: The connection id.
+    """
+    now = datetime.now(UTC)
+    with Session(_db()) as session:
+        session.query(McpServerConnectionModel).filter(
+            McpServerConnectionModel.id == connection_id, McpServerConnectionModel.username == username
+        ).update({McpServerConnectionModel.last_used_at: now})
+        session.commit()
+
+
 def _mark(session: Session, row: McpServerConnectionModel, status: str, error: str) -> None:
     """Store a failed refresh on the row and commit it.
 
@@ -1348,6 +1476,7 @@ def _view(row: McpServerConnectionModel) -> ConnectionView:
         client_registration=row.client_registration,
         last_error=row.last_error,
         last_used_at=row.last_used_at,
+        kind=row.kind,
     )
 
 

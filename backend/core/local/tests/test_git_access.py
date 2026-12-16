@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import threading
@@ -482,3 +483,136 @@ def test_access_error_names_the_method_and_the_advice() -> None:
     assert message.startswith("git fetch failed: Repository not found.")
     assert "git credential helper" in message
     assert "gh auth login" in message
+
+
+def test_list_branches_reads_the_heads_and_the_default_with_ls_remote(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The branch list comes from one ``git ls-remote --symref`` on the method's remote.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    listing = (
+        f"ref: refs/heads/main\tHEAD\n{_SHA}\tHEAD\n{_SHA}\trefs/heads/feature/x\n"
+        f"{_SHA}\trefs/heads/main\n{_SHA}\trefs/remotes/origin/HEAD\n"
+    )
+    fake = _FakeRun({"git": _done(0, stdout=listing)})
+    monkeypatch.setattr(git_access.subprocess, "run", fake)
+
+    assert git_access.list_branches("ssh", "acme/app") == {"default_branch": "main", "branches": ["feature/x", "main"]}
+    assert fake.calls[-1]["argv"] == [
+        "git",
+        "ls-remote",
+        "--symref",
+        "git@github.com:acme/app.git",
+        "HEAD",
+        "refs/heads/*",
+    ]
+    assert fake.calls[-1]["stdin"] == subprocess.DEVNULL
+    assert "BatchMode=yes" in fake.calls[-1]["env"]["GIT_SSH_COMMAND"]
+
+
+def test_list_branches_keeps_the_default_when_the_cap_cuts_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A long list stops at the hosted picker's cap and still offers the default branch.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(git_access, "BRANCH_LIMIT", 2)
+    heads = "".join(f"{_SHA}\trefs/heads/{name}\n" for name in ("a", "b", "c", "zz"))
+    fake = _FakeRun({"git": _done(0, stdout=f"ref: refs/heads/zz\tHEAD\n{heads}")})
+    monkeypatch.setattr(git_access.subprocess, "run", fake)
+
+    assert git_access.list_branches("ssh", "acme/app") == {"default_branch": "zz", "branches": ["zz", "a", "b"]}
+
+
+def test_list_branches_failure_gives_the_login_advice(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A refused branch lookup names the method and tells the user how to sign in.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    fake = _FakeRun({"git": _done(128, stderr="ERROR: Repository not found.")})
+    monkeypatch.setattr(git_access.subprocess, "run", fake)
+
+    with pytest.raises(RepoFetchError) as refused:
+        git_access.list_branches("ssh", "acme/app")
+    assert "Repository not found" in str(refused.value)
+    assert "gh auth login" in str(refused.value)
+
+
+def test_list_repositories_with_gh_reads_the_users_repositories(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gh method lists the account's repositories with ``gh api`` and filters them by the search words.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    repos = [
+        {"full_name": "acme/personal-website", "private": True, "description": None, "default_branch": "main"},
+        {"full_name": "acme/api", "private": False, "description": "The website backend", "language": "Python"},
+        {"full_name": "acme/tools", "description": "Scripts"},
+    ]
+    fake = _FakeRun({"gh": _done(0, stdout=json.dumps(repos))})
+    monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
+    monkeypatch.setattr(git_access.subprocess, "run", fake)
+
+    found = git_access.list_repositories("gh", "website")
+
+    assert [repo["full_name"] for repo in found] == ["acme/personal-website", "acme/api"]
+    assert found[0] == {
+        "full_name": "acme/personal-website",
+        "private": True,
+        "description": None,
+        "language": None,
+        "default_branch": "main",
+        "pushed_at": None,
+    }
+    argv = fake.calls[0]["argv"]
+    assert argv[:3] == ["/opt/homebrew/bin/gh", "api", "--hostname"]
+    assert "user/repos" in argv
+    assert fake.calls[0]["env"]["GH_PROMPT_DISABLED"] == "1"
+    assert fake.calls[0]["stdin"] == subprocess.DEVNULL
+
+
+def test_list_repositories_with_gh_failure_gives_the_login_advice(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A gh that is missing or signed out stops with the sign-in advice.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(git_access, "_gh_path", lambda: None)
+    with pytest.raises(RepoFetchError, match="gh auth login"):
+        git_access.list_repositories("gh", "")
+
+    fake = _FakeRun({"gh": _done(4, stderr="To get started with GitHub CLI, please run:  gh auth login")})
+    monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
+    monkeypatch.setattr(git_access.subprocess, "run", fake)
+    with pytest.raises(RepoFetchError) as refused:
+        git_access.list_repositories("gh", "")
+    assert "GitHub CLI (gh) login" in str(refused.value)
+
+
+def test_list_repositories_without_gh_offers_only_a_typed_repository(monkeypatch: pytest.MonkeyPatch) -> None:
+    """git cannot list an account, so the other methods offer an ``owner/name`` the Mac's git can read.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    fake = _FakeRun({"git": _done(0, stdout=f"ref: refs/heads/trunk\tHEAD\n{_SHA}\tHEAD\n")})
+    monkeypatch.setattr(git_access.subprocess, "run", fake)
+
+    assert git_access.list_repositories("ssh", "") == []
+    assert fake.calls == []
+    assert git_access.list_repositories("ssh", " acme/app ") == [
+        {
+            "full_name": "acme/app",
+            "private": None,
+            "description": None,
+            "language": None,
+            "default_branch": "trunk",
+            "pushed_at": None,
+        }
+    ]
+    assert fake.calls[-1]["argv"] == ["git", "ls-remote", "--symref", "git@github.com:acme/app.git", "HEAD"]
+
+    fake.answers["git"] = _done(128, stderr="ERROR: Repository not found.")
+    assert git_access.list_repositories("ssh", "acme/gone") == []

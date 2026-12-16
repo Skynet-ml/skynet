@@ -32,6 +32,8 @@ from ...billing.mcp_oauth_client import (
     CLIENT_MAC,
     CLIENT_WEB,
     DEFAULT_TOOL_APPROVAL,
+    KIND_DATASET,
+    KIND_REMOTE,
     STATUS_CONNECTED,
     STATUS_FAILED,
     ConnectionView,
@@ -39,6 +41,7 @@ from ...billing.mcp_oauth_client import (
     access_token_and_url,
     authorize_connection,
     callback_client,
+    connections_engine,
     disconnect,
     finish_connection,
     get_connection,
@@ -51,6 +54,17 @@ from ...billing.mcp_oauth_client import (
 )
 from ...billing.mcp_server_presets import PRESETS
 from ...config import settings
+from ...connectors.dataset_mcp import PROVIDERS as DATASET_PROVIDERS
+from ...connectors.dataset_mcp import (
+    REPOSITORY_HOSTS,
+    DatasetToolsBroker,
+    dataset_provider,
+    is_linked,
+    link_connection,
+    tool_definitions,
+)
+from ...connectors.transport import label
+from ...connectors.vault import ConnectorVault
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..desktop_auth import resolve_desktop_session_principal
 from ..errors import DomainError
@@ -203,6 +217,28 @@ def _response(view: ConnectionView) -> McpConnectionResponse:
     )
 
 
+def _tool_list(view: ConnectionView, tools: list[dict]) -> McpToolListResponse:
+    """Describe a connection's tools with the approval mode of each.
+
+    Args:
+        view: The connection.
+        tools: The MCP tool definitions.
+
+    Returns:
+        The response.
+    """
+    return McpToolListResponse(
+        tools=[
+            McpToolResponse(
+                name=tool["name"],
+                description=tool.get("description"),
+                approval=view.tool_approvals.get(tool["name"], DEFAULT_TOOL_APPROVAL),
+            )
+            for tool in tools
+        ]
+    )
+
+
 def _owned(user: AuthenticatedUser, connection_id: str) -> ConnectionView:
     """Return the caller's connection, or answer 404.
 
@@ -341,7 +377,11 @@ def create_mcp_connections_router() -> APIRouter:
         Returns:
             The directory.
         """
-        connected = {view.preset for view in list_connections(user.username) if view.status == STATUS_CONNECTED}
+        connected = {
+            view.preset
+            for view in list_connections(user.username)
+            if view.status == STATUS_CONNECTED and view.kind == KIND_REMOTE
+        }
         return McpDirectoryResponse(
             presets=[
                 McpDirectoryEntryResponse(name=p.name, title=p.title, url=p.url, connected=p.name in connected)
@@ -405,9 +445,13 @@ def create_mcp_connections_router() -> APIRouter:
             server needs no sign-in.
 
         Raises:
-            DomainError: 404 for an unknown connection; the sign-in failures of the add route.
+            DomainError: 404 for an unknown connection; 409 for a dataset
+                connection, whose credential the user links again in
+                Connectors; the sign-in failures of the add route.
         """
         view = _owned(user, connection_id)
+        if view.kind == KIND_DATASET:
+            raise DomainError("connectors.reconnect_required", status=409, provider=label(view.preset or view.name))
         return _start(
             user,
             request,
@@ -533,6 +577,11 @@ def create_mcp_connections_router() -> APIRouter:
                 off; 502 when the server does not answer.
         """
         view = _owned(user, connection_id)
+        provider = dataset_provider(view.kind, view.preset)
+        if view.kind == KIND_DATASET:
+            if not view.enabled:
+                raise _http_error(McpOAuthError("mcp_connection.disabled", 409, name=view.name))
+            return _tool_list(view, tool_definitions(provider) if provider is not None else [])
         try:
             token, server_url = access_token_and_url(user.username, view.name)
         except McpOAuthError as error:
@@ -547,23 +596,23 @@ def create_mcp_connections_router() -> APIRouter:
                 token_source=lambda: token,
                 deadline_seconds=DEFAULT_TIMEOUT_SECONDS,
             )
+            engine = connections_engine()
+            if provider is not None and is_linked(engine, user.username, provider):
+                broker = DatasetToolsBroker(
+                    engine,
+                    user.username,
+                    provider,
+                    check_admission=lambda: None,
+                    remote=broker,
+                    deadline_seconds=DEFAULT_TIMEOUT_SECONDS,
+                )
             answer = broker.dispatch({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         except ValueError as error:
             if _token_refused(error):
                 mark_needs_auth(user.username, connection_id, token)
                 raise DomainError("mcp_connection.needs_auth", status=409, params={"name": view.title}) from error
             raise DomainError("mcp_connection.tools_unavailable", status=502, params={"name": view.title}) from error
-        tools = json.loads(answer.body)["result"]["tools"]
-        return McpToolListResponse(
-            tools=[
-                McpToolResponse(
-                    name=tool["name"],
-                    description=tool.get("description"),
-                    approval=view.tool_approvals.get(tool["name"], DEFAULT_TOOL_APPROVAL),
-                )
-                for tool in tools
-            ]
-        )
+        return _tool_list(view, json.loads(answer.body)["result"]["tools"])
 
     @router.delete(
         "/mcp/connections/{connection_id}",
@@ -572,6 +621,14 @@ def create_mcp_connections_router() -> APIRouter:
     )
     def delete_mcp_connection(connection_id: str, user: UserDep) -> Response:
         """Revoke the tokens when the server allows it, then delete the connection.
+
+        A linked dataset connector always has the connection that serves its
+        tools. So deleting a dataset connection unlinks the connector, and
+        deleting the remote connection that served it makes its dataset
+        connection again, with the same dataset tool modes. A remote
+        connection that only held a linked provider's name gives the provider
+        its dataset connection, with no modes kept. A repository host keeps
+        its credential, because repository reads use it.
 
         Args:
             connection_id: Connection id.
@@ -586,6 +643,17 @@ def create_mcp_connections_router() -> APIRouter:
         view = _owned(user, connection_id)
         if not disconnect(user.username, view.name):
             raise DomainError("mcp_connection.not_found", status=404)
+        provider = dataset_provider(view.kind, view.preset)
+        engine = connections_engine()
+        if view.kind == KIND_DATASET:
+            if provider is not None and provider not in REPOSITORY_HOSTS:
+                ConnectorVault(engine).remove(user.username, provider)
+        elif provider is not None:
+            if is_linked(engine, user.username, provider):
+                link_connection(engine, user.username, provider, approvals=view.tool_approvals)
+        elif view.name in DATASET_PROVIDERS and is_linked(engine, user.username, view.name):
+            # The deleted server's modes belong to that server, not to the dataset tools.
+            link_connection(engine, user.username, view.name, approvals={})
         return Response(status_code=204)
 
     return router

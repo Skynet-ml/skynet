@@ -727,6 +727,7 @@ def test_a_server_failure_after_a_refused_event_stream_is_not_an_auth_error(
     connection_id = _add(api, oauth_server)["connection"]["id"]
     oauth_server.get_status = 401
     oauth_server.method_failures = {"tools/list": (500, "")}
+    oauth_server.failure_waits_for_get = True
 
     answer = api.get(f"/mcp/connections/{connection_id}/tools")
 

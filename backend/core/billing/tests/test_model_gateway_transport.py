@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import http.server
 import json
 import os
@@ -68,6 +69,7 @@ from core.billing.usage_tags import (
 )
 from core.billing.vercel_usage import PACKAGE_REGISTRY_HOSTS, PROPOSER_REGISTRY_HOSTS
 from core.config import VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS, settings
+from core.connectors import dataset_mcp
 from core.exceptions import InfrastructureInterruptionError, ServiceError
 from core.provider_registry import BYOK_PROVIDER_SLUGS
 from core.sandbox.errors import SandboxRejectedError
@@ -1282,6 +1284,127 @@ def test_hosted_run_routes_only_the_enabled_connection(
     repo_run = gateway.protect_payload({}, managed_key="upstream-secret", account_connectors=True)
     assert repo_run[CONNECTORS_KEY] == ["linear"]
     assert repo_run[CONNECTOR_ROUTES_KEY] == protected[CONNECTOR_ROUTES_KEY]
+
+
+def test_hosted_dataset_connections_get_in_process_dataset_tools(
+    gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch, connector_brokers: dict[str, _FakeConnectorBroker]
+) -> None:
+    """A dataset row gets an in-process broker with no server, and a linked Notion row wraps its remote broker."""
+    kaggle = dataclasses.replace(
+        _connection("kaggle", "c-1", approvals={"dataset_read": "auto"}), server_url="", kind="dataset", preset="kaggle"
+    )
+    notion = dataclasses.replace(_connection("notion", "c-2"), preset="notion")
+    linear = _connection("linear", "c-3")
+    asked = _hosted_account(monkeypatch, kaggle, notion, linear)
+    engine = object()
+    opened: list[dict[str, Any]] = []
+
+    def dataset_broker(engine: Any, username: str, provider: str, **kwargs: Any) -> _FakeConnectorBroker:
+        """Open and keep one fake dataset broker.
+
+        Args:
+            engine: The connector credential engine.
+            username: The owner.
+            provider: The provider slug.
+            **kwargs: The broker's other arguments.
+
+        Returns:
+            The fake broker.
+        """
+        opened.append({"engine": engine, "username": username, "provider": provider, **kwargs})
+        return _FakeConnectorBroker(
+            f"skynet-dataset://{provider}", token_source=lambda: "", authorize_tool=kwargs["authorize_tool"]
+        )
+
+    monkeypatch.setattr(gateway_module, "connections_engine", lambda: engine)
+    monkeypatch.setattr(gateway_module, "is_linked", lambda engine, username, provider: provider == "notion")
+    monkeypatch.setattr(gateway_module, "DatasetToolsBroker", dataset_broker)
+
+    routes = gateway.protect_payload({CONNECTORS_KEY: ["kaggle", "notion", "linear"]}, managed_key="upstream-secret")[
+        CONNECTOR_ROUTES_KEY
+    ]
+
+    assert set(routes) == {"kaggle", "notion", "linear"}
+    assert asked == ["notion", "linear"]
+    assert [(item["provider"], item["remote"], item.get("reconnect_errors", False)) for item in opened] == [
+        ("kaggle", None, True),
+        ("notion", connector_brokers["https://notion.example/mcp"], False),
+    ]
+    assert all(item["engine"] is engine and item["username"] == "alice" for item in opened)
+    assert _tool_call(gateway, routes["kaggle"]["token"], "dataset_read") == {"approved": True}
+    with pytest.raises(mcp_broker.McpToolBlockedError):
+        _tool_call(gateway, routes["kaggle"]["token"], "dataset_browse")
+
+
+def test_a_dead_dataset_credential_writes_the_reconnect_notice(
+    gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch, connector_brokers: dict[str, _FakeConnectorBroker]
+) -> None:
+    """A dataset row's dead credential raises the auth error and writes the reconnect notice to the run log."""
+    kaggle = dataclasses.replace(
+        _connection("kaggle", "c-1", approvals={"dataset_read": "auto"}), server_url="", kind="dataset", preset="kaggle"
+    )
+    _hosted_account(monkeypatch, kaggle)
+    monkeypatch.setattr(settings, "app_public_url", "https://app.example.test/")
+    monkeypatch.setattr(gateway_module, "connections_engine", object)
+
+    def call_tool(*args: Any, reconnect_errors: bool = False) -> dict[str, Any]:
+        """Act as a dataset tool whose stored credential no longer works.
+
+        Args:
+            *args: The tool call's arguments.
+            reconnect_errors: Whether the caller asks for the auth error.
+
+        Returns:
+            The tool error result, when the caller does not ask for the auth error.
+
+        Raises:
+            DatasetCredentialError: When the caller asks for it.
+        """
+        if reconnect_errors:
+            raise dataset_mcp.DatasetCredentialError("kaggle")
+        return {"content": [], "isError": True}
+
+    monkeypatch.setattr(dataset_mcp, "call_tool", call_tool)
+    notices: list[tuple[str, str, dict[str, Any]]] = []
+    gateway.run_log = lambda event, message, fields: notices.append((event, message, fields))
+    token = gateway.protect_payload({CONNECTORS_KEY: ["kaggle"]}, managed_key="upstream-secret")[CONNECTOR_ROUTES_KEY][
+        "kaggle"
+    ]["token"]
+
+    with pytest.raises(mcp_broker.McpEndpointAuthError):
+        _tool_call(gateway, token, "dataset_read")
+
+    assert [(event, fields) for event, _message, fields in notices] == [
+        (
+            "connector.reauthentication_required",
+            {
+                "connector": "kaggle",
+                "reason": "reauthentication_required",
+                "reconnect_url": "https://app.example.test/?settings=connectors&connection=c-1",
+            },
+        )
+    ]
+
+
+@pytest.mark.parametrize(("preset", "status"), [("kaggle", "pending"), ("unknown", "connected"), (None, "connected")])
+def test_a_dataset_row_that_cannot_serve_is_an_unknown_connector(
+    gateway: ModelGateway,
+    monkeypatch: pytest.MonkeyPatch,
+    connector_brokers: dict[str, _FakeConnectorBroker],
+    preset: str | None,
+    status: str,
+) -> None:
+    """Refuse a dataset row that is not connected or names no dataset provider, and open no broker."""
+    row = dataclasses.replace(_connection("kaggle", "c-1", status=status), server_url="", kind="dataset", preset=preset)
+    asked = _hosted_account(monkeypatch, row)
+    opened: list[str] = []
+    monkeypatch.setattr(gateway_module, "DatasetToolsBroker", lambda *args, **kwargs: opened.append("broker"))
+
+    with pytest.raises(McpOAuthError) as refused:
+        gateway.protect_payload({CONNECTORS_KEY: ["kaggle"]}, managed_key="upstream-secret")
+
+    assert (refused.value.code, refused.value.status) == ("mcp_connection.unknown_connector", 404)
+    assert (asked, opened, connector_brokers) == ([], [], {})
 
 
 def test_mac_run_calls_the_hosted_proxy_with_the_desktop_token(

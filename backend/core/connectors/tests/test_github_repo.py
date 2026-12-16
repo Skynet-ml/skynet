@@ -8,8 +8,10 @@ import os
 import shutil
 import subprocess
 import tarfile
+import threading
 import zipfile
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -479,6 +481,207 @@ def test_auth_is_a_scoped_header_in_the_environment() -> None:
     assert base64.b64decode(header).decode() == "x-access-token:ghp_supersecret"
     assert environment["GIT_TERMINAL_PROMPT"] == "0"
     assert "GIT_CONFIG_COUNT" not in git_auth_env(None)
+
+
+class _RecordAuth(BaseHTTPRequestHandler):
+    """Ask for a sign-in like GitHub, refuse every signed-in request, and record each credential."""
+
+    seen: list[tuple[str, str | None]] = []
+    # Path prefix to the prefix it redirects to, like a host serves a moved repository.
+    moved: dict[str, str] = {}
+
+    def do_GET(self) -> None:
+        """Record the path and the credential, then redirect, ask for a sign-in or refuse the request."""
+        header = self.headers.get("Authorization")
+        self.seen.append((self.path, base64.b64decode(header.split(" ")[-1]).decode() if header else None))
+        old = next((old for old in self.moved if self.path.startswith(old)), None)
+        if old is not None:
+            self.send_response(301)
+            self.send_header("Location", self.moved[old] + self.path.removeprefix(old))
+            self.end_headers()
+            return
+        self.send_response(404 if header else 401)
+        if not header:
+            self.send_header("WWW-Authenticate", 'Basic realm="GitHub"')
+        self.end_headers()
+
+    def log_message(self, format: str, *args: Any) -> None:
+        """Keep the test output clean."""
+
+
+def _serve_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, moved: dict[str, str]
+) -> ThreadingHTTPServer:
+    """Point ``provider``'s clone origin at a :class:`_RecordAuth` server, with a user credential helper set.
+
+    Args:
+        tmp_path: Scratch folder for the user's home.
+        monkeypatch: Sets the home, the git config and the host.
+        provider: The repository host to point at the server.
+        moved: Path prefixes the server redirects, see :attr:`_RecordAuth.moved`.
+
+    Returns:
+        The running server; the caller shuts it down.
+    """
+    # A dead proxy stops any request that misses the local server from reaching a real host.
+    for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    _RecordAuth.seen = []
+    _RecordAuth.moved = moved
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _RecordAuth)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    local = f"http://127.0.0.1:{server.server_address[1]}"
+    real, user = github_repo.GIT_HOSTS[provider]
+    monkeypatch.setitem(github_repo.GIT_HOSTS, provider, (local, user))
+    home = tmp_path / "home"
+    home.mkdir()
+    # The user's git config also sends every URL that Skynet leaves unchanged to the local server.
+    (home / ".gitconfig").write_text(
+        '[credential]\n\thelper = "!f() { echo username=u; echo password=helper-secret; }; f"\n'
+        f'[url "{local}/"]\n\tinsteadOf = {real}/\n'
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    return server
+
+
+@pytest.mark.parametrize(
+    ("written", "canonical", "token", "fetched", "credential"),
+    [
+        ("acme/lib", "acme/lib", "ghp_token", "acme/lib", "x-access-token:ghp_token"),
+        ("Acme/lib", "acme/lib", "ghp_token", "acme/lib", "x-access-token:ghp_token"),
+        ("victim/private", None, "ghp_token", "victim/private", None),
+        ("victim/private", None, None, "victim/private", None),
+        ("acme/moved", "victim/moved", "ghp_token", "acme/moved", None),
+    ],
+)
+def test_fetch_signs_in_only_to_the_run_owners_submodules(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    written: str,
+    canonical: str | None,
+    token: str | None,
+    fetched: str,
+    credential: str | None,
+) -> None:
+    """A submodule outside the run owner's repositories clones with no credential at all (SKY-1252).
+
+    The user's own credential helper must not sign it in either, and a repository that
+    moved away from the owner (GitHub redirects its old path) counts as another owner's.
+
+    Args:
+        tmp_path: Scratch folder.
+        monkeypatch: Points github.com at a local server, fakes the API, and sets a credential helper.
+        written: ``owner/name`` in the submodule's github.com URL.
+        canonical: ``full_name`` the GitHub API reports, or ``None`` when it does not show the repository.
+        token: The run's GitHub token.
+        fetched: ``owner/name`` git must fetch.
+        credential: The only ``user:password`` git may send, or ``None``.
+    """
+    server = _serve_git(tmp_path, monkeypatch, "github", {})
+    asked: list[str] = []
+
+    def lookup(url: str, **_kwargs: Any) -> dict[str, str]:
+        """Answer the repository lookup with ``canonical``.
+
+        Args:
+            url: The API URL.
+            **_kwargs: Provider and headers.
+
+        Returns:
+            The repository, or an empty body when the API does not show it.
+        """
+        asked.append(url)
+        return {"full_name": canonical} if canonical else {}
+
+    monkeypatch.setattr(github_repo, "get_json", lookup)
+    _, library_commit = _repository(tmp_path / "library", {"lib.py": "LIB = 1\n"})
+    pinned = _app_with_submodule(tmp_path / "app", f"https://github.com/{written}.git", library_commit)
+
+    try:
+        with pytest.raises(RepoFetchError, match="'lib'") as raised:
+            fetch_snapshot("acme/app", pinned, token, tmp_path / "work", remote=f"file://{tmp_path}/app")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert _RecordAuth.seen
+    assert all(path.startswith(f"/{fetched}.git/") for path, _ in _RecordAuth.seen)
+    assert {sent for _, sent in _RecordAuth.seen} - {None} == ({credential} if credential else set())
+    assert "helper-secret" not in str(raised.value)
+    if credential is None:
+        assert isinstance(raised.value, RepoSubmoduleError)
+        assert "without your sign-in" in str(raised.value)
+    else:
+        assert asked == [f"{github.API_URL}/repos/{written.split('/')[0]}/lib"]
+
+
+def _app_with_submodules(root: Path, gitmodules: str, gitlinks: list[str], library_commit: str) -> str:
+    """Create an app with a hand-written ``.gitmodules`` and a gitlink at each path.
+
+    Args:
+        root: Folder to create.
+        gitmodules: The ``.gitmodules`` text, written as is.
+        gitlinks: Paths to add as gitlinks.
+        library_commit: The commit every gitlink pins.
+
+    Returns:
+        The app's head commit.
+    """
+    app, _ = _repository(root, {"main.py": "x = 1\n", ".gitmodules": gitmodules})
+    for path in gitlinks:
+        _git(app, "update-index", "--add", "--cacheinfo", f"160000,{library_commit},{path}")
+    _git(app, "commit", "--quiet", "-m", "submodules")
+    return _git(app, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize(
+    ("gitmodules", "gitlinks"),
+    [
+        (
+            '[submodule "a"]\n\tpath = lib\n\turl = https://github.com/acme/lib.git\n'
+            '[submodule "b"]\n\tpath = lib\n\turl = https://github.com/victim/private.git\n',
+            ["lib"],
+        ),
+        (
+            '[submodule "a"]\n\tpath = l*\n\turl = https://github.com/acme/lib.git\n'
+            '[submodule "b"]\n\tpath = lzevil\n\turl = https://github.com/victim/private.git\n',
+            ["l*", "lzevil"],
+        ),
+    ],
+    ids=["same-path", "pathspec"],
+)
+def test_fetch_never_signs_in_to_another_owners_submodule_through_a_checked_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gitmodules: str, gitlinks: list[str]
+) -> None:
+    """A checked entry of the run owner cannot carry the token to another owner's submodule (SKY-1252).
+
+    Two names can share one path, and git picks one of them. A path like ``l*`` is a
+    pathspec that also matches ``lzevil`` unless git reads it literally.
+
+    Args:
+        tmp_path: Scratch folder.
+        monkeypatch: Points github.com at a local server and fakes the API.
+        gitmodules: The ``.gitmodules`` text.
+        gitlinks: The gitlink paths.
+    """
+    server = _serve_git(tmp_path, monkeypatch, "github", {})
+    monkeypatch.setattr(github_repo, "get_json", lambda _url, **_kwargs: {"full_name": "acme/lib"})
+    _, library_commit = _repository(tmp_path / "library", {"lib.py": "LIB = 1\n"})
+    pinned = _app_with_submodules(tmp_path / "app", gitmodules, gitlinks, library_commit)
+
+    try:
+        with pytest.raises(RepoFetchError):
+            fetch_snapshot("acme/app", pinned, "ghp_token", tmp_path / "work", remote=f"file://{tmp_path}/app")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert not any(sent and not path.startswith("/acme/lib.git/") for path, sent in _RecordAuth.seen)
 
 
 def test_patched_zip_holds_the_whole_tree_with_the_patch_applied(tmp_path: Path) -> None:

@@ -2470,10 +2470,17 @@ class McpServerConnectionModel(Base):
     false. ``tool_approvals`` maps a tool name to ``auto``, ``prompt`` or
     ``approve``; a tool that is not in it is ``prompt``.
     ``client_registration`` is how Skynet got its OAuth client:
-    ``preregistered``, ``cimd`` or ``dcr``, or ``none`` for a server that
-    needs no sign-in (its stored access token is empty). A pre-registered client secret
+    ``preregistered``, ``cimd`` or ``dcr``, or ``none`` for a row with no
+    OAuth client: a dataset row, or a server that needs no sign-in (its
+    stored access token is empty). A pre-registered client secret
     stays in the settings and is never stored here. ``last_error`` is the
     i18n key of the last failure.
+
+    ``kind`` is ``remote`` for a remote MCP server, or ``dataset`` for a
+    dataset connector that Skynet serves as an MCP server in process
+    (SKY-1240). A ``dataset`` row has no tokens and an empty ``server_url``;
+    its ``preset`` is the connector provider, whose credential stays in
+    ``user_connectors``.
     """
 
     __tablename__ = "mcp_server_connections"
@@ -2484,6 +2491,7 @@ class McpServerConnectionModel(Base):
     title: Mapped[str] = mapped_column(String(200), nullable=False, server_default="")
     preset: Mapped[str | None] = mapped_column(String(40), nullable=True)
     server_url: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="remote", server_default="remote")
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
     tool_approvals: Mapped[dict[str, str]] = mapped_column(

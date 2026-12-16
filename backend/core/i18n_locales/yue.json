@@ -449,6 +449,7 @@
     "budget.below_minimum": "開支上限低過呢次運行需要嘅最低金額。請輸入更高嘅上限。",
     "mcp_connection.invalid_name": "用 1 至 40 個細楷英文字母、數字、'-' 或 '_'，並以字母開頭。",
     "mcp_connection.name_reserved": "名稱 {name} 屬於 {term.appName} 嘅連接器。請用第二個名稱。",
+    "mcp_connection.provider_taken": "已經有另一個連線服務緊 {provider}。用返嗰個連線，或者先刪除佢。",
     "mcp_connection.invalid_url": "MCP 伺服器網址必須係唔帶查詢參數嘅 HTTPS 網址。",
     "mcp_connection.blocked_address": "唔可以用呢個 MCP 伺服器位址。",
     "mcp_connection.discovery_failed": "讀唔到呢個 MCP 伺服器嘅 OAuth 設定。",

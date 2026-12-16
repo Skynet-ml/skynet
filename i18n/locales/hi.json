@@ -449,6 +449,7 @@
     "budget.below_minimum": "खर्च सीमा इस रन के लिए ज़रूरी न्यूनतम से कम है। ऊँची सीमा दर्ज करें।",
     "mcp_connection.invalid_name": "1 से 40 छोटे अंग्रेज़ी अक्षर, अंक, '-' या '_' इस्तेमाल करें, और शुरुआत अक्षर से करें।",
     "mcp_connection.name_reserved": "नाम {name} एक {term.appName} कनेक्टर का है। कोई दूसरा नाम इस्तेमाल करें।",
+    "mcp_connection.provider_taken": "एक और कनेक्शन पहले से {provider} को सेवा देता है। उसी कनेक्शन का उपयोग करें, या पहले उसे हटाएँ।",
     "mcp_connection.invalid_url": "MCP सर्वर URL बिना क्वेरी वाला HTTPS URL होना चाहिए।",
     "mcp_connection.blocked_address": "इस MCP सर्वर पते की अनुमति नहीं है।",
     "mcp_connection.discovery_failed": "इस MCP सर्वर का OAuth सेटअप पढ़ा नहीं जा सका।",

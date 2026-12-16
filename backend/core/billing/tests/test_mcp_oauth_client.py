@@ -17,6 +17,7 @@ import json
 import logging
 import secrets
 import socket
+import sqlite3
 import threading
 import time
 from collections.abc import Iterator
@@ -24,7 +25,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -33,9 +34,10 @@ import uvicorn
 from cryptography.fernet import Fernet
 from mcp.shared.auth import OAuthMetadata
 from pydantic import SecretStr
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from starlette.applications import Starlette
+from starlette.background import BackgroundTask
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
@@ -43,10 +45,11 @@ from starlette.routing import Route
 from core.billing import mcp_oauth_client as client
 from core.billing.budgets import BudgetService
 from core.billing.mcp_broker import McpToolsBroker
-from core.billing.mcp_server_presets import McpServerPreset
+from core.billing.mcp_server_presets import DATASET_AUTO_APPROVALS, McpServerPreset
 from core.billing.model_gateway import ModelGateway
 from core.billing.runtime import BudgetRuntime
 from core.config import settings
+from core.connectors import dataset_mcp
 from core.storage.models import Base, BillingCustomerModel, McpServerConnectionModel
 
 REDIRECT_URI = "https://app.example/api/mcp/connections/callback"
@@ -88,9 +91,12 @@ class OAuthServerState:
     # The ``mcp-session-id`` the endpoint sets on ``initialize``, and the session ids clients DELETE.
     session_id: str | None = None
     deleted_sessions: list[str] = field(default_factory=list)
-    # The status of the standalone GET stream, and a status per method that the endpoint fails after a short wait.
+    # The status of the standalone GET stream, and a status and challenge per method that the endpoint fails.
     get_status: int = 405
     method_failures: dict[str, tuple[int, str]] = field(default_factory=dict)
+    # When set, a failing method answers only after the GET stream got its answer.
+    failure_waits_for_get: bool = False
+    get_answered: threading.Event = field(default_factory=threading.Event)
 
 
 def _form(body: bytes) -> dict[str, str]:
@@ -210,7 +216,8 @@ def _app(state: OAuthServerState) -> Starlette:
             state.deleted_sessions.append(request.headers.get("mcp-session-id", ""))
             return Response(status_code=200)
         if request.method != "POST":
-            return Response(status_code=state.get_status)
+            # The event fires after the answer is sent, so a failure that waits for it comes later.
+            return Response(status_code=state.get_status, background=BackgroundTask(state.get_answered.set))
         if state.mcp_failure is not None:
             status, challenge = state.mcp_failure
             return JSONResponse({"error": "refused"}, status_code=status, headers={"WWW-Authenticate": challenge})
@@ -223,8 +230,8 @@ def _app(state: OAuthServerState) -> Starlette:
         state.mcp_methods.append(body["method"])
         state.mcp_auth.append(header)
         if body["method"] in state.method_failures:
-            # The wait lets the standalone GET stream get its answer first.
-            await asyncio.sleep(0.5)
+            if state.failure_waits_for_get:
+                await asyncio.to_thread(state.get_answered.wait, 10)
             status, challenge = state.method_failures[body["method"]]
             return JSONResponse({"error": "failed"}, status_code=status, headers={"WWW-Authenticate": challenge})
         if "id" not in body:
@@ -1527,3 +1534,441 @@ def test_a_pre_registered_secret_uses_the_auth_method_the_server_supports(
         assert (headers, form) == ({"Authorization": f"Basic {raw}"}, {})
     else:
         assert (headers, form) == ({}, {"client_id": "pre-client", "client_secret": "pre-registered-secret-value"})
+
+
+@pytest.mark.parametrize("provider", ["notion", "huggingface"])
+def test_a_preset_sign_in_turns_a_dataset_row_remote_and_keeps_its_approvals(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    """Make the migrated dataset row of a shared preset a remote row, and keep the user's dataset modes."""
+    monkeypatch.setattr(settings, "mcp_linear_client_id", None)
+    monkeypatch.setitem(
+        client.PRESETS,
+        provider,
+        McpServerPreset(
+            provider, provider, f"{oauth_server.base}/mcp", "mcp_linear_client_id", "mcp_linear_client_secret"
+        ),
+    )
+    with Session(connections) as session:
+        row = McpServerConnectionModel(
+            username="alice",
+            name=provider,
+            title=provider,
+            preset=provider,
+            server_url="",
+            kind=client.KIND_DATASET,
+            status="connected",
+            tool_approvals={"dataset_read": "prompt"},
+            client_registration=client.REGISTRATION_NONE,
+        )
+        session.add(row)
+        session.commit()
+        row_id = row.id
+
+    authorize_url = client.start_connection(
+        "alice", provider, f"{oauth_server.base}/mcp", REDIRECT_URI, preset=provider
+    )
+    assert authorize_url is not None
+    callback = parse_qs(urlsplit(httpx.get(authorize_url, trust_env=False).headers["location"]).query)
+    connection_id = _complete(callback["state"][0], callback["code"][0])
+
+    stored = _stored(connections, provider)
+    assert connection_id == row_id == stored.id
+    assert (stored.kind, stored.server_url, stored.status) == ("remote", f"{oauth_server.base}/mcp", "connected")
+    assert stored.tool_approvals == {"dataset_read": "prompt"}
+
+
+def test_a_no_auth_preset_connection_turns_a_dataset_row_remote_and_keeps_its_approvals(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Upgrade a Hugging Face dataset row to the preset's remote row when the server needs no sign-in."""
+    oauth_server.no_auth = True
+    monkeypatch.setitem(
+        client.PRESETS,
+        "huggingface",
+        McpServerPreset("huggingface", "Hugging Face", f"{oauth_server.base}/mcp", None, None),
+    )
+    with Session(connections) as session:
+        row = McpServerConnectionModel(
+            username="alice",
+            name="huggingface",
+            title="Hugging Face",
+            preset="huggingface",
+            server_url="",
+            kind=client.KIND_DATASET,
+            status="connected",
+            tool_approvals={"dataset_read": "auto"},
+            client_registration=client.REGISTRATION_NONE,
+        )
+        session.add(row)
+        session.commit()
+        row_id = row.id
+
+    authorize_url = client.start_connection(
+        "alice", "huggingface", f"{oauth_server.base}/mcp", REDIRECT_URI, preset="huggingface"
+    )
+
+    assert authorize_url is None
+    stored = _stored(connections, "huggingface")
+    assert stored.id == row_id
+    assert (stored.kind, stored.server_url, stored.status) == ("remote", f"{oauth_server.base}/mcp", "connected")
+    assert stored.tool_approvals == {"dataset_read": "auto"}
+
+
+def test_a_no_auth_connection_cannot_take_a_name_that_a_dataset_connection_took(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refuse the no-auth write when a dataset connection takes the name after the first check."""
+    oauth_server.no_auth = True
+    discover = client._discover
+
+    def take_name(server_url: str, **options: Any) -> Any:
+        """Store a dataset row under the name, then probe as usual.
+
+        Args:
+            server_url: The MCP endpoint.
+            **options: The real discovery options.
+
+        Returns:
+            The real discovery result.
+        """
+        with Session(connections) as session:
+            session.add(
+                McpServerConnectionModel(
+                    username="alice",
+                    name="kaggle",
+                    title="kaggle",
+                    preset="kaggle",
+                    server_url="",
+                    kind=client.KIND_DATASET,
+                    status="connected",
+                    tool_approvals={},
+                    client_registration=client.REGISTRATION_NONE,
+                )
+            )
+            session.commit()
+        return discover(server_url, **options)
+
+    monkeypatch.setattr(client, "_discover", take_name)
+
+    with pytest.raises(client.McpOAuthError) as refused:
+        client.start_connection("alice", "kaggle", f"{oauth_server.base}/mcp", REDIRECT_URI)
+
+    assert (refused.value.code, refused.value.status) == ("mcp_connection.name_reserved", 409)
+    stored = _stored(connections, "kaggle")
+    assert (stored.kind, stored.server_url, stored.credentials_encrypted) == (client.KIND_DATASET, "", None)
+
+
+@pytest.mark.parametrize("provider", ["notion", "huggingface"])
+def test_a_preset_sign_in_without_a_linked_connector_gets_no_dataset_approvals(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    """Give a new Notion or Hugging Face sign-in no dataset tool modes: only a connector link gives them."""
+    monkeypatch.setattr(settings, "mcp_linear_client_id", None)
+    monkeypatch.setitem(
+        client.PRESETS,
+        provider,
+        McpServerPreset(
+            provider, provider, f"{oauth_server.base}/mcp", "mcp_linear_client_id", "mcp_linear_client_secret"
+        ),
+    )
+
+    authorize_url = client.start_connection(
+        "alice", provider, f"{oauth_server.base}/mcp", REDIRECT_URI, preset=provider
+    )
+    assert authorize_url is not None
+    callback = parse_qs(urlsplit(httpx.get(authorize_url, trust_env=False).headers["location"]).query)
+    _complete(callback["state"][0], callback["code"][0])
+
+    stored = _stored(connections, provider)
+    assert (stored.kind, stored.status, stored.tool_approvals) == ("remote", "connected", {})
+
+
+@pytest.mark.parametrize(("name", "preset"), [("kaggle", None), ("notion", "linear")])
+def test_a_sign_in_cannot_take_the_name_of_a_dataset_connection(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch, name: str, preset: str | None
+) -> None:
+    """Refuse a custom server or another preset under a dataset connection's name, and keep the row."""
+    url = f"{oauth_server.base}/mcp"
+    monkeypatch.setitem(
+        client.PRESETS,
+        "linear",
+        McpServerPreset("linear", "Linear", url, "mcp_linear_client_id", "mcp_linear_client_secret"),
+    )
+    with Session(connections) as session:
+        session.add(
+            McpServerConnectionModel(
+                username="alice",
+                name=name,
+                title=name,
+                preset=name,
+                server_url="",
+                kind=client.KIND_DATASET,
+                status="connected",
+                tool_approvals={},
+                client_registration=client.REGISTRATION_NONE,
+            )
+        )
+        session.commit()
+
+    with pytest.raises(client.McpOAuthError) as refused:
+        client.start_connection("alice", name, url, REDIRECT_URI, preset=preset)
+
+    assert (refused.value.code, refused.value.status) == ("mcp_connection.name_reserved", 409)
+    stored = _stored(connections, name)
+    assert (stored.kind, stored.server_url, stored.pending_state_hash) == (client.KIND_DATASET, "", None)
+
+
+def test_a_sign_in_cannot_finish_on_a_name_that_a_dataset_connection_took(
+    oauth_server: OAuthServerState, connections: Any
+) -> None:
+    """Refuse at finish when a dataset connection takes the name after the sign-in started, and keep the row."""
+    authorize_url = client.start_connection("alice", "kaggle", f"{oauth_server.base}/mcp", REDIRECT_URI)
+    assert authorize_url is not None
+    answer = httpx.get(authorize_url, follow_redirects=False, trust_env=False)
+    callback = parse_qs(urlsplit(answer.headers["location"]).query)
+    with Session(connections) as session:
+        row = session.execute(select(McpServerConnectionModel).filter_by(username="alice", name="kaggle")).scalar_one()
+        row.kind, row.preset, row.server_url, row.status = client.KIND_DATASET, "kaggle", "", "connected"
+        row.tool_approvals = {"dataset_read": "auto"}
+        session.commit()
+
+    with pytest.raises(client.McpOAuthError) as refused:
+        _complete(callback["state"][0], callback["code"][0])
+
+    assert (refused.value.code, refused.value.status) == ("mcp_connection.name_reserved", 409)
+    stored = _stored(connections, "kaggle")
+    assert (stored.kind, stored.server_url, stored.credentials_encrypted, stored.tool_approvals) == (
+        client.KIND_DATASET,
+        "",
+        None,
+        {"dataset_read": "auto"},
+    )
+
+
+@pytest.mark.parametrize("kind", [client.KIND_DATASET, client.KIND_REMOTE])
+def test_a_second_connection_cannot_serve_the_dataset_tools_of_a_provider(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Refuse a Notion sign-in under a new name when another connection already serves Notion's dataset tools."""
+    url = f"{oauth_server.base}/mcp"
+    monkeypatch.setitem(
+        client.PRESETS,
+        "notion",
+        McpServerPreset("notion", "Notion", url, "mcp_linear_client_id", "mcp_linear_client_secret"),
+    )
+    with Session(connections) as session:
+        session.add(
+            McpServerConnectionModel(
+                username="alice",
+                name="notion",
+                title="Notion",
+                preset="notion",
+                server_url="" if kind == client.KIND_DATASET else url,
+                kind=kind,
+                status="connected",
+                tool_approvals={},
+                client_registration=client.REGISTRATION_NONE,
+                credentials_encrypted=None if kind == client.KIND_DATASET else "sealed",
+            )
+        )
+        session.commit()
+
+    with pytest.raises(client.McpOAuthError) as refused:
+        client.start_connection("alice", "work-notion", url, REDIRECT_URI, preset="notion")
+
+    assert (refused.value.code, refused.value.status) == ("mcp_connection.provider_taken", 409)
+    assert _row(connections, "work-notion") is None
+
+
+def test_a_sign_in_cannot_finish_when_another_connection_took_the_provider(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refuse at finish when a dataset connection for the preset's provider appears after the sign-in started."""
+    url = f"{oauth_server.base}/mcp"
+    monkeypatch.setattr(settings, "mcp_linear_client_id", None)
+    monkeypatch.setitem(
+        client.PRESETS,
+        "notion",
+        McpServerPreset("notion", "Notion", url, "mcp_linear_client_id", "mcp_linear_client_secret"),
+    )
+    authorize_url = client.start_connection("alice", "work-notion", url, REDIRECT_URI, preset="notion")
+    assert authorize_url is not None
+    answer = httpx.get(authorize_url, follow_redirects=False, trust_env=False)
+    callback = parse_qs(urlsplit(answer.headers["location"]).query)
+    with Session(connections) as session:
+        session.add(
+            McpServerConnectionModel(
+                username="alice",
+                name="notion",
+                title="Notion",
+                preset="notion",
+                server_url="",
+                kind=client.KIND_DATASET,
+                status="connected",
+                tool_approvals={},
+                client_registration=client.REGISTRATION_NONE,
+            )
+        )
+        session.commit()
+
+    with pytest.raises(client.McpOAuthError) as refused:
+        _complete(callback["state"][0], callback["code"][0])
+
+    assert (refused.value.code, refused.value.status) == ("mcp_connection.provider_taken", 409)
+    assert _stored(connections, "work-notion").credentials_encrypted is None
+
+
+def _notion_preset(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    """Point the Notion preset at the test server, with no pre-registered client.
+
+    Args:
+        monkeypatch: The patcher.
+        url: The test server's MCP URL.
+    """
+    monkeypatch.setattr(settings, "mcp_linear_client_id", None)
+    monkeypatch.setitem(
+        client.PRESETS,
+        "notion",
+        McpServerPreset("notion", "Notion", url, "mcp_linear_client_id", "mcp_linear_client_secret"),
+    )
+
+
+def test_an_unfinished_sign_in_does_not_take_the_provider(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Let a Notion sign-in under a new name start when the other Notion row never finished its sign-in."""
+    url = f"{oauth_server.base}/mcp"
+    _notion_preset(monkeypatch, url)
+    client.start_connection("alice", "notion", url, REDIRECT_URI, preset="notion")
+
+    assert client.start_connection("alice", "work-notion", url, REDIRECT_URI, preset="notion")
+
+
+def test_an_unfinished_sign_in_on_the_provider_name_finishes_into_the_dataset_row(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Turn the dataset row that a link made from an open Notion sign-in remote when that sign-in finishes."""
+    url = f"{oauth_server.base}/mcp"
+    _notion_preset(monkeypatch, url)
+    authorize_url = client.start_connection("alice", "notion", url, REDIRECT_URI, preset="notion")
+    assert authorize_url is not None
+    answer = httpx.get(authorize_url, follow_redirects=False, trust_env=False)
+    callback = parse_qs(urlsplit(answer.headers["location"]).query)
+    dataset_mcp.link_connection(connections, "alice", "notion")
+    assert _stored(connections, "notion").kind == client.KIND_DATASET
+
+    _complete(callback["state"][0], callback["code"][0])
+
+    stored = _stored(connections, "notion")
+    assert (stored.kind, stored.server_url, stored.status) == (client.KIND_REMOTE, url, "connected")
+    assert stored.tool_approvals == DATASET_AUTO_APPROVALS
+
+
+def _open_sign_in(oauth_server: OAuthServerState, monkeypatch: pytest.MonkeyPatch, name: str) -> tuple[str, str]:
+    """Start a Notion sign-in and pass the server's consent step.
+
+    Args:
+        oauth_server: The local OAuth MCP server.
+        monkeypatch: The patcher.
+        name: The connection name.
+
+    Returns:
+        The callback state and code.
+    """
+    url = f"{oauth_server.base}/mcp"
+    _notion_preset(monkeypatch, url)
+    authorize_url = client.start_connection("alice", name, url, REDIRECT_URI, preset="notion")
+    assert authorize_url is not None
+    answer = httpx.get(authorize_url, follow_redirects=False, trust_env=False)
+    callback = parse_qs(urlsplit(answer.headers["location"]).query)
+    return callback["state"][0], callback["code"][0]
+
+
+def test_a_link_waits_for_a_finish_and_keeps_the_row_that_it_made_remote(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Let a finish that holds the user's lock commit first; the link then sees the remote row and keeps it."""
+    state, code = _open_sign_in(oauth_server, monkeypatch, "notion")
+    lock = dataset_mcp.lock_user_connections
+
+    def finish_first(session: Any, username: str) -> None:
+        _complete(state, code)
+        lock(session, username)
+
+    monkeypatch.setattr(dataset_mcp, "lock_user_connections", finish_first)
+
+    dataset_mcp.link_connection(connections, "alice", "notion")
+
+    rows = _stored_all(connections)
+    assert [(row.name, row.kind, row.credentials_encrypted is not None) for row in rows] == [
+        ("notion", client.KIND_REMOTE, True)
+    ]
+    assert rows[0].server_url == f"{oauth_server.base}/mcp"
+
+
+def test_a_finish_waits_for_a_link_and_then_refuses_the_taken_provider(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Let a link that holds the user's lock commit first; the finish then sees its dataset row and refuses."""
+    state, code = _open_sign_in(oauth_server, monkeypatch, "my-notion")
+    lock = client.lock_user_connections
+
+    def link_first(session: Any, username: str) -> None:
+        dataset_mcp.link_connection(connections, "alice", "notion")
+        lock(session, username)
+
+    monkeypatch.setattr(client, "lock_user_connections", link_first)
+
+    with pytest.raises(client.McpOAuthError, match="provider_taken"):
+        _complete(state, code)
+
+    serving = {
+        row.name: row.kind
+        for row in _stored_all(connections)
+        if row.kind == client.KIND_DATASET or row.credentials_encrypted is not None
+    }
+    assert serving == {"notion": client.KIND_DATASET}
+
+
+def _stored_all(engine: Any) -> list[McpServerConnectionModel]:
+    """Read every connection of alice.
+
+    Args:
+        engine: The test database engine.
+
+    Returns:
+        The rows.
+    """
+    with Session(engine) as session:
+        rows = session.query(McpServerConnectionModel).filter_by(username="alice").all()
+        session.expunge_all()
+    return rows
+
+
+def test_the_user_lock_is_a_postgres_transaction_lock() -> None:
+    """Take one transaction advisory lock per user on Postgres."""
+    calls: list[tuple[Any, ...]] = []
+    session = SimpleNamespace(
+        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")),
+        execute=lambda *args: calls.append(args),
+    )
+
+    client.lock_user_connections(cast(Any, session), "alice")
+
+    assert len(calls) == 1
+    assert "pg_advisory_xact_lock" in str(calls[0][0])
+    assert calls[0][1] == {"key": "mcp-connections:alice"}
+
+
+def test_the_user_lock_takes_the_sqlite_write_lock_before_any_read(connections: Any) -> None:
+    """Make a second writer wait on SQLite once the lock is held, even though the holder read nothing yet."""
+    with Session(connections) as holder:
+        client.lock_user_connections(holder, "alice")
+        other = sqlite3.connect(connections.url.database, timeout=0)
+        try:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                other.execute("BEGIN IMMEDIATE")
+        finally:
+            other.close()
+        holder.rollback()

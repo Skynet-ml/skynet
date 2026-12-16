@@ -29,6 +29,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from pydantic import SecretStr
 from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
 
 from ...config import settings
 from ...connectors import (
@@ -47,7 +48,7 @@ from ...i18n import t_locale
 from ...local import folder_tree
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
-from ...storage.models import UserConnectorModel
+from ...storage.models import McpServerConnectionModel, UserConnectorModel
 from ..auth import get_authenticated_user
 from .test_connectors_pruning import clear_caches, settle_indexes
 from .test_connectors_router import (
@@ -1976,3 +1977,18 @@ def test_local_folder_routes_work_only_in_local_mode(
     response = client.get(f"/connectors/local/{route}", params={"path": str(local_folder), "file": "README.md"})
     assert response.status_code == 404, response.text
     assert response.json()["code"] == "local.not_available"
+
+
+def test_a_generic_link_adds_and_removes_the_dataset_connection(vault_key: str, generic_oauth_off: None) -> None:  # noqa: F811
+    """Add a dataset connection when the user saves GitHub credentials, and delete it on disconnect."""
+    client, store = _make_client()
+    with patch("core.connectors.transport.CLIENT.request", side_effect=_github_api):
+        client.put("/connectors/github/credentials", json={"fields": {"token": "ghp_secret"}})
+    with Session(store.engine) as session:
+        linked = [(row.name, row.kind) for row in session.query(McpServerConnectionModel).filter_by(username="alice")]
+    client.delete("/connectors/github")
+    with Session(store.engine) as session:
+        left = session.query(McpServerConnectionModel).filter_by(username="alice").count()
+
+    assert linked == [("github", "dataset")]
+    assert left == 0

@@ -270,6 +270,7 @@
     "connectors.hf_oauth_failed": "ההתחברות ל-Hugging Face לא הושלמה. נסו שוב.",
     "mcp_connection.invalid_name": "השתמשו ב-1 עד 40 אותיות לטיניות קטנות, ספרות, '-' או '_', והתחילו באות.",
     "mcp_connection.name_reserved": "השם {name} שייך למחבר של {term.appName}. בחרו שם אחר.",
+    "mcp_connection.provider_taken": "חיבור אחר כבר משרת את {provider}. השתמשו בחיבור הזה, או מחקו אותו קודם.",
     "mcp_connection.invalid_url": "כתובת שרת ה-MCP חייבת להיות כתובת HTTPS בלי פרמטרים.",
     "mcp_connection.blocked_address": "אסור להתחבר לכתובת של שרת ה-MCP הזה.",
     "mcp_connection.discovery_failed": "לא הצלחנו לקרוא את הגדרות ה-OAuth של שרת ה-MCP הזה.",
