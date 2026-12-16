@@ -45,6 +45,13 @@ import type { ApiSource } from "@/shared/lib/api-route";
 import { wasLinked } from "@/shared/hooks/use-linked-account";
 import { readResourcePick, resolveResourceMode } from "@/shared/lib/resource-mode";
 import { getActiveLocale } from "@/shared/lib/runtime-locale";
+import {
+  gitPickerPath,
+  rememberGitMethod,
+  savedGitMethod,
+  type GitMethod,
+  // @ts-expect-error TS5097: node strip-types tests need the .ts extension.
+} from "./local-git-picker.ts";
 
 // Resolve the runtime API base lazily on every call. Capturing it once at
 // module load races the injected `window.__APP_ENV__` script: the framework
@@ -2208,7 +2215,8 @@ export function browseConnector(provider: ConnectorProvider, location: string, s
 /** One repository the linked GitHub account can see, as the repository picker shows it. */
 export interface GithubRepository {
   full_name: string;
-  private: boolean;
+  /** Null when the Mac's git reads a typed repository and cannot tell (SKY-1249). */
+  private: boolean | null;
   description: string | null;
   language: string | null;
   default_branch: string | null;
@@ -2219,9 +2227,11 @@ export interface GithubRepository {
  * The linked account's repositories, most recently pushed first. A ``search``
  * written as ``owner/name`` also offers that public repository by itself.
  */
-export function listGithubRepositories(search: string, host: RepoHost = "github") {
+export async function listGithubRepositories(search: string, host: RepoHost = "github") {
   const params = new URLSearchParams({ search });
-  return request<{ repositories: GithubRepository[] }>(`/connectors/${host}/repos?${params}`);
+  return request<{ repositories: GithubRepository[] }>(
+    `${await pickerPath("repos", host)}?${params}`,
+  );
 }
 
 /** What a new repository is seeded with: the task as README.md, plus the scorer and cases when given. */
@@ -2253,11 +2263,40 @@ export function createGithubRepository(
 }
 
 /** A repository's branch names and its default branch. */
-export function listGithubBranches(repo: string, host: RepoHost = "github") {
+export async function listGithubBranches(repo: string, host: RepoHost = "github") {
   const params = new URLSearchParams({ repo });
   return request<{ default_branch: string | null; branches: string[] }>(
-    `/connectors/${host}/branches?${params}`,
+    `${await pickerPath("branches", host)}?${params}`,
   );
+}
+
+/** Which git logins work on this Mac, and the one the pickers use (SKY-1249). Local-only route. */
+export interface LocalGitAccess {
+  methods: Record<GitMethod, boolean>;
+  selected: GitMethod | null;
+}
+
+/** Read this Mac's git access methods and the saved one. */
+export function getLocalGitAccess() {
+  return request<LocalGitAccess>("/local/git-access");
+}
+
+/** Save the git method the Mac app's pickers use; null goes back to the GitHub connector. */
+export async function saveLocalGitMethod(method: GitMethod | null) {
+  const saved = await request<{ selected: GitMethod | null }>("/local/git-access", {
+    method: "PUT",
+    body: JSON.stringify({ method }),
+  });
+  rememberGitMethod(saved.selected);
+  return saved;
+}
+
+/** The picker list path; only the Mac app reads its saved git method. */
+async function pickerPath(list: "repos" | "branches", host: RepoHost) {
+  const method = isLocalMode()
+    ? await savedGitMethod(async () => (await getLocalGitAccess()).selected)
+    : null;
+  return gitPickerPath(list, host, method);
 }
 
 /** One recent commit of a repository branch, for the commit picker. */
