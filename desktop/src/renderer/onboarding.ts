@@ -88,6 +88,7 @@ const ICONS = {
     "M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3",
   ],
   check: ["M20 6 9 17l-5-5"],
+  recheck: ["M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8", "M21 3v5h-5"],
   folder: ["M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"],
 };
 
@@ -115,10 +116,11 @@ function iconButton(label: string, paths: string[], onClick: (b: HTMLButtonEleme
 }
 
 /**
- * The error text with two icon buttons on its side: copy the error and the log
- * tails as one report to paste into a coding agent, and open the logs folder.
+ * The error text with icon buttons on its side: check again where the screen
+ * has no other retry, copy the error and the log tails as one report to paste
+ * into a coding agent, and open the logs folder.
  */
-function errorBox(error: string, bridge: Bridge): HTMLElement {
+function errorBox(error: string, bridge: Bridge, recheck = false): HTMLElement {
   const copy = iconButton(t("action.copy_logs"), ICONS.copy, (b) => {
     void bridge.copyLogs().then(() => {
       b.replaceChildren(icon(ICONS.check));
@@ -130,10 +132,11 @@ function errorBox(error: string, bridge: Bridge): HTMLElement {
     });
   });
   const open = iconButton(t("action.logs"), ICONS.folder, () => void bridge.openLogs());
+  const again = iconButton(t("action.recheck"), ICONS.recheck, () => void bridge.recheck());
   // The error text is English, so the box keeps the left-to-right layout in Hebrew too.
   return el("div", { className: "error-box", dir: "ltr" }, [
     el("pre", { className: "error-text", text: error }),
-    el("div", { className: "error-tools" }, [copy, open]),
+    el("div", { className: "error-tools" }, recheck ? [again, copy, open] : [copy, open]),
   ]);
 }
 
@@ -285,7 +288,6 @@ function timelinePanel(timeline: Timeline): HTMLElement {
 
 function panelBody(state: State): Node[] {
   const bridge = window.skynetDesktop;
-  const recheck = button(t("action.recheck"), "primary", () => void bridge.recheck());
   const nodes: Node[] = [];
   const actions = (...buttons: HTMLButtonElement[]) => el("div", { className: "actions" }, buttons);
 
@@ -293,16 +295,13 @@ function panelBody(state: State): Node[] {
     case "checking":
       break;
     case "macos_too_old":
-      if (state.runtime?.macos) nodes.push(el("pre", { className: "detail", text: `macOS ${state.runtime.macos}`, dir: "ltr" }));
-      nodes.push(actions(recheck));
+      nodes.push(errorBox(state.runtime?.macos ? `macOS ${state.runtime.macos}` : "macOS", bridge, true));
       break;
     case "runtime_stopped":
-      if (state.runtime?.error) nodes.push(el("pre", { className: "detail", text: state.runtime.error, dir: "ltr" }));
-      nodes.push(actions(recheck));
+      nodes.push(errorBox(state.runtime?.error || t("runtime_stopped.title"), bridge, true));
       break;
     case "image_missing":
-      nodes.push(errorBox(state.error ?? "", bridge));
-      nodes.push(actions(recheck));
+      nodes.push(errorBox(state.error ?? "", bridge, true));
       break;
     case "copy_docker_stopped":
     case "copy_docker_missing":
