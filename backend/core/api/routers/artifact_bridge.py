@@ -19,7 +19,8 @@ lists the artifact's jobs through the ``jobs`` routes.
 The Connectors block (SKY-1052) runs a read tool of a connector that the
 user connected, with the credential the broker loads here; the page never
 sees it. The first call for each connector answers ``connector_grant_needed``
-until the user allows that connector for the artifact in the chat.
+until the user allows that connector for the artifact in the chat. On the
+Mac the tool runs on hosted, through the hosted MCP proxy (SKY-1240).
 
 Hidden from the public Scalar reference.
 """
@@ -50,6 +51,7 @@ from ...billing.operation_pricing import UnpricedOperationError
 from ...billing.runtime import UsagePendingError
 from ...config import settings
 from ...connectors import registry
+from ...connectors.dataset_mcp import PREVIEW_TOOL
 from ...connectors.pruning import browse_importable
 from ...connectors.transport import label
 from ...connectors.vault import ConnectorVault
@@ -92,7 +94,7 @@ from .artifact_jobs import (
     start_job,
     stop_job,
 )
-from .connectors import HubPreviewResponse, connector_secret
+from .connectors import HubPreviewResponse, connector_secret, hosted_browse, hosted_connection, hosted_dataset_tool
 from .execution_budgets import budget_http_error
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
@@ -915,6 +917,19 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
                 connector_name=label(body.connector),
                 tool=body.tool,
             )
+        connection = hosted_connection(job_store.engine, user.username, body.connector)
+        if connection is not None:
+            # A Mac without its own credential for the provider (SKY-1240): hosted runs the tool.
+            if isinstance(args, BridgeBrowseArgs):
+                arguments = {"path": args.location, "query": args.search}
+                rows, truncated, _ = hosted_browse(
+                    job_store.engine, user.username, connection, body.connector, arguments
+                )
+                return BridgeConnectorCallResponse(result={"entries": rows, "truncated": truncated})
+            payload = hosted_dataset_tool(
+                job_store.engine, user.username, connection, body.connector, PREVIEW_TOOL, {"ref": args.ref}
+            )
+            return BridgeConnectorCallResponse(result=HubPreviewResponse.model_validate(payload).model_dump())
         secret = connector_secret(vault, user.username, body.connector)
         if isinstance(args, BridgeBrowseArgs):
             entries = browse_importable(module, secret, args.location, args.search)

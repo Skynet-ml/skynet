@@ -66,7 +66,14 @@ from ...billing.mcp_oauth_client import (
     touch_connection,
 )
 from ...config import settings
-from ...connectors.dataset_mcp import DatasetCredentialError, DatasetToolsBroker, dataset_provider, is_linked
+from ...connectors.dataset_mcp import (
+    WHOLE_READ_HEADER,
+    WHOLE_READ_VALUE,
+    DatasetCredentialError,
+    DatasetToolsBroker,
+    dataset_provider,
+    is_linked,
+)
 from ...i18n_en import t_en
 from ..auth import AuthenticatedUser
 from ..errors import DomainError
@@ -223,13 +230,15 @@ async def _read_body(request: Request) -> bytes | None:
     return bytes(body)
 
 
-def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
+def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes, whole_reads: bool = False) -> Response:
     """Check one JSON-RPC request against the connection's policy and forward it.
 
     Args:
         user: The caller.
         connection_id: Connection id from the path.
         raw: The request body.
+        whole_reads: Answer a dataset read with ``"all": true`` with every row;
+            only a Mac import request sets it.
 
     Returns:
         The JSON-RPC answer, or an empty 202 for a notification.
@@ -266,6 +275,7 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
             check_admission=lambda: None,
             deadline_seconds=DEFAULT_TIMEOUT_SECONDS,
             reconnect_errors=True,
+            whole_reads=whole_reads,
         )
         # A remote connection stamps it when it reads its token.
         touch_connection(user.username, view.id)
@@ -312,6 +322,7 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
             remote=remote,
             deadline_seconds=DEFAULT_TIMEOUT_SECONDS,
             reconnect_errors=True,
+            whole_reads=whole_reads,
         )
     return _dispatch(message, view, broker, user.username, token)
 
@@ -418,7 +429,11 @@ def create_mcp_proxy_router() -> APIRouter:
             if raw is None:
                 error = _error(_INVALID_REQUEST, "The MCP request exceeds the supported size.")
                 return JSONResponse({"jsonrpc": "2.0", "id": None, "error": error}, status_code=413)
-            return await anyio.to_thread.run_sync(_serve, user, connection_id, raw, limiter=limiter)
+            # Only the Mac app's import asks for a whole read: one provider read
+            # for each import. A model's call through the same desktop token
+            # sends no import header, so it keeps the paged answers.
+            whole = user.desktop and request.headers.get(WHOLE_READ_HEADER) == WHOLE_READ_VALUE
+            return await anyio.to_thread.run_sync(_serve, user, connection_id, raw, whole, limiter=limiter)
         finally:
             active[user.username] -= 1
             if not active[user.username]:

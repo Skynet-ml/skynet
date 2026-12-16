@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import time
@@ -374,6 +375,61 @@ def test_a_page_stops_before_the_character_cap(linked: Any, monkeypatch: pytest.
     assert "y" * 1000 not in json.dumps(single)
 
 
+def test_browse_pages_a_long_level(linked: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Page a level of more than one page with offset and next_offset, so no entry is lost."""
+    engine, _ = linked
+    entries = [Entry(ref=f"f{index}.csv", name=f"f{index}.csv", kind="file") for index in range(250)]
+    monkeypatch.setattr(registry.PROVIDERS["kaggle"], "browse", lambda _secret, _location, _search: entries)
+
+    def browse(arguments: dict[str, Any]) -> dict[str, Any]:
+        """Run the browse tool.
+
+        Args:
+            arguments: The tool arguments.
+
+        Returns:
+            The payload.
+        """
+        return _payload(dataset_mcp.call_tool(engine, "alice", "kaggle", "dataset_browse", arguments))
+
+    first = browse({})
+    last = browse({"offset": 200})
+    small = browse({"offset": 10, "limit": 5})
+
+    assert (first["row_count"], first["truncated"], first["next_offset"]) == (100, True, 100)
+    assert [row["ref"] for row in last["rows"]] == [f"f{index}.csv" for index in range(200, 250)]
+    assert "next_offset" not in last
+    assert "truncated" not in last
+    assert ([row["ref"] for row in small["rows"]], small["next_offset"]) == ([f"f{i}.csv" for i in range(10, 15)], 15)
+
+
+def test_every_read_page_carries_the_same_row_hash(linked: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each page a hash of all the rows, so a reader sees a change between pages."""
+    engine, _ = linked
+
+    def read(offset: int) -> dict[str, Any]:
+        """Read one page of two rows.
+
+        Args:
+            offset: The first row.
+
+        Returns:
+            The payload.
+        """
+        arguments = {"ref": "a", "offset": offset, "limit": 2}
+        return _payload(dataset_mcp.call_tool(engine, "alice", "kaggle", "dataset_read", arguments))
+
+    first, second = read(0), read(2)
+    monkeypatch.setattr(
+        registry.PROVIDERS["kaggle"], "import_ref", lambda _secret, _ref: (list(reversed(ROWS)), {"id": "int"}, "a")
+    )
+    moved = read(2)
+
+    assert isinstance(first["rows_digest"], str)
+    assert first["rows_digest"] == second["rows_digest"]
+    assert moved["rows_digest"] != first["rows_digest"]
+
+
 def test_the_broker_sets_every_base_attribute(linked: Any) -> None:
     """Set each attribute that the base broker's ``__init__`` sets, with no remote and with one."""
     engine, _ = linked
@@ -532,3 +588,142 @@ def test_link_connection_turns_an_unfinished_sign_in_on_the_provider_name_into_i
         DATASET_AUTO_APPROVALS,
     )
     assert row.pending_state_hash == "state-hash"
+
+
+def test_a_whole_read_answers_every_row_with_one_provider_read(linked: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read with ``all`` reads the provider once and answers every row, even past one page."""
+    engine, calls = linked
+    monkeypatch.setattr(dataset_mcp, "READ_MAX_ROWS", 2)
+
+    result = dataset_mcp.call_tool(
+        engine, "alice", "kaggle", "dataset_read", {"ref": "a", "all": True}, whole_reads=True
+    )
+
+    payload = _payload(result)
+    assert (payload["rows"], payload["num_rows_total"], payload["name"]) == (ROWS, len(ROWS), "a")
+    assert "next_offset" not in payload
+    assert payload["rows_digest"] == hashlib.sha256(json.dumps(ROWS, ensure_ascii=False).encode()).hexdigest()
+    assert calls == [("import", "a")]
+    assert dataset_mcp._whole_reads == {}
+
+
+def test_a_second_whole_read_of_a_user_gets_a_page(linked: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hold one whole read for each user at a time; a second one answers a page, and a failed one frees its place."""
+    engine, _ = linked
+
+    def read() -> dict[str, Any]:
+        """Ask for a whole read of the item.
+
+        Returns:
+            The payload.
+        """
+        return _payload(
+            dataset_mcp.call_tool(
+                engine, "alice", "kaggle", "dataset_read", {"ref": "a", "limit": 2, "all": True}, whole_reads=True
+            )
+        )
+
+    assert dataset_mcp._take_whole_read("alice")
+    try:
+        busy = read()
+    finally:
+        dataset_mcp._end_whole_read("alice")
+    cap = dataset_mcp.settings.dataset_max_file_bytes
+    monkeypatch.setattr(dataset_mcp.settings, "dataset_max_file_bytes", 10)
+    refused = read()
+    monkeypatch.setattr(dataset_mcp.settings, "dataset_max_file_bytes", cap)
+    whole = read()
+
+    assert (busy["rows"], busy["next_offset"]) == (ROWS[:2], 2)
+    assert refused["code"] == "connectors.import_too_large"
+    assert (whole["rows"], "next_offset" in whole) == (ROWS, False)
+    assert dataset_mcp._whole_reads == {}
+
+
+def test_all_is_ignored_without_whole_reads(linked: Any) -> None:
+    """A model or web caller that sends ``all`` still gets one page."""
+    engine, _ = linked
+
+    result = dataset_mcp.call_tool(engine, "alice", "kaggle", "dataset_read", {"ref": "a", "limit": 2, "all": True})
+
+    assert (_payload(result)["rows"], _payload(result)["next_offset"]) == (ROWS[:2], 2)
+
+
+def test_a_whole_read_over_the_file_cap_is_refused(linked: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse a whole read larger than the library's file cap, and send no row."""
+    engine, _ = linked
+    monkeypatch.setattr(dataset_mcp.settings, "dataset_max_file_bytes", 10)
+
+    result = dataset_mcp.call_tool(
+        engine, "alice", "kaggle", "dataset_read", {"ref": "a", "all": True}, whole_reads=True
+    )
+
+    assert result["isError"] is True
+    assert _payload(result)["code"] == "connectors.import_too_large"
+    assert "row 0" not in json.dumps(result)
+
+
+def test_browse_keeps_the_location_link(linked: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A provider with a web link to the level gives it in the browse answer."""
+    engine, _ = linked
+    module = registry.PROVIDERS["kaggle"]
+    monkeypatch.setattr(module, "web_url", lambda _secret, location: f"https://kaggle.test/{location}", raising=False)
+
+    result = dataset_mcp.call_tool(engine, "alice", "kaggle", "dataset_browse", {"path": "owner/"})
+
+    assert _payload(result)["location_url"] == "https://kaggle.test/owner/"
+
+
+def test_a_hub_search_and_split_list_keep_the_hub_details(connections: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """A Hub search keeps the asked limit and the dataset details; a split row keeps its counts."""
+    ConnectorVault(connections).save(
+        "alice", "huggingface", access_token="hf-t", auth_method="token", account_label="a"
+    )
+    sizes: list[int] = []
+    available = [dataset_mcp.HF_SEARCH_MAX]
+
+    def search(_token: str, _query: str, limit: int) -> list[dict[str, Any]]:
+        """Answer a Hub search.
+
+        Args:
+            _token: The Hub token.
+            _query: The search text.
+            limit: The most results.
+
+        Returns:
+            The datasets.
+        """
+        sizes.append(limit)
+        count = min(limit, available[0])
+        return [{"id": f"o/s{index}", "downloads": index, "likes": 1, "author": "o"} for index in range(count)]
+
+    monkeypatch.setattr(dataset_mcp.hf, "search_datasets", search)
+    split = {"config": "default", "split": "train", "num_rows": 7, "num_bytes": 90}
+    monkeypatch.setattr(dataset_mcp.hf, "list_splits", lambda _token, _path: [split])
+
+    found = _payload(
+        dataset_mcp.call_tool(connections, "alice", "huggingface", "dataset_browse", {"query": "s", "limit": 100})
+    )
+    default = _payload(dataset_mcp.call_tool(connections, "alice", "huggingface", "dataset_browse", {"query": "s"}))
+    splits = _payload(dataset_mcp.call_tool(connections, "alice", "huggingface", "dataset_browse", {"path": "o/s"}))
+    available[0] = 99
+    short = _payload(
+        dataset_mcp.call_tool(connections, "alice", "huggingface", "dataset_browse", {"query": "s", "limit": 100})
+    )
+
+    assert (found["row_count"], default["row_count"], short["row_count"]) == (100, dataset_mcp.HF_SEARCH_LIMIT, 99)
+    assert sizes == [100, dataset_mcp.HF_SEARCH_LIMIT + 1, 100]
+    # The Hub caps a search at 100, so a full answer may hide more datasets.
+    assert (found.get("truncated"), default.get("truncated"), short.get("truncated")) == (True, True, None)
+    assert found["rows"][3] == {
+        "ref": "o/s3",
+        "name": "o/s3",
+        "kind": "folder",
+        "size": None,
+        "modified": None,
+        "author": "o",
+        "downloads": 3,
+        "likes": 1,
+    }
+    assert splits["rows"][0]["ref"] == "o/s/default/train"
+    assert (splits["rows"][0]["num_rows"], splits["rows"][0]["num_bytes"]) == (7, 90)
