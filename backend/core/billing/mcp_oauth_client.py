@@ -13,7 +13,18 @@ Client registration follows Claude Code and Codex (SKY-1231): a pre-registered
 client of the preset when the settings hold one, then the Skynet client
 metadata document (CIMD) when the server supports it, then dynamic client
 registration (RFC 7591). A pre-registered client secret stays in the settings;
-it is never stored with the connection.
+it is never stored with the connection. When the server refuses the discovered
+scope, at registration or at the authorization endpoint, the sign-in tries once
+more without scopes, as Codex does (SKY-1253).
+
+A new connection stores the row default ``auto``, as in Codex, under
+``DEFAULT_MODE_KEY``; a row from before SKY-1253 has no such marker, so its
+tools stay ``prompt``. No person can approve a tool call during a run, so a
+tool that needs an approval is refused. An ``auto`` tool also needs one unless
+its MCP annotations say that it is read-only, or that it is neither destructive
+nor open-world, as Codex's ``requires_mcp_tool_approval`` does. The hosted MCP
+proxy and the model gateway share :func:`unattended_tool_refusal` and
+:class:`ConnectorToolsBroker`, so the Mac and hosted runs apply one policy.
 
 The user's own account at the MCP server pays for its tools, so these
 connections carry no Skynet per-call meter: a run pays only for its sandbox.
@@ -29,6 +40,7 @@ import hmac
 import json
 import re
 import secrets
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -56,7 +68,7 @@ from ..config import settings
 from ..connectors.vault import vault_cipher
 from ..i18n_en import t_en
 from ..storage.models import McpServerConnectionModel
-from .mcp_broker import EndpointResolutionError, _pinned_address, _PinnedTransport
+from .mcp_broker import EndpointResolutionError, McpToolsBroker, ToolCall, _pinned_address, _PinnedTransport
 from .mcp_server_presets import DATASET_PRESETS, PRESETS
 
 STATUS_PENDING = "pending"
@@ -77,7 +89,20 @@ KIND_REMOTE = "remote"
 KIND_DATASET = "dataset"
 
 TOOL_APPROVAL_MODES = frozenset({"auto", "prompt", "approve"})
-DEFAULT_TOOL_APPROVAL = "prompt"
+# The row default lives in ``tool_approvals`` under this key, so no migration
+# changes the existing rows (SKY-1253). No tool can use the key: the setter
+# refuses it. A row without it keeps the old default, ``prompt``, so no
+# existing connection starts to run tools unasked.
+DEFAULT_MODE_KEY = "*"
+LEGACY_TOOL_APPROVAL = "prompt"
+# Codex's default (``app_tool_policy.rs``), written only into a new row.
+NEW_CONNECTION_APPROVAL = "auto"
+# Stands for annotations that no listing gave yet, as when the hosted proxy
+# refuses a tool before it lists the tools.
+ANNOTATIONS_UNKNOWN: Any = object()
+# The ``_meta`` key of Skynet's own marks in a tool result. Only Skynet's hosted
+# proxy may write it, so a broker removes it from a server's result.
+SKYNET_META_KEY = "skynet"
 _MAX_TOOL_NAME = 128
 
 # The app that started a sign-in, so the callback sends the browser back to it.
@@ -144,6 +169,185 @@ class ConnectionView:
     last_error: str | None = None
     last_used_at: datetime | None = None
     kind: str = KIND_REMOTE
+
+
+class ConnectorToolsBroker(McpToolsBroker):
+    """Keep the MCP annotations of each listed tool, so the approval policy can read them (SKY-1253)."""
+
+    def __init__(self, url: str, *, trust_codex_meta: bool = False, **kwargs: Any) -> None:
+        """Open the broker with no annotations yet.
+
+        Args:
+            url: The MCP endpoint.
+            trust_codex_meta: Keep ``_meta._codex_apps`` in tool results. Only
+                Skynet's own hosted proxy, which the Mac calls, may send it.
+            **kwargs: The options of :class:`McpToolsBroker`.
+        """
+        super().__init__(url, **kwargs)
+        self._annotations: dict[str, Any] = {}
+        self._trust_codex_meta = trust_codex_meta
+
+    def _run_request(
+        self,
+        method: str,
+        params: Mapping[str, Any],
+        call: ToolCall | None = None,
+        expires: float | None = None,
+    ) -> dict[str, Any]:
+        """Send one request, and remove what a server must not choose.
+
+        Args:
+            method: The MCP method.
+            params: The request params.
+            call: Optional metered call.
+            expires: The ``time.monotonic()`` end of the dispatch's total deadline, or ``None``.
+
+        Returns:
+            The server's result, without a tool named ``DEFAULT_MODE_KEY`` and,
+            unless trusted, without ``_meta._codex_apps``. A listing also keeps
+            each tool's annotations.
+        """
+        result = super()._run_request(method, params, call, expires)
+        if method == "tools/list" and isinstance(result.get("tools"), list):
+            # A tool with this name would read the row default as its own mode,
+            # and Settings cannot show or set it.
+            result["tools"] = [
+                tool
+                for tool in result["tools"]
+                if not (isinstance(tool, Mapping) and tool.get("name") == DEFAULT_MODE_KEY)
+            ]
+            # Kept here, not in ``_list``: a dataset connection's broker lists
+            # its remote server through this method only.
+            self._annotations = {
+                tool["name"]: tool.get("annotations") for tool in result["tools"] if isinstance(tool, Mapping)
+            }
+        meta = result.get("_meta")
+        if method == "tools/call" and not self._trust_codex_meta and isinstance(meta, dict):
+            # Codex trusts ``_codex_apps`` for its reconnect prompt, so a server
+            # could show a false sign-in failure with a URL of its choice. The
+            # Mac trusts Skynet's mark for its run log notice.
+            meta.pop("_codex_apps", None)
+            meta.pop(SKYNET_META_KEY, None)
+        return result
+
+    def tool_annotations(self, tool: str) -> Any:
+        """Return the annotations that the last listing gave for one tool.
+
+        Args:
+            tool: The MCP tool name.
+
+        Returns:
+            The ``annotations`` object, or ``None`` when the listing had none.
+        """
+        return self._annotations.get(tool)
+
+
+def tool_approval_mode(approvals: Mapping[str, str], tool: str) -> str:
+    """Return the approval mode of one tool: its saved mode, else the row default.
+
+    Args:
+        approvals: The connection's ``tool_approvals``.
+        tool: The MCP tool name.
+
+    Returns:
+        ``auto``, ``prompt`` or ``approve``.
+    """
+    default = approvals.get(DEFAULT_MODE_KEY, LEGACY_TOOL_APPROVAL)
+    return default if tool == DEFAULT_MODE_KEY else approvals.get(tool, default)
+
+
+def _needs_person(annotations: Any) -> bool:
+    """Apply Codex's ``requires_mcp_tool_approval`` (rust-v0.177.4) to a tool's MCP annotations.
+
+    A hint that is missing, or not a boolean, counts as true, so unknown
+    annotations fail closed.
+
+    Args:
+        annotations: The tool's ``annotations`` object from ``tools/list``, or ``None``.
+
+    Returns:
+        ``False`` only when ``readOnlyHint`` is true, or ``destructiveHint``
+        and ``openWorldHint`` are both false.
+    """
+    hints = annotations if isinstance(annotations, Mapping) else {}
+    if hints.get("readOnlyHint") is True:
+        return False
+    return hints.get("destructiveHint") is not False or hints.get("openWorldHint") is not False
+
+
+def _without_tool_grants(approvals: Mapping[str, str] | None) -> dict[str, str]:
+    """Drop each tool's ``auto`` grant, and keep the row default and the stricter modes.
+
+    Args:
+        approvals: The connection's ``tool_approvals``, or ``None``.
+
+    Returns:
+        The approvals without a per-tool ``auto``.
+    """
+    return {key: value for key, value in (approvals or {}).items() if key == DEFAULT_MODE_KEY or value != "auto"}
+
+
+def auto_would_run(annotations: Any) -> bool | None:
+    """Tell whether the ``auto`` mode would let a tool run unattended.
+
+    Args:
+        annotations: The tool's MCP annotations, or ``ANNOTATIONS_UNKNOWN``.
+
+    Returns:
+        ``None`` when the annotations are not known, else whether they mark the tool as safe.
+    """
+    if annotations is ANNOTATIONS_UNKNOWN:
+        return None
+    return not _needs_person(annotations)
+
+
+def unattended_tool_refusal(
+    approvals: Mapping[str, str], connector: str, tool: str, annotations: Any
+) -> tuple[str, str] | None:
+    """Apply a connection's approval policy to one tool call that no person can approve.
+
+    The hosted MCP proxy and the model gateway both call this, so the Mac and
+    hosted runs share one policy (SKY-1253). A run has no person who can
+    approve a call, so every tool that needs an approval is refused.
+
+    Args:
+        approvals: The connection's ``tool_approvals``.
+        connector: The connector title the user sees.
+        tool: The MCP tool name.
+        annotations: The tool's MCP annotations from ``tools/list``, ``None``
+            when the listing had none, or ``ANNOTATIONS_UNKNOWN`` before a listing.
+
+    Returns:
+        ``None`` when the tool may run, else the tool's mode and a tool result
+        text that says why it did not run. The text suggests Auto only when
+        Auto would let the tool run.
+    """
+    mode = tool_approval_mode(approvals, tool)
+    if tool == DEFAULT_MODE_KEY:
+        return mode, (
+            f"The tool {tool} of the connector {connector} has a name that Skynet keeps for the connection "
+            "default, so it cannot run. Do not call it again in this run."
+        )
+    safe = auto_would_run(annotations)
+    if mode == "auto" and safe is True:
+        return None
+    if safe is False:
+        return mode, (
+            f"The tool {tool} of the connector {connector} needs a person's approval, because its server does "
+            "not mark it as safe to run without a person: read-only, or not destructive and closed-world. "
+            "No person can approve it here, so runs cannot call it. Do not call it again in this run."
+        )
+    if safe is None:
+        return mode, (
+            f"The tool {tool} of the connector {connector} needs an approval, and no person can approve it here. "
+            f"Runs can call it only when it is set to Auto in Settings, Connectors, {connector}, and its server "
+            "marks it as safe to run without a person. Do not call it again in this run."
+        )
+    return mode, (
+        f"The tool {tool} of the connector {connector} needs an approval, and no person can approve it here. "
+        f"To let runs call it, open Settings, Connectors, {connector} and set the tool to Auto. "
+        "Do not call it again in this run."
+    )
 
 
 def configure_mcp_connections(engine: Engine | None) -> None:
@@ -498,7 +702,9 @@ def _discover(server_url: str, *, require_auth: bool) -> tuple[OAuthMetadata, st
     return metadata, resource, scope, iss_supported
 
 
-def _register(metadata: OAuthMetadata, redirect_uri: str, scope: str | None) -> OAuthClientInformationFull:
+def _register(
+    metadata: OAuthMetadata, redirect_uri: str, scope: str | None
+) -> tuple[OAuthClientInformationFull, str | None]:
     """Register Skynet as a public OAuth client of the authorization server.
 
     Args:
@@ -507,16 +713,16 @@ def _register(metadata: OAuthMetadata, redirect_uri: str, scope: str | None) -> 
         scope: Scope to ask for.
 
     Returns:
-        The client registration.
+        The client registration, and the scope that the registration used.
 
     Raises:
         McpOAuthError: ``registration_required`` when the server has no dynamic
-            registration or refuses it.
+            registration or refuses it, also once more without the scope.
     """
     refusal = McpOAuthError("mcp_connection.registration_required", 409)
     if metadata.registration_endpoint is None:
         raise refusal
-    body = {
+    body: dict[str, Any] = {
         "redirect_uris": [redirect_uri],
         "token_endpoint_auth_method": "none",
         "grant_types": ["authorization_code", "refresh_token"],
@@ -532,6 +738,10 @@ def _register(metadata: OAuthMetadata, redirect_uri: str, scope: str | None) -> 
         json=body,
     )
     if response.status_code not in (200, 201):
+        # Codex retries once without scopes when the server refuses the
+        # discovered ones; RFC 7591 answers a refused metadata value with 400.
+        if scope and response.status_code == 400:
+            return _register(metadata, redirect_uri, None)
         raise refusal
     try:
         client = OAuthClientInformationFull.model_validate_json(response.content)
@@ -539,7 +749,7 @@ def _register(metadata: OAuthMetadata, redirect_uri: str, scope: str | None) -> 
         raise refusal from error
     if not client.client_id:
         raise refusal
-    return client
+    return client, scope
 
 
 def _preregistered_client(preset: str | None) -> tuple[str, str | None] | None:
@@ -579,7 +789,7 @@ def _cimd_client_id() -> str | None:
 
 def _pick_client(
     metadata: OAuthMetadata, redirect_uri: str, scope: str | None, preset: str | None
-) -> tuple[dict[str, Any], str]:
+) -> tuple[dict[str, Any], str, str | None]:
     """Choose the OAuth client in the SKY-1231 order and register it when needed.
 
     Args:
@@ -590,7 +800,8 @@ def _pick_client(
 
     Returns:
         The client registration to store, without any pre-registered secret,
-        and the method: ``preregistered``, ``cimd`` or ``dcr``.
+        the method: ``preregistered``, ``cimd`` or ``dcr``, and the scope to
+        ask for, ``None`` after a registration that refused the scope.
 
     Raises:
         McpOAuthError: ``registration_required`` when no method works.
@@ -605,12 +816,12 @@ def _pick_client(
             method = (
                 "client_secret_post" if supported and "client_secret_basic" not in supported else "client_secret_basic"
             )
-        return {"client_id": client_id, "token_endpoint_auth_method": method}, REGISTRATION_PREREGISTERED
+        return {"client_id": client_id, "token_endpoint_auth_method": method}, REGISTRATION_PREREGISTERED, scope
     cimd = _cimd_client_id()
     if cimd is not None and metadata.client_id_metadata_document_supported:
-        return {"client_id": cimd, "token_endpoint_auth_method": "none"}, REGISTRATION_CIMD
-    client = _register(metadata, redirect_uri, scope)
-    return client.model_dump(mode="json", exclude_none=True), REGISTRATION_DCR
+        return {"client_id": cimd, "token_endpoint_auth_method": "none"}, REGISTRATION_CIMD, scope
+    client, scope = _register(metadata, redirect_uri, scope)
+    return client.model_dump(mode="json", exclude_none=True), REGISTRATION_DCR, scope
 
 
 def _client_auth(credentials: dict[str, Any], form: dict[str, str]) -> dict[str, str]:
@@ -894,7 +1105,7 @@ def start_connection(
         return None
     metadata, resource, scope, iss_supported = discovered
     _require_https(str(metadata.authorization_endpoint))
-    client_info, registration = _pick_client(metadata, redirect_uri, scope, preset)
+    client_info, registration, scope = _pick_client(metadata, redirect_uri, scope, preset)
     pkce = PKCEParameters.generate()
     # The prefix lets the callback find the app to return to, also for a used or unknown state.
     state = f"{client}.{secrets.token_urlsafe(32)}"
@@ -906,6 +1117,7 @@ def start_connection(
         "scope": scope,
         "issuer": str(metadata.issuer),
         "iss_supported": iss_supported,
+        "authorization_endpoint": str(metadata.authorization_endpoint),
         "token_endpoint": str(metadata.token_endpoint),
         "revocation_endpoint": str(metadata.revocation_endpoint) if metadata.revocation_endpoint else None,
         "client_info": client_info,
@@ -925,6 +1137,7 @@ def start_connection(
                 server_url=server_url,
                 status=STATUS_PENDING,
                 client_registration=registration,
+                tool_approvals={DEFAULT_MODE_KEY: NEW_CONNECTION_APPROVAL},
             )
             session.add(row)
         row.pending_state_hash = _state_hash(state)
@@ -932,18 +1145,73 @@ def start_connection(
         row.pending_expires_at = now + _STATE_TTL
         row.updated_at = now
         session.commit()
+    return _authorize_url(str(metadata.authorization_endpoint), pending, state, pkce.code_challenge)
+
+
+def _authorize_url(endpoint: str, pending: dict[str, Any], state: str, code_challenge: str) -> str:
+    """Build the URL where the user signs in.
+
+    Args:
+        endpoint: The authorization endpoint.
+        pending: The pending sign-in record.
+        state: The state for the callback.
+        code_challenge: The PKCE S256 challenge.
+
+    Returns:
+        The authorization URL.
+    """
     params = {
         "response_type": "code",
-        "client_id": client_info["client_id"],
-        "redirect_uri": redirect_uri,
+        "client_id": pending["client_info"]["client_id"],
+        "redirect_uri": pending["redirect_uri"],
         "state": state,
-        "code_challenge": pkce.code_challenge,
+        "code_challenge": code_challenge,
         "code_challenge_method": "S256",
-        "resource": resource,
-        **({"scope": scope} if scope else {}),
+        "resource": pending["resource"],
+        **({"scope": pending["scope"]} if pending.get("scope") else {}),
     }
-    endpoint = str(metadata.authorization_endpoint)
     return f"{endpoint}{'&' if urlsplit(endpoint).query else '?'}{urlencode(params)}"
+
+
+def retry_without_scope(state: str) -> str | None:
+    """Start a refused sign-in once more without scopes, after an ``invalid_scope`` callback.
+
+    Codex retries once without scopes when the server refuses the discovered
+    ones (SKY-1253). The old state stops working, and the new sign-in has a
+    new state and a new PKCE verifier, so each state still works once.
+
+    Args:
+        state: The ``state`` value from the callback, which may be unknown or forged.
+
+    Returns:
+        The new authorization URL, or ``None`` when the state is not a live
+        sign-in that asked for a scope.
+    """
+    if not state:
+        return None
+    with Session(_db()) as session:
+        row = (
+            session.query(McpServerConnectionModel)
+            .filter(McpServerConnectionModel.pending_state_hash == _state_hash(state))
+            .with_for_update()
+            .first()
+        )
+        if row is None or row.pending_encrypted is None:
+            return None
+        pending = _decrypt(row.pending_encrypted)
+        expired = (_aware(row.pending_expires_at) or datetime.min.replace(tzinfo=UTC)) < datetime.now(UTC)
+        # A pending record from before SKY-1253 has no authorization endpoint.
+        if expired or "code" in pending or not pending.get("scope") or not pending.get("authorization_endpoint"):
+            return None
+        pkce = PKCEParameters.generate()
+        fresh = f"{callback_client(state)}.{secrets.token_urlsafe(32)}"
+        pending = {**pending, "scope": None, "code_verifier": pkce.code_verifier}
+        row.pending_state_hash = _state_hash(fresh)
+        row.pending_encrypted = _encrypt(pending)
+        row.pending_expires_at = datetime.now(UTC) + _STATE_TTL
+        row.updated_at = datetime.now(UTC)
+        session.commit()
+    return _authorize_url(str(pending["authorization_endpoint"]), pending, fresh, pkce.code_challenge)
 
 
 def start_dataset_connection(
@@ -1073,14 +1341,20 @@ def _connect_without_auth(username: str, name: str, server_url: str, preset: str
             raise McpOAuthError("mcp_connection.name_reserved", 409, name=name)
         _check_provider_free(session, username, name, preset)
         if row is None:
-            row = McpServerConnectionModel(username=username, name=name, server_url=server_url, status=STATUS_PENDING)
+            row = McpServerConnectionModel(
+                username=username,
+                name=name,
+                server_url=server_url,
+                status=STATUS_PENDING,
+                tool_approvals={DEFAULT_MODE_KEY: NEW_CONNECTION_APPROVAL},
+            )
             session.add(row)
         elif _holds_auth(row):
             raise McpOAuthError("mcp_connection.discovery_failed", 502)
         # Approvals belong to the server the user granted them for, as in a
         # sign-in. A dataset row of the same preset keeps its dataset tools.
         if row.server_url != server_url and not upgrade:
-            row.tool_approvals = {}
+            row.tool_approvals = _without_tool_grants(row.tool_approvals)
         row.kind = KIND_REMOTE
         row.server_url = server_url
         row.credentials_encrypted = _encrypt(credentials)
@@ -1340,10 +1614,13 @@ def complete_connection(username: str, connection_id: str, pending: dict[str, An
         if row.kind == KIND_DATASET and not upgrade:
             raise McpOAuthError("mcp_connection.name_reserved", 409, name=row.name)
         _check_provider_free(session, username, row.name, credentials.get("preset"))
-        # Approvals belong to the server the user granted them for. A sign-in
-        # under the same name to another URL must not let a tool run unasked.
+        # An ``auto`` grant belongs to the server the user gave it for. A sign-in
+        # under the same name to another URL must not let a tool run unasked, so
+        # it drops each tool's ``auto``. A ``prompt`` or ``approve`` only asks for
+        # more, so it stays. The row default stays too: on a row that has one it
+        # is the ``auto`` a new connection gets, which the annotation rule limits.
         if row.server_url != credentials["server_url"] and not upgrade:
-            row.tool_approvals = {}
+            row.tool_approvals = _without_tool_grants(row.tool_approvals)
         row.kind = KIND_REMOTE
         row.server_url = credentials["server_url"]
         row.credentials_encrypted = _encrypt(credentials)
@@ -1691,7 +1968,7 @@ def mark_needs_auth(username: str, connection_id: str, refused_token: str) -> No
 def set_tool_approval(username: str, connection_id: str, tool: str, mode: str) -> bool:
     """Set how a run may call one tool: ``auto``, ``prompt`` or ``approve``.
 
-    ``prompt`` is the default, so it removes the tool from the map.
+    The row default (``DEFAULT_MODE_KEY``) removes the tool from the map.
 
     Args:
         username: The caller.
@@ -1703,16 +1980,22 @@ def set_tool_approval(username: str, connection_id: str, tool: str, mode: str) -
         ``True`` when the caller owns the connection.
 
     Raises:
-        McpOAuthError: ``invalid_tool_approval`` for a bad tool name or mode.
+        McpOAuthError: ``invalid_tool_approval`` for a bad tool name or mode,
+            also for ``DEFAULT_MODE_KEY``.
     """
-    if not isinstance(tool, str) or not 0 < len(tool) <= _MAX_TOOL_NAME or mode not in TOOL_APPROVAL_MODES:
+    if (
+        not isinstance(tool, str)
+        or not 0 < len(tool) <= _MAX_TOOL_NAME
+        or tool == DEFAULT_MODE_KEY
+        or mode not in TOOL_APPROVAL_MODES
+    ):
         raise McpOAuthError("mcp_connection.invalid_tool_approval", 422)
     with Session(_db()) as session:
         row = _owned(session, username, connection_id)
         if row is None:
             return False
         approvals = {key: value for key, value in (row.tool_approvals or {}).items() if key != tool}
-        if mode != DEFAULT_TOOL_APPROVAL:
+        if mode != tool_approval_mode(approvals, DEFAULT_MODE_KEY):
             approvals[tool] = mode
         row.tool_approvals = approvals
         row.updated_at = datetime.now(UTC)

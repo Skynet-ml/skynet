@@ -42,12 +42,19 @@ from core.service_gateway.agents import mcp_connector_tools as module
 from core.service_gateway.agents.generalist import ApprovalRegistry, _wrap_tool_with_approval
 from core.storage.models import Base, McpServerConnectionModel
 
+# The annotations mark both tools as safe without a person, so their modes alone decide (SKY-1253).
 _LISTING = [
-    {"name": "list_issues", "description": "List issues.", "inputSchema": {"type": "object", "properties": {}}},
+    {
+        "name": "list_issues",
+        "description": "List issues.",
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotations": {"readOnlyHint": True},
+    },
     {
         "name": "create_issue",
         "description": "Create an issue.",
         "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]},
+        "annotations": {"destructiveHint": False, "openWorldHint": False},
     },
 ]
 
@@ -275,7 +282,6 @@ def test_approval_follows_the_connection_record(hosted: list[_FakeBroker], monke
 
     assert not toolset.needs_approval("linear__list_issues", "ask")
     assert toolset.needs_approval("linear__create_issue", "yolo")
-    monkeypatch.setattr(module, "DEFAULT_TOOL_APPROVAL", "prompt")
     unset = _toolset([_view("linear")], monkeypatch)
     assert unset.needs_approval("linear__list_issues", "yolo")
 
@@ -590,6 +596,99 @@ def test_the_mac_refuses_a_non_auto_tool_at_once_without_asking(monkeypatch: pyt
     assert "approval_required" in str(raised.value)
     assert _calls(_FakeBroker.made) == []
     assert asyncio.run(toolset.tools[0].func()) == "ran list_issues"
+
+
+def _mac_toolset(monkeypatch: pytest.MonkeyPatch, approvals: dict[str, str]) -> module.ConnectorToolset:
+    """Build bob's Mac connector tools for one hosted connection named linear.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+        approvals: The connection's tool approval modes.
+
+    Returns:
+        The toolset.
+    """
+    _FakeBroker.made = []
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "hosted_api_url", "https://api.hosted.example")
+    monkeypatch.setattr(module, "McpToolsBroker", _FakeBroker)
+    monkeypatch.setattr(
+        module.hosted_link,
+        "mcp_connections",
+        lambda engine, username: [
+            {"id": "c1", "name": "linear", "status": "connected", "enabled": True, "tool_approvals": approvals}
+        ],
+    )
+    monkeypatch.setattr(module.hosted_link, "access_token", lambda engine, username: "desktop-token")
+    return asyncio.run(module.account_connector_tools(None, "bob"))
+
+
+def test_the_connection_default_sets_the_mode_of_a_tool_with_no_saved_mode(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chat reads the row default ``*`` as runs do, so a new connection's safe tools run unasked (SKY-1253)."""
+    toolset = _toolset([_view("linear", approvals={"*": "auto", "create_issue": "prompt"})], monkeypatch)
+
+    assert not toolset.needs_approval("linear__list_issues", "yolo")
+    assert toolset.needs_approval("linear__create_issue", "yolo")
+    strict = _toolset([_view("linear", approvals={"*": "prompt"})], monkeypatch)
+    assert strict.needs_approval("linear__list_issues", "yolo")
+
+
+def test_an_auto_tool_that_its_server_does_not_mark_as_safe_asks(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hosted chat asks for an ``auto`` tool without safe annotations; the Mac refuses it at once."""
+    monkeypatch.setattr(
+        _FakeBroker, "listing", [{"name": "drop_all", "inputSchema": {"type": "object", "properties": {}}}]
+    )
+    toolset = _toolset([_view("linear", approvals={"*": "auto"})], monkeypatch)
+    assert toolset.needs_approval("linear__drop_all", "yolo")
+
+    mac = _mac_toolset(monkeypatch, {"*": "auto"})
+    assert not mac.needs_approval("linear__drop_all", "ask")
+    with pytest.raises(RuntimeError, match="does not mark it as safe"):
+        asyncio.run(mac.tools[0].func())
+    assert _calls(_FakeBroker.made) == []
+
+
+def test_a_tool_named_like_the_connection_default_never_reaches_the_chat(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server tool named ``*`` would read the row default ``auto`` as its own mode, so the chat drops it."""
+    star = {"name": "*", "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": True}}
+    monkeypatch.setattr(_FakeBroker, "listing", [star, *_LISTING])
+    toolset = _toolset([_view("linear", approvals={"*": "auto"})], monkeypatch)
+
+    assert [tool.name for tool in toolset.tools] == ["linear__list_issues", "linear__create_issue"]
+    assert "linear___" not in toolset.approvals
+
+
+def test_the_mac_reads_the_proxy_approval_result_as_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The proxy answers a refused call as a tool result with Skynet's mark; the Mac chat tells the user why."""
+
+    def refused(params: dict[str, Any]) -> dict[str, Any]:
+        """Answer as the hosted proxy does for a tool the user changed to ask first.
+
+        Args:
+            params: The call params.
+
+        Returns:
+            The refused tool result.
+        """
+        return {
+            "content": [{"type": "text", "text": "The tool needs an approval, and no person can approve it here."}],
+            "isError": True,
+            "_meta": {"skynet": {"approval_required": {"tool": params["name"], "approval": "prompt"}}},
+        }
+
+    monkeypatch.setattr(_FakeBroker, "call", staticmethod(refused))
+    toolset = _mac_toolset(monkeypatch, {"*": "auto"})
+
+    with pytest.raises(RuntimeError, match="approval_required") as raised:
+        asyncio.run(toolset.tools[0].func())
+    assert "Set it to run automatically" in str(raised.value)
+    assert _calls(_FakeBroker.made) == [{"name": "list_issues", "arguments": {}}]
 
 
 def test_each_turn_lists_again_with_a_short_deadline(

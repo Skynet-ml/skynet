@@ -8,8 +8,10 @@ stored token, the path of the hosted MCP proxy. On the Mac it calls the hosted
 proxy ``/v1/mcp/{connection_id}`` with the desktop token, so no provider token
 reaches the Mac.
 
-A tool runs without a question only in ``auto`` mode. A ``prompt`` or
-``approve`` tool asks in the chat in every trust mode, YOLO included. A
+A tool runs without a question only when the policy of runs lets it run
+unattended: ``auto`` mode, the connection default included, and server
+annotations that mark it as safe (SKY-1253). Any other tool asks in the chat
+in every trust mode, YOLO included. A tool named ``*`` never runs. A
 connection that needs a new sign-in gets one ``<name>__authenticate`` tool, as
 Claude Code gives a server that needs auth, and a call that fails on its
 sign-in answers with the reconnect link.
@@ -21,7 +23,7 @@ plus one ``<provider>_import`` tool that reads the item once and saves the
 rows in the user's library, as the chat did before MCP. These tools do not
 depend on the state of the provider's MCP connection. They follow the tool
 modes of the provider's connections, read again before each call. A tool
-with no stored mode asks, as on every connection; a new link stores ``auto``
+with no stored mode takes the connection default; a new link stores ``auto``
 for the read-only tools. A provider with no connection at all runs them
 unasked. A turned-off connection of the provider gives none. On the Mac, when
 the hosted list cannot be read, every in-process tool asks.
@@ -58,19 +60,23 @@ from ...billing.mcp_broker import (
     McpToolsBroker,
 )
 from ...billing.mcp_oauth_client import (
-    DEFAULT_TOOL_APPROVAL,
+    DEFAULT_MODE_KEY,
     KIND_DATASET,
     KIND_REMOTE,
+    LEGACY_TOOL_APPROVAL,
     STATUS_CONNECTED,
     STATUS_NEEDS_AUTH,
     McpOAuthError,
     access_token,
+    auto_would_run,
     connected_server_url,
     connections_engine,
     list_connections,
+    tool_approval_mode,
+    unattended_tool_refusal,
 )
 from ...billing.mcp_server_presets import PRESETS
-from ...billing.model_gateway import _desktop_token
+from ...billing.model_gateway import _approval_mark, _desktop_token
 from ...config import settings
 from ...connectors.dataset_mcp import (
     BROWSE_TOOL,
@@ -184,7 +190,7 @@ def _current_mode(username: str, connection_name: str, tool: str) -> str | None:
     view = next((view for view in views if view.name == connection_name and view.enabled), None)
     if view is None:
         return None
-    return view.tool_approvals.get(tool, DEFAULT_TOOL_APPROVAL)
+    return tool_approval_mode(view.tool_approvals, tool)
 
 
 async def _in_pool(username: str, func: Callable[..., Any], *args: Any) -> Any:
@@ -439,17 +445,25 @@ def _auth_failure(result: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return failure if isinstance(failure, Mapping) else None
 
 
-def _auto_only(connection: Connection, name: str) -> str:
-    """Build the message for a tool that the Mac cannot run because it is not in ``auto`` mode.
+def _auto_only(connection: Connection, name: str, safe: bool | None = None) -> str:
+    """Build the message for a tool that the Mac cannot run because it needs an approval.
 
     Args:
         connection: The connection.
         name: The tool name on the server.
+        safe: Whether ``auto`` would let the tool run, or ``None`` when not known.
 
     Returns:
-        English text that tells the user to set the tool to auto.
+        English text that tells the user to set the tool to auto, or, when
+        auto cannot help, that its server does not mark it as safe.
     """
-    # The hosted proxy runs only ``auto`` tools: no approval reaches it from the Mac yet.
+    # The hosted proxy runs only the tools that need no person: no approval reaches it from the Mac yet.
+    if safe is False:
+        return (
+            f"approval_required: the tool {name} of the connector {connection.name} needs a person's approval, "
+            "because its server does not mark it as safe to run without a person. The chat on this Mac cannot "
+            "ask for that approval yet."
+        )
     return (
         f"approval_required: the tool {name} of the connector {connection.name} runs from this Mac only "
         "in auto mode. Set it to run automatically in the connector settings."
@@ -517,6 +531,9 @@ def _call_result(
         if error.code in _NEEDS_AUTH_CODES:
             raise RuntimeError(_reconnect_message(connection)) from error
         raise RuntimeError(error.message) from error
+    # Only the Mac trusts the mark: hosted calls the server itself, which could forge it.
+    if settings.local_mode and (mark := _approval_mark(answer.body)) is not None:
+        raise RuntimeError(_auto_only(connection, name, mark[2]))
     result = json.loads(answer.body).get("result") or {}
     if _auth_failure(result) is not None:
         raise RuntimeError(_reconnect_message(connection))
@@ -771,19 +788,19 @@ def _provider_modes(connections: list[Connection] | None, provider: str) -> dict
 
     Returns:
         The mode of each dataset tool, or ``None`` when a connection of the
-        provider, of any kind, is off. A missing mode is ``prompt``, as the
-        settings and the proxy read it; a non-``auto`` mode on any connection
+        provider, of any kind, is off. A missing mode is the connection default,
+        else ``prompt``, as the settings and the proxy read it; a non-``auto`` mode on any connection
         wins. A provider with no connection runs every tool in ``auto``.
     """
     if connections is None:
         # The modes are unknown, so every tool asks until the list can be read again.
-        return dict.fromkeys(TOOL_NAMES, DEFAULT_TOOL_APPROVAL)
+        return dict.fromkeys(TOOL_NAMES, LEGACY_TOOL_APPROVAL)
     own = [connection for connection in connections if _provider(connection) == provider]
     if any(not connection.enabled for connection in own):
         return None
     return {
         tool: next(
-            (mode for mode in (c.tool_approvals.get(tool, DEFAULT_TOOL_APPROVAL) for c in own) if mode != _AUTO),
+            (mode for mode in (tool_approval_mode(c.tool_approvals, tool) for c in own) if mode != _AUTO),
             _AUTO,
         )
         for tool in TOOL_NAMES
@@ -1044,12 +1061,26 @@ def _connection_tools(
     for entry in (listing.get("result") or {}).get("tools") or []:
         spec = Tool.model_validate(entry)
         name = tool_name(connection.name, spec.name)
-        if name in approvals or (provider in served and spec.name in TOOL_NAMES):
+        # A tool named ``*`` would read the connection default as its own mode.
+        if spec.name == DEFAULT_MODE_KEY or name in approvals or (provider in served and spec.name in TOOL_NAMES):
             continue
         # The broker, not an MCP session, serves each call, so the session argument is never used.
         tool = tool_from_mcp(cast(ClientSession, None), spec)
-        mode = connection.tool_approvals.get(spec.name, DEFAULT_TOOL_APPROVAL)
-        refusal = _auto_only(connection, spec.name) if settings.local_mode and mode != _AUTO else None
+        # Skynet's own dataset tools only browse and read, and carry no annotations, as the proxy reads them.
+        own = (
+            provider is not None
+            and spec.name in TOOL_NAMES
+            and (settings.local_mode or connection.kind == KIND_DATASET)
+        )
+        annotations = {"readOnlyHint": True} if own else entry.get("annotations")
+        policy = unattended_tool_refusal(connection.tool_approvals, connection.name, spec.name, annotations)
+        # The runs' policy decides; a person can approve here, so a tool it refuses asks instead.
+        mode = _AUTO if policy is None else policy[0] if policy[0] != _AUTO else LEGACY_TOOL_APPROVAL
+        refusal = (
+            _auto_only(connection, spec.name, auto_would_run(annotations))
+            if settings.local_mode and policy is not None
+            else None
+        )
         tool.name = name
         tool.func = _tool_func(broker, connection, spec.name, refusal, turn_approvals, username)
         tools.append(tool)
