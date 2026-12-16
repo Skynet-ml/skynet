@@ -432,7 +432,7 @@ def drop_old_mac_tokens(engine: Engine) -> int:
         engine: Local database.
 
     Returns:
-        The number of deleted rows.
+        The number of deleted connector tokens.
     """
     with Session(engine) as session:
         old = session.query(UserConnectorModel).filter(
