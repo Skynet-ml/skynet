@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import concurrent.futures
+import contextlib
 import hashlib
 import json
 import logging
@@ -10,6 +12,7 @@ import socket
 import sys
 import textwrap
 import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -20,6 +23,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from ...billing import mcp_broker
 from ...billing import model_gateway as gateway_module
 from ...billing.budgets import BudgetService
 from ...billing.env_connectors import CONNECTOR_ROUTES_KEY, CONNECTORS_KEY
@@ -71,6 +75,8 @@ class FakeAuthServer:
         prm_scopes: list[str] | None = None,
         refuse_scopes: bool = False,
         expires_in: int = 3600,
+        prm: dict[str, Any] | None = None,
+        on_token: Callable[[], None] | None = None,
     ) -> None:
         """Set how the fake authorization server behaves.
 
@@ -81,7 +87,11 @@ class FakeAuthServer:
             prm_scopes: The scopes the resource metadata names.
             refuse_scopes: Make the fake browser get ``invalid_scope`` when a scope is asked.
             expires_in: Access token lifetime in seconds.
+            prm: A resource metadata document to serve instead of the valid one.
+            on_token: Called at the start of each token request.
         """
+        self.prm = prm
+        self.on_token = on_token
         self.cimd = cimd
         self.dcr = dcr
         self.iss_supported = iss_supported
@@ -109,6 +119,8 @@ class FakeAuthServer:
         if path == "/mcp":
             return self._mcp(request)
         if path == "/.well-known/oauth-protected-resource/mcp":
+            if self.prm is not None:
+                return httpx.Response(200, json=self.prm)
             body: dict[str, Any] = {"resource": MCP_URL, "authorization_servers": [ISSUER]}
             if self.prm_scopes is not None:
                 body["scopes_supported"] = self.prm_scopes
@@ -174,6 +186,8 @@ class FakeAuthServer:
         Returns:
             The token response.
         """
+        if self.on_token is not None:
+            self.on_token()
         form = {key: values[0] for key, values in parse_qs(request.content.decode()).items()}
         self.token_requests.append(form)
         self.token_auth.append(request.headers.get("authorization"))
@@ -393,6 +407,8 @@ def test_config_add_edit_remove_round_trips_through_the_file(tmp_path: Path, sec
         {"name": "a", "type": "stdio", "command": "x", "env": ["not valid"]},
         {"name": "a", "type": "http", "url": "https://x/mcp", "oauth": {"callback_port": 0}},
         {"name": "a", "type": "http", "url": "https://x/mcp", "oauth": {"callback_url": "http://evil.test/cb"}},
+        # The listener binds only 127.0.0.1, so an IPv6 loopback redirect would reach nothing.
+        {"name": "a", "type": "http", "url": "https://x/mcp", "oauth": {"callback_url": "http://[::1]:5555/cb"}},
         {"name": "a", "type": "http", "url": "https://x/mcp", "oauth": {"client_secret": "s"}},
         {"name": "a", "type": "stdio", "command": "x", "tool_approvals": {"t": "sometimes"}},
     ],
@@ -904,3 +920,295 @@ def test_a_disabled_local_server_is_not_in_a_run(
     assert local_gateway.account_connector_names() == []
     with pytest.raises(McpOAuthError):
         local_gateway.protect_payload({CONNECTORS_KEY: ["fake"]}, managed_key="upstream-secret")
+
+
+def test_a_broken_local_server_does_not_stop_the_run(
+    local_gateway: ModelGateway,
+    stdio_manager: local_mcp.LocalMcpManager,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A local server whose broker cannot open gets a run notice and no route; the others still run."""
+    stdio_manager.add_server({"name": "broken", "type": "stdio", "command": "x"})
+    original = stdio_manager.run_broker
+
+    def run_broker(name: str, **kwargs: Any) -> Any:
+        """Fail for the broken server only.
+
+        Args:
+            name: The server name.
+            **kwargs: The broker options.
+
+        Returns:
+            The broker.
+        """
+        if name == "broken":
+            raise RuntimeError("cannot start")
+        return original(name, **kwargs)
+
+    monkeypatch.setattr(stdio_manager, "run_broker", run_broker)
+    notices: list[tuple[str, dict[str, Any]]] = []
+    local_gateway.run_log = lambda event, message, fields: notices.append((event, fields))
+
+    routes = local_gateway.protect_payload({CONNECTORS_KEY: ["fake", "broken"]}, managed_key="upstream-secret")[
+        CONNECTOR_ROUTES_KEY
+    ]
+
+    assert list(routes) == ["fake"]
+    assert notices == [
+        ("connector.local_server_failed", {"connector": "broken", "reason": "mcp_connection.tools_unavailable"})
+    ]
+
+
+# Review fixes
+
+
+def test_a_run_broker_never_gets_the_token_of_a_new_url(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A broker opened for one URL refuses the token of the URL the user sets later."""
+    # The fake host has no DNS name; the broker only needs some pinned address.
+    monkeypatch.setattr(mcp_broker, "_pinned_address", lambda url, allow_private: None)
+    auth = FakeAuthServer()
+    manager = _manager(tmp_path, security, auth, browser=auth.browser())
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+    _sign_in(manager)
+    broker = manager.run_broker("docs", check_admission=lambda: None, authorize_tool=None)
+    other = "http://mcp.test/other"
+    manager.update_server("docs", {"url": other})
+    record = {"url": other, "access_token": "at-other", "client_id": "dcr-client", "issuer": ISSUER}
+    security.items[("Skynet MCP", keychain.secret_name(keychain.store_key("docs", other)))] = json.dumps(record)
+    assert manager.access_token("docs") == "at-other"
+
+    assert broker.token_source is not None
+    with pytest.raises(McpOAuthError) as error:
+        broker.token_source()
+
+    assert error.value.code == "mcp_connection.reauth_required"
+
+
+def test_a_new_url_drops_the_client_secret(tmp_path: Path, security: FakeSecurity) -> None:
+    """The client secret belongs to one URL, so another token endpoint never gets it."""
+    manager = _manager(tmp_path, security)
+    manager.add_server(
+        {
+            "name": "docs",
+            "type": "http",
+            "url": MCP_URL,
+            "oauth": {"client_id": "pre-client", "client_secret": "pre-secret"},
+        }
+    )
+
+    view = manager.update_server("docs", {"url": "http://mcp.test/other"})
+
+    assert view["oauth"]["client_secret_set"] is False
+    assert security.items == {}
+    renewed = manager.update_server("docs", {"oauth": {"client_id": "pre-client", "client_secret": "new-secret"}})
+    assert renewed["oauth"]["client_secret_set"] is True
+    manager.remove_server("docs")
+    assert security.items == {}
+
+
+@pytest.mark.parametrize(
+    "prm",
+    [
+        {"resource": "http://evil.test/mcp", "authorization_servers": [ISSUER]},
+        {"resource": MCP_URL, "authorization_servers": []},
+        {"resource": MCP_URL, "authorization_servers": ISSUER},
+        {"resource": MCP_URL},
+    ],
+)
+def test_bad_protected_resource_metadata_fails_discovery(
+    tmp_path: Path, security: FakeSecurity, prm: dict[str, Any]
+) -> None:
+    """RFC 9728: metadata for another resource, or with no authorization server, stops the sign-in."""
+    auth = FakeAuthServer(prm=prm)
+    manager = _manager(tmp_path, security, auth, browser=auth.browser())
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+
+    with pytest.raises(McpOAuthError) as error:
+        manager.connect("docs")
+
+    assert error.value.code == "mcp_connection.discovery_failed"
+    assert auth.authorizations == []
+
+
+def test_a_sign_in_that_ends_after_logout_saves_no_token(tmp_path: Path, security: FakeSecurity) -> None:
+    """A logout during the code exchange wins: the late tokens are not stored."""
+    logouts: list[threading.Thread] = []
+    auth = FakeAuthServer()
+    manager = _manager(tmp_path, security, auth, browser=auth.browser())
+
+    def log_out() -> None:
+        """Sign out from another thread while the exchange runs."""
+        thread = threading.Thread(target=manager.logout, args=("docs",))
+        logouts.append(thread)
+        thread.start()
+        thread.join(1)
+
+    auth.on_token = log_out
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+
+    manager.connect("docs")
+    manager.wait_for_login("docs", timeout=10)
+    logouts[0].join(10)
+
+    assert security.items == {}
+    assert manager.server_view("docs")["status"] == local_mcp.STATUS_NEEDS_AUTH
+
+
+def test_two_connects_leave_no_listener_behind(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two connects at the same time keep one listener; the other one is stopped."""
+    auth = FakeAuthServer()
+    manager = _manager(tmp_path, security, auth)
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+    servers: list[Any] = []
+    bind = local_mcp._CallbackServer.server_bind
+
+    def record_bind(server: Any) -> None:
+        """Record each listener.
+
+        Args:
+            server: The callback server.
+        """
+        bind(server)
+        servers.append(server)
+
+    monkeypatch.setattr(local_mcp._CallbackServer, "server_bind", record_bind)
+    barrier = threading.Barrier(2)
+    probe = manager._probe
+
+    def slow_probe(config: Any, token: str | None = None) -> Any:
+        """Let both connects reach the probe before either one binds.
+
+        Args:
+            config: The server.
+            token: A fresh token.
+
+        Returns:
+            The state.
+        """
+        with contextlib.suppress(threading.BrokenBarrierError):
+            barrier.wait(timeout=0.5)
+        return probe(config, token)
+
+    monkeypatch.setattr(manager, "_probe", slow_probe)
+    threads = [threading.Thread(target=manager.connect, args=("docs",)) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    manager.close()
+
+    assert len(servers) == 2
+    assert all(server.done.wait(2) for server in servers)
+
+
+def test_a_stdio_call_that_times_out_is_cancelled(fake_script: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tool call past its time limit is cancelled, not left running on the server's loop."""
+    config = local_mcp.ServerConfig.model_validate(
+        {"name": "fake", "type": "stdio", "command": sys.executable, "args": [str(fake_script)]}
+    )
+    session = local_mcp._StdioSession(local_mcp._stdio_parameters(config, {}), 20)
+    session.start()
+    pending: concurrent.futures.Future[Any] = concurrent.futures.Future()
+
+    def never(work: Any, loop: Any) -> concurrent.futures.Future[Any]:
+        """Return a call that never ends.
+
+        Args:
+            work: The coroutine; closed unused.
+            loop: The loop.
+
+        Returns:
+            The pending future.
+        """
+        work.close()
+        return pending
+
+    try:
+        monkeypatch.setattr(local_mcp.asyncio, "run_coroutine_threadsafe", never)
+        with pytest.raises(TimeoutError):
+            session.request("tools/call", {"name": "echo", "arguments": {"text": "x"}}, 0.1)
+        monkeypatch.undo()
+        assert pending.cancelled()
+    finally:
+        monkeypatch.undo()
+        session.close()
+
+
+def test_a_configured_callback_url_skips_cimd(tmp_path: Path, security: FakeSecurity) -> None:
+    """The CIMD document names the default redirect, so a custom callback URL registers with DCR."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    auth = FakeAuthServer(cimd=True)
+    manager = _manager(tmp_path, security, auth, browser=auth.browser())
+    manager.add_server(
+        {"name": "docs", "type": "http", "url": MCP_URL, "oauth": {"callback_url": f"http://127.0.0.1:{port}/done"}}
+    )
+
+    assert _sign_in(manager)["status"] == local_mcp.STATUS_CONNECTED
+
+    assert auth.authorizations[0]["client_id"] == "dcr-client"
+    assert auth.registrations[0]["redirect_uris"] == [auth.authorizations[0]["redirect_uri"]]
+
+
+def _slow_probes(manager: local_mcp.LocalMcpManager, monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """Make every probe take some time and then report a connected server.
+
+    Args:
+        manager: The manager.
+        monkeypatch: Pytest fixture.
+        seconds: How long each probe takes.
+    """
+
+    def probe(config: Any, token: str | None = None) -> Any:
+        """Wait, then answer.
+
+        Args:
+            config: The server.
+            token: A fresh token.
+
+        Returns:
+            The state.
+        """
+        time.sleep(seconds)
+        return local_mcp._State(local_mcp.STATUS_CONNECTED, None, [])
+
+    monkeypatch.setattr(manager, "_probe", probe)
+
+
+def test_list_probes_the_servers_in_parallel(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three slow servers take about as long as one."""
+    manager = _manager(tmp_path, security)
+    for name in ("a", "b", "c"):
+        manager.add_server({"name": name, "type": "stdio", "command": "x"})
+    _slow_probes(manager, monkeypatch, 0.5)
+
+    started = time.monotonic()
+    views = manager.list_servers()
+
+    assert time.monotonic() - started < 1.2
+    assert [view["status"] for view in views] == [local_mcp.STATUS_CONNECTED] * 3
+
+
+def test_list_stops_waiting_for_slow_probes(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The list answers within its time limit; a slow probe records its state later."""
+    manager = _manager(tmp_path, security)
+    manager.add_server({"name": "a", "type": "stdio", "command": "x"})
+    monkeypatch.setattr(local_mcp, "_LIST_PROBE_SECONDS", 0.2)
+    _slow_probes(manager, monkeypatch, 1.0)
+
+    started = time.monotonic()
+    views = manager.list_servers()
+
+    assert time.monotonic() - started < 0.8
+    assert views[0]["status"] is None
+    time.sleep(1.2)
+    assert manager.server_view("a")["status"] == local_mcp.STATUS_CONNECTED

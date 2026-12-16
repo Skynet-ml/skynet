@@ -1558,6 +1558,21 @@ class ModelGateway:
             },
         )
 
+    def _local_server_failed(self, name: str, error: Exception) -> None:
+        """Tell the run log that a local MCP server on this Mac could not join the run.
+
+        Args:
+            name: The local server name.
+            error: Why its broker did not open.
+        """
+        reason = error.code if isinstance(error, McpOAuthError) else "mcp_connection.tools_unavailable"
+        self._notify_run(
+            "connector.local_server_failed",
+            f"The run could not open the local MCP server {name}, so it runs without it. "
+            "Check the server in Settings, then start the run again.",
+            {"connector": name, "reason": reason},
+        )
+
     def _account_connectors(self) -> dict[str, AccountConnector]:
         """Read the account's MCP connections once for this gateway.
 
@@ -1688,7 +1703,8 @@ class ModelGateway:
         one that needs a new sign-in gets a run log notice instead of a route.
         On the Mac a name with no account connection may be an enabled local
         MCP server; its broker runs on this Mac with the same tool approvals
-        (SKY-1237).
+        (SKY-1237). A local server whose broker does not open gets a run log
+        notice instead of a route.
 
         Args:
             names: OAuth connection names from the run's tool list.
@@ -1762,12 +1778,18 @@ class ModelGateway:
             token = self._connector_tokens.get(name)
             if token is None:
                 manager = local_mcp.get_manager()
+                # One broken server on this Mac must not stop a run that uses other connectors.
+                try:
+                    broker = manager.run_broker(
+                        name,
+                        check_admission=self.runtime.check_admission,
+                        authorize_tool=self._approval_gate(name, manager.tool_approvals(name), authorize_tool),
+                    )
+                except Exception as error:
+                    self._local_server_failed(name, error)
+                    continue
                 token = secrets.token_urlsafe(32)
-                self._connectors[token] = manager.run_broker(
-                    name,
-                    check_admission=self.runtime.check_admission,
-                    authorize_tool=self._approval_gate(name, manager.tool_approvals(name), authorize_tool),
-                )
+                self._connectors[token] = broker
                 self._connector_tokens[name] = token
             routes[name] = {"url": self.url, "token": token}
         return routes

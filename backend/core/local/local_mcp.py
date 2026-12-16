@@ -53,7 +53,7 @@ from mcp.client.auth.utils import (
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import OAuthMetadata, ProtectedResourceMetadata
-from mcp.shared.auth_utils import resource_url_from_server_url
+from mcp.shared.auth_utils import check_resource_allowed, resource_url_from_server_url
 from mcp.types import LATEST_PROTOCOL_VERSION
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -75,7 +75,10 @@ _REFRESH_LEAD_MS = 60_000
 _LOGIN_TIMEOUT_SECONDS = 300.0
 _HTTP_TIMEOUT = httpx.Timeout(15.0)
 _HELPER_TIMEOUT_SECONDS = 10.0
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+# The listener binds 127.0.0.1 only, so an IPv6 loopback redirect would reach nothing.
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
+# The server list waits this long for its probes; a slower probe records its state later.
+_LIST_PROBE_SECONDS = 10.0
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _REFRESH_REFUSED = frozenset({"invalid_grant", "invalid_client", "unauthorized_client"})
 _CALLBACK_OK = "Authentication complete. You may close this window."
@@ -500,7 +503,13 @@ class _StdioSession:
             work = session.list_tools()
         else:
             work = session.call_tool(str(params["name"]), arguments=dict(params.get("arguments") or {}))
-        result = asyncio.run_coroutine_threadsafe(work, self._loop).result(timeout=timeout)
+        future = asyncio.run_coroutine_threadsafe(work, self._loop)
+        try:
+            result = future.result(timeout=timeout)
+        except TimeoutError:
+            # Without this the call keeps running on the server after the run gave up on it.
+            future.cancel()
+            raise
         return result.model_dump(mode="json", by_alias=True, exclude_none=True)
 
     def close(self) -> None:
@@ -697,6 +706,9 @@ class LocalMcpManager:
         self._listeners: dict[str, _CallbackServer] = {}
         self._helper_cache: dict[str, tuple[float, dict[str, str]]] = {}
         self._refresh_lock = threading.Lock()
+        self._name_locks: dict[str, threading.RLock] = {}
+        self._generations: dict[str, int] = {}
+        self._probing: set[str] = set()
 
     # Config
 
@@ -761,16 +773,30 @@ class LocalMcpManager:
             raise McpOAuthError("mcp_connection.invalid_request", 422)
         return config, client_secret, has_secret
 
-    def _client_account(self, name: str) -> str:
+    @staticmethod
+    def _client_account(config: ServerConfig) -> str:
         """Return the Keychain account of a server's pre-registered client secret.
+
+        Args:
+            config: The server.
+
+        Returns:
+            The account name, from the server name and a URL hash, so a new URL
+            never sends the old secret to another token endpoint.
+        """
+        return secret_name(f"{store_key(config.name, config.url or '')}|client", "MCP_CLIENT")
+
+    def _name_lock(self, name: str) -> threading.RLock:
+        """Return the lock that orders one server's sign-in, sign-out and config changes.
 
         Args:
             name: The server name.
 
         Returns:
-            The account name.
+            The lock.
         """
-        return secret_name(f"{name}|client", "MCP_CLIENT")
+        with self._lock:
+            return self._name_locks.setdefault(name, threading.RLock())
 
     @staticmethod
     def _token_account(config: ServerConfig) -> str:
@@ -802,7 +828,7 @@ class LocalMcpManager:
             if any(server.name == config.name for server in servers):
                 raise McpOAuthError("mcp_connection.name_reserved", 409, name=config.name)
             if client_secret:
-                self.secrets.save(self._client_account(config.name), client_secret)
+                self.secrets.save(self._client_account(config), client_secret)
             self.store.write([*servers, config])
         return self._view(config)
 
@@ -822,7 +848,7 @@ class LocalMcpManager:
         Raises:
             McpOAuthError: When the server is missing or the result is not valid.
         """
-        with self.store.locked():
+        with self._name_lock(name), self.store.locked():
             servers = self.store.read()
             index = next((i for i, server in enumerate(servers) if server.name == name), None)
             if index is None:
@@ -830,13 +856,15 @@ class LocalMcpManager:
             old = servers[index]
             merged = {**old.model_dump(exclude_none=True), **dict(changes), "name": name}
             config, client_secret, has_secret = self._validate(merged)
+            if self._client_account(old) != self._client_account(config):
+                self.secrets.delete(self._client_account(old))
             if has_secret:
                 if client_secret:
-                    self.secrets.save(self._client_account(name), client_secret)
+                    self.secrets.save(self._client_account(config), client_secret)
                 else:
-                    self.secrets.delete(self._client_account(name))
+                    self.secrets.delete(self._client_account(config))
             if not (config.oauth and config.oauth.client_id):
-                self.secrets.delete(self._client_account(name))
+                self.secrets.delete(self._client_account(config))
             if old.type == "http" and (config.type != "http" or config.url != old.url):
                 self.secrets.delete(self._token_account(old))
             servers[index] = config
@@ -855,16 +883,17 @@ class LocalMcpManager:
         Raises:
             McpOAuthError: When there is no such server.
         """
-        with self.store.locked():
-            servers = self.store.read()
-            config = next((server for server in servers if server.name == name), None)
-            if config is None:
-                raise McpOAuthError("mcp_connection.not_found", 404)
-            self.store.write([server for server in servers if server.name != name])
-        self._stop_login(name)
-        if config.type == "http":
-            self.secrets.delete(self._token_account(config))
-        self.secrets.delete(self._client_account(name))
+        with self._name_lock(name):
+            with self.store.locked():
+                servers = self.store.read()
+                config = next((server for server in servers if server.name == name), None)
+                if config is None:
+                    raise McpOAuthError("mcp_connection.not_found", 404)
+                self.store.write([server for server in servers if server.name != name])
+            self._stop_login(name)
+            if config.type == "http":
+                self.secrets.delete(self._token_account(config))
+            self.secrets.delete(self._client_account(config))
         with self._lock:
             self._states.pop(name, None)
 
@@ -884,7 +913,7 @@ class LocalMcpManager:
         if config.oauth is not None:
             data["oauth"] = {
                 "client_id": config.oauth.client_id,
-                "client_secret_set": self.secrets.load(self._client_account(config.name)) is not None,
+                "client_secret_set": self.secrets.load(self._client_account(config)) is not None,
                 "callback_port": config.oauth.callback_port,
                 "callback_url": config.oauth.callback_url,
                 "authorization_server_issuer": config.oauth.authorization_server_issuer,
@@ -919,12 +948,35 @@ class LocalMcpManager:
         """
         servers = self.store.read()
         if probe:
-            for config in servers:
-                with self._lock:
-                    known = config.name in self._states
-                if config.enabled and not known:
-                    self._set_state(config.name, self._probe(config))
+            with self._lock:
+                pending = [
+                    config
+                    for config in servers
+                    if config.enabled and config.name not in self._states and config.name not in self._probing
+                ]
+                self._probing.update(config.name for config in pending)
+            if pending:
+                pool = concurrent.futures.ThreadPoolExecutor(len(pending), thread_name_prefix="local-mcp-probe")
+                futures = [pool.submit(self._probe_in_background, config) for config in pending]
+                concurrent.futures.wait(futures, timeout=_LIST_PROBE_SECONDS)
+                pool.shutdown(wait=False)
         return [self._view(config) for config in servers]
+
+    def _probe_in_background(self, config: ServerConfig) -> None:
+        """Probe one server for the list and record its state.
+
+        Args:
+            config: The server.
+        """
+        try:
+            state = self._probe(config)
+        finally:
+            with self._lock:
+                self._probing.discard(config.name)
+        with self._lock:
+            # A connect, logout or edit while the probe ran knows better.
+            if config.name not in self._states:
+                self._states[config.name] = state
 
     def _set_state(self, name: str, state: _State) -> None:
         """Record a server's state.
@@ -1092,25 +1144,31 @@ class LocalMcpManager:
         Raises:
             McpOAuthError: When the server is off, or discovery or registration fails.
         """
-        config = self._get(name)
-        if not config.enabled:
-            raise McpOAuthError("mcp_connection.disabled", 409, name=name)
-        self._stop_login(name)
-        with self._lock:
-            self._helper_cache.pop(name, None)
-        state = self._probe(config)
-        if state.status != STATUS_NEEDS_AUTH or config.type != "http" or config.bearer_token_env_var:
-            self._set_state(name, state)
+        # Two connects at once would each bind a listener and orphan one of them.
+        with self._name_lock(name):
+            config = self._get(name)
+            if not config.enabled:
+                raise McpOAuthError("mcp_connection.disabled", 409, name=name)
+            self._stop_login(name)
+            with self._lock:
+                self._helper_cache.pop(name, None)
+                generation = self._generations.get(name, 0)
+            state = self._probe(config)
+            if state.status != STATUS_NEEDS_AUTH or config.type != "http" or config.bearer_token_env_var:
+                self._set_state(name, state)
+                return self._view(config)
+            attempt = self._start_attempt(config, None)
+            self._set_state(name, _State(STATUS_NEEDS_AUTH, None, None, attempt.url))
+            thread = threading.Thread(
+                target=self._login,
+                args=(config, attempt, generation),
+                name=f"local-mcp-login-{name}",
+                daemon=True,
+            )
+            with self._lock:
+                self._logins[name] = thread
+            thread.start()
             return self._view(config)
-        attempt = self._start_attempt(config, None)
-        self._set_state(name, _State(STATUS_NEEDS_AUTH, None, None, attempt.url))
-        thread = threading.Thread(
-            target=self._login, args=(config, attempt), name=f"local-mcp-login-{name}", daemon=True
-        )
-        with self._lock:
-            self._logins[name] = thread
-        thread.start()
-        return self._view(config)
 
     def wait_for_login(self, name: str, timeout: float | None = None) -> None:
         """Wait for a running sign-in to end.
@@ -1133,23 +1191,40 @@ class LocalMcpManager:
         Returns:
             The view.
         """
-        config = self._get(name)
-        self._stop_login(name)
-        if config.type == "http":
-            self.secrets.delete(self._token_account(config))
-        self._set_state(name, _State(STATUS_NEEDS_AUTH if config.type == "http" else None))
-        return self._view(config)
+        with self._name_lock(name):
+            config = self._get(name)
+            self._stop_login(name)
+            if config.type == "http":
+                self.secrets.delete(self._token_account(config))
+            self._set_state(name, _State(STATUS_NEEDS_AUTH if config.type == "http" else None))
+            return self._view(config)
 
     def _stop_login(self, name: str) -> None:
-        """Stop a running sign-in's listener.
+        """Stop a running sign-in's listener, and mark any sign-in in flight as cancelled.
 
         Args:
             name: The server name.
         """
         with self._lock:
+            self._generations[name] = self._generations.get(name, 0) + 1
             listener = self._listeners.pop(name, None)
         if listener is not None:
             listener.finish({"error": "cancelled"})
+
+    def _login_current(self, config: ServerConfig, generation: int) -> bool:
+        """Tell whether a sign-in may still store its tokens; call it under the server's lock.
+
+        Args:
+            config: The config the sign-in started with.
+            generation: The sign-in's generation.
+
+        Returns:
+            Whether no logout, removal, new connect or config change came since the sign-in began.
+        """
+        with self._lock:
+            if self._generations.get(config.name, 0) != generation:
+                return False
+        return self._servers().get(config.name) == config
 
     def close(self) -> None:
         """Stop every running sign-in."""
@@ -1232,10 +1307,18 @@ class LocalMcpManager:
             )
             prm = None
             if raw_prm is not None:
-                with contextlib.suppress(ValidationError):
+                try:
                     prm = ProtectedResourceMetadata.model_validate(raw_prm)
+                except ValidationError as error:
+                    raise McpOAuthError("mcp_connection.discovery_failed", 502) from error
+                # RFC 9728 section 3.3: metadata for another resource must not be used.
+                if not check_resource_allowed(
+                    requested_resource=resource_url_from_server_url(url), configured_resource=str(prm.resource)
+                ):
+                    raise McpOAuthError("mcp_connection.discovery_failed", 502)
             configured_issuer = config.oauth.authorization_server_issuer if config.oauth else None
-            issuer = configured_issuer or (raw_prm or {}).get("authorization_servers", [None])[0]
+            # The raw value keeps the issuer as written; the URL model may add a slash.
+            issuer = configured_issuer or (str(raw_prm["authorization_servers"][0]) if raw_prm else None)
             raw_metadata = self._first_json(
                 client, build_oauth_authorization_server_metadata_discovery_urls(issuer, url)
             )
@@ -1310,8 +1393,10 @@ class LocalMcpManager:
             plan = _Plan(plan.issuer, plan.metadata, plan.resource, None, False, plan.iss_supported)
         oauth = config.oauth or OAuthSettings()
         methods = plan.metadata.token_endpoint_auth_methods_supported or []
+        # The CIMD document names only the default redirect, so a custom callback URL uses DCR.
         cimd = (
             not oauth.client_id
+            and not oauth.callback_url
             and plan.metadata.client_id_metadata_document_supported is True
             and "none" in methods
             and bool(self.site_url)
@@ -1368,7 +1453,7 @@ class LocalMcpManager:
         """
         oauth = config.oauth or OAuthSettings()
         if oauth.client_id:
-            return _Client(oauth.client_id, self.secrets.load(self._client_account(config.name)))
+            return _Client(oauth.client_id, self.secrets.load(self._client_account(config)))
         if cimd:
             if plan.iss_supported:
                 return _Client(f"{self.site_url}/oauth/client.json")
@@ -1395,12 +1480,13 @@ class LocalMcpManager:
         secret = data.get("client_secret")
         return _Client(data["client_id"], secret if isinstance(secret, str) else None)
 
-    def _login(self, config: ServerConfig, attempt: _Attempt) -> None:
+    def _login(self, config: ServerConfig, attempt: _Attempt, generation: int) -> None:
         """Open the browser, wait for the redirect, exchange the code and probe.
 
         Args:
             config: The server.
             attempt: The first attempt.
+            generation: The sign-in's generation; a logout or a new connect changes it.
         """
         retried = False
         try:
@@ -1420,8 +1506,11 @@ class LocalMcpManager:
                 if "error" in result:
                     if attempt.plan.scope_discovered and not retried:
                         retried = True
-                        attempt = self._start_attempt(config, attempt.plan, scope_override=True)
-                        self._set_state(config.name, _State(STATUS_NEEDS_AUTH, None, None, attempt.url))
+                        with self._name_lock(config.name):
+                            if not self._login_current(config, generation):
+                                return
+                            attempt = self._start_attempt(config, attempt.plan, scope_override=True)
+                            self._set_state(config.name, _State(STATUS_NEEDS_AUTH, None, None, attempt.url))
                         continue
                     raise McpOAuthError("mcp_connection.declined", 400)
                 break
@@ -1430,15 +1519,30 @@ class LocalMcpManager:
                 raise McpOAuthError("mcp_connection.issuer_missing", 400)
             if iss and not issuers_match(iss, attempt.plan.issuer):
                 raise McpOAuthError("mcp_connection.issuer_mismatch", 400)
-            token = self._exchange(config, attempt, result["code"])
+            # The lock holds a logout, removal or edit until the tokens are stored, and the
+            # check stops a sign-in that one of them already cancelled.
+            with self._name_lock(config.name):
+                if not self._login_current(config, generation):
+                    return
+                token = self._exchange(config, attempt, result["code"])
+                self._set_state(config.name, self._probe(config, token))
         except McpOAuthError as error:
-            self._set_state(config.name, _State(STATUS_FAILED, error.code))
-            return
+            self._set_failed(config, generation, error.code)
         except Exception as error:
             logger.info("The local MCP sign-in for %s failed: %s", config.name, type(error).__name__)
-            self._set_state(config.name, _State(STATUS_FAILED, "mcp_connection.exchange_failed"))
-            return
-        self._set_state(config.name, self._probe(config, token))
+            self._set_failed(config, generation, "mcp_connection.exchange_failed")
+
+    def _set_failed(self, config: ServerConfig, generation: int, code: str) -> None:
+        """Record a failed sign-in, unless a newer action replaced it.
+
+        Args:
+            config: The config the sign-in started with.
+            generation: The sign-in's generation.
+            code: The error code.
+        """
+        with self._name_lock(config.name):
+            if self._login_current(config, generation):
+                self._set_state(config.name, _State(STATUS_FAILED, code))
 
     def _client_auth(self, plan: _Plan, client: _Client, form: dict[str, str]) -> dict[str, str]:
         """Add client authentication to a token request.
@@ -1547,11 +1651,13 @@ class LocalMcpManager:
         }
         self.secrets.save(self._token_account(config), json.dumps(record))
 
-    def access_token(self, name: str) -> str | None:
+    def access_token(self, name: str, url: str | None = None) -> str | None:
         """Return a current access token, refreshed when it ends within 60 seconds.
 
         Args:
             name: The server name.
+            url: The URL the caller sends to; when the server now has another
+                URL, there is no token for the caller.
 
         Returns:
             The token, or ``None`` when the server has no sign-in.
@@ -1561,7 +1667,7 @@ class LocalMcpManager:
                 or the refresh is refused; the stored tokens are then deleted.
         """
         config = self._get(name)
-        if config.type != "http":
+        if config.type != "http" or (url is not None and config.url != url):
             return None
         # One refresh at a time: a provider that rotates refresh tokens refuses the second use of the old one.
         with self._refresh_lock:
@@ -1621,7 +1727,7 @@ class LocalMcpManager:
         """
         secret = record.get("client_secret")
         if config.oauth and config.oauth.client_id:
-            secret = self.secrets.load(self._client_account(config.name))
+            secret = self.secrets.load(self._client_account(config))
         client = _Client(str(record["client_id"]), secret)
         metadata = OAuthMetadata.model_construct(
             token_endpoint_auth_methods_supported=record.get("token_endpoint_auth_methods") or []
@@ -1643,19 +1749,20 @@ class LocalMcpManager:
 
     # Runs
 
-    def _required_token(self, name: str) -> str:
-        """Return the current OAuth token, or ask for a new sign-in.
+    def _required_token(self, name: str, url: str) -> str:
+        """Return the current OAuth token for the broker's URL, or ask for a new sign-in.
 
         Args:
             name: The server name.
+            url: The URL the broker is pinned to.
 
         Returns:
             The token.
 
         Raises:
-            McpOAuthError: When there is no sign-in.
+            McpOAuthError: When there is no sign-in for that URL.
         """
-        token = self.access_token(name)
+        token = self.access_token(name, url)
         if token is None:
             raise McpOAuthError("mcp_connection.reauth_required", 401, name=name)
         return token
@@ -1712,7 +1819,7 @@ class LocalMcpManager:
             headers["Authorization"] = f"Bearer {value}"
         # A server with no sign-in may not need one; a signed-in server gets a fresh token on each request.
         signed_in = not config.bearer_token_env_var and self.secrets.load(self._token_account(config)) is not None
-        token_source = partial(self._required_token, name) if signed_in else None
+        token_source = partial(self._required_token, name, config.url or "") if signed_in else None
         return LocalHttpBroker(
             config,
             check_admission=check_admission,
