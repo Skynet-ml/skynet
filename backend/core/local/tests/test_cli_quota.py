@@ -382,14 +382,58 @@ def test_concurrent_reads_share_one_read(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(cli_quota, "read_codex_quota", lambda _s: slow("codex"))
     monkeypatch.setattr(cli_quota, "read_antigravity_quota", lambda _s: slow("antigravity"))
     results: list[dict[str, Any]] = []
-    first = threading.Thread(target=lambda: results.append(cli_quota.read_cli_quotas(Settings())))
+    first = threading.Thread(target=lambda: results.append(cli_quota.read_cli_quotas(Settings(), wait_seconds=5)))
     first.start()
     started.wait(timeout=5)
-    results.append(cli_quota.read_cli_quotas(Settings()))
+    results.append(cli_quota.read_cli_quotas(Settings(), wait_seconds=5))
     first.join(timeout=5)
     assert len(results) == 2
     assert results[0] == results[1]
     assert sorted(calls) == ["antigravity", "claude", "codex"]
+
+
+def test_slow_read_answers_loading_at_once_then_the_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read that runs past the wait gives ``loading`` at once, and a later request its answer."""
+    release = threading.Event()
+    calls: list[str] = []
+
+    def held() -> dict[str, Any]:
+        """Count the read, and hold it until the test releases it."""
+        calls.append("claude")
+        release.wait(timeout=5)
+        return {"status": "ok", "windows": []}
+
+    monkeypatch.setattr(cli_quota, "read_claude_quota", lambda _s: held())
+    monkeypatch.setattr(cli_quota, "read_codex_quota", lambda _s: {"status": "reconnect", "windows": []})
+    monkeypatch.setattr(cli_quota, "read_antigravity_quota", lambda _s: {"status": "reconnect", "windows": []})
+    started = time.monotonic()
+    first = cli_quota.read_cli_quotas(Settings(), wait_seconds=0.05)
+    second = cli_quota.read_cli_quotas(Settings(), wait_seconds=0.05)
+    assert time.monotonic() - started < 1
+    assert first["claude"]["status"] == "loading"
+    assert first["claude"]["refreshing"] is True
+    assert second["claude"]["status"] == "loading"
+    assert first["codex"] == {"status": "reconnect", "windows": []}
+    release.set()
+    cli_quota._reads["claude"].result(timeout=5)
+    assert cli_quota.read_cli_quotas(Settings(), wait_seconds=0.05)["claude"] == {"status": "ok", "windows": []}
+    assert calls == ["claude"]
+
+
+def test_expired_quota_shows_while_the_new_read_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An expired cached quota answers at once, marked ``refreshing``, while its new read runs."""
+    release = threading.Event()
+    old = {"status": "ok", "windows": [], "account": {"email": None}}
+    with cli_quota._cache_lock:
+        cli_quota._cache["claude"] = (time.monotonic() - cli_quota._CACHE_SECONDS - 1, old)
+    monkeypatch.setattr(cli_quota, "read_claude_quota", lambda _s: (release.wait(timeout=5), old)[1])
+    monkeypatch.setattr(cli_quota, "read_codex_quota", lambda _s: {"status": "reconnect", "windows": []})
+    monkeypatch.setattr(cli_quota, "read_antigravity_quota", lambda _s: {"status": "reconnect", "windows": []})
+    try:
+        assert cli_quota.read_cli_quotas(Settings(), wait_seconds=0.05)["claude"] == {**old, "refreshing": True}
+    finally:
+        release.set()
+        cli_quota._reads["claude"].result(timeout=5)
 
 
 def test_clis_are_read_in_parallel(monkeypatch: pytest.MonkeyPatch) -> None:

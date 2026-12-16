@@ -392,6 +392,9 @@ function CliQuota({
   return (
     <div className="flex flex-col gap-4">
       {access}
+      {quota.status === "loading" && (
+        <p className="agent-shimmer-text text-sm text-muted-foreground">{msg("localUsage.loading")}</p>
+      )}
       {quota.status === "unavailable" && <InlineErrorRow message={msg("localUsage.unavailable", { cli: name })} />}
       {quota.status === "unknown" && (
         <p className="text-sm text-muted-foreground">{msg("localUsage.unknown", { cli: name })}</p>
@@ -492,7 +495,7 @@ export function LocalCliUsageView({
     cli,
     entry?.quota.status === "ok",
     // An answer Skynet cannot read does not say whether the CLI is signed in.
-    entry !== undefined && entry.quota.status !== "unavailable" && entry.quota.status !== "unknown",
+    entry !== undefined && !["unavailable", "unknown", "loading"].includes(entry.quota.status),
     connect,
     onSignOut,
   );

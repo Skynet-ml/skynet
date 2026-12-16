@@ -10,14 +10,38 @@ import type {
   CliUsageReport,
   CliResetOutcome,
 } from "../lib/cli-usage";
+import { mergeLoadingQuotas } from "../lib/cli-usage";
 
 // The backend caches the Claude read for 180 s and each other CLI read for 30 s,
 // so a faster poll only reads the cache.
 const CLI_USAGE_POLL_MS = 30_000;
 
-// The last report, kept across mounts, so a panel that opens again shows it
-// at once while the next read runs.
+// While a CLI read runs in the backend, read again this soon: the answer then comes from its cache.
+const CLI_USAGE_REFRESH_MS = 1_000;
+const STORED_REPORT_KEY = "skynet.localCliUsage";
+
+// The last report, kept across mounts and app starts, so a panel that opens
+// shows it at once while the next read runs.
 let lastReport: CliUsageReport | null = null;
+
+function readStoredReport(): CliUsageReport | null {
+  try {
+    const stored = window.localStorage.getItem(STORED_REPORT_KEY);
+    return stored ? (JSON.parse(stored) as CliUsageReport) : null;
+  } catch {
+    return null;
+  }
+}
+
+function remember(report: CliUsageReport | null): void {
+  lastReport = report;
+  try {
+    if (report) window.localStorage.setItem(STORED_REPORT_KEY, JSON.stringify(report));
+    else window.localStorage.removeItem(STORED_REPORT_KEY);
+  } catch {
+    // A full or blocked storage only loses the fast first paint.
+  }
+}
 
 async function fetchCliUsage(): Promise<CliUsageReport> {
   const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage`, {
@@ -69,7 +93,8 @@ export async function postCliLogout(cli: CliProvider): Promise<CliLogoutStatus> 
  * Mac app window behind another window stays "visible", so focus matters there. Hosted builds never call the
  * route: it exists only in local mode and answers 404 elsewhere. `reload`
  * reads it again at once, for example after a limit reset. `patch` changes
- * the shown report at once, before the next read.
+ * the shown report at once, before the next read. The backend answers at once
+ * while a CLI read runs, so the hook reads again each second until it ends.
  */
 export function useLocalCliUsage(): {
   report: CliUsageReport | null;
@@ -90,8 +115,8 @@ export function useLocalCliUsage(): {
     fetchCliUsage()
       .then((next) => {
         if (id !== request.current) return;
-        lastReport = next;
-        setReport(next);
+        remember(mergeLoadingQuotas(next, lastReport));
+        setReport(lastReport);
         setFailed(false);
       })
       .catch(() => {
@@ -101,6 +126,22 @@ export function useLocalCliUsage(): {
         if (id === request.current) setLoading(false);
       });
   }, [enabled]);
+
+  // The stored report is read after hydration, before paint, so the server render still matches.
+  React.useLayoutEffect(() => {
+    if (!enabled || lastReport) return;
+    lastReport = readStoredReport();
+    if (!lastReport) return;
+    setReport(lastReport);
+    setLoading(false);
+  }, [enabled]);
+
+  const refreshing = report?.clis.some((entry) => entry.quota.refreshing) ?? false;
+  React.useEffect(() => {
+    if (!refreshing) return;
+    const timer = window.setTimeout(load, CLI_USAGE_REFRESH_MS);
+    return () => window.clearTimeout(timer);
+  }, [report, refreshing, load]);
 
   React.useEffect(() => {
     if (!enabled) return;
@@ -126,7 +167,7 @@ export function useLocalCliUsage(): {
   const patch = React.useCallback(
     (change: (current: CliUsageReport | null) => CliUsageReport | null) => {
       request.current += 1;
-      lastReport = change(lastReport);
+      remember(change(lastReport));
       setReport(lastReport);
     },
     [],

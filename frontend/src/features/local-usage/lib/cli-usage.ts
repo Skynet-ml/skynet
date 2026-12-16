@@ -123,9 +123,12 @@ export const RESET_RESULT_KEYS: Record<CliResetOutcome, MessageKey> = {
 /**
  * `reconnect`: the CLI sign-in expired or is missing. `unavailable`: the CLI
  * did not answer. `unknown`: the CLI answered in a format Skynet cannot read.
+ * `loading`: the first read still runs. `refreshing`: a new read runs, so a
+ * read again soon gets its answer.
  */
 interface CliQuota {
-  status: "ok" | "reconnect" | "unavailable" | "unknown";
+  status: "ok" | "reconnect" | "unavailable" | "unknown" | "loading";
+  refreshing?: boolean;
   windows: CliQuotaWindow[];
   account?: CliAccount | null;
   models?: CliModelLimit[];
@@ -144,6 +147,21 @@ export interface CliUsageReport {
   generated_at: string;
   windows: CliUsageWindow[];
   clis: CliUsageEntry[];
+}
+
+/** Keep the shown quota of a CLI whose first backend read still runs, marked as refreshing. */
+export function mergeLoadingQuotas(next: CliUsageReport, previous: CliUsageReport | null): CliUsageReport {
+  if (!previous) return next;
+  return {
+    ...next,
+    clis: next.clis.map((entry) => {
+      if (entry.quota.status !== "loading") return entry;
+      const before = previous.clis.find((item) => item.cli === entry.cli);
+      return before && before.quota.status !== "loading"
+        ? { ...entry, quota: { ...before.quota, refreshing: true } }
+        : entry;
+    }),
+  };
 }
 
 /** Format a count in the active locale. */

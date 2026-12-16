@@ -32,7 +32,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, wait
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -98,6 +98,11 @@ _cache_generation = 0
 # Held while a CLI's read runs, so a second request waits for that read and
 # takes its cached answer instead of starting another CLI process.
 _read_locks: dict[str, threading.Lock] = {cli: threading.Lock() for cli in CLI_IDS}
+# How long a usage request waits for the reads. A cached quota answers in
+# well under this; a helper VM read takes seconds and goes on in the background.
+_WAIT_SECONDS = 0.2
+# The running or last background read of each CLI, so a poll during a read does not queue another.
+_reads: dict[str, Future[dict[str, Any]]] = {}
 
 
 def _quota(
@@ -525,6 +530,7 @@ def use_codex_reset(settings: Settings) -> str:
         _cache_generation += 1
         _cache.pop("codex", None)
         _last_good.pop("codex", None)
+        _reads.pop("codex", None)
     result = answers.get(2, {}).get("result")
     outcome = result.get("outcome") if isinstance(result, dict) else None
     return outcome if outcome in _CODEX_RESET_OUTCOMES else "error"
@@ -735,27 +741,73 @@ def _reset_passed(quota: dict[str, Any]) -> bool:
     return False
 
 
-def read_cli_quotas(settings: Settings) -> dict[str, dict[str, Any]]:
-    """Read every CLI's quota, cached for a short time.
+def _start_read(cli: str, reader: Callable[[], dict[str, Any]]) -> Future[dict[str, Any]]:
+    """Start one CLI's cached read in a background thread.
+
+    The thread is a daemon, so a long Claude read never holds the backend's
+    exit.
+
+    Args:
+        cli: The CLI id.
+        reader: Reads that CLI's quota.
+
+    Returns:
+        The future of :func:`_cached_quota`.
+    """
+    future: Future[dict[str, Any]] = Future()
+    future.set_running_or_notify_cancel()
+
+    def run() -> None:
+        """Run the read and settle the future."""
+        try:
+            future.set_result(_cached_quota(cli, reader))
+        except BaseException as error:
+            future.set_exception(error)
+
+    threading.Thread(target=run, name=f"cli-quota-{cli}", daemon=True).start()
+    return future
+
+
+def read_cli_quotas(settings: Settings, *, wait_seconds: float = _WAIT_SECONDS) -> dict[str, dict[str, Any]]:
+    """Read every CLI's quota, cached for a short time, without waiting for a helper VM.
 
     A failed read is cached too, so a page refresh never starts a burst of
-    helper VMs. The CLIs are read in parallel, so the
-    slowest read, not the sum of all reads, sets the response time.
+    helper VMs. Each CLI read runs in the background, at most one per CLI. A
+    read that does not end within ``wait_seconds`` gives the last served
+    quota, or ``loading`` when there is none, with ``refreshing: true``; the
+    next request gets the new answer. A helper VM read takes 2 to 10 s, so
+    the usage tab must not wait for it.
 
     Args:
         settings: Application settings.
+        wait_seconds: How long to wait for the reads before an answer.
 
     Returns:
-        ``{cli: {status, windows}}`` for each CLI in :data:`CLI_IDS`.
+        ``{cli: {status, windows, ...}}`` for each CLI in :data:`CLI_IDS`.
     """
     readers: dict[str, Callable[[], dict[str, Any]]] = {
         "claude": lambda: read_claude_quota(settings),
         "codex": lambda: read_codex_quota(settings),
         "antigravity": lambda: read_antigravity_quota(settings),
     }
-    with ThreadPoolExecutor(max_workers=len(CLI_IDS), thread_name_prefix="cli-quota") as pool:
-        futures = {cli: pool.submit(_cached_quota, cli, readers[cli]) for cli in CLI_IDS}
-        return {cli: future.result() for cli, future in futures.items()}
+    futures: dict[str, Future[dict[str, Any]]] = {}
+    with _cache_lock:
+        for cli in CLI_IDS:
+            future = _reads.get(cli)
+            if future is None or future.done():
+                future = _start_read(cli, readers[cli])
+                _reads[cli] = future
+            futures[cli] = future
+    wait(futures.values(), timeout=wait_seconds)
+    quotas: dict[str, dict[str, Any]] = {}
+    for cli, future in futures.items():
+        if future.done():
+            quotas[cli] = future.result()
+            continue
+        with _cache_lock:
+            cached = _cache.get(cli)
+        quotas[cli] = {**(cached[1] if cached is not None else _quota("loading")), "refreshing": True}
+    return quotas
 
 
 def quota_age(cli: str, quota: dict[str, Any]) -> float | None:
@@ -785,6 +837,7 @@ def clear_quota_cache() -> None:
         _cache_generation += 1
         _cache.clear()
         _last_good.clear()
+        _reads.clear()
 
 
 # cli_login_folders cannot import this module (it is imported here), so it calls this hook instead.
