@@ -65,7 +65,7 @@ _MAX_NAME = 64
 _AUTH_REASONS = frozenset({"reauthentication_required", "missing_link", "oauth_upgrade_required"})
 # Each turn lists every server before the model starts, so a slow server must not hold the turn long.
 _LIST_SECONDS = 8.0
-# The whole listing, queue time included; a server that misses it is skipped for the turn.
+# The connection read plus every server listing, queue time included; a late part is skipped for the turn.
 _LIST_TOTAL_SECONDS = _LIST_SECONDS + 2.0
 # Connector work runs on its own small pool, as the hosted MCP proxy does, so a slow
 # server cannot starve the shared default thread pool. Each account holds at most
@@ -448,11 +448,12 @@ def _connection_tools(
     if connection.status == STATUS_NEEDS_AUTH:
         return ConnectorToolset([_authenticate_tool(connection)])
     try:
-        lister = _broker(engine, username, connection, _LIST_SECONDS)
-        broker = _broker(engine, username, connection, DEFAULT_TIMEOUT_SECONDS)
-        if lister is None or broker is None:
+        broker = _broker(engine, username, connection, _LIST_SECONDS)
+        if broker is None:
             return ConnectorToolset()
-        listing = json.loads(lister.dispatch({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).body)
+        # The broker keeps this listing's roster, so its first call does not list the server again.
+        listing = json.loads(broker.dispatch({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).body)
+        broker.deadline_seconds = DEFAULT_TIMEOUT_SECONDS
     except McpToolRefusalError as error:
         if error.reason in _AUTH_REASONS:
             return ConnectorToolset([_authenticate_tool(connection)])
@@ -502,9 +503,12 @@ async def account_connector_tools(engine: Any, username: str) -> ConnectorToolse
         authenticate tool for each that needs a new sign-in, with the approval modes.
     """
     # A connector failure never breaks the chat turn: Claude Code and Codex skip a failing server too.
+    loop = asyncio.get_running_loop()
+    # The connection read and the server listing share one deadline.
+    ends = loop.time() + _LIST_TOTAL_SECONDS
     try:
         # Off the connector pool, so this read never waits behind slow servers.
-        listed = await asyncio.to_thread(_connections, engine, username)
+        listed = await asyncio.wait_for(asyncio.to_thread(_connections, engine, username), _LIST_TOTAL_SECONDS)
     except Exception:
         logger.warning("The chat cannot read the account's connectors", exc_info=True)
         return ConnectorToolset()
@@ -520,7 +524,7 @@ async def account_connector_tools(engine: Any, username: str) -> ConnectorToolse
         asyncio.ensure_future(_in_pool(username, _connection_tools, engine, username, connection, approvals))
         for connection in connections
     ]
-    _, late = await asyncio.wait(listings, timeout=_LIST_TOTAL_SECONDS)
+    _, late = await asyncio.wait(listings, timeout=max(0.0, ends - loop.time()))
     for listing in late:
         listing.cancel()
     tools: list[dspy.Tool] = []

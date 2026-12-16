@@ -52,6 +52,7 @@ class _FakeBroker:
         self.url = url
         self.token_source = token_source
         self.deadline_seconds = _kwargs.get("deadline_seconds")
+        self.list_deadlines: list[float | None] = []
         self.calls: list[dict[str, Any]] = []
         _FakeBroker.made.append(self)
 
@@ -66,14 +67,22 @@ class _FakeBroker:
         """
         if body["method"] == "tools/list":
             type(self).on_listing(self.url)
-            _FakeBroker.listings += 1
+            self._list()
             result: dict[str, Any] = {"tools": _LISTING}
         else:
+            # The real broker lists its roster before its first call.
+            if not self.list_deadlines:
+                self._list()
             self.calls.append(body["params"])
             result = type(self).call(body["params"])
         return ModelHTTPResult(
             200, "application/json", json.dumps({"jsonrpc": "2.0", "id": 1, "result": result}).encode()
         )
+
+    def _list(self) -> None:
+        """Count one ``tools/list`` sent to the server and its deadline."""
+        _FakeBroker.listings += 1
+        self.list_deadlines.append(self.deadline_seconds)
 
 
 def _calls(brokers: list[_FakeBroker]) -> list[dict[str, Any]]:
@@ -503,8 +512,49 @@ def test_each_turn_lists_again_with_a_short_deadline(
 
     assert _FakeBroker.listings == 1
     assert later.tools == []
-    assert hosted[0].deadline_seconds is not None
-    assert hosted[0].deadline_seconds <= 10
+    deadline = hosted[0].list_deadlines[0]
+    assert deadline is not None
+    assert deadline <= 10
+
+
+def test_a_turn_lists_each_server_once(hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch) -> None:
+    """The call reuses the turn's listing, so the server is not listed a second time before the first call."""
+    toolset = _toolset([_view("linear", approvals={"list_issues": "auto"})], monkeypatch)
+
+    assert asyncio.run(toolset.tools[0].func()) == "ran list_issues"
+    assert _FakeBroker.listings == 1
+
+
+async def test_a_slow_connection_list_on_the_mac_gives_no_tools_at_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Mac's read of the hosted connection list has the same deadline as the server listing."""
+    release = threading.Event()
+
+    def slow(engine: Any, username: str) -> list[dict[str, Any]]:
+        """Answer the connection list late.
+
+        Args:
+            engine: Ignored.
+            username: Ignored.
+
+        Returns:
+            One connection, after the wait.
+        """
+        release.wait(5)
+        return [{"id": "c1", "name": "linear", "status": "connected", "enabled": True}]
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(module.hosted_link, "mcp_connections", slow)
+    monkeypatch.setattr(module, "_LIST_TOTAL_SECONDS", 0.3)
+    started = time.monotonic()
+    try:
+        toolset = await module.account_connector_tools(None, "bob")
+    finally:
+        release.set()
+
+    assert time.monotonic() - started < 2
+    assert toolset.tools == []
 
 
 def test_the_approval_gate_reads_no_database(hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch) -> None:
