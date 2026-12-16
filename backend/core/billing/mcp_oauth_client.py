@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -68,7 +69,8 @@ _STATUS_LEGACY_REAUTH = "reauth_required"
 REGISTRATION_PREREGISTERED = "preregistered"
 REGISTRATION_CIMD = "cimd"
 REGISTRATION_DCR = "dcr"
-# A dataset connection (SKY-1240) has no OAuth client.
+# No OAuth client: a dataset connection (SKY-1240), or a server that answered
+# ``initialize`` with no 401, so Skynet sends no bearer.
 REGISTRATION_NONE = "none"
 
 KIND_REMOTE = "remote"
@@ -361,18 +363,75 @@ def _first_metadata(urls: list[str], model: type[Any], *, label: str) -> tuple[A
     return None
 
 
-def _discover(server_url: str) -> tuple[OAuthMetadata, str, str | None, bool]:
+def _initialize_version(probe: httpx.Response) -> str | None:
+    """Read the protocol version from a JSON-RPC ``initialize`` result, sent as JSON or as server-sent events.
+
+    Args:
+        probe: The answer to the ``initialize`` probe.
+
+    Returns:
+        The protocol version, or ``None`` when the answer is not an ``initialize`` result.
+    """
+    content_type = probe.headers.get("content-type", "").split(";")[0].strip().lower()
+    if content_type == "application/json":
+        payloads = [probe.text]
+    elif content_type == "text/event-stream":
+        events = probe.text.replace("\r\n", "\n").replace("\r", "\n").split("\n\n")
+        payloads = [
+            "\n".join(line[5:].removeprefix(" ") for line in event.split("\n") if line.startswith("data:"))
+            for event in events
+        ]
+    else:
+        return None
+    for payload in payloads:
+        try:
+            message = json.loads(payload)
+        except ValueError:
+            continue
+        if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or message.get("id") != 1:
+            continue
+        result = message.get("result")
+        if isinstance(result, dict) and isinstance(result.get("protocolVersion"), str):
+            return result["protocolVersion"]
+    return None
+
+
+def _end_probe_session(server_url: str, session_id: str, version: str) -> None:
+    """Ask the server to end the session that the probe opened, as the broker does on close.
+
+    Args:
+        server_url: The MCP endpoint.
+        session_id: The server's ``mcp-session-id``.
+        version: The protocol version for the request header.
+    """
+    # Ending the session is a courtesy: its failure must not fail the connection.
+    with contextlib.suppress(McpOAuthError):
+        _fetch(
+            "DELETE",
+            server_url,
+            code="mcp_connection.discovery_failed",
+            label="MCP server",
+            headers={"mcp-session-id": session_id, "mcp-protocol-version": version},
+        )
+
+
+def _discover(server_url: str, *, require_auth: bool) -> tuple[OAuthMetadata, str, str | None, bool] | None:
     """Find the authorization server, the resource and the scope of an MCP server.
 
     Args:
         server_url: The MCP endpoint.
+        require_auth: Find the authorization server also when the server
+            serves ``initialize`` with no auth.
 
     Returns:
         The server metadata, the RFC 8707 resource, the scope to ask for, and
-        whether the server sends the RFC 9207 ``iss`` callback parameter.
+        whether the server sends the RFC 9207 ``iss`` callback parameter; or
+        ``None`` when the server serves ``initialize`` with no auth and
+        ``require_auth`` is false.
 
     Raises:
-        McpOAuthError: When discovery fails or the server cannot do PKCE S256.
+        McpOAuthError: When discovery fails, the server cannot do PKCE S256,
+            or a probe success is not an ``initialize`` result.
     """
     probe = _fetch(
         "POST",
@@ -391,7 +450,18 @@ def _discover(server_url: str) -> tuple[OAuthMetadata, str, str | None, bool]:
             },
         },
     )
-    if probe.status_code != 401:
+    if probe.is_success:
+        version = _initialize_version(probe)
+        session_id = probe.headers.get("mcp-session-id")
+        if session_id:
+            _end_probe_session(server_url, session_id, version or LATEST_PROTOCOL_VERSION)
+        # Codex and Claude Code connect a server that serves the call, and start
+        # OAuth only on a 401; Skynet connectors work the same way.
+        if not require_auth:
+            if version is None:
+                raise McpOAuthError("mcp_connection.oauth_unsupported", 502)
+            return None
+    elif probe.status_code != 401:
         raise McpOAuthError("mcp_connection.oauth_unsupported", 502)
     found_prm = _first_metadata(
         build_protected_resource_metadata_discovery_urls(
@@ -761,8 +831,12 @@ def start_connection(
     preset: str | None = None,
     title: str | None = None,
     client: str = CLIENT_WEB,
-) -> str:
+) -> str | None:
     """Discover the server, pick Skynet's OAuth client and return the URL where the user signs in.
+
+    A server that serves ``initialize`` with no 401 needs no sign-in: the
+    connection is ``connected`` at once and calls go out with no bearer. A
+    connection that holds OAuth tokens or needs auth always signs in.
 
     Args:
         username: Owner of the connection.
@@ -774,7 +848,7 @@ def start_connection(
         client: ``web`` or ``mac``: the app the callback sends the browser back to.
 
     Returns:
-        The authorization URL for the browser.
+        The authorization URL for the browser, or ``None`` when the server needs no sign-in.
 
     Raises:
         McpOAuthError: When the name, URL, client or preset is invalid, the URL
@@ -811,7 +885,14 @@ def start_connection(
     except ValueError as error:
         raise McpOAuthError("mcp_connection.blocked_address", 422) from error
     vault_cipher()
-    metadata, resource, scope, iss_supported = _discover(server_url)
+    with Session(_db()) as session:
+        existing = _row(session, username, name)
+        require_auth = existing is not None and _holds_auth(existing)
+    discovered = _discover(server_url, require_auth=require_auth)
+    if discovered is None:
+        _connect_without_auth(username, name, server_url, preset, title)
+        return None
+    metadata, resource, scope, iss_supported = discovered
     _require_https(str(metadata.authorization_endpoint))
     client_info, registration = _pick_client(metadata, redirect_uri, scope, preset)
     pkce = PKCEParameters.generate()
@@ -863,6 +944,86 @@ def start_connection(
     }
     endpoint = str(metadata.authorization_endpoint)
     return f"{endpoint}{'&' if urlsplit(endpoint).query else '?'}{urlencode(params)}"
+
+
+def _holds_auth(row: McpServerConnectionModel) -> bool:
+    """Tell whether a connection must keep OAuth, so a probe that passes cannot make it a no-auth one.
+
+    A server refused the call (``needs_auth``), or the row holds OAuth tokens.
+    Codex and Claude Code also start OAuth after any 401.
+
+    Args:
+        row: The connection row.
+
+    Returns:
+        ``True`` when the next start must sign in.
+    """
+    oauth_tokens = row.credentials_encrypted is not None and row.client_registration != REGISTRATION_NONE
+    return _status(row) == STATUS_NEEDS_AUTH or oauth_tokens
+
+
+def _connect_without_auth(username: str, name: str, server_url: str, preset: str | None, title: str) -> None:
+    """Store a connected row for a server that needs no sign-in.
+
+    The empty access token keeps every caller on the one token path: the
+    broker sends no bearer for it, and a later 401 for it sets ``needs_auth``.
+
+    Args:
+        username: Owner of the connection.
+        name: Connector name.
+        server_url: Remote MCP endpoint.
+        preset: Preset the user picked, or ``None``.
+        title: Name the management UI shows.
+
+    Raises:
+        McpOAuthError: ``discovery_failed`` when a parallel request stored
+            OAuth state on the row after the probe; ``name_reserved`` (409)
+            when a dataset connection of another preset took the name;
+            ``provider_taken`` (409) when another connection took the
+            preset's provider.
+    """
+    credentials = {
+        "server_url": server_url,
+        "client_registration": REGISTRATION_NONE,
+        "preset": preset,
+        "title": title,
+        "access_token": "",
+        "refresh_token": None,
+    }
+    now = datetime.now(UTC)
+    with Session(_db()) as session:
+        # The same write steps as finish_connection: the checks in
+        # start_connection ran before the probe, so run them again under the lock.
+        lock_user_connections(session, username)
+        row = _row(session, username, name)
+        upgrade = row is not None and row.kind == KIND_DATASET and row.preset == preset
+        if row is not None and row.kind == KIND_DATASET and not upgrade:
+            raise McpOAuthError("mcp_connection.name_reserved", 409, name=name)
+        _check_provider_free(session, username, name, preset)
+        if row is None:
+            row = McpServerConnectionModel(username=username, name=name, server_url=server_url, status=STATUS_PENDING)
+            session.add(row)
+        elif _holds_auth(row):
+            raise McpOAuthError("mcp_connection.discovery_failed", 502)
+        # Approvals belong to the server the user granted them for, as in a
+        # sign-in. A dataset row of the same preset keeps its dataset tools.
+        if row.server_url != server_url and not upgrade:
+            row.tool_approvals = {}
+        row.kind = KIND_REMOTE
+        row.server_url = server_url
+        row.credentials_encrypted = _encrypt(credentials)
+        row.expires_at = None
+        row.status = STATUS_CONNECTED
+        row.last_error = None
+        row.client_registration = REGISTRATION_NONE
+        row.preset = preset
+        row.title = title
+        row.pending_state_hash = None
+        row.pending_encrypted = None
+        row.pending_expires_at = None
+        row.created_at = now
+        row.updated_at = now
+        session.commit()
 
 
 def callback_client(state: str) -> str:

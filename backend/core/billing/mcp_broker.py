@@ -56,8 +56,8 @@ class McpEndpointAuthError(ValueError):
         Args:
             insufficient_scope: True for a 403 that does not name
                 ``invalid_token``, or for any ``insufficient_scope`` challenge,
-                so the user must grant more scopes; False when the token is no
-                longer valid.
+                to a request with a bearer, so the user must grant more scopes;
+                False when the token is no longer valid or none was sent.
         """
         super().__init__("The MCP endpoint refused the stored credential.")
         self.insufficient_scope = insufficient_scope
@@ -298,6 +298,9 @@ class McpToolsBroker:
         if self.token_source is None:
             return self.headers, self._redactions
         token = self.token_source()
+        # An empty token is a connection that needs no sign-in: send no bearer at all.
+        if not token:
+            return self.headers, self._redactions
         headers = {**(self.headers or {}), "Authorization": f"Bearer {token}"}
         fragments = set(self._redactions) | set(credential_fragments(token))
         return headers, tuple(sorted(fragments, key=len, reverse=True))
@@ -309,6 +312,7 @@ class McpToolsBroker:
         call: ToolCall | None = None,
         credentials: tuple[dict[str, str] | None, tuple[str, ...]] | None = None,
         expires: float | None = None,
+        refusals: list[httpx.Response] | None = None,
     ) -> dict[str, Any]:
         """Execute an original MCP operation over the same fresh-session semantics as ReAct.
 
@@ -318,6 +322,7 @@ class McpToolsBroker:
             call: Optional metered call whose ``sent`` flag marks the remote tool request.
             credentials: Request headers and redactions; defaults to the fixed ones.
             expires: The ``time.monotonic()`` end of the dispatch's total deadline, or ``None``.
+            refusals: A list that collects every 401 or 403 answer of the session.
 
         Returns:
             The redacted protocol result.
@@ -330,6 +335,21 @@ class McpToolsBroker:
         client = self._client_factory(
             headers=headers, timeout=httpx.Timeout(self.timeout_seconds, read=self.timeout_seconds)
         )
+        if refusals is not None:
+
+            async def record(response: httpx.Response) -> None:
+                """Keep a 401 or 403 answer for the caller.
+
+                Args:
+                    response: One answer of the session.
+                """
+                if response.status_code in (401, 403):
+                    refusals.append(response)
+
+            # The SDK logs and drops a refused notification POST, such as a
+            # 401 to ``notifications/initialized`` after an anonymous
+            # ``initialize``; only the broken stream reaches the caller.
+            client.event_hooks["response"].append(record)
         # The httpx timeout is per read, so a server that drips bytes could hold
         # the caller's thread without end; the optional total deadline stops it
         # (SKY-1233). With a deadline, the SDK's own close-time DELETE would run
@@ -425,8 +445,9 @@ class McpToolsBroker:
         # The token lookup runs before the event loop so a refresh or reauth
         # error keeps its own safe message instead of the generic one below.
         credentials = self._credentials()
+        refusals: list[httpx.Response] = []
         try:
-            return asyncio.run(self._request(method, params, call, credentials, expires))
+            return asyncio.run(self._request(method, params, call, credentials, expires, refusals))
         except TimeoutError as error:
             raise ValueError("The selected MCP endpoint could not complete the tool request.") from error
         except BaseExceptionGroup as error:
@@ -452,20 +473,20 @@ class McpToolsBroker:
             )
             if refused is not None:
                 raise McpToolRefusalError(refused["reason"], refused) from error
+            failed = [item.response for item in leaves if isinstance(item, httpx.HTTPStatusError)]
+            # A recorded refusal explains the failure only when no request failed with its own HTTP error.
             refusal = next(
-                (
-                    item.response
-                    for item in leaves
-                    if isinstance(item, httpx.HTTPStatusError) and item.response.status_code in (401, 403)
-                ),
-                None,
+                (response for response in failed if response.status_code in (401, 403)),
+                None if failed or not refusals else refusals[0],
             )
             if refusal is not None:
                 challenge = refusal.headers.get("www-authenticate", "")
                 # A 403 that names ``invalid_token`` refuses the token, as the Settings tools list reads it.
-                insufficient_scope = (
-                    refusal.status_code == 403 and "invalid_token" not in challenge
-                ) or "insufficient_scope" in challenge
+                # A request with no bearer has no grant to widen, so every refusal asks for a sign-in.
+                insufficient_scope = "Authorization" in (credentials[0] or {}) and (
+                    (refusal.status_code == 403 and "invalid_token" not in challenge)
+                    or "insufficient_scope" in challenge
+                )
                 raise McpEndpointAuthError(insufficient_scope) from error
             raise ValueError("The selected MCP endpoint could not complete the tool request.") from error
 

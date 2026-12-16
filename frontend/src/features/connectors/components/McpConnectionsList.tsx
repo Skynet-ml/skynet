@@ -587,6 +587,11 @@ export function McpConnectionsList() {
       const { connection, authorize_url } = await start();
       replace(connection.id, connection);
       setCallbackErrors(({ [connection.id]: _, ...rest }) => rest);
+      // A server that needs no sign-in is connected already.
+      if (authorize_url === null) {
+        tab?.close();
+        return;
+      }
       setPending(connection.id);
       if (!local) writePending(connection.id);
       if (tab) {

@@ -1,7 +1,8 @@
 """The connectors API: one list of remote MCP server connections for the web app and the Mac app.
 
 ``POST /mcp/connections`` adds a connection from a preset or an HTTPS URL and
-returns the server's sign-in URL. The browser comes back to ``GET
+returns the server's sign-in URL, or connects at once a server that needs no
+sign-in. The browser comes back to ``GET
 /mcp/connections/callback``, which has no Skynet session. It checks the state
 and the issuer, keeps the code on the server and sends the browser back to the
 web app or to the Mac app with a one-time completion handle (SKY-1232). The
@@ -125,10 +126,10 @@ class McpConnectionReconnectRequest(BaseModel):
     client: ClientApp = CLIENT_WEB
 
 
-# The connection and the URL where the browser signs in.
+# The connection and the URL where the browser signs in, or no URL when the server needs no sign-in.
 class McpConnectionStartResponse(BaseModel):
     connection: McpConnectionResponse
-    authorize_url: str
+    authorize_url: str | None
 
 
 # The one-time completion handle from the callback redirect.
@@ -279,7 +280,7 @@ def _start(
         client: ``web`` or ``mac``.
 
     Returns:
-        The connection and the authorization URL.
+        The connection and the authorization URL, or no URL when the server needs no sign-in.
 
     Raises:
         DomainError: The sign-in failure, with its key and status.
@@ -391,12 +392,12 @@ def create_mcp_connections_router() -> APIRouter:
     @router.post(
         "/mcp/connections",
         response_model=McpConnectionStartResponse,
-        summary="Add an MCP server connection and start its OAuth sign-in",
+        summary="Add an MCP server connection and start its OAuth sign-in, if the server needs one",
     )
     def add_mcp_connection(
         body: McpConnectionCreateRequest, request: Request, user: UserDep
     ) -> McpConnectionStartResponse:
-        """Add a connection from a preset or an HTTPS URL and return its sign-in URL.
+        """Add a connection from a preset or an HTTPS URL and return its sign-in URL, if any.
 
         Args:
             body: A preset, or a name and a server URL, and the client app.
@@ -404,7 +405,8 @@ def create_mcp_connections_router() -> APIRouter:
             user: The caller.
 
         Returns:
-            The pending connection and the authorization URL.
+            The pending connection and the authorization URL, or the connected
+            connection and no URL when the server needs no sign-in.
 
         Raises:
             DomainError: 422 for an unknown preset, a bad name or URL, or a URL
@@ -425,12 +427,12 @@ def create_mcp_connections_router() -> APIRouter:
     @router.post(
         "/mcp/connections/{connection_id}/reconnect",
         response_model=McpConnectionStartResponse,
-        summary="Start a new OAuth sign-in for an MCP server connection",
+        summary="Start a new OAuth sign-in for an MCP server connection, if the server needs one",
     )
     def reconnect_mcp_connection(
         connection_id: str, request: Request, user: UserDep, body: McpConnectionReconnectRequest | None = None
     ) -> McpConnectionStartResponse:
-        """Return a fresh sign-in URL for one of the caller's connections.
+        """Return a fresh sign-in URL for one of the caller's connections, if the server needs one.
 
         Args:
             connection_id: Connection id.
@@ -439,7 +441,8 @@ def create_mcp_connections_router() -> APIRouter:
             body: The client app; no body means the web app.
 
         Returns:
-            The connection and the authorization URL.
+            The connection and the authorization URL, or no URL when the
+            server needs no sign-in.
 
         Raises:
             DomainError: 404 for an unknown connection; 409 for a dataset
