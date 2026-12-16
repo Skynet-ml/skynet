@@ -50,7 +50,7 @@ import {
   rememberGitMethod,
   savedGitMethod,
   type GitMethod,
-  // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+  // @ts-expect-error TS5097: node strip-types tests need the .ts extension.
 } from "./local-git-picker.ts";
 
 // Resolve the runtime API base lazily on every call. Capturing it once at
