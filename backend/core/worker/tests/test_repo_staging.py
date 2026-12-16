@@ -4005,7 +4005,7 @@ def test_a_mac_publish_with_a_local_clone_writes_the_branch_there_and_opens_no_p
     """
     monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
     clone = tmp_path / "clones" / "acme" / "app"
-    (clone / ".git").mkdir(parents=True)
+    (clone / ".git" / "objects").mkdir(parents=True)
 
     outcome, pushes, opened = _mac_publish("gh", tmp_path, monkeypatch)
 

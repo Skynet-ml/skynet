@@ -376,9 +376,18 @@ def _check_clone(clone: Path) -> None:
         clone: The Mac app's clone folder.
 
     Raises:
-        RepoFetchError: When the clone has an alternates file or a common-dir link.
+        RepoFetchError: When ``.git``, ``.git/objects`` or ``.git/objects/info`` is a symlink or not a
+            folder, or when the clone has an alternates file or a common-dir link.
     """
     git_dir = clone / ".git"
+    # A symlink in any of these folders would move the alternates check below to another folder than
+    # the one git reads. A missing objects/info folder holds no alternates file, so git reads none.
+    for folder, required in ((git_dir, True), (git_dir / "objects", True), (git_dir / "objects/info", False)):
+        if folder.is_symlink() or ((required or folder.exists()) and not folder.is_dir()):
+            raise RepoFetchError(
+                f"The local clone at {clone} has a .git folder that is a link or not a folder ({folder.name}). "
+                "Skynet does not run from it. Clone the repository again."
+            )
     for link in ("objects/info/alternates", "commondir"):
         if (git_dir / link).exists() or (git_dir / link).is_symlink():
             raise RepoFetchError(

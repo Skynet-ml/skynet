@@ -228,3 +228,30 @@ def test_a_clone_that_reads_another_repository_is_refused(
         git_access.list_branches("credential_helper", "acme/app")
     with pytest.raises(RepoFetchError, match="another folder"):
         git_access.host_remote_and_env("credential_helper", "acme/app")
+
+
+@pytest.mark.parametrize("linked", [".git", ".git/objects", ".git/objects/info"])
+def test_a_clone_with_a_linked_git_folder_is_refused(mac: dict[str, Path | str], tmp_path: Path, linked: str) -> None:
+    """A symlinked git folder would let an alternates file hide from the check in another folder."""
+    clone = Path(mac["clone"])
+    other = tmp_path / "other.git"
+    _git(tmp_path, "init", "--quiet", "--bare", str(other))
+    moved = tmp_path / "moved"
+    (clone / linked).rename(moved)
+    (clone / linked).symlink_to(moved)
+    alternates = (
+        moved / {".git": "objects/info", ".git/objects": "info", ".git/objects/info": ""}[linked] / "alternates"
+    )
+    alternates.write_text(f"{other / 'objects'}\n")
+
+    with pytest.raises(RepoFetchError, match="link or not a folder"):
+        git_access.list_branches("credential_helper", "acme/app")
+
+
+def test_a_clone_with_a_git_file_is_not_read(mac: dict[str, Path | str], tmp_path: Path) -> None:
+    """A ``.git`` file (a gitfile) can point at any git folder, so Skynet does not treat the folder as a clone."""
+    clone = Path(mac["clone"])
+    (clone / ".git").rename(tmp_path / "elsewhere.git")
+    (clone / ".git").write_text(f"gitdir: {tmp_path / 'elsewhere.git'}\n")
+
+    assert git_access.remote_and_env("credential_helper", "acme/app")[0] == "https://github.com/acme/app.git"
