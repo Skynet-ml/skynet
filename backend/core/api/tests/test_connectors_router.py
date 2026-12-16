@@ -1058,7 +1058,7 @@ def mac_git(vault_key: str, monkeypatch: pytest.MonkeyPatch) -> Any:
         The Mac client and store.
     """
     monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(connectors_router, "mac_git_method", lambda provider: "gh")
+    monkeypatch.setattr(git_access, "method_for", lambda provider: "gh")
     return _make_client()
 
 

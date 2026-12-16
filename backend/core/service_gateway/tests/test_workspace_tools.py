@@ -785,8 +785,12 @@ def test_open_repo_says_only_a_public_repository_reads_without_a_link(monkeypatc
 @pytest.mark.parametrize(
     ("code", "status", "expected"),
     [
-        ("connectors.not_found", 404, "GitHub refused to list acme/shop. On the Mac, this assistant reads only"),
-        ("connectors.rate_limited", 429, "GitHub's rate limit is reached. Try again later."),
+        (
+            "connectors.not_found",
+            404,
+            f"GitLab refused to list acme/shop. {workspace_tools.repo_hosts.mac_advice('gitlab')}",
+        ),
+        ("connectors.rate_limited", 429, "GitLab's rate limit is reached. Try again later."),
     ],
 )
 def test_open_repo_on_the_mac_never_says_connect(
@@ -803,12 +807,12 @@ def test_open_repo_on_the_mac_never_says_connect(
     monkeypatch.setattr(settings, "local_mode", True)
 
     def refused(token: str | None, full_name: str, branch: str) -> dict[str, Any]:
-        """Answer like GitHub refusing an anonymous read."""
-        raise DomainError(code, status=status, provider="GitHub")
+        """Answer like GitLab refusing an anonymous read."""
+        raise DomainError(code, status=status, provider="GitLab")
 
-    monkeypatch.setattr(workspace_tools.github, "tree_entries", refused)
+    monkeypatch.setattr(workspace_tools.repo_hosts.host("gitlab"), "tree_entries", refused)
 
-    browser, reason = open_repo({**_REPO_METRIC, "github_connected": False}, None)
+    browser, reason = open_repo({**_REPO_METRIC, "repo_provider": "gitlab"}, None)
 
     assert browser is None
     assert reason.startswith(expected)

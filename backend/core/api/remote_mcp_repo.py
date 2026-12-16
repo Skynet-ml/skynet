@@ -349,14 +349,6 @@ def repository_issues(
                 tree = repo_hosts.host(provider).tree_entries(token, repo["repository"], ref)
         except DomainError as error:
             issue = f"Cannot read {repo['repository']}{where} on {host} ({error.code})."
-            if settings.local_mode and provider == github.PROVIDER:
-                # The Mac keeps no GitHub token, but its run clones with the Mac's own git, which can
-                # read a private repository. So this read cannot block the run (SKY-1265).
-                notes.append(
-                    f"{issue} This check reads only a public repository on the Mac. The run reads the repository"
-                    " with this Mac's git sign-in and stops if git cannot read it."
-                )
-                return [], notes, [], None
             if settings.local_mode:
                 issue += f" {repo_hosts.mac_advice(provider)}"
             elif token is None:

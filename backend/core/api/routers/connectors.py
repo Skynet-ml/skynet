@@ -65,7 +65,6 @@ from ...local.folder_tree import FolderTreeError, folder_entries
 from ...local.picked_folders import is_picked
 from ...service_gateway.agents.repo_browser import folder_root, read_folder_bytes
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
-from ...worker.repo_staging import mac_git_method
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..dataset_access import ShareRole
 from ..errors import DomainError
@@ -1193,7 +1192,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         Raises:
             HTTPException: 502 on the Mac when its git or ``gh`` fails.
         """
-        if method := mac_git_method(github.PROVIDER):
+        if method := git_access.method_for(github.PROVIDER):
             try:
                 repos = git_access.list_repositories(method, search)
             except RepoFetchError as error:
@@ -1345,7 +1344,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         Raises:
             HTTPException: 502 on the Mac when its git cannot read the repository.
         """
-        if method := mac_git_method(github.PROVIDER):
+        if method := git_access.method_for(github.PROVIDER):
             try:
                 return GithubBranchesResponse(**git_access.list_branches(method, repo))
             except RepoFetchError as error:
