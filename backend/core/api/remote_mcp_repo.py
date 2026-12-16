@@ -45,9 +45,11 @@ from ..billing.operation_pricing import json_fingerprint
 from ..billing.service import StripeBillingService
 from ..config import settings
 from ..connectors import github, repo_hosts
+from ..connectors.github_repo import RepoFetchError
 from ..connectors.transport import label
 from ..connectors.vault import ConnectorVault
 from ..exceptions import ServiceError
+from ..local import git_access
 from ..models.blackbox import (
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
     BLACKBOX_ITERATION_LIMIT_ENGINES,
@@ -323,35 +325,43 @@ def repository_issues(
     """
     provider = repo_hosts.provider_of(repo)
     host = label(provider)
-    if provider == github.PROVIDER:
-        token = _github_token(job_store, username)
-    else:
-        token = _github_token(job_store, username, provider)
-    notes: list[str] = []
-    if token is None and not settings.local_mode:
-        notes.append(f"{host} is not connected to this account, so only a public repository can be read.")
     ref = repo.get("commit") or repo.get("branch") or ""
-    try:
+    where = f" at '{ref}'" if ref else ""
+    notes: list[str] = []
+    mac_git = git_access.method_for(provider)
+    if mac_git is not None:
+        # The Mac app reads with the Mac's own git access, never a Skynet token (SKY-1249).
+        try:
+            tree = git_access.tree_entries(mac_git, repo["repository"], ref)
+        except RepoFetchError as error:
+            return [f"Cannot read {repo['repository']}{where} on {host}: {error}"], notes, [], None
+    else:
         if provider == github.PROVIDER:
-            tree = github.tree_entries(token, repo["repository"], ref)
+            token = _github_token(job_store, username)
         else:
-            tree = repo_hosts.host(provider).tree_entries(token, repo["repository"], ref)
-    except DomainError as error:
-        where = f" at '{ref}'" if ref else ""
-        issue = f"Cannot read {repo['repository']}{where} on {host} ({error.code})."
-        if settings.local_mode and provider == github.PROVIDER:
-            # The Mac keeps no GitHub token, but its run clones with the Mac's own git, which can
-            # read a private repository. So this read cannot block the run (SKY-1265).
-            notes.append(
-                f"{issue} This check reads only a public repository on the Mac. The run reads the repository"
-                " with this Mac's git sign-in and stops if git cannot read it."
-            )
-            return [], notes, [], None
-        if settings.local_mode:
-            issue += f" {repo_hosts.mac_advice(provider)}"
-        elif token is None:
-            issue += f" For a private repository, connect {host} in Skynet first."
-        return [issue], notes, [], None
+            token = _github_token(job_store, username, provider)
+        if token is None and not settings.local_mode:
+            notes.append(f"{host} is not connected to this account, so only a public repository can be read.")
+        try:
+            if provider == github.PROVIDER:
+                tree = github.tree_entries(token, repo["repository"], ref)
+            else:
+                tree = repo_hosts.host(provider).tree_entries(token, repo["repository"], ref)
+        except DomainError as error:
+            issue = f"Cannot read {repo['repository']}{where} on {host} ({error.code})."
+            if settings.local_mode and provider == github.PROVIDER:
+                # The Mac keeps no GitHub token, but its run clones with the Mac's own git, which can
+                # read a private repository. So this read cannot block the run (SKY-1265).
+                notes.append(
+                    f"{issue} This check reads only a public repository on the Mac. The run reads the repository"
+                    " with this Mac's git sign-in and stops if git cannot read it."
+                )
+                return [], notes, [], None
+            if settings.local_mode:
+                issue += f" {repo_hosts.mac_advice(provider)}"
+            elif token is None:
+                issue += f" For a private repository, connect {host} in Skynet first."
+            return [issue], notes, [], None
     paths = {entry["path"] for entry in tree["entries"]}
     has_contract = True if CONSTRAINTS_FILE in paths else (None if tree["truncated"] else False)
     top_level = sorted({path.split("/", 1)[0] for path in paths})[:_TREE_SAMPLE]
@@ -1312,10 +1322,13 @@ def judge_draft(
             )
         )
     provider = repo_hosts.provider_of(spec.get("repository") or {})
-    if provider == github.PROVIDER:
-        token = _github_token(job_store, user.username)
-    else:
-        token = _github_token(job_store, user.username, provider)
+    token = None
+    # The Mac app's judge fetches with the Mac's own git access, never a Skynet token (SKY-1249).
+    if git_access.method_for(provider) is None:
+        if provider == github.PROVIDER:
+            token = _github_token(job_store, user.username)
+        else:
+            token = _github_token(job_store, user.username, provider)
     if job is None or is_opening(job):
         request, key, budget_key = _ready_request(
             spec,

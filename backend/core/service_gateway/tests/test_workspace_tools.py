@@ -22,7 +22,7 @@ import pytest
 from core.api.errors import DomainError
 from core.api.routers.generalist_agent import _merge_wizard_patch
 from core.config import settings
-from core.connectors.github_repo import RepoRateLimitError
+from core.connectors.github_repo import RepoFetchError, RepoRateLimitError
 from core.local import folder_tree
 from core.local.folder_tree import folder_source_id
 from core.local.picked_folders import PICKED_FOLDERS_FILE
@@ -633,6 +633,52 @@ def test_open_repo_reads_the_run_ref_not_the_default_branch(
     assert pinned_head == ["feature/x"]
     assert set(refs) == {_HEAD}
     assert browser.branch == _HEAD
+
+
+def test_open_repo_in_the_mac_app_reads_with_the_macs_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Mac app's agent lists and reads the repository with the Mac's own git, never a Skynet token (SKY-1249)."""
+    reads: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(workspace_tools.git_access, "method_for", lambda provider: "ssh")
+    monkeypatch.setattr(workspace_tools.git_access, "resolve_commit", lambda method, name, branch: _HEAD)
+    monkeypatch.setattr(
+        workspace_tools.git_access,
+        "tree_entries",
+        lambda method, name, ref: {"entries": [{"path": "app.py", "type": "file"}], "truncated": False},
+    )
+
+    def read_text_file(method: str, name: str, commit: str, path: str, max_bytes: int) -> tuple[str, bool]:
+        """Record the read and return a fixed text."""
+        reads.append((method, name, commit, path))
+        return "x = 1\n", False
+
+    monkeypatch.setattr(repo_browser.git_access, "read_text_file", read_text_file)
+    monkeypatch.setattr(workspace_tools.github, "tree_entries", lambda *args: pytest.fail("used the GitHub API"))
+
+    browser, reason = open_repo({**_REPO_METRIC, "repo_branch": "main"}, lambda: pytest.fail("read a Skynet token"))
+
+    assert (reason, browser is not None) == ("", True)
+    assert browser is not None
+    assert browser.branch == _HEAD
+    assert "x = 1" in str(browser.read_repo_file("app.py"))
+    assert ("ssh", "acme/shop", _HEAD, "app.py") in reads
+
+
+def test_open_repo_in_the_mac_app_gives_gits_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed git read on the Mac leaves the agent without the repository, with git's reason (SKY-1249)."""
+    monkeypatch.setattr(workspace_tools.git_access, "method_for", lambda provider: "gh")
+
+    def refuse(method: str, name: str, branch: str | None) -> str:
+        """Fail as git does without access.
+
+        Raises:
+            RepoFetchError: Always.
+        """
+        raise RepoFetchError("git ls-remote failed. This Mac's git used gh.")
+
+    monkeypatch.setattr(workspace_tools.git_access, "resolve_commit", refuse)
+    browser, reason = open_repo({**_REPO_METRIC, "repo_branch": "main"}, None)
+    assert browser is None
+    assert reason == "git ls-remote failed. This Mac's git used gh."
 
 
 def test_open_repo_reads_a_picked_commit_without_a_lookup(

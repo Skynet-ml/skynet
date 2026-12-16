@@ -9,6 +9,7 @@ import pytest
 from core.api.app import create_app
 from core.registry.core import ServiceRegistry
 from core.service_gateway.agents.artifact_manage import DELETE_ARTIFACTS_TOOL
+from core.service_gateway.agents.connector_tools import DATASET_IMPORT_TOOLS
 from core.service_gateway.agents.generalist import (
     _ALWAYS_TOOLS,
     _ARTIFACT_TOOLS,
@@ -102,6 +103,12 @@ def test_chat_tab_tools_are_agent_routes(agent_tool_names: set[str]) -> None:
 
 
 def test_connector_tool_names_cannot_shadow_an_agent_route(agent_tool_names: set[str]) -> None:
-    """The account's MCP connector tools (SKY-1242) are a second tool source; their separator keeps them apart."""
+    """The account's MCP connector tools (SKY-1242) are the chat's second tool source, beside the agent routes.
+
+    ``mcp_connector_tools.account_connector_tools`` serves ``<connection>__<tool>``
+    and, for a dataset connection, ``<provider>_import``. The separator keeps
+    the first apart; the second must not reuse an agent route name.
+    """
     assert tool_name("linear", "list_issues") == f"linear{SEPARATOR}list_issues"
     assert sorted(name for name in agent_tool_names if SEPARATOR in name) == []
+    assert sorted(DATASET_IMPORT_TOOLS & agent_tool_names) == []

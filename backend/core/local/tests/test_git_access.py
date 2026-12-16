@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
+import tarfile
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -818,3 +821,327 @@ def test_open_pull_request_with_gh_failure_gives_the_login_advice(monkeypatch: p
 
     assert len(fake.calls) == 2
     assert "gh auth login" in str(refused.value)
+
+
+@pytest.fixture
+def mac_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
+    """Make a local repository that stands in for GitHub, served over ``file://`` with no credential.
+
+    Args:
+        tmp_path: Pytest temporary folder.
+        monkeypatch: Pytest monkeypatch.
+
+    Returns:
+        The commit and the second commit's branch name.
+    """
+    source = tmp_path / "source"
+    source.mkdir()
+
+    def git(*arguments: str) -> str:
+        """Run git in the source repository.
+
+        Args:
+            *arguments: Arguments after ``git``.
+
+        Returns:
+            The output.
+        """
+        return subprocess.run(["git", "-C", str(source), *arguments], check=True, capture_output=True, text=True).stdout
+
+    git("init", "-q", "-b", "main")
+    git("config", "uploadpack.allowFilter", "true")
+    git("config", "uploadpack.allowAnySHA1InWant", "true")
+    (source / "src").mkdir()
+    (source / "src" / "app.py").write_text("print('hi')\n")
+    (source / "src" / "a*b.txt").write_text("star\n")
+    (source / "README.md").write_text("read me\n")
+    (source / "link").symlink_to("src/app.py")
+    git("add", "-A")
+    git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "one")
+    commit = git("rev-parse", "HEAD").strip()
+    environment = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.file.allow", "GIT_CONFIG_VALUE_0": "always"}
+    monkeypatch.setattr(git_access, "remote_and_env", lambda method, repository: (source.as_uri(), environment))
+    monkeypatch.setattr(git_access, "_COPIES", {})
+    copies = tmp_path / "copies"
+    copies.mkdir()
+    monkeypatch.setattr(git_access, "_COPIES_ROOT", [copies])
+    return commit, "main"
+
+
+def test_method_for_is_only_the_mac_apps_github_choice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Return the saved method only in local mode and only for GitHub."""
+    git_access.save_method(str(tmp_path), "ssh")
+    monkeypatch.setattr(git_access.settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(git_access.settings, "local_mode", False)
+    assert git_access.method_for("github") is None
+    monkeypatch.setattr(git_access.settings, "local_mode", True)
+    assert git_access.method_for("github") == "ssh"
+    assert git_access.method_for("gitlab") is None
+
+
+def test_tree_entries_lists_files_and_folders_without_file_content(mac_repo: tuple[str, str]) -> None:
+    """List the tree from a blobless copy, and fetch it only once per commit."""
+    commit, _ = mac_repo
+    tree = git_access.tree_entries("ssh", "acme/app", commit)
+    assert tree == {
+        "entries": [
+            {"path": "README.md", "type": "file"},
+            {"path": "link", "type": "file"},
+            {"path": "src", "type": "dir"},
+            {"path": "src/a*b.txt", "type": "file"},
+            {"path": "src/app.py", "type": "file"},
+        ],
+        "truncated": False,
+    }
+    folder = git_access._COPIES[("ssh", "acme/app")][0]
+    missing = subprocess.run(
+        ["git", "-C", str(folder), "rev-list", "--objects", "--missing=print", commit],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert missing.count("\n?") >= 3
+    assert git_access.tree_entries("ssh", "acme/app", commit) == tree
+
+
+def test_file_at_reads_a_file_and_flags_missing_links_folders_and_large_files(mac_repo: tuple[str, str]) -> None:
+    """Read file bytes like the GitHub reader, and treat a link or a folder as missing."""
+    commit, _ = mac_repo
+    assert git_access.file_at("ssh", "acme/app", commit, "src/app.py", 100) == {
+        "content": b"print('hi')\n",
+        "size": 12,
+        "missing": False,
+        "too_large": False,
+    }
+    assert git_access.file_at("ssh", "acme/app", commit, "src/a*b.txt", 100)["content"] == b"star\n"
+    for path in ("link", "src", "nope.py", "src/*.py"):
+        assert git_access.file_at("ssh", "acme/app", commit, path, 100)["missing"], path
+    assert git_access.file_at("ssh", "acme/app", commit, "src/app.py", 4) == {
+        "content": None,
+        "size": 12,
+        "missing": False,
+        "too_large": True,
+    }
+
+
+def test_read_text_file_cuts_at_the_limit_and_refuses_a_missing_file(mac_repo: tuple[str, str]) -> None:
+    """Return text and the cut flag, and raise for a path that is not a file."""
+    commit, _ = mac_repo
+    assert git_access.read_text_file("ssh", "acme/app", commit, "README.md", 100) == ("read me\n", False)
+    assert git_access.read_text_file("ssh", "acme/app", commit, "README.md", 4) == ("read", True)
+    with pytest.raises(RepoFetchError, match="No file"):
+        git_access.read_text_file("ssh", "acme/app", commit, "nope.py", 100)
+
+
+def test_a_failed_fetch_gives_the_login_advice(mac_repo: tuple[str, str]) -> None:
+    """Name the method and the sign-in advice when git cannot fetch the commit."""
+    with pytest.raises(RepoFetchError, match=git_access.NO_ACCESS_ADVICE[:20]):
+        git_access.tree_entries("ssh", "acme/app", "c" * 40)
+
+
+def test_pin_keeps_a_commit_and_resolves_a_branch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep a commit id as it is, and pin a branch with ``ls-remote``."""
+    monkeypatch.setattr(git_access, "resolve_commit", lambda method, repository, branch: f"{branch}:{_SHA}")
+    assert git_access.pin("ssh", "acme/app", _SHA) == _SHA
+    assert git_access.pin("ssh", "acme/app", "dev") == f"dev:{_SHA}"
+    assert git_access.pin("ssh", "acme/app", "") == f"None:{_SHA}"
+
+
+def test_checkout_archive_packs_the_commit_under_repo(mac_repo: tuple[str, str]) -> None:
+    """Pack the commit's files under ``repo/``, and refuse an archive above the limit."""
+    commit, _ = mac_repo
+    data = git_access.checkout_archive("ssh", "acme/app", commit, 10**6)
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+        assert "repo/src/app.py" in archive.getnames()
+    with pytest.raises(git_access.RepoTooLargeError, match="larger than"):
+        git_access.checkout_archive("ssh", "acme/app", commit, 10)
+
+
+def test_file_content_and_archives_stream_and_stop_at_the_cap(
+    mac_repo: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never take a whole blob or archive into memory: stream git's output and stop at the cap (SKY-1262)."""
+    commit, _ = mac_repo
+    whole = git_access._git_bytes
+
+    def no_whole_reads(arguments: list[str], folder: Path, environment: dict[str, str]) -> bytes:
+        """Fail on a command whose output is file content.
+
+        Args:
+            arguments: Arguments after ``git``.
+            folder: The bare copy.
+            environment: The git environment.
+
+        Returns:
+            The output of other commands.
+        """
+        assert arguments[:2] != ["cat-file", "blob"], arguments
+        assert arguments[0] != "archive", arguments
+        return whole(arguments, folder, environment)
+
+    monkeypatch.setattr(git_access, "_git_bytes", no_whole_reads)
+    assert git_access.file_at("ssh", "acme/app", commit, "src/app.py", 4)["size"] == 12
+    assert git_access.file_at("ssh", "acme/app", commit, "src/app.py", 100)["content"] == b"print('hi')\n"
+    assert git_access.read_text_file("ssh", "acme/app", commit, "README.md", 4) == ("read", True)
+    with pytest.raises(git_access.RepoTooLargeError):
+        git_access.checkout_archive("ssh", "acme/app", commit, 10)
+
+
+def test_a_failed_file_download_gives_the_login_advice(mac_repo: tuple[str, str], tmp_path: Path) -> None:
+    """Name the method and the sign-in advice when git's lazy file download fails (SKY-1262)."""
+    commit, _ = mac_repo
+    git_access.tree_entries("ssh", "acme/app", commit)
+    (tmp_path / "source").rename(tmp_path / "gone")
+    for read in (git_access.file_at, git_access.read_text_file):
+        with pytest.raises(RepoFetchError, match="This Mac's git used the SSH key"):
+            read("ssh", "acme/app", commit, "README.md", 100)
+
+
+def test_access_error_adds_the_advice_once() -> None:
+    """Keep one copy of the sign-in advice when a failure already has it (SKY-1262)."""
+    once = git_access.access_error(RepoFetchError(f"gh is missing. {git_access.NO_ACCESS_ADVICE}"), "gh")
+    assert str(once).count(git_access.NO_ACCESS_ADVICE) == 1
+    twice = git_access.access_error(git_access.access_error(RepoFetchError("git failed."), "ssh"), "ssh")
+    assert str(twice).count(git_access.NO_ACCESS_ADVICE) == 1
+
+
+def test_one_repositorys_fetch_does_not_block_another_repository(
+    mac_repo: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hold no shared lock during a network fetch, so a cached repository stays readable (SKY-1262)."""
+    commit, _ = mac_repo
+    git_access.tree_entries("ssh", "acme/app", commit)
+    whole = git_access._git_bytes
+    started, release = threading.Event(), threading.Event()
+
+    def slow_fetch(arguments: list[str], folder: Path, environment: dict[str, str]) -> bytes:
+        """Hold a fetch of the other repository until the test releases it.
+
+        Args:
+            arguments: Arguments after ``git``.
+            folder: The bare copy.
+            environment: The git environment.
+
+        Returns:
+            Git's output.
+        """
+        if arguments[0] == "fetch" and threading.current_thread().name == "slow":
+            started.set()
+            release.wait(10)
+        return whole(arguments, folder, environment)
+
+    monkeypatch.setattr(git_access, "_git_bytes", slow_fetch)
+    slow = threading.Thread(target=git_access.tree_entries, args=("ssh", "acme/other", commit), name="slow")
+    slow.start()
+    try:
+        assert started.wait(10)
+        done: list[dict[str, Any]] = []
+        reader = threading.Thread(target=lambda: done.append(git_access.tree_entries("ssh", "acme/app", commit)))
+        reader.start()
+        reader.join(5)
+        assert done, "a cached repository waited for another repository's fetch"
+    finally:
+        release.set()
+        slow.join(10)
+
+
+def test_a_timeout_ends_git_and_the_programs_it_started(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stop git's whole process group on a timeout, so a child that holds the output cannot hang the read (SKY-1262)."""
+    monkeypatch.setattr(git_access, "_LOOKUP_TIMEOUT_SECONDS", 0.5)
+    started = time.monotonic()
+    with pytest.raises(RepoFetchError, match="ran out of time"):
+        git_access._git_capped(["-c", "alias.slow=!sleep 30", "slow"], tmp_path, {}, 100)
+    assert time.monotonic() - started < 10
+
+
+def test_a_failed_read_still_stops_and_reaps_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stop and wait for git when reading its output fails (SKY-1262)."""
+    real_popen = subprocess.Popen
+    started: list[Any] = []
+
+    class _BrokenOutput:
+        """Output that fails on the first read."""
+
+        def read(self, size: int) -> bytes:
+            """Fail as a broken pipe does.
+
+            Args:
+                size: The bytes asked for.
+
+            Raises:
+                OSError: Always.
+            """
+            raise OSError("broken")
+
+        def close(self) -> None:
+            """Do nothing."""
+
+    def popen(*args: Any, **kwargs: Any) -> Any:
+        """Start git, and give the caller output that fails.
+
+        Args:
+            *args: Popen arguments.
+            **kwargs: Popen keywords.
+
+        Returns:
+            The process.
+        """
+        process: Any = real_popen(*args, **kwargs)
+        started.append(process)
+        assert process.stdout is not None
+        process.stdout.close()
+        process.stdout = _BrokenOutput()
+        return process
+
+    monkeypatch.setattr(git_access.subprocess, "Popen", popen)
+    with pytest.raises(OSError, match="broken"):
+        git_access._git_capped(["-c", "alias.slow=!sleep 30", "slow"], tmp_path, {}, 100)
+    assert started[0].returncode is not None
+
+
+def test_a_failed_copy_setup_is_tried_again(mac_repo: tuple[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """A copy whose setup failed is set up again on the next read, not kept broken (SKY-1262)."""
+    commit, _ = mac_repo
+    whole = git_access._git_bytes
+    failures = ["remote"]
+
+    def fail_once(arguments: list[str], folder: Path, environment: dict[str, str]) -> bytes:
+        """Fail the first ``remote add``.
+
+        Args:
+            arguments: Arguments after ``git``.
+            folder: The bare copy.
+            environment: The git environment.
+
+        Returns:
+            Git's output.
+
+        Raises:
+            RepoFetchError: On the first ``remote add``.
+        """
+        if arguments[0] in failures:
+            failures.remove(arguments[0])
+            raise RepoFetchError("git remote failed: disk full")
+        return whole(arguments, folder, environment)
+
+    monkeypatch.setattr(git_access, "_git_bytes", fail_once)
+    with pytest.raises(RepoFetchError, match="disk full"):
+        git_access.tree_entries("ssh", "acme/app", commit)
+    assert git_access.tree_entries("ssh", "acme/app", commit)["entries"]
+
+
+def test_a_failed_copy_reset_is_a_fetch_error(mac_repo: tuple[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """A copy folder that cannot be reset gives a RepoFetchError, which callers show, not a crash (SKY-1262)."""
+    commit, _ = mac_repo
+
+    def stuck(folder: Path, ignore_errors: bool = False) -> None:
+        """Leave the folder in place, as a failed delete does.
+
+        Args:
+            folder: The folder.
+            ignore_errors: Ignored.
+        """
+
+    monkeypatch.setattr(git_access.shutil, "rmtree", stuck)
+    with pytest.raises(RepoFetchError, match="cannot prepare"):
+        git_access.tree_entries("ssh", "acme/app", commit)

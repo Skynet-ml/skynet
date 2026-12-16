@@ -390,6 +390,7 @@
   "optimization.blackbox.repo.apply_failed": "Не удалось применить лучшую версию к папке.",
   "optimization.blackbox.repo.undo_failed": "Не удалось вернуть папку в прежнее состояние.",
   "optimization.blackbox.repo.pr_open": "Черновик pull request #{p1}",
+  "optimization.blackbox.repo.branch_pushed": "Ветка отправлена. Откройте из неё pull request:",
   "optimization.blackbox.repo.unchanged": "Эта версия — репозиторий в том виде, в каком он был на начальном коммите.",
   "optimization.blackbox.repo.browser.view_files": "Файлы",
   "optimization.blackbox.repo.browser.view_renders": "Рендеры",

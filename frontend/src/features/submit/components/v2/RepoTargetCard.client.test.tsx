@@ -73,7 +73,7 @@ globalThis.fetch = (async (input: RequestInfo | URL) =>
     : new Response("{}", { status: 500 })) as typeof fetch;
 
 const { createRoot } = await import("react-dom/client");
-const { RepoTargetCard, unlinkedRepoHost } = await import("./RepoTargetCard");
+const { RepoTargetCard, continueRepoHost, unlinkedRepoHost } = await import("./RepoTargetCard");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { SettingsModalProvider, useSettingsModal } = await import("@/features/settings");
 const { toast } = await import("react-toastify");
@@ -1321,6 +1321,36 @@ void test("the Continue toast names only a picked host that has no linked accoun
   assert.equal(unlinkedRepoHost(null, draft({ provider: "gitlab" }), accounts), null);
   for (const state of [{ loading: true }, { error: true }])
     assert.equal(unlinkedRepoHost(issue, draft({ provider: "gitlab" }), { ...accounts, ...state }), null);
+});
+
+void test("with a saved Mac git method the Continue toast does not ask to connect GitHub (SKY-1258)", () => {
+  const issue = "submit.v2.repo.issue.repository";
+  const accounts = { byProvider: () => null, loading: false, error: false };
+  const draft = (provider: RepoDraft["provider"]): RepoDraft => ({ ...repo, repository: "", provider });
+  // The Mac's own git lists GitHub, so the toast asks for a repository instead.
+  assert.equal(unlinkedRepoHost(issue, draft("github"), accounts, true), null);
+  // The Mac's git covers only GitHub: another host still needs its link.
+  assert.equal(unlinkedRepoHost(issue, draft("gitlab"), accounts, true), "gitlab");
+  assert.equal(unlinkedRepoHost(issue, draft("github"), accounts, false), "github");
+});
+
+void test("Continue reads the Mac git method before it names GitHub, and only for GitHub (SKY-1258)", async () => {
+  const issue = "submit.v2.repo.issue.repository";
+  const accounts = { byProvider: () => null, loading: false, error: false };
+  const draft = (provider: RepoDraft["provider"]): RepoDraft => ({ ...repo, repository: "", provider });
+  let reads = 0;
+  const reader = (saved: boolean) => async () => {
+    reads += 1;
+    return saved;
+  };
+  assert.equal(await continueRepoHost(issue, draft("github"), accounts, reader(true)), null);
+  assert.equal(reads, 1);
+  assert.equal(await continueRepoHost(issue, draft("github"), accounts, reader(false)), "github");
+  // The web has no reader, and another host needs no read.
+  assert.equal(await continueRepoHost(issue, draft("github"), accounts, null), "github");
+  reads = 0;
+  assert.equal(await continueRepoHost(issue, draft("gitlab"), accounts, reader(true)), "gitlab");
+  assert.equal(reads, 0);
 });
 
 void test("a host pick under Create new goes into the draft", async () => {

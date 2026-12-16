@@ -236,6 +236,25 @@ def _read_local(read: Callable[[], T]) -> T:
         raise DomainError("optimization.repo_archive_failed", status=502, reason=str(error)) from None
 
 
+def _read_mac_git(read: Callable[[], T]) -> T:
+    """Run a read with the Mac's own git access, turning a git failure into a 502.
+
+    Args:
+        read: The read.
+
+    Returns:
+        What ``read`` returns.
+
+    Raises:
+        DomainError: 502 when git cannot read the repository.
+    """
+    try:
+        return read()
+    except RepoFetchError as error:
+        # The reason carries the method and the sign-in advice; an existing message key avoids a new catalog entry.
+        raise DomainError("connectors.query_failed", status=502, provider="GitHub", reason=str(error)) from None
+
+
 def _owner_token(engine: Any, owner: str | None, provider: str) -> str | None:
     """Return the owner's token for a repository host, or ``None`` without a usable connection.
 
@@ -638,8 +657,12 @@ def register_repository_routes(router: APIRouter, *, job_store) -> None:
         key = (owner, provider, repository, commit)
         cached = _trees.get(key)
         if cached is None:
+            mac_git = mac_git_method(provider)
             if provider == LOCAL_PROVIDER:
                 tree = _read_local(lambda: snapshot_tree(commit))
+            elif mac_git is not None:
+                # The Mac app reads with the Mac's own git access, never a Skynet token (SKY-1249).
+                tree = _read_mac_git(lambda: git_access.tree_entries(mac_git, repository, commit))
             else:
                 tree = _read_as_owner(
                     getattr(job_store, "engine", None),
@@ -693,8 +716,11 @@ def register_repository_routes(router: APIRouter, *, job_store) -> None:
         key = (owner, provider, repository, commit, clean)
         cached = _files.get(key)
         if cached is None:
+            mac_git = mac_git_method(provider)
             if provider == LOCAL_PROVIDER:
                 fetched = _read_local(lambda: snapshot_file(commit, clean, MAX_FILE_BYTES))
+            elif mac_git is not None:
+                fetched = _read_mac_git(lambda: git_access.file_at(mac_git, repository, commit, clean, MAX_FILE_BYTES))
             else:
                 engine = getattr(job_store, "engine", None)
                 fetched = _read_as_owner(

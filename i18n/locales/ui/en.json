@@ -3244,6 +3244,7 @@
   "submit.blackbox.repo.validation.secret_name": "Secret names use letters, digits and underscores, and can't start with a digit.",
   "submit.blackbox.repo.validation.secret_value": "Give this secret a value or pick a saved one.",
   "optimization.blackbox.repo.pr_open": "Draft pull request #{p1}",
+  "optimization.blackbox.repo.branch_pushed": "Branch pushed. Open a pull request from it:",
   "optimization.blackbox.repo.pr_failed": "The optimization beat its baseline, but the pull request couldn't be opened: {p1}",
   "optimization.blackbox.repo.apply": "Apply to folder",
   "optimization.blackbox.repo.undo": "Undo",
