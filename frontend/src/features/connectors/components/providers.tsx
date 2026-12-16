@@ -24,14 +24,14 @@ import {
   Supabase,
 } from "@/shared/ui/brand-marks";
 import {
-  removeConnector,
-  removeHuggingFaceConnector,
   saveConnectorCredentials,
   saveHuggingFaceToken,
   startConnectorOAuth,
   startHuggingFaceOAuth,
   type ConnectorListResponse,
   type ConnectorProvider,
+  type ConnectorStatus,
+  type McpConnection,
 } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 
@@ -50,13 +50,11 @@ export interface CredentialField {
 /** Section a provider is listed under, in menus and on the Connectors tab. */
 export type ProviderCategory = "hubs" | "files" | "docs" | "databases" | "traces";
 
-/** Everything the UI needs to draw and drive one connector. */
+/** What the Connectors list and the import dialogs need to draw and link one dataset connector. */
 export interface ProviderMeta {
   id: ConnectorProvider;
-  category: ProviderCategory;
   name: string;
-  blurb: string;
-  /** Round brand mark for cards and dialog headers. */
+  /** Round brand mark for dialog headers. */
   Avatar: React.ComponentType<{ size: number }>;
   /** Flat brand mark for menu rows. */
   Mark: React.ComponentType<{ size: number }>;
@@ -66,12 +64,9 @@ export interface ProviderMeta {
   helpUrl?: string;
   helpUrlLabel?: string;
   fields: CredentialField[];
-  reconnectHint: string;
   toastConnected: string;
-  toastDisconnected: string;
   startOAuth: () => Promise<{ authorize_url: string }>;
   saveCredentials: (fields: Record<string, string>) => Promise<ConnectorListResponse>;
-  remove: () => Promise<ConnectorListResponse>;
 }
 
 /** Display order of the sections, with the providers each one lists. */
@@ -82,13 +77,7 @@ export const PROVIDER_GROUPS: Array<{
   { category: "hubs", providers: ["huggingface", "kaggle"] },
   {
     category: "files",
-    providers: [
-      "google_drive",
-      "github",
-      "gitlab",
-      "bitbucket",
-      "gcs",
-    ],
+    providers: ["google_drive", "github", "gitlab", "bitbucket", "gcs"],
   },
   { category: "docs", providers: ["google_sheets", "notion"] },
   {
@@ -98,6 +87,9 @@ export const PROVIDER_GROUPS: Array<{
   { category: "traces", providers: ["langfuse", "langsmith", "braintrust"] },
 ];
 
+/** Every dataset connector provider, in display order. */
+export const DATASET_PROVIDERS: ConnectorProvider[] = PROVIDER_GROUPS.flatMap((g) => g.providers);
+
 // GitLab and Bitbucket hold repositories to optimize, not data files, so the import menu skips them.
 const REPO_ONLY_PROVIDERS: ReadonlySet<ConnectorProvider> = new Set(["gitlab", "bitbucket"]);
 
@@ -106,6 +98,28 @@ export const IMPORT_GROUPS = PROVIDER_GROUPS.map((group) => ({
   ...group,
   providers: group.providers.filter((id) => !REPO_ONLY_PROVIDERS.has(id)),
 }));
+
+/**
+ * The providers that can import now. A dataset row (the provider's name, no
+ * server URL) imports only while it is connected and on. A provider with no
+ * dataset row imports when its link status says it is linked: a Mac copy of
+ * the web link and a remote connection that serves it make no row. Hugging
+ * Face imports public datasets with no link, so it is always listed.
+ */
+export function importProviders(
+  connections: McpConnection[],
+  byProvider: (provider: ConnectorProvider) => ConnectorStatus | null,
+): Set<ConnectorProvider> {
+  const ready = new Set<ConnectorProvider>(["huggingface"]);
+  for (const group of IMPORT_GROUPS) {
+    for (const id of group.providers) {
+      const row = connections.find((c) => !c.server_url && c.name === id);
+      if (row ? row.enabled && row.status === "connected" : byProvider(id)?.connected === true)
+        ready.add(id);
+    }
+  }
+  return ready;
+}
 
 /** Translated heading of one section. */
 export function categoryLabel(category: ProviderCategory): string {
@@ -124,20 +138,12 @@ function LangSmithAvatar({ size }: { size: number }) {
   return <LangSmith.Avatar size={size} className={DARK_DISC_RING} />;
 }
 
-const generic = (
-  id: Exclude<ConnectorProvider, "huggingface">,
-  category: ProviderCategory,
-  name: string,
-) => ({
+const generic = (id: Exclude<ConnectorProvider, "huggingface">, name: string) => ({
   id,
-  category,
   name,
-  reconnectHint: formatMsg("connectors.reconnect_hint", { provider: name }),
   toastConnected: formatMsg("connectors.toast.provider_connected", { provider: name }),
-  toastDisconnected: formatMsg("connectors.toast.provider_disconnected", { provider: name }),
   startOAuth: () => startConnectorOAuth(id),
   saveCredentials: (fields: Record<string, string>) => saveConnectorCredentials(id, fields),
-  remove: () => removeConnector(id),
 });
 
 const secretField = (key: string, label: string, placeholder?: string): CredentialField => ({
@@ -166,9 +172,7 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
     case "huggingface":
       return {
         id,
-        category: "hubs",
         name: msg("connectors.hf.name"),
-        blurb: msg("connectors.hf.blurb"),
         Avatar: HuggingFace.Avatar,
         Mark: HuggingFace.Color,
         oauthButton: msg("connectors.hf.oauth_button"),
@@ -184,17 +188,13 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
             required: true,
           },
         ],
-        reconnectHint: msg("connectors.hf.reconnect_hint"),
         toastConnected: msg("connectors.toast.connected"),
-        toastDisconnected: msg("connectors.toast.disconnected"),
         startOAuth: startHuggingFaceOAuth,
         saveCredentials: (fields) => saveHuggingFaceToken(fields.token ?? ""),
-        remove: removeHuggingFaceConnector,
       };
     case "google_sheets":
       return {
-        ...generic(id, "docs", msg("connectors.google_sheets.name")),
-        blurb: msg("connectors.google_sheets.blurb"),
+        ...generic(id, msg("connectors.google_sheets.name")),
         Avatar: GoogleSheets.Avatar,
         Mark: GoogleSheets.Mark,
         oauthButton: msg("connectors.google_sheets.oauth_button"),
@@ -203,8 +203,7 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
       };
     case "github":
       return {
-        ...generic(id, "files", msg("connectors.github.name")),
-        blurb: msg("connectors.github.blurb"),
+        ...generic(id, msg("connectors.github.name")),
         Avatar: Github.Avatar,
         Mark: Github,
         oauthButton: msg("connectors.github.oauth_button"),
@@ -223,8 +222,7 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
       };
     case "gitlab":
       return {
-        ...generic(id, "files", msg("connectors.gitlab.name")),
-        blurb: msg("connectors.gitlab.blurb"),
+        ...generic(id, msg("connectors.gitlab.name")),
         Avatar: GitLab.Avatar,
         Mark: GitLab.Mark,
         oauthButton: msg("connectors.gitlab.oauth_button"),
@@ -243,8 +241,7 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
       };
     case "bitbucket":
       return {
-        ...generic(id, "files", msg("connectors.bitbucket.name")),
-        blurb: msg("connectors.bitbucket.blurb"),
+        ...generic(id, msg("connectors.bitbucket.name")),
         Avatar: Bitbucket.Avatar,
         Mark: Bitbucket.Mark,
         oauthButton: msg("connectors.bitbucket.oauth_button"),
@@ -261,8 +258,7 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
       };
     case "gcs":
       return {
-        ...generic(id, "files", msg("connectors.gcs.name")),
-        blurb: msg("connectors.gcs.blurb"),
+        ...generic(id, msg("connectors.gcs.name")),
         Avatar: GoogleCloud.Avatar,
         Mark: GoogleCloud.Color,
         credentialsHelp: msg("connectors.gcs.credentials_help"),
@@ -270,8 +266,7 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
       };
     case "kaggle":
       return {
-        ...generic(id, "hubs", msg("connectors.kaggle.name")),
-        blurb: msg("connectors.kaggle.blurb"),
+        ...generic(id, msg("connectors.kaggle.name")),
         Avatar: Kaggle.Avatar,
         Mark: Kaggle.Mark,
         credentialsHelp: msg("connectors.kaggle.credentials_help"),
@@ -284,8 +279,7 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
       };
     case "google_drive":
       return {
-        ...generic(id, "files", msg("connectors.google_drive.name")),
-        blurb: msg("connectors.google_drive.blurb"),
+        ...generic(id, msg("connectors.google_drive.name")),
         Avatar: GoogleDrive.Avatar,
         Mark: GoogleDrive.Mark,
         oauthButton: msg("connectors.google_drive.oauth_button"),
@@ -294,8 +288,7 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
       };
     case "notion":
       return {
-        ...generic(id, "docs", msg("connectors.notion.name")),
-        blurb: msg("connectors.notion.blurb"),
+        ...generic(id, msg("connectors.notion.name")),
         Avatar: Notion.Avatar,
         Mark: Notion,
         oauthButton: msg("connectors.notion.oauth_button"),
@@ -312,8 +305,7 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
       };
     case "postgres":
       return {
-        ...generic(id, "databases", msg("connectors.postgres.name")),
-        blurb: msg("connectors.postgres.blurb"),
+        ...generic(id, msg("connectors.postgres.name")),
         Avatar: PostgreSQL.Avatar,
         Mark: PostgreSQL.Mark,
         credentialsHelp: msg("connectors.postgres.credentials_help"),
@@ -327,8 +319,7 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
       };
     case "mysql":
       return {
-        ...generic(id, "databases", msg("connectors.mysql.name")),
-        blurb: msg("connectors.mysql.blurb"),
+        ...generic(id, msg("connectors.mysql.name")),
         Avatar: MySQL.Avatar,
         Mark: MySQL.Mark,
         credentialsHelp: msg("connectors.mysql.credentials_help"),
@@ -342,8 +333,7 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
       };
     case "supabase":
       return {
-        ...generic(id, "databases", msg("connectors.supabase.name")),
-        blurb: msg("connectors.supabase.blurb"),
+        ...generic(id, msg("connectors.supabase.name")),
         Avatar: Supabase.Avatar,
         Mark: Supabase.Mark,
         oauthButton: msg("connectors.supabase.oauth_button"),
@@ -360,8 +350,7 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
       };
     case "bigquery":
       return {
-        ...generic(id, "databases", msg("connectors.bigquery.name")),
-        blurb: msg("connectors.bigquery.blurb"),
+        ...generic(id, msg("connectors.bigquery.name")),
         Avatar: BigQuery.Avatar,
         Mark: BigQuery.Mark,
         credentialsHelp: msg("connectors.bigquery.credentials_help"),
@@ -376,8 +365,7 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
       };
     case "snowflake":
       return {
-        ...generic(id, "databases", msg("connectors.snowflake.name")),
-        blurb: msg("connectors.snowflake.blurb"),
+        ...generic(id, msg("connectors.snowflake.name")),
         Avatar: Snowflake.Avatar,
         Mark: Snowflake.Color,
         credentialsHelp: msg("connectors.snowflake.credentials_help"),
@@ -395,8 +383,7 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
       };
     case "foundry":
       return {
-        ...generic(id, "databases", msg("connectors.foundry.name")),
-        blurb: msg("connectors.foundry.blurb"),
+        ...generic(id, msg("connectors.foundry.name")),
         Avatar: Palantir.Avatar,
         Mark: Palantir.Mark,
         credentialsHelp: msg("connectors.foundry.credentials_help"),
@@ -412,8 +399,7 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
       };
     case "langfuse":
       return {
-        ...generic(id, "traces", msg("connectors.langfuse.name")),
-        blurb: msg("connectors.langfuse.blurb"),
+        ...generic(id, msg("connectors.langfuse.name")),
         Avatar: LangfuseAvatar,
         Mark: Langfuse.Color,
         credentialsHelp: msg("connectors.langfuse.credentials_help"),
@@ -438,8 +424,7 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
       };
     case "langsmith":
       return {
-        ...generic(id, "traces", msg("connectors.langsmith.name")),
-        blurb: msg("connectors.langsmith.blurb"),
+        ...generic(id, msg("connectors.langsmith.name")),
         Avatar: LangSmithAvatar,
         Mark: LangSmith,
         credentialsHelp: msg("connectors.langsmith.credentials_help"),
@@ -460,8 +445,7 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
       };
     case "braintrust":
       return {
-        ...generic(id, "traces", msg("connectors.braintrust.name")),
-        blurb: msg("connectors.braintrust.blurb"),
+        ...generic(id, msg("connectors.braintrust.name")),
         Avatar: Braintrust.Avatar,
         Mark: Braintrust.Mark,
         credentialsHelp: msg("connectors.braintrust.credentials_help"),

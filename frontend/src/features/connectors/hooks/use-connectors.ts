@@ -94,16 +94,21 @@ export interface UseMcpConnectionsResult {
  * Fetch the caller's MCP server connections (`GET /mcp/connections`). The
  * list loads again on {@link CONNECTORS_CHANGED_EVENT}. A reload keeps the old
  * list while it runs and after it fails, so the rows do not flash.
+ *
+ * Args:
+ *     enabled: When false the fetch is deferred — the import menu reads the
+ *         list only once it opens.
  */
-export function useMcpConnections(): UseMcpConnectionsResult {
+export function useMcpConnections(enabled = true): UseMcpConnectionsResult {
   const [connections, setConnections] = React.useState<McpConnection[]>([]);
-  const [loading, setLoading] = React.useState(true);
+  const [loading, setLoading] = React.useState(enabled);
   const [error, setError] = React.useState(false);
   const [nonce, setNonce] = React.useState(0);
 
   const refetch = React.useCallback(() => setNonce((n) => n + 1), []);
 
   React.useEffect(() => {
+    if (!enabled) return;
     let cancelled = false;
     setLoading(true);
     setError(false);
@@ -120,12 +125,13 @@ export function useMcpConnections(): UseMcpConnectionsResult {
     return () => {
       cancelled = true;
     };
-  }, [nonce]);
+  }, [nonce, enabled]);
 
   React.useEffect(() => {
+    if (!enabled) return;
     window.addEventListener(CONNECTORS_CHANGED_EVENT, refetch);
     return () => window.removeEventListener(CONNECTORS_CHANGED_EVENT, refetch);
-  }, [refetch]);
+  }, [enabled, refetch]);
 
   const replace = React.useCallback((id: string, next: McpConnection | null) => {
     setConnections((list) => {
