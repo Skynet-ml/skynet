@@ -260,7 +260,8 @@ def _check_transport(method: GitMethod, remote: str, environment: dict[str, str]
     if method == "ssh":
         moved, pick = url.startswith(("https://", "http://")), _LABELS["gh"]
     else:
-        moved, pick = url.startswith(("git@", "ssh://")), _LABELS["ssh"]
+        # An alias such as ``github:`` or ``git+ssh://`` also leaves HTTPS, so anything but HTTP(S) counts.
+        moved, pick = not url.startswith(("https://", "http://")), _LABELS["ssh"]
     if found.returncode == 0 and moved:
         # The rewritten URL may hold a password or token, so the message does not show it.
         raise RepoFetchError(

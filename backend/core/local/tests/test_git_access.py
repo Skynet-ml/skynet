@@ -239,6 +239,7 @@ def test_a_github_url_on_the_other_transport_uses_the_picked_one(
     [
         ("gh", '[url "git@github.com:"]\n\tinsteadOf = https://github.com/\n', "the SSH key"),
         ("credential_helper", '[url "ssh://git@github.com/"]\n\tinsteadOf = https://github.com/\n', "the SSH key"),
+        ("credential_helper", '[url "github:"]\n\tinsteadOf = https://github.com/\n', "the SSH key"),
         (
             "ssh",
             '[url "https://someone:not-a-real-secret@github.com/"]\n\tinsteadOf = git@github.com:\n',
