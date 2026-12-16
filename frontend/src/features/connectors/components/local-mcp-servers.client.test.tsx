@@ -593,6 +593,40 @@ void test("a retry in flight when the row is removed does not bring the row back
   assert.ok(!document.querySelector('[data-local-mcp-server="files"]'));
 });
 
+void test("a sign-in poll changes only its own row", async () => {
+  const waiting = server({
+    ...NOTES,
+    status: "needs_auth",
+    tools: null,
+    authorization_url: AUTH_URL,
+  });
+  servers = [waiting, server()];
+  const held = deferred();
+  let reads = 0;
+  extra = (call) => {
+    if (call.method === "DELETE") return { status: 204, body: null };
+    if (call.method !== "GET") return undefined;
+    reads += 1;
+    // The second read is the poll; it answers with the old list after "files" is removed.
+    return reads === 2
+      ? { body: { servers: [server({ ...NOTES }), server()] }, wait: held.promise }
+      : undefined;
+  };
+  await withFastTimers(async () => {
+    await mount();
+    await settle();
+    assert.equal(reads, 2);
+    await click(byLabel("Remove files"));
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    assert.ok(dialog);
+    await click(buttonByText("Remove", dialog));
+    held.resolve();
+    await settle();
+  });
+  assert.ok(!document.querySelector('[data-local-mcp-server="files"]'));
+  assert.match(row("notes").textContent ?? "", /Connected/);
+});
+
 void test("a sign-in that runs at mount is followed until it ends", async () => {
   servers = [server({ ...NOTES, status: "needs_auth", tools: null, authorization_url: AUTH_URL })];
   let reads = 0;

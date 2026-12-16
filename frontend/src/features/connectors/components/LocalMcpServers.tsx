@@ -587,8 +587,9 @@ export function LocalMcpServers() {
             if (waiting) {
               const { servers: list } = await listLocalMcpServers();
               if (!current()) return;
-              setServers(list);
+              // Other rows may have changed since the read started; touch only this one.
               next = list.find((s) => s.name === server.name);
+              replace(server.name, next ?? null);
             } else {
               next = await connectLocalMcpServer(server.name);
               if (!current()) return;
