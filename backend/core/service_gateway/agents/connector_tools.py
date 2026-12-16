@@ -21,17 +21,12 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from ...api.errors import DomainError
 from ...api.routers.dataset_library import save_rows_gated
-from ...connectors import huggingface as hf
-from ...connectors import registry
-from ...connectors.credentials import connector_secret
 from ...connectors.dataset_mcp import (
-    _RECONNECT_CODES,
     PROVIDERS,
     UNTRUSTED_NOTE,
-    _check_ref,
-    _hf_split,
-    _hf_token,
-    _mark_needs_auth,
+    failure_message,
+    load_item,
+    mark_needs_auth,
 )
 from ...connectors.transport import label
 from ...connectors.vault import ConnectorVault
@@ -196,13 +191,12 @@ def _read_item(engine: Engine, username: str, provider: str, ref: str) -> tuple[
     Raises:
         DomainError: The provider's typed failures, and 422 ``connectors.invalid_ref`` for a bad ref.
     """
-    vault = ConnectorVault(engine)
-    ref = _check_ref(ref)
-    if provider == hf.PROVIDER:
-        repo_id, config, split = _hf_split(ref)
-        rows, column_schema = hf.import_split(_hf_token(vault, username), repo_id, config, split)
-        return rows, column_schema, f"{repo_id} · {split}"
-    return registry.get_provider(provider).import_ref(connector_secret(vault, username, provider), ref)
+    rows, column_schema, name = load_item(ConnectorVault(engine), username, provider, ref)
+    if name is None:
+        # Only a Hugging Face ref has no name, and load_item accepted it as ``<dataset>/<config>/<split>``.
+        repo_id, _, split = ref.rsplit("/", 2)
+        name = f"{repo_id} · {split}"
+    return rows, column_schema, name
 
 
 def import_item(engine: Engine, username: str, provider: str, ref: str, name: str) -> dict[str, Any]:
@@ -226,12 +220,9 @@ def import_item(engine: Engine, username: str, provider: str, ref: str, name: st
     try:
         rows, column_schema, default_name = _read_item(engine, username, provider, ref)
     except DomainError as error:
-        reconnect = error.code in _RECONNECT_CODES
-        # The backend English table lacks most connector keys; the shared English catalog has them all.
-        message = t_locale("en", error.code, **error.params)
+        message, reconnect = failure_message(provider, error)
         if reconnect:
-            _mark_needs_auth(engine, username, provider)
-            message = f"{message} Ask the user to reconnect {label(provider)} in Settings, Connectors."
+            mark_needs_auth(engine, username, provider)
         return import_error(provider, error.code, message, reconnect=reconnect)
     except Exception as error:
         # A provider refuses a bad ref with a DomainError, so any other error is
@@ -239,5 +230,5 @@ def import_item(engine: Engine, username: str, provider: str, ref: str, name: st
         # goes to the log and the model gets the generic error.
         logger.warning("The %s chat import failed: %s", provider, type(error).__name__)
         fault = DomainError("connectors.unreachable", status=502, provider=label(provider))
-        return import_error(provider, fault.code, t_locale("en", fault.code, **fault.params))
+        return import_error(provider, fault.code, failure_message(provider, fault)[0])
     return save_import(engine, username, provider, name or default_name, rows, column_schema)
