@@ -4,12 +4,13 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { after, it } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { act } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { PaneTabs } from "../tabs/registry";
+import type { PaneTabs, TabProps } from "../tabs/registry";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -2291,9 +2292,45 @@ void it("a Data tab's close button label takes the dataset name when it loads", 
     assert.equal(named?.textContent, "\u2068Gamma\u2069");
     assert.equal(named?.textContent?.includes("Data"), false);
     assert.equal(label?.textContent, dataName("Gamma"));
+    // In the Hebrew catalog the catalog word comes first, in its own span, outside the name.
+    const heNamed =
+      (
+        JSON.parse(
+          readFileSync(new URL("../../../../../i18n/locales/ui/he.json", import.meta.url), "utf8"),
+        ) as Record<string, string>
+      )["artifacts.data_tab.named"] ?? "";
+    assert.match(heNamed, /^\S+ \{ref\}$/);
+    messages["artifacts.data_tab.named"] = heNamed;
+    await view.render(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+    const parts = Array.from(
+      view.host.querySelector('[role="group"] [aria-current="true"]')?.children ?? [],
+    ).filter((el) => el.tagName === "SPAN");
+    assert.deepEqual(
+      parts.map((el) => [el.textContent, el.getAttribute("dir")]),
+      [
+        [heNamed.split("{ref}")[0], null],
+        ["\u2068Gamma\u2069", "auto"],
+      ],
+    );
   } finally {
+    messages["artifacts.data_tab.named"] = "Data {ref}";
     delete messages["artifacts.close_tab"];
     respond = RESPOND;
+    await view.unmount();
+  }
+});
+
+void it("an Artifact tab title takes its own direction only when it has a letter", async () => {
+  const { artifactTab } = await import("../tabs/artifact-tab");
+  const Label = artifactTab.Label;
+  const props = (title: string) => ({ artifact: { title } }) as unknown as TabProps;
+  const view = await mount(<Label {...props("Report")} />);
+  try {
+    assert.equal(view.host.querySelector("span")?.getAttribute("dir"), "auto");
+    await view.render(<Label {...props("2026")} />);
+    assert.equal(view.host.querySelector("span")?.textContent, "2026");
+    assert.equal(view.host.querySelector("span")?.hasAttribute("dir"), false);
+  } finally {
     await view.unmount();
   }
 });

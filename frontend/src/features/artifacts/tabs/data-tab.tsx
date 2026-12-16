@@ -8,6 +8,8 @@ import { Table } from "@/shared/ui/icons";
 
 import type { DatasetsViewState } from "@/features/datasets";
 
+import { titleDir } from "../components/ArtifactHeader";
+
 import { EmptyState, TabLoadError, TabLoading } from "./empty-state";
 import { isDatasetId, openPaneTab, type TabProps, type TabRequest, type TabView } from "./registry";
 
@@ -189,21 +191,21 @@ export function useDatasetNames(): void {
  */
 function dataLabel(ref: string | null): string {
   if (!ref) return msg("artifacts.data_tab");
-  return formatMsg("artifacts.data_tab.named", { ref: isolatedName(ref) });
+  // The isolates keep a name in another script from reordering the label around it.
+  return formatMsg("artifacts.data_tab.named", { ref: `\u2068${shownName(ref)}\u2069` });
 }
 
 /**
- * Give a dataset's shown name, its short id while the name is unknown, in isolates.
+ * Give a dataset's shown name: its name, or its short id while the name is unknown.
  *
  * Args:
  *   ref: The dataset id.
  *
  * Returns:
- *   The name between FSI and PDI marks.
+ *   The name to show.
  */
-function isolatedName(ref: string): string {
-  // The isolates keep a name in another script from reordering the label around it.
-  return `\u2068${names.get(ref) ?? ref.slice(0, 8)}\u2069`;
+function shownName(ref: string): string {
+  return names.get(ref) ?? ref.slice(0, 8);
 }
 
 function DataLabel({ tab }: TabProps) {
@@ -220,12 +222,13 @@ function DataLabel({ tab }: TabProps) {
   // span clipped the start of a Latin name, which is the part that tells datasets apart.
   // The spans keep the label's text, spaces and isolates, so its text equals `dataLabel`.
   const [before = "", after = ""] = msg("artifacts.data_tab.named").split("{ref}");
+  const name = shownName(tab.ref);
   return (
     <>
       <Table className="size-3.5 shrink-0" aria-hidden />
       {before.trim() && <span className="shrink-0">{before}</span>}
-      <span dir="auto" className="min-w-0 truncate">
-        {isolatedName(tab.ref)}
+      <span dir={titleDir(name)} className="min-w-0 truncate">
+        {`\u2068${name}\u2069`}
       </span>
       {after.trim() && <span className="shrink-0">{after}</span>}
     </>
