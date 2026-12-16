@@ -263,3 +263,47 @@ def test_an_empty_state_folder_is_refused() -> None:
     """With no state folder, there is no place for clones."""
     with pytest.raises(workspace.WorkspaceError):
         workspace.clone_folder("", "acme/app")
+
+
+@pytest.fixture
+def lfs_origin(tmp_path: Path, origin: Path, monkeypatch: pytest.MonkeyPatch) -> bytes:
+    """Add a Git LFS file to the fixture repository, with the fixture as the only LFS endpoint.
+
+    Args:
+        tmp_path: Temp folder.
+        origin: The fixture repository; it also stores the LFS objects.
+        monkeypatch: Pytest monkeypatch.
+
+    Returns:
+        The LFS file's content.
+    """
+    endpoint = origin.as_uri()
+    work = tmp_path / "lfs-work"
+    _git(tmp_path, "clone", "--quiet", str(origin), str(work))
+    _git(work, "lfs", "install", "--local")
+    _git(work, "lfs", "track", "*.bin")
+    content = b"\x00lfs content\n" * 64
+    (work / "model.bin").write_bytes(content)
+    _git(work, "add", ".")
+    _git(work, "commit", "--quiet", "-m", "lfs")
+    _git(work, "-c", f"lfs.url={endpoint}", "push", "--quiet", "origin", "main")
+    monkeypatch.setattr(git_access, "lfs_url", lambda method, repository: endpoint)
+    return content
+
+
+def test_a_clone_downloads_the_git_lfs_content(tmp_path: Path, lfs_origin: bytes, mac_git: list[str]) -> None:
+    """The clone holds the LFS files' content, not their pointer files."""
+    folder, _ = workspace.ensure_clone(str(tmp_path / "state"), "acme/app")
+
+    assert (folder / "model.bin").read_bytes() == lfs_origin
+
+
+def test_an_lfs_clone_without_git_lfs_leaves_no_folder(
+    tmp_path: Path, lfs_origin: bytes, mac_git: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no Git LFS on the Mac, the clone fails and leaves no folder of pointer files."""
+    monkeypatch.setattr(workspace.shutil, "which", lambda name: None)
+
+    with pytest.raises(RepoFetchError, match="Git LFS"):
+        workspace.ensure_clone(str(tmp_path / "state"), "acme/app")
+    assert not workspace.clone_folder(str(tmp_path / "state"), "acme/app").exists()

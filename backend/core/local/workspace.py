@@ -27,7 +27,7 @@ import threading
 from pathlib import Path
 
 from ..connectors.github import PROVIDER, REPO_NAME
-from ..connectors.github_repo import RepoFetchError
+from ..connectors.github_repo import RepoFetchError, _uses_lfs
 from . import git_access
 
 CLONES_FOLDER = "clones"
@@ -127,6 +127,40 @@ def _git(argv: list[str], environment: dict[str, str], method: git_access.GitMet
         raise git_access.access_error(RepoFetchError(message), method)
 
 
+def _lfs_pull(target: Path, environment: dict[str, str], method: git_access.GitMethod, lfs_url: str) -> None:
+    """Replace the clone's Git LFS pointer files with their content.
+
+    The clone itself skips LFS, because a smudge would follow the repository's
+    ``.lfsconfig`` to any host. This pull fetches only from the run's own
+    repository endpoint, as the run checkout does (SKY-1250).
+
+    Args:
+        target: The new clone.
+        environment: The method's git environment.
+        method: The method, for the sign-in advice.
+        lfs_url: The only LFS endpoint the pull may contact.
+
+    Raises:
+        RepoFetchError: When Git LFS is not installed or the pull fails.
+    """
+    lfs = shutil.which("git-lfs")
+    if lfs is None:
+        raise RepoFetchError(
+            "The repository uses Git LFS. Install it on this Mac (brew install git-lfs), then try again."
+        )
+    pull = {key: value for key, value in environment.items() if key != "GIT_LFS_SKIP_SMUDGE"}
+    program = shlex.quote(lfs)
+    # Without the lfs filter in the user's git config, `lfs pull` downloads the content but skips the checkout.
+    filters = [
+        f"filter.lfs.clean={program} clean -- %f",
+        f"filter.lfs.smudge={program} smudge -- %f",
+        f"filter.lfs.process={program} filter-process",
+        "filter.lfs.required=true",
+    ]
+    options = [part for setting in (f"lfs.url={lfs_url}", *filters) for part in ("-c", setting)]
+    _git(["-C", str(target), *options, "lfs", "pull"], pull, method)
+
+
 def ensure_clone(state_dir: str, repository: str, branch: str | None = None) -> tuple[Path, bool]:
     """Clone a repository into its folder once, and return the folder.
 
@@ -172,6 +206,8 @@ def ensure_clone(state_dir: str, repository: str, branch: str | None = None) -> 
                 # The empty entry first clears the user's other helpers for github.com, as `gh auth setup-git` does.
                 _git(["-C", str(target), "config", "--add", key, ""], environment, method)
                 _git(["-C", str(target), "config", "--add", key, helper], environment, method)
+            if _uses_lfs(target):
+                _lfs_pull(target, environment, method, git_access.lfs_url(method, repository))
             # The rename replaces only an empty folder; a folder that got files meanwhile makes it fail.
             try:
                 target.rename(folder)
