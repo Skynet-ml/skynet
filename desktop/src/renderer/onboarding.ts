@@ -1,5 +1,5 @@
 import en from "./locales/en.json";
-import { failedStep, runningView, STARTUP_STEPS, stepPhase, stepTime as formatStepTime, type Timeline } from "../shared/timeline";
+import { failedStep, runningFill, runningTime, STARTUP_STEPS, stepPhase, stepTime as formatStepTime, type Timeline } from "../shared/timeline";
 import { mountWordmark, mountWordmarkPhrase } from "./wordmark";
 
 type Kind =
@@ -235,6 +235,15 @@ function stepIcon(name: string, phase: RowStatus | "done", index: number): HTMLE
 // The running step's clock and bar update from here; render() replaces it.
 let tick: (() => void) | null = null;
 setInterval(() => tick?.(), 250);
+// The running step's bar moves every frame.
+let frame: (() => void) | null = null;
+const onFrame = () => {
+  frame?.();
+  requestAnimationFrame(onFrame);
+};
+requestAnimationFrame(onFrame);
+// How far each step's bar got while it ran; its fill to the end starts from here.
+const shownFill = new Map<string, number>();
 
 // Startup opens on a centered "Starting Skynet" with a spinner. After
 // BOOT_HOLD_MS it gives way to the step table, once per window.
@@ -268,6 +277,7 @@ const FAILURES: Kind[] = ["macos_too_old", "runtime_stopped", "image_missing", "
 
 function timelinePanel(timeline: Timeline, failure: Failure | null): HTMLElement {
   const updates: ((now: number) => void)[] = [];
+  frame = null;
 
   // Every step has a bar, like a stack of tqdm lines: full when done, empty
   // while it waits, and filling with the clock while it runs.
@@ -286,6 +296,13 @@ function timelinePanel(timeline: Timeline, failure: Failure | null): HTMLElement
     if (phase === "done") {
       time.textContent = stepTime(step.durationMs as number);
       fill.style.setProperty("--p", "1");
+      // Runs with the check's morph, and like it continues through a rebuild.
+      const start = morphStart.get(step.name);
+      if (start === undefined || Date.now() - start < MORPH_MS) {
+        fill.classList.add("tl-filling");
+        fill.style.setProperty("--from", String(shownFill.get(step.name) ?? 0));
+        fill.style.setProperty("--fill-delay", `${(start ?? Date.now()) - Date.now()}ms`);
+      }
     }
     if (phase === "pending" && estimate !== undefined) time.textContent = `~${stepTime(estimate)}`;
     if (phase === "fail") row.setAttribute("aria-current", "step");
@@ -294,17 +311,14 @@ function timelinePanel(timeline: Timeline, failure: Failure | null): HTMLElement
 
     row.setAttribute("aria-current", "step");
     const startedAt = step.startedAt as number;
-    // A step too short or without an estimate keeps an empty bar; past its
-    // estimate the bar turns to a broken line (onboarding.css).
-    if (estimate !== undefined && runningView(0, estimate, seconds).fill) {
-      updates.push((now) => {
-        fill.style.setProperty("--p", String(Math.min(1, Math.max(0, (now - startedAt) / estimate))));
-      });
-    }
+    frame = () => {
+      const p = runningFill(Date.now() - startedAt, estimate);
+      shownFill.set(step.name, p);
+      fill.style.setProperty("--p", String(p));
+    };
+    frame();
     updates.push((now) => {
-      const view = runningView(now - startedAt, estimate, seconds);
-      time.textContent = view.time;
-      row.classList.toggle("tl-over", view.over);
+      time.textContent = runningTime(now - startedAt, estimate, seconds);
     });
     return row;
   });
@@ -697,20 +711,21 @@ function movesToWelcome(prev: State | null, next: State, wasOnSignInScreen: bool
   return prev !== null && !wasOnSignInScreen && showsWelcome(next);
 }
 
-const WELCOME_HEIGHT = 420;
+// The startup timeline's height, so the window keeps one height from startup through sign-in.
+const WELCOME_HEIGHT = 368;
+const SIGN_IN_MIN_PADDING = 24;
 
-/** The sign-in step's window height: its content, with the welcome step's padding above and below. */
+/** The sign-in step's window height: the startup height, or more when its content needs the room. */
 function signInHeight(): number {
   const get = (id: string) => document.getElementById(id) as HTMLElement;
-  const pages = [get("welcome"), get("signin-step")];
+  const pages = [get("signin-step")];
   const hidden = pages.map((page) => page.hidden);
   // A hidden page has no size. Both are restored before the browser paints.
   for (const page of pages) page.hidden = false;
   const span = (first: Element, last: Element) => last.getBoundingClientRect().bottom - first.getBoundingClientRect().top;
-  const welcome = span(pages[0].firstElementChild as Element, get("welcome-start"));
-  const signIn = span(pages[1].firstElementChild as Element, get("signin-card"));
+  const signIn = span(pages[0].firstElementChild as Element, get("signin-card"));
   pages.forEach((page, i) => (page.hidden = hidden[i]));
-  return WELCOME_HEIGHT - welcome + signIn;
+  return Math.max(WELCOME_HEIGHT, signIn + 2 * SIGN_IN_MIN_PADDING);
 }
 
 // A view transition skips itself when the window size changes, so a page change
@@ -761,6 +776,7 @@ const BARE_FAILURES: State["kind"][] = ["image_missing", "error"];
 
 function show(state: State): void {
   tick = null;
+  frame = null;
   document.body.dataset.state = state.kind;
   onSignInScreen = state.kind === "sign_in" && (state.signIn !== "waiting" || onSignInScreen);
   document.body.toggleAttribute("data-signin", onSignInScreen);
