@@ -132,12 +132,34 @@ function errorBox(error: string, bridge: Bridge, recheck = false): HTMLElement {
     });
   });
   const open = iconButton(t("action.logs"), ICONS.folder, () => void bridge.openLogs());
-  const again = iconButton(t("action.recheck"), ICONS.recheck, () => void bridge.recheck());
+  const again = iconButton(t("action.recheck"), ICONS.recheck, () => recheckStartup(bridge));
   // The error text is English, so the box keeps the left-to-right layout in Hebrew too.
   return el("div", { className: "error-box", dir: "ltr" }, [
     el("pre", { className: "error-text", text: error }),
     el("div", { className: "error-tools" }, recheck ? [again, copy, open] : [copy, open]),
   ]);
+}
+
+// A retry can fail again within milliseconds. The retry look stays this long, so the screen does not flash.
+const RETRY_MIN_MS = 1100;
+let retrying = false;
+let retried = false;
+
+function recheckStartup(bridge: Bridge): void {
+  if (retrying) return;
+  const row = document.querySelector<HTMLElement>(".tl-fail");
+  if (row) {
+    retrying = true;
+    row.closest(".timeline")?.classList.add("tl-retrying");
+    row.querySelector(".tl-icon")?.replaceChildren(el("span", { className: "spinner" }));
+    setTimeout(() => {
+      retrying = false;
+      retried = true;
+      if (lastState) show(lastState);
+      retried = false;
+    }, RETRY_MIN_MS);
+  }
+  void bridge.recheck();
 }
 
 type RowStatus = "ok" | "fail" | "active" | "pending";
@@ -299,6 +321,7 @@ function timelinePanel(timeline: Timeline, failure: Failure | null): HTMLElement
   const list = el("ol", { className: "tl-steps" }, rows);
   card.append(list);
   if (failure) {
+    if (retried) card.classList.add("tl-refailed");
     const detail = el("li", { className: "tl-error" }, [failure.detail]);
     const failed = timeline.steps.findIndex((step) => step.name === failure.step);
     if (failed < 0) list.append(detail);
@@ -702,7 +725,7 @@ function moveToWelcome(): void {
 function render(state: State): void {
   const prev = lastState;
   lastState = state;
-  if (moving || holdsTimeline(prev, state)) return;
+  if (moving || retrying || holdsTimeline(prev, state)) return;
   if (typeof document.startViewTransition === "function" && movesToWelcome(prev, state, onSignInScreen)) return moveToWelcome();
   show(state);
 }

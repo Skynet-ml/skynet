@@ -548,6 +548,92 @@ body[data-starting] .timeline {
   letter-spacing: -0.005em;
 }
 
+/* Check again: the error steps back and the failed row runs again, then the result comes in. */
+.tl-fail,
+.tl-fail .tl-label,
+.tl-fail .tl-bar {
+  transition: background-color 320ms ease, color 320ms ease;
+}
+
+.tl-error {
+  transition: opacity 240ms ease, transform 240ms ease;
+}
+
+.tl-retrying .tl-error {
+  opacity: 0;
+  transform: translateY(-4px);
+  pointer-events: none;
+}
+
+.tl-retrying .tl-fail {
+  background: color-mix(in srgb, var(--primary) 7%, var(--surface-1));
+}
+
+.tl-retrying .tl-fail .tl-label {
+  color: var(--text-1);
+}
+
+.tl-retrying .tl-fail .tl-bar {
+  background: linear-gradient(90deg, transparent, var(--primary), transparent) no-repeat
+    color-mix(in srgb, var(--primary) 14%, transparent);
+  background-size: 40% 100%;
+  animation: tl-retry-sweep 1100ms cubic-bezier(0.45, 0, 0.55, 1) both;
+}
+
+.tl-retrying .tl-icon .spinner {
+  display: block;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  margin: 1px;
+  animation: tl-fade-in 240ms ease both, spin 0.8s linear infinite;
+}
+
+.tl-refailed .tl-fail {
+  animation: tl-refail-row 420ms ease both;
+}
+
+.tl-refailed .tl-fail .tl-icon,
+.tl-refailed .tl-error {
+  animation: tl-refail-in 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes tl-retry-sweep {
+  from {
+    background-position-x: -70%;
+  }
+  to {
+    background-position-x: 170%;
+  }
+}
+
+@keyframes tl-refail-row {
+  from {
+    background-color: color-mix(in srgb, var(--primary) 7%, var(--surface-1));
+  }
+}
+
+@keyframes tl-refail-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tl-error,
+  .tl-retrying .tl-error {
+    transform: none;
+  }
+
+  .tl-retrying .tl-fail .tl-bar,
+  .tl-refailed .tl-fail,
+  .tl-refailed .tl-fail .tl-icon,
+  .tl-refailed .tl-error {
+    animation: none;
+  }
+}
+
 /* A drag region takes mouse presses, so on a failure only the strip with the
    traffic lights moves the window and the message can be selected. */
 body[data-failed] {
