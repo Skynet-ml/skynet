@@ -697,9 +697,21 @@ function movesToWelcome(prev: State | null, next: State, wasOnSignInScreen: bool
   return prev !== null && !wasOnSignInScreen && showsWelcome(next);
 }
 
-// The heights of the two signed-out pages (SIGN_IN_SIZE in the main process).
 const WELCOME_HEIGHT = 420;
-const SIGN_IN_HEIGHT = 590;
+
+/** The sign-in step's window height: its content, with the welcome step's padding above and below. */
+function signInHeight(): number {
+  const get = (id: string) => document.getElementById(id) as HTMLElement;
+  const pages = [get("welcome"), get("signin-step")];
+  const hidden = pages.map((page) => page.hidden);
+  // A hidden page has no size. Both are restored before the browser paints.
+  for (const page of pages) page.hidden = false;
+  const span = (first: Element, last: Element) => last.getBoundingClientRect().bottom - first.getBoundingClientRect().top;
+  const welcome = span(pages[0].firstElementChild as Element, get("welcome-start"));
+  const signIn = span(pages[1].firstElementChild as Element, get("signin-card"));
+  pages.forEach((page, i) => (page.hidden = hidden[i]));
+  return WELCOME_HEIGHT - welcome + signIn;
+}
 
 // A view transition skips itself when the window size changes, so a page change
 // waits until the window stops resizing for this long.
@@ -756,7 +768,6 @@ function show(state: State): void {
   setup.hidden = onSignInScreen;
   if (onSignInScreen) {
     const welcome = state.signIn === "signed_out" && !welcomeDone;
-    void window.skynetDesktop.fit(welcome ? WELCOME_HEIGHT : SIGN_IN_HEIGHT);
     (document.getElementById("welcome") as HTMLElement).hidden = !welcome;
     (document.getElementById("signin-step") as HTMLElement).hidden = welcome;
     const key = `${state.signIn}:${state.error ?? ""}`;
@@ -764,6 +775,7 @@ function show(state: State): void {
       signInCardKey = key;
       (document.getElementById("signin-card") as HTMLElement).replaceChildren(...signInCard(state));
     }
+    void window.skynetDesktop.fit(welcome ? WELCOME_HEIGHT : signInHeight());
     return;
   }
   signInCardKey = "";
@@ -809,8 +821,13 @@ for (const node of document.querySelectorAll<HTMLElement>("[data-i18n]")) {
   node.textContent = t(node.dataset.i18n as string);
 }
 
+// The code step and an error change the card's height after the page is up.
+new ResizeObserver(() => {
+  if (moving || !onSignInScreen || (document.getElementById("signin-step") as HTMLElement).hidden) return;
+  void window.skynetDesktop.fit(signInHeight());
+}).observe(document.getElementById("signin-card") as HTMLElement);
+
 // The window takes the height of the content, so no screen shows empty space.
-// The sign-in screen has a fixed size instead (SIGN_IN_SIZE in the main process).
 new ResizeObserver(() => {
   // During a move the window animates to the next page's height; a setup fit would restart that.
   if (setup.hidden || moving) return;
@@ -824,7 +841,7 @@ document.getElementById("welcome-start")?.addEventListener("click", () => {
   welcomeDone = true;
   if (!lastState || moving) return;
   moving = true;
-  void window.skynetDesktop.fit(SIGN_IN_HEIGHT);
+  void window.skynetDesktop.fit(signInHeight());
   // The window grows first, then the sign-in page slides in from the right (onboarding.css).
   afterResize(() => {
     moving = false;

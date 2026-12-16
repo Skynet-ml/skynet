@@ -108,7 +108,7 @@ const APP_SIZE = { width: 1440, height: 900, minWidth: 960, minHeight: 640 };
 
 // Signed out, the window shows a full page as the Claude app does, not a setup
 // card. The page asks for its height: the welcome step is shorter than the sign-in step.
-const SIGN_IN_SIZE = { width: 600, height: 590, minHeight: 420 };
+const SIGN_IN_SIZE = { width: 600, height: 590, minHeight: 300 };
 const RESIZE_MS = 280;
 let resizeTimer: NodeJS.Timeout | null = null;
 
