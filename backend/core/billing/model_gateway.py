@@ -1820,6 +1820,9 @@ class ModelGateway:
                     token_source=token_source,
                     allow_private=allow_private,
                     check_admission=self.runtime.check_admission,
+                    # On the Mac every account connector goes through Skynet's
+                    # hosted proxy, whose auth-failure result the Mac must read.
+                    trust_codex_meta=settings.local_mode,
                 )
                 approvals = record.tool_approvals if record is not None else {}
                 title = connector_title(record.title if record is not None else "", name)

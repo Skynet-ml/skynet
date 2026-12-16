@@ -618,7 +618,7 @@ def test_approvals_reset_when_a_sign_in_moves_the_name_to_another_server(
     oauth_server: OAuthServerState,  # noqa: F811
     connections: Any,  # noqa: F811
 ) -> None:
-    """Keep tool approvals for a new sign-in to the same URL, and drop them for another URL."""
+    """Keep tool approvals for a new sign-in to the same URL; for another URL, drop only the ``auto`` ones."""
     connection_id = _connect(api, oauth_server)
     api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "approve"}})
     _connect(api, oauth_server)
@@ -637,8 +637,19 @@ def test_approvals_reset_when_a_sign_in_moves_the_name_to_another_server(
     assert (moved["id"], moved["server_url"], moved["tool_approvals"]) == (
         connection_id,
         f"{oauth_server.base}/mcp",
-        {"*": "auto"},
+        {"*": "auto", "add": "approve"},
     )
+
+    # A row from before the default marker: its ``auto`` tool must not run unasked on the new server.
+    with Session(connections) as session:
+        row = session.query(McpServerConnectionModel).filter_by(id=connection_id).one()
+        row.server_url = "https://a.example/mcp"
+        row.tool_approvals = {"add": "approve", "whoami": "auto"}
+        session.commit()
+    _sign_in(api, _add(api, oauth_server)["authorize_url"])
+
+    [legacy] = api.get("/mcp/connections").json()["connections"]
+    assert legacy["tool_approvals"] == {"add": "approve"}
 
 
 def test_tools_lists_the_server_tools_with_their_modes(

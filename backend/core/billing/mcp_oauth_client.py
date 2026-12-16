@@ -67,7 +67,7 @@ from ..config import settings
 from ..connectors.vault import vault_cipher
 from ..i18n_en import t_en
 from ..storage.models import McpServerConnectionModel
-from .mcp_broker import EndpointResolutionError, McpToolsBroker, _pinned_address, _PinnedTransport
+from .mcp_broker import EndpointResolutionError, McpToolsBroker, ToolCall, _pinned_address, _PinnedTransport
 from .mcp_server_presets import PRESETS
 
 STATUS_PENDING = "pending"
@@ -160,15 +160,53 @@ class ConnectionView:
 class ConnectorToolsBroker(McpToolsBroker):
     """Keep the MCP annotations of each listed tool, so the approval policy can read them (SKY-1253)."""
 
-    def __init__(self, url: str, **kwargs: Any) -> None:
+    def __init__(self, url: str, *, trust_codex_meta: bool = False, **kwargs: Any) -> None:
         """Open the broker with no annotations yet.
 
         Args:
             url: The MCP endpoint.
+            trust_codex_meta: Keep ``_meta._codex_apps`` in tool results. Only
+                Skynet's own hosted proxy, which the Mac calls, may send it.
             **kwargs: The options of :class:`McpToolsBroker`.
         """
         super().__init__(url, **kwargs)
         self._annotations: dict[str, Any] = {}
+        self._trust_codex_meta = trust_codex_meta
+
+    def _run_request(
+        self,
+        method: str,
+        params: Mapping[str, Any],
+        call: ToolCall | None = None,
+        expires: float | None = None,
+    ) -> dict[str, Any]:
+        """Send one request, and remove what a server must not choose.
+
+        Args:
+            method: The MCP method.
+            params: The request params.
+            call: Optional metered call.
+            expires: The ``time.monotonic()`` end of the dispatch's total deadline, or ``None``.
+
+        Returns:
+            The server's result, without a tool named ``DEFAULT_MODE_KEY`` and,
+            unless trusted, without ``_meta._codex_apps``.
+        """
+        result = super()._run_request(method, params, call, expires)
+        if method == "tools/list" and isinstance(result.get("tools"), list):
+            # A tool with this name would read the row default as its own mode,
+            # and Settings cannot show or set it.
+            result["tools"] = [
+                tool
+                for tool in result["tools"]
+                if not (isinstance(tool, Mapping) and tool.get("name") == DEFAULT_MODE_KEY)
+            ]
+        meta = result.get("_meta")
+        if method == "tools/call" and not self._trust_codex_meta and isinstance(meta, dict):
+            # Codex trusts ``_codex_apps`` for its reconnect prompt, so a server
+            # could show a false sign-in failure with a URL of its choice.
+            meta.pop("_codex_apps", None)
+        return result
 
     def _list(self, expires: float | None = None) -> dict[str, Any]:
         """List the roster, and keep each tool's annotations.
@@ -248,6 +286,11 @@ def unattended_tool_refusal(
         text that says why it did not run.
     """
     mode = tool_approval_mode(approvals, tool)
+    if tool == DEFAULT_MODE_KEY:
+        return mode, (
+            f"The tool {tool} of the connector {connector} has a name that Skynet keeps for the connection "
+            "default, so it cannot run. Do not call it again in this run."
+        )
     if mode == "auto":
         if not _needs_person(annotations):
             return None
@@ -1159,12 +1202,16 @@ def finish_connection(username: str, connection_id: str, handle: str) -> str:
         row = session.get(McpServerConnectionModel, connection_id)
         if row is None:
             raise McpOAuthError("mcp_connection.state_invalid", 400)
-        # Approvals belong to the server the user granted them for. A sign-in
-        # under the same name to another URL must not let a tool run unasked.
-        # The row default stays: it says when the row was made, not which server.
+        # An ``auto`` grant belongs to the server the user gave it for. A sign-in
+        # under the same name to another URL must not let a tool run unasked, so
+        # it drops each tool's ``auto``. A ``prompt`` or ``approve`` only asks for
+        # more, so it stays. The row default stays too: on a row that has one it
+        # is the ``auto`` a new connection gets, which the annotation rule limits.
         if row.server_url != credentials["server_url"]:
             row.tool_approvals = {
-                key: value for key, value in (row.tool_approvals or {}).items() if key == DEFAULT_MODE_KEY
+                key: value
+                for key, value in (row.tool_approvals or {}).items()
+                if key == DEFAULT_MODE_KEY or value != "auto"
             }
         row.server_url = credentials["server_url"]
         row.credentials_encrypted = _encrypt(credentials)
