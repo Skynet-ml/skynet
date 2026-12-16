@@ -138,17 +138,17 @@ function Line({
       role={tone === "err" ? "alert" : undefined}
       aria-live={live ? "polite" : undefined}
     >
-      <span aria-hidden="true" className="flex h-5 w-3.5 shrink-0 items-center justify-center">
-        {tone === "run" ? (
-          <Spinner size="xs" className="text-primary" />
-        ) : tone === "ok" ? (
-          <Check className="size-3.5" />
-        ) : tone === "err" ? (
-          <Warning className="size-3.5" />
-        ) : (
-          "·"
-        )}
-      </span>
+      {tone !== "dim" && (
+        <span aria-hidden="true" className="flex h-5 w-3.5 shrink-0 items-center justify-center">
+          {tone === "run" ? (
+            <Spinner size="xs" className="text-primary" />
+          ) : tone === "ok" ? (
+            <Check className="size-3.5" />
+          ) : (
+            <Warning className="size-3.5" />
+          )}
+        </span>
+      )}
       <span title={title} className={cn("min-w-0 flex-1", actions ? "truncate" : "break-words")}>
         {children}
       </span>
