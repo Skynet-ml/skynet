@@ -31,6 +31,7 @@ import {
   getOptimizationPayload,
   getOptimizerCatalog,
   getLatestHardeningJob,
+  getLocalGitAccess,
   checkAscentToml,
   hostedRunsAvailable,
   webPicked,
@@ -49,6 +50,7 @@ import {
 } from "@/shared/lib/api";
 import { runHref, type ApiSource } from "@/shared/lib/api-route";
 import { isLocalMode } from "@/shared/lib/runtime-env";
+import { savedGitMethod } from "@/shared/lib/local-git-picker";
 import { requestSandboxProvider, type SandboxProviders } from "@/shared/lib/sandbox-provider";
 import { onLinkChange } from "@/shared/hooks/use-linked-account";
 import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
@@ -877,13 +879,22 @@ export function WizardV2Provider({
       const inputsBlock = stepIssue("inputs");
       const issue = canMoveForward(state.step, inputsBlock) ? stepIssue(state.step) : inputsBlock;
       // No repository yet, because the host has no linked account: say that.
-      const host = unlinkedRepoHost(issue, state.task.repo, {
+      const accounts = {
         byProvider: connectors.byProvider,
         loading: connectors.loading,
         error: connectors.error,
-      });
-      if (host) toast.error(msg("submit.v2.repo.issue.connect_host", { host: REPO_HOST_NAMES[host] }));
-      else if (issue) toast.error(v2Text(issue, guided));
+      };
+      const explain = (macGit: boolean) => {
+        const host = unlinkedRepoHost(issue, state.task.repo, accounts, macGit);
+        if (host) toast.error(msg("submit.v2.repo.issue.connect_host", { host: REPO_HOST_NAMES[host] }));
+        else if (issue) toast.error(v2Text(issue, guided));
+      };
+      // In the Mac app a saved git method lists GitHub with no link (SKY-1258).
+      if (isLocalMode() && unlinkedRepoHost(issue, state.task.repo, accounts) === "github") {
+        void savedGitMethod(async () => (await getLocalGitAccess()).selected).then((method) =>
+          explain(method !== null),
+        );
+      } else explain(false);
       return;
     }
     goTo(next);

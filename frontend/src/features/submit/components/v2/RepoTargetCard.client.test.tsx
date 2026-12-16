@@ -1379,6 +1379,17 @@ void test("the Continue toast names only a picked host that has no linked accoun
     assert.equal(unlinkedRepoHost(issue, draft({ provider: "gitlab" }), { ...accounts, ...state }), null);
 });
 
+void test("with a saved Mac git method the Continue toast does not ask to connect GitHub (SKY-1258)", () => {
+  const issue = "submit.v2.repo.issue.repository";
+  const accounts = { byProvider: () => null, loading: false, error: false };
+  const draft = (provider: RepoDraft["provider"]): RepoDraft => ({ ...repo, repository: "", provider });
+  // The Mac's own git lists GitHub, so the toast asks for a repository instead.
+  assert.equal(unlinkedRepoHost(issue, draft("github"), accounts, true), null);
+  // The Mac's git covers only GitHub: another host still needs its link.
+  assert.equal(unlinkedRepoHost(issue, draft("gitlab"), accounts, true), "gitlab");
+  assert.equal(unlinkedRepoHost(issue, draft("github"), accounts, false), "github");
+});
+
 void test("a host pick under Create new goes into the draft", async () => {
   const empty: RepoDraft = { ...repo, provider: undefined, repository: "" };
   const sent: RepoDraft[] = [];

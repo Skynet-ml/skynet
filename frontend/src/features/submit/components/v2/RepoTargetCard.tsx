@@ -323,13 +323,17 @@ export function desktopFolderBridge(): boolean {
  * The host to name in the Continue toast: the draft's host, when no repository
  * is picked yet and that host has no linked account. Null when the toast names
  * what is missing instead, also while the accounts load or fail to load.
+ * `macGit` is whether the Mac app has a saved git method, which lists GitHub
+ * with no link (SKY-1258).
  */
 export function unlinkedRepoHost(
   issue: string | null,
   repo: RepoDraft,
   accounts: Pick<ReturnType<typeof useConnectors>, "byProvider" | "loading" | "error">,
+  macGit = false,
 ): RepoHost | null {
   if (issue !== "submit.v2.repo.issue.repository" || isLocalRepo(repo) || !repo.provider) return null;
+  if (macGit && repo.provider === "github") return null;
   if (accounts.loading || accounts.error) return null;
   const account = accounts.byProvider(repo.provider);
   return account?.connected === true && account.status !== "invalid" ? null : repo.provider;

@@ -32,6 +32,7 @@ function render(
   bestCandidate: string,
   localDrafts: boolean,
   details: Record<string, unknown> = {},
+  localFolder = true,
 ): string {
   setClientLocale("en");
   const result = {
@@ -47,7 +48,7 @@ function render(
       <BestVersionTab
         result={result}
         repository
-        localFolder
+        localFolder={localFolder}
         localDrafts={localDrafts}
         optimizationId="run-1"
       />
@@ -83,6 +84,39 @@ void describe("BestVersionTab local Apply", () => {
     assert.match(markup, UNDO_NEEDED);
     assert.match(markup, UNDO_BUTTON);
     assert.doesNotMatch(markup, APPLY_HINT);
+  });
+});
+
+const BRANCH_PUSHED = /optimization\.blackbox\.repo\.branch_pushed|Branch pushed/;
+
+void describe("BestVersionTab publish outcome", () => {
+  const branch = "skynet/optimize-run-1";
+
+  void it("names the pushed branch and links to it when no pull request opened (SKY-1259)", () => {
+    const url = `https://github.com/o/r/pull/new/${branch}`;
+    const markup = render(PATCH, false, { pull_request: { branch, url } }, false);
+    assert.match(markup, BRANCH_PUSHED);
+    assert.ok(markup.includes(branch));
+    assert.ok(markup.includes(`href="${url}"`));
+    assert.doesNotMatch(markup, /optimization\.blackbox\.repo\.pr_open|Draft pull request/);
+  });
+
+  void it("names the pushed branch with no link when the backend has none", () => {
+    const markup = render(PATCH, false, { pull_request: { branch } }, false);
+    assert.match(markup, BRANCH_PUSHED);
+    assert.ok(markup.includes(branch));
+    assert.doesNotMatch(markup, /<a /);
+  });
+
+  void it("still shows an opened pull request by its number", () => {
+    const markup = render(
+      PATCH,
+      false,
+      { pull_request: { branch, url: "https://github.com/o/r/pull/7", number: 7, draft: true } },
+      false,
+    );
+    assert.match(markup, /optimization\.blackbox\.repo\.pr_open|Draft pull request #7/);
+    assert.doesNotMatch(markup, BRANCH_PUSHED);
   });
 });
 

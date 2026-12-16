@@ -390,6 +390,7 @@
   "optimization.blackbox.repo.apply_failed": "套用唔到最好嘅版本到資料夾。",
   "optimization.blackbox.repo.undo_failed": "還原唔到資料夾。",
   "optimization.blackbox.repo.pr_open": "草稿拉取請求 #{p1}",
+  "optimization.blackbox.repo.branch_pushed": "分支已經推送咗。由呢個分支開一個拉取請求：",
   "optimization.blackbox.repo.unchanged": "呢個版本就係倉庫喺起始提交時嘅狀態。",
   "optimization.blackbox.repo.browser.view_files": "檔案",
   "optimization.blackbox.repo.browser.view_renders": "渲染圖",

@@ -659,16 +659,23 @@ function LocalApplyRow({
   );
 }
 
-type PullRequestDetail = { url: string; number: number; branch: string } | { error: string };
+type PullRequestDetail =
+  | { url: string; number: number; branch: string }
+  // The push worked but no pull request opened, as with the Mac's plain git (SKY-1259).
+  | { url: string | null; branch: string }
+  | { error: string };
 
-/** The draft pull request the worker opened, or why it couldn't, from the run's details. */
+/** The draft pull request the worker opened, the branch it only pushed, or why it couldn't, from the run's details. */
 function readPullRequest(details: Record<string, unknown>): PullRequestDetail | null {
   const raw = details?.pull_request as Record<string, unknown> | undefined;
   if (!raw) return null;
   if (typeof raw.url === "string" && typeof raw.number === "number") {
     return { url: raw.url, number: raw.number, branch: String(raw.branch ?? "") };
   }
-  return typeof raw.error === "string" ? { error: raw.error } : null;
+  if (typeof raw.error === "string") return { error: raw.error };
+  return typeof raw.branch === "string" && raw.branch
+    ? { url: typeof raw.url === "string" && raw.url ? raw.url : null, branch: raw.branch }
+    : null;
 }
 
 function PullRequestRow({ pullRequest }: { pullRequest: PullRequestDetail }) {
@@ -679,20 +686,36 @@ function PullRequestRow({ pullRequest }: { pullRequest: PullRequestDetail }) {
       />
     );
   }
+  const label = (
+    <span className="min-w-0 flex-1 truncate">
+      {"number" in pullRequest
+        ? formatMsg("optimization.blackbox.repo.pr_open", { p1: pullRequest.number })
+        : msg("optimization.blackbox.repo.branch_pushed")}
+      {pullRequest.branch && (
+        <span className="ms-2 font-mono text-xs text-muted-foreground">{pullRequest.branch}</span>
+      )}
+    </span>
+  );
+  const rowClass =
+    "flex min-h-11 items-center gap-2 rounded-lg border border-border/60 bg-background px-3 py-2 text-sm";
+  const icon = <GitPullRequest className="size-4 shrink-0 text-primary" aria-hidden="true" />;
+  if (!pullRequest.url) {
+    return (
+      <div className={rowClass}>
+        {icon}
+        {label}
+      </div>
+    );
+  }
   return (
     <a
       href={pullRequest.url}
       target="_blank"
       rel="noopener noreferrer"
-      className="flex min-h-11 items-center gap-2 rounded-lg border border-border/60 bg-background px-3 py-2 text-sm transition-colors hover:border-primary-fill"
+      className={cn(rowClass, "transition-colors hover:border-primary-fill")}
     >
-      <GitPullRequest className="size-4 shrink-0 text-primary" aria-hidden="true" />
-      <span className="min-w-0 flex-1 truncate">
-        {formatMsg("optimization.blackbox.repo.pr_open", { p1: pullRequest.number })}
-        {pullRequest.branch && (
-          <span className="ms-2 font-mono text-xs text-muted-foreground">{pullRequest.branch}</span>
-        )}
-      </span>
+      {icon}
+      {label}
       <ArrowSquareOut className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
     </a>
   );
