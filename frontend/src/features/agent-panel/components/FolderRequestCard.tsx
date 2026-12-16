@@ -7,7 +7,8 @@ import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { StepRow } from "@/shared/ui/agent/activity-steps";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
-import { CircleNotch, Folder, FolderOpen, type Icon } from "@/shared/ui/icons";
+import { Folder, FolderOpen, type Icon } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 
 import type { PendingApprovalPayload } from "../lib/types";
@@ -142,7 +143,7 @@ export function FolderAccessCard({
     }
   };
 
-  const spinner = <CircleNotch className="animate-spin motion-reduce:animate-none" aria-hidden="true" />;
+  const spinner = <Spinner />;
   return (
     <FolderCardFrame
       icon={FolderOpen}

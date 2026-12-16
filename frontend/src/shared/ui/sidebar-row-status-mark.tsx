@@ -1,4 +1,5 @@
 import { cn } from "@/shared/lib/utils";
+import { Spinner } from "@/shared/ui/spinner";
 
 import type { SidebarRowStatus } from "./sidebar-row-status";
 
@@ -13,7 +14,7 @@ interface SidebarRowStatusMarkProps {
 
 /**
  * The live mark in the trailing slot of a sidebar row, for optimization rows and chat rows.
- * Working is an arc that spins (a static arc with reduced motion). Unread is a filled blue
+ * Working is the shared spinner (a static arc with reduced motion). Unread is a filled blue
  * dot. A question is an amber ring around a dot, so it differs from unread in shape and color.
  * Every mark is static except the working arc: nothing pulses.
  *
@@ -30,15 +31,9 @@ export function SidebarRowStatusMark({
   const base = "inline-flex size-2.5 shrink-0 items-center justify-center rounded-full";
   if (status === "working") {
     return (
-      <span
-        role="img"
-        aria-label={label}
-        className={cn(
-          base,
-          "animate-spin border-[1.5px] border-current border-t-transparent motion-reduce:animate-none",
-        )}
-        style={{ color }}
-      />
+      <span role="img" aria-label={label} className={base} style={{ color }}>
+        <Spinner className="size-2.5" />
+      </span>
     );
   }
   if (status === "question") {

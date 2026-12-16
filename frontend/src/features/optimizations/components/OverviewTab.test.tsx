@@ -158,7 +158,7 @@ void describe("finished-run Overview fixtures", () => {
     assert.ok(!html.includes("optimization.overview.no_score"), "no 'no score' label");
   });
 
-  void it("shows a count with no percent or bar for a running run with no scorer-run cap (SKY-1032)", () => {
+  void it("shows a count with no percent and a striped bar for a running run with no scorer-run cap (SKY-1032)", () => {
     const fixture = overviewFixture("oa-gepa");
     const running = (latest_metrics: Record<string, unknown>) =>
       renderToStaticMarkup(

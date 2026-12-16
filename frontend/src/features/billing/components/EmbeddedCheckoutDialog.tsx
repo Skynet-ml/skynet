@@ -4,9 +4,9 @@ import { loadStripe } from "@stripe/stripe-js/pure";
 import type { Stripe, StripeEmbeddedCheckout } from "@stripe/stripe-js";
 import { toast } from "react-toastify";
 import { msg } from "@/shared/lib/messages";
-import { CircleNotch } from "@/shared/ui/icons";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
+import { Spinner } from "@/shared/ui/spinner";
 
 // loadStripe injects Stripe.js once; one promise per key keeps a reopened dialog from loading it again.
 const stripeByKey = new Map<string, Promise<Stripe | null>>();
@@ -120,12 +120,7 @@ export function EmbeddedCheckoutDialog({
       >
         <DialogTitleRow title={msg("billing.action.add_funds")} />
         <div className="relative min-h-[24rem]">
-          {!ready && (
-            <CircleNotch
-              aria-hidden="true"
-              className="absolute inset-0 m-auto size-6 animate-spin text-muted-foreground motion-reduce:animate-none"
-            />
-          )}
+          {!ready && <Spinner className="absolute inset-0 m-auto size-6 text-muted-foreground" />}
           <div ref={slot} data-testid="embedded-checkout" />
         </div>
       </DialogContent>

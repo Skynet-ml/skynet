@@ -4,7 +4,8 @@ import * as React from "react";
 
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import { CircleNotch, Shield } from "@/shared/ui/icons";
+import { Shield } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 
 import { ApprovalShell, SEVERITY_STYLES } from "./ApprovalShell";
 import { getToolMeta } from "../lib/tool-meta";
@@ -96,7 +97,7 @@ export function AutoReviewDeniedRow({ payload, onResolve, className }: AutoRevie
             </kbd>
             <span className="min-w-0 truncate">
               {busy === option.approved ? (
-                <CircleNotch className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                <Spinner className="size-3.5" />
               ) : (
                 option.label
               )}

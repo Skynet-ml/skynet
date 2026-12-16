@@ -19,7 +19,8 @@ import {
 } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
-import { ArrowCounterClockwise, CircleNotch, SlackLogo, Trash } from "@/shared/ui/icons";
+import { ArrowCounterClockwise, SlackLogo, Trash } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { StatusDot } from "@/shared/ui/status-badge";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -115,7 +116,7 @@ export function SlackConnectionSection({
           className="gap-2"
         >
           {connecting ? (
-            <CircleNotch className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+            <Spinner className="size-4" />
           ) : (
             <SlackLogo className="size-4" aria-hidden="true" />
           )}
@@ -218,7 +219,7 @@ export function SlackConnectionSection({
               aria-label={msg("notifications.slack.reconnect")}
             >
               {connecting ? (
-                <CircleNotch className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                <Spinner />
               ) : (
                 <ArrowCounterClockwise className="size-4" aria-hidden="true" />
               )}

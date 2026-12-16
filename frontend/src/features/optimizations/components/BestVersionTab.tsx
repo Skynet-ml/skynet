@@ -9,7 +9,6 @@ import {
   ArrowCounterClockwise,
   ArrowSquareOut,
   Code,
-  CircleNotch,
   DownloadSimple,
   Eye,
   FolderOpen,
@@ -18,6 +17,7 @@ import {
   Image as ImageIcon,
   Trophy,
 } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   Select,
@@ -551,7 +551,7 @@ export function BestVersionTab({
               )}
             >
               {archiving ? (
-                <CircleNotch className="animate-spin" aria-hidden="true" />
+                <Spinner />
               ) : (
                 <DownloadSimple aria-hidden="true" />
               )}
@@ -633,7 +633,7 @@ function LocalApplyRow({
       setBusy(false);
     }
   };
-  const Icon = busy ? CircleNotch : undo ? ArrowCounterClockwise : FolderOpen;
+  const Icon = undo ? ArrowCounterClockwise : FolderOpen;
   return (
     <div className="flex min-h-11 flex-wrap items-center gap-2 rounded-lg border border-border/60 bg-background px-3 py-2 text-sm">
       <span className="min-w-0 flex-1 text-muted-foreground" dir="auto" aria-live="polite">
@@ -652,7 +652,7 @@ function LocalApplyRow({
         disabled={busy}
         onClick={change}
       >
-        <Icon className={cn("size-4", busy && "animate-spin")} aria-hidden="true" />
+        {busy ? <Spinner className="size-4" /> : <Icon className="size-4" aria-hidden="true" />}
         {msg(undo ? "optimization.blackbox.repo.undo" : "optimization.blackbox.repo.apply")}
       </Button>
     </div>

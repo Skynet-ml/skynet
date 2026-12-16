@@ -4,6 +4,7 @@
 
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { Check } from "@/shared/ui/icons";
+import { TaskProgress } from "@/shared/ui/task-progress";
 
 import type { KitState } from "./ComponentView";
 
@@ -30,16 +31,13 @@ export function ProgressBar({ kit }: { kit: KitState }) {
           <span>{formatMsg("artifacts.kit.progress.position", { n: kit.current.id + 1, total: kit.data.total })}</span>
         )}
       </div>
-      <div
-        role="progressbar"
+      <TaskProgress
+        value={done}
+        max={total}
+        count={`${percent}%`}
+        done={total > 0 && done === total}
         aria-label={label}
-        aria-valuemin={0}
-        aria-valuemax={total}
-        aria-valuenow={done}
-        className="h-1.5 overflow-hidden rounded-full bg-muted"
-      >
-        <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
-      </div>
+      />
       {total > 0 && done === total && (
         <p role="status" className="flex items-center gap-1.5 text-xs font-medium text-foreground">
           <Check className="size-3.5" aria-hidden />

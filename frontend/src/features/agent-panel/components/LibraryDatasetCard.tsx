@@ -2,7 +2,8 @@
 
 import * as React from "react";
 import { Button } from "@/shared/ui/primitives/button";
-import { Database, CircleNotch, XCircle, Check } from "@/shared/ui/icons";
+import { Database, XCircle, Check } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { formatMsg, msg } from "@/shared/lib/messages";
 
 import { getDatasetRows, type DatasetSummary } from "@/shared/lib/api";
@@ -134,7 +135,7 @@ export function LibraryDatasetCard({ call, alreadyConfirmed, onConfirm }: Librar
           disabled={phase === "loading"}
         >
           {phase === "loading" ? (
-            <CircleNotch className="size-3.5 animate-spin" aria-hidden="true" />
+            <Spinner className="size-3.5" />
           ) : (
             <Database className="size-3.5" aria-hidden="true" />
           )}

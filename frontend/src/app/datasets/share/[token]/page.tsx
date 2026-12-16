@@ -4,12 +4,12 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
-import { CircleNotch } from "@/shared/ui/icons";
 
 import { datasetHref } from "@/features/artifacts";
 import { claimSharedDataset, setApiAuthToken } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { Button } from "@/shared/ui/primitives/button";
+import { Spinner } from "@/shared/ui/spinner";
 
 /**
  * Dataset share-link redeemer (Google-Drive semantics). The route is login-gated,
@@ -60,7 +60,7 @@ export default function DatasetSharePage() {
 
   return (
     <div className="flex min-h-dvh items-center justify-center">
-      <CircleNotch className="size-8 animate-spin text-primary" />
+      <Spinner className="size-8 text-primary" />
     </div>
   );
 }

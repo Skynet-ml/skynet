@@ -3,7 +3,8 @@
 import { msg } from "@/shared/lib/messages";
 import { hostedSignInUrl } from "@/shared/lib/share-link";
 import { EmptyState } from "@/shared/ui/empty-state";
-import { CircleNotch, SignIn } from "@/shared/ui/icons";
+import { SignIn } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 
 /**
@@ -61,7 +62,7 @@ export function LocalVisibilityStatus({
   }
   return (
     <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-      <CircleNotch className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+      <Spinner className="size-4" />
       {msg("share.loading")}
     </div>
   );

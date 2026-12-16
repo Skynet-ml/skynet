@@ -8,7 +8,6 @@ import { cn } from "@/shared/lib/utils";
 import {
   CaretDown,
   Check,
-  CircleNotch,
   FolderOpen,
   FolderPlus,
   GitBranch,
@@ -17,6 +16,7 @@ import {
   MagnifyingGlass,
   Plus,
 } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
@@ -937,10 +937,7 @@ export function RepoTargetCard({
                     className="min-h-11 w-full gap-2"
                   >
                     {creating ? (
-                      <CircleNotch
-                        className="size-4 animate-spin motion-reduce:animate-none"
-                        aria-hidden="true"
-                      />
+                      <Spinner className="size-4" />
                     ) : (
                       <HostMark host={host} size={16} className="size-4" />
                     )}

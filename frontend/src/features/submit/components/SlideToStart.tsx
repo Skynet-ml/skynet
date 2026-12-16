@@ -4,7 +4,8 @@ import * as React from "react";
 
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import { CircleNotch, PaperPlaneTilt } from "@/shared/ui/icons";
+import { PaperPlaneTilt } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 // A thin pill track with a round knob that stands above it, as on the effort
@@ -356,10 +357,7 @@ export function SlideToStart({ onStart, starting, disabledReason }: SlideToStart
             <PaperPlaneTilt className="size-[18px] rtl:-scale-x-100" weight="fill" />
           </span>
           {starting && (
-            <CircleNotch
-              aria-hidden
-              className="absolute size-4 animate-spin motion-safe:animate-in motion-safe:fade-in-0 motion-safe:delay-300 motion-safe:fill-mode-backwards motion-reduce:animate-none"
-            />
+            <Spinner className="absolute size-4 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:delay-300 motion-safe:fill-mode-backwards" />
           )}
         </button>
       </TooltipButton>

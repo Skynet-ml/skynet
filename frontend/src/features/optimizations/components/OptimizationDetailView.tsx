@@ -26,6 +26,7 @@ import {
   CubeTransparent,
   Scroll,
 } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { toast } from "react-toastify";
 
 import { Button } from "@/shared/ui/primitives/button";
@@ -1042,11 +1043,11 @@ export function OptimizationDetailView({
                       aria-label={msg("optimization.resume")}
                     >
                       {/* Mirror the triangle to point in the reading direction — left in RTL, right in LTR. */}
-                      <Play
-                        className={`size-4${getActiveDir() === "rtl" ? " -scale-x-100" : ""}${
-                          resuming ? " animate-spin" : ""
-                        }`}
-                      />
+                      {resuming ? (
+                        <Spinner className="size-4" />
+                      ) : (
+                        <Play className={`size-4${getActiveDir() === "rtl" ? " -scale-x-100" : ""}`} />
+                      )}
                     </Button>
                   </TooltipButton>
                 )}

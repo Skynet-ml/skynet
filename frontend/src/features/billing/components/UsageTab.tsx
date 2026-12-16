@@ -6,11 +6,11 @@ import {
   ArrowsClockwise,
   CaretDown,
   ChartBar,
-  CircleNotch,
   Coins,
   type Icon,
   RocketLaunch,
 } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ChartTooltip, ChartEmptyState } from "@/shared/charts/chart-utils";
 import { EmptyState } from "@/shared/ui/empty-state";
@@ -537,10 +537,7 @@ export function DayRow({
             />
           ) : calls == null ? (
             <div className="flex h-14 items-center justify-center" aria-hidden="true">
-              <CircleNotch
-                className="size-4 animate-spin text-muted-foreground"
-                aria-hidden="true"
-              />
+              <Spinner className="size-4 text-muted-foreground" />
             </div>
           ) : calls.length === 0 ? (
             <p className="py-3 text-xs text-muted-foreground">{msg("usage.day.empty")}</p>

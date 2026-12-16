@@ -29,7 +29,8 @@ import { Prec } from "@codemirror/state";
 import { keymap } from "@codemirror/view";
 import { linkifyMessage } from "@/shared/lib/linkify";
 import { CopyButton, CopyGlyph, useCopyToClipboard } from "@/shared/ui/copy-button";
-import { CaretDown, Play, CircleNotch, X, Eraser, MagnifyingGlass } from "@/shared/ui/icons";
+import { CaretDown, Play, X, Eraser, MagnifyingGlass } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -499,10 +500,7 @@ export function CodeEditor({
             className="group/editor-action"
           >
             {running ? (
-              <CircleNotch
-                className="size-3 animate-spin motion-reduce:animate-none"
-                aria-hidden="true"
-              />
+              <Spinner className="size-3" />
             ) : (
               <Play className="size-3 transition-transform duration-150 ease-out group-hover/editor-action:translate-x-0.5 group-focus-visible/editor-action:translate-x-0.5 group-active/editor-action:scale-90 motion-reduce:transform-none motion-reduce:transition-none" />
             )}
@@ -519,10 +517,7 @@ export function CodeEditor({
           className="group/editor-action"
         >
           {formatting ? (
-            <CircleNotch
-              className="size-3 animate-spin motion-reduce:animate-none"
-              aria-hidden="true"
-            />
+            <Spinner className="size-3" />
           ) : (
             <Eraser className="size-3 transition-transform duration-150 ease-out group-hover/editor-action:-rotate-12 group-focus-visible/editor-action:-rotate-12 group-active/editor-action:scale-90 motion-reduce:transform-none motion-reduce:transition-none" />
           )}
@@ -645,7 +640,7 @@ export function CodeEditor({
             <div className="py-1 max-h-48 overflow-y-auto">
               {running && (
                 <div className="flex items-center gap-2 px-4 py-1.5 text-xs text-muted-foreground">
-                  <CircleNotch className="size-3.5 animate-spin" />
+                  <Spinner className="size-3.5" />
                   {"Running validation…"}
                 </div>
               )}
