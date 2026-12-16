@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from ...config import settings
-from ...connectors.github_publish import push_candidates
+from ...connectors.github_publish import RepoPublishError, push_candidates
 from ...connectors.github_repo import RepoFetchError, clone_snapshot
 from .. import clones, git_access
 
@@ -139,6 +139,49 @@ def test_the_run_checkout_packs_the_picked_commit_from_the_clone(mac: dict[str, 
     assert not any(part == ".git" for name in names for part in Path(name).parts)
 
 
+@pytest.mark.parametrize("url", ["https://github.com/Acme/lib.git", "../lib.git"])
+def test_the_run_checkout_takes_the_owners_submodules_from_github(
+    mac: dict[str, Path | str], tmp_path: Path, url: str
+) -> None:
+    """A submodule of the repository's owner passes the owner check, and a relative one resolves on github.com."""
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    _git(lib, "init", "--quiet", "--initial-branch=main")
+    (lib / "lib.py").write_text("LIB = 1\n")
+    _git(lib, "add", ".")
+    _git(lib, "commit", "--quiet", "-m", "lib")
+    clone = Path(mac["clone"])
+    (clone / ".gitmodules").write_text(f'[submodule "lib"]\n\tpath = lib\n\turl = {url}\n')
+    _git(clone, "add", ".gitmodules")
+    _git(clone, "update-index", "--add", "--cacheinfo", f"160000,{_git(lib, 'rev-parse', 'HEAD')},lib")
+    _git(clone, "commit", "--quiet", "-m", "submodule")
+    commit = _git(clone, "rev-parse", "HEAD")
+    remote, environment = git_access.remote_and_env("credential_helper", "Acme/App")
+    # Stand in for github.com: the submodule URL that the checks allow goes to the local fixture.
+    count = int(environment["GIT_CONFIG_COUNT"])
+    environment |= {
+        "GIT_CONFIG_COUNT": str(count + 1),
+        f"GIT_CONFIG_KEY_{count}": f"url.{lib}.insteadOf",
+        f"GIT_CONFIG_VALUE_{count}": "https://github.com/Acme/lib.git",
+    }
+    workdir = tmp_path / "stage"
+    workdir.mkdir()
+
+    snapshot = clone_snapshot(
+        commit,
+        workdir,
+        remote,
+        environment,
+        lfs_url=None,
+        allow_local_submodules=True,
+        github_submodules_only=True,
+        github_repository="Acme/App",
+    )
+
+    with tarfile.open(snapshot.archive) as archive:
+        assert any(name.endswith("lib/lib.py") for name in archive.getnames())
+
+
 def test_a_commit_the_clone_does_not_have_fails_with_the_advice(mac: dict[str, Path | str], tmp_path: Path) -> None:
     """A pin that is in neither the clone nor its history fails; nothing reaches github.com."""
     remote, environment = git_access.remote_and_env("credential_helper", "acme/app")
@@ -169,6 +212,24 @@ def test_result_branches_go_into_the_clone_and_github_does_not_change(mac: dict[
     config = (clone / ".git" / "config").read_text()
     assert "pushurl" not in config
     assert "hooksPath" not in config
+
+
+def test_candidate_branches_land_while_the_user_has_the_best_branch_checked_out(
+    mac: dict[str, Path | str],
+) -> None:
+    """The clone refuses to move its checked-out ``skynet/best``; the candidate branches still go in."""
+    clone = Path(mac["clone"])
+    _git(clone, "checkout", "--quiet", "-b", "skynet/best")
+    remote, environment = git_access.host_remote_and_env("credential_helper", "acme/app")
+    patch = "diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+v1\n"
+
+    with pytest.raises(RepoPublishError, match="candidate branches are pushed, but skynet/best could not move"):
+        push_candidates("acme/app", str(mac["local"]), [("v1", patch)], "v1", None, remote=remote, git_env=environment)
+
+    assert _git(clone, "rev-parse", "skynet/candidate-v1~1") == mac["local"]
+    assert _git(clone, "rev-parse", "skynet/best") == mac["local"]
+    assert _git(clone, "branch", "--show-current") == "skynet/best"
+    assert (clone / "app.py").read_text() == "print('not committed')\n"
 
 
 def _hook(clone: Path, name: str, marker: Path) -> None:

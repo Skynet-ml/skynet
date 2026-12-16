@@ -413,6 +413,7 @@ def clone_snapshot(
     lfs_url: str | None,
     allow_local_submodules: bool = False,
     github_submodules_only: bool = False,
+    github_repository: str | None = None,
     token_owner: str | None = None,
     api_token: str | None = None,
     provider: str = "github",
@@ -438,6 +439,10 @@ def clone_snapshot(
             on github.com. The Mac's own git passes ``True``: its credentials
             reach every host and every repository the user can read, not only
             the one repository a token scopes.
+        github_repository: ``owner/name`` on github.com of ``remote``, or
+            ``None`` to read it from ``remote``. The Mac app's local clone
+            (SKY-875) names no owner; its submodules then resolve against
+            and come from this github.com repository.
         token_owner: The owner, top-level group or workspace on ``provider``
             whose repositories alone may use the credentials of ``environment``.
             Every other submodule clones with no credential at all. ``None``
@@ -466,7 +471,11 @@ def clone_snapshot(
     _git(["-c", "advice.detachedHead=false", "checkout", "--quiet", "FETCH_HEAD"], checkout, environment)
     file_protocol = "always" if allow_local_submodules else "never"
     if github_submodules_only:
-        repository = _host_submodule(remote, None)
+        if github_repository is not None and _host_submodule(remote, None) is None:
+            # The local clone holds no submodule repositories, and git resolves a relative submodule URL
+            # against origin; so origin names the github.com repository that the owner checks use.
+            _git(["remote", "set-url", "origin", f"{GITHUB_HOST}/{github_repository}.git"], checkout, environment)
+        repository = github_repository or _host_submodule(remote, None)
         owner = None if repository is None else repository.split("/")[0]
         _update_github_submodules(checkout, repository, owner, environment, file_protocol)
     elif token_owner is not None:

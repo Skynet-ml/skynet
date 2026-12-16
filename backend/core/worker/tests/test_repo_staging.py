@@ -1619,6 +1619,7 @@ def test_a_mac_run_with_a_saved_git_method_uses_the_macs_own_git(
             "lfs_url": git_access.lfs_url(method, "acme/app"),
             "allow_local_submodules": False,
             "github_submodules_only": True,
+            "github_repository": "acme/app",
         }
     ]
     assert not any("extraheader" in value for value in environment.values())
@@ -4016,7 +4017,8 @@ def test_a_mac_publish_with_a_local_clone_writes_the_branch_there_and_opens_no_p
     assert options["git_env"][f"GIT_CONFIG_VALUE_{last}"] == str(clone)
     assert opened == []
     assert outcome is not None
-    assert outcome["branch"] == "skynet/optimize-0123456789ab"
+    # The branch is only in the clone, so a GitHub page for it would be a dead link.
+    assert outcome == {"branch": "skynet/optimize-0123456789ab"}
 
 
 def _git_push_failure(message: str) -> RepoPublishError:

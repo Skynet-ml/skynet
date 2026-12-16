@@ -527,6 +527,8 @@ def stage_repository(
                     lfs_url=git_access.lfs_url(mac_git, repo["repository"]),
                     allow_local_submodules=False,
                     github_submodules_only=True,
+                    # The remote may be the Mac app's local clone, which names no github.com owner (SKY-875).
+                    github_repository=repo["repository"],
                 )
             except RepoContentError:
                 raise
@@ -4436,11 +4438,13 @@ def publish_improvement(
             }
             change: PublishedChange | None
             mac_git = git_access.method_for(provider)
+            in_clone = False
             if mac_git is not None:
                 _mac_push(mac_git, repo["repository"], push, None, **_drafts_kwargs(staged))
                 # Plain git cannot open a pull request; only the gh login can. With a local clone the
                 # branch went into the clone, not GitHub, and the user decides if and how to push it (SKY-875).
-                opens_pr = mac_git == "gh" and local_clone(repo["repository"]) is None
+                in_clone = local_clone(repo["repository"]) is not None
+                opens_pr = mac_git == "gh" and not in_clone
                 change = git_access.open_pull_request(repo["repository"], **change_fields) if opens_pr else None
             else:
                 token = (
@@ -4452,7 +4456,10 @@ def publish_improvement(
                     change = open_pull_request(token, repo["repository"], **change_fields)
                 else:
                     change = repo_hosts.open_change(provider, token, repo["repository"], **change_fields)
-            if change is None:
+            if change is None and in_clone:
+                # GitHub has no copy of a branch that is only in the local clone, so no page can open its pull request.
+                outcome = {"branch": branch}
+            elif change is None:
                 # The owner gets GitHub's page that opens a pull request for the branch.
                 outcome = {"branch": branch, "url": f"https://github.com/{repo['repository']}/pull/new/{branch}"}
             else:
