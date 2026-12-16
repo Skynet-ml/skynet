@@ -273,7 +273,7 @@ def price_text_request(request: Mapping[str, Any], catalog: Mapping[str, Any], p
     allowance, capped at the endpoint context. That byte bound covers system
     prompts, tools and cached input without trusting a client token estimate.
     Long-context tiers the bound cannot reach, the one-hour cache write unless
-    a breakpoint asks for it, and ``/fast`` endpoints unless routing names
+    a breakpoint asks for it, and ``/fast`` and ``/ultrafast`` endpoints unless routing names
     them are left out of the hold.
 
     Args:
