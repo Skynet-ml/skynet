@@ -42,6 +42,7 @@ import signal
 import subprocess
 import tempfile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Literal, get_args
@@ -228,19 +229,50 @@ def saved_method(state_dir: str) -> GitMethod | None:
     return method if method in METHODS else None
 
 
+# A sign-in the user adds or removes takes effect within this time.
+_DETECTED_TTL_SECONDS = 60.0
+_DETECTED: list[Any] = []
+
+
+def _detected_method() -> GitMethod:
+    """Pick the Mac's own GitHub access when the user saved no method, as Claude Code and Codex do (SKY-1265).
+
+    A proven sign-in wins: the ``gh`` login, then an SSH key that github.com
+    accepts. Else plain HTTPS git, which uses the system credential helper
+    and still reads a public repository with no credentials. The answer is
+    kept for a short time, because each check starts programs.
+
+    Returns:
+        The method to use.
+    """
+    now = time.monotonic()
+    if _DETECTED and now - _DETECTED[0] < _DETECTED_TTL_SECONDS:
+        return _DETECTED[1]
+    # Each check runs only when the one before it fails, so a gh login answers without the SSH wait.
+    method: GitMethod = "gh" if gh_signed_in() else "ssh" if ssh_signed_in() else "credential_helper"
+    _DETECTED[:] = [now, method]
+    return method
+
+
 def method_for(provider: str) -> GitMethod | None:
     """Return the Mac's own git access method for a repository host (SKY-1249).
+
+    Runs, the judge, the MCP checks, the run's file view and the setup agent
+    all use this one answer, so they read a repository the same way (SKY-1272).
+    The detection starts programs and may wait on github.com, so an async
+    caller runs this in a thread.
 
     Args:
         provider: The repository host.
 
     Returns:
-        The method the user picked in the Mac app for a GitHub repository,
-        else ``None``, which keeps the token path.
+        On the Mac, for a GitHub repository, the method the user picked, else
+        the sign-in that :func:`_detected_method` finds. ``None`` outside the
+        Mac and for other hosts, which keeps the token path.
     """
     if not settings.local_mode or provider != PROVIDER:
         return None
-    return saved_method(settings.local_state_dir)
+    return saved_method(settings.local_state_dir) or _detected_method()
 
 
 def save_method(state_dir: str, method: GitMethod | None) -> None:

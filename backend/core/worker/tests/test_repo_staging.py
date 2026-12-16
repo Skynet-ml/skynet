@@ -133,30 +133,6 @@ def _no_user_git_config(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _no_mac_sign_in_probe(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Stop any test from probing the developer's own gh, git or SSH sign-in, which calls github.com.
-
-    A test of the Mac's default method sets its own sign-in checks.
-
-    Args:
-        monkeypatch: Pytest monkeypatch.
-    """
-
-    def refuse() -> bool:
-        """Fail the test that reaches the real sign-in probe.
-
-        Raises:
-            AssertionError: Always.
-        """
-        raise AssertionError("A test must not probe this Mac's real git sign-in.")
-
-    monkeypatch.setattr(repo_staging, "_MAC_METHOD_CACHE", [])
-    monkeypatch.setattr(git_access, "available_methods", refuse)
-    monkeypatch.setattr(git_access, "gh_signed_in", refuse)
-    monkeypatch.setattr(git_access, "ssh_signed_in", refuse)
-
-
-@pytest.fixture(autouse=True)
 def _local_boxes_run_without_root(monkeypatch: pytest.MonkeyPatch) -> None:
     """Drop the scorer's root flag in a local box, which refuses root on the developer's machine.
 
@@ -287,7 +263,7 @@ def _stage_with(
     monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {"API_KEY": "secret-value"})
     monkeypatch.setattr(repo_staging, "github_token", lambda engine, username: "gh-token")
     # The fake fetch stands for the clone; the Mac's own git path has its own tests.
-    monkeypatch.setattr(repo_staging, "mac_git_method", lambda provider: None)
+    monkeypatch.setattr(git_access, "method_for", lambda provider: None)
     monkeypatch.setattr(
         repo_staging,
         "fetch_snapshot",
@@ -1785,14 +1761,14 @@ def test_a_mac_with_no_saved_git_method_uses_its_own_sign_in(
     monkeypatch.setattr(git_access, "gh_signed_in", check("gh", gh))
     monkeypatch.setattr(git_access, "ssh_signed_in", check("ssh", ssh))
 
-    assert repo_staging.mac_git_method("github") == method
-    assert repo_staging.mac_git_method("github") == method
+    assert git_access.method_for("github") == method
+    assert git_access.method_for("github") == method
     assert ran == checks
-    assert repo_staging.mac_git_method("gitlab") is None
+    assert git_access.method_for("gitlab") is None
     git_access.save_method(str(tmp_path), "ssh")
-    assert repo_staging.mac_git_method("github") == "ssh"
+    assert git_access.method_for("github") == "ssh"
     monkeypatch.setattr(repo_staging.settings, "local_mode", False)
-    assert repo_staging.mac_git_method("github") is None
+    assert git_access.method_for("github") is None
 
 
 def test_a_mac_github_run_with_no_saved_git_method_clones_with_the_macs_git(

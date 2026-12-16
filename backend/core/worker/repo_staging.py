@@ -360,56 +360,13 @@ def _owner_token(engine: Any, username: str, provider: str) -> str | None:
         return None
 
 
-# A sign-in the user adds or removes takes effect within this time.
-_MAC_METHOD_TTL_SECONDS = 60.0
-_MAC_METHOD_CACHE: list[Any] = []
-
-
-def _detected_mac_method() -> git_access.GitMethod:
-    """Pick the Mac's own GitHub access when the user saved no method, as Claude Code and Codex do (SKY-1265).
-
-    A proven sign-in wins: the ``gh`` login, then an SSH key that github.com
-    accepts. Else plain HTTPS git, which uses the system credential helper
-    and still reads a public repository with no credentials. The answer is
-    kept for a short time, because each check starts programs.
-
-    Returns:
-        The method to use.
-    """
-    now = time.monotonic()
-    if _MAC_METHOD_CACHE and now - _MAC_METHOD_CACHE[0] < _MAC_METHOD_TTL_SECONDS:
-        return _MAC_METHOD_CACHE[1]
-    # Each check runs only when the one before it fails, so a gh login answers without the SSH wait.
-    method: git_access.GitMethod = (
-        "gh" if git_access.gh_signed_in() else "ssh" if git_access.ssh_signed_in() else "credential_helper"
-    )
-    _MAC_METHOD_CACHE[:] = [now, method]
-    return method
-
-
-def mac_git_method(provider: str) -> git_access.GitMethod | None:
-    """Return the Mac's own git access method for a run's repository host (SKY-1249).
-
-    Args:
-        provider: The repository host.
-
-    Returns:
-        On the Mac, for a GitHub repository, the method the user picked, or
-        else the Mac's own sign-in that :func:`_detected_mac_method` finds.
-        ``None`` outside the Mac and for other hosts, which keeps the token path.
-    """
-    if not settings.local_mode or provider != repo_hosts.DEFAULT_PROVIDER:
-        return None
-    return git_access.saved_method(settings.local_state_dir) or _detected_mac_method()
-
-
 def _mac_push(
     mac_git: git_access.GitMethod, repository: str, push: Callable[..., Any], *args: Any, **kwargs: Any
 ) -> Any:
     """Push with the Mac's own git access instead of a token (SKY-1259).
 
     Args:
-        mac_git: The saved Mac method from :func:`mac_git_method`.
+        mac_git: The Mac method from :func:`~..local.git_access.method_for`.
         repository: ``owner/name`` on github.com.
         push: :func:`push_version` or :func:`push_candidates`.
         *args: The push arguments.
@@ -529,7 +486,7 @@ def stage_repository(
         ensure_runs_here(result.get("sandbox_provider"))
     else:
         provider = repo_hosts.provider_of(repo)
-        mac_git = mac_git_method(provider)
+        mac_git = git_access.method_for(provider)
         if mac_git is not None:
             commit = repo.get("commit") or git_access.resolve_commit(mac_git, repo["repository"], repo.get("branch"))
         else:
@@ -4477,7 +4434,7 @@ def publish_improvement(
                 "hardening": hardening,
             }
             change: PublishedChange | None
-            mac_git = mac_git_method(provider)
+            mac_git = git_access.method_for(provider)
             if mac_git is not None:
                 _mac_push(mac_git, repo["repository"], push, None, **_drafts_kwargs(staged))
                 # Plain git cannot open a pull request; only the gh login can.
@@ -4783,7 +4740,7 @@ def publish_candidates(
         versions.append((best_id, ""))
     outcome: dict[str, Any]
     try:
-        mac_git = mac_git_method(repo_hosts.DEFAULT_PROVIDER)
+        mac_git = git_access.method_for(repo_hosts.DEFAULT_PROVIDER)
         target = (repo["repository"], repo["commit"], versions, best_id)
         if mac_git is not None:
             pushed = _mac_push(mac_git, repo["repository"], push_candidates, *target, None, **_drafts_kwargs(staged))
