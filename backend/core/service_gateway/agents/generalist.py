@@ -120,6 +120,7 @@ from .host_shell import (
     scratch_host_runner,
     use_folder_tool,
 )
+from .mcp_connector_tools import ConnectorToolset, account_connector_tools
 from .pi_bridge import turn_stopped
 from .pi_react import run_react_turn_on_pi
 from .repo_browser import checkout_commit, checkout_fetcher
@@ -5382,6 +5383,12 @@ async def _drive_generalist_agent(
             if feedback_target is not None and screen is None
             else []
         )
+        # Every screen of a stored chat gets the account's MCP connectors, as runs do (SKY-1242).
+        account_connectors = (
+            await account_connector_tools(feedback_target.engine, feedback_target.username)
+            if feedback_target is not None
+            else ConnectorToolset()
+        )
         manage_tools: list[dspy.Tool] = []
         if feedback_target is not None:
             secret_store = SavedSecretStore(feedback_target.engine)
@@ -5423,6 +5430,21 @@ async def _drive_generalist_agent(
                     else []
                 ),
             ]
+        ]
+        dspy_tools += [
+            _wrap_tool_with_approval(
+                tool,
+                trust_mode=trust_mode,
+                registry=registry,
+                emit=emit,
+                outer_loop=outer_loop,
+                wizard_state=wizard_state,
+                authoring_flag=authoring_flag,
+                # The connection's own approval mode wins over the trust mode, as on the hosted proxy.
+                needs_approval=account_connectors.needs_approval,
+                approval_owner=approval_owner,
+            )
+            for tool in account_connectors.tools
         ]
         if feedback_target is not None:
             dspy_tools.append(

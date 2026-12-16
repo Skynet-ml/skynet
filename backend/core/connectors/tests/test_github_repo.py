@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 import shutil
 import subprocess
 import tarfile
@@ -26,8 +27,11 @@ from ...storage.models import Base
 from .. import github, github_repo, oauth, transport
 from ..github_repo import (
     GITHUB_HOST,
+    RepoContentError,
     RepoFetchError,
     RepoRateLimitError,
+    RepoSubmoduleError,
+    clone_snapshot,
     commit_diff,
     commit_summary,
     fetch_snapshot,
@@ -39,6 +43,7 @@ from ..github_repo import (
 )
 from ..vault import ConnectorVault
 
+_APP_LFS = "https://github.com/acme/app.git/info/lfs"
 _GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
 
 
@@ -98,6 +103,271 @@ def test_fetch_packs_the_pinned_tree_with_submodules_and_marks_them_read_only(tm
     assert not (tmp_path / "work" / "checkout").exists()
 
 
+def _app_with_submodule(root: Path, url: str, library_commit: str) -> str:
+    """Create an app whose ``.gitmodules`` points the submodule ``lib`` at ``url``.
+
+    Args:
+        root: Folder to create.
+        url: The submodule URL, written as is.
+        library_commit: The commit the gitlink pins.
+
+    Returns:
+        The app's head commit.
+    """
+    app, _ = _repository(
+        root, {"main.py": "x = 1\n", ".gitmodules": f'[submodule "lib"]\n\tpath = lib\n\turl = {url}\n'}
+    )
+    _git(app, "update-index", "--add", "--cacheinfo", f"160000,{library_commit},lib")
+    _git(app, "commit", "--quiet", "-m", "submodule")
+    return _git(app, "rev-parse", "HEAD")
+
+
+def _github_rewrites(app: Path, library: Path) -> dict[str, str]:
+    """Map the github.com URLs of ``acme/app`` and ``acme/lib`` to the local fixture repositories.
+
+    Args:
+        app: The app repository.
+        library: The library repository.
+
+    Returns:
+        A git environment that rewrites the URLs and allows the file protocol.
+    """
+    pairs = [
+        (f"url.file://{app}.insteadOf", "https://github.com/acme/app.git"),
+        (f"url.file://{app}.insteadOf", "ssh://git@github.com/acme/app.git"),
+        (f"url.file://{library}.insteadOf", "https://github.com/acme/lib.git"),
+        (f"url.file://{library}.insteadOf", "git@github.com:acme/lib.git"),
+        (f"url.file://{library}.insteadOf", "https://github.com/ACME/lib.git"),
+        (f"url.file://{library}.insteadOf", "ssh://git@github.com/acme/lib.git"),
+    ]
+    environment = {"GIT_CONFIG_COUNT": str(len(pairs))}
+    for index, (key, value) in enumerate(pairs):
+        environment[f"GIT_CONFIG_KEY_{index}"] = key
+        environment[f"GIT_CONFIG_VALUE_{index}"] = value
+    return environment
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com/acme/lib.git",
+        "git@github.com:acme/lib.git",
+        "ssh://git@github.com/acme/lib.git",
+        "../lib.git",
+        "https://github.com/ACME/lib.git",
+    ],
+)
+def test_a_github_only_clone_accepts_a_github_submodule(tmp_path: Path, url: str) -> None:
+    """Clone a submodule on github.com, in the HTTPS, SSH or relative form, when only github.com is allowed.
+
+    Args:
+        tmp_path: Scratch folder.
+        url: The submodule URL.
+    """
+    library, library_commit = _repository(tmp_path / "library", {"lib.py": "LIB = 1\n"})
+    pinned = _app_with_submodule(tmp_path / "app", url, library_commit)
+
+    snapshot = clone_snapshot(
+        pinned,
+        tmp_path / "work",
+        "https://github.com/acme/app.git",
+        _github_rewrites(tmp_path / "app", library),
+        lfs_url=_APP_LFS,
+        allow_local_submodules=True,
+        github_submodules_only=True,
+    )
+
+    assert snapshot.readonly_paths == ("lib",)
+    with tarfile.open(snapshot.archive) as packed:
+        library_file = packed.extractfile("lib/lib.py")
+        assert library_file is not None
+        assert library_file.read() == b"LIB = 1\n"
+
+
+def test_a_github_only_clone_refuses_a_submodule_on_another_host(tmp_path: Path) -> None:
+    """Refuse a submodule on another host before git fetches anything for it.
+
+    Args:
+        tmp_path: Scratch folder.
+    """
+    library, library_commit = _repository(tmp_path / "library", {"lib.py": "LIB = 1\n"})
+    pinned = _app_with_submodule(tmp_path / "app", "https://gitlab.com/acme/lib.git", library_commit)
+
+    with pytest.raises(RepoSubmoduleError, match=r"'lib' points at https://gitlab\.com/acme/lib\.git.*github\.com"):
+        clone_snapshot(
+            pinned,
+            tmp_path / "work",
+            "https://github.com/acme/app.git",
+            _github_rewrites(tmp_path / "app", library),
+            lfs_url=_APP_LFS,
+            allow_local_submodules=True,
+            github_submodules_only=True,
+        )
+
+
+def test_a_github_only_clone_refuses_a_nested_submodule_on_another_host(tmp_path: Path) -> None:
+    """Check every submodule level: a github.com submodule cannot bring in one from another host.
+
+    Args:
+        tmp_path: Scratch folder.
+    """
+    _, deep_commit = _repository(tmp_path / "deep", {"deep.py": "DEEP = 1\n"})
+    library_commit = _app_with_submodule(tmp_path / "library", "https://gitlab.com/acme/deep.git", deep_commit)
+    pinned = _app_with_submodule(tmp_path / "app", "https://github.com/acme/lib.git", library_commit)
+
+    with pytest.raises(RepoSubmoduleError, match=r"'lib' points at https://gitlab\.com/acme/deep\.git"):
+        clone_snapshot(
+            pinned,
+            tmp_path / "work",
+            "https://github.com/acme/app.git",
+            _github_rewrites(tmp_path / "app", tmp_path / "library"),
+            lfs_url=_APP_LFS,
+            allow_local_submodules=True,
+            github_submodules_only=True,
+        )
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://github.com/acme/lib.git", "acme/lib"),
+        ("https://github.com/acme/lib", "acme/lib"),
+        ("git@github.com:acme/lib.git", "acme/lib"),
+        ("../lib.git", "acme/lib"),
+        ("../../other/lib", "other/lib"),
+        ("./lib", None),
+        ("../../../lib", None),
+        ("../../../evil.com/y", None),
+        ("../../../evil.com/y.git", None),
+        ("../../../../evil.com/y", None),
+        ("../../evil.com", None),
+        ("./../lib.git", "acme/lib"),
+        ("https://github.com/acme/lib/", "acme/lib"),
+        ("git@github.com:acme/lib/", "acme/lib"),
+        ("https://github.com/acme/lib//", None),
+        ("git@github.com:acme/lib//", None),
+        ("https://github.com/acme/..", None),
+        ("https://github.com/../lib", None),
+        ("../../x/..", None),
+        ("./.", None),
+        ("././.", None),
+        ("../other/../lib", None),
+        ("../../other/./lib", None),
+        ("../lib/extra", None),
+        ("..//lib", None),
+        ("../..//lib", None),
+        ("https://gitlab.com/acme/lib.git", None),
+        ("https://github.com.example.com/acme/lib.git", None),
+        ("https://github.com@example.com/acme/lib.git", None),
+        ("ssh://git@github.com/acme/lib.git", "acme/lib"),
+        ("ssh://git@github.com/acme/lib/", "acme/lib"),
+        ("ssh://git@github.com:2222/acme/lib.git", None),
+        ("ssh://git@github.com:22/acme/lib.git", None),
+        ("ssh://evil@github.com/acme/lib.git", None),
+        ("ssh://github.com/acme/lib.git", None),
+        ("ssh://git@evil.com/acme/lib.git", None),
+        ("ssh://git@github.com.evil.com/acme/lib.git", None),
+        ("ssh://git@github.com/acme/lib/extra", None),
+        ("http://github.com/acme/lib.git", None),
+        ("file:///Users/me/private", None),
+        ("/Users/me/private", None),
+        ("https://github.com/acme/lib/extra", None),
+        ("https://github.com/acme/../lib", None),
+        ("https://github.com/acme/lib.git?x=1", None),
+    ],
+)
+def test_github_submodule_accepts_only_github_com_repositories(url: str, expected: str | None) -> None:
+    """Resolve a submodule URL to ``owner/name`` on github.com, or refuse it.
+
+    Args:
+        url: The submodule URL.
+        expected: The repository, or ``None`` for a refusal.
+    """
+    assert github_repo._github_submodule(url, "acme/app") == expected
+
+
+@pytest.mark.parametrize("remote", ["https://github.com/acme/app.git", "git@github.com:acme/app.git"])
+def test_a_relative_submodule_cannot_climb_past_the_host(remote: str) -> None:
+    """Refuse extra ``../`` parts, which git does not stop at the host, for an HTTPS or SSH parent.
+
+    Args:
+        remote: The superproject's clone URL.
+    """
+    parent = github_repo._github_submodule(remote, None)
+
+    assert parent == "acme/app"
+    assert github_repo._github_submodule("../../../evil.com/y", parent) is None
+    assert github_repo._github_submodule("../../other/lib.git", parent) == "other/lib"
+
+
+def test_a_github_only_clone_refuses_a_relative_submodule_that_leaves_github(tmp_path: Path) -> None:
+    """Refuse ``../../../localhost/y``: git would resolve it to ``https://localhost/y``.
+
+    Args:
+        tmp_path: Scratch folder.
+    """
+    library, library_commit = _repository(tmp_path / "library", {"lib.py": "LIB = 1\n"})
+    pinned = _app_with_submodule(tmp_path / "app", "../../../localhost/y", library_commit)
+
+    with pytest.raises(RepoSubmoduleError, match=r"'lib' points at \.\./\.\./\.\./localhost/y"):
+        clone_snapshot(
+            pinned,
+            tmp_path / "work",
+            "https://github.com/acme/app.git",
+            _github_rewrites(tmp_path / "app", library),
+            lfs_url=_APP_LFS,
+            allow_local_submodules=True,
+            github_submodules_only=True,
+        )
+
+
+@pytest.mark.parametrize("url", ["https://github.com/other-owner/private", "../../other-owner/private"])
+def test_a_github_only_clone_refuses_a_submodule_of_another_owner(tmp_path: Path, url: str) -> None:
+    """Refuse a submodule of another github.com owner: the Mac's credentials may read that owner's private repositories.
+
+    Args:
+        tmp_path: Scratch folder.
+        url: A submodule URL on github.com under another owner.
+    """
+    library, library_commit = _repository(tmp_path / "library", {"lib.py": "LIB = 1\n"})
+    pinned = _app_with_submodule(tmp_path / "app", url, library_commit)
+
+    with pytest.raises(
+        RepoSubmoduleError, match=r"'lib' points at .*other-owner/private.*owner of the run's repository"
+    ):
+        clone_snapshot(
+            pinned,
+            tmp_path / "work",
+            "https://github.com/acme/app.git",
+            _github_rewrites(tmp_path / "app", library),
+            lfs_url=_APP_LFS,
+            allow_local_submodules=True,
+            github_submodules_only=True,
+        )
+    assert not (tmp_path / "work" / "checkout" / "lib" / "lib.py").exists()
+
+
+def test_lfs_detection_skips_a_gitattributes_that_is_not_a_regular_file(tmp_path: Path) -> None:
+    """A symlinked or special ``.gitattributes`` is never read: it could point at a host file or block the read.
+
+    Args:
+        tmp_path: Scratch folder.
+    """
+    outside = tmp_path / "outside"
+    outside.write_text("* filter=lfs diff=lfs merge=lfs -text\n")
+    root = tmp_path / "checkout"
+    (root / "pipe").mkdir(parents=True)
+    (root / ".gitattributes").symlink_to(outside)
+    os.mkfifo(root / "pipe" / ".gitattributes")
+
+    assert github_repo._uses_lfs(root) is False
+
+
+def test_a_relative_submodule_needs_a_github_superproject() -> None:
+    """Refuse a relative submodule URL when the superproject itself is not on github.com."""
+    assert github_repo._github_submodule("../lib.git", None) is None
+
+
 @pytest.mark.parametrize("style", ["url", "path"])
 def test_fetch_refuses_a_submodule_that_names_a_local_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, style: str
@@ -148,6 +418,48 @@ def test_fetch_ignores_a_repository_lfs_url_that_names_a_local_store(
     # The forced lfs.url wins, and the insteadOf rewrite keeps it off the network.
     with pytest.raises(RepoFetchError, match=r"fetch some objects from 'file://.*/app/info/lfs'"):
         fetch_snapshot("acme/app", pinned, None, tmp_path / "work")
+
+
+@pytest.mark.skipif(shutil.which("git-lfs") is None, reason="git-lfs is not installed, so the LFS pull cannot run.")
+@pytest.mark.parametrize("pin", [_APP_LFS, "ssh://git@github.com/acme/app.git"])
+@pytest.mark.parametrize(
+    "config",
+    [
+        "[lfs]\n\turl = https://lfs.example.com/acme/x\n",
+        "[lfs]\n\turl = ssh://git@lfs.example.com/acme/x.git\n",
+        '[remote "origin"]\n\tlfsurl = ssh://git@lfs.example.com/acme/x.git\n',
+    ],
+)
+def test_a_mac_git_clone_keeps_lfs_on_the_runs_own_repository(tmp_path: Path, pin: str, config: str) -> None:
+    """A ``.lfsconfig`` on another host loses to the pinned endpoint of the run's repository (SKY-1249).
+
+    The Mac's own git can sign in to any host, so LFS must never follow the repository's choice.
+
+    Args:
+        tmp_path: Scratch folder.
+        pin: The HTTPS or SSH endpoint of ``acme/app`` on github.com.
+        config: The hostile ``.lfsconfig``.
+    """
+    pointer = f"version https://git-lfs.github.com/spec/v1\noid sha256:{'a' * 64}\nsize 7\n"
+    app, pinned = _repository(
+        tmp_path / "app",
+        {".gitattributes": "s.bin filter=lfs diff=lfs merge=lfs -text\n", ".lfsconfig": config, "s.bin": pointer},
+    )
+
+    # The pin is rewritten to the local app, so a pull that obeyed it fails there and never on lfs.example.com.
+    with pytest.raises(RepoFetchError, match=r"file://.*/app") as raised:
+        clone_snapshot(
+            pinned,
+            tmp_path / "work",
+            "https://github.com/acme/app.git",
+            _github_rewrites(app, tmp_path / "none"),
+            lfs_url=pin,
+            allow_local_submodules=False,
+            github_submodules_only=True,
+        )
+    assert "lfs.example.com" not in str(raised.value)
+    assert ".lfsconfig" in str(raised.value)
+    assert isinstance(raised.value, RepoContentError)
 
 
 def test_fetch_failure_explains_without_leaking_the_token(tmp_path: Path) -> None:
