@@ -8,6 +8,7 @@ import os
 import subprocess
 import tarfile
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -1042,3 +1043,88 @@ def test_one_repositorys_fetch_does_not_block_another_repository(
     finally:
         release.set()
         slow.join(10)
+
+
+def test_a_timeout_ends_git_and_the_programs_it_started(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stop git's whole process group on a timeout, so a child that holds the output cannot hang the read (SKY-1262)."""
+    monkeypatch.setattr(git_access, "_LOOKUP_TIMEOUT_SECONDS", 0.5)
+    started = time.monotonic()
+    with pytest.raises(RepoFetchError, match="ran out of time"):
+        git_access._git_capped(["-c", "alias.slow=!sleep 30", "slow"], tmp_path, {}, 100)
+    assert time.monotonic() - started < 10
+
+
+def test_a_failed_read_still_stops_and_reaps_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stop and wait for git when reading its output fails (SKY-1262)."""
+    real_popen = subprocess.Popen
+    started: list[Any] = []
+
+    class _BrokenOutput:
+        """Output that fails on the first read."""
+
+        def read(self, size: int) -> bytes:
+            """Fail as a broken pipe does.
+
+            Args:
+                size: The bytes asked for.
+
+            Raises:
+                OSError: Always.
+            """
+            raise OSError("broken")
+
+        def close(self) -> None:
+            """Do nothing."""
+
+    def popen(*args: Any, **kwargs: Any) -> Any:
+        """Start git, and give the caller output that fails.
+
+        Args:
+            *args: Popen arguments.
+            **kwargs: Popen keywords.
+
+        Returns:
+            The process.
+        """
+        process: Any = real_popen(*args, **kwargs)
+        started.append(process)
+        assert process.stdout is not None
+        process.stdout.close()
+        process.stdout = _BrokenOutput()
+        return process
+
+    monkeypatch.setattr(git_access.subprocess, "Popen", popen)
+    with pytest.raises(OSError, match="broken"):
+        git_access._git_capped(["-c", "alias.slow=!sleep 30", "slow"], tmp_path, {}, 100)
+    assert started[0].returncode is not None
+
+
+def test_a_failed_copy_setup_is_tried_again(mac_repo: tuple[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """A copy whose setup failed is set up again on the next read, not kept broken (SKY-1262)."""
+    commit, _ = mac_repo
+    whole = git_access._git_bytes
+    failures = ["remote"]
+
+    def fail_once(arguments: list[str], folder: Path, environment: dict[str, str]) -> bytes:
+        """Fail the first ``remote add``.
+
+        Args:
+            arguments: Arguments after ``git``.
+            folder: The bare copy.
+            environment: The git environment.
+
+        Returns:
+            Git's output.
+
+        Raises:
+            RepoFetchError: On the first ``remote add``.
+        """
+        if arguments[0] in failures:
+            failures.remove(arguments[0])
+            raise RepoFetchError("git remote failed: disk full")
+        return whole(arguments, folder, environment)
+
+    monkeypatch.setattr(git_access, "_git_bytes", fail_once)
+    with pytest.raises(RepoFetchError, match="disk full"):
+        git_access.tree_entries("ssh", "acme/app", commit)
+    assert git_access.tree_entries("ssh", "acme/app", commit)["entries"]

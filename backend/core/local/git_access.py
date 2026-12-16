@@ -32,11 +32,13 @@ downloads the whole commit before it packs it.
 from __future__ import annotations
 
 import atexit
+import contextlib
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -533,6 +535,17 @@ def _git_bytes(arguments: list[str], folder: Path, environment: dict[str, str]) 
     return result.stdout
 
 
+def _stop_group(process: subprocess.Popen[bytes]) -> None:
+    """Kill git and every program it started, such as the fetch behind a lazy blob read.
+
+    Args:
+        process: A git process started in its own session.
+    """
+    # macOS gives EPERM, not ESRCH, when the group has only exited processes left.
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGKILL)
+
+
 def _git_capped(arguments: list[str], folder: Path, environment: dict[str, str], limit: int) -> tuple[bytes, bool]:
     """Run one git command in a bare copy and read at most ``limit`` bytes of its output.
 
@@ -564,22 +577,28 @@ def _git_capped(arguments: list[str], folder: Path, environment: dict[str, str],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=errors,
+                # A lazy blob read makes git start a fetch that shares its output.
+                # Only a kill of the whole group ends that read (SKY-1262).
+                start_new_session=True,
             )
         except OSError as error:
             raise RepoFetchError("git is not installed on this Mac.") from error
-        timer = threading.Timer(_LOOKUP_TIMEOUT_SECONDS, lambda: (timed_out.set(), process.kill()))
+        timer = threading.Timer(_LOOKUP_TIMEOUT_SECONDS, lambda: (timed_out.set(), _stop_group(process)))
         timer.start()
+        finished = False
         try:
             assert process.stdout is not None
             while total <= limit and (chunk := process.stdout.read(min(_STREAM_CHUNK_BYTES, limit + 1 - total))):
                 chunks.append(chunk)
                 total += len(chunk)
-            if total > limit:
-                process.kill()
-            process.stdout.close()
-            returncode = process.wait()
+            finished = total <= limit
         finally:
             timer.cancel()
+            if not finished:
+                _stop_group(process)
+            if process.stdout is not None:
+                process.stdout.close()
+            returncode = process.wait()
         if total > limit:
             return b"".join(chunks)[:limit], True
         if timed_out.is_set():
@@ -630,9 +649,13 @@ def _copy(method: GitMethod, repository: str, commit: str) -> tuple[Path, dict[s
             found = _COPIES[(method, repository)] = (folder, set(), threading.Lock())
     folder, fetched, lock = found
     with lock:
-        if not (folder / "HEAD").exists():
+        # The copy is ready only after both steps; a failure in either sets it up again next time.
+        if not (folder / ".skynet-ready").exists():
+            shutil.rmtree(folder, ignore_errors=True)
+            folder.mkdir()
             _git_bytes(["init", "--quiet", "--bare"], folder, environment)
             _git_bytes(["remote", "add", "origin", remote], folder, environment)
+            (folder / ".skynet-ready").touch()
         if commit not in fetched:
             fetch = ["fetch", "--quiet", "--no-tags", "--depth", "1", "--filter=blob:none", "origin", commit]
             try:
