@@ -562,6 +562,7 @@
   "connectors.local_mcp.env_hint": "أدخل الأسماء فقط، لا القيم. يقرأ الخادم القيم من بيئة جهاز Mac هذا.",
   "connectors.local_mcp.command_invalid": "أدخل أمرًا.",
   "connectors.local_mcp.env_invalid": "استخدم الأسماء فقط، مثل API_KEY: أحرف لاتينية وأرقام و'_'، ولا تبدأ برقم.",
+  "connectors.local_mcp.name_taken": "يستخدم خادم على جهاز Mac هذا هذا الاسم بالفعل.",
   "connectors.local_mcp.url_invalid": "أدخل عنوان HTTP أو HTTPS، مثل http://localhost:3000/mcp.",
   "connectors.local_mcp.add_button": "إضافة",
   "connectors.local_mcp.sign_out": "تسجيل الخروج من {name}",

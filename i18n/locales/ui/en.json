@@ -3013,6 +3013,7 @@
   "connectors.local_mcp.env_hint": "Enter names only, not values. The server reads the values from this Mac's environment.",
   "connectors.local_mcp.command_invalid": "Enter a command.",
   "connectors.local_mcp.env_invalid": "Use names only, like API_KEY: letters, digits and '_', not starting with a digit.",
+  "connectors.local_mcp.name_taken": "A server on this Mac already uses this name.",
   "connectors.local_mcp.url_invalid": "Enter an HTTP or HTTPS URL, like http://localhost:3000/mcp.",
   "connectors.local_mcp.add_button": "Add",
   "connectors.local_mcp.sign_out": "Sign out of {name}",

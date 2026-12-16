@@ -562,6 +562,7 @@
   "connectors.local_mcp.env_hint": "Вводите только имена, не значения. Сервер читает значения из окружения этого Mac.",
   "connectors.local_mcp.command_invalid": "Введите команду.",
   "connectors.local_mcp.env_invalid": "Используйте только имена, например API_KEY: латинские буквы, цифры и '_', без цифры в начале.",
+  "connectors.local_mcp.name_taken": "Сервер на этом Mac уже использует это имя.",
   "connectors.local_mcp.url_invalid": "Введите URL HTTP или HTTPS, например http://localhost:3000/mcp.",
   "connectors.local_mcp.add_button": "Добавить",
   "connectors.local_mcp.sign_out": "Выйти из {name}",

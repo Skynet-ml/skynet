@@ -562,6 +562,7 @@
   "connectors.local_mcp.env_hint": "Yalnızca adları girin, değerleri değil. Sunucu değerleri bu Mac'in ortamından okur.",
   "connectors.local_mcp.command_invalid": "Bir komut girin.",
   "connectors.local_mcp.env_invalid": "Yalnızca API_KEY gibi adlar kullanın: harfler, rakamlar ve '_'; rakamla başlamasın.",
+  "connectors.local_mcp.name_taken": "Bu Mac'teki bir sunucu bu adı zaten kullanıyor.",
   "connectors.local_mcp.url_invalid": "http://localhost:3000/mcp gibi bir HTTP veya HTTPS URL'si girin.",
   "connectors.local_mcp.add_button": "Ekle",
   "connectors.local_mcp.sign_out": "{name} oturumunu kapat",

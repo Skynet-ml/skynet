@@ -562,6 +562,7 @@
   "connectors.local_mcp.env_hint": "只輸入名稱，唔好輸入值。伺服器會由呢部 Mac 嘅環境讀取值。",
   "connectors.local_mcp.command_invalid": "請輸入指令。",
   "connectors.local_mcp.env_invalid": "只用名稱，例如 API_KEY：英文字母、數字同 '_'，唔可以用數字開頭。",
+  "connectors.local_mcp.name_taken": "呢部 Mac 上已經有伺服器用緊呢個名。",
   "connectors.local_mcp.url_invalid": "請輸入 HTTP 或 HTTPS URL，例如 http://localhost:3000/mcp。",
   "connectors.local_mcp.add_button": "加入",
   "connectors.local_mcp.sign_out": "登出 {name}",

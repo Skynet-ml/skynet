@@ -128,7 +128,7 @@ toast.error = ((content: unknown) => {
 
 const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
-const { LocalMcpServers, RETRY_DELAYS_MS } = await import("./LocalMcpServers");
+const { LocalMcpServers, RETRY_DELAYS_MS, SIGN_IN_POLL_MS } = await import("./LocalMcpServers");
 
 after(() => dom.window.close());
 
@@ -340,6 +340,61 @@ void test("the add form takes only variable names, never a value", async () => {
   assert.ok(!document.querySelector('input[type="password"]'));
 });
 
+void test("the add form refuses a name that a server on this Mac already uses", async () => {
+  servers = [server()];
+  await mount();
+  await click(buttonByText("Add a local server"));
+  await type(field("local-mcp-name"), "files");
+  await type(field("local-mcp-command"), "npx");
+  await click(buttonByText("Add"));
+  assert.equal(calls.filter((c) => c.method === "POST").length, 0);
+  assert.match(document.body.textContent ?? "", /already uses this name/);
+});
+
+void test("a sign-in is read every few seconds, not with the retry backoff", async () => {
+  const waiting = server({
+    ...NOTES,
+    status: "needs_auth",
+    tools: null,
+    authorization_url: AUTH_URL,
+  });
+  servers = [waiting];
+  let reads = 0;
+  extra = (call) => {
+    if (call.method !== "GET") return undefined;
+    reads += 1;
+    // The load and two polls see the sign-in; the third poll sees it end.
+    return reads <= 3 ? undefined : { body: { servers: [server({ ...NOTES })] } };
+  };
+  const delays = await withFastTimers(async () => {
+    await mount();
+    await settle();
+  });
+  assert.deepEqual(delays, [SIGN_IN_POLL_MS, SIGN_IN_POLL_MS, SIGN_IN_POLL_MS]);
+  assert.match(row("notes").textContent ?? "", /Connected/);
+});
+
+void test("a connect on one row keeps the spinner of another row", async () => {
+  const a = server({ name: "alpha", status: "failed", error: "mcp_connection.declined" });
+  const b = server({ name: "beta", status: "failed", error: "mcp_connection.declined" });
+  servers = [a, b];
+  const held = deferred();
+  extra = (call) => {
+    if (call.path === "/local/mcp/servers/alpha/connect") return { body: a, wait: held.promise };
+    if (call.path === "/local/mcp/servers/beta/connect") return { body: b };
+    return undefined;
+  };
+  await mount();
+  await click(byLabel("Reconnect alpha"));
+  await click(byLabel("Reconnect beta"));
+  await settle();
+  assert.ok(byLabel("Reconnect alpha").hasAttribute("disabled"));
+  assert.ok(!byLabel("Reconnect beta").hasAttribute("disabled"));
+  held.resolve();
+  await settle();
+  assert.ok(!byLabel("Reconnect alpha").hasAttribute("disabled"));
+});
+
 void test("add a URL server sends only the name and the URL", async () => {
   const added = server({
     name: "notes",
@@ -367,6 +422,10 @@ void test("add a URL server sends only the name and the URL", async () => {
   assert.equal(calls.filter((c) => c.method === "POST").length, 0);
   // The backend refuses any "@" before the host, also an empty user name.
   await type(field("local-mcp-url"), "http://@localhost:3000/mcp");
+  await click(buttonByText("Add"));
+  assert.equal(calls.filter((c) => c.method === "POST").length, 0);
+  // The backend needs "//" before the host.
+  await type(field("local-mcp-url"), "http:localhost:3000/mcp");
   await click(buttonByText("Add"));
   assert.equal(calls.filter((c) => c.method === "POST").length, 0);
   await type(field("local-mcp-url"), "http://localhost:3000/mcp");

@@ -562,6 +562,7 @@
   "connectors.local_mcp.env_hint": "Inserisci solo nomi, non valori. Il server legge i valori dall'ambiente di questo Mac.",
   "connectors.local_mcp.command_invalid": "Inserisci un comando.",
   "connectors.local_mcp.env_invalid": "Usa solo nomi, come API_KEY: lettere, cifre e '_', senza una cifra iniziale.",
+  "connectors.local_mcp.name_taken": "Un server su questo Mac usa già questo nome.",
   "connectors.local_mcp.url_invalid": "Inserisci un URL HTTP o HTTPS, come http://localhost:3000/mcp.",
   "connectors.local_mcp.add_button": "Aggiungi",
   "connectors.local_mcp.sign_out": "Esci da {name}",

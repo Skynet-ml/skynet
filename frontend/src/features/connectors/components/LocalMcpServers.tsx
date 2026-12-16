@@ -42,6 +42,8 @@ const TOAST_OPTIONS = { position: "top-center" } as const;
 
 // Claude Code desktop retries a reconnect after 2, 5, 15, 30 and 60 seconds.
 export const RETRY_DELAYS_MS = [2000, 5000, 15000, 30000, 60000] as const;
+// A sign-in can end at any moment, so the list is read again at a short, fixed interval.
+export const SIGN_IN_POLL_MS = 2000;
 
 const NAME_RE = /^[a-z][a-z0-9_-]{0,39}$/;
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -77,10 +79,12 @@ function signingIn(server: LocalMcpServer): boolean {
 
 /** True for an HTTP or HTTPS URL with a host and no "@" before the host, like the backend rule. */
 function isValidLocalUrl(raw: string): boolean {
+  // URL also takes "http:host"; the backend needs "//" before the host.
+  if (!/^https?:\/\//i.test(raw)) return false;
   try {
     const url = new URL(raw);
     // URL drops an empty user name ("http://@host"); the backend refuses any "@" in that part.
-    const authority = raw.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").split(/[/?#]/)[0] ?? "";
+    const authority = raw.replace(/^https?:\/\//i, "").split(/[/?#]/)[0] ?? "";
     return (
       (url.protocol === "http:" || url.protocol === "https:") &&
       !!url.hostname &&
@@ -331,10 +335,12 @@ function LocalServerRow({
 /** The form for a new local server: a stdio command with arguments and variable names, or a URL. */
 function AddLocalServerForm({
   busy,
+  taken,
   onSubmit,
   onCancel,
 }: {
   busy: boolean;
+  taken: readonly string[];
   onSubmit: (body: LocalMcpServerInput) => void;
   onCancel: () => void;
 }) {
@@ -348,7 +354,11 @@ function AddLocalServerForm({
   const trimmedName = name.trim();
   const envNames = lines(env).map((line) => line.trim());
   const errors = {
-    name: !NAME_RE.test(trimmedName) ? msg("connectors.mcp.name_invalid") : null,
+    name: !NAME_RE.test(trimmedName)
+      ? msg("connectors.mcp.name_invalid")
+      : taken.includes(trimmedName)
+        ? msg("connectors.local_mcp.name_taken")
+        : null,
     command:
       kind === "stdio" && !command.trim() ? msg("connectors.local_mcp.command_invalid") : null,
     env:
@@ -526,7 +536,8 @@ export function LocalMcpServers() {
   const [loading, setLoading] = React.useState(local);
   const [error, setError] = React.useState(false);
   const [adding, setAdding] = React.useState(false);
-  const [busy, setBusy] = React.useState<string | null>(null);
+  const [busy, setBusy] = React.useState<ReadonlySet<string>>(new Set());
+  const [submitting, setSubmitting] = React.useState(false);
   const timers = React.useRef(new Map<string, ReturnType<typeof setTimeout>>());
   // Each follow of a row gets a new number; a request that returns under an old
   // number, or after unmount, starts nothing.
@@ -567,7 +578,7 @@ export function LocalMcpServers() {
           server.error === TRANSPORT_FAILURE &&
           step < RETRY_DELAYS_MS.length;
         if (!waiting && !retry) return;
-        const delay = RETRY_DELAYS_MS[Math.min(step, RETRY_DELAYS_MS.length - 1)];
+        const delay = waiting ? SIGN_IN_POLL_MS : RETRY_DELAYS_MS[step];
         const timer = setTimeout(async () => {
           timers.current.delete(server.name);
           const current = () => mounted.current && follows.current.get(server.name) === id;
@@ -624,9 +635,17 @@ export function LocalMcpServers() {
     if (local) void load();
   }, [local, load]);
 
+  const markBusy = (name: string, on: boolean) =>
+    setBusy((names) => {
+      const next = new Set(names);
+      if (on) next.add(name);
+      else next.delete(name);
+      return next;
+    });
+
   const connect = async (name: string) => {
     stopFollow(name);
-    setBusy(name);
+    markBusy(name, true);
     try {
       const next = await connectLocalMcpServer(name);
       replace(name, next);
@@ -634,19 +653,20 @@ export function LocalMcpServers() {
     } catch (err) {
       toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
     } finally {
-      setBusy(null);
+      markBusy(name, false);
     }
   };
 
   const add = async (body: LocalMcpServerInput) => {
-    setBusy(body.name);
+    setSubmitting(true);
     try {
       replace(body.name, await addLocalMcpServer(body));
       setAdding(false);
     } catch (err) {
       toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
-      setBusy(null);
       return;
+    } finally {
+      setSubmitting(false);
     }
     await connect(body.name);
   };
@@ -681,7 +701,7 @@ export function LocalMcpServers() {
             <LocalServerRow
               key={server.name}
               server={server}
-              busy={busy === server.name}
+              busy={busy.has(server.name)}
               onConnect={() => void connect(server.name)}
               onChange={(next) => {
                 stopFollow(server.name);
@@ -698,7 +718,8 @@ export function LocalMcpServers() {
 
       {adding ? (
         <AddLocalServerForm
-          busy={busy !== null}
+          busy={submitting}
+          taken={servers.map((server) => server.name)}
           onSubmit={(body) => void add(body)}
           onCancel={() => setAdding(false)}
         />

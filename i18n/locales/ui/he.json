@@ -3013,6 +3013,7 @@
   "connectors.local_mcp.env_hint": "הזינו רק שמות, לא ערכים. השרת קורא את הערכים מהסביבה של ה-Mac הזה.",
   "connectors.local_mcp.command_invalid": "הזינו פקודה.",
   "connectors.local_mcp.env_invalid": "השתמשו רק בשמות, למשל API_KEY: אותיות לטיניות, ספרות ו-'_', בלי ספרה בהתחלה.",
+  "connectors.local_mcp.name_taken": "שרת ב-Mac הזה כבר משתמש בשם הזה.",
   "connectors.local_mcp.url_invalid": "הזינו כתובת HTTP או HTTPS, למשל http://localhost:3000/mcp.",
   "connectors.local_mcp.add_button": "הוספה",
   "connectors.local_mcp.sign_out": "התנתקות מ-{name}",

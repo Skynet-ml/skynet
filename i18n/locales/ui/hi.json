@@ -562,6 +562,7 @@
   "connectors.local_mcp.env_hint": "सिर्फ़ नाम डालें, मान नहीं। सर्वर मान इस Mac के एनवायरनमेंट से पढ़ता है।",
   "connectors.local_mcp.command_invalid": "एक कमांड डालें।",
   "connectors.local_mcp.env_invalid": "सिर्फ़ नाम इस्तेमाल करें, जैसे API_KEY: अक्षर, अंक और '_', अंक से शुरू नहीं।",
+  "connectors.local_mcp.name_taken": "इस Mac पर एक सर्वर पहले से यह नाम इस्तेमाल करता है।",
   "connectors.local_mcp.url_invalid": "HTTP या HTTPS URL डालें, जैसे http://localhost:3000/mcp.",
   "connectors.local_mcp.add_button": "जोड़ें",
   "connectors.local_mcp.sign_out": "{name} से साइन आउट करें",
