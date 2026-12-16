@@ -11,7 +11,7 @@ import {
 import { effortLabel } from "@/shared/lib/model-efforts";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import { ArrowCounterClockwise, CaretRight, Lightning } from "@/shared/ui/icons";
+import { ArrowCounterClockwise, CaretRight, Lightning, RocketLaunch } from "@/shared/ui/icons";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 // Track height in px; the thumb is a little taller than the track.
@@ -140,6 +140,8 @@ interface EffortSliderProps {
   hintFor: (level: string | null) => string;
   /** The fast mode toggle; absent when the model does not take fast mode. */
   fast?: { on: boolean; onChange: (on: boolean) => void } | null;
+  /** The Ultrafast tier toggle; absent when the model has no Ultrafast endpoint. */
+  ultrafast?: { on: boolean; onChange: (on: boolean) => void } | null;
   /**
    * The level reset picks for a model whose default runs without thinking.
    * Given, the track has no default stop and starts at the lowest level.
@@ -165,6 +167,7 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
       modelsOpen = false,
       hintFor,
       fast,
+      ultrafast,
       defaultLevel,
       showReset = true,
     },
@@ -257,7 +260,26 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
               </button>
             </TooltipButton>
           ) : (
-            <span aria-hidden className="size-6 shrink-0" />
+            !ultrafast && <span aria-hidden className="size-6 shrink-0" />
+          )}
+          {ultrafast && (
+            <TooltipButton side="top" tooltip={msg("agent.model_menu.ultrafast")}>
+              <button
+                type="button"
+                aria-pressed={ultrafast.on}
+                aria-label={msg("agent.model_menu.ultrafast")}
+                onClick={() => ultrafast.onChange(!ultrafast.on)}
+                className={cn(
+                  "flex size-6 shrink-0 items-center justify-center rounded-full transition-colors",
+                  "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+                  ultrafast.on
+                    ? "text-primary hover:bg-primary/10"
+                    : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+                )}
+              >
+                <RocketLaunch aria-hidden weight={ultrafast.on ? "fill" : "bold"} className="size-4" />
+              </button>
+            </TooltipButton>
           )}
           {onPickModel ? (
             <button

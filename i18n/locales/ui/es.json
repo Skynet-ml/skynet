@@ -1789,6 +1789,8 @@
   "agent.model_menu.fast_claude_note": "Respuestas más rápidas. Consume créditos de uso a una tarifa más alta.",
   "agent.model_menu.fast_codex_note": "Respuestas más rápidas. Usa más de tu plan.",
   "agent.model_menu.fast_on": "Modo rápido activado",
+  "agent.model_menu.ultrafast": "Modo Ultrafast",
+  "agent.model_menu.ultrafast_on": "Modo Ultrafast activado",
   "agent.model_menu.group_byok": "Usa tu propia clave",
   "agent.model_menu.group_credits": "Créditos de {term.appName}",
   "agent.model_menu.group_subscriptions": "Mis suscripciones",

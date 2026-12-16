@@ -1789,6 +1789,8 @@
   "agent.model_menu.fast_claude_note": "Швидші відповіді. Кредити використання списуються за вищою ставкою.",
   "agent.model_menu.fast_codex_note": "Швидші відповіді. Витрачає більше вашого тарифу.",
   "agent.model_menu.fast_on": "Швидкий режим увімкнено",
+  "agent.model_menu.ultrafast": "Режим Ultrafast",
+  "agent.model_menu.ultrafast_on": "Режим Ultrafast увімкнено",
   "agent.model_menu.group_byok": "Свій ключ",
   "agent.model_menu.group_credits": "Кредити {term.appName}",
   "agent.model_menu.group_subscriptions": "Мої підписки",

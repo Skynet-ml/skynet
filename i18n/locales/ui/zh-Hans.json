@@ -1789,6 +1789,8 @@
   "agent.model_menu.fast_claude_note": "回复更快。以更高费率扣除用量额度。",
   "agent.model_menu.fast_codex_note": "回复更快。会消耗更多套餐额度。",
   "agent.model_menu.fast_on": "快速模式已开启",
+  "agent.model_menu.ultrafast": "Ultrafast 模式",
+  "agent.model_menu.ultrafast_on": "Ultrafast 模式已开启",
   "agent.model_menu.group_byok": "使用自己的密钥",
   "agent.model_menu.group_credits": "{term.appName} 额度",
   "agent.model_menu.group_subscriptions": "我的订阅",

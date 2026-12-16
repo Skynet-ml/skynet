@@ -216,6 +216,41 @@ def test_fast_endpoints_stay_out_of_the_hold_unless_routing_names_them() -> None
     assert chosen.body["provider"]["max_price"]["prompt"] == 8
 
 
+ULTRAFAST_CATALOG = {
+    "id": "fixture/text",
+    "endpoints": [
+        {
+            "tag": "openai",
+            "provider_name": "OpenAI",
+            "context_length": 1000,
+            "pricing": {"prompt": "0.000004", "completion": "0.00002"},
+        },
+        {
+            "tag": "openai/ultrafast",
+            "provider_name": "OpenAI",
+            "context_length": 1000,
+            "pricing": {"prompt": "0.000012", "completion": "0.00006"},
+        },
+    ],
+}
+
+
+@pytest.mark.parametrize("routing", [{}, {"provider": {"only": ["openai"]}}, {"provider": {"only": ["OpenAI"]}}])
+def test_ultrafast_endpoints_stay_out_of_the_hold_unless_routing_names_them(routing: dict) -> None:
+    """An Ultrafast variant bills a multiple of base, so only a caller who names its tag routes to it.
+
+    Args:
+        routing: A request that names the provider, or no provider, but not the Ultrafast tag.
+    """
+    default = price_text_request({**REQUEST, **routing}, ULTRAFAST_CATALOG, POLICY)
+    assert default.body["provider"]["only"] == ["openai"]
+    assert default.body["provider"]["max_price"]["prompt"] == 4
+
+    chosen = price_text_request({**REQUEST, "provider": {"only": ["openai/ultrafast"]}}, ULTRAFAST_CATALOG, POLICY)
+    assert chosen.body["provider"]["only"] == ["openai/ultrafast"]
+    assert chosen.body["provider"]["max_price"]["prompt"] == 12
+
+
 @pytest.mark.parametrize(
     ("pricing", "message"),
     [

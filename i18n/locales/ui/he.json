@@ -176,6 +176,8 @@
   "agent.model_menu.fast_claude_note": "תשובות מהירות יותר. צורך קרדיטים לשימוש בקצב גבוה יותר.",
   "agent.model_menu.fast_codex_note": "תשובות מהירות יותר. צורך יותר מהמנוי שלך.",
   "agent.model_menu.fast_on": "מצב מהיר פעיל",
+  "agent.model_menu.ultrafast": "מצב Ultrafast",
+  "agent.model_menu.ultrafast_on": "מצב Ultrafast פעיל",
   "agent.model_menu.group_byok": "מפתח משלך",
   "agent.model_menu.group_credits": "קרדיטים של {term.appName}",
   "agent.model_menu.group_subscriptions": "המנויים שלי",
