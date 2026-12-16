@@ -312,6 +312,7 @@ class McpToolsBroker:
         call: ToolCall | None = None,
         credentials: tuple[dict[str, str] | None, tuple[str, ...]] | None = None,
         expires: float | None = None,
+        refusals: list[httpx.Response] | None = None,
     ) -> dict[str, Any]:
         """Execute an original MCP operation over the same fresh-session semantics as ReAct.
 
@@ -321,6 +322,7 @@ class McpToolsBroker:
             call: Optional metered call whose ``sent`` flag marks the remote tool request.
             credentials: Request headers and redactions; defaults to the fixed ones.
             expires: The ``time.monotonic()`` end of the dispatch's total deadline, or ``None``.
+            refusals: A list that collects every 401 or 403 answer of the session.
 
         Returns:
             The redacted protocol result.
@@ -333,6 +335,21 @@ class McpToolsBroker:
         client = self._client_factory(
             headers=headers, timeout=httpx.Timeout(self.timeout_seconds, read=self.timeout_seconds)
         )
+        if refusals is not None:
+
+            async def record(response: httpx.Response) -> None:
+                """Keep a 401 or 403 answer for the caller.
+
+                Args:
+                    response: One answer of the session.
+                """
+                if response.status_code in (401, 403):
+                    refusals.append(response)
+
+            # The SDK logs and drops a refused notification POST, such as a
+            # 401 to ``notifications/initialized`` after an anonymous
+            # ``initialize``; only the broken stream reaches the caller.
+            client.event_hooks["response"].append(record)
         # The httpx timeout is per read, so a server that drips bytes could hold
         # the caller's thread without end; the optional total deadline stops it
         # (SKY-1233). With a deadline, the SDK's own close-time DELETE would run
@@ -428,8 +445,9 @@ class McpToolsBroker:
         # The token lookup runs before the event loop so a refresh or reauth
         # error keeps its own safe message instead of the generic one below.
         credentials = self._credentials()
+        refusals: list[httpx.Response] = []
         try:
-            return asyncio.run(self._request(method, params, call, credentials, expires))
+            return asyncio.run(self._request(method, params, call, credentials, expires, refusals))
         except TimeoutError as error:
             raise ValueError("The selected MCP endpoint could not complete the tool request.") from error
         except BaseExceptionGroup as error:
@@ -461,7 +479,7 @@ class McpToolsBroker:
                     for item in leaves
                     if isinstance(item, httpx.HTTPStatusError) and item.response.status_code in (401, 403)
                 ),
-                None,
+                refusals[0] if refusals else None,
             )
             if refusal is not None:
                 challenge = refusal.headers.get("www-authenticate", "")

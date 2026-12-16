@@ -676,6 +676,27 @@ def test_a_server_without_auth_connects_on_add_and_lists_its_tools(
     assert set(oauth_server.mcp_auth) == {""}
 
 
+def test_reconnect_signs_in_after_a_401_when_initialize_needs_no_auth(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+) -> None:
+    """Start OAuth on reconnect after a tools call got a 401, and do not loop back to no auth."""
+    oauth_server.open_methods = {"initialize"}
+    connection_id = _add(api, oauth_server)["connection"]["id"]
+    refused = api.get(f"/mcp/connections/{connection_id}/tools")
+    assert (refused.status_code, refused.json()["code"]) == (409, "mcp_connection.needs_auth")
+
+    answer = api.post(f"/mcp/connections/{connection_id}/reconnect")
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["authorize_url"] is not None
+    assert answer.json()["connection"]["status"] == "needs_auth"
+    assert _sign_in(api, answer.json()["authorize_url"]) == connection_id
+    listed = api.get(f"/mcp/connections/{connection_id}/tools")
+    assert listed.status_code == 200, listed.text
+    assert oauth_server.mcp_auth[-1] == f"Bearer {next(iter(oauth_server.access))}"
+
+
 def test_tools_sends_the_token_to_the_server_that_issued_it(
     api: TestClient,
     oauth_server: OAuthServerState,  # noqa: F811

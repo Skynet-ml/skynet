@@ -80,6 +80,13 @@ class OAuthServerState:
     mcp_failure: tuple[int, str] | None = None
     # The MCP endpoint serves every call without a bearer, as a public no-auth server does.
     no_auth: bool = False
+    # Methods the MCP endpoint serves without a bearer, as a server that answers only ``initialize`` anonymously.
+    open_methods: set[str] = field(default_factory=set)
+    # A content type and raw body the endpoint sends for ``initialize`` instead of its JSON result.
+    initialize_answer: tuple[str, bytes] | None = None
+    # The ``mcp-session-id`` the endpoint sets on ``initialize``, and the session ids clients DELETE.
+    session_id: str | None = None
+    deleted_sessions: list[str] = field(default_factory=list)
 
 
 def _form(body: bytes) -> dict[str, str]:
@@ -194,28 +201,37 @@ def _app(state: OAuthServerState) -> Starlette:
         return Response(status_code=200)
 
     async def mcp(request: Request) -> Response:
-        """Answer JSON-RPC MCP calls for a valid bearer token only."""
+        """Answer JSON-RPC MCP calls for a valid bearer token, or for an open method without one."""
+        if request.method == "DELETE":
+            state.deleted_sessions.append(request.headers.get("mcp-session-id", ""))
+            return Response(status_code=200)
         if request.method != "POST":
             return Response(status_code=405)
         if state.mcp_failure is not None:
             status, challenge = state.mcp_failure
             return JSONResponse({"error": "refused"}, status_code=status, headers={"WWW-Authenticate": challenge})
         header = request.headers.get("authorization", "")
-        if not state.no_auth and (not header.startswith("Bearer ") or header[7:] not in state.access):
+        body = await request.json()
+        anonymous = state.no_auth or body["method"] in state.open_methods
+        if not anonymous and (not header.startswith("Bearer ") or header[7:] not in state.access):
             challenge = f'Bearer resource_metadata="{state.base}/.well-known/oauth-protected-resource/mcp"'
             return JSONResponse({"error": "invalid_token"}, status_code=401, headers={"WWW-Authenticate": challenge})
-        body = await request.json()
         state.mcp_methods.append(body["method"])
         state.mcp_auth.append(header)
         if "id" not in body:
             return Response(status_code=202)
         if body["method"] == "initialize":
+            if state.initialize_answer is not None:
+                content_type, raw = state.initialize_answer
+                return Response(raw, media_type=content_type)
+            session = {"mcp-session-id": state.session_id} if state.session_id else {}
             result = {
                 "protocolVersion": body["params"]["protocolVersion"],
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "oauth-fixture", "version": "1"},
             }
-        elif body["method"] == "tools/list":
+            return JSONResponse({"jsonrpc": "2.0", "id": body["id"], "result": result}, headers=session)
+        if body["method"] == "tools/list":
             schema = {"type": "object"}
             result = {
                 "tools": [
@@ -497,6 +513,78 @@ def test_a_server_that_neither_serves_nor_asks_for_auth_is_refused(
         client.start_connection("alice", "wiki", f"{oauth_server.base}/mcp", REDIRECT_URI)
     assert (refused.value.code, refused.value.status) == ("mcp_connection.oauth_unsupported", 502)
     assert _row(connections, "wiki") is None
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        ("text/html", b"<html>ok</html>"),
+        ("application/json", b'{"ok": true}'),
+        ("application/json", b'{"jsonrpc": "2.0", "id": 1, "result": {}}'),
+        ("application/json", b'{"jsonrpc": "2.0", "id": 1, "error": {"code": -1, "message": "no"}}'),
+        ("text/event-stream", b'data: {"jsonrpc": "2.0", "id": 1, "result": {}}\n\n'),
+    ],
+)
+def test_a_success_that_is_not_an_initialize_result_is_refused(
+    oauth_server: OAuthServerState, connections: Any, answer: tuple[str, bytes]
+) -> None:
+    """Refuse a 2xx probe answer that is not a JSON-RPC ``initialize`` result with a protocol version."""
+    oauth_server.no_auth = True
+    oauth_server.initialize_answer = answer
+    with pytest.raises(client.McpOAuthError) as refused:
+        client.start_connection("alice", "wiki", f"{oauth_server.base}/mcp", REDIRECT_URI)
+    assert (refused.value.code, refused.value.status) == ("mcp_connection.oauth_unsupported", 502)
+    assert _row(connections, "wiki") is None
+
+
+def test_an_initialize_result_in_an_event_stream_connects(oauth_server: OAuthServerState, connections: Any) -> None:
+    """Accept the ``initialize`` result that a streamable HTTP server sends as a server-sent event."""
+    oauth_server.no_auth = True
+    result = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "wiki", "version": "1"}}
+    message = json.dumps({"jsonrpc": "2.0", "id": 1, "result": result})
+    oauth_server.initialize_answer = ("text/event-stream", f"event: message\ndata: {message}\n\n".encode())
+
+    assert client.start_connection("alice", "wiki", f"{oauth_server.base}/mcp", REDIRECT_URI) is None
+    assert _stored(connections, "wiki").status == client.STATUS_CONNECTED
+
+
+def test_the_probe_ends_the_session_the_server_opened(oauth_server: OAuthServerState, connections: Any) -> None:
+    """Send a DELETE for the probe's ``mcp-session-id``, as the broker does when it closes."""
+    oauth_server.no_auth = True
+    oauth_server.session_id = "probe-session"
+
+    assert client.start_connection("alice", "wiki", f"{oauth_server.base}/mcp", REDIRECT_URI) is None
+    assert oauth_server.deleted_sessions == ["probe-session"]
+
+
+def test_a_signed_in_connection_keeps_its_oauth_when_the_probe_passes(
+    oauth_server: OAuthServerState, connections: Any
+) -> None:
+    """Start a sign-in, and keep the stored tokens, when a server with OAuth tokens now serves the probe."""
+    token = _sign_in(oauth_server)
+    oauth_server.open_methods = {"initialize"}
+
+    authorize_url = client.start_connection("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI)
+
+    assert authorize_url is not None
+    row = _stored(connections)
+    assert (row.status, row.client_registration) == (client.STATUS_CONNECTED, client.REGISTRATION_DCR)
+    assert _token("alice", "tracker") == token
+
+
+def test_a_no_auth_connection_that_needs_auth_starts_a_sign_in(
+    oauth_server: OAuthServerState, connections: Any
+) -> None:
+    """Start OAuth for a no-auth connection after a 401, also when the probe still passes."""
+    oauth_server.open_methods = {"initialize"}
+    server_url = f"{oauth_server.base}/mcp"
+    assert client.start_connection("alice", "wiki", server_url, REDIRECT_URI) is None
+    client.mark_needs_auth("alice", _stored(connections, "wiki").id, "")
+
+    authorize_url = client.start_connection("alice", "wiki", server_url, REDIRECT_URI)
+
+    assert authorize_url is not None
+    assert _stored(connections, "wiki").status == client.STATUS_NEEDS_AUTH
 
 
 @pytest.mark.parametrize(
@@ -843,7 +931,7 @@ def test_an_http_authorization_endpoint_is_refused_without_the_deployment_opt_in
     """Refuse to send the browser to a plain HTTP sign-in page, before registration."""
     monkeypatch.setattr(settings, "discover_allow_private", False)
     metadata = SimpleNamespace(authorization_endpoint="http://auth.example/authorize")
-    monkeypatch.setattr(client, "_discover", lambda server_url: (metadata, server_url, None, False))
+    monkeypatch.setattr(client, "_discover", lambda server_url, **_: (metadata, server_url, None, False))
     monkeypatch.setattr(client, "_pinned_address", lambda url, allow_private, label: "203.0.113.7")
     monkeypatch.setattr(client, "_register", lambda *args: pytest.fail("registered with an HTTP server"))
 
