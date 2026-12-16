@@ -1,7 +1,7 @@
 """Report what the single-user Mac app needs on this machine. [INTERNAL]
 
-``GET /local/status``, ``GET /local/skills``, ``GET``/``PUT /local/git-access`` and
-the git-access repository and branch lists exist only in local mode. Hosted deployments answer 404 and leave them out of
+``GET /local/status``, ``GET /local/skills``, ``GET /local/host-cli/models``,
+``GET``/``PUT /local/git-access`` and the git-access repository and branch lists exist only in local mode. Hosted deployments answer 404 and leave them out of
 the OpenAPI schema, so the public API contract is the same with or without
 local mode.
 """
@@ -18,6 +18,7 @@ from ...config import settings
 from ...connectors.github import REPO_NAME
 from ...connectors.github_repo import RepoFetchError
 from ...local import git_access
+from ...local.claude_code import claude_code_models
 from ...local.cli_probe import docker_status
 from ...local.picked_folders import is_picked
 from ...service_gateway.agents.skills import discover_skills
@@ -48,7 +49,7 @@ def create_local_runtime_router() -> APIRouter:
 
     Returns:
         A FastAPI ``APIRouter`` exposing ``GET /local/status``, ``GET /local/skills``,
-        ``GET``/``PUT /local/git-access``, ``GET /local/git-access/repos`` and
+        ``GET /local/host-cli/models``, ``GET``/``PUT /local/git-access``, ``GET /local/git-access/repos`` and
         ``GET /local/git-access/branches``.
     """
     router = APIRouter()
@@ -97,6 +98,19 @@ def create_local_runtime_router() -> APIRouter:
             raise DomainError("local.folder_not_picked", status=403)
         skills = await asyncio.to_thread(discover_skills, folder or None)
         return {"skills": [{"name": skill.name, "description": skill.description} for skill in skills]}
+
+    @router.get("/local/host-cli/models", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def host_cli_models(user: AuthenticatedUserDep) -> dict[str, Any]:
+        """List the models of the user's own signed-in ``claude`` CLI (SKY-1286).
+
+        Args:
+            user: The signed-in local user.
+
+        Returns:
+            ``{models: [{value, label}, ...]}``; empty when the CLI is not
+            installed or not signed in.
+        """
+        return {"models": await asyncio.to_thread(claude_code_models)}
 
     @router.get("/local/git-access", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def local_git_access(user: AuthenticatedUserDep) -> dict[str, Any]:
