@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { STARTUP_STEPS } from "../renderer/timeline";
+import { STARTUP_STEPS } from "../shared/timeline";
 
 export { STARTUP_STEPS };
 

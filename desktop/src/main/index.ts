@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { systemPreferences, app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, screen, shell, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, screen, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
 import { APP_SCHEME, appUrlFromArgv, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, parseConnectorsCallback, parseLinkCallback, appDocsUrl } from "./app-url";
 import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder } from "./folders";
 import { type EmailResult, HostedLinkClient, type SignInProvider, type LinkCheck, parseEmailVerify, watchLink } from "./hosted-link";
@@ -25,7 +25,7 @@ import {
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
 import { ensurePrivateDir, loadOrCreateSecrets, writeStackSecrets } from "./secrets";
 import { finishSteps, loadStepTimes, newTimeline, saveStepTimes, startStep, type Timeline } from "./step-timing";
-import { queuesRecheck, rerunStep } from "../renderer/timeline";
+import { queuesRecheck, rerunStep } from "../shared/timeline";
 import { clearPids, psStartOf, recordPid, sweepOrphans } from "./stack-pids";
 import { buildChildEnv, isLoadedEnvFile, loginShellPath } from "./shell-env";
 import {
@@ -487,6 +487,8 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     log(`could not save step times: ${err instanceof Error ? err.message : String(err)}`);
   }
   frontendUrl = feOrigin;
+  // Every step is done now: a failure after this point must not show under the last one.
+  setState({ ...state, timeline: stackTimeline });
   watchForCrash(apiProc, "The API", "api");
   watchForCrash(feProc, "The web app", "frontend");
 

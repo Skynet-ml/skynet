@@ -530,17 +530,27 @@ body[data-starting] .timeline {
 }
 
 /* What went wrong, directly under the step it happened on and in line with its label. */
+/* Its row closes as the error fades on a retry, so no gap is left behind. */
 .tl-error {
   grid-column: 1 / -1;
   contain: inline-size;
   padding-block: 10px 12px;
   padding-inline-start: 30px;
+  display: grid;
+  /* Without the zero minimum the column grows to fit the one-line error and pushes its buttons out. */
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 360ms cubic-bezier(0.32, 0.72, 0, 1),
+    padding-block 360ms cubic-bezier(0.32, 0.72, 0, 1), opacity 200ms ease;
 }
 
 .tl-error-body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-block-size: 0;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .tl-error-body h1 {
@@ -553,20 +563,6 @@ body[data-starting] .timeline {
 .tl-fail .tl-label,
 .tl-fail .tl-bar {
   transition: background-color 320ms ease, color 320ms ease;
-}
-
-/* The error's row closes as the error fades, so no gap is left behind. */
-.tl-error {
-  display: grid;
-  /* Without the zero minimum the column grows to fit the one-line error and pushes its buttons out. */
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: 1fr;
-  transition: grid-template-rows 360ms cubic-bezier(0.32, 0.72, 0, 1),
-    padding-block 360ms cubic-bezier(0.32, 0.72, 0, 1), opacity 200ms ease;
-}
-
-.tl-error-body {
-  min-block-size: 0;
 }
 
 .tl-retrying .tl-error {
@@ -681,11 +677,6 @@ body[data-failed]::before {
   inset: 0 0 auto;
   block-size: 40px;
   -webkit-app-region: drag;
-}
-
-.tl-error-body {
-  -webkit-user-select: text;
-  user-select: text;
 }
 
 .tl-error-body .lead {

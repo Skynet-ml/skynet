@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { finishSteps, loadStepTimes, newTimeline, saveStepTimes, startStep, STARTUP_STEPS } from "../src/main/step-timing";
-import { failedStep, formatClock, queuesRecheck, rerunStep, runningView, shortSeconds, stepPhase, type Timeline } from "../src/renderer/timeline";
+import { failedStep, formatClock, queuesRecheck, rerunStep, runningView, shortSeconds, stepPhase, type Timeline } from "../src/shared/timeline";
 
 let dir: string;
 

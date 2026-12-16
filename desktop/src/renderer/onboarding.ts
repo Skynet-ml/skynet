@@ -1,5 +1,5 @@
 import en from "./locales/en.json";
-import { failedStep, runningView, STARTUP_STEPS, stepPhase, stepTime as formatStepTime, type Timeline } from "./timeline";
+import { failedStep, runningView, STARTUP_STEPS, stepPhase, stepTime as formatStepTime, type Timeline } from "../shared/timeline";
 import { mountWordmark, mountWordmarkPhrase } from "./wordmark";
 
 type Kind =
