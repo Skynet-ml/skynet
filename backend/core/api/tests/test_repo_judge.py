@@ -2036,6 +2036,9 @@ def _fake_open_gates(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(repo_judge, "_execution_overview", lambda payload: {})
     monkeypatch.setattr(repo_judge, "_persistable_payload", lambda payload, job_store: payload.model_dump(mode="json"))
     monkeypatch.setattr(repo_judge.repo_hosts, "resolve_commit", lambda provider, token, repository, branch: BASE)
+    # On the Mac, the judge pins the branch with the detected gh sign-in (SKY-1272).
+    monkeypatch.setattr(repo_judge.git_access, "gh_signed_in", lambda: True)
+    monkeypatch.setattr(repo_judge.git_access, "resolve_commit", lambda method, repository, branch: BASE)
 
 
 def _open_request() -> repo_judge.BlackboxRunRequest:
