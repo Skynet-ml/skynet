@@ -449,6 +449,7 @@
     "budget.below_minimum": "Лимит расходов ниже минимума, который нужен этому запуску. Укажите лимит побольше.",
     "mcp_connection.invalid_name": "Используйте от 1 до 40 строчных латинских букв, цифр, '-' или '_', начиная с буквы.",
     "mcp_connection.name_reserved": "Имя {name} занято коннектором {term.appName}. Выберите другое имя.",
+    "mcp_connection.provider_taken": "Другое подключение уже обслуживает {provider}. Используйте его или сначала удалите.",
     "mcp_connection.invalid_url": "URL MCP-сервера должен быть HTTPS-адресом без строки запроса.",
     "mcp_connection.blocked_address": "Этот адрес MCP-сервера не разрешён.",
     "mcp_connection.discovery_failed": "Не удалось прочитать настройки OAuth этого MCP-сервера.",

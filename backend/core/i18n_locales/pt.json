@@ -449,6 +449,7 @@
     "budget.below_minimum": "O limite de gastos está abaixo do mínimo de que esta execução precisa. Introduza um limite mais alto.",
     "mcp_connection.invalid_name": "Use de 1 a 40 letras minúsculas, dígitos, '-' ou '_', começando por uma letra.",
     "mcp_connection.name_reserved": "O nome {name} pertence a um conector do {term.appName}. Use outro nome.",
+    "mcp_connection.provider_taken": "Outra conexão já atende {provider}. Use essa conexão ou exclua-a primeiro.",
     "mcp_connection.invalid_url": "O URL do servidor MCP tem de ser um URL HTTPS sem query.",
     "mcp_connection.blocked_address": "Este endereço de servidor MCP não é permitido.",
     "mcp_connection.discovery_failed": "Não foi possível ler a configuração OAuth deste servidor MCP.",

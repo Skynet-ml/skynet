@@ -449,6 +449,7 @@
     "budget.below_minimum": "支出上限がこの実行に必要な最低額を下回っています。より高い上限を入力してください。",
     "mcp_connection.invalid_name": "小文字の英字、数字、'-'、'_' を 1〜40 文字で使い、英字で始めてください。",
     "mcp_connection.name_reserved": "名前 {name} は {term.appName} のコネクタで使われています。別の名前を使ってください。",
+    "mcp_connection.provider_taken": "別の接続がすでに {provider} を提供しています。その接続を使うか、先に削除してください。",
     "mcp_connection.invalid_url": "MCP サーバーの URL はクエリのない HTTPS URL にしてください。",
     "mcp_connection.blocked_address": "この MCP サーバーのアドレスは許可されていません。",
     "mcp_connection.discovery_failed": "この MCP サーバーの OAuth 設定を読み取れませんでした。",
