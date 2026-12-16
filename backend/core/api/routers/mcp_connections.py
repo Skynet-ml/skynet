@@ -36,7 +36,7 @@ from ...billing.mcp_broker import DEFAULT_TIMEOUT_SECONDS, McpEndpointAuthError,
 from ...billing.mcp_oauth_client import (
     CLIENT_MAC,
     CLIENT_WEB,
-    DEFAULT_TOOL_APPROVAL,
+    DEFAULT_MODE_KEY,
     KIND_DATASET,
     KIND_REMOTE,
     STATUS_CONNECTED,
@@ -55,10 +55,12 @@ from ...billing.mcp_oauth_client import (
     mark_needs_auth,
     pending_connection_id,
     redeem_handle,
+    retry_without_scope,
     set_enabled,
     set_tool_approval,
     start_connection,
     start_dataset_connection,
+    tool_approval_mode,
 )
 from ...billing.mcp_server_presets import PRESETS
 from ...config import settings
@@ -69,6 +71,7 @@ from ...connectors.credentials import refuse_mac_repo_host
 from ...connectors.dataset_mcp import PROVIDERS as DATASET_PROVIDERS
 from ...connectors.dataset_mcp import (
     REPOSITORY_HOSTS,
+    TOOL_NAMES,
     DatasetToolsBroker,
     dataset_provider,
     is_linked,
@@ -256,9 +259,11 @@ def _tool_list(view: ConnectionView, tools: list[dict]) -> McpToolListResponse:
             McpToolResponse(
                 name=tool["name"],
                 description=tool.get("description"),
-                approval=view.tool_approvals.get(tool["name"], DEFAULT_TOOL_APPROVAL),
+                approval=tool_approval_mode(view.tool_approvals, tool["name"]),
             )
             for tool in tools
+            # The row default's key is not a tool, so Settings cannot show or set it.
+            if tool["name"] != DEFAULT_MODE_KEY
         ]
     )
 
@@ -701,6 +706,8 @@ def create_mcp_connections_router() -> APIRouter:
 
         The callback has no Skynet session, so it does not trade the code: the
         owner does that with the handle at the finish route. The state works once.
+        An ``invalid_scope`` answer starts the sign-in once more without scopes,
+        as Codex does (SKY-1253).
 
         Args:
             code: Authorization code.
@@ -711,8 +718,13 @@ def create_mcp_connections_router() -> APIRouter:
         Returns:
             A redirect with ``authorized``, the connection id and the handle,
             or with ``failed``, an error key and, when the state matched a live
-            sign-in, the connection id.
+            sign-in, the connection id, or a redirect to the server's sign-in
+            page without scopes.
         """
+        if error == "invalid_scope" and state:
+            retry = retry_without_scope(state)
+            if retry is not None:
+                return RedirectResponse(retry, status_code=303)
         return end_sign_in(callback_client(state or ""), code=code, state=state, iss=iss, error=error)
 
     @router.post(
@@ -769,13 +781,21 @@ def create_mcp_connections_router() -> APIRouter:
             The changed connection.
 
         Raises:
-            DomainError: 404 for an unknown connection.
+            DomainError: 404 for an unknown connection; 422 for the reserved
+                tool name ``DEFAULT_MODE_KEY``.
         """
         _owned(user, connection_id)
+        # The setters commit one by one, so refuse the reserved name before
+        # any of them runs; else ``enabled`` and earlier tools would change.
+        if DEFAULT_MODE_KEY in (body.tool_approvals or {}):
+            raise _http_error(McpOAuthError("mcp_connection.invalid_tool_approval", 422))
         # Each setter answers False when a parallel delete removed the row.
         found = body.enabled is None or set_enabled(user.username, connection_id, body.enabled)
-        for tool, mode in (body.tool_approvals or {}).items():
-            found = found and set_tool_approval(user.username, connection_id, tool, mode)
+        try:
+            for tool, mode in (body.tool_approvals or {}).items():
+                found = found and set_tool_approval(user.username, connection_id, tool, mode)
+        except McpOAuthError as error:
+            raise _http_error(error) from error
         if not found:
             raise DomainError("mcp_connection.not_found", status=404)
         return _response(_owned(user, connection_id))
@@ -875,7 +895,9 @@ def create_mcp_connections_router() -> APIRouter:
                 ConnectorVault(engine).remove(user.username, provider)
         elif provider is not None:
             if is_linked(engine, user.username, provider):
-                link_connection(engine, user.username, provider, approvals=view.tool_approvals)
+                # Read each mode through the row default: a saved mode equal to it has no key of its own.
+                modes = {tool: tool_approval_mode(view.tool_approvals, tool) for tool in TOOL_NAMES}
+                link_connection(engine, user.username, provider, approvals=modes)
         elif view.name in DATASET_PROVIDERS and is_linked(engine, user.username, view.name):
             # The deleted server's modes belong to that server, not to the dataset tools.
             link_connection(engine, user.username, view.name, approvals={})

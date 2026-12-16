@@ -17,6 +17,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -1142,6 +1143,25 @@ class _FakeConnectorBroker:
         self.authorize_tool = authorize_tool
         self.headers: dict[str, str] | None = None
         self.error: Exception | None = None
+        # The listed tools' MCP annotations; a tool that is not here has none.
+        self.annotations: dict[str, Any] = {
+            "list_issues": {"readOnlyHint": True},
+            "create_issue": {"destructiveHint": False, "openWorldHint": False},
+            "close_issue": {"readOnlyHint": True},
+            "delete_issue": {"readOnlyHint": False, "destructiveHint": True},
+            "update_issue": {"destructiveHint": True},
+        }
+
+    def tool_annotations(self, tool: str) -> Any:
+        """Return one tool's annotations, as ``ConnectorToolsBroker`` does after a listing.
+
+        Args:
+            tool: Tool name.
+
+        Returns:
+            The annotations, or ``None``.
+        """
+        return self.annotations.get(tool)
 
     def dispatch(self, body: dict[str, Any]) -> ModelHTTPResult:
         """Raise the set error, or answer whether the gate let the tool run.
@@ -1154,6 +1174,7 @@ class _FakeConnectorBroker:
         """
         if self.error is not None:
             raise self.error
+        assert self.authorize_tool is not None
         approved = self.authorize_tool("call-1", body["params"]["name"], {})
         return ModelHTTPResult(200, "application/json", json.dumps({"approved": approved}).encode())
 
@@ -1214,7 +1235,7 @@ def connector_brokers(monkeypatch: pytest.MonkeyPatch) -> dict[str, _FakeConnect
         brokers[url] = _FakeConnectorBroker(url, **kwargs)
         return brokers[url]
 
-    monkeypatch.setattr(gateway_module, "McpToolsBroker", build)
+    monkeypatch.setattr(gateway_module, "ConnectorToolsBroker", build)
     return brokers
 
 
@@ -1339,7 +1360,7 @@ def test_hosted_dataset_connections_get_in_process_dataset_tools(
 def test_a_dead_dataset_credential_writes_the_reconnect_notice(
     gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch, connector_brokers: dict[str, _FakeConnectorBroker]
 ) -> None:
-    """A dataset row's dead credential raises the auth error and writes the reconnect notice to the run log."""
+    """A dataset row's dead credential gives the auth failure result and writes the reconnect notice to the run log."""
     kaggle = dataclasses.replace(
         _connection("kaggle", "c-1", approvals={"dataset_read": "auto"}), server_url="", kind="dataset", preset="kaggle"
     )
@@ -1372,9 +1393,15 @@ def test_a_dead_dataset_credential_writes_the_reconnect_notice(
         "kaggle"
     ]["token"]
 
-    with pytest.raises(mcp_broker.McpEndpointAuthError):
-        _tool_call(gateway, token, "dataset_read")
+    answer = _tool_call(gateway, token, "dataset_read")
 
+    failure = answer["result"]["_meta"]["_codex_apps"]["connector_auth_failure"]
+    assert answer["result"]["isError"] is True
+    assert (failure["auth_reason"], failure["error_code"]) == (
+        "reauthentication_required",
+        "dataset.credential_invalid",
+    )
+    assert failure["install_url"] == "https://app.example.test/?settings=connectors"
     assert [(event, fields) for event, _message, fields in notices] == [
         (
             "connector.reauthentication_required",
@@ -1451,9 +1478,18 @@ def test_mac_run_calls_the_hosted_proxy_with_the_desktop_token(
 def test_a_tool_that_needs_an_approval_is_blocked_with_a_run_log_line(
     gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch, connector_brokers: dict[str, _FakeConnectorBroker]
 ) -> None:
-    """An ``approve`` or default tool does not run, and the run log says ``approval_required`` once for each tool."""
+    """No user can approve in a run: ``approve``, ``prompt`` and an ``auto`` tool that Codex would ask about do not run.
+
+    A tool runs unattended only when it is ``auto`` and its annotations mark it
+    read-only, or neither destructive nor open-world (SKY-1253).
+    """
     _hosted_account(
-        monkeypatch, _connection("linear", "c-1", approvals={"create_issue": "approve", "list_issues": "auto"})
+        monkeypatch,
+        _connection(
+            "linear",
+            "c-1",
+            approvals={"*": "auto", "create_issue": "approve", "close_issue": "prompt", "update_issue": "prompt"},
+        ),
     )
     notices: list[tuple[str, str, dict[str, Any]]] = []
     gateway.run_log = lambda event, message, fields: notices.append((event, message, fields))
@@ -1461,25 +1497,48 @@ def test_a_tool_that_needs_an_approval_is_blocked_with_a_run_log_line(
         "linear"
     ]["token"]
 
-    for tool in ("create_issue", "create_issue", "delete_issue"):
-        with pytest.raises(mcp_broker.McpToolBlockedError):
+    for tool in ("create_issue", "create_issue", "close_issue"):
+        with pytest.raises(mcp_broker.McpToolBlockedError, match="Auto"):
             _tool_call(gateway, token, tool)
+    for tool in ("delete_issue", "search_issues", "update_issue"):
+        with pytest.raises(mcp_broker.McpToolBlockedError, match="needs a person's approval") as refused:
+            _tool_call(gateway, token, tool)
+        # Auto would not run these tools, so the text must not suggest it.
+        assert "Auto" not in str(refused.value)
     assert _tool_call(gateway, token, "list_issues") == {"approved": True}
 
     assert [(event, fields["tool"], fields["approval"]) for event, _message, fields in notices] == [
         ("connector.approval_required", "create_issue", "approve"),
-        ("connector.approval_required", "delete_issue", "prompt"),
+        ("connector.approval_required", "close_issue", "prompt"),
+        ("connector.approval_required", "delete_issue", "auto"),
+        ("connector.approval_required", "search_issues", "auto"),
+        ("connector.approval_required", "update_issue", "prompt"),
     ]
     assert all("approval_required" in message for _event, message, _fields in notices)
+    assert "run automatically" in notices[0][1]
+    assert "run automatically" not in notices[-1][1]
+
+
+def test_a_connection_from_before_the_default_marker_keeps_prompt_in_a_run(
+    gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch, connector_brokers: dict[str, _FakeConnectorBroker]
+) -> None:
+    """Refuse even a read-only tool of a connection with no default marker: an old row stays ``prompt``."""
+    _hosted_account(monkeypatch, _connection("linear", "c-1"))
+    token = gateway.protect_payload({CONNECTORS_KEY: ["linear"]}, managed_key="upstream-secret")[CONNECTOR_ROUTES_KEY][
+        "linear"
+    ]["token"]
+
+    with pytest.raises(mcp_broker.McpToolBlockedError, match="Auto"):
+        _tool_call(gateway, token, "list_issues")
 
 
 def test_a_connector_that_needs_a_new_sign_in_writes_the_reconnect_url(
     gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch, connector_brokers: dict[str, _FakeConnectorBroker]
 ) -> None:
-    """A ``reauthentication_required`` notice with the reconnect URL reaches the run log, at setup and at a call."""
+    """A reconnect notice reaches the run log, at setup and at a call; the call gets the proxy's tool result."""
     _hosted_account(
         monkeypatch,
-        _connection("linear", "c-1", approvals={"list_issues": "auto"}),
+        replace(_connection("linear", "c-1", approvals={"list_issues": "auto"}), title=""),
         _connection("notion", "c-2", status=mcp_oauth_client.STATUS_NEEDS_AUTH),
     )
     monkeypatch.setattr(settings, "app_public_url", "https://app.example.test/")
@@ -1494,8 +1553,22 @@ def test_a_connector_that_needs_a_new_sign_in_writes_the_reconnect_url(
     connector_brokers["https://linear.example/mcp"].error = McpOAuthError(
         "mcp_connection.reauth_required", 409, name="linear"
     )
-    with pytest.raises(McpOAuthError):
-        _tool_call(gateway, routes["linear"]["token"], "list_issues")
+    answer = _tool_call(gateway, routes["linear"]["token"], "list_issues")
+
+    url = "https://app.example.test/?settings=connectors&connection=c-1"
+    assert answer["id"] == 1
+    assert answer["result"]["isError"] is True
+    assert answer["result"]["content"][0]["text"].endswith(f"Sign in to the connector linear again at {url}.")
+    assert answer["result"]["_meta"]["_codex_apps"]["connector_auth_failure"] == {
+        "is_auth_failure": True,
+        "connector_id": "c-1",
+        "connector_name": "linear",
+        "install_url": url,
+        "auth_reason": "reauthentication_required",
+        "link_id": "c-1",
+        "error_code": "mcp_connection.reauth_required",
+        "error_action": "reconnect",
+    }
 
     assert [(event, fields) for event, _message, fields in notices] == [
         (
@@ -1570,12 +1643,15 @@ def test_an_account_connector_call_record_masks_the_proposer_box_tokens(
         assert secret not in stored
 
 
-def _mac_account(monkeypatch: pytest.MonkeyPatch, token_source: Callable[..., str]) -> None:
+def _mac_account(
+    monkeypatch: pytest.MonkeyPatch, token_source: Callable[..., str], approvals: dict[str, str] | None = None
+) -> None:
     """Give alice one hosted ``linear`` connection on the Mac, with this desktop token source.
 
     Args:
         monkeypatch: Pytest fixture used to replace the hosted reads.
         token_source: Stands in for ``hosted_link.access_token``.
+        approvals: The connection's tool modes; ``x`` is ``auto`` by default.
     """
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(settings, "hosted_api_url", "https://api.hosted.test")
@@ -1584,7 +1660,13 @@ def _mac_account(monkeypatch: pytest.MonkeyPatch, token_source: Callable[..., st
         gateway_module.hosted_link,
         "mcp_connections",
         lambda engine, username: [
-            {"id": "c-1", "name": "linear", "status": "connected", "enabled": True, "tool_approvals": {"x": "auto"}}
+            {
+                "id": "c-1",
+                "name": "linear",
+                "status": "connected",
+                "enabled": True,
+                "tool_approvals": approvals if approvals is not None else {"x": "auto"},
+            }
         ],
     )
     monkeypatch.setattr(gateway_module.hosted_link, "access_token", token_source)
@@ -1709,14 +1791,19 @@ def test_a_mac_desktop_token_failure_is_a_tool_error_on_the_mailbox_path(
 
 
 def _refusing_proxy(
-    monkeypatch: pytest.MonkeyPatch, error: dict[str, Any] | None = None, *, refusal: httpx.Response | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    error: dict[str, Any] | None = None,
+    *,
+    refusal: httpx.Response | None = None,
+    tool_result: dict[str, Any] | None = None,
 ) -> None:
-    """Answer each hosted proxy ``tools/call`` with this JSON-RPC error, as ``mcp_proxy`` does, or this HTTP answer.
+    """Answer each hosted proxy ``tools/call`` with this JSON-RPC error, this HTTP answer, or this tool result.
 
     Args:
         monkeypatch: Pytest fixture used to replace the broker transport.
         error: The JSON-RPC error object.
         refusal: The HTTP answer to each tool call, such as a 401 to the desktop token.
+        tool_result: The tool result, such as the Codex auth failure that ``mcp_proxy`` sends.
     """
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -1741,9 +1828,13 @@ def _refusing_proxy(
                 "serverInfo": {"name": "hosted-proxy", "version": "1"},
             }
         elif method == "tools/list":
-            result = {"tools": [{"name": "x", "inputSchema": {"type": "object"}}]}
+            result = {
+                "tools": [{"name": "x", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}}]
+            }
         elif refusal is not None:
             return refusal
+        elif tool_result is not None:
+            result = tool_result
         else:
             return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "error": error})
         return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
@@ -1816,7 +1907,7 @@ def test_a_tool_that_needs_an_approval_tells_the_agent_runs_cannot_approve_and_n
     gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The real broker answers a non-auto tool with the gate's reason, not ``User declined``: no user was asked."""
-    _mac_account(monkeypatch, lambda engine, username: "desktop-token")
+    _mac_account(monkeypatch, lambda engine, username: "desktop-token", {"x": "auto", "y": "prompt"})
     methods: list[str] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -1859,8 +1950,7 @@ def test_a_tool_that_needs_an_approval_tells_the_agent_runs_cannot_approve_and_n
         "content": [
             {
                 "type": "text",
-                "text": "The tool y of the connector linear needs an approval, and approvals are not available "
-                "for runs. Do not call it again in this run.",
+                "text": (mcp_oauth_client.unattended_tool_refusal({"y": "prompt"}, "linear", "y", None) or ("", ""))[1],
             }
         ],
         "isError": True,
@@ -1872,6 +1962,81 @@ def test_a_tool_that_needs_an_approval_tells_the_agent_runs_cannot_approve_and_n
         )
     ]
     assert "tools/call" not in methods
+
+
+def test_a_mode_change_during_a_mac_run_writes_the_proxy_refusal_to_the_run_log(
+    gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run started with ``x`` in Auto; the proxy now refuses it, and its mark gives one run log notice."""
+    _mac_account(monkeypatch, lambda engine, username: "desktop-token")
+    refusal = {
+        "content": [{"type": "text", "text": "The tool x of the connector linear needs your approval."}],
+        "isError": True,
+        "_meta": {"skynet": {"approval_required": {"tool": "x", "approval": "prompt", "auto_would_run": None}}},
+    }
+    _refusing_proxy(monkeypatch, tool_result=refusal)
+    notices: list[tuple[str, str, dict[str, Any]]] = []
+    gateway.run_log = lambda event, message, fields: notices.append((event, message, fields))
+    token = gateway.protect_payload({}, managed_key="upstream-secret", account_connectors=True)[CONNECTOR_ROUTES_KEY][
+        "linear"
+    ]["token"]
+
+    answers = [_tool_call(gateway, token, "x") for _ in range(2)]
+
+    assert all(answer["result"]["isError"] is True for answer in answers)
+    assert [(event, fields) for event, _message, fields in notices] == [
+        (
+            "connector.approval_required",
+            {"connector": "linear", "tool": "x", "approval": "prompt", "reason": "approval_required"},
+        )
+    ]
+    assert "marks it as safe" in notices[0][1]
+
+
+def test_a_codex_auth_failure_from_the_hosted_proxy_on_the_mac_writes_one_reconnect_notice(
+    gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The proxy's Codex auth failure reaches the agent as a tool error, and the run log gets the reconnect URL once."""
+    _mac_account(monkeypatch, lambda engine, username: "desktop-token")
+    failure = {
+        "content": [{"type": "text", "text": "Sign in to the connector linear again."}],
+        "isError": True,
+        "_meta": {
+            "_codex_apps": {
+                "connector_auth_failure": {
+                    "is_auth_failure": True,
+                    "connector_id": "c-1",
+                    "connector_name": "linear",
+                    "install_url": "https://hosted.example.test/?settings=connectors&connection=c-1",
+                    "auth_reason": "reauthentication_required",
+                    "link_id": "c-1",
+                    "error_code": "mcp_endpoint.unauthorized",
+                    "error_action": "reconnect",
+                }
+            }
+        },
+    }
+    _refusing_proxy(monkeypatch, tool_result=failure)
+    notices: list[tuple[str, dict[str, Any]]] = []
+    gateway.run_log = lambda event, message, fields: notices.append((event, fields))
+    token = gateway.protect_payload({}, managed_key="upstream-secret", account_connectors=True)[CONNECTOR_ROUTES_KEY][
+        "linear"
+    ]["token"]
+
+    answers = [_tool_call(gateway, token, "x") for _ in range(2)]
+
+    assert all(answer["result"]["isError"] is True for answer in answers)
+    assert answers[0]["result"]["_meta"] == failure["_meta"]
+    assert notices == [
+        (
+            "connector.reauthentication_required",
+            {
+                "connector": "linear",
+                "reason": "reauthentication_required",
+                "reconnect_url": "https://hosted.example.test/?settings=connectors&connection=c-1",
+            },
+        )
+    ]
 
 
 @pytest.mark.parametrize("challenge", ['Bearer error="invalid_token"', "", 'Bearer error="insufficient_scope"'])
@@ -1950,7 +2115,7 @@ def test_parallel_calls_give_one_connector_read_and_one_notice(
     gateway.run_log = lambda event, message, fields: notices.append(event)
     gateway._noticed = _SlowSet()
     threads = [threading.Thread(target=gateway._account_connectors) for _ in range(8)] + [
-        threading.Thread(target=gateway._approval_required, args=("linear", "x", "approve")) for _ in range(8)
+        threading.Thread(target=gateway._approval_required, args=("linear", "x", "approve", None)) for _ in range(8)
     ]
 
     for thread in threads:

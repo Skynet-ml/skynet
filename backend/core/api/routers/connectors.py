@@ -35,7 +35,7 @@ from pydantic import BaseModel, Field
 
 from ...billing.mcp_broker import McpEndpointAuthError, McpToolRefusalError, McpToolsBroker
 from ...billing.mcp_oauth_client import STATUS_PENDING, McpOAuthError
-from ...billing.model_gateway import _desktop_token
+from ...billing.model_gateway import _approval_mark, _auth_failure_reason, _desktop_token
 from ...config import settings
 from ...connectors import github, github_repo, registry, repo_hosts
 from ...connectors import huggingface as hf
@@ -500,6 +500,11 @@ def hosted_dataset_tool(
             # A remote connection serves the dataset tools only while hosted holds the provider link.
             raise DomainError("connectors.not_connected", status=409, provider=label(provider)) from error
         raise DomainError("hosted_link.unreachable", status=503) from error
+    # The proxy answers a sign-in failure and an approval refusal as tool results (SKY-1253).
+    if _auth_failure_reason(answer.body) is not None:
+        raise DomainError("connectors.expired", status=409, provider=label(provider))
+    if _approval_mark(answer.body) is not None:
+        raise DomainError("connectors.tool_not_auto", status=409, provider=label(provider))
     try:
         result = json.loads(answer.body)["result"]
         payload = json.loads(result["content"][0]["text"])
