@@ -4099,6 +4099,14 @@ _LOCAL_FOLDER = (
     "a secret value."
 )
 _LOCAL_FOLDER_SCREENS = frozenset({"artifact", "metric", "check", "overview"})
+# The Mac reads repositories with its own git and links no host (SKY-1265).
+_LOCAL_REPO_HOSTS = (
+    "* This is the Mac app. It does not link GitHub, GitLab or Bitbucket and has no Connect button for them. "
+    "This overrides every rule above that says to connect or link a host: never tell the user to do that, and "
+    "never ask for a token. For a private GitHub repository, tell them to sign in with ``gh auth login`` on this "
+    "Mac; the run uses this Mac's git sign-in. A private GitLab or Bitbucket repository cannot run from the Mac "
+    "app; offer a local folder or the web app."
+)
 # The GitHub read tools come only with a linked GitHub token, so this rule is its own and leaves with them.
 _GITHUB_READ_RULE = (
     "To check a candidate repository or answer a question about its code, read it with the GitHub tools "
@@ -4271,6 +4279,8 @@ def screen_signature(
         focus = f"{focus}\n* {_GITHUB_READ_RULE}"
     if settings.local_mode and screen in _LOCAL_FOLDER_SCREENS:
         focus = f"{focus}\n{_LOCAL_FOLDER}"
+    if settings.local_mode and screen == "artifact":
+        focus = f"{focus}\n{_LOCAL_REPO_HOSTS}"
     if cloned:
         focus = f"{focus}\n* {CLONE_FOCUS}"
     if complete:
