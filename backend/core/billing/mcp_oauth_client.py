@@ -97,9 +97,6 @@ DEFAULT_MODE_KEY = "*"
 LEGACY_TOOL_APPROVAL = "prompt"
 # Codex's default (``app_tool_policy.rs``), written only into a new row.
 NEW_CONNECTION_APPROVAL = "auto"
-# The mode of a tool without a saved mode on a row without a row default.
-# Chat reads it under this name.
-DEFAULT_TOOL_APPROVAL = LEGACY_TOOL_APPROVAL
 # Stands for annotations that no listing gave yet, as when the hosted proxy
 # refuses a tool before it lists the tools.
 ANNOTATIONS_UNKNOWN: Any = object()
