@@ -431,12 +431,13 @@ def _repository_write(state: dict[str, Any], turn: _TurnAuthoringFlag) -> Any:
         turn: The turn's shared flag, which the write updates.
 
     Returns:
-        The gated tool; call ``func._async_body(repository=...)`` to write.
+        The gated tool; call ``func._async_body(repository=..., repo_branch=...)`` to write.
     """
 
-    async def update_wizard_state(repository: str = "") -> dict[str, Any]:
+    async def update_wizard_state(repository: str | None = None, repo_branch: str | None = None) -> dict[str, Any]:
         """Echo the write as the wizard route does."""
-        return {"wizard_state": {"repository": repository}}
+        written = {"repository": repository, "repo_branch": repo_branch}
+        return {"wizard_state": {key: value for key, value in written.items() if value is not None}}
 
     return _wrap_tool_with_approval(
         dspy.Tool(update_wizard_state, name="update_wizard_state"),
@@ -583,6 +584,57 @@ async def test_writing_the_same_repository_again_keeps_its_branch(
     assert "readme of me/old" in await tools[LIST_REPO_TOOL].acall()
 
     assert pinned_head == ["dev"]
+
+
+@pytest.mark.asyncio
+async def test_a_new_repository_with_a_branch_is_read_at_that_branch(
+    monkeypatch: pytest.MonkeyPatch, pinned_head: list[str | None]
+) -> None:
+    """A repository and the branch the user named, in one write, open at that branch, not the default."""
+    _two_repos(monkeypatch, {})
+    turn = _TurnAuthoringFlag()
+    state = {**_REPO_SCREEN, "repository": "me/old", "repo_branch": "dev"}
+    tools = _tools(state, turn, lambda: "gh-token")
+
+    await _repository_write(state, turn).func._async_body(repository="me/new", repo_branch="feat/x")
+    assert "readme of me/new" in await tools[LIST_REPO_TOOL].acall()
+
+    assert pinned_head == ["feat/x"]
+
+
+@pytest.mark.asyncio
+async def test_a_new_branch_is_not_read_at_the_old_drafts_base(
+    monkeypatch: pytest.MonkeyPatch, pinned_head: list[str | None]
+) -> None:
+    """A branch change drops the drafts, as the form does, so the new branch is read and not the drafts' base."""
+    refs: dict[str, list[str]] = {}
+    _two_repos(monkeypatch, refs)
+    turn = _TurnAuthoringFlag()
+    tools = _tools(_OLD_WITH_DRAFTS, turn, lambda: "gh-token")
+
+    await _repository_write(_OLD_WITH_DRAFTS, turn).func._async_body(repo_branch="feat/x")
+    assert "readme of me/old" in await tools[LIST_REPO_TOOL].acall()
+
+    assert pinned_head == ["feat/x"]
+    assert refs == {"me/old": [_HEAD]}
+
+
+@pytest.mark.asyncio
+async def test_a_later_repository_write_drops_the_branch_written_before_it(
+    monkeypatch: pytest.MonkeyPatch, pinned_head: list[str | None]
+) -> None:
+    """A branch, then another repository: the form clears the branch, so the new one opens at its default."""
+    _two_repos(monkeypatch, {})
+    turn = _TurnAuthoringFlag()
+    state = {**_REPO_SCREEN, "repository": "me/old"}
+    tools = _tools(state, turn, lambda: "gh-token")
+    write = _repository_write(state, turn)
+
+    await write.func._async_body(repo_branch="feat/x")
+    await write.func._async_body(repository="me/new")
+    assert "readme of me/new" in await tools[LIST_REPO_TOOL].acall()
+
+    assert pinned_head == [None]
 
 
 @pytest.mark.asyncio

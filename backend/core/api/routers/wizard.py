@@ -72,6 +72,14 @@ class WizardUpdateRequest(BaseModel):
         pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
         description="Task step: the GitHub repository a 'repo' run optimizes, as owner/name.",
     )
+    repo_branch: str | None = Field(
+        default=None,
+        max_length=255,
+        description=(
+            "Task step: the branch of ``repository`` the run starts from. Send an empty string for the "
+            "repository's default branch. A new branch clears a pinned commit."
+        ),
+    )
 
     data_mode: DataMode | None = Field(
         default=None,
@@ -392,6 +400,10 @@ def create_wizard_router() -> APIRouter:
         for literal_key in ("data_mode", "optimizer_choice", "staged_dataset_id", "repository"):
             if supplied.get(literal_key) is not None:
                 patch[literal_key] = supplied[literal_key]
+
+        # After ``repository`` in the patch: the client applies keys in order, and a new repository resets the branch.
+        if supplied.get("repo_branch") is not None:
+            patch["repo_branch"] = supplied["repo_branch"].strip()
 
         if supplied.get("starting_version") is not None:
             patch["starting_version"] = supplied["starting_version"]

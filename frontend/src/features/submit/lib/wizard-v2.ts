@@ -393,6 +393,12 @@ export function withRepository(repo: RepoDraft, repository: string): RepoDraft {
   return { ...repo, repository, branch: "", commit: "", ...(repo.createdBySkynet ? { createdBySkynet: false } : {}) };
 }
 
+/** The draft on another branch; "" is the default branch. A pinned commit belongs to the old branch, so it goes. */
+export function withBranch(repo: RepoDraft, branch: string): RepoDraft {
+  if (repo.branch === branch && !repo.commit) return repo;
+  return { ...repo, branch, commit: "" };
+}
+
 /** Whether two drafts name the same repository on the same provider, or the same folder. */
 function sameRepository(before: RepoDraft, after: RepoDraft): boolean {
   if (isLocalRepo(before) || isLocalRepo(after))

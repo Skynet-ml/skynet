@@ -651,6 +651,8 @@ export function extractWizardPatch(result: unknown): Partial<WizardState> {
     "run_code",
     "metric_code",
     "ascent_toml",
+    // An empty branch is the repository's default branch.
+    "repo_branch",
   ] as const) {
     if (typeof wrap[key] === "string") patch[key] = wrap[key] as string;
   }

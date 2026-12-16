@@ -29,6 +29,7 @@ const {
   objectiveIssue,
   repoTaskIssue,
   taskIssue,
+  withBranch,
   withRepository,
   withTaskPatch,
   wizardSteps,
@@ -429,6 +430,15 @@ test("withRepository picks a repository from its default branch", () => {
     commit: "",
   });
   assert.equal(withRepository(pinned, "acme/old"), pinned);
+});
+
+test("withBranch moves the draft to the agent's branch and drops a pinned commit", () => {
+  const pinned = { ...emptyRepoDraft(), repository: "acme/bot", branch: "main", commit: "abc1234" };
+  assert.deepEqual(withBranch(pinned, "feat/x"), { ...pinned, branch: "feat/x", commit: "" });
+  assert.deepEqual(withBranch(pinned, "main"), { ...pinned, commit: "" });
+  assert.deepEqual(withBranch(pinned, ""), { ...pinned, branch: "", commit: "" });
+  const unpinned = { ...pinned, commit: "" };
+  assert.equal(withBranch(unpinned, "main"), unpinned);
 });
 
 test("withTaskPatch drops the draft files when the repository, branch or commit moves", () => {

@@ -130,6 +130,7 @@ import {
   repoCheckRefused,
   repoCheckTarget,
   sandboxCatalogForRepo,
+  withBranch,
   withRepository,
   withTaskPatch,
   type InputsSlice,
@@ -1449,6 +1450,12 @@ export function WizardV2Provider({
           // The user picked a folder; the agent cannot swap it for a repository.
           if (typeof shared.repository !== "string" || !shared.repository || isLocalRepo(repo)) break;
           repo = withRepository(repo, shared.repository);
+          patchTask({ repo });
+          break;
+        }
+        case "repo_branch": {
+          if (typeof shared.repo_branch !== "string" || isLocalRepo(repo)) break;
+          repo = withBranch(repo, shared.repo_branch);
           patchTask({ repo });
           break;
         }
