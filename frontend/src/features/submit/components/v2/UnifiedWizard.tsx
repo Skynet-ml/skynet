@@ -44,6 +44,7 @@ import { stepPages } from "../../lib/wizard-pages";
 import { WIZARD_V2_STEPS, objectiveIssue, type WizardStepId } from "../../lib/wizard-v2";
 import { closedSetupScreen, setupSummaryOf } from "../../lib/setup-summary";
 import { WIZARD_STAGE, canMoveForward } from "../../lib/wizard-steps";
+import { watchToastClearance } from "../../lib/toast-clearance";
 import { SubmitNav } from "../SubmitNav";
 import { SubmitSplash } from "../SubmitSplash";
 import { SubmitStepper } from "../SubmitStepper";
@@ -581,6 +582,13 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [forward, back, submitting, lastScreen]);
 
+  // A pane's footer moves with its card, so a corner toast is lifted only while it would cover the buttons.
+  const footerRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!pane || !footerRef.current) return;
+    return watchToastClearance(footerRef.current);
+  }, [pane]);
+
   const reachable = (step: WizardStepId) =>
     WIZARD_STAGE[step] <= WIZARD_STAGE[current] ||
     (shortfall === null &&
@@ -641,8 +649,9 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
       </div>
 
       <div
+        ref={footerRef}
         className={pane ? "sticky bottom-0 shrink-0 bg-background" : "shrink-0"}
-        data-toast-clearance
+        data-toast-clearance={pane ? undefined : ""}
         inert={readOnly}
       >
         <SubmitNav
