@@ -64,6 +64,7 @@ from core.service_gateway.agents.generalist import (
     TrustMode,
     WizardState,
     _clean_summary,
+    _continue_refusal,
     _history_from_chat,
     _needs_approval,
     _never_ask,
@@ -2007,7 +2008,8 @@ def test_budget_screen_refuses_a_limit_below_the_estimate(patch: dict[str, Any],
     ("patch", "blocked"),
     [
         ({"spending_limit_usd": 100}, True),
-        ({"max_cost_cents": 10_000}, True),
+        # A stored limit is the agent's old write; the form does not update it (SKY-792 review).
+        ({"max_cost_cents": 10_000}, False),
         ({"spending_limit_usd": 1.86}, False),
         # 0 is "no limit", which caps nothing, so the balance limits nothing here.
         ({"spending_limit_usd": 0}, False),
@@ -2040,6 +2042,20 @@ async def test_continue_refuses_a_limit_above_the_balance_written_this_turn() ->
     turn.wizard_patch = {"spending_limit_usd": 1.5}
     moved = await _nav_tools(state, turn)[CONTINUE_TOOL].acall()
     assert not isinstance(moved, str)
+
+
+def test_continue_after_the_user_lowers_the_limit_in_the_form() -> None:
+    """A limit the user lowered by hand lets Continue go, though the agent's old write stays stored (SKY-792)."""
+    # The agent wrote $100 in an earlier turn; the user then set $1.50 in the
+    # form, which sends no screen_issue and leaves max_cost_cents at $100.
+    state = cast(
+        WizardState,
+        {"wizard_screen": "budget", "spending_floor_cents": 50, "wallet_balance_cents": 186, "max_cost_cents": 10_000},
+    )
+    assert _continue_refusal(state, _TurnAuthoringFlag(), None) is None
+    # The wizard's own check still blocks a form limit above the balance.
+    blocked = cast(WizardState, {**state, "screen_issue": "The limit is above your balance."})
+    assert "above your balance" in str(_continue_refusal(blocked, _TurnAuthoringFlag(), None))
 
 
 def test_budget_screen_asks_the_user_for_the_limit() -> None:

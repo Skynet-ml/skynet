@@ -2487,9 +2487,15 @@ def _limit_above_balance(state: WizardState) -> str | None:
         state: The wizard snapshot with this turn's writes merged in.
 
     Returns:
-        An English line naming both amounts, or None when the limit is unset,
-        "no limit", the balance is unknown, or the balance covers the limit.
+        An English line naming both amounts, or None when this turn wrote no
+        limit, the limit is "no limit", the balance is unknown, or the
+        balance covers the limit.
     """
+    # Only this turn's write is checked: the form never writes its limit back
+    # into max_cost_cents, so a limit the user lowered by hand would stay
+    # refused. The wizard's screen_issue covers the form's own values.
+    if "spending_limit_usd" not in state:
+        return None
     balance = state.get("wallet_balance_cents")
     limit = _spending_limit_cents(state)
     if not isinstance(balance, int | float) or not limit or limit <= balance:
