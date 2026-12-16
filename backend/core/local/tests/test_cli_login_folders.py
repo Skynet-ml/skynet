@@ -860,7 +860,10 @@ def test_install_check_follows_the_codex_links_as_the_vm_sees_them(tmp_path: Pat
     assert cli_login_folders.is_installed("codex", settings) is True
 
 
-@pytest.mark.parametrize("broken", ["dangling", "empty", "not_executable", "folder", "loop", "outside", "dotdot"])
+@pytest.mark.parametrize(
+    "broken",
+    ["dangling", "empty", "not_executable", "folder", "loop", "outside", "dotdot", "file/..", "file/.", "file/"],
+)
 def test_a_broken_binary_reads_as_not_installed_even_with_a_token(tmp_path: Path, broken: str) -> None:
     """A binary that cannot run reads as not_installed, so the app offers the install again.
 
@@ -888,6 +891,9 @@ def test_a_broken_binary_reads_as_not_installed_even_with_a_token(tmp_path: Path
         elif broken == "outside":
             # The host file exists, but the VM sees another path; the host must not follow it.
             link.symlink_to(_program(tmp_path / "host-claude"))
+        elif broken.startswith("file/"):
+            # The VM fails these with ENOTDIR, because 1.0.0 is a file.
+            link.symlink_to(f"/home/user/.local/share/claude/versions/1.0.0/{broken.removeprefix('file/')}")
         else:
             link.symlink_to("../../../outside/claude")
     assert cli_login_folders.is_installed("claude", settings) is False

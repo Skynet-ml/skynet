@@ -510,16 +510,20 @@ def _has_binary(home: Path, cli: CliProvider) -> bool:
     pending = [".local", "bin", VENDORS[cli].binary]
     parts: list[str] = []
     links = 0
+    # None stands for a folder whose stat is not kept: home, or a parent after "..".
     info: os.stat_result | None = None
     try:
         while pending:
             name = pending.pop(0)
-            if name in ("", "."):
-                continue
-            if name == "..":
-                if not parts:
+            if name in ("", ".", ".."):
+                # In the VM "file/", "file/." and "file/.." fail with ENOTDIR.
+                if info is not None and not stat.S_ISDIR(info.st_mode):
                     return False
-                parts.pop()
+                if name == "..":
+                    if not parts:
+                        return False
+                    parts.pop()
+                    info = None
                 continue
             entry = _lstat_in(home, parts, name)
             if stat.S_ISLNK(entry.st_mode):
@@ -531,6 +535,7 @@ def _has_binary(home: Path, cli: CliProvider) -> bool:
                     if target != GUEST_HOME and not target.startswith(f"{GUEST_HOME}/"):
                         return False
                     parts = []
+                    info = None
                     target = target[len(GUEST_HOME) :]
                 pending = target.split("/") + pending
                 continue
