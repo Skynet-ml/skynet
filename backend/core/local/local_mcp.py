@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
+import anyio
 import httpx
 from mcp import ClientSession
 from mcp.client.auth.oauth2 import PKCEParameters
@@ -54,7 +55,8 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import OAuthMetadata, ProtectedResourceMetadata
 from mcp.shared.auth_utils import check_resource_allowed, resource_url_from_server_url
-from mcp.types import LATEST_PROTOCOL_VERSION
+from mcp.shared.exceptions import McpError
+from mcp.types import CONNECTION_CLOSED, LATEST_PROTOCOL_VERSION
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ..billing.mcp_broker import McpToolsBroker, ToolCall
@@ -84,6 +86,8 @@ _REFRESH_REFUSED = frozenset({"invalid_grant", "invalid_client", "unauthorized_c
 _CALLBACK_OK = "Authentication complete. You may close this window."
 _CALLBACK_INVALID = "Invalid OAuth callback"
 _TOOL_FAILED = "The selected MCP endpoint could not complete the tool request."
+# Claude Code desktop waits 2, 5, 15, 30, then 60 s between reconnects to a dropped MCP server.
+_RESTART_BACKOFF_SECONDS = (2.0, 5.0, 15.0, 30.0, 60.0)
 
 
 def callback_id(url: str) -> str:
@@ -446,6 +450,7 @@ class _StdioSession:
         self._stop: asyncio.Event | None = None
         self._session: ClientSession | None = None
         self._serving: concurrent.futures.Future[None] | None = None
+        self.dropped = False
         # The server's stderr can echo secrets from its environment, so it goes nowhere.
         self._errlog = Path(os.devnull).open("w")  # noqa: SIM115 - closed in close()
 
@@ -495,6 +500,9 @@ class _StdioSession:
 
         Returns:
             The JSON result.
+
+        Raises:
+            McpError: When the call fails; ``dropped`` is set when the server process is gone.
         """
         session = self._session
         if session is None:
@@ -509,6 +517,12 @@ class _StdioSession:
         except TimeoutError:
             # Without this the call keeps running on the server after the run gave up on it.
             future.cancel()
+            raise
+        except McpError as error:
+            self.dropped = self.dropped or error.error.code == CONNECTION_CLOSED
+            raise
+        except (anyio.ClosedResourceError, anyio.BrokenResourceError):
+            self.dropped = True
             raise
         return result.model_dump(mode="json", by_alias=True, exclude_none=True)
 
@@ -571,7 +585,15 @@ class LocalStdioBroker(McpToolsBroker):
         self._roster_lock = threading.Lock()
         self._session_lock = threading.Lock()
         self._session: _StdioSession | None = None
+        self._failures = 0
+        self._retry_at = 0.0
         self.closed = False
+
+    def _back_off(self) -> None:
+        """Wait the next Claude Code backoff step before the next start, under the session lock."""
+        step = _RESTART_BACKOFF_SECONDS[min(self._failures, len(_RESTART_BACKOFF_SECONDS) - 1)]
+        self._failures += 1
+        self._retry_at = time.monotonic() + step
 
     def _run_request(
         self,
@@ -581,6 +603,9 @@ class LocalStdioBroker(McpToolsBroker):
         expires: float | None = None,
     ) -> dict[str, Any]:
         """Send one request over stdio, and start the server on first use.
+
+        A server that exits or fails to start starts again on a later request,
+        after the Claude Code reconnect backoff.
 
         Args:
             method: ``tools/list`` or ``tools/call``.
@@ -599,10 +624,13 @@ class LocalStdioBroker(McpToolsBroker):
             if self.closed:
                 raise ValueError(_TOOL_FAILED)
             if self._session is None:
+                if time.monotonic() < self._retry_at:
+                    raise ValueError(_TOOL_FAILED)
                 session = _StdioSession(self.parameters, self.config.startup_timeout_sec)
                 try:
                     session.start()
                 except Exception as error:
+                    self._back_off()
                     raise ValueError(_TOOL_FAILED) from error
                 self._session = session
             session = self._session
@@ -611,8 +639,24 @@ class LocalStdioBroker(McpToolsBroker):
         try:
             result = session.request(method, params, self.config.tool_timeout_sec)
         except Exception as error:
+            if session.dropped:
+                self._drop(session)
             raise ValueError(_TOOL_FAILED) from error
+        self._failures = 0
         return _filter_roster(result, self.config) if method == "tools/list" else result
+
+    def _drop(self, session: _StdioSession) -> None:
+        """Forget a session whose server process is gone, so a later request starts a new one.
+
+        Args:
+            session: The dropped session.
+        """
+        with self._session_lock:
+            if self._session is not session:
+                return
+            self._session = None
+            self._back_off()
+        session.close()
 
     def close(self) -> None:
         """Stop the server process when the run ends."""

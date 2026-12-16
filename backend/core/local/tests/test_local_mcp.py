@@ -8,6 +8,8 @@ import contextlib
 import hashlib
 import json
 import logging
+import os
+import signal
 import socket
 import sys
 import textwrap
@@ -453,6 +455,97 @@ def test_stdio_server_lists_and_calls_tools_with_a_minimal_environment(
 
     broker.close()
     assert broker.closed
+
+
+def _counted_starts(monkeypatch: pytest.MonkeyPatch, fail: bool = False) -> list[None]:
+    """Count each stdio server start, and fail it when asked.
+
+    Args:
+        monkeypatch: The pytest monkeypatch.
+        fail: Fail each start instead of running it.
+
+    Returns:
+        The list that gets one entry for each start.
+    """
+    starts: list[None] = []
+    start = local_mcp._StdioSession.start
+
+    def counted(session: local_mcp._StdioSession) -> None:
+        """Count the start, then run or fail it.
+
+        Args:
+            session: The session to start.
+
+        Raises:
+            OSError: When ``fail`` is set.
+        """
+        starts.append(None)
+        if fail:
+            raise OSError("no server")
+        start(session)
+
+    monkeypatch.setattr(local_mcp._StdioSession, "start", counted)
+    return starts
+
+
+def _wait_seconds(broker: local_mcp.LocalStdioBroker) -> float:
+    """Return how long the broker waits before it starts the server again.
+
+    Args:
+        broker: The broker.
+
+    Returns:
+        The seconds left, rounded to one decimal.
+    """
+    return round(broker._retry_at - time.monotonic(), 1)
+
+
+def test_a_dropped_stdio_server_starts_again_after_the_backoff(
+    stdio_manager: local_mcp.LocalMcpManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server that dies starts again on a later call, after the first Claude Code backoff step of 2 s."""
+    broker = stdio_manager.run_broker("fake", check_admission=lambda: None, authorize_tool=None)
+    assert isinstance(broker, local_mcp.LocalStdioBroker)
+    starts = _counted_starts(monkeypatch)
+    try:
+        first = _rpc(broker, "tools/call", {"name": "pid"})["content"][0]["text"]
+        os.kill(int(first), signal.SIGKILL)
+        with pytest.raises(ValueError, match="could not complete"):
+            for _ in range(50):
+                broker._run_request("tools/call", {"name": "pid"})
+                time.sleep(0.1)
+        assert _wait_seconds(broker) == 2.0
+        with pytest.raises(ValueError, match="could not complete"):
+            broker._run_request("tools/call", {"name": "pid"})
+        assert len(starts) == 1
+
+        broker._retry_at = 0.0
+        assert _rpc(broker, "tools/call", {"name": "pid"})["content"][0]["text"] != first
+        assert len(starts) == 2
+    finally:
+        broker.close()
+
+
+def test_a_stdio_server_that_fails_to_start_waits_for_the_backoff(
+    stdio_manager: local_mcp.LocalMcpManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each failed start waits the next Claude Code step: 2, 5, 15, 30, then 60 s."""
+    broker = stdio_manager.run_broker("fake", check_admission=lambda: None, authorize_tool=None)
+    assert isinstance(broker, local_mcp.LocalStdioBroker)
+    starts = _counted_starts(monkeypatch, fail=True)
+    waits = []
+    try:
+        for _ in range(6):
+            with pytest.raises(ValueError, match="could not complete"):
+                broker._run_request("tools/list", {})
+            waits.append(_wait_seconds(broker))
+            with pytest.raises(ValueError, match="could not complete"):
+                broker._run_request("tools/list", {})
+            broker._retry_at = 0.0
+        assert waits == [2.0, 5.0, 15.0, 30.0, 60.0, 60.0]
+        assert len(starts) == 6
+    finally:
+        broker.close()
 
 
 def test_stdio_probe_reports_connected_and_tools(stdio_manager: local_mcp.LocalMcpManager) -> None:
