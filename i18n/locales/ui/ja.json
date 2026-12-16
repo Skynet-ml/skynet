@@ -1789,6 +1789,8 @@
   "agent.model_menu.fast_claude_note": "応答が速くなります。使用クレジットを高いレートで消費します。",
   "agent.model_menu.fast_codex_note": "応答が速くなります。プランの使用量が増えます。",
   "agent.model_menu.fast_on": "高速モードがオン",
+  "agent.model_menu.ultrafast": "Ultrafast モード",
+  "agent.model_menu.ultrafast_on": "Ultrafast モードがオン",
   "agent.model_menu.group_byok": "自分のキーを使う",
   "agent.model_menu.group_credits": "{term.appName} クレジット",
   "agent.model_menu.group_subscriptions": "自分のサブスクリプション",

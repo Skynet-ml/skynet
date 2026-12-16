@@ -1,4 +1,4 @@
-"""Verify priority discovery, composer routing, and the actual price reservation."""
+"""Verify priority and Ultrafast discovery, composer routing, and the actual price reservation."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from core.api.routers.models import create_models_router
 from core.api.tests.conftest import bypass_auth
 from core.billing.openrouter_quotes import price_text_request
 from core.billing.provider_routing import ProviderRoutingError
-from core.billing.tests.test_openrouter_quotes import FAST_CATALOG, POLICY, REQUEST
+from core.billing.tests.test_openrouter_quotes import FAST_CATALOG, POLICY, REQUEST, ULTRAFAST_CATALOG
 from core.models import ModelConfig
 from core.models.common import ProviderRouting
 
@@ -44,6 +44,7 @@ def test_discovery_lists_only_available_priority_tiers_and_caches(monkeypatch: p
                         {"tag": "other/flex", "service_tier": "flex"},
                         {"tag": "other/ultrafast", "service_tier": "ultrafast"},
                         {"tag": "down/fast", "service_tier": "priority", "status": -1},
+                        {"tag": "down/ultrafast", "service_tier": "ultrafast", "status": -1},
                     ],
                 }
             },
@@ -59,8 +60,18 @@ def test_discovery_lists_only_available_priority_tiers_and_caches(monkeypatch: p
         assert fast.fast_providers(MODEL) == ("anthropic/fast", "other/priority")
         assert fast.fast_providers("anthropic/claude-opus-5.5") == ()
         assert fast.fast_providers("openrouter/../models") == ()
+        assert fast.ultrafast_providers(MODEL) == ("other/ultrafast",)
+        assert fast.ultrafast_providers("openrouter/../models") == ()
         tags = [endpoint["tag"] for endpoint in fast.openrouter_endpoints(MODEL)]
-        assert tags == ["anthropic", "anthropic/fast", "other/priority", "other/flex", "other/ultrafast", "down/fast"]
+        assert tags == [
+            "anthropic",
+            "anthropic/fast",
+            "other/priority",
+            "other/flex",
+            "other/ultrafast",
+            "down/fast",
+            "down/ultrafast",
+        ]
         assert fast.openrouter_endpoints("openrouter/../models") == ()
         assert len(seen) == 1
         assert "authorization" not in seen[0].headers
@@ -83,6 +94,7 @@ def test_metadata_failure_disables_fast_mode(status: int, payload: dict, monkeyp
     fast._fetch_endpoints.cache_clear()
     try:
         assert fast.fast_providers(MODEL) == ()
+        assert fast.ultrafast_providers(MODEL) == ()
     finally:
         fast._fetch_endpoints.cache_clear()
 
@@ -161,9 +173,41 @@ def test_off_and_unsupported_modes(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch: Make OpenRouter metadata unavailable.
     """
     monkeypatch.setattr(fast, "fast_providers", lambda model: ())
+    monkeypatch.setattr(fast, "ultrafast_providers", lambda model: ())
     config = ModelConfig(name=MODEL)
     assert fast.with_fast_mode(config, False) is config
     assert fast.with_fast_mode(config, True) is config
+    assert fast.with_fast_mode(config, False, True) is config
+
+
+def test_ultrafast_routes_to_its_endpoint_and_reserves_its_price(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the Ultrafast endpoint over fast mode, and reserve its published price.
+
+    Args:
+        monkeypatch: Supply priority and Ultrafast metadata without a network call.
+    """
+    monkeypatch.setattr(fast, "fast_providers", lambda model: ("openai/fast",))
+    monkeypatch.setattr(fast, "ultrafast_providers", lambda model: ("openai/ultrafast",))
+    config = ModelConfig(name=MODEL, extra={"extra_body": {"provider": {"zdr": True}}})
+    body = fast.with_fast_mode(config, True, True).extra["extra_body"]
+    assert body["provider"] == {"only": ["openai/ultrafast"], "allow_fallbacks": False, "zdr": True}
+    priced = price_text_request({**REQUEST, **body}, ULTRAFAST_CATALOG, POLICY)
+    assert priced.body["provider"]["only"] == ["openai/ultrafast"]
+    assert priced.body["provider"]["max_price"]["prompt"] == 12
+    with pytest.raises(ProviderRoutingError, match="none of the ultrafast mode providers"):
+        fast.with_fast_mode(ModelConfig(name=MODEL, provider_routing=ProviderRouting(only=["together"])), False, True)
+
+
+def test_ultrafast_without_an_endpoint_runs_at_the_standard_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run a model with no Ultrafast endpoint at the standard tier, as Codex does, not at fast.
+
+    Args:
+        monkeypatch: Supply only priority metadata without a network call.
+    """
+    monkeypatch.setattr(fast, "fast_providers", lambda model: ("openai/fast",))
+    monkeypatch.setattr(fast, "ultrafast_providers", lambda model: ())
+    config = ModelConfig(name=MODEL)
+    assert fast.with_fast_mode(config, True, True) is config
 
 
 def test_capability_route(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -174,15 +218,15 @@ def test_capability_route(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     fetched: list[str] = []
 
-    def fetch(model: str, window: int) -> tuple[str, ...]:
-        """Record each metadata fetch and report one priority tier."""
+    def fetch(model: str, window: int, tiers: frozenset[str]) -> tuple[str, ...]:
+        """Record each metadata fetch and report one priority tier and no Ultrafast tier."""
         fetched.append(model)
-        return ("anthropic/fast",)
+        return ("anthropic/fast",) if "priority" in tiers else ()
 
     catalog = ModelCatalogResponse(
         providers=[], models=[CatalogModel(value=MODEL, label="Opus", provider="openrouter", supports_thinking=True)]
     )
-    monkeypatch.setattr(fast, "_fetch_fast_providers", fetch)
+    monkeypatch.setattr(fast, "_fetch_tier_providers", fetch)
     monkeypatch.setattr(models_router, "get_catalog_cached", lambda: catalog)
     monkeypatch.setattr(models_router, "get_byok_catalog_cached", lambda: ModelCatalogResponse(providers=[], models=[]))
     app = FastAPI()
@@ -190,11 +234,11 @@ def test_capability_route(monkeypatch: pytest.MonkeyPatch) -> None:
     client = TestClient(app)
     assert client.get("/models/fast-mode", params={"model": MODEL}).status_code == 401
     bypass_auth(app)
-    assert client.get("/models/fast-mode", params={"model": MODEL}).json() == {"supports_fast": True}
-    assert client.get("/models/fast-mode", params={"model": "openrouter/vendor/not-listed"}).json() == {
-        "supports_fast": False
+    assert client.get("/models/fast-mode", params={"model": MODEL}).json() == {
+        "supports_fast": True,
+        "supports_ultrafast": False,
     }
-    assert client.get("/models/fast-mode", params={"model": "anthropic/claude-opus-5.5"}).json() == {
-        "supports_fast": False
-    }
-    assert fetched == [MODEL]
+    unsupported = {"supports_fast": False, "supports_ultrafast": False}
+    assert client.get("/models/fast-mode", params={"model": "openrouter/vendor/not-listed"}).json() == unsupported
+    assert client.get("/models/fast-mode", params={"model": "anthropic/claude-opus-5.5"}).json() == unsupported
+    assert fetched == [MODEL, MODEL]

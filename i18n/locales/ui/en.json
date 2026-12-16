@@ -176,6 +176,8 @@
   "agent.model_menu.fast_claude_note": "Faster replies. Draws from usage credits at a higher rate.",
   "agent.model_menu.fast_codex_note": "Faster replies. Uses more of your plan.",
   "agent.model_menu.fast_on": "Fast mode on",
+  "agent.model_menu.ultrafast": "Ultrafast mode",
+  "agent.model_menu.ultrafast_on": "Ultrafast mode on",
   "agent.model_menu.group_byok": "Bring your own key",
   "agent.model_menu.group_credits": "{term.appName} credits",
   "agent.model_menu.group_subscriptions": "My subscriptions",

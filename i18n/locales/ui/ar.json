@@ -1789,6 +1789,8 @@
   "agent.model_menu.fast_claude_note": "ردود أسرع. يسحب من رصيد الاستخدام بمعدل أعلى.",
   "agent.model_menu.fast_codex_note": "ردود أسرع. يستهلك من خطتك أكثر.",
   "agent.model_menu.fast_on": "الوضع السريع مفعّل",
+  "agent.model_menu.ultrafast": "وضع Ultrafast",
+  "agent.model_menu.ultrafast_on": "وضع Ultrafast مفعّل",
   "agent.model_menu.group_byok": "استخدم مفتاحك الخاص",
   "agent.model_menu.group_credits": "أرصدة {term.appName}",
   "agent.model_menu.group_subscriptions": "اشتراكاتي",

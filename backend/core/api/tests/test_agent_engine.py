@@ -144,14 +144,16 @@ def test_account_data_exports_and_deletes_the_engine() -> None:
 
 @pytest.mark.parametrize("effort", ["ultra", "ultracode"])
 @pytest.mark.parametrize("priority", [False, True])
+@pytest.mark.parametrize("ultrafast", [False, True])
 def test_hosted_chat_turn_maps_retired_effort_and_applies_supported_fast_mode(
-    effort: str, priority: bool, monkeypatch: pytest.MonkeyPatch
+    effort: str, priority: bool, ultrafast: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Run a hosted turn at its top level with fast mode only on supported endpoints.
+    """Run a hosted turn at its top level with fast or Ultrafast mode only on supported endpoints.
 
     Args:
         effort: A retired level from an old pick.
-        priority: Whether the selected model supports OpenRouter priority routing.
+        priority: Whether the selected model supports OpenRouter priority and Ultrafast routing.
+        ultrafast: Whether the composer chose the Ultrafast tier.
         monkeypatch: Swaps the agent loop and the catalog.
     """
     engine = _engine()
@@ -162,6 +164,9 @@ def test_hosted_chat_turn_maps_retired_effort_and_applies_supported_fast_mode(
     monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
     slug = "openrouter/anthropic/claude-opus-5.5" if priority else "anthropic/claude-opus-5.5"
     monkeypatch.setattr(model_fast_mode, "fast_providers", lambda model: ("anthropic/fast",) if priority else ())
+    monkeypatch.setattr(
+        model_fast_mode, "ultrafast_providers", lambda model: ("anthropic/ultrafast",) if priority else ()
+    )
     ladder = CatalogModel(
         value=slug,
         label="Opus",
@@ -197,6 +202,7 @@ def test_hosted_chat_turn_maps_retired_effort_and_applies_supported_fast_mode(
             "model": slug,
             "reasoning_effort": effort,
             "fast_mode": True,
+            "ultrafast_mode": ultrafast,
         },
         headers={"Authorization": f"Bearer {_session_token(_USER)}"},
     )
@@ -206,7 +212,8 @@ def test_hosted_chat_turn_maps_retired_effort_and_applies_supported_fast_mode(
     assert model_config.extra.get("reasoning_effort") == "high"
     assert "skynet_cli_fast" not in (model_config.extra.get("extra_body") or {})
     if priority:
-        assert model_config.extra["extra_body"]["provider"]["only"] == ["anthropic/fast"]
+        tag = "anthropic/ultrafast" if ultrafast else "anthropic/fast"
+        assert model_config.extra["extra_body"]["provider"]["only"] == [tag]
 
 
 # Each route, its routing function and its module, with a minimal valid body.

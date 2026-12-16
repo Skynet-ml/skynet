@@ -1789,6 +1789,8 @@
   "agent.model_menu.fast_claude_note": "پاسخ‌های سریع‌تر. از اعتبار مصرف با نرخ بالاتری برداشت می‌کند.",
   "agent.model_menu.fast_codex_note": "پاسخ‌های سریع‌تر. از طرح شما بیشتر مصرف می‌کند.",
   "agent.model_menu.fast_on": "حالت سریع روشن است",
+  "agent.model_menu.ultrafast": "حالت Ultrafast",
+  "agent.model_menu.ultrafast_on": "حالت Ultrafast روشن است",
   "agent.model_menu.group_byok": "کلید خودتان را بیاورید",
   "agent.model_menu.group_credits": "اعتبار {term.appName}",
   "agent.model_menu.group_subscriptions": "اشتراک‌های من",

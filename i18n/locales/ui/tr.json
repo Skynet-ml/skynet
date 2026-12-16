@@ -1789,6 +1789,8 @@
   "agent.model_menu.fast_claude_note": "Daha hızlı yanıtlar. Kullanım kredilerini daha yüksek oranda harcar.",
   "agent.model_menu.fast_codex_note": "Daha hızlı yanıtlar. Planınızdan daha fazla kullanır.",
   "agent.model_menu.fast_on": "Hızlı mod açık",
+  "agent.model_menu.ultrafast": "Ultrafast modu",
+  "agent.model_menu.ultrafast_on": "Ultrafast modu açık",
   "agent.model_menu.group_byok": "Kendi anahtarını kullan",
   "agent.model_menu.group_credits": "{term.appName} kredileri",
   "agent.model_menu.group_subscriptions": "Aboneliklerim",

@@ -1789,6 +1789,8 @@
   "agent.model_menu.fast_claude_note": "तेज़ जवाब। उपयोग क्रेडिट ऊँची दर से खर्च होते हैं।",
   "agent.model_menu.fast_codex_note": "तेज़ जवाब। आपके प्लान का ज़्यादा उपयोग करता है।",
   "agent.model_menu.fast_on": "फ़ास्ट मोड चालू",
+  "agent.model_menu.ultrafast": "Ultrafast मोड",
+  "agent.model_menu.ultrafast_on": "Ultrafast मोड चालू",
   "agent.model_menu.group_byok": "अपनी कुंजी लाएँ",
   "agent.model_menu.group_credits": "{term.appName} क्रेडिट",
   "agent.model_menu.group_subscriptions": "मेरी सदस्यताएँ",

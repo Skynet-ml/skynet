@@ -1789,6 +1789,8 @@
   "agent.model_menu.fast_claude_note": "응답이 더 빨라집니다. 사용 크레딧을 더 높은 비율로 차감합니다.",
   "agent.model_menu.fast_codex_note": "응답이 더 빨라집니다. 요금제를 더 많이 사용합니다.",
   "agent.model_menu.fast_on": "빠른 모드 켜짐",
+  "agent.model_menu.ultrafast": "Ultrafast 모드",
+  "agent.model_menu.ultrafast_on": "Ultrafast 모드 켜짐",
   "agent.model_menu.group_byok": "내 키 사용",
   "agent.model_menu.group_credits": "{term.appName} 크레딧",
   "agent.model_menu.group_subscriptions": "내 구독",

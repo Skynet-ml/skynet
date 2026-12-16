@@ -107,6 +107,9 @@ export interface GeneralistAgentState {
   /** Fast mode for the next turns on a local CLI model that takes it. */
   fastMode: boolean;
   setFastMode: (on: boolean) => void;
+  /** Ultrafast tier for the next turns on an OpenRouter model that has it. */
+  ultrafastMode: boolean;
+  setUltrafastMode: (on: boolean) => void;
   /** Send a chat turn; ``hidden`` sends it without a user bubble (a kickoff the app started).
    *  Returns false when the chat refuses the turn and the caller keeps its draft. */
   send: (
@@ -426,6 +429,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   const setFastMode = React.useCallback((next: boolean) => {
     fastRef.current = next;
     setFastModeState(next);
+  }, []);
+  const [ultrafastMode, setUltrafastModeState] = React.useState(false);
+  const ultrafastRef = React.useRef(false);
+  const setUltrafastMode = React.useCallback((next: boolean) => {
+    ultrafastRef.current = next;
+    setUltrafastModeState(next);
   }, []);
 
   // Effect ordering guarantees this snapshot is current at send time: this
@@ -807,6 +816,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               localAgentEffort(modelRef.current, effortRef.current, sentModel, hosted) ??
               undefined,
             fast_mode: sentFastMode(fastRef.current, sentModel) || undefined,
+            ultrafast_mode: sentFastMode(ultrafastRef.current, sentModel) || undefined,
             steer_key: steerKey,
             compaction_summary: run.compactionSummary,
             chat_allowed_tools: [...rt.chatAllowedTools],
@@ -1522,6 +1532,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               reasoning_effort:
                 localAgentEffort(modelRef.current, effortRef.current, sentModel, hosted) ?? undefined,
               fast_mode: sentFastMode(fastRef.current, sentModel) || undefined,
+              ultrafast_mode: sentFastMode(ultrafastRef.current, sentModel) || undefined,
             },
             {
               signal: controller.signal,
@@ -1811,6 +1822,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     setReasoningEffort,
     fastMode,
     setFastMode,
+    ultrafastMode,
+    setUltrafastMode,
     send,
     midTurn,
     editAndResend,
