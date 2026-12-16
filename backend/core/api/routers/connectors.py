@@ -10,6 +10,10 @@ The other providers share one generic set of routes keyed by provider slug:
 save credentials, browse, preview, import, plus OAuth start/callback for the
 ones in :data:`core.connectors.registry.OAUTH_PROVIDERS`.
 
+On the Mac (``local_mode``) the browse, preview and import routes keep no
+provider credential: they call the dataset tools of the account's hosted
+connection through the hosted MCP proxy with the desktop token (SKY-1240).
+
 Imports reuse the library's gated save, so the per-file cap, dedupe and the
 storage quota apply exactly as they do to an upload.
 """
@@ -26,12 +30,24 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
+from ...billing.mcp_broker import McpEndpointAuthError, McpToolRefusalError, McpToolsBroker
+from ...billing.mcp_oauth_client import STATUS_PENDING, McpOAuthError
+from ...billing.model_gateway import _desktop_token
 from ...config import settings
 from ...connectors import github, github_repo, registry, repo_hosts
 from ...connectors import huggingface as hf
 from ...connectors import oauth as generic_oauth
 from ...connectors.credentials import connector_secret
-from ...connectors.dataset_mcp import is_linked, link_connection, unlink_connection
+from ...connectors.dataset_mcp import (
+    BROWSE_TOOL,
+    PREVIEW_TOOL,
+    READ_TOOL,
+    TOO_LARGE_KEY,
+    dataset_provider,
+    is_linked,
+    link_connection,
+    unlink_connection,
+)
 from ...connectors.github_create_repo import CreatedRepository, RepoCreateError, create_repository_with_files
 from ...connectors.pruning import browse_importable
 from ...connectors.transport import label
@@ -63,6 +79,10 @@ REPO_PATH_MAX = 1024
 LOCAL_FOLDER_PATH_MAX = 1024
 # Providers whose hosted OAuth link the Mac app can copy (SKY-986).
 RELAY_PROVIDERS = registry.OAUTH_PROVIDERS | {hf.PROVIDER}
+# The hosted MCP proxy answers these refusals when the connection must sign in again.
+HOSTED_AUTH_REASONS = frozenset({"reauthentication_required", "missing_link", "oauth_upgrade_required"})
+# One hosted tool call reads a whole item from the provider, so a call may take long.
+HOSTED_TOOL_SECONDS = 120.0
 OtherRepoHost = Literal["gitlab", "bitbucket"]
 
 
@@ -310,6 +330,147 @@ def local_folder(path: str) -> Path:
     if not is_picked(root, settings.local_state_dir):
         raise DomainError("local.folder_not_picked", status=400)
     return root
+
+
+def _serving_connection(engine: Any, username: str, provider: str) -> dict[str, Any]:
+    """Find the hosted connection that serves a provider's dataset tools to this Mac.
+
+    Args:
+        engine: The local database engine.
+        username: The local user.
+        provider: The connector provider slug.
+
+    Returns:
+        The hosted connection item, a dataset connection before a remote one.
+
+    Raises:
+        DomainError: 409 ``connectors.not_connected`` when no hosted connection
+            serves the provider, plus the errors of :func:`hosted_link.mcp_connections`.
+    """
+    rows = [
+        row
+        for row in hosted_link.mcp_connections(engine, username)
+        if row.get("status") != STATUS_PENDING
+        and dataset_provider(
+            str(row.get("kind") or ""), row.get("preset") if isinstance(row.get("preset"), str) else None
+        )
+        == provider
+        and isinstance(row.get("id"), str)
+    ]
+    if not rows:
+        raise DomainError("connectors.not_connected", status=409, provider=label(provider))
+    return min(rows, key=lambda row: row.get("kind") != "dataset")
+
+
+def hosted_dataset_tool(
+    engine: Any, username: str, provider: str, name: str, arguments: dict[str, Any]
+) -> dict[str, Any]:
+    """Run one dataset tool of the account's hosted connection through the hosted MCP proxy.
+
+    The Mac keeps no provider credential (SKY-1240): it sends the call with its
+    desktop token, and hosted runs the tool with the stored credential.
+
+    Args:
+        engine: The local database engine.
+        username: The local user.
+        provider: The connector provider slug.
+        name: The dataset tool name.
+        arguments: The tool arguments.
+
+    Returns:
+        The tool's JSON payload.
+
+    Raises:
+        DomainError: The tool's own typed failure, or a link, sign-in or approval failure.
+    """
+    connection = _serving_connection(engine, username, provider)
+    broker = McpToolsBroker(
+        hosted_link.mcp_proxy_url(connection["id"]),
+        check_admission=lambda: None,
+        token_source=lambda: _desktop_token(engine, username),
+        allow_private=settings.discover_allow_private,
+        deadline_seconds=HOSTED_TOOL_SECONDS,
+    )
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+    try:
+        answer = broker.dispatch(body)
+    except McpToolRefusalError as error:
+        if error.reason in HOSTED_AUTH_REASONS:
+            raise DomainError("connectors.expired", status=409, provider=label(provider)) from error
+        if error.reason == "disabled":
+            raise DomainError("mcp_connection.disabled", status=409, name=str(connection.get("name") or "")) from error
+        raise DomainError("connectors.tool_not_auto", status=409, provider=label(provider)) from error
+    except McpEndpointAuthError as error:
+        # The proxy refused the desktop token itself, so the Mac's link is gone.
+        raise DomainError("hosted_link.revoked", status=409) from error
+    except McpOAuthError as error:
+        raise DomainError(error.code, status=error.status, params=error.params) from error
+    except ValueError as error:
+        if broker._tool_names is not None and name not in broker._tool_names:
+            # A remote connection serves the dataset tools only while hosted holds the provider link.
+            raise DomainError("connectors.not_connected", status=409, provider=label(provider)) from error
+        raise DomainError("hosted_link.unreachable", status=503) from error
+    result = json.loads(answer.body).get("result") or {}
+    content = result.get("content") or [{}]
+    payload = json.loads(content[0].get("text") or "{}")
+    if result.get("isError"):
+        code, status, params = payload.get("code"), payload.get("status"), payload.get("params")
+        if not isinstance(code, str) or not isinstance(status, int) or not isinstance(params, dict):
+            raise DomainError("connectors.provider_error", status=502, provider=label(provider), status_code=502)
+        raise DomainError(code, status=status, params=params)
+    return payload
+
+
+def hosted_dataset_rows(
+    engine: Any, username: str, provider: str, ref: str
+) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
+    """Read every row of one item through the hosted read tool, page by page.
+
+    Args:
+        engine: The local database engine.
+        username: The local user.
+        provider: The connector provider slug.
+        ref: The item ref.
+
+    Returns:
+        ``(rows, column_schema, default_name)``.
+
+    Raises:
+        DomainError: The errors of :func:`hosted_dataset_tool`, and 413
+            ``connectors.import_too_large`` for a row too wide for one tool answer.
+    """
+    rows: list[dict[str, Any]] = []
+    offset: int | None = 0
+    page: dict[str, Any] = {}
+    while offset is not None:
+        page = hosted_dataset_tool(engine, username, provider, READ_TOOL, {"ref": ref, "offset": offset})
+        if any(isinstance(row, dict) and row.get(TOO_LARGE_KEY) is True for row in page.get("rows") or []):
+            # The tool sends a placeholder for such a row; an import must not save it as data.
+            raise DomainError(
+                "connectors.import_too_large",
+                status=413,
+                max_mb=round(settings.dataset_max_file_bytes / (1024 * 1024), 1),
+            )
+        rows.extend(page.get("rows") or [])
+        next_offset = page.get("next_offset")
+        offset = next_offset if isinstance(next_offset, int) and next_offset > offset else None
+    column_schema = page.get("column_schema")
+    name = page.get("name")
+    return rows, column_schema if isinstance(column_schema, dict) else {}, name if isinstance(name, str) else None
+
+
+def _preview_response(payload: dict[str, Any]) -> HubPreviewResponse:
+    """Build the preview response from a hosted preview tool payload.
+
+    Args:
+        payload: The tool payload.
+
+    Returns:
+        The columns, the first rows and the total row count when known.
+    """
+    return HubPreviewResponse(
+        columns=payload["columns"], rows=payload["rows"], num_rows_total=payload.get("num_rows_total")
+    )
 
 
 def create_connectors_router(*, job_store) -> APIRouter:
@@ -601,6 +762,17 @@ def create_connectors_router(*, job_store) -> APIRouter:
         Returns:
             The matching datasets, most downloaded first.
         """
+        if settings.local_mode:
+            try:
+                payload = hosted_dataset_tool(
+                    job_store.engine, user.username, hf.PROVIDER, BROWSE_TOOL, {"query": search}
+                )
+            except DomainError as error:
+                if error.code != "connectors.not_connected":
+                    raise
+                # The Hub answers public searches without a token, as it does on hosted.
+                return HubSearchResponse(datasets=[HubDataset(**d) for d in hf.search_datasets(None, search, limit)])
+            return HubSearchResponse(datasets=[HubDataset(id=row["ref"]) for row in payload["rows"][:limit]])
         token = hf.current_token(vault, user.username)
         return HubSearchResponse(datasets=[HubDataset(**d) for d in hf.search_datasets(token, search, limit)])
 
@@ -622,6 +794,10 @@ def create_connectors_router(*, job_store) -> APIRouter:
         Returns:
             The splits with row and byte counts when known.
         """
+        if settings.local_mode:
+            payload = hosted_dataset_tool(job_store.engine, user.username, hf.PROVIDER, BROWSE_TOOL, {"path": repo_id})
+            parts = [row["ref"].rsplit("/", 2) for row in payload["rows"]]
+            return HubSplitsResponse(splits=[HubSplit(config=part[1], split=part[2]) for part in parts])
         token = hf.current_token(vault, user.username)
         return HubSplitsResponse(splits=[HubSplit(**s) for s in hf.list_splits(token, repo_id)])
 
@@ -647,6 +823,10 @@ def create_connectors_router(*, job_store) -> APIRouter:
         Returns:
             Columns, the first rows and the split's total row count.
         """
+        if settings.local_mode:
+            ref = f"{repo_id}/{config}/{split}"
+            payload = hosted_dataset_tool(job_store.engine, user.username, hf.PROVIDER, PREVIEW_TOOL, {"ref": ref})
+            return _preview_response(payload)
         token = hf.current_token(vault, user.username)
         return HubPreviewResponse(**hf.preview_rows(token, repo_id, config, split))
 
@@ -672,8 +852,12 @@ def create_connectors_router(*, job_store) -> APIRouter:
             DomainError: 413 when the split exceeds the file cap; 409 over the
                 storage quota or when the split cannot be served.
         """
-        token = hf.current_token(vault, user.username)
-        rows, column_schema = hf.import_split(token, body.repo_id, body.config, body.split)
+        if settings.local_mode:
+            ref = f"{body.repo_id}/{body.config}/{body.split}"
+            rows, column_schema, _ = hosted_dataset_rows(job_store.engine, user.username, hf.PROVIDER, ref)
+        else:
+            token = hf.current_token(vault, user.username)
+            rows, column_schema = hf.import_split(token, body.repo_id, body.config, body.split)
         name = (body.name or "").strip() or f"{body.repo_id} · {body.split}"
         record, deduped = save_rows_gated(
             job_store,
@@ -1382,6 +1566,10 @@ def create_connectors_router(*, job_store) -> APIRouter:
             Folders first, then importable files.
         """
         module = registry.get_provider(provider)
+        if settings.local_mode:
+            arguments = {"path": location, "query": search}
+            payload = hosted_dataset_tool(job_store.engine, user.username, provider, BROWSE_TOOL, arguments)
+            return BrowseResponse(entries=[BrowseEntry(**row) for row in payload["rows"]])
         secret = _secret(user.username, provider)
         entries = browse_importable(module, secret, location, search)
         location_url = module.web_url(secret, location) if hasattr(module, "web_url") else None
@@ -1450,6 +1638,9 @@ def create_connectors_router(*, job_store) -> APIRouter:
             Columns and the first rows; the total is unknown for files.
         """
         module = registry.get_provider(provider)
+        if settings.local_mode:
+            payload = hosted_dataset_tool(job_store.engine, user.username, provider, PREVIEW_TOOL, {"ref": ref})
+            return _preview_response(payload)
         return HubPreviewResponse(**module.preview(_secret(user.username, provider), ref))
 
     @router.post(
@@ -1477,7 +1668,11 @@ def create_connectors_router(*, job_store) -> APIRouter:
                 quota or when the file cannot be decoded.
         """
         module = registry.get_provider(provider)
-        rows, column_schema, default_name = module.import_ref(_secret(user.username, provider), body.ref)
+        if settings.local_mode:
+            rows, column_schema, name = hosted_dataset_rows(job_store.engine, user.username, provider, body.ref)
+            default_name = name or body.ref
+        else:
+            rows, column_schema, default_name = module.import_ref(_secret(user.username, provider), body.ref)
         record, deduped = save_rows_gated(
             job_store,
             library,
