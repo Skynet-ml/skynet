@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -33,6 +35,8 @@ class _FakeBroker:
 
     made: list[_FakeBroker] = []
     listings = 0
+    # Runs in the listing thread before each answer, so a test can make a server slow.
+    on_listing: Callable[[str], Any] = staticmethod(lambda url: None)
     call: Callable[[dict[str, Any]], dict[str, Any]] = staticmethod(
         lambda params: {"content": [{"type": "text", "text": f"ran {params['name']}"}]}
     )
@@ -61,6 +65,7 @@ class _FakeBroker:
             The JSON-RPC answer.
         """
         if body["method"] == "tools/list":
+            type(self).on_listing(self.url)
             _FakeBroker.listings += 1
             result: dict[str, Any] = {"tools": _LISTING}
         else:
@@ -84,14 +89,14 @@ def _calls(brokers: list[_FakeBroker]) -> list[dict[str, Any]]:
 
 
 @pytest.fixture(autouse=True)
-def _fresh_cache(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start each test with no cached connector listing.
+def _fresh_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start each test with no counted listing and fast servers.
 
     Args:
         monkeypatch: Pytest monkeypatch.
     """
-    monkeypatch.setattr(module, "_CACHE", {})
     monkeypatch.setattr(_FakeBroker, "listings", 0)
+    monkeypatch.setattr(_FakeBroker, "on_listing", _FakeBroker.on_listing)
 
 
 def _view(
@@ -489,57 +494,166 @@ def test_the_mac_refuses_a_non_auto_tool_at_once_without_asking(monkeypatch: pyt
     assert asyncio.run(toolset.tools[0].func()) == "ran list_issues"
 
 
-def test_the_listing_is_cached_for_the_account_and_has_a_short_deadline(
+def test_each_turn_lists_again_with_a_short_deadline(
     hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A second turn soon after reuses the listing; a listing waits at most a few seconds."""
+    """No turn reuses an old listing, so a connection turned off is gone at the next turn."""
     _toolset([_view("linear")], monkeypatch)
-    _toolset([_view("linear")], monkeypatch)
+    later = _toolset([_view("linear", enabled=False)], monkeypatch)
 
     assert _FakeBroker.listings == 1
+    assert later.tools == []
     assert hosted[0].deadline_seconds is not None
     assert hosted[0].deadline_seconds <= 10
 
-    monkeypatch.setattr(module, "_CACHE_SECONDS", 0)
-    _toolset([_view("linear")], monkeypatch)
-    assert _FakeBroker.listings == 2
+
+def test_the_approval_gate_reads_no_database(hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gate runs on the event loop, so it uses the turn's listing and never reads the database."""
+    toolset = _toolset([_view("linear", approvals={"list_issues": "auto", "create_issue": "prompt"})], monkeypatch)
+
+    def no_read(username: str) -> Any:
+        """Fail on any connection read.
+
+        Args:
+            username: Ignored.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("the gate must not read the database")
+
+    monkeypatch.setattr(module, "list_connections", no_read)
+    assert not toolset.needs_approval("linear__list_issues", "yolo")
+    assert toolset.needs_approval("linear__create_issue", "yolo")
 
 
-def test_hosted_reads_the_approval_mode_again_before_each_call(
+@pytest.mark.parametrize("now", [[], [_view("linear", enabled=False)]], ids=["deleted", "disabled"])
+async def test_a_connection_gone_after_the_listing_refuses_at_once_without_a_card(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch, now: list[Any]
+) -> None:
+    """A call to a connection the user removed or turned off fails before dispatch, with no approval card."""
+    monkeypatch.setattr(
+        module, "list_connections", lambda username: [_view("linear", approvals={"list_issues": "auto"})]
+    )
+    toolset = await module.account_connector_tools(None, "bob")
+    monkeypatch.setattr(module, "list_connections", lambda username: now)
+    events: list[dict] = []
+    tool: Any = _wrap_tool_with_approval(
+        toolset.tools[0],
+        trust_mode="ask",
+        registry=ApprovalRegistry(),
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        needs_approval=toolset.needs_approval,
+    )
+
+    with pytest.raises(RuntimeError, match="off or removed"):
+        await asyncio.wait_for(tool.func._async_body(), 2)
+
+    assert not any(event["event"] == "pending_approval" for event in events)
+    assert _calls(hosted) == []
+
+
+def test_a_tool_changed_from_auto_asks_before_it_runs(
     hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A mode the user changes after the listing applies to the next call, as the proxy does."""
     toolset = _toolset([_view("linear", approvals={"create_issue": "auto"})], monkeypatch)
     assert not toolset.needs_approval("linear__create_issue", "yolo")
-
     monkeypatch.setattr(
         module, "list_connections", lambda username: [_view("linear", approvals={"create_issue": "prompt"})]
     )
+
+    with pytest.raises(RuntimeError, match="approval_required"):
+        asyncio.run(toolset.tools[1].func(title="Bug"))
+
+    assert _calls(hosted) == []
     assert toolset.needs_approval("linear__create_issue", "yolo")
+
+
+async def test_one_account_cannot_take_every_connector_thread(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An account with many slow servers runs a few at a time, and another account still gets its tools."""
+    release = threading.Event()
+    lock = threading.Lock()
+    load = {"now": 0, "peak": 0}
+
+    def slow(url: str) -> None:
+        """Hold a slow server's listing until the test releases it.
+
+        Args:
+            url: The server URL.
+        """
+        if "slow" not in url:
+            return
+        with lock:
+            load["now"] += 1
+            load["peak"] = max(load["peak"], load["now"])
+        release.wait(5)
+        with lock:
+            load["now"] -= 1
+
+    monkeypatch.setattr(_FakeBroker, "on_listing", staticmethod(slow))
+    monkeypatch.setattr(
+        module,
+        "list_connections",
+        lambda username: [_view(f"slow{index}") for index in range(8)] if username == "alice" else [_view("linear")],
+    )
+    alice = asyncio.create_task(module.account_connector_tools(None, "alice"))
+    await asyncio.sleep(0.2)
+    try:
+        bob = await asyncio.wait_for(module.account_connector_tools(None, "bob"), 2)
+    finally:
+        release.set()
+        await alice
+
+    assert [tool.name for tool in bob.tools] == ["linear__list_issues", "linear__create_issue"]
+    assert load["peak"] <= 4
+
+
+async def test_a_slow_connector_is_skipped_at_the_listing_deadline(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The listing has one deadline, queue time included; a server that misses it is skipped."""
+    release = threading.Event()
+    monkeypatch.setattr(_FakeBroker, "on_listing", staticmethod(lambda url: "slow" in url and release.wait(5)))
+    monkeypatch.setattr(module, "_LIST_TOTAL_SECONDS", 0.3)
+    monkeypatch.setattr(module, "list_connections", lambda username: [_view("linear"), _view("slow")])
+    started = time.monotonic()
+    try:
+        toolset = await module.account_connector_tools(None, "bob")
+    finally:
+        release.set()
+
+    assert time.monotonic() - started < 2
+    assert [tool.name for tool in toolset.tools] == ["linear__list_issues", "linear__create_issue"]
+
+
+def test_the_connection_list_is_read_off_the_connector_pool(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The account's connection read does not wait behind slow servers on the connector pool."""
+    threads: list[str] = []
+
+    def views(username: str) -> list[Any]:
+        """Record the reading thread.
+
+        Args:
+            username: Ignored.
+
+        Returns:
+            One connection.
+        """
+        threads.append(threading.current_thread().name)
+        return [_view("linear")]
+
+    monkeypatch.setattr(module, "list_connections", views)
+    asyncio.run(module.account_connector_tools(None, "bob"))
+
+    assert not threads[0].startswith("chat-connectors")
 
 
 def test_the_desktop_token_comes_from_the_run_path() -> None:
     """The chat and the run share one desktop token reader."""
     assert module._desktop_token is model_gateway._desktop_token
-
-
-async def test_a_cached_listing_gives_each_turn_its_own_tools(
-    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The approval wrapper replaces ``tool.func``, so a cached tool must not carry the last turn's wrapper."""
-    monkeypatch.setattr(module, "list_connections", lambda username: [_view("linear")])
-    first = await module.account_connector_tools(None, "bob")
-    original = first.tools[0].func
-    _wrap_tool_with_approval(
-        first.tools[0],
-        trust_mode="ask",
-        registry=ApprovalRegistry(),
-        emit=lambda event: None,
-        outer_loop=asyncio.get_running_loop(),
-        needs_approval=first.needs_approval,
-    )
-
-    second = await module.account_connector_tools(None, "bob")
-
-    assert _FakeBroker.listings == 1
-    assert second.tools[0].func is original
