@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from core.connectors.github_publish import BEST_BRANCH, RepoPublishError
-from core.connectors.github_repo import RepoSnapshot
+from core.connectors.github_repo import RepoFetchError, RepoSnapshot
 from core.local import git_access
 from core.models.blackbox import BlackboxRepoSource
 from core.worker import repo_staging
@@ -353,7 +353,9 @@ def test_a_failed_mac_candidate_push_names_the_method_and_the_advice(
         Raises:
             RepoPublishError: Always.
         """
-        raise RepoPublishError("git push failed: denied")
+        raise RepoPublishError("Could not push the candidate branches: git push failed: denied") from RepoFetchError(
+            "git push failed: denied"
+        )
 
     monkeypatch.setattr(repo_staging, "push_candidates", refused_push)
 

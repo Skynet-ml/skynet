@@ -54,7 +54,7 @@ from core.billing.runtime import UsagePendingError
 from core.billing.signals import BudgetReached
 from core.billing.vercel_usage import PACKAGE_REGISTRY_HOSTS, PROPOSER_REGISTRY_HOSTS
 from core.config import LOCAL_CONTAINER_IMAGE_PATTERN
-from core.connectors.github_publish import HardeningSummary, PublishedChange, RepoPublishError
+from core.connectors.github_publish import BranchConflictError, HardeningSummary, PublishedChange, RepoPublishError
 from core.connectors.github_repo import RepoContentError, RepoFetchError, RepoRateLimitError, RepoSnapshot
 from core.exceptions import InfrastructureInterruptionError, ServiceError
 from core.i18n_en import t_en
@@ -3863,11 +3863,25 @@ def test_a_mac_publish_pushes_with_the_macs_own_git(
     assert options["git_env"] == environment
 
 
-@pytest.mark.parametrize("failure", [RepoPublishError("push refused"), RepoFetchError("fetch refused")])
+def _git_push_failure(message: str) -> RepoPublishError:
+    """Build a push error that a failed git command caused, as ``push_version`` raises it.
+
+    Args:
+        message: The push error message.
+
+    Returns:
+        The error, with the git failure as its cause.
+    """
+    error = RepoPublishError(message)
+    error.__cause__ = RepoFetchError("git push failed: denied")
+    return error
+
+
+@pytest.mark.parametrize("failure", [_git_push_failure("push refused"), RepoFetchError("fetch refused")])
 def test_a_failed_mac_push_names_the_method_and_the_advice(
     failure: Exception, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A failed push with the Mac's own git names the method and how to fix the sign-in, as a failed clone does.
+    """A failed git push with the Mac's own git names the method and how to fix the sign-in, as a failed clone does.
 
     Args:
         failure: The push error.
@@ -3880,6 +3894,29 @@ def test_a_failed_mac_push_names_the_method_and_the_advice(
     assert str(failure) in outcome["error"]
     assert "the SSH key" in outcome["error"]
     assert git_access.NO_ACCESS_ADVICE in outcome["error"]
+    assert opened == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        BranchConflictError("The branch 'skynet/optimize-0123456789ab' already holds other content."),
+        RepoPublishError("The best version no longer applies to the commit the run started from."),
+    ],
+)
+def test_a_mac_push_refused_for_its_content_keeps_its_own_message(
+    failure: Exception, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A push that fails for its content, not in git, gives no sign-in advice (SKY-1259).
+
+    Args:
+        failure: The push error.
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    outcome, _, opened = _mac_publish("ssh", tmp_path, monkeypatch, failure)
+
+    assert outcome == {"error": str(failure)}
     assert opened == []
 
 

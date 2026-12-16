@@ -391,12 +391,19 @@ def _mac_push(
         What ``push`` returns.
 
     Raises:
-        RepoFetchError: When the push fails, with the method and the sign-in advice.
+        RepoFetchError: When a git command of the push fails, with the method and the sign-in advice.
+        RepoPublishError: When the push fails for another reason, unchanged.
     """
     remote, git_env = git_access.host_remote_and_env(mac_git, repository)
     try:
         return push(*args, remote=remote, git_env=git_env, **kwargs)
-    except (RepoFetchError, RepoPublishError) as error:
+    except RepoFetchError as error:
+        raise git_access.access_error(error, mac_git) from error
+    except RepoPublishError as error:
+        # The push wraps a failed git command as the cause; a branch conflict or a stale
+        # version is not a sign-in problem, so its message stays as it is.
+        if not isinstance(error.__cause__, RepoFetchError):
+            raise
         raise git_access.access_error(RepoFetchError(str(error)), mac_git) from error
 
 
