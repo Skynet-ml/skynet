@@ -605,7 +605,7 @@ def test_list_repositories_without_gh_offers_only_a_typed_repository(monkeypatch
     assert git_access.list_repositories("ssh", " acme/app ") == [
         {
             "full_name": "acme/app",
-            "private": False,
+            "private": None,
             "description": None,
             "language": None,
             "default_branch": "trunk",
