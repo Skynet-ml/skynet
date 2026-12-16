@@ -71,6 +71,7 @@ from ..connectors.saved_secrets import SavedSecretStore
 from ..connectors.transport import label as host_label
 from ..exceptions import InfrastructureInterruptionError, ServiceError
 from ..local import git_access
+from ..local.clones import local_clone
 from ..models.blackbox import (
     BLACKBOX_HARNESS_CUSTOM,
     BlackboxProposer,
@@ -4437,8 +4438,10 @@ def publish_improvement(
             mac_git = git_access.method_for(provider)
             if mac_git is not None:
                 _mac_push(mac_git, repo["repository"], push, None, **_drafts_kwargs(staged))
-                # Plain git cannot open a pull request; only the gh login can.
-                change = git_access.open_pull_request(repo["repository"], **change_fields) if mac_git == "gh" else None
+                # Plain git cannot open a pull request; only the gh login can. With a local clone the
+                # branch went into the clone, not GitHub, and the user decides if and how to push it (SKY-875).
+                opens_pr = mac_git == "gh" and local_clone(repo["repository"]) is None
+                change = git_access.open_pull_request(repo["repository"], **change_fields) if opens_pr else None
             else:
                 token = (
                     github_token(engine, username) if github_host else repo_hosts.host_token(engine, username, provider)

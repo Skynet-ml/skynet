@@ -1,0 +1,171 @@
+"""Tests for runs from the Mac app's local clone (SKY-875): pick, read, pack and publish from the disk."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import tarfile
+from pathlib import Path
+
+import pytest
+
+from ...config import settings
+from ...connectors.github_publish import push_candidates
+from ...connectors.github_repo import RepoFetchError, clone_snapshot
+from .. import clones, git_access
+
+
+@pytest.fixture(autouse=True)
+def _no_user_git_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the developer's own git config out of the git commands.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
+def _git(cwd: Path, *argv: str) -> str:
+    """Run git in a folder and return its output.
+
+    Args:
+        cwd: The folder.
+        *argv: The git arguments.
+
+    Returns:
+        The standard output, stripped.
+    """
+    environment = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com"}
+    environment |= {"GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+    return subprocess.run(
+        ["git", *argv], cwd=cwd, env=environment, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+@pytest.fixture
+def mac(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path | str]:
+    """Make a stand-in GitHub repository and the Mac app's clone of it with one commit that is not pushed.
+
+    The clone also holds an edit that is not committed, which no run may see.
+
+    Args:
+        tmp_path: Temp folder; it is also the local state folder.
+        monkeypatch: Pytest monkeypatch.
+
+    Returns:
+        The ``origin`` and ``clone`` folders and the ``local`` (not pushed) commit.
+    """
+    work = tmp_path / "work"
+    work.mkdir()
+    _git(work, "init", "--quiet", "--initial-branch=main")
+    (work / "app.py").write_text("print('github')\n")
+    _git(work, "add", ".")
+    _git(work, "commit", "--quiet", "-m", "github")
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "clone", "--quiet", "--bare", str(work), str(origin))
+    clone = clones.clone_folder(str(tmp_path), "Acme/App")
+    clone.parent.mkdir(parents=True)
+    _git(tmp_path, "clone", "--quiet", str(origin), str(clone))
+    _git(clone, "checkout", "--quiet", "-b", "local-work")
+    (clone / "app.py").write_text("print('local')\n")
+    _git(clone, "commit", "--quiet", "-am", "not pushed")
+    local = _git(clone, "rev-parse", "HEAD")
+    (clone / "app.py").write_text("print('not committed')\n")
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(git_access, "_COPIES", {})
+    copies = tmp_path / "copies"
+    copies.mkdir()
+    monkeypatch.setattr(git_access, "_COPIES_ROOT", [copies])
+    return {"origin": origin, "clone": clone, "local": local}
+
+
+def test_git_reads_the_clone_once_it_exists(mac: dict[str, Path | str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every method reads the clone; without a clone, or outside local mode, the remote stays github.com."""
+    for method in git_access.METHODS:
+        monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
+        assert git_access.remote_and_env(method, "acme/app")[0] == str(mac["clone"])
+        assert git_access.host_remote_and_env(method, "acme/app")[0] == str(mac["clone"])
+    assert git_access.remote_and_env("credential_helper", "acme/other")[0] == "https://github.com/acme/other.git"
+    monkeypatch.setattr(settings, "local_mode", False)
+    assert git_access.remote_and_env("credential_helper", "acme/app")[0] == "https://github.com/acme/app.git"
+
+
+def test_the_picker_lists_and_pins_the_clones_branches(mac: dict[str, Path | str]) -> None:
+    """The branch list and the pin come from the clone, so a branch that is not pushed counts."""
+    listed = git_access.list_branches("credential_helper", "acme/app")
+
+    assert listed == {"default_branch": "local-work", "branches": ["local-work", "main"]}
+    assert git_access.resolve_commit("credential_helper", "acme/app", "local-work") == mac["local"]
+    assert git_access.pin("credential_helper", "acme/app", None) == mac["local"]
+
+
+def test_reads_see_the_commit_and_not_the_edit_that_is_not_committed(mac: dict[str, Path | str]) -> None:
+    """The run's file view reads the picked commit from the clone; a working-tree edit stays out."""
+    commit = str(mac["local"])
+
+    read = git_access.file_at("credential_helper", "acme/app", commit, "app.py", 1000)
+
+    assert read["content"] == b"print('local')\n"
+    assert git_access.tree_entries("credential_helper", "acme/app", commit)["entries"] == [
+        {"path": "app.py", "type": "file"}
+    ]
+
+
+def test_the_run_checkout_packs_the_picked_commit_from_the_clone(mac: dict[str, Path | str], tmp_path: Path) -> None:
+    """``clone_snapshot`` with the Mac's settings packs the commit that is not pushed, with no ``.git``."""
+    remote, environment = git_access.remote_and_env("credential_helper", "acme/app")
+    workdir = tmp_path / "stage"
+    workdir.mkdir()
+
+    snapshot = clone_snapshot(
+        str(mac["local"]),
+        workdir,
+        remote,
+        environment,
+        lfs_url=git_access.lfs_url("credential_helper", "acme/app"),
+        allow_local_submodules=False,
+        github_submodules_only=True,
+    )
+
+    with tarfile.open(snapshot.archive) as archive:
+        names = archive.getnames()
+        member = next(name for name in names if name.endswith("app.py"))
+        extracted = archive.extractfile(member)
+        assert extracted is not None
+        assert extracted.read() == b"print('local')\n"
+    assert snapshot.commit == mac["local"]
+    assert not any(part == ".git" for name in names for part in Path(name).parts)
+
+
+def test_a_commit_the_clone_does_not_have_fails_with_the_advice(mac: dict[str, Path | str], tmp_path: Path) -> None:
+    """A pin that is in neither the clone nor its history fails; nothing reaches github.com."""
+    remote, environment = git_access.remote_and_env("credential_helper", "acme/app")
+    workdir = tmp_path / "stage"
+    workdir.mkdir()
+
+    with pytest.raises(RepoFetchError):
+        clone_snapshot("d" * 40, workdir, remote, environment, lfs_url=None)
+
+
+def test_result_branches_go_into_the_clone_and_github_does_not_change(mac: dict[str, Path | str]) -> None:
+    """The run's branches appear in the clone; the user's branch, edit and the remote stay as they were."""
+    before = _git(Path(mac["origin"]), "for-each-ref")
+    remote, environment = git_access.host_remote_and_env("credential_helper", "acme/app")
+    patch = "diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+v1\n"
+
+    pushed = push_candidates(
+        "acme/app", str(mac["local"]), [("v1", patch)], "v1", None, remote=remote, git_env=environment
+    )
+
+    clone = Path(mac["clone"])
+    assert set(pushed) == {"skynet/candidate-v1", "skynet/best"}
+    assert _git(clone, "rev-parse", "skynet/best") == pushed["skynet/best"]
+    assert _git(clone, "rev-parse", "skynet/best~1") == mac["local"]
+    assert _git(clone, "branch", "--show-current") == "local-work"
+    assert (clone / "app.py").read_text() == "print('not committed')\n"
+    assert _git(Path(mac["origin"]), "for-each-ref") == before
+    config = (clone / ".git" / "config").read_text()
+    assert "pushurl" not in config
+    assert "hooksPath" not in config

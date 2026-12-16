@@ -51,6 +51,7 @@ from ..config import settings
 from ..connectors.github import BRANCH_LIMIT, PROVIDER, REPO_LIMIT, REPO_NAME, _matches, _repo_summary
 from ..connectors.github_publish import HardeningSummary, PublishedChange, hardening_line
 from ..connectors.github_repo import RepoFetchError
+from .clones import local_clone
 
 GitMethod = Literal["gh", "credential_helper", "ssh"]
 METHODS: tuple[GitMethod, ...] = get_args(GitMethod)
@@ -75,8 +76,9 @@ _SYMLINK_MODE = b"120000"
 # Guards only the table below. Each copy has its own lock, held during its fetch,
 # so a slow fetch of one repository never blocks reads of another (SKY-1262).
 _COPIES_LOCK = threading.Lock()
-# (method, repository) -> the bare copy, the commits already fetched into it, and the copy's lock.
-_COPIES: dict[tuple[GitMethod, str], tuple[Path, set[str], threading.Lock]] = {}
+# (method, repository, remote) -> the bare copy, the commits already fetched into it, and the copy's lock.
+# The remote is in the key, so a local clone made after the first read gets its own copy (SKY-875).
+_COPIES: dict[tuple[GitMethod, str, str], tuple[Path, set[str], threading.Lock]] = {}
 _STREAM_CHUNK_BYTES = 64 * 1024
 
 
@@ -307,8 +309,9 @@ def remote_and_env(method: GitMethod, repository: str) -> tuple[str, dict[str, s
         repository: ``owner/name`` on github.com.
 
     Returns:
-        ``(remote, environment)``. The environment adds no token, and git may
-        use only the method's own transport.
+        ``(remote, environment)``. The remote is the Mac app's local clone
+        when one exists, else github.com. The environment adds no token, and
+        git may use only the method's own transport.
 
     Raises:
         RepoFetchError: When the method is ``gh`` and the GitHub CLI is not installed, or
@@ -342,6 +345,10 @@ def remote_and_env(method: GitMethod, repository: str) -> tuple[str, dict[str, s
     for index, (key, value) in enumerate(config):
         environment[f"GIT_CONFIG_KEY_{index}"] = key
         environment[f"GIT_CONFIG_VALUE_{index}"] = value
+    # Once the Mac app cloned the repository (SKY-873), the disk is the truth: branch lists, pins,
+    # reads, run checkouts and result branches all use the clone, also its commits that are not pushed (SKY-875).
+    if (clone := local_clone(repository)) is not None:
+        return str(clone), environment
     remote = f"{GITHUB_SSH}:{repository}.git" if method == "ssh" else f"{GITHUB_HTTPS}/{repository}.git"
     _check_transport(method, remote, environment)
     return remote, environment
@@ -692,10 +699,10 @@ def _copy(method: GitMethod, repository: str, commit: str) -> tuple[Path, dict[s
     """
     remote, environment = remote_and_env(method, repository)
     with _COPIES_LOCK:
-        found = _COPIES.get((method, repository))
+        found = _COPIES.get((method, repository, remote))
         if found is None:
             folder = Path(tempfile.mkdtemp(prefix="copy-", dir=_copies_root()))
-            found = _COPIES[(method, repository)] = (folder, set(), threading.Lock())
+            found = _COPIES[(method, repository, remote)] = (folder, set(), threading.Lock())
     folder, fetched, lock = found
     with lock:
         # The copy is ready only after both steps; a failure in either sets it up again next time.

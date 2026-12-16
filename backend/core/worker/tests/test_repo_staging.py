@@ -3994,6 +3994,31 @@ def test_a_mac_publish_pushes_with_the_macs_own_git(
     assert options["git_env"] == environment
 
 
+def test_a_mac_publish_with_a_local_clone_writes_the_branch_there_and_opens_no_pull_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the Mac app's clone of the repository, the branch goes into the clone and gh opens no pull request (SKY-875).
+
+    Args:
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
+    clone = tmp_path / "clones" / "acme" / "app"
+    (clone / ".git").mkdir(parents=True)
+
+    outcome, pushes, opened = _mac_publish("gh", tmp_path, monkeypatch)
+
+    [(_, options)] = pushes
+    assert options["remote"] == str(clone)
+    last = int(options["git_env"]["GIT_CONFIG_COUNT"]) - 1
+    assert options["git_env"][f"GIT_CONFIG_KEY_{last}"] == "remote.origin.pushurl"
+    assert options["git_env"][f"GIT_CONFIG_VALUE_{last}"] == str(clone)
+    assert opened == []
+    assert outcome is not None
+    assert outcome["branch"] == "skynet/optimize-0123456789ab"
+
+
 def _git_push_failure(message: str) -> RepoPublishError:
     """Build a push error that a failed git command caused, as ``push_version`` raises it.
 

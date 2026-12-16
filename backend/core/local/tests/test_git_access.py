@@ -982,7 +982,7 @@ def test_tree_entries_lists_files_and_folders_without_file_content(mac_repo: tup
         ],
         "truncated": False,
     }
-    folder = git_access._COPIES[("ssh", "acme/app")][0]
+    folder = next(iter(git_access._COPIES.values()))[0]
     missing = subprocess.run(
         ["git", "-C", str(folder), "rev-list", "--objects", "--missing=print", commit],
         check=True,
