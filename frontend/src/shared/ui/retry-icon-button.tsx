@@ -3,7 +3,8 @@
 import * as React from "react";
 
 import { cn } from "@/shared/lib/utils";
-import { ArrowCounterClockwise, CircleNotch, type Icon } from "@/shared/ui/icons";
+import { ArrowCounterClockwise, type Icon } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
@@ -38,10 +39,7 @@ export function RetryIconButton({
         aria-busy={loading || undefined}
       >
         {loading ? (
-          <CircleNotch
-            className="size-3.5 animate-spin motion-reduce:animate-none"
-            aria-hidden="true"
-          />
+          <Spinner className="size-3.5" />
         ) : (
           <RetryIcon className="size-3.5" aria-hidden="true" />
         )}

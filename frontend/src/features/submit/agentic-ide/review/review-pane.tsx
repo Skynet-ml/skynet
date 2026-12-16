@@ -34,6 +34,7 @@ import {
   TextAlignLeft,
   X,
 } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import {
   DropdownMenu,
   DropdownMenuItem,
@@ -65,7 +66,6 @@ import {
   FileCounts,
   FileGlyph,
   FileTree,
-  Spinner,
   statusName,
   totals,
   type DiffOptions,
@@ -406,7 +406,7 @@ function FileNotice({ file }: { file: RepoFile }) {
   if (file.loading)
     return (
       <p className="flex items-center gap-2 p-6 text-[13px] text-muted-foreground" role="status">
-        <Spinner />
+        <Spinner className="size-3.5" />
         {msg("submit.agentic_ide.loading_file")}
       </p>
     );

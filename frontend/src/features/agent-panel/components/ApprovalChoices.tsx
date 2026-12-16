@@ -4,11 +4,11 @@ import * as React from "react";
 
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import { CircleNotch } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 
 import type { ApprovalChoice } from "../lib/types";
+import { Spinner } from "@/shared/ui/spinner";
 
 /** The backend keeps at most this many characters of a decline note. */
 export const DECLINE_NOTE_MAX_CHARS = 500;
@@ -125,7 +125,7 @@ export function ApprovalChoices({ allowLabel, chatRule, onResolve }: ApprovalCho
           />
           <Button type="submit" size="sm" disabled={busy}>
             {busy ? (
-              <CircleNotch className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              <Spinner />
             ) : (
               msg("agent.approval.send_note")
             )}

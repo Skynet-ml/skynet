@@ -6,13 +6,13 @@ import {
   ArrowUp,
   CaretRight,
   Check,
-  CircleNotch,
   Microphone,
   Plus,
   Square,
   X,
   BookOpenText,
 } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { msg } from "@/shared/lib/messages";
 
 import { useLocale } from "@/shared/providers";
@@ -1114,10 +1114,7 @@ export function Composer({
                       <span className="relative size-2 rounded-full bg-[var(--danger)]" />
                     </span>
                   ) : (
-                    <CircleNotch
-                      aria-hidden
-                      className="size-3.5 shrink-0 animate-spin text-muted-foreground"
-                    />
+                    <Spinner className="size-3.5 shrink-0 text-muted-foreground" />
                   )}
                   <DictationWave
                     stream={dictation.stream}

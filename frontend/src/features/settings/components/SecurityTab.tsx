@@ -4,7 +4,6 @@ import * as React from "react";
 import { toast } from "react-toastify";
 import {
   Check,
-  CircleNotch,
   DeviceMobile,
   Fingerprint,
   PencilSimple,
@@ -14,6 +13,7 @@ import {
   Trash,
   X,
 } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { QRCodeSVG } from "qrcode.react";
 import { browserSupportsWebAuthn, startRegistration } from "@simplewebauthn/browser";
 import {
@@ -206,7 +206,7 @@ export function SecurityTab() {
   if (!status) {
     return (
       <div className="flex items-center justify-center py-10 text-muted-foreground">
-        <CircleNotch className="size-4 animate-spin" aria-hidden="true" />
+        <Spinner className="size-4" />
       </div>
     );
   }
@@ -305,10 +305,7 @@ export function SecurityTab() {
                       className="text-muted-foreground hover:text-foreground"
                     >
                       {renaming === passkey.credential_id ? (
-                        <CircleNotch
-                          className="animate-spin motion-reduce:animate-none"
-                          aria-hidden="true"
-                        />
+                        <Spinner />
                       ) : (
                         <Check className="size-4" />
                       )}
@@ -363,14 +360,7 @@ export function SecurityTab() {
                   onClick={() => void removePasskey(passkey.credential_id)}
                   className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                 >
-                  {deleting === passkey.credential_id ? (
-                    <CircleNotch
-                      className="animate-spin motion-reduce:animate-none"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <Trash className="size-4" />
-                  )}
+                  {deleting === passkey.credential_id ? <Spinner /> : <Trash className="size-4" />}
                 </Button>
               </div>
             </li>
@@ -463,12 +453,7 @@ export function SecurityTab() {
                     disabled={busy || !totpCode.trim()}
                     className="w-full gap-2"
                   >
-                    {busy && (
-                      <CircleNotch
-                        className="animate-spin motion-reduce:animate-none"
-                        aria-hidden="true"
-                      />
-                    )}
+                    {busy && <Spinner />}
                     {msg("settings.security.totp_dialog.verify")}
                   </Button>
                 </form>
@@ -504,12 +489,7 @@ export function SecurityTab() {
               disabled={busy || !disableCode.trim()}
               className="w-full gap-2"
             >
-              {busy && (
-                <CircleNotch
-                  className="animate-spin motion-reduce:animate-none"
-                  aria-hidden="true"
-                />
-              )}
+              {busy && <Spinner />}
               {msg("settings.security.disable")}
             </Button>
           </form>
@@ -544,12 +524,7 @@ export function SecurityTab() {
               />
             </div>
             <Button type="submit" disabled={busy} className="w-full gap-2">
-              {busy && (
-                <CircleNotch
-                  className="animate-spin motion-reduce:animate-none"
-                  aria-hidden="true"
-                />
-              )}
+              {busy && <Spinner />}
               {msg("settings.security.passkeys.create")}
             </Button>
           </form>

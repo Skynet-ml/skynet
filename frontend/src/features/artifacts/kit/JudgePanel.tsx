@@ -11,7 +11,6 @@
 import * as React from "react";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { CircleNotch } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Textarea } from "@/shared/ui/primitives/textarea";
 
@@ -20,6 +19,7 @@ import { modelErrorText, suggestionPrompt } from "./AiHelpPanel";
 import type { KitState } from "./ComponentView";
 import { coerce, readSuggestion, type JudgeNode, type LabelControl } from "./schema";
 import type { DatasetRow } from "./use-dataset-rows";
+import { Spinner } from "@/shared/ui/spinner";
 
 const MAX_TOKENS = 256;
 
@@ -145,7 +145,7 @@ export function JudgePanel({ node, kit }: { node: JudgeNode; kit: KitState }) {
           className="aria-disabled:opacity-50"
           onClick={() => !blocked && void run()}
         >
-          {running && <CircleNotch className="animate-spin" aria-hidden />}
+          {running && <Spinner />}
           {formatMsg("artifacts.kit.judge.test", { n: Math.min(node.sample_size, labeled.length) })}
         </Button>
         {/* "Run on all rows" comes with background jobs (SKY-1053). */}

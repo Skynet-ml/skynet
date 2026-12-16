@@ -2,7 +2,8 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { toast } from "react-toastify";
-import { CircleNotch, Info } from "@/shared/ui/icons";
+import { Info } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { NumberInput } from "@/shared/ui/number-input";
 import type { OptimizationStatusResponse } from "@/shared/types/api";
@@ -221,9 +222,7 @@ export function RunLifecycleNotice({
             />
           </div>
           <Button type="submit" variant="secondary" size="sm" disabled={raising || settling}>
-            {raising && (
-              <CircleNotch className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-            )}
+            {raising && <Spinner />}
             {msg("optimization.budget_raise.action")}
           </Button>
           <p className="basis-full text-xs text-muted-foreground" dir="auto">

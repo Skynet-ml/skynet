@@ -6,7 +6,6 @@ import { signIn, useSession } from "next-auth/react";
 import { ApiError, authorizeDesktopLink, setApiAuthToken } from "@/shared/lib/api";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { AppMark } from "@/shared/ui/app-mark";
-import { CircleNotch } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import {
   appSignInParams,
@@ -16,6 +15,7 @@ import {
   errorMessageKey,
   parseLinkRequest,
 } from "../lib/consent";
+import { Spinner } from "@/shared/ui/spinner";
 
 type LinkError = { key: string; params?: Record<string, string | number> };
 
@@ -89,7 +89,7 @@ export function DesktopLinkConsent({ query }: { query: string }) {
           </>
         ) : (
           <p role="status" className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
-            <CircleNotch className="size-4 animate-spin" aria-hidden />
+            <Spinner className="size-4" />
             {msg("desktop_link.returning")}
           </p>
         )}

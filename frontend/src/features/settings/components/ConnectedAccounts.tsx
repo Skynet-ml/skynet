@@ -3,7 +3,8 @@
 import * as React from "react";
 import { getProviders, signIn } from "next-auth/react";
 import { toast } from "react-toastify";
-import { CircleNotch, GithubLogo, LinkSimple, Trash } from "@/shared/ui/icons";
+import { GithubLogo, LinkSimple, Trash } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { GoogleMark } from "@/shared/ui/google-mark";
@@ -143,14 +144,7 @@ export function ConnectedAccounts({
                   onClick={() => void unlink(provider)}
                   className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                 >
-                  {pending === provider ? (
-                    <CircleNotch
-                      className="animate-spin motion-reduce:animate-none"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <Trash className="size-4" />
-                  )}
+                  {pending === provider ? <Spinner /> : <Trash className="size-4" />}
                 </Button>
               ) : (
                 <Button
@@ -160,12 +154,7 @@ export function ConnectedAccounts({
                   onClick={() => void link(provider)}
                   className="shrink-0"
                 >
-                  {pending === provider && (
-                    <CircleNotch
-                      className="animate-spin motion-reduce:animate-none"
-                      aria-hidden="true"
-                    />
-                  )}
+                  {pending === provider && <Spinner />}
                   {msg("settings.security.connected.link")}
                 </Button>
               )}

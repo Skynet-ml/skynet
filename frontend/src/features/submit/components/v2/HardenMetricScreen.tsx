@@ -18,7 +18,8 @@ import type {
   HardeningView,
 } from "@/shared/types/hardening";
 import { hardeningSurvived } from "@/shared/types/hardening";
-import { ArrowLeft, Check, CircleNotch, ShieldCheck, XCircle } from "@/shared/ui/icons";
+import { ArrowLeft, Check, ShieldCheck, XCircle } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { NumberInput } from "@/shared/ui/number-input";
 import { Button } from "@/shared/ui/primitives/button";
 import {
@@ -62,13 +63,14 @@ const STOPPABLE: ReadonlySet<HardeningStatus> = new Set(["waiting_review", "wait
 const NOTE_MAX = 4000;
 
 function CheckLine({ name, result, t }: { name: string; result: HardeningCheckResult; t: T }) {
-  const Icon = result === "pass" ? Check : result === "fail" ? XCircle : CircleNotch;
+  const Icon = result === "pass" ? Check : XCircle;
   return (
     <li className="flex items-center gap-2 text-sm">
-      <Icon
-        className={cn("size-4", result === "pending" && "animate-spin text-muted-foreground")}
-        aria-hidden
-      />
+      {result === "pending" ? (
+        <Spinner className="size-4 text-muted-foreground" />
+      ) : (
+        <Icon className="size-4" aria-hidden />
+      )}
       <span>{t(`submit.v2.harden.check.${name}`)}</span>
       <span className="ms-auto text-xs text-muted-foreground">
         {t(`submit.v2.harden.check.result.${result}`)}
@@ -494,7 +496,7 @@ export function HardenMetricScreen({
     return (
       <div className="mx-auto w-full max-w-5xl space-y-5 py-2">
         {h.loading ? (
-          <CircleNotch className="size-5 animate-spin text-muted-foreground" aria-hidden />
+          <Spinner className="size-5 text-muted-foreground" />
         ) : (
           <SettingsForm
             reflectionModel={reflectionModel}
@@ -573,7 +575,7 @@ export function HardenMetricScreen({
       <LiveBar job={job} h={h} t={t} usd={usd} />
       {(job.status === "preflight" || job.status === "running") && (
         <p className="flex items-center gap-2 text-sm text-muted-foreground">
-          <CircleNotch className="size-4 motion-safe:animate-spin" aria-hidden />
+          <Spinner className="size-4" />
           {t(
             job.status === "preflight"
               ? "submit.v2.harden.preflight"

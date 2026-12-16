@@ -2,7 +2,8 @@
 
 import * as React from "react";
 import { toast } from "react-toastify";
-import { CircleNotch, Desktop, Trash } from "@/shared/ui/icons";
+import { Desktop, Trash } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
@@ -57,11 +58,7 @@ export function LinkedMacsList({
             onClick={() => onRemove(link)}
             className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
           >
-            {removing === link.link_id ? (
-              <CircleNotch className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-            ) : (
-              <Trash className="size-4" />
-            )}
+            {removing === link.link_id ? <Spinner /> : <Trash className="size-4" />}
           </Button>
         </li>
       ))}

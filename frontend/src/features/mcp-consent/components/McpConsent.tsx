@@ -11,15 +11,8 @@ import {
   type McpConsentDescription,
 } from "@/shared/lib/api";
 import { msg, type MessageKey } from "@/shared/lib/messages";
-import {
-  ArrowSquareOut,
-  CircleNotch,
-  Globe,
-  Key,
-  Robot,
-  UserCircle,
-  type Icon,
-} from "@/shared/ui/icons";
+import { ArrowSquareOut, Globe, Key, Robot, UserCircle, type Icon } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
 import {
@@ -125,7 +118,7 @@ export function McpConsent({ query }: { query: string }) {
           role="status"
           className="flex items-center justify-center gap-2 text-sm text-muted-foreground"
         >
-          <CircleNotch className="size-4 animate-spin" aria-hidden />
+          <Spinner className="size-4" />
           {msg("mcp_consent.loading")}
         </p>
       </ConsentFrame>
@@ -181,7 +174,7 @@ export function McpConsent({ query }: { query: string }) {
           role="status"
           className="flex items-center justify-center gap-2 text-sm text-muted-foreground"
         >
-          <CircleNotch className="size-4 animate-spin" aria-hidden />
+          <Spinner className="size-4" />
           {msg("mcp_consent.returning")}
         </p>
       ) : (
@@ -200,7 +193,7 @@ export function McpConsent({ query }: { query: string }) {
             aria-busy={phase === "sending"}
             onClick={() => void decide("approve")}
           >
-            {phase === "sending" && <CircleNotch className="animate-spin" aria-hidden />}
+            {phase === "sending" && <Spinner />}
             {msg("mcp_consent.approve")}
           </Button>
         </div>

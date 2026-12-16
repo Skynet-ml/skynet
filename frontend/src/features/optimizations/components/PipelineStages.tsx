@@ -13,7 +13,8 @@
  */
 
 import { useEffect } from "react";
-import { Check, CircleNotch, Minus, X } from "@/shared/ui/icons";
+import { Check, Minus, X } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Skeleton } from "@/shared/ui/skeleton";
 import type { PipelineStage } from "../constants";
 import type { PlannedStage } from "../lib/pipeline-plan";
@@ -124,7 +125,7 @@ function StageNode({ state }: { state: StageState }) {
     >
       {state === "done" && <Check className="size-3.5" />}
       {state === "skipped" && <Minus className="size-3.5" />}
-      {state === "current" && <CircleNotch className="size-3.5 animate-spin" />}
+      {state === "current" && <Spinner className="size-3.5" />}
       {state === "stopped" && <X className="size-3.5" />}
       {state === "pending" && <span className="size-1.5 rounded-full bg-current" />}
     </span>

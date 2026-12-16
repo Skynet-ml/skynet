@@ -6,12 +6,12 @@ import {
   BracketsCurly,
   CaretDown,
   Check,
-  CircleNotch,
   Eraser,
   Lightbulb,
   ShieldCheck,
   Warning,
 } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { toast } from "react-toastify";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -416,10 +416,7 @@ export function ByokJsonImport() {
                     disabled={busy}
                   >
                     {busy ? (
-                      <CircleNotch
-                        className="animate-spin motion-reduce:animate-none"
-                        aria-hidden="true"
-                      />
+                      <Spinner />
                     ) : (
                       formatMsg("settings.keys.json_import_count", {
                         count: result.connections.length,
