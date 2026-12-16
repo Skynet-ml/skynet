@@ -779,8 +779,12 @@ def test_local_git_access_lists_repositories_and_branches_with_the_saved_method(
     assert local_client.get("/local/git-access/branches", params={"repo": "acme/app"}).status_code == 404
 
     monkeypatch.setattr(settings, "local_mode", True)
-    assert local_client.get("/local/git-access/repos").status_code == 409
-    assert local_client.get("/local/git-access/branches", params={"repo": "acme/app"}).status_code == 409
+    # With no saved method the lists are empty, so the routes need no error text.
+    assert local_client.get("/local/git-access/repos").json() == {"repositories": []}
+    assert local_client.get("/local/git-access/branches", params={"repo": "acme/app"}).json() == {
+        "default_branch": None,
+        "branches": [],
+    }
 
     git_access.save_method(str(tmp_path), "gh")
     repo = {

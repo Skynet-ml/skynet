@@ -466,5 +466,6 @@ def list_repositories(method: GitMethod, search: str) -> list[dict[str, Any]]:
         except RepoFetchError:
             # git words a missing and a refused repository the same, so the picker leaves both out, as the hosted one does.
             return repos
-        repos.insert(0, _repo_summary({"full_name": needle, "default_branch": default}))
+        # ls-remote cannot tell whether the repository is private, so the picker shows that as unknown.
+        repos.insert(0, {**_repo_summary({"full_name": needle, "default_branch": default}), "private": None})
     return repos

@@ -43,21 +43,6 @@ def require_local_mode() -> None:
         raise DomainError("local.not_available", status=404)
 
 
-def _picked_method() -> git_access.GitMethod:
-    """Read the git access method that the picker lists use.
-
-    Returns:
-        The saved method.
-
-    Raises:
-        HTTPException: 409 when no method is saved for this Mac.
-    """
-    method = git_access.saved_method(settings.local_state_dir)
-    if method is None:
-        raise HTTPException(status_code=409, detail="Pick how this Mac signs in to GitHub first.")
-    return method
-
-
 def create_local_runtime_router() -> APIRouter:
     """Build the local-mode status router.
 
@@ -156,12 +141,15 @@ def create_local_runtime_router() -> APIRouter:
             search: Search words, or ``owner/name``.
 
         Returns:
-            ``{repositories: [...]}`` in the shape of ``GET /connectors/github/repos``.
+            ``{repositories: [...]}`` in the shape of ``GET /connectors/github/repos``;
+            empty when no method is saved.
 
         Raises:
-            HTTPException: 409 when no method is saved, 502 when the Mac's git or ``gh`` fails.
+            HTTPException: 502 when the Mac's git or ``gh`` fails.
         """
-        method = _picked_method()
+        method = git_access.saved_method(settings.local_state_dir)
+        if method is None:
+            return {"repositories": []}
         try:
             repositories = await asyncio.to_thread(git_access.list_repositories, method, search)
         except RepoFetchError as error:
@@ -179,12 +167,15 @@ def create_local_runtime_router() -> APIRouter:
             repo: The repository as ``owner/name``.
 
         Returns:
-            ``{default_branch, branches}`` in the shape of ``GET /connectors/github/branches``.
+            ``{default_branch, branches}`` in the shape of ``GET /connectors/github/branches``;
+            empty when no method is saved.
 
         Raises:
-            HTTPException: 409 when no method is saved, 502 when the Mac's git cannot read the repository.
+            HTTPException: 502 when the Mac's git cannot read the repository.
         """
-        method = _picked_method()
+        method = git_access.saved_method(settings.local_state_dir)
+        if method is None:
+            return {"default_branch": None, "branches": []}
         try:
             return await asyncio.to_thread(git_access.list_branches, method, repo)
         except RepoFetchError as error:
