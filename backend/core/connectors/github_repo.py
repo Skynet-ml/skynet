@@ -768,6 +768,7 @@ def commit_diff(
     *,
     remote: str | None = None,
     provider: str = "github",
+    git_env: Mapping[str, str] | None = None,
 ) -> str:
     """Fetch ``base`` and ``commit`` and return the binary diff between them.
 
@@ -777,8 +778,11 @@ def commit_diff(
         commit: A commit that descends from ``base``.
         token: Host token; ``None`` for a public or local remote.
         workdir: Empty parent-owned folder the fetch goes in.
-        remote: Clone URL override, used by tests with a local repository.
+        remote: Clone URL override, used by tests with a local repository,
+            and the Mac's own git access with ``git_env``.
         provider: Repository host, see :data:`GIT_HOSTS`.
+        git_env: The git environment of the Mac's own git access, used instead
+            of ``token``; ``None`` uses ``token``.
 
     Returns:
         The output of ``git diff --binary base commit``, with every byte kept.
@@ -789,7 +793,7 @@ def commit_diff(
         UnicodeDecodeError: When the diff changes a text file that is not UTF-8.
     """
     origin, user = git_host(provider)
-    environment = git_auth_env(token, origin, user)
+    environment = dict(git_env) if git_env is not None else git_auth_env(token, origin, user)
     checkout = workdir / "diff"
     checkout.mkdir(parents=True)
     try:

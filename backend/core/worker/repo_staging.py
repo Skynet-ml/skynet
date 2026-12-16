@@ -370,9 +370,7 @@ def mac_git_method(provider: str) -> git_access.GitMethod | None:
         The method the user picked in the Mac app for a GitHub repository,
         else ``None``, which keeps the token path.
     """
-    if not settings.local_mode or provider != repo_hosts.DEFAULT_PROVIDER:
-        return None
-    return git_access.saved_method(settings.local_state_dir)
+    return git_access.method_for(provider)
 
 
 def _mac_push(

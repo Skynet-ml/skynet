@@ -30,6 +30,7 @@ from sqlalchemy.pool import StaticPool
 from ...billing.budgets import CHUNK_CENTS, BudgetConflictError
 from ...billing.byok_vault import ProviderKeyVault
 from ...config import settings
+from ...connectors.github_repo import RepoFetchError
 from ...models.hardening import HardeningJobModel
 from ...service_gateway.agents.workspace_tools import ASCENT_TOML_EXAMPLE, METRIC_GUIDE
 from ...service_gateway.optimization.blackbox.repo_constraints import CONSTRAINTS_REQUIRED
@@ -1301,6 +1302,46 @@ def _judge(client: TestClient, draft_id: str, **arguments: Any) -> Any:
         "repo_judge_score",
         {"draft_id": draft_id, "max_cost_cents": 500, "confirm": True, "candidate_patch": PATCH, **arguments},
     )
+
+
+def test_judge_in_the_mac_app_reads_no_skynet_token(judge: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the draft and open the judge with the Mac's own git access, never a Skynet token (SKY-1249)."""
+    client, _engine, record = judge
+    tree = {"entries": [{"path": "src", "type": "dir"}, {"path": "src/app.py", "type": "file"}], "truncated": False}
+    monkeypatch.setattr(remote_mcp_repo.git_access, "method_for", lambda provider: "ssh")
+    monkeypatch.setattr(remote_mcp_repo.git_access, "tree_entries", lambda method, name, ref: tree)
+    monkeypatch.setattr(remote_mcp_repo, "_github_token", lambda *args: pytest.fail("read a Skynet token"))
+    monkeypatch.setattr(remote_mcp_repo.github, "tree_entries", lambda *args: pytest.fail("used the GitHub API"))
+    draft_id = _complete_draft(client)
+    _payload(_judge(client, draft_id))
+    assert record["opens"][0]["token"] is None
+    assert record["calls"][0][1]["token"] is None
+
+
+def test_repository_issues_in_the_mac_app_reports_gits_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Report git's reason, with no note about a missing GitHub connection (SKY-1249)."""
+    monkeypatch.setattr(remote_mcp_repo.git_access, "method_for", lambda provider: "gh")
+    monkeypatch.setattr(remote_mcp_repo, "_github_token", lambda *args: pytest.fail("read a Skynet token"))
+
+    def refuse(method: str, name: str, ref: str) -> dict[str, Any]:
+        """Fail as git does without access.
+
+        Args:
+            method: The picked method.
+            name: The repository.
+            ref: The ref.
+
+        Raises:
+            RepoFetchError: Always.
+        """
+        raise RepoFetchError("git fetch failed: denied. This Mac's git used gh.")
+
+    monkeypatch.setattr(remote_mcp_repo.git_access, "tree_entries", refuse)
+    issues, notes, top_level, has_contract = remote_mcp_repo.repository_issues(
+        None, USER, {"repository": "acme/app", "branch": "main", "editable_paths": ["src"]}
+    )
+    assert issues == ["Cannot read acme/app at 'main' on GitHub: git fetch failed: denied. This Mac's git used gh."]
+    assert (notes, top_level, has_contract) == ([], [], None)
 
 
 def test_judge_needs_confirmation_and_one_candidate(judge: Any) -> None:
