@@ -1202,7 +1202,9 @@ def test_deleting_a_shared_preset_row_keeps_the_dataset_tools_of_a_linked_connec
     assert _rows(connections) == [(KIND_DATASET, "notion", "notion")]
     with Session(connections) as session:
         row = session.query(McpServerConnectionModel).filter_by(username=TEST_USER.username).one()
-        assert (row.status, row.tool_approvals) == ("connected", {"dataset_read": "auto", "dataset_browse": "approve"})
+        # The deleted row has no default, so the tool with no saved mode keeps the legacy ``prompt``.
+        modes = {"dataset_read": "auto", "dataset_browse": "approve", "dataset_preview": "prompt"}
+        assert (row.status, row.tool_approvals) == ("connected", modes)
 
 
 def test_deleting_a_shared_preset_row_of_an_unlinked_connector_leaves_no_row(

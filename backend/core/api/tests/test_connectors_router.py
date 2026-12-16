@@ -50,6 +50,7 @@ from ..errors import DomainError
 from ..routers import connectors as connectors_router
 from ..routers.connectors import create_connectors_router
 from ..routers.mcp_connections import create_mcp_connections_router, get_connectors_user
+from ..routers.mcp_proxy import approval_required_meta, connector_auth_failure
 from ..routers.optimizations import repository as repository_router
 
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
@@ -695,6 +696,39 @@ def test_unlink_keeps_a_remote_connection_of_the_provider(vault_key: str) -> Non
     client.delete("/connectors/huggingface")
 
     assert _connection_kinds(store) == [("hf-mcp", "remote", "huggingface")]
+
+
+def test_deleting_the_remote_connection_keeps_the_dataset_tool_modes(bound_store: Any) -> None:
+    """A dataset tool on ``auto`` through the remote row default stays ``auto`` on the new dataset connection."""
+    client, store = bound_store
+    _with_mcp_routes(client)
+    with Session(store.engine) as session:
+        session.add(
+            McpServerConnectionModel(
+                username="alice",
+                name="hf-mcp",
+                title="hf-mcp",
+                preset="huggingface",
+                server_url="https://huggingface.co/mcp",
+                status="connected",
+                tool_approvals={mcp_oauth_client.DEFAULT_MODE_KEY: "auto"},
+            )
+        )
+        session.commit()
+    ConnectorVault(store.engine).save(
+        "alice", "huggingface", access_token="hf", auth_method="token", account_label=None
+    )
+    (remote,) = mcp_oauth_client.list_connections("alice")
+    assert mcp_oauth_client.set_tool_approval("alice", remote.id, "dataset_read", "auto")
+    assert mcp_oauth_client.set_tool_approval("alice", remote.id, "dataset_browse", "prompt")
+
+    assert client.delete(f"/mcp/connections/{remote.id}").status_code == 204
+
+    assert _approvals(store, "huggingface") == {
+        "dataset_browse": "prompt",
+        "dataset_preview": "auto",
+        "dataset_read": "auto",
+    }
 
 
 def _with_mcp_routes(client: TestClient) -> None:
@@ -1349,6 +1383,44 @@ def test_the_mac_maps_each_proxy_refusal_to_a_typed_error(
     assert (response.status_code, response.json()["code"]) == (status, code)
 
 
+def _proxy_result(result: dict[str, Any]) -> Callable[[Any, dict[str, Any]], ModelHTTPResult]:
+    """Build a broker ``dispatch`` that answers with one hosted proxy tool result.
+
+    Args:
+        result: The tool result.
+
+    Returns:
+        The ``dispatch`` replacement.
+    """
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "result": result}).encode()
+    return lambda _self, _body: ModelHTTPResult(200, "application/json", body)
+
+
+# The proxy's own answers to a dead credential and to a tool that needs an approval (SKY-1253).
+_PROXY_AUTH_FAILURE = connector_auth_failure(
+    "c-1", "Kaggle", "reauthentication_required", "Reconnect.", "dataset.credential_invalid", "https://app.example"
+)
+_PROXY_APPROVAL = {
+    "content": [{"type": "text", "text": "The tool needs an approval, and no person can approve it here."}],
+    "isError": True,
+    "_meta": approval_required_meta("dataset_browse", "prompt", None),
+}
+
+
+@pytest.mark.parametrize(
+    ("result", "code"),
+    [(_PROXY_AUTH_FAILURE, "connectors.expired"), (_PROXY_APPROVAL, "connectors.tool_not_auto")],
+)
+def test_the_mac_maps_each_proxy_tool_result_refusal_to_a_typed_error(
+    mac: Any, monkeypatch: pytest.MonkeyPatch, result: dict[str, Any], code: str
+) -> None:
+    """The proxy answers a sign-in failure or an approval refusal as a tool result, not a 502 provider error."""
+    client, _, _ = mac
+    monkeypatch.setattr(_ProxyBroker, "dispatch", _proxy_result(result))
+    response = client.get("/connectors/kaggle/browse")
+    assert (response.status_code, response.json()["code"]) == (409, code)
+
+
 def test_the_mac_needs_a_hosted_connection_for_the_provider(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """With no hosted connection that serves the provider, the route answers not connected and calls nothing."""
     client, _, _ = mac
@@ -1723,6 +1795,19 @@ def test_a_mac_reads_the_public_hub_when_hosted_refuses(
 
     assert _read_public_hub(client) == [200, 200, 200, 200]
     assert tokens == [("search", None), ("splits", None), ("preview", None), ("import", None)]
+
+
+def test_a_dead_hosted_hub_credential_never_falls_back_to_an_anonymous_read(
+    mac: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dead Hugging Face credential on hosted asks for a reconnect; the Mac does not read the Hub without it."""
+    client, _, _ = mac
+    tokens = _public_hub(monkeypatch)
+    monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: [_HF_ROW])
+    monkeypatch.setattr(_ProxyBroker, "dispatch", _proxy_result(_PROXY_AUTH_FAILURE))
+
+    assert _read_public_hub(client) == [409, 409, 409, 409]
+    assert tokens == []
 
 
 def test_a_private_hub_split_keeps_the_hosted_refusal(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:

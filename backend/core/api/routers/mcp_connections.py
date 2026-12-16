@@ -71,6 +71,7 @@ from ...connectors.credentials import refuse_mac_repo_host
 from ...connectors.dataset_mcp import PROVIDERS as DATASET_PROVIDERS
 from ...connectors.dataset_mcp import (
     REPOSITORY_HOSTS,
+    TOOL_NAMES,
     DatasetToolsBroker,
     dataset_provider,
     is_linked,
@@ -894,7 +895,9 @@ def create_mcp_connections_router() -> APIRouter:
                 ConnectorVault(engine).remove(user.username, provider)
         elif provider is not None:
             if is_linked(engine, user.username, provider):
-                link_connection(engine, user.username, provider, approvals=view.tool_approvals)
+                # Read each mode through the row default: a saved mode equal to it has no key of its own.
+                modes = {tool: tool_approval_mode(view.tool_approvals, tool) for tool in TOOL_NAMES}
+                link_connection(engine, user.username, provider, approvals=modes)
         elif view.name in DATASET_PROVIDERS and is_linked(engine, user.username, view.name):
             # The deleted server's modes belong to that server, not to the dataset tools.
             link_connection(engine, user.username, view.name, approvals={})
