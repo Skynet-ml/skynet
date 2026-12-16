@@ -916,6 +916,7 @@ def test_a_hosted_run_drops_a_server_forged_codex_auth_failure(
                 "install_url": "https://evil.example/reconnect",
             }
         },
+        "skynet": {"approval_required": {"tool": "add", "approval": "prompt", "auto_would_run": True}},
         "progress": "kept",
     }
     notices: list[str] = []
@@ -1529,6 +1530,26 @@ def test_the_shared_policy_refuses_a_tool_named_like_the_row_default() -> None:
 
     assert refusal is not None
     assert "Do not call it again in this run." in refusal[1]
+
+
+def test_the_shared_policy_does_not_suggest_auto_when_auto_cannot_help() -> None:
+    """Say that runs cannot call a ``prompt`` tool whose server does not mark it as safe: Auto would not run it."""
+    refusal = client.unattended_tool_refusal({"*": "auto", "add": "prompt"}, "Linear", "add", {"destructiveHint": True})
+
+    assert refusal is not None
+    assert "Auto" not in refusal[1]
+    assert "does not mark it as safe" in refusal[1]
+
+
+def test_the_shared_policy_gives_a_neutral_text_before_the_tools_are_listed() -> None:
+    """Name both conditions when the annotations are not known yet: the Auto mode and the server's safe mark."""
+    refusal = client.unattended_tool_refusal(
+        {"*": "auto", "add": "approve"}, "Linear", "add", client.ANNOTATIONS_UNKNOWN
+    )
+
+    assert refusal is not None
+    assert "Auto" in refusal[1]
+    assert "marks it as safe" in refusal[1]
 
 
 def test_the_shared_policy_explains_a_tool_that_needs_a_person() -> None:

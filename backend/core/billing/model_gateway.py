@@ -52,11 +52,13 @@ from .mcp_broker import (
     _PinnedTransport,
 )
 from .mcp_oauth_client import (
+    SKYNET_META_KEY,
     STATUS_CONNECTED,
     STATUS_NEEDS_AUTH,
     ConnectorToolsBroker,
     McpOAuthError,
     access_token,
+    auto_would_run,
     connected_server_url,
     list_connections,
     unattended_tool_refusal,
@@ -382,6 +384,29 @@ def _auth_failure_reason(body: bytes) -> str | None:
         return None
     reason = failure.get("auth_reason")
     return reason if isinstance(reason, str) else None
+
+
+def _approval_mark(body: bytes) -> tuple[str, str, bool | None] | None:
+    """Read the hosted proxy's ``approval_required`` mark of a refused tool result.
+
+    Args:
+        body: The JSON-RPC answer body.
+
+    Returns:
+        The tool, its mode and whether Auto would let it run, or ``None`` when
+        the body has no such mark.
+    """
+    try:
+        result = json.loads(body).get("result")
+        mark = result["_meta"][SKYNET_META_KEY]["approval_required"]
+    except (ValueError, RecursionError, AttributeError, KeyError, TypeError):
+        return None
+    if result.get("isError") is not True or not isinstance(mark, dict):
+        return None
+    tool, mode, safe = mark.get("tool"), mark.get("approval"), mark.get("auto_would_run")
+    if not isinstance(tool, str) or not isinstance(mode, str):
+        return None
+    return tool, mode, safe if isinstance(safe, bool) else None
 
 
 class ModelGateway:
@@ -1481,7 +1506,8 @@ class ModelGateway:
 
         Returns:
             The call's answer. On the Mac, a tool result with the hosted
-            proxy's Codex ``connector_auth_failure`` also writes the notice. On
+            proxy's Codex ``connector_auth_failure`` also writes the notice, and
+            one with its ``approval_required`` mark writes that notice. On
             hosted, a connector ``tools/call`` whose sign-in is not usable
             answers that same tool result, as the hosted proxy does.
 
@@ -1503,7 +1529,7 @@ class ModelGateway:
                     # A hosted proxy from before SKY-1253 refuses a tool with this
                     # error; the current proxy answers a tool result instead.
                     self._approval_required(
-                        name, str(error.data.get("tool") or ""), str(error.data.get("approval") or "")
+                        name, str(error.data.get("tool") or ""), str(error.data.get("approval") or ""), None
                     )
             raise
         except (McpOAuthError, McpEndpointAuthError) as error:
@@ -1536,10 +1562,15 @@ class ModelGateway:
             if result is None:
                 raise
             return result
-        if settings.local_mode and _auth_failure_reason(answer.body) in _REAUTH_REASONS:
+        if settings.local_mode:
             name = next((name for name, value in self._connector_tokens.items() if value == token), None)
-            if name is not None:
+            mark = _approval_mark(answer.body)
+            if name is not None and _auth_failure_reason(answer.body) in _REAUTH_REASONS:
                 self._reauthentication_required(name)
+            elif name is not None and mark is not None:
+                # The run's own gate let the call through; the proxy refused it,
+                # as after a mode change in Settings during the run.
+                self._approval_required(name, *mark)
         return answer
 
     def _auth_failure_result(
@@ -1593,19 +1624,24 @@ class ModelGateway:
         else:
             self.run_log(event, message, fields)
 
-    def _approval_required(self, name: str, tool: str, mode: str) -> None:
+    def _approval_required(self, name: str, tool: str, mode: str, safe: bool | None) -> None:
         """Tell the run log that a connector tool needs an approval, so the run did not call it.
 
         Args:
             name: Connector name.
             tool: Tool name.
             mode: The tool's approval mode.
+            safe: Whether Auto would let the tool run, or ``None`` when not known.
         """
-        fix = (
-            "Its server does not mark it as safe to run without a person."
-            if mode == "auto"
-            else "Set the tool to run automatically to let runs use it."
-        )
+        if safe is False:
+            fix = "Its server does not mark it as safe to run without a person."
+        elif safe is True:
+            fix = "Set the tool to run automatically to let runs use it."
+        else:
+            fix = (
+                "Runs can use it only when it is set to run automatically and its server marks it "
+                "as safe to run without a person."
+            )
         self._notify_run(
             "connector.approval_required",
             f"approval_required: the tool {tool} of the connector {name} needs an approval, "
@@ -1735,9 +1771,10 @@ class ModelGateway:
                 McpToolBlockedError: When the tool needs an approval. No user is
                     asked, so the agent must not read the answer as a decline.
             """
-            refusal = unattended_tool_refusal(approvals, title, tool, broker.tool_annotations(tool))
+            annotations = broker.tool_annotations(tool)
+            refusal = unattended_tool_refusal(approvals, title, tool, annotations)
             if refusal is not None:
-                self._approval_required(name, tool, refusal[0])
+                self._approval_required(name, tool, refusal[0], auto_would_run(annotations))
                 raise McpToolBlockedError(refusal[1])
             return authorize_tool is None or authorize_tool(call_id, tool, arguments)
 

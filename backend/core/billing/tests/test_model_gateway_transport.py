@@ -1136,7 +1136,10 @@ class _FakeConnectorBroker:
         # The listed tools' MCP annotations; a tool that is not here has none.
         self.annotations: dict[str, Any] = {
             "list_issues": {"readOnlyHint": True},
+            "create_issue": {"destructiveHint": False, "openWorldHint": False},
+            "close_issue": {"readOnlyHint": True},
             "delete_issue": {"readOnlyHint": False, "destructiveHint": True},
+            "update_issue": {"destructiveHint": True},
         }
 
     def tool_annotations(self, tool: str) -> Any:
@@ -1344,7 +1347,11 @@ def test_a_tool_that_needs_an_approval_is_blocked_with_a_run_log_line(
     """
     _hosted_account(
         monkeypatch,
-        _connection("linear", "c-1", approvals={"*": "auto", "create_issue": "approve", "close_issue": "prompt"}),
+        _connection(
+            "linear",
+            "c-1",
+            approvals={"*": "auto", "create_issue": "approve", "close_issue": "prompt", "update_issue": "prompt"},
+        ),
     )
     notices: list[tuple[str, str, dict[str, Any]]] = []
     gateway.run_log = lambda event, message, fields: notices.append((event, message, fields))
@@ -1355,9 +1362,11 @@ def test_a_tool_that_needs_an_approval_is_blocked_with_a_run_log_line(
     for tool in ("create_issue", "create_issue", "close_issue"):
         with pytest.raises(mcp_broker.McpToolBlockedError, match="Auto"):
             _tool_call(gateway, token, tool)
-    for tool in ("delete_issue", "search_issues"):
-        with pytest.raises(mcp_broker.McpToolBlockedError, match="needs a person's approval"):
+    for tool in ("delete_issue", "search_issues", "update_issue"):
+        with pytest.raises(mcp_broker.McpToolBlockedError, match="needs a person's approval") as refused:
             _tool_call(gateway, token, tool)
+        # Auto would not run these tools, so the text must not suggest it.
+        assert "Auto" not in str(refused.value)
     assert _tool_call(gateway, token, "list_issues") == {"approved": True}
 
     assert [(event, fields["tool"], fields["approval"]) for event, _message, fields in notices] == [
@@ -1365,8 +1374,11 @@ def test_a_tool_that_needs_an_approval_is_blocked_with_a_run_log_line(
         ("connector.approval_required", "close_issue", "prompt"),
         ("connector.approval_required", "delete_issue", "auto"),
         ("connector.approval_required", "search_issues", "auto"),
+        ("connector.approval_required", "update_issue", "prompt"),
     ]
     assert all("approval_required" in message for _event, message, _fields in notices)
+    assert "run automatically" in notices[0][1]
+    assert "run automatically" not in notices[-1][1]
 
 
 def test_a_connection_from_before_the_default_marker_keeps_prompt_in_a_run(
@@ -1814,6 +1826,35 @@ def test_a_tool_that_needs_an_approval_tells_the_agent_runs_cannot_approve_and_n
     assert "tools/call" not in methods
 
 
+def test_a_mode_change_during_a_mac_run_writes_the_proxy_refusal_to_the_run_log(
+    gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run started with ``x`` in Auto; the proxy now refuses it, and its mark gives one run log notice."""
+    _mac_account(monkeypatch, lambda engine, username: "desktop-token")
+    refusal = {
+        "content": [{"type": "text", "text": "The tool x of the connector linear needs your approval."}],
+        "isError": True,
+        "_meta": {"skynet": {"approval_required": {"tool": "x", "approval": "prompt", "auto_would_run": None}}},
+    }
+    _refusing_proxy(monkeypatch, tool_result=refusal)
+    notices: list[tuple[str, str, dict[str, Any]]] = []
+    gateway.run_log = lambda event, message, fields: notices.append((event, message, fields))
+    token = gateway.protect_payload({}, managed_key="upstream-secret", account_connectors=True)[CONNECTOR_ROUTES_KEY][
+        "linear"
+    ]["token"]
+
+    answers = [_tool_call(gateway, token, "x") for _ in range(2)]
+
+    assert all(answer["result"]["isError"] is True for answer in answers)
+    assert [(event, fields) for event, _message, fields in notices] == [
+        (
+            "connector.approval_required",
+            {"connector": "linear", "tool": "x", "approval": "prompt", "reason": "approval_required"},
+        )
+    ]
+    assert "marks it as safe" in notices[0][1]
+
+
 def test_a_codex_auth_failure_from_the_hosted_proxy_on_the_mac_writes_one_reconnect_notice(
     gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1936,7 +1977,7 @@ def test_parallel_calls_give_one_connector_read_and_one_notice(
     gateway.run_log = lambda event, message, fields: notices.append(event)
     gateway._noticed = _SlowSet()
     threads = [threading.Thread(target=gateway._account_connectors) for _ in range(8)] + [
-        threading.Thread(target=gateway._approval_required, args=("linear", "x", "approve")) for _ in range(8)
+        threading.Thread(target=gateway._approval_required, args=("linear", "x", "approve", None)) for _ in range(8)
     ]
 
     for thread in threads:

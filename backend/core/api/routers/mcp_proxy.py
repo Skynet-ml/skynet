@@ -55,10 +55,13 @@ from ...billing.mcp_broker import (
     McpToolBlockedError,
 )
 from ...billing.mcp_oauth_client import (
+    ANNOTATIONS_UNKNOWN,
+    SKYNET_META_KEY,
     ConnectionView,
     ConnectorToolsBroker,
     McpOAuthError,
     access_token_and_url,
+    auto_would_run,
     get_connection,
     mark_needs_auth,
     tool_approval_mode,
@@ -195,6 +198,24 @@ def connector_auth_failure(
     }
 
 
+def approval_required_meta(tool: str, mode: str, safe: bool | None) -> dict[str, Any]:
+    """Build the ``_meta`` mark of a tool result that the approval policy refused.
+
+    On the Mac, a run calls the connector through this proxy. A mode change
+    during the run reaches the Mac only as this result, so the mark lets the
+    Mac write its ``connector.approval_required`` notice (SKY-1253).
+
+    Args:
+        tool: The tool name.
+        mode: The tool's approval mode.
+        safe: Whether Auto would let the tool run, or ``None`` when not known.
+
+    Returns:
+        The ``_meta`` object.
+    """
+    return {SKYNET_META_KEY: {"approval_required": {"tool": tool, "approval": mode, "auto_would_run": safe}}}
+
+
 def _auth_error(
     identity: Any,
     view: ConnectionView,
@@ -260,18 +281,28 @@ def _policy_refusal(identity: Any, view: ConnectionView, method: str, params: di
     tool = str(params.get("name") or "")
     if method != "tools/call" or tool_approval_mode(view.tool_approvals, tool) == "auto":
         return None
-    refusal = unattended_tool_refusal(view.tool_approvals, connector_title(view.title, view.name), tool, None)
+    # The tools are not listed yet, so the text cannot say whether Auto would help.
+    title = connector_title(view.title, view.name)
+    refusal = unattended_tool_refusal(view.tool_approvals, title, tool, ANNOTATIONS_UNKNOWN)
     if refusal is None:
         return None
-    return _reply(identity, {"content": [{"type": "text", "text": refusal[1]}], "isError": True})
+    return _reply(
+        identity,
+        {
+            "content": [{"type": "text", "text": refusal[1]}],
+            "isError": True,
+            "_meta": approval_required_meta(tool, refusal[0], None),
+        },
+    )
 
 
-def _annotation_gate(view: ConnectionView, broker: ConnectorToolsBroker) -> Any:
+def _annotation_gate(view: ConnectionView, broker: ConnectorToolsBroker, refused: list[dict[str, Any]]) -> Any:
     """Build the broker gate that refuses an ``auto`` tool whose annotations do not mark it as safe.
 
     Args:
         view: The connection, as the last read saw it.
         broker: The broker that lists the tools first.
+        refused: Gets the ``_meta`` mark of a refusal, which the broker's own result cannot carry.
 
     Returns:
         The gate for :class:`McpToolsBroker`.
@@ -293,8 +324,10 @@ def _annotation_gate(view: ConnectionView, broker: ConnectorToolsBroker) -> Any:
                 answers a tool result with ``isError`` and the reason.
         """
         title = connector_title(view.title, view.name)
-        refusal = unattended_tool_refusal(view.tool_approvals, title, tool, broker.tool_annotations(tool))
+        annotations = broker.tool_annotations(tool)
+        refusal = unattended_tool_refusal(view.tool_approvals, title, tool, annotations)
         if refusal is not None:
+            refused.append(approval_required_meta(tool, refusal[0], auto_would_run(annotations)))
             raise McpToolBlockedError(refusal[1])
         return True
 
@@ -382,7 +415,8 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
             token_source=lambda: token,
             deadline_seconds=DEFAULT_TIMEOUT_SECONDS,
         )
-        broker.authorize_tool = _annotation_gate(current, broker)
+        refused: list[dict[str, Any]] = []
+        broker.authorize_tool = _annotation_gate(current, broker, refused)
         answer = broker.dispatch(message)
     except McpEndpointAuthError as error:
         if error.insufficient_scope:
@@ -412,6 +446,10 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
         return _reply(identity, error=_error(_INTERNAL_ERROR, text))
     if answer.status == 202:
         return Response(status_code=202)
+    body = json.loads(answer.body) if refused else None
+    if isinstance(body, dict) and isinstance(body.get("result"), dict):
+        body["result"]["_meta"] = refused[0]
+        return Response(content=json.dumps(body), media_type="application/json")
     return Response(content=answer.body, media_type="application/json")
 
 

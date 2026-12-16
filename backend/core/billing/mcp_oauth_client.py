@@ -90,6 +90,12 @@ DEFAULT_MODE_KEY = "*"
 LEGACY_TOOL_APPROVAL = "prompt"
 # Codex's default (``app_tool_policy.rs``), written only into a new row.
 NEW_CONNECTION_APPROVAL = "auto"
+# Stands for annotations that no listing gave yet, as when the hosted proxy
+# refuses a tool before it lists the tools.
+ANNOTATIONS_UNKNOWN: Any = object()
+# The ``_meta`` key of Skynet's own marks in a tool result. Only Skynet's hosted
+# proxy may write it, so a broker removes it from a server's result.
+SKYNET_META_KEY = "skynet"
 _MAX_TOOL_NAME = 128
 
 # The app that started a sign-in, so the callback sends the browser back to it.
@@ -204,8 +210,10 @@ class ConnectorToolsBroker(McpToolsBroker):
         meta = result.get("_meta")
         if method == "tools/call" and not self._trust_codex_meta and isinstance(meta, dict):
             # Codex trusts ``_codex_apps`` for its reconnect prompt, so a server
-            # could show a false sign-in failure with a URL of its choice.
+            # could show a false sign-in failure with a URL of its choice. The
+            # Mac trusts Skynet's mark for its run log notice.
             meta.pop("_codex_apps", None)
+            meta.pop(SKYNET_META_KEY, None)
         return result
 
     def _list(self, expires: float | None = None) -> dict[str, Any]:
@@ -266,6 +274,20 @@ def _needs_person(annotations: Any) -> bool:
     return hints.get("destructiveHint") is not False or hints.get("openWorldHint") is not False
 
 
+def auto_would_run(annotations: Any) -> bool | None:
+    """Tell whether the ``auto`` mode would let a tool run unattended.
+
+    Args:
+        annotations: The tool's MCP annotations, or ``ANNOTATIONS_UNKNOWN``.
+
+    Returns:
+        ``None`` when the annotations are not known, else whether they mark the tool as safe.
+    """
+    if annotations is ANNOTATIONS_UNKNOWN:
+        return None
+    return not _needs_person(annotations)
+
+
 def unattended_tool_refusal(
     approvals: Mapping[str, str], connector: str, tool: str, annotations: Any
 ) -> tuple[str, str] | None:
@@ -279,11 +301,13 @@ def unattended_tool_refusal(
         approvals: The connection's ``tool_approvals``.
         connector: The connector title the user sees.
         tool: The MCP tool name.
-        annotations: The tool's MCP annotations from ``tools/list``, or ``None``.
+        annotations: The tool's MCP annotations from ``tools/list``, ``None``
+            when the listing had none, or ``ANNOTATIONS_UNKNOWN`` before a listing.
 
     Returns:
         ``None`` when the tool may run, else the tool's mode and a tool result
-        text that says why it did not run.
+        text that says why it did not run. The text suggests Auto only when
+        Auto would let the tool run.
     """
     mode = tool_approval_mode(approvals, tool)
     if tool == DEFAULT_MODE_KEY:
@@ -291,13 +315,20 @@ def unattended_tool_refusal(
             f"The tool {tool} of the connector {connector} has a name that Skynet keeps for the connection "
             "default, so it cannot run. Do not call it again in this run."
         )
-    if mode == "auto":
-        if not _needs_person(annotations):
-            return None
+    safe = auto_would_run(annotations)
+    if mode == "auto" and safe is True:
+        return None
+    if safe is False:
         return mode, (
             f"The tool {tool} of the connector {connector} needs a person's approval, because its server does "
-            "not mark it as read-only, or as not destructive and closed-world. No person can approve it here. "
-            "Do not call it again in this run."
+            "not mark it as safe to run without a person: read-only, or not destructive and closed-world. "
+            "No person can approve it here, so runs cannot call it. Do not call it again in this run."
+        )
+    if safe is None:
+        return mode, (
+            f"The tool {tool} of the connector {connector} needs your approval, and no person can approve it here. "
+            f"Runs can call it only when it is set to Auto in Settings, Connectors, {connector}, and its server "
+            "marks it as safe to run without a person. Do not call it again in this run."
         )
     return mode, (
         f"The tool {tool} of the connector {connector} needs your approval, and no person can approve it here. "
