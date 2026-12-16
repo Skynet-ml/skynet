@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { callbackPath, safeReturnPath } from "./oauth-return.ts";
+import { callbackPath, isDesktopLinkCallback, safeReturnPath } from "./oauth-return.ts";
 
 test("safeReturnPath keeps in-app paths only", () => {
   assert.equal(safeReturnPath("/submit"), "/submit");
@@ -28,4 +28,12 @@ test("callbackPath keeps same-origin paths and treats loopback hosts as one", ()
   assert.equal(callbackPath("//evil.example/x", web), null);
   assert.equal(callbackPath("https://app.skynetml.com//evil.example", web), null);
   assert.equal(callbackPath("http://localhost:3012//evil.example/x", mac), null);
+});
+
+test("isDesktopLinkCallback matches the hand-off page and survives a malformed value", () => {
+  assert.equal(isDesktopLinkCallback("/desktop/link?state=a"), true);
+  assert.equal(isDesktopLinkCallback("https://skynetml.com/desktop/link"), true);
+  assert.equal(isDesktopLinkCallback("/optimizations"), false);
+  assert.equal(isDesktopLinkCallback(""), false);
+  assert.equal(isDesktopLinkCallback("http://[::"), false);
 });
