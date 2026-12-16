@@ -20,7 +20,7 @@ from . import guest_model_proxy
 from .budgets import BudgetError, BudgetInsufficientError
 from .model_dispatch import MODEL_ATTEMPT_HEADER, ModelHTTPResult
 from .operation_pricing import UnpricedOperationError
-from .runtime import ProviderFailedError, UsagePendingError
+from .runtime import CALLER_GONE, CallerGoneError, ProviderFailedError, UsagePendingError
 from .signals import BudgetReached
 from .usage_tags import current_tags, with_tags_header
 
@@ -275,6 +275,11 @@ class ModelMailbox:
             Args:
                 document: The model frame that the box sent.
             """
+            # A call that starts or still waits for coverage after the command
+            # ended is never admitted: nobody reads its answer (SKY-658).
+            if finished.is_set():
+                return
+            caller = CALLER_GONE.set(finished)
             try:
                 headers = with_tags_header(
                     {key.lower(): value for key, value in document.get("headers", {}).items()}, host_tags
@@ -286,6 +291,8 @@ class ModelMailbox:
                 if not str(document["path"]).startswith((guest_model_proxy.MCP_PATH, guest_model_proxy.SERVICE_PATH)):
                     body = json.loads(body)
                 response = self._dispatch(token, document["path"], body, headers)
+            except CallerGoneError:
+                return
             except BudgetReached as error:
                 response = failure(402, "budget_reached", str(error))
             except BudgetInsufficientError as error:
@@ -302,6 +309,8 @@ class ModelMailbox:
             except BaseException as error:
                 errors.append(error)
                 response = failure(502, "provider_unavailable", "The model transport was interrupted.")
+            finally:
+                CALLER_GONE.reset(caller)
             answer: dict[str, Any] = {
                 "status": response.status,
                 "content_type": response.content_type,
