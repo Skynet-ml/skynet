@@ -4807,6 +4807,7 @@
   "submit.modelpicker.group_byok": "המפתחות שלי",
   "localUsage.terminal.label": "טרמינל התחברות ל-CLI",
   "localUsage.terminal.ask": "איזה CLI לחבר?",
+  "localUsage.terminal.back": "Esc לבחירת כלי אחר",
   "localUsage.terminal.keys": "↑↓ למעבר, Enter לחיבור",
   "localUsage.terminal.waiting": "ממתין ל-CLI הקודם…",
   "localUsage.terminal.checking": "בודקים את {cli} ב-Mac הזה…",
@@ -4822,6 +4823,5 @@
   "localUsage.terminal.copyCode": "העתקת הקוד",
   "localUsage.terminal.copied": "הועתק",
   "localUsage.terminal.done": "סיום",
-  "localUsage.connect.title": "להשתמש ב-CLI שכבר משלמים עליו?",
-  "localUsage.connect.body": "חברו את Claude Code, Codex או Antigravity, וההרצות ישתמשו במנוי שלכם."
+  "localUsage.connect.title": "להשתמש ב-CLI שכבר משלמים עליו?"
 }

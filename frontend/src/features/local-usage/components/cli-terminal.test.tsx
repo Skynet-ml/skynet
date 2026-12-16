@@ -38,6 +38,8 @@ interface Backend {
   folderErrors: Partial<Record<CliProvider, number>>;
   /** Sign-in answers that come before the CLI prints its URL and code. */
   lateUrls: number;
+  /** The usage status of a signed-in CLI. */
+  signedInQuota: "ok" | "unknown" | "unavailable";
 }
 
 interface Page {
@@ -80,9 +82,12 @@ async function withSetup(
     installHangs: false,
     folderErrors: {},
     lateUrls: 0,
+    signedInQuota: "ok",
   };
   before?.(backend);
   const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
+  // React picks its old-IE input polyfill when it loads without a DOM, and that polyfill calls these on focus.
+  Object.assign(dom.window.HTMLElement.prototype, { attachEvent() {}, detachEvent() {} });
   Object.assign(dom.window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
   const globals = {
     window: dom.window,
@@ -93,6 +98,7 @@ async function withSetup(
     Node: dom.window.Node,
     getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
     Event: dom.window.Event,
+    CustomEvent: dom.window.CustomEvent,
     MouseEvent: dom.window.MouseEvent,
     KeyboardEvent: dom.window.KeyboardEvent,
     IS_REACT_ACT_ENVIRONMENT: true,
@@ -121,7 +127,7 @@ async function withSetup(
           windows: {},
           quota:
             backend.folders[id] === "signed_in"
-              ? { status: "ok", windows: [{ window: "5h", used_percent: 40, resets_at: null }] }
+              ? { status: backend.signedInQuota, windows: [{ window: "5h", used_percent: 40, resets_at: null }] }
               : { status: "reconnect", windows: [] },
         })),
       });
@@ -187,9 +193,21 @@ async function withSetup(
         await settle();
       },
       pick: async (cli) => {
-        const option = container.querySelector<HTMLElement>(`#cli-terminal-${cli}`);
-        assert.ok(option, `no ${cli} option`);
-        await act(async () => option.click());
+        const menu = container.querySelector('[role="listbox"]');
+        if (!menu) {
+          // The menu gives way to a running setup; a later CLI joins through the store, as the tour's picks do.
+          await act(async () => void setUpClis([cli]));
+          await settle();
+          return;
+        }
+        const press = (key: string) =>
+          act(async () => {
+            menu.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true }));
+          });
+        for (let i = 0; i < 3 && menu.getAttribute("aria-activedescendant") !== `cli-terminal-${cli}`; i++)
+          await press("ArrowDown");
+        assert.equal(menu.getAttribute("aria-activedescendant"), `cli-terminal-${cli}`);
+        await press("Enter");
         await settle();
       },
       key: async (key) => {
@@ -205,9 +223,13 @@ async function withSetup(
         await settle();
         await settle();
       },
-      statuses: () => [...container.querySelectorAll("[role=listbox] [data-status]")].map((item) => item.textContent ?? ""),
+      statuses: () => CLIS.map((cli) => setupStatusKey(readSetups()[cli])),
+      // From the store: a failed CLI's line is hidden while the next CLI sets up.
       errors: () =>
-        CLIS.map((cli) => container.querySelector(`[data-cli="${cli}"] [role=alert]`)?.textContent ?? null),
+        CLIS.map((cli) => {
+          const { error } = readSetups()[cli];
+          return error ? `localUsage.setup.error.${error}` : null;
+        }),
       type: async (value) => {
         const input = container.querySelector<HTMLInputElement>("input");
         assert.ok(input, "no code box");
@@ -228,9 +250,9 @@ async function withSetup(
   }
 }
 
-const { CliTerminal } = await import("./CliTerminal");
+const { CliTerminal, setupStatusKey } = await import("./CliTerminal");
 const { LocalCliUsagePanel } = await import("./LocalCliUsagePanel");
-const { loadLoginFolders, setUpClis } = await import("../hooks/use-local-cli-usage");
+const { loadLoginFolders, readSetups, setUpClis } = await import("../hooks/use-local-cli-usage");
 
 void describe("CliTerminal menu", () => {
   void it("lists every CLI with its state, and starts no install or sign-in before a pick", async () => {
@@ -248,7 +270,7 @@ void describe("CliTerminal menu", () => {
     );
   });
 
-  void it("picks with the arrow keys and Enter, and skips a CLI that is signed in", async () => {
+  void it("lists only the CLIs that are not connected, and picks with the arrow keys and Enter", async () => {
     const picked: CliProvider[] = [];
     await withSetup(
       <CliTerminal onPick={(cli) => picked.push(cli)} />,
@@ -256,10 +278,7 @@ void describe("CliTerminal menu", () => {
       async ({ backend, key, container }) => {
         // The menu opens on the first CLI that is not signed in.
         assert.equal(container.querySelector("[role=listbox]")?.getAttribute("aria-activedescendant"), "cli-terminal-codex");
-        await key("ArrowUp");
-        await key("Enter");
-        assert.deepEqual(backend.calls, [], "a signed-in CLI does not connect again");
-        await key("ArrowDown");
+        assert.equal(container.querySelector("#cli-terminal-claude"), null, "a connected CLI is not listed");
         await key("ArrowDown");
         await key("Enter");
         assert.deepEqual(picked, ["antigravity"]);
@@ -268,17 +287,51 @@ void describe("CliTerminal menu", () => {
     );
   });
 
+  void it("shows only the picked CLI while it signs in, and Escape brings the menu back", async () => {
+    await withSetup(<CliTerminal autoConnect />, {}, async ({ backend, container, poll, key }) => {
+      for (let turn = 0; turn < 5 && !container.querySelector("input"); turn += 1) await poll();
+      assert.equal(container.querySelector("[role=listbox]"), null);
+      assert.deepEqual([...container.querySelectorAll("div[data-cli]")].map((item) => item.getAttribute("data-cli")), ["claude"]);
+      const { act } = await import("react");
+      await act(async () => {
+        window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      });
+      await poll();
+      assert.ok(container.querySelector("[role=listbox]"), "the menu did not come back");
+      assert.deepEqual(backend.calls, ["login claude", "logout claude"], "no other CLI starts on its own");
+      backend.folders.claude = "signed_out";
+      await key("ArrowDown");
+      await key("Enter");
+      await poll();
+      assert.ok(backend.calls.includes("login codex"), "Codex can be picked after Escape");
+    });
+  });
+
+  void it("ignores the mouse on the menu", async () => {
+    await withSetup(<CliTerminal />, {}, async ({ backend, container }) => {
+      const { act } = await import("react");
+      await act(async () => container.querySelector<HTMLElement>("#cli-terminal-codex")?.click());
+      assert.deepEqual(backend.calls, []);
+    });
+  });
+
   void it("moves between the actions of a running sign-in with the arrows", async () => {
     await withSetup(<CliTerminal />, {}, async ({ pick, container }) => {
       await pick("claude");
       const input = container.querySelector("input");
       assert.ok(input, "no code box");
-      input.focus();
-      input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      // Focus opens a tooltip, and its positioning must settle before the DOM globals go away.
+      const { act } = await import("react");
+      const press = (key: string) =>
+        act(async () => {
+          document.activeElement?.dispatchEvent(
+            new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+          );
+        });
+      await act(async () => input.focus());
+      await press("ArrowDown");
       assert.equal(document.activeElement?.getAttribute("aria-label"), "localUsage.setup.sendCode");
-      document.activeElement?.dispatchEvent(
-        new window.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
-      );
+      await press("ArrowUp");
       assert.equal(document.activeElement, input);
     });
   });
@@ -314,7 +367,7 @@ void describe("CliTerminal menu", () => {
         await poll();
         assert.deepEqual(backend.calls, ["install claude", "login claude", "login codex"]);
         assert.equal(statuses()[0], "localUsage.setup.status.signed_in");
-        assert.match(claude?.textContent ?? "", /localUsage\.terminal\.signedIn/);
+        assert.equal(container.querySelector('[data-cli="claude"]'), null, "only the CLI that signs in now shows");
         // Codex shows its device code left to right, with a copy icon, and needs no code box.
         const code = container.querySelector("code");
         assert.equal(code?.textContent, "ABCD-1234");
@@ -629,6 +682,30 @@ void describe("CliTerminal in the Usage panel", () => {
       },
     );
   });
+
+  for (const status of ["unknown", "unavailable"] as const) {
+    void it(`leaves the terminal after a sign-in whose usage read is ${status}`, async () => {
+      await withSetup(
+        <LocalCliUsagePanel />,
+        { claude: "signed_in", antigravity: "signed_in" },
+        async ({ backend, container, poll }) => {
+          const { act } = await import("react");
+          await act(async () => {
+            void setUpClis(["codex"]);
+          });
+          await act(async () => {});
+          assert.ok(terminal(container));
+          backend.signedInQuota = status;
+          backend.folders.codex = "signed_in";
+          await poll();
+          await act(async () => {});
+          assert.equal(terminal(container), null);
+          assert.doesNotMatch(container.innerHTML, /localUsage\.terminal\.reading/);
+          assert.match(container.innerHTML, new RegExp(`localUsage\\.${status}`));
+        },
+      );
+    });
+  }
 
   void it("shows only a terminal, with no tabs, and starts the first sign-in at once when no CLI is connected", async () => {
     await withSetup(<LocalCliUsagePanel />, {}, async ({ backend, container, poll }) => {

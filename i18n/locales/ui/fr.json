@@ -4807,6 +4807,7 @@
   "submit.modelpicker.group_byok": "Mes clés",
   "localUsage.terminal.label": "Terminal de connexion CLI",
   "localUsage.terminal.ask": "Quelle CLI voulez-vous connecter ?",
+  "localUsage.terminal.back": "Échap pour en choisir un autre",
   "localUsage.terminal.keys": "↑↓ pour naviguer, Entrée pour connecter",
   "localUsage.terminal.waiting": "En attente de la CLI précédente…",
   "localUsage.terminal.checking": "Vérification de {cli} sur ce Mac…",
@@ -4822,6 +4823,5 @@
   "localUsage.terminal.copyCode": "Copier le code",
   "localUsage.terminal.copied": "Copié",
   "localUsage.terminal.done": "Terminé",
-  "localUsage.connect.title": "Utiliser une CLI que vous payez déjà ?",
-  "localUsage.connect.body": "Connectez Claude Code, Codex ou Antigravity, et les exécutions utiliseront votre forfait."
+  "localUsage.connect.title": "Utiliser une CLI que vous payez déjà ?"
 }

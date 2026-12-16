@@ -4807,6 +4807,7 @@
   "submit.modelpicker.group_byok": "مفاتيحي",
   "localUsage.terminal.label": "طرفية تسجيل الدخول إلى CLI",
   "localUsage.terminal.ask": "أي CLI تريد ربطه؟",
+  "localUsage.terminal.back": "Esc لاختيار أداة أخرى",
   "localUsage.terminal.keys": "↑↓ للتنقل، Enter للربط",
   "localUsage.terminal.waiting": "بانتظار CLI السابق…",
   "localUsage.terminal.checking": "جارٍ فحص {cli} على هذا الـ Mac…",
@@ -4822,6 +4823,5 @@
   "localUsage.terminal.copyCode": "نسخ الرمز",
   "localUsage.terminal.copied": "تم النسخ",
   "localUsage.terminal.done": "تم",
-  "localUsage.connect.title": "هل تستخدم CLI تدفع مقابله بالفعل؟",
-  "localUsage.connect.body": "اربط Claude Code أو Codex أو Antigravity، وستستخدم عمليات التشغيل خطتك."
+  "localUsage.connect.title": "هل تستخدم CLI تدفع مقابله بالفعل؟"
 }

@@ -4807,6 +4807,7 @@
   "submit.modelpicker.group_byok": "Meine Schlüssel",
   "localUsage.terminal.label": "CLI-Anmeldeterminal",
   "localUsage.terminal.ask": "Welche CLI möchtest du verbinden?",
+  "localUsage.terminal.back": "Esc für eine andere Auswahl",
   "localUsage.terminal.keys": "↑↓ zum Wechseln, Enter zum Verbinden",
   "localUsage.terminal.waiting": "Warte auf die vorherige CLI…",
   "localUsage.terminal.checking": "{cli} wird auf diesem Mac geprüft…",
@@ -4822,6 +4823,5 @@
   "localUsage.terminal.copyCode": "Code kopieren",
   "localUsage.terminal.copied": "Kopiert",
   "localUsage.terminal.done": "Fertig",
-  "localUsage.connect.title": "Eine CLI nutzen, für die du schon zahlst?",
-  "localUsage.connect.body": "Verbinde Claude Code, Codex oder Antigravity, dann nutzen Läufe dein Abo."
+  "localUsage.connect.title": "Eine CLI nutzen, für die du schon zahlst?"
 }

@@ -4807,6 +4807,7 @@
   "submit.modelpicker.group_byok": "Le mie chiavi",
   "localUsage.terminal.label": "Terminale di accesso CLI",
   "localUsage.terminal.ask": "Quale CLI vuoi collegare?",
+  "localUsage.terminal.back": "Esc per sceglierne un altro",
   "localUsage.terminal.keys": "↑↓ per spostarti, Invio per collegare",
   "localUsage.terminal.waiting": "In attesa della CLI precedente…",
   "localUsage.terminal.checking": "Controllo di {cli} su questo Mac…",
@@ -4822,6 +4823,5 @@
   "localUsage.terminal.copyCode": "Copia il codice",
   "localUsage.terminal.copied": "Copiato",
   "localUsage.terminal.done": "Fatto",
-  "localUsage.connect.title": "Usare una CLI che paghi già?",
-  "localUsage.connect.body": "Collega Claude Code, Codex o Antigravity e le esecuzioni useranno il tuo piano."
+  "localUsage.connect.title": "Usare una CLI che paghi già?"
 }

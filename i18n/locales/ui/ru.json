@@ -4807,6 +4807,7 @@
   "submit.modelpicker.group_byok": "Мои ключи",
   "localUsage.terminal.label": "Терминал входа в CLI",
   "localUsage.terminal.ask": "Какой CLI подключить?",
+  "localUsage.terminal.back": "Esc, чтобы выбрать другой",
   "localUsage.terminal.keys": "↑↓ для выбора, Enter для подключения",
   "localUsage.terminal.waiting": "Ждём предыдущий CLI…",
   "localUsage.terminal.checking": "Проверяем {cli} на этом Mac…",
@@ -4822,6 +4823,5 @@
   "localUsage.terminal.copyCode": "Копировать код",
   "localUsage.terminal.copied": "Скопировано",
   "localUsage.terminal.done": "Готово",
-  "localUsage.connect.title": "Использовать CLI, за который вы уже платите?",
-  "localUsage.connect.body": "Подключите Claude Code, Codex или Antigravity, и запуски будут использовать ваш тариф."
+  "localUsage.connect.title": "Использовать CLI, за который вы уже платите?"
 }

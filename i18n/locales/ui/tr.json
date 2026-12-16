@@ -4807,6 +4807,7 @@
   "submit.modelpicker.group_byok": "Anahtarlarım",
   "localUsage.terminal.label": "CLI oturum açma terminali",
   "localUsage.terminal.ask": "Hangi CLI'ı bağlamak istersiniz?",
+  "localUsage.terminal.back": "Başka birini seçmek için Esc",
   "localUsage.terminal.keys": "↑↓ ile gezinin, Enter ile bağlayın",
   "localUsage.terminal.waiting": "Önceki CLI bekleniyor…",
   "localUsage.terminal.checking": "{cli} bu Mac'te denetleniyor…",
@@ -4822,6 +4823,5 @@
   "localUsage.terminal.copyCode": "Kodu kopyala",
   "localUsage.terminal.copied": "Kopyalandı",
   "localUsage.terminal.done": "Bitti",
-  "localUsage.connect.title": "Zaten ödediğiniz bir CLI kullanılsın mı?",
-  "localUsage.connect.body": "Claude Code, Codex veya Antigravity'yi bağlayın, çalıştırmalar planınızı kullansın."
+  "localUsage.connect.title": "Zaten ödediğiniz bir CLI kullanılsın mı?"
 }

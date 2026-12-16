@@ -4807,6 +4807,7 @@
   "submit.modelpicker.group_byok": "मेरी कुंजियाँ",
   "localUsage.terminal.label": "CLI साइन-इन टर्मिनल",
   "localUsage.terminal.ask": "आप कौन-सा CLI जोड़ना चाहते हैं?",
+  "localUsage.terminal.back": "दूसरा चुनने के लिए Esc",
   "localUsage.terminal.keys": "↑↓ से चुनें, Enter से जोड़ें",
   "localUsage.terminal.waiting": "पिछले CLI की प्रतीक्षा…",
   "localUsage.terminal.checking": "इस Mac पर {cli} की जाँच हो रही है…",
@@ -4822,6 +4823,5 @@
   "localUsage.terminal.copyCode": "कोड कॉपी करें",
   "localUsage.terminal.copied": "कॉपी हो गया",
   "localUsage.terminal.done": "हो गया",
-  "localUsage.connect.title": "जिस CLI के लिए आप पहले से भुगतान करते हैं, उसका उपयोग करें?",
-  "localUsage.connect.body": "Claude Code, Codex या Antigravity जोड़ें, और रन आपके प्लान का उपयोग करेंगे।"
+  "localUsage.connect.title": "जिस CLI के लिए आप पहले से भुगतान करते हैं, उसका उपयोग करें?"
 }

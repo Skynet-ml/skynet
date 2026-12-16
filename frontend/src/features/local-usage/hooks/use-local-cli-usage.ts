@@ -242,6 +242,7 @@ export function autoConnectHeld(cli: CliProvider): boolean {
 /** Empty the store. Each test starts with an empty store, because the store outlives one mounted view. */
 export function resetSetupsForTests() {
   autoConnectHolds.clear();
+  cancelled.clear();
   setups = { claude: IDLE, codex: IDLE, antigravity: IDLE };
   queue = [];
   running = false;
@@ -316,7 +317,21 @@ async function readFolder(cli: CliProvider): Promise<void> {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Install `cli` when its folder has none, start its sign-in, and wait until it is signed in. */
+// Sign-ins that the user left; their poll loop stops at its next turn.
+const cancelled = new Set<CliProvider>();
+
+/** Stop a CLI's running sign-in, so the user can pick another CLI. The backend's sign-out ends a running sign-in. */
+export async function cancelSetup(cli: CliProvider): Promise<void> {
+  if (setups[cli].step !== "signing_in") return;
+  cancelled.add(cli);
+  // The user chose to pick by hand, so no other CLI may start on its own now.
+  SETUP_CLIS.forEach(holdAutoConnect);
+  setSetup(cli, { step: "idle", folder: "signed_out", url: null, userCode: null });
+  await postCliLogout(cli).catch(() => null);
+}
+
 async function setUpOne(cli: CliProvider): Promise<void> {
+  cancelled.delete(cli);
   setSetup(cli, { step: "checking" });
   let folder = await getLoginFolder(cli);
   setSetup(cli, { folder });
@@ -328,6 +343,7 @@ async function setUpOne(cli: CliProvider): Promise<void> {
   }
   setSetup(cli, { step: "signing_in", url: null, userCode: null });
   const login = await postCliLogin(cli).catch(() => null);
+  if (cancelled.has(cli)) return;
   if (login?.status !== "started") return setSetup(cli, { step: "failed", error: "sign_in" });
   let started: FolderLoginResult = login;
   setSetup(cli, { url: started.url, userCode: started.user_code ?? null });
@@ -337,7 +353,9 @@ async function setUpOne(cli: CliProvider): Promise<void> {
   let errors = 0;
   do {
     await sleep(SETUP_POLL_MS);
+    if (cancelled.has(cli)) return;
     folder = await getLoginFolder(cli);
+    if (cancelled.has(cli)) return;
     // The backend answers "started" before the CLI prints its URL or Codex code when they come late.
     // While that sign-in still runs, asking again returns it with them; after it ends, asking would start a new one.
     if (folder === "signing_in" && (!started.url || (cli === "codex" && !started.user_code))) {

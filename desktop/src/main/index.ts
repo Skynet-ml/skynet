@@ -863,6 +863,12 @@ function createWindow(): void {
   const sendInset = () => win?.webContents.send("titlebar:inset", process.platform === "darwin" && !win.isFullScreen());
   win.webContents.on("dom-ready", sendInset);
   win.webContents.on("did-finish-load", sendConnectorsChanged);
+  // The page from a cross-origin load, or a window that comes back from the
+  // browser, does not get the keyboard by itself: arrows would do nothing until a click.
+  win.webContents.on("did-finish-load", () => {
+    if (win?.isFocused()) win.webContents.focus();
+  });
+  win.on("focus", () => win?.webContents.focus());
   win.on("enter-full-screen", sendInset);
   win.on("leave-full-screen", sendInset);
   win.webContents.setWindowOpenHandler(({ url }) => {

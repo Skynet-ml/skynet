@@ -965,9 +965,11 @@ async def _submit_code(cli: CliProvider, code: str) -> dict[str, str]:
         return {"status": "error"}
     try:
         # The code goes in the command's environment, which the provider
-        # sends on stdin, so it is never in a command line or a log.
+        # sends on stdin, so it is never in a command line or a log. Enter is
+        # a second write: the CLI's TUI reads "code\\r" in one chunk as a paste
+        # and never submits it.
         result = await environment.exec(
-            f'printf "%s\\r" "$SKYNET_LOGIN_CODE" > {_LOGIN_FIFO}',
+            f'printf %s "$SKYNET_LOGIN_CODE" > {_LOGIN_FIFO} && sleep 1 && printf "\\r" > {_LOGIN_FIFO}',
             env={"SKYNET_LOGIN_CODE": code},
             timeout_sec=_CODE_SECONDS,
             sudo=True,

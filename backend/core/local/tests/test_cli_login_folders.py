@@ -445,6 +445,8 @@ def test_code_goes_through_the_environment_not_the_command(tmp_path: Path) -> No
     assert "abc#def" not in command
     assert options["env"] == {"SKYNET_LOGIN_CODE": "abc#def"}
     assert "/tmp/skynet-login-input" in command
+    # Enter is its own write after the code: in one write the CLI reads it as part of a paste.
+    assert 'sleep 1 && printf "\\r" >' in command
 
 
 def test_claude_sign_out_stops_the_sign_in_and_deletes_the_token_file(tmp_path: Path) -> None:

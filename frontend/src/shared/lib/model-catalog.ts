@@ -1,5 +1,10 @@
 import type { CatalogModel, ModelCatalogResponse } from "@/shared/types/api";
-import { fetchWithAuthRetry, getByokModels, getHostedModels } from "@/shared/lib/api";
+import {
+  fetchWithAuthRetry,
+  getByokModels,
+  getHostedModels,
+  hostedRunsAvailable,
+} from "@/shared/lib/api";
 import { supportsEffortSlider } from "@/shared/lib/model-efforts";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 
@@ -90,6 +95,8 @@ let _hostedReady: Promise<ModelCatalogResponse> | null = null;
 export function getHostedModelCatalog(): Promise<ModelCatalogResponse> {
   if (_hostedReady) return _hostedReady;
   if (typeof window === "undefined") return Promise.resolve(EMPTY_CATALOG);
+  // Without a link a hosted request goes to this Mac, whose list is empty.
+  if (!hostedRunsAvailable()) return Promise.reject(new Error("No linked web account"));
   _hostedReady = (async () => {
     try {
       const data: unknown = await getHostedModels();

@@ -85,10 +85,20 @@ function button(label: string, variant: "primary" | "secondary", onClick: () => 
 // Phosphor bold, the icon set and weight of the web app (frontend/src/shared/ui/icons.tsx).
 const ICONS = {
   copy: ["M216,28H88A12,12,0,0,0,76,40V76H40A12,12,0,0,0,28,88V216a12,12,0,0,0,12,12H168a12,12,0,0,0,12-12V180h36a12,12,0,0,0,12-12V40A12,12,0,0,0,216,28ZM156,204H52V100H156Zm48-48H180V88a12,12,0,0,0-12-12H100V52H204Z"],
-  check: ["M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z"],
   recheck: ["M244,56v48a12,12,0,0,1-12,12H184a12,12,0,1,1,0-24H201.1l-19-17.38c-.13-.12-.26-.24-.38-.37A76,76,0,1,0,127,204h1a75.53,75.53,0,0,0,52.15-20.72,12,12,0,0,1,16.49,17.45A99.45,99.45,0,0,1,128,228h-1.37A100,100,0,1,1,198.51,57.06L220,76.72V56a12,12,0,0,1,24,0Z"],
   folder: ["M248.23,112.31A20,20,0,0,0,232,104H220V88a20,20,0,0,0-20-20H132L105.34,48a20.12,20.12,0,0,0-12-4H40A20,20,0,0,0,20,64V208a12,12,0,0,0,12,12H211.1a12,12,0,0,0,11.33-8l28.49-81.47.06-.17A20,20,0,0,0,248.23,112.31ZM92,68l28.8,21.6A12,12,0,0,0,128,92h68v12H69.77a20,20,0,0,0-18.94,13.58L44,137.15V68ZM202.59,196H48.89l23.72-68H226.37Z"],
 };
+
+// The Feather check, the web app's `Check` (frontend/src/shared/ui/icons.tsx). Stroked, unlike the Phosphor icons.
+const CHECK_PATHS = ["M3 11.4Q6.6 12.4 9.1 18.3C12.2 12.8 16.2 7.7 21 5.3", "M14.8 17.8Q17 14.1 20.4 12"];
+
+function checkIcon(): SVGSVGElement {
+  const svg = icon(CHECK_PATHS);
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.classList.add("feather-check");
+  for (const path of svg.querySelectorAll("path")) path.setAttribute("pathLength", "1");
+  return svg;
+}
 
 function icon(paths: string[]): SVGSVGElement {
   const ns = "http://www.w3.org/2000/svg";
@@ -121,7 +131,7 @@ function iconButton(label: string, paths: string[], onClick: (b: HTMLButtonEleme
 function errorBox(error: string, bridge: Bridge, recheck = false): HTMLElement {
   const copy = iconButton(t("action.copy_logs"), ICONS.copy, (b) => {
     void bridge.copyLogs().then(() => {
-      b.replaceChildren(icon(ICONS.check));
+      b.replaceChildren(checkIcon());
       b.dataset.tip = t("action.copied");
       setTimeout(() => {
         b.replaceChildren(icon(ICONS.copy));
@@ -172,8 +182,7 @@ function recheckStartup(bridge: Bridge): void {
 
 type RowStatus = "ok" | "fail" | "active" | "pending";
 
-const STEP_ICONS: Record<RowStatus, string[]> = {
-  ok: ["M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z"],
+const STEP_ICONS: Record<Exclude<RowStatus, "ok">, string[]> = {
   active: ["M236,128a108,108,0,0,1-216,0c0-42.52,24.73-81.34,63-98.9A12,12,0,1,1,93,50.91C63.24,64.57,44,94.83,44,128a84,84,0,0,0,168,0c0-33.17-19.24-63.43-49-77.09A12,12,0,1,1,173,29.1C211.27,46.66,236,85.48,236,128Z"],
   pending: ["M128,20A108,108,0,1,0,236,128,108.12,108.12,0,0,0,128,20Zm0,192a84,84,0,1,1,84-84A84.09,84.09,0,0,1,128,212Z"],
   fail: ["M240.26,186.1,152.81,34.23h0a28.74,28.74,0,0,0-49.62,0L15.74,186.1a27.45,27.45,0,0,0,0,27.71A28.31,28.31,0,0,0,40.55,228h174.9a28.31,28.31,0,0,0,24.79-14.19A27.45,27.45,0,0,0,240.26,186.1Zm-20.8,15.7a4.46,4.46,0,0,1-4,2.2H40.55a4.46,4.46,0,0,1-4-2.2,3.56,3.56,0,0,1,0-3.73L124,46.2a4.77,4.77,0,0,1,8,0l87.44,151.87A3.56,3.56,0,0,1,219.46,201.8ZM116,136V104a12,12,0,0,1,24,0v32a12,12,0,0,1-24,0Zm28,40a16,16,0,1,1-16-16A16,16,0,0,1,144,176Z"],
@@ -212,7 +221,8 @@ function stepIcon(name: string, phase: RowStatus | "done", index: number): HTMLE
     mark.append(glyph);
     return mark;
   }
-  const check = layer(STEP_ICONS.ok, "tl-check");
+  const check = checkIcon();
+  check.classList.add("tl-check");
   mark.append(glyph, check);
   // Under the boot intro the rows are hidden, so the morph waits for them to arrive.
   if (bootPhase !== "intro" && !morphStart.has(name)) {

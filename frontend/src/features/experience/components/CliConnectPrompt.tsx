@@ -13,7 +13,7 @@ import {
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { TerminalWindow } from "@/shared/ui/icons";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/shared/ui/primitives/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/primitives/dialog";
 
 import { mayReadCliFolders, readCliConnectAnswer, shouldAskCliConnect, writeCliConnectAnswer } from "../lib/cli-connect";
 import { useExperienceOptional } from "../providers/experience-provider";
@@ -58,13 +58,12 @@ export function CliConnectPrompt() {
   };
   return (
     <Dialog open={open} onOpenChange={(next) => !next && close()}>
-      <DialogContent className="sm:max-w-[min(34rem,92vw)]" aria-describedby="cli-connect-body">
+      <DialogContent className="sm:max-w-[min(34rem,92vw)]" aria-describedby={undefined}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <TerminalWindow className="size-5 text-primary" aria-hidden="true" />
             {msg("localUsage.connect.title")}
           </DialogTitle>
-          <DialogDescription id="cli-connect-body">{msg("localUsage.connect.body")}</DialogDescription>
         </DialogHeader>
         <CliTerminal
           onPick={() => writeCliConnectAnswer("connect")}

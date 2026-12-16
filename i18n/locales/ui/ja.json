@@ -4807,6 +4807,7 @@
   "submit.modelpicker.group_byok": "自分のキー",
   "localUsage.terminal.label": "CLI サインイン ターミナル",
   "localUsage.terminal.ask": "どの CLI を接続しますか？",
+  "localUsage.terminal.back": "Escで別のツールを選ぶ",
   "localUsage.terminal.keys": "↑↓ で移動、Enter で接続",
   "localUsage.terminal.waiting": "前の CLI を待っています…",
   "localUsage.terminal.checking": "この Mac で {cli} を確認しています…",
@@ -4822,6 +4823,5 @@
   "localUsage.terminal.copyCode": "コードをコピー",
   "localUsage.terminal.copied": "コピーしました",
   "localUsage.terminal.done": "完了",
-  "localUsage.connect.title": "すでに支払っている CLI を使いますか？",
-  "localUsage.connect.body": "Claude Code、Codex、Antigravity のいずれかを接続すると、実行にそのプランが使われます。"
+  "localUsage.connect.title": "すでに支払っている CLI を使いますか？"
 }

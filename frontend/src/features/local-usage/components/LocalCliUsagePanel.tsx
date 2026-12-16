@@ -482,7 +482,9 @@ function cliState(setup: CliSetup, entry: CliUsageEntry | undefined): CliState {
 export function showsConnect(setup: CliSetup, entry: CliUsageEntry | undefined): boolean {
   if (RUNNING_STEPS.has(setup.step) || setup.step === "failed") return true;
   if (entry?.quota.status === "ok") return false;
-  if (setup.step === "done" || entry?.quota.status === "reconnect") return true;
+  // A signed-in CLI whose usage cannot be read (Claude Code with a setup-token) still leaves the terminal.
+  if (setup.step === "done") return !entry || entry.quota.status === "reconnect";
+  if (entry?.quota.status === "reconnect") return true;
   return setup.folder === "not_installed" || setup.folder === "signed_out";
 }
 

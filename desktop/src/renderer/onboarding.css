@@ -188,7 +188,8 @@ input {
   animation: tl-glyph-out 300ms cubic-bezier(0.5, 0, 0.75, 0) var(--morph-delay) both;
 }
 
-.tl-morph .tl-check {
+.tl-morph .tl-check path {
+  stroke-dasharray: 1 2;
   animation: tl-check-in 380ms cubic-bezier(0.16, 1, 0.3, 1) calc(var(--morph-delay) + 180ms) both;
 }
 
@@ -203,13 +204,13 @@ input {
 @keyframes tl-check-in {
   from {
     opacity: 0;
-    clip-path: inset(0 100% 0 0);
+    stroke-dashoffset: 1;
   }
   20% {
     opacity: 1;
   }
   to {
-    clip-path: inset(0 0 0 0);
+    stroke-dashoffset: 0;
   }
 }
 
@@ -226,8 +227,8 @@ input {
     animation-name: tl-fade-out;
   }
 
-  .tl-morph .tl-check {
-    animation-name: none;
+  .tl-morph .tl-check path {
+    stroke-dasharray: none;
   }
 }
 
@@ -1302,4 +1303,22 @@ body[data-starting] .setup {
   ::view-transition-new(signin-page) {
     animation: vt-fade-in 200ms ease 100ms both;
   }
+}
+
+/* The Feather check is two strokes; every other icon here is a filled Phosphor path. */
+.tl-icon svg.feather-check,
+.icon-btn svg.feather-check {
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.feather-check path:first-child {
+  stroke-width: 2.65;
+}
+
+.feather-check path + path {
+  stroke-width: 2;
+  opacity: 0.72;
 }

@@ -16,6 +16,7 @@ import {
   RUNNING_STEPS,
   SETUP_CLIS,
   autoConnectHeld,
+  cancelSetup,
   holdAutoConnect,
   loadLoginFolders,
   postCliLoginCode,
@@ -292,7 +293,13 @@ function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; 
   );
 }
 
-/** The CLI menu: arrows move, Enter or a click connects, as a terminal picker does. */
+/** Whether focus sits in a text field, which the terminal must not take keys from. */
+function typingElsewhere(): boolean {
+  const focused = document.activeElement;
+  return focused instanceof HTMLElement && (focused.isContentEditable || focused.matches("input, textarea, select"));
+}
+
+/** The CLI menu: arrows move and Enter connects, as a terminal picker does. It does not react to the mouse. */
 function CliMenu({
   clis,
   setups,
@@ -304,7 +311,7 @@ function CliMenu({
 }) {
   // Until the user moves, the first CLI that is not signed in leads, also once the folder reads arrive.
   const [moved, setActive] = useState<number | null>(null);
-  const active = moved ?? Math.max(0, clis.findIndex((cli) => !setupSignedIn(setups[cli])));
+  const active = moved !== null ? Math.min(moved, clis.length - 1) : Math.max(0, clis.findIndex((cli) => !setupSignedIn(setups[cli])));
   const pickable = (cli: CliProvider) => !setupSignedIn(setups[cli]) && !RUNNING_STEPS.has(setups[cli].step);
   const onKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -347,15 +354,9 @@ function CliMenu({
               role="option"
               aria-selected={current}
               aria-disabled={!pickable(cli)}
-              onMouseEnter={() => setActive(index)}
-              onClick={() => {
-                setActive(index);
-                if (pickable(cli)) onPick(cli);
-              }}
               className={cn(
-                "relative flex cursor-pointer items-center gap-2 rounded-md px-1 py-1 transition-colors duration-150",
+                "relative flex items-center gap-2 rounded-md px-1 py-1 transition-colors duration-150",
                 current && "bg-primary/10",
-                !pickable(cli) && "cursor-default",
               )}
             >
               <CaretRight
@@ -397,9 +398,8 @@ function CliMenu({
  * Connect the user's coding CLIs in a terminal drawn in the app: one view for
  * the first-start question, the setup tour and Settings > Usage. Every line
  * comes from the setup store, so the output follows the real install and
- * sign-in. With several CLIs it opens on a menu; with one it offers that
- * CLI's connect line. The backend has no way to stop a running sign-in, so
- * there is no cancel; the sign-in ends on its own when its time runs out.
+ * sign-in. With several CLIs it opens on a menu, which gives way to the CLI
+ * the user picked; with one it offers that CLI's connect line.
  */
 export function CliTerminal({
   clis = SETUP_CLIS,
@@ -438,6 +438,31 @@ export function CliTerminal({
     void setUpClis([cli]);
   };
   const logs = clis.filter((cli) => setups[cli].step !== "idle");
+  // A connected CLI has nothing left to do here, so the menu and its output drop it. The last one stays to say so.
+  const open = clis.filter((cli) => !setupSignedIn(setups[cli]));
+  const shownLogs = logs.filter((cli) => single !== null || open.length === 0 || setups[cli].step !== "done");
+  // While one CLI sets up, only that CLI shows; Escape leaves its sign-in and brings the menu back.
+  const chosen =
+    single === null
+      ? (clis.find((cli) => RUNNING_STEPS.has(setups[cli].step) && setups[cli].step !== "waiting") ??
+        clis.find((cli) => setups[cli].step === "waiting") ??
+        null)
+      : null;
+  const leavable = chosen !== null && setups[chosen].step === "signing_in" ? chosen : null;
+  useEffect(() => {
+    if (leavable === null) return;
+    // On the window, in capture: a dialog around the terminal closes on Escape from a document listener.
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      const focused = document.activeElement;
+      if (event.key !== "Escape") return;
+      if (focused !== document.body && !terminalRef.current?.contains(focused)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void cancelSetup(leavable);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [leavable]);
   const terminalRef = useRef<HTMLElement>(null);
   // An install changes the user's computer, so a CLI that is not installed waits for Enter. A single CLI
   // that shows here although its folder says signed in has a sign-in its usage read refused.
@@ -456,8 +481,8 @@ export function CliTerminal({
   const view = clis.map((cli) => `${setups[cli].step}:${setups[cli].folder}:${setups[cli].url ?? ""}`).join("|");
   useEffect(() => {
     const terminal = terminalRef.current;
-    // Take the keys only when nothing else has them, such as after the focused line went away.
-    if (!terminal || (document.activeElement && document.activeElement !== document.body)) return;
+    // The terminal is keyboard-only, so it takes the keys at once, but never from a text field.
+    if (!terminal || typingElsewhere() || terminal.contains(document.activeElement)) return;
     const stops = [...terminal.querySelectorAll<HTMLElement>(STOPS)];
     (stops.find((stop) => stop.tagName === "INPUT") ?? stops[0])?.focus({ preventScroll: true });
   }, [view, locked]);
@@ -477,9 +502,20 @@ export function CliTerminal({
           dir="ltr"
           className="flex flex-col gap-3 px-3.5 py-3 text-start font-mono text-[12.5px] leading-5"
         >
-          {single === null && <CliMenu clis={clis} setups={setups} onPick={pick} />}
+          {single === null && chosen === null && open.length > 0 && <CliMenu clis={open} setups={setups} onPick={pick} />}
+          {chosen !== null && (
+            <div className="flex items-center gap-2 text-foreground">
+              <CliLogo cli={chosen} size={14} />
+              <span className="min-w-0 flex-1 truncate">{cliLabel(chosen)}</span>
+              {leavable !== null && (
+                <span className="shrink-0 text-xs text-muted-foreground/80">{msg("localUsage.terminal.back")}</span>
+              )}
+            </div>
+          )}
           {single !== null && setups[single].step === "idle" && <ConnectLine cli={single} setup={setups[single]} locked={locked} onPick={pick} />}
-          {logs.map((cli) => (
+          {shownLogs
+            .filter((cli) => chosen === null || cli === chosen)
+            .map((cli) => (
             <div key={cli} className="animate-in fade-in duration-150 motion-reduce:animate-none">
               <SetupLog cli={cli} setup={setups[cli]} reading={reading} />
             </div>

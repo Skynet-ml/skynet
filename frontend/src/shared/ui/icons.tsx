@@ -59,7 +59,6 @@ import { ChartLineUp as ChartLineUpBase } from "@phosphor-icons/react/dist/ssr/C
 import { ChatCenteredDots as ChatCenteredDotsBase } from "@phosphor-icons/react/dist/ssr/ChatCenteredDots";
 import { ChatText as ChatTextBase } from "@phosphor-icons/react/dist/ssr/ChatText";
 import { ChatsCircle as ChatsCircleBase } from "@phosphor-icons/react/dist/ssr/ChatsCircle";
-import { Check as CheckBase } from "@phosphor-icons/react/dist/ssr/Check";
 import { CheckCircle as CheckCircleBase } from "@phosphor-icons/react/dist/ssr/CheckCircle";
 import { Checks as ChecksBase } from "@phosphor-icons/react/dist/ssr/Checks";
 import { Clock as ClockBase } from "@phosphor-icons/react/dist/ssr/Clock";
@@ -286,7 +285,29 @@ export const ChartLineUp = /* @__PURE__ */ bold(ChartLineUpBase);
 export const ChatCenteredDots = /* @__PURE__ */ bold(ChatCenteredDotsBase);
 export const ChatText = /* @__PURE__ */ bold(ChatTextBase);
 export const ChatsCircle = /* @__PURE__ */ bold(ChatsCircleBase);
-export const Check = /* @__PURE__ */ bold(CheckBase);
+// The Feather check, Skynet's own mark for "done"; the Mac app's startup timeline draws the same one.
+export const Check: Icon = /* @__PURE__ */ forwardRef<SVGSVGElement, IconProps>(function Check(
+  { size = "1em", color = "currentColor", weight: _weight, mirrored: _mirrored, alt: _alt, ...props },
+  ref,
+) {
+  return createElement(
+    "svg",
+    {
+      ref,
+      xmlns: "http://www.w3.org/2000/svg",
+      width: size,
+      height: size,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: color,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      ...props,
+    },
+    createElement("path", { d: "M3 11.4Q6.6 12.4 9.1 18.3C12.2 12.8 16.2 7.7 21 5.3", strokeWidth: 2.65 }),
+    createElement("path", { d: "M14.8 17.8Q17 14.1 20.4 12", strokeWidth: 2, opacity: 0.72 }),
+  );
+});
 export const CheckCircle = /* @__PURE__ */ bold(CheckCircleBase);
 export const Checks = /* @__PURE__ */ bold(ChecksBase);
 export const Clock = /* @__PURE__ */ bold(ClockBase);

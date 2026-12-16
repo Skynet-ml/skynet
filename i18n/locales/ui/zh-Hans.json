@@ -4807,6 +4807,7 @@
   "submit.modelpicker.group_byok": "我的密钥",
   "localUsage.terminal.label": "CLI 登录终端",
   "localUsage.terminal.ask": "要连接哪个 CLI？",
+  "localUsage.terminal.back": "按 Esc 选择其他工具",
   "localUsage.terminal.keys": "↑↓ 移动，Enter 连接",
   "localUsage.terminal.waiting": "正在等待上一个 CLI…",
   "localUsage.terminal.checking": "正在此 Mac 上检查 {cli}…",
@@ -4822,6 +4823,5 @@
   "localUsage.terminal.copyCode": "复制验证码",
   "localUsage.terminal.copied": "已复制",
   "localUsage.terminal.done": "完成",
-  "localUsage.connect.title": "使用你已付费的 CLI？",
-  "localUsage.connect.body": "连接 Claude Code、Codex 或 Antigravity，运行将使用你的套餐。"
+  "localUsage.connect.title": "使用你已付费的 CLI？"
 }

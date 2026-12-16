@@ -4807,6 +4807,7 @@
   "submit.modelpicker.group_byok": "내 키",
   "localUsage.terminal.label": "CLI 로그인 터미널",
   "localUsage.terminal.ask": "어떤 CLI를 연결할까요?",
+  "localUsage.terminal.back": "Esc로 다른 도구 선택",
   "localUsage.terminal.keys": "↑↓로 이동, Enter로 연결",
   "localUsage.terminal.waiting": "이전 CLI를 기다리는 중…",
   "localUsage.terminal.checking": "이 Mac에서 {cli} 확인 중…",
@@ -4822,6 +4823,5 @@
   "localUsage.terminal.copyCode": "코드 복사",
   "localUsage.terminal.copied": "복사됨",
   "localUsage.terminal.done": "완료",
-  "localUsage.connect.title": "이미 비용을 내는 CLI를 사용할까요?",
-  "localUsage.connect.body": "Claude Code, Codex 또는 Antigravity를 연결하면 실행에 내 요금제를 사용합니다."
+  "localUsage.connect.title": "이미 비용을 내는 CLI를 사용할까요?"
 }
