@@ -35,7 +35,9 @@ from urllib.parse import quote
 from ...api.errors import DomainError
 from ...config import settings
 from ...connectors import github, repo_hosts, transport
+from ...connectors.github_repo import RepoFetchError
 from ...connectors.repo_drafts import MAX_ARCHIVE_BYTES
+from ...local import git_access
 from ...local.folder_tree import (
     FOLDER_ENTRIES_MAX,
     FolderTreeError,
@@ -579,6 +581,38 @@ _FOLDER_LABEL = "Local folder"
 _BAD_PATH = "The folder path is not a valid path on this computer."
 
 
+class MacGitBrowser(RepoBrowser):
+    """A GitHub repository the Mac app reads with the Mac's own git access, never a Skynet token (SKY-1249)."""
+
+    def __init__(
+        self, *, method: git_access.GitMethod, repository: str, commit: str, entries: list[dict[str, Any]]
+    ) -> None:
+        """Hold the repository, its tree and the picked git access method.
+
+        Args:
+            method: The git access method the user picked in the Mac app.
+            repository: ``owner/name`` on github.com.
+            commit: The commit the tree was listed at.
+            entries: The tree from :func:`~core.local.git_access.tree_entries`.
+        """
+        super().__init__(
+            token=None, repository=repository, branch=commit, editable_paths=[], entries=entries, truncated=False
+        )
+        self._method = method
+
+    def _read_text(self, path: str, limit: int) -> tuple[str, bool]:
+        """Read one text file with the Mac's git.
+
+        Args:
+            path: File path inside the repository.
+            limit: Most bytes to return.
+
+        Returns:
+            The text and whether it was cut at ``limit``.
+        """
+        return git_access.read_text_file(self._method, self.repository, self.branch, path, limit)
+
+
 class FolderReadRefusedError(FolderTreeError):
     """A local folder read that is refused: not in local mode, or a path outside the folder."""
 
@@ -909,8 +943,20 @@ def checkout_fetcher(github_token: Callable[[], str | None] | None, repository: 
 
         Returns:
             The archive for the chat workspace.
+
+        Raises:
+            RepoCheckoutError: The download failed, or the archive is too large.
         """
-        return checkout_tarball(fetch_repo_tarball(_checkout_token(github_token), repository, ref))
+        mac_git = git_access.method_for(github.PROVIDER)
+        if mac_git is None:
+            return checkout_tarball(fetch_repo_tarball(_checkout_token(github_token), repository, ref))
+        # The Mac app fetches with the Mac's own git access, never a Skynet token (SKY-1249).
+        try:
+            commit = git_access.pin(mac_git, repository, ref)
+            data = git_access.checkout_archive(mac_git, repository, commit, REPO_TARBALL_BYTES)
+        except RepoFetchError as exc:
+            raise RepoCheckoutError(str(exc)) from exc
+        return checkout_tarball(data)
 
     return fetch
 
@@ -947,6 +993,8 @@ def checkout_commit(github_token: Callable[[], str | None] | None, repository: s
     if re.fullmatch(REPO_COMMIT_PATTERN, ref):
         return ref
     try:
+        if (mac_git := git_access.method_for(github.PROVIDER)) is not None:
+            return git_access.pin(mac_git, repository, ref)
         return repo_hosts.resolve_commit(github.PROVIDER, _checkout_token(github_token), repository, ref or None)
     except Exception as exc:  # the download then reports the failure in the command's note
         logger.info("Chat checkout cannot pin %s: %s", repository, type(exc).__name__)

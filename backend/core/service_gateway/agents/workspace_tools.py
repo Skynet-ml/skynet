@@ -35,8 +35,9 @@ from ...api.errors import DomainError
 from ...brand import APP_NAME
 from ...config import settings
 from ...connectors import github, repo_hosts
-from ...connectors.github_repo import RepoRateLimitError, rate_limit_message
+from ...connectors.github_repo import RepoFetchError, RepoRateLimitError, rate_limit_message
 from ...connectors.transport import label
+from ...local import git_access
 from ...local.folder_tree import FolderTreeError
 from ...local.picked_folders import is_picked
 from ...models.blackbox import (
@@ -62,6 +63,7 @@ from .repo_browser import (
     TREE_DEPTH,
     TREE_LINE_BUDGET,
     LocalFolderBrowser,
+    MacGitBrowser,
     RepoBrowser,
     RepoRead,
     folder_root,
@@ -305,6 +307,45 @@ def open_folder(state: dict[str, Any]) -> tuple[RepoBrowser | None, str]:
     return browser, ""
 
 
+def _draft_ref(state: dict[str, Any]) -> str:
+    """Return the ref the agent reads: the drafts' commit once drafts exist, else the run's branch.
+
+    Args:
+        state: The wizard snapshot with this turn's writes merged in.
+
+    Returns:
+        A commit id, a branch, or empty for the default branch.
+    """
+    # A draft is a whole-file copy, so it must start from the ref the run uses, not the default branch.
+    # Drafts already written stay on the commit they were read at, so the next edit matches them.
+    base = str(state.get(DRAFT_BASE_FIELD) or "")
+    return base if base and has_drafts(state) else str(state.get("repo_branch") or "").strip()
+
+
+def _open_with_mac_git(
+    state: dict[str, Any], method: git_access.GitMethod, repository: str
+) -> tuple[RepoBrowser | None, str]:
+    """Open a GitHub repository with the Mac's own git access, never a Skynet token (SKY-1249).
+
+    Args:
+        state: The wizard snapshot with this turn's writes merged in.
+        method: The git access method the user picked in the Mac app.
+        repository: ``owner/name`` on github.com.
+
+    Returns:
+        The browser, or ``None`` with git's reason, which names the method and the sign-in advice.
+    """
+    try:
+        commit = git_access.pin(method, repository, _draft_ref(state))
+        tree = git_access.tree_entries(method, repository, commit)
+    except RepoFetchError as exc:
+        logger.info("Setup agent cannot open %s with the Mac's git: %s", repository, type(exc).__name__)
+        return None, str(exc)
+    browser = MacGitBrowser(method=method, repository=repository, commit=commit, entries=tree["entries"])
+    browser.preload_key_files()
+    return browser, ""
+
+
 def open_repo(state: dict[str, Any], github_token: Callable[[], str | None] | None) -> tuple[RepoBrowser | None, str]:
     """Open the repository a repository run optimizes, for the agent's read tools.
 
@@ -328,6 +369,8 @@ def open_repo(state: dict[str, Any], github_token: Callable[[], str | None] | No
     if provider not in repo_hosts.HOSTS:
         return None, "The repository host is not supported."
     host = label(provider)
+    if (mac_git := git_access.method_for(provider)) is not None:
+        return _open_with_mac_git(state, mac_git, repository)
     # GitHub serves a public repository without a token (SKY-568); the other hosts still need a link.
     anonymous_ok = provider == github.PROVIDER
     token: str | None = None
@@ -338,12 +381,7 @@ def open_repo(state: dict[str, Any], github_token: Callable[[], str | None] | No
             logger.info("Setup agent cannot load the %s token: %s", host, type(exc).__name__)
     if token is None and not anonymous_ok:
         return None, f"{host} is not linked, so the repository cannot be read."
-    # A draft is a whole-file copy, so it must start from the ref the run uses, not the default branch.
-    # Drafts already written stay on the commit they were read at, so the next edit matches them.
-    ref = str(state.get("repo_branch") or "").strip()
-    base = str(state.get(DRAFT_BASE_FIELD) or "")
-    if base and has_drafts(state):
-        ref = base
+    ref = _draft_ref(state)
     try:
         # A pinned commit lets the run refuse drafts once the branch moves past it.
         if re.fullmatch(REPO_COMMIT_PATTERN, ref):

@@ -13,6 +13,7 @@ import pytest
 from ...api.errors import DomainError
 from ...config import settings
 from ...connectors import repo_drafts
+from ...connectors.github_repo import RepoFetchError
 from ...local.folder_tree import folder_entries, folder_source_id
 from ...local.tests.test_folder_tree import SHARED_VECTOR_ID
 from ...models.blackbox import LOCAL_REPO_PROVIDER
@@ -23,6 +24,7 @@ from ..agents.repo_browser import (
     LocalFolderBrowser,
     RepoBrowser,
     RepoCheckoutError,
+    checkout_commit,
     checkout_fetcher,
     checkout_tarball,
     fetch_repo_tarball,
@@ -1095,3 +1097,59 @@ def test_a_checkout_fetch_reads_a_public_repository_when_the_token_fails(monkeyp
     assert _unpacked(fetch()) == {"a.txt": (b"a", 0o644)}
     assert reads == [1]
     assert "Authorization" not in seen[0]
+
+
+def test_a_mac_checkout_uses_the_macs_git_and_no_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Mac app pins and packs a chat checkout with the Mac's own git, never a Skynet token (SKY-1249)."""
+    commit = "d" * 40
+    monkeypatch.setattr(repo_browser.git_access, "method_for", lambda provider: "ssh")
+    monkeypatch.setattr(repo_browser.git_access, "resolve_commit", lambda method, name, branch: commit)
+    packed: list[tuple[str, str, str]] = []
+
+    def archive(method: str, name: str, ref: str, max_bytes: int) -> bytes:
+        """Record the pack and give a one-file archive under ``repo/``.
+
+        Args:
+            method: The picked method.
+            name: The repository.
+            ref: The commit.
+            max_bytes: The size cap.
+
+        Returns:
+            The archive.
+        """
+        packed.append((method, name, ref))
+        return _tarball([_member("repo/a.txt")], {"repo/a.txt": b"a"})
+
+    monkeypatch.setattr(repo_browser.git_access, "checkout_archive", archive)
+    monkeypatch.setattr(repo_browser.transport, "download", lambda *args, **kwargs: pytest.fail("used the GitHub API"))
+
+    def no_token() -> str:
+        """Fail if the checkout reads a Skynet token.
+
+        Returns:
+            Never.
+        """
+        pytest.fail("read a Skynet token")
+
+    assert checkout_commit(no_token, "acme/shop", "main") == commit
+    assert _unpacked(checkout_fetcher(no_token, "acme/shop", "main")()) == {"a.txt": (b"a", 0o644)}
+    assert packed == [("ssh", "acme/shop", commit)]
+
+
+def test_a_failed_mac_checkout_is_a_checkout_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A git failure on the Mac becomes a checkout error with git's reason (SKY-1249)."""
+    monkeypatch.setattr(repo_browser.git_access, "method_for", lambda provider: "gh")
+
+    def refuse(method: str, name: str, branch: str | None) -> str:
+        """Fail as git does without access.
+
+        Raises:
+            RepoFetchError: Always.
+        """
+        raise RepoFetchError("git ls-remote failed.")
+
+    monkeypatch.setattr(repo_browser.git_access, "resolve_commit", refuse)
+    with pytest.raises(RepoCheckoutError, match="git ls-remote failed"):
+        checkout_fetcher(None, "acme/shop", "main")()
+    assert checkout_commit(None, "acme/shop", "main") == "main"
