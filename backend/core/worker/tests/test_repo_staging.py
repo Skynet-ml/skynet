@@ -55,11 +55,11 @@ from core.billing.signals import BudgetReached
 from core.billing.vercel_usage import PACKAGE_REGISTRY_HOSTS, PROPOSER_REGISTRY_HOSTS
 from core.config import LOCAL_CONTAINER_IMAGE_PATTERN
 from core.connectors.github_publish import HardeningSummary, PublishedChange, RepoPublishError
-from core.connectors.github_repo import RepoFetchError, RepoRateLimitError, RepoSnapshot
+from core.connectors.github_repo import RepoContentError, RepoFetchError, RepoRateLimitError, RepoSnapshot
 from core.exceptions import InfrastructureInterruptionError, ServiceError
 from core.i18n_en import t_en
 from core.i18n_keys import I18nKey
-from core.local import folder_tree
+from core.local import folder_tree, git_access
 from core.models.blackbox import (
     BLACKBOX_ENGINE_AUTORESEARCH,
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
@@ -118,6 +118,17 @@ from core.worker import local_folder, repo_staging, scoped_relay
 from core.worker.repo_gate import RepoGateError, check_hidden
 from core.worker.scoped_relay import McpRelay
 from core.worker.tests.conftest import PINNED_STEP_ENGINES
+
+
+@pytest.fixture(autouse=True)
+def _no_user_git_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the developer's own git config out of the real git commands; a test may set its own.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 
 @pytest.fixture(autouse=True)
@@ -1522,6 +1533,265 @@ def test_a_failed_anonymous_clone_says_to_connect(tmp_path: Path, monkeypatch: p
 
     assert workdirs
     assert not workdirs[0].exists()
+
+
+def _no_hosted_token(*_: Any) -> str:
+    """Fail the test when staging asks for a hosted token, a GitHub API lookup or a token clone.
+
+    Args:
+        *_: Ignored arguments.
+
+    Raises:
+        AssertionError: Always.
+    """
+    raise AssertionError("A run with the Mac's own git must not use a Skynet token.")
+
+
+@pytest.mark.parametrize("method", ["gh", "credential_helper", "ssh"])
+def test_a_mac_run_with_a_saved_git_method_uses_the_macs_own_git(
+    method: git_access.GitMethod, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a saved method in local mode, staging pins and clones with the Mac's git and no token (SKY-1249).
+
+    Args:
+        method: The saved git access method.
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    git_access.save_method(str(tmp_path), method)
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
+    lookups: list[tuple[str, str, str | None]] = []
+    fetches: list[dict[str, Any]] = []
+
+    def resolve(used: str, repository: str, branch: str | None) -> str:
+        """Record the local lookup and pin the branch.
+
+        Args:
+            used: The git method.
+            repository: The repository to look up.
+            branch: The branch to pin.
+
+        Returns:
+            The pinned commit.
+        """
+        lookups.append((used, repository, branch))
+        return "a" * 40
+
+    def clone(pinned: str, workdir: Path, remote: str, environment: dict[str, str], **options: bool) -> RepoSnapshot:
+        """Record the clone settings and pack an empty tree.
+
+        Args:
+            pinned: The pinned commit.
+            workdir: The scratch folder.
+            remote: The clone URL.
+            environment: The git environment.
+            **options: The clone options.
+
+        Returns:
+            A snapshot of an empty tree at the pinned commit.
+        """
+        fetches.append({"remote": remote, "environment": environment, **options})
+        return RepoSnapshot(commit=pinned, archive=_tree(workdir, {}), readonly_paths=(), size_bytes=1)
+
+    monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
+    monkeypatch.setattr(repo_staging, "github_token", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "resolve_commit", _no_hosted_token)
+    monkeypatch.setattr(git_access, "resolve_commit", resolve)
+    monkeypatch.setattr(repo_staging, "fetch_snapshot", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "clone_snapshot", clone)
+
+    staged_payload, staged = repo_staging.stage_repository(
+        _payload(None), username="alice", binding_id="b", engine=None
+    )
+
+    assert lookups == [(method, "acme/app", "main")]
+    assert staged_payload["target"]["repo"]["commit"] == "a" * 40
+    remote, environment = git_access.remote_and_env(method, "acme/app")
+    assert fetches == [
+        {
+            "remote": remote,
+            "environment": environment,
+            "lfs_url": git_access.lfs_url(method, "acme/app"),
+            "allow_local_submodules": False,
+            "github_submodules_only": True,
+        }
+    ]
+    assert not any("extraheader" in value for value in environment.values())
+    staged.cleanup()
+
+
+def test_a_mac_clone_that_fails_gives_the_git_login_advice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A clone that the Mac's git cannot do stops the run with the method and the ``gh auth login`` advice.
+
+    Args:
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    git_access.save_method(str(tmp_path), "ssh")
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+
+    def clone(pinned: str, workdir: Path, remote: str, environment: dict[str, str], **options: bool) -> RepoSnapshot:
+        """Refuse the clone the way ssh does without a working key.
+
+        Args:
+            pinned: The pinned commit.
+            workdir: The scratch folder.
+            remote: The clone URL.
+            environment: The git environment.
+            **options: The clone options.
+        """
+        raise RepoFetchError("git fetch failed: git@github.com: Permission denied (publickey).")
+
+    monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
+    monkeypatch.setattr(repo_staging, "github_token", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "clone_snapshot", clone)
+
+    with pytest.raises(RepoFetchError) as raised:
+        repo_staging.stage_repository(_payload("c" * 40), username="alice", binding_id="b", engine=None)
+
+    message = str(raised.value)
+    assert "Permission denied (publickey)" in message
+    assert "the SSH key" in message
+    assert "gh auth login" in message
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "The repository is larger than 100 MB compressed.",
+        "The repository uses Git LFS, which this server cannot fetch.",
+    ],
+)
+def test_a_mac_clone_content_failure_keeps_its_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    """A failure that is not about sign-in keeps its own message, with no ``gh auth login`` advice.
+
+    Args:
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+        reason: Why the snapshot failed after git read the repository.
+    """
+    git_access.save_method(str(tmp_path), "ssh")
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+
+    def clone(pinned: str, workdir: Path, remote: str, environment: dict[str, str], **options: bool) -> RepoSnapshot:
+        """Fail after git read the repository.
+
+        Args:
+            pinned: The pinned commit.
+            workdir: The scratch folder.
+            remote: The clone URL.
+            environment: The git environment.
+            **options: The clone options.
+        """
+        raise RepoContentError(reason)
+
+    monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
+    monkeypatch.setattr(repo_staging, "github_token", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "clone_snapshot", clone)
+
+    with pytest.raises(RepoFetchError) as raised:
+        repo_staging.stage_repository(_payload("c" * 40), username="alice", binding_id="b", engine=None)
+
+    assert str(raised.value) == reason
+
+
+def test_a_mac_run_with_no_saved_git_method_keeps_the_token_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no saved method, a Mac run keeps today's token path, so this change breaks no run.
+
+    Args:
+        tmp_path: An empty local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(git_access, "resolve_commit", _no_hosted_token)
+
+    staged_payload, staged = _stage_with({}, monkeypatch)
+
+    assert staged_payload["target"]["repo"]["commit"] == "c" * 40
+    staged.cleanup()
+
+
+def test_a_saved_git_method_outside_local_mode_keeps_the_token_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hosted worker ignores a git-access file, so only the Mac app uses the Mac's own git.
+
+    Args:
+        tmp_path: A state folder that holds a saved method.
+        monkeypatch: Pytest monkeypatch.
+    """
+    git_access.save_method(str(tmp_path), "ssh")
+    monkeypatch.setattr(repo_staging.settings, "local_mode", False)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(git_access, "resolve_commit", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "clone_snapshot", _no_hosted_token)
+
+    staged_payload, staged = _stage_with({}, monkeypatch)
+
+    assert staged_payload["target"]["repo"]["commit"] == "c" * 40
+    staged.cleanup()
+
+
+def _fixture_git(cwd: Path, *arguments: str) -> str:
+    """Run git in a fixture repository.
+
+    Args:
+        cwd: Repository root.
+        *arguments: Arguments after ``git``.
+
+    Returns:
+        Standard output, stripped.
+    """
+    command = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *arguments]
+    return subprocess.run(command, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_a_mac_clone_refuses_a_submodule_on_a_local_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hostile repository cannot copy another repository from the Mac into the run through a submodule.
+
+    The Mac's own git reaches more than a scoped token does, so its clone fetches submodules only from
+    github.com. The refusal is not a sign-in problem, so it carries no sign-in advice.
+
+    Args:
+        tmp_path: Scratch folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    private = tmp_path / "private"
+    private.mkdir()
+    _fixture_git(private, "init", "--quiet")
+    (private / "secret.txt").write_text("private\n")
+    _fixture_git(private, "add", "--all")
+    _fixture_git(private, "commit", "--quiet", "-m", "private")
+    app = tmp_path / "app"
+    app.mkdir()
+    _fixture_git(app, "init", "--quiet")
+    _fixture_git(app, "config", "uploadpack.allowAnySHA1InWant", "true")
+    (app / "main.py").write_text("x = 1\n")
+    _fixture_git(app, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", f"file://{private}", "lib")
+    _fixture_git(app, "add", "--all")
+    _fixture_git(app, "commit", "--quiet", "-m", "app")
+    pinned = _fixture_git(app, "rev-parse", "HEAD")
+    state = tmp_path / "state"
+    git_access.save_method(str(state), "credential_helper")
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(state))
+    _, environment = git_access.remote_and_env("credential_helper", "acme/app")
+    monkeypatch.setattr(git_access, "remote_and_env", lambda method, repository: (f"file://{app}", environment))
+    monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
+    monkeypatch.setattr(repo_staging, "github_token", _no_hosted_token)
+
+    with pytest.raises(RepoFetchError, match=r"fetches submodules only from github\.com") as refused:
+        repo_staging.stage_repository(_payload(pinned), username="alice", binding_id="b", engine=None)
+    assert "gh auth login" not in str(refused.value)
 
 
 def test_a_failure_with_a_connection_keeps_the_original_error(monkeypatch: pytest.MonkeyPatch) -> None:

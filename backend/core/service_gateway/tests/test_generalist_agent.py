@@ -38,7 +38,7 @@ from core.api.routers.artifacts import ArtifactCreateRequest, create_artifacts_r
 from core.api.routers.setup_draft import SETUP_DRAFT_WRITE_TOOLS
 from core.config import settings
 from core.local.picked_folders import is_picked
-from core.service_gateway.agents import connector_tools, docs_tools, pi_bridge, pi_react, web_tools
+from core.service_gateway.agents import connector_tools, docs_tools, mcp_connector_tools, pi_bridge, pi_react, web_tools
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.code import AgentStoppedError, _agent_error_payload
@@ -3921,6 +3921,56 @@ async def test_wizard_screen_chat_gets_no_connector_tools(monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wizard_state", [WizardState(), WizardState(wizard_screen="brief")])
+async def test_every_chat_screen_gets_the_account_mcp_connector_tools(
+    monkeypatch: pytest.MonkeyPatch, wizard_state: WizardState
+) -> None:
+    """The plain chat and a wizard screen chat both get the account's connector tools; ``auto`` runs unasked (SKY-1242)."""
+    target = _linked_chat(monkeypatch)
+    seen: list[tuple[Any, str]] = []
+
+    async def list_issues() -> str:
+        """Answer as a connector tool.
+
+        Returns:
+            The issues.
+        """
+        return "SKY-1"
+
+    async def toolset(engine: Any, username: str) -> mcp_connector_tools.ConnectorToolset:
+        """Return one ``auto`` connector tool.
+
+        Args:
+            engine: The chat's engine.
+            username: The chat's owner.
+
+        Returns:
+            The toolset.
+        """
+        seen.append((engine, username))
+        tool = dspy.Tool(func=list_issues, name="linear__list_issues", desc="List issues.", args={})
+        return mcp_connector_tools.ConnectorToolset([tool], {"linear__list_issues": "auto"})
+
+    monkeypatch.setattr(generalist_module, "account_connector_tools", toolset)
+    events: list[dict] = []
+
+    await _linked_turn(
+        target,
+        [("linear__list_issues", {}), ("submit", {"assistant_message": "I found SKY-1. What is the task?"})],
+        events,
+        wizard_state=wizard_state,
+    )
+
+    assert seen == [(target.engine, "bob")]
+    allowed = events[0]["data"]["allowed_tools"]
+    assert len(allowed) == len(set(allowed))
+    assert [name for name in allowed if "__" in name] == ["linear__list_issues"]
+    assert not [e for e in events if e["event"] == "pending_approval"]
+    ends = [e["data"] for e in events if e["event"] == "tool_end"]
+    assert [(e["tool"], e["status"], e["result"]) for e in ends] == [("linear__list_issues", "ok", "SKY-1")]
+
+
+@pytest.mark.asyncio
 async def test_connector_import_waits_for_approval_in_ask_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     """In Ask mode a connector import sends pending_approval, and a declined import saves nothing (SKY-1151)."""
     target = _linked_chat(monkeypatch)
@@ -4969,6 +5019,24 @@ def test_artifact_rule_describes_the_app_as_a_static_bundle() -> None:
     assert "Its page gets data only through the bridge" in text
     assert "its assets use relative paths" in text
     assert "Only html, react and app pages can call it." in text
+
+
+def test_artifact_rule_tells_the_agent_an_app_uses_the_bridge() -> None:
+    """The app paragraph says how an app reaches the bridge, so the agent builds one (SKY-1081).
+
+    The staging check of SKY-1055 asked for an app that uses the bridge, and
+    the agent said it cannot. The frame defines ``window.skynet`` before the
+    bundle's index.html runs (``appDocument`` in ``frame-document.ts``).
+    """
+    section = GENERALIST_SYSTEM_PROMPT.split("* Artifacts:")[1].split("\n* ")[0]
+    text = " ".join(section.split())
+    app = text.split("An app is JSON")[1].split("A page gets Skynet data only through the bridge API")[0]
+
+    assert "``window.skynet``" in app
+    assert "before the scripts of its index.html run" in app
+    assert "no import, no package and no script tag" in app
+    assert "A bridge call is not a network call." in app
+    assert "never say that an app cannot use the bridge" in app
 
 
 def test_artifact_rule_states_every_app_manifest_check() -> None:

@@ -25,7 +25,7 @@ from ..config import VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS, app_env, settings
 from ..connectors.dataset_mcp import DatasetToolsBroker, dataset_provider, is_linked
 from ..exceptions import DETERMINISTIC_FAILURE, INFRASTRUCTURE_INTERRUPTION, InfrastructureInterruptionError
 from ..i18n_en import t_en
-from ..local import hosted_link
+from ..local import hosted_link, local_mcp
 from ..models.common import ProviderRouting
 from ..storage.run_call_store import call_candidate_key
 from .budgets import BudgetError, BudgetInsufficientError, settled_charges
@@ -1564,6 +1564,21 @@ class ModelGateway:
             },
         )
 
+    def _local_server_failed(self, name: str, error: Exception) -> None:
+        """Tell the run log that a local MCP server on this Mac could not join the run.
+
+        Args:
+            name: The local server name.
+            error: Why its broker did not open.
+        """
+        reason = error.code if isinstance(error, McpOAuthError) else "mcp_connection.tools_unavailable"
+        self._notify_run(
+            "connector.local_server_failed",
+            f"The run could not open the local MCP server {name}, so it runs without it. "
+            "Check the server in Settings, then start the run again.",
+            {"connector": name, "reason": reason},
+        )
+
     def _account_connectors(self) -> dict[str, AccountConnector]:
         """Read the account's MCP connections once for this gateway.
 
@@ -1621,13 +1636,19 @@ class ModelGateway:
         tells the user how to reconnect it.
 
         Returns:
-            Names of the enabled connections that are connected or need a new sign-in.
+            Names of the enabled connections that are connected or need a new
+            sign-in, then on the Mac the enabled local MCP servers (SKY-1237).
         """
-        return [
+        account = self._account_connectors()
+        names = [
             name
-            for name, record in self._account_connectors().items()
+            for name, record in account.items()
             if record.enabled and record.status in (STATUS_CONNECTED, STATUS_NEEDS_AUTH)
         ]
+        if settings.local_mode:
+            # An account connection keeps its name; a local server with the same name stays out.
+            names += [name for name in local_mcp.get_manager().run_server_names() if name not in account]
+        return names
 
     def _approval_gate(
         self,
@@ -1691,7 +1712,10 @@ class ModelGateway:
         one that needs a new sign-in gets a run log notice instead of a route.
         On hosted a dataset connection's broker runs the dataset tools in
         process, and a Notion or Hugging Face connection also gets the dataset
-        tools of its linked provider (SKY-1240).
+        tools of its linked provider (SKY-1240). On the Mac a name with no
+        account connection may be an enabled local MCP server; its broker runs
+        on this Mac with the same tool approvals (SKY-1237). A local server
+        whose broker does not open gets a run log notice instead of a route.
 
         Args:
             names: OAuth connection names from the run's tool list.
@@ -1710,8 +1734,13 @@ class ModelGateway:
         account = self._account_connectors()
         username = self.runtime.username
         brokers: dict[str, tuple[str | None, Callable[[], str] | None, Mapping[str, str], str | None]] = {}
+        local_names: list[str] = []
+        local_servers = local_mcp.get_manager().run_server_names() if settings.local_mode else []
         for name in dict.fromkeys(names):
             record = account.get(name)
+            if record is None and name in local_servers:
+                local_names.append(name)
+                continue
             if record is not None and not record.enabled:
                 logger.info("The connector %s is off, so the run gets no route to it.", name)
                 continue
@@ -1784,6 +1813,24 @@ class ModelGateway:
                     broker = remote
                 else:
                     raise McpOAuthError("mcp_connection.unknown_connector", 404, name=name)
+                self._connectors[token] = broker
+                self._connector_tokens[name] = token
+            routes[name] = {"url": self.url, "token": token}
+        for name in local_names:
+            token = self._connector_tokens.get(name)
+            if token is None:
+                manager = local_mcp.get_manager()
+                # One broken server on this Mac must not stop a run that uses other connectors.
+                try:
+                    broker = manager.run_broker(
+                        name,
+                        check_admission=self.runtime.check_admission,
+                        authorize_tool=self._approval_gate(name, manager.tool_approvals(name), authorize_tool),
+                    )
+                except Exception as error:
+                    self._local_server_failed(name, error)
+                    continue
+                token = secrets.token_urlsafe(32)
                 self._connectors[token] = broker
                 self._connector_tokens[name] = token
             routes[name] = {"url": self.url, "token": token}
@@ -2085,6 +2132,10 @@ class ModelGateway:
             self._routes.clear()
             self._capabilities.clear()
             self._tools = None
+            for broker in self._connectors.values():
+                # A local stdio server is a process this run started; it stops with the run.
+                if isinstance(broker, local_mcp.LocalStdioBroker | local_mcp.LocalHttpBroker):
+                    broker.close()
             self._connectors.clear()
             self._connector_tokens.clear()
             self._evaluator = None

@@ -120,6 +120,7 @@ from .host_shell import (
     scratch_host_runner,
     use_folder_tool,
 )
+from .mcp_connector_tools import ConnectorToolset, account_connector_tools
 from .pi_bridge import turn_stopped
 from .pi_react import run_react_turn_on_pi
 from .repo_browser import checkout_commit, checkout_fetcher
@@ -3727,7 +3728,13 @@ Capabilities worth knowing about:
   build command, the files are the bundle, and output_dir (default .)
   needs an index.html. An app has no server and opens
   no port. Its page gets data only through the bridge, and its assets
-  use relative paths (./app.js, never /app.js).
+  use relative paths (./app.js, never /app.js). An app can use the
+  bridge below: the frame defines ``window.skynet`` before the scripts
+  of its index.html run, with no import, no package and no script tag,
+  and the app's own scripts call it as an html page does. A bridge call
+  is not a network call. When the user asks for an app that reads or
+  writes data, calls a model, or uses storage, a connector or a job,
+  build it with the bridge; never say that an app cannot use the bridge.
   A page gets Skynet data only through the bridge API on
   ``window.skynet``. Only html, react and app pages can call it. These are
   its only calls. Each returns a Promise; a failed call rejects with an
@@ -5376,6 +5383,12 @@ async def _drive_generalist_agent(
             if feedback_target is not None and screen is None
             else []
         )
+        # Every screen of a stored chat gets the account's MCP connectors, as runs do (SKY-1242).
+        account_connectors = (
+            await account_connector_tools(feedback_target.engine, feedback_target.username)
+            if feedback_target is not None
+            else ConnectorToolset()
+        )
         manage_tools: list[dspy.Tool] = []
         if feedback_target is not None:
             secret_store = SavedSecretStore(feedback_target.engine)
@@ -5417,6 +5430,21 @@ async def _drive_generalist_agent(
                     else []
                 ),
             ]
+        ]
+        dspy_tools += [
+            _wrap_tool_with_approval(
+                tool,
+                trust_mode=trust_mode,
+                registry=registry,
+                emit=emit,
+                outer_loop=outer_loop,
+                wizard_state=wizard_state,
+                authoring_flag=authoring_flag,
+                # The connection's own approval mode wins over the trust mode, as on the hosted proxy.
+                needs_approval=account_connectors.needs_approval,
+                approval_owner=approval_owner,
+            )
+            for tool in account_connectors.tools
         ]
         if feedback_target is not None:
             dspy_tools.append(
