@@ -94,6 +94,26 @@ def test_repo_target_round_trips_without_a_starting_version(wizard_client: TestC
     assert patch == {"repository": "acme/support-bot"}
 
 
+def test_repo_branch_round_trips_after_the_repository(wizard_client: TestClient) -> None:
+    """The agent sets the branch the user named; the patch puts it after the repository, which resets it."""
+    resp = wizard_client.post(
+        "/wizard/update", json={"repo_branch": " feat/skynet-relay-base-urls ", "repository": "acme/bot"}
+    )
+
+    assert resp.status_code == 200, resp.text
+    patch = resp.json()["wizard_state"]
+    assert patch == {"repository": "acme/bot", "repo_branch": "feat/skynet-relay-base-urls"}
+    assert list(patch) == ["repository", "repo_branch"]
+
+
+def test_an_empty_repo_branch_selects_the_default_branch(wizard_client: TestClient) -> None:
+    """An empty branch goes back to the repository's default branch."""
+    resp = wizard_client.post("/wizard/update", json={"repo_branch": ""})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["wizard_state"] == {"repo_branch": ""}
+
+
 @pytest.mark.parametrize("name", ["acme", "acme/bot/extra", "https://github.com/acme/bot", "acme/ bot"])
 def test_malformed_repository_rejected(wizard_client: TestClient, name: str) -> None:
     """Only a bare owner/name reaches the repository picker."""

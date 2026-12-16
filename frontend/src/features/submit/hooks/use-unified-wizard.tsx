@@ -130,6 +130,8 @@ import {
   repoCheckRefused,
   repoCheckTarget,
   sandboxCatalogForRepo,
+  branchLast,
+  withBranch,
   withRepository,
   withTaskPatch,
   type InputsSlice,
@@ -1425,7 +1427,7 @@ export function WizardV2Provider({
     // Two repository writes can land in one pulse while `state` is still the
     // render's; the draft written first is the base for the second.
     let repo = state.task.repo;
-    for (const key of keys) {
+    for (const key of branchLast(keys)) {
       switch (key) {
         case "job_name":
           if (typeof shared.job_name === "string") patchMeta({ name: shared.job_name });
@@ -1449,6 +1451,12 @@ export function WizardV2Provider({
           // The user picked a folder; the agent cannot swap it for a repository.
           if (typeof shared.repository !== "string" || !shared.repository || isLocalRepo(repo)) break;
           repo = withRepository(repo, shared.repository);
+          patchTask({ repo });
+          break;
+        }
+        case "repo_branch": {
+          if (typeof shared.repo_branch !== "string" || isLocalRepo(repo)) break;
+          repo = withBranch(repo, shared.repo_branch);
           patchTask({ repo });
           break;
         }

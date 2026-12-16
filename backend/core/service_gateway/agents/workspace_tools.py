@@ -796,15 +796,18 @@ def workspace_tools(
         """Return the state the read tools read: the snapshot with this turn's writes merged in.
 
         Returns:
-            The merged state. Once the turn picked another repository, it has
-            no draft fields and no ``repo_branch``.
+            The merged state. Once the turn picked another repository or
+            branch, it has no draft fields, and ``repo_branch`` only when
+            this turn wrote it after the last repository change.
         """
         current = cast(dict[str, Any], {**state, **turn.wizard_patch})
         if turn.source_changed:
-            # The Repository agent can pick another repository mid-turn (SKY-756). The drafts and
-            # their base commit belong to the old one, and the new one has no such commit. The old
-            # branch goes too, as the form's withRepository() clears it: the new one opens at its default.
-            return {key: value for key, value in current.items() if key not in _DRAFT_FIELDS | {"repo_branch"}}
+            # The Repository agent can pick another repository or branch mid-turn (SKY-756). The drafts
+            # and their base commit belong to the old tree. The old branch goes too, as the form's
+            # withRepository() clears it: the new repository opens at its default, or at the branch
+            # this turn wrote for it.
+            dropped = _DRAFT_FIELDS if "repo_branch" in turn.wizard_patch else _DRAFT_FIELDS | {"repo_branch"}
+            return {key: value for key, value in current.items() if key not in dropped}
         return current
 
     async def browse(read: Callable[[RepoBrowser], RepoRead]) -> RepoRead:

@@ -697,9 +697,11 @@ class _TurnAuthoringFlag:
         # roles (use-unified-wizard.tsx), so the mode the snapshot or an
         # earlier write holds is unknown until this turn writes it again.
         self.data_mode_unknown = False
-        # Set by a write that picks another repository. The form then clears the
-        # branch and the drafts, so the read tools drop them for the rest of the
-        # turn, also when a later write picks the first repository again (SKY-756).
+        # Set by a write that picks another repository or branch. The form then
+        # drops the drafts, and a new repository also clears the branch, so the
+        # read tools drop them for the rest of the turn, also when a later write
+        # picks the first repository again (SKY-756). A branch this turn wrote
+        # after the last repository change stays in ``wizard_patch``.
         self.source_changed = False
         # A Continue or Back move ends the turn well on its own (see
         # :func:`screen_turn_guard`), and the guard refuses one reply at most.
@@ -785,10 +787,10 @@ _WIZARD_NO_CHANGE = "No change: every field already holds that value, so nothing
 _PLACEHOLDER_STRINGS = frozenset({"", "null", "none", "undefined"})
 # Optional text fields that an empty string clears, as the wizard route does
 # (core/api/routers/wizard.py). Gilad: the agent must be able to clear them.
-_CLEARABLE_FIELDS = frozenset({"job_description", "task_background"})
+_CLEARABLE_FIELDS = frozenset({"job_description", "task_background", "repo_branch"})
 # The wizard route strips these before it stores them, so a resend with other
 # outer spaces changes nothing.
-_STRIPPED_TEXT_FIELDS = frozenset({"job_name", "job_description", "task_objective", "task_background"})
+_STRIPPED_TEXT_FIELDS = frozenset({"job_name", "job_description", "task_objective", "task_background", "repo_branch"})
 # The update_wizard_state fields that the form copies back into the shared
 # wizard state on each edit (``outgoing`` in
 # frontend/src/features/submit/hooks/use-unified-wizard.tsx). Only for these
@@ -805,6 +807,7 @@ _FORM_SYNCED_FIELDS = frozenset(
         "task_objective",
         "task_background",
         "repository",
+        "repo_branch",
         "data_mode",
         "optimizer_choice",
         "run_code",
@@ -1246,7 +1249,7 @@ class _ApprovalGatedTool:
                 stream.close()
             shown = self._keep_existing_job_name(_serialize_tool_result(result))
             if self._tool_name == "update_wizard_state":
-                self._note_source_change(kwargs.get("repository"))
+                self._note_source_change(kwargs.get("repository"), kwargs.get("repo_branch"))
                 if isinstance(shown, dict):
                     shown = {**shown, "previous": self._previous_values(kwargs)}
                 self._authoring_flag.wizard_patch.update(kwargs)
@@ -1416,6 +1419,9 @@ class _ApprovalGatedTool:
                 known[key] = previous[key]
             elif key in patch:
                 known[key] = patch[key]
+        current = {**self._wizard_state, **patch}
+        if "repo_branch" in known and kwargs.get("repository") not in (None, current.get("repository")):
+            known["repo_branch"] = None
         return known
 
     def _keep_existing_job_name(self, serialized: Any) -> Any:
@@ -1440,19 +1446,25 @@ class _ApprovalGatedTool:
             return serialized
         return {**serialized, "wizard_state": {k: v for k, v in patch.items() if k != "job_name"}}
 
-    def _note_source_change(self, repository: Any) -> None:
-        """Mark the turn's source as changed when a write picks another repository.
+    def _note_source_change(self, repository: Any, branch: Any = None) -> None:
+        """Mark the turn's source as changed when a write picks another repository or branch.
 
         Call it before the write joins ``wizard_patch``: it compares with the
-        repository the wizard holds now. The same repository again is no change.
+        repository and ref the wizard holds now. The same value again is no change.
 
         Args:
             repository: The repository the write sets, or ``None`` when it sets none.
+            branch: The branch the write sets (``""`` for the default branch), or ``None`` when it sets none.
         """
-        if repository is None:
-            return
-        current = {**self._wizard_state, **self._authoring_flag.wizard_patch}.get("repository")
-        if repository != current:
+        current = {**self._wizard_state, **self._authoring_flag.wizard_patch}
+        if repository is not None and repository != current.get("repository"):
+            self._authoring_flag.source_changed = True
+            if branch is None and current.get("repo_branch"):
+                # The form's withRepository() clears the branch. An absent key would fall back to the
+                # snapshot, which holds the old repository's branch.
+                self._authoring_flag.wizard_patch["repo_branch"] = ""
+        # The snapshot's ``repo_branch`` is the pinned commit when there is one, and a branch write clears it.
+        if branch is not None and str(branch).strip() != str(current.get("repo_branch") or ""):
             self._authoring_flag.source_changed = True
 
 
@@ -1890,6 +1902,7 @@ _FIELD_STEP: dict[str, int] = {
     "task_background": 1,
     "starting_version": 1,
     "repository": 1,
+    "repo_branch": 1,
     "data_mode": 2,
     "staged_dataset_id": 2,
     "split_fractions": 2,
@@ -1968,7 +1981,8 @@ def validate_wizard_patch_order(patch: dict[str, Any], state: WizardState) -> st
     Returns:
         ``None`` when the patch respects the order; otherwise a one-line
         English error naming the blocked field and the steps to do first,
-        or refusing a ``repository`` for a local-folder run.
+        or refusing a ``repository`` for a local-folder run, or a
+        ``repo_branch`` with no repository.
     """
     if "repository" in patch and {**state, **patch}.get("repo_provider") == LOCAL_REPO_PROVIDER:
         # The run's source follows ``repository``, so setting it would turn the local run into a git run.
@@ -1976,6 +1990,10 @@ def validate_wizard_patch_order(patch: dict[str, Any], state: WizardState) -> st
             "Refused: this run uses the local folder at ``repo_path``, so ``repository`` must stay unset. "
             "Nothing was saved."
         )
+    if "repo_branch" in patch:
+        merged = {**state, **patch}
+        if merged.get("repo_provider") == LOCAL_REPO_PROVIDER or not str(merged.get("repository") or "").strip():
+            return "Refused: a branch belongs to a repository, so set ``repository`` first. Nothing was saved."
     touched = [(_FIELD_STEP[f], f) for f in patch if f in _FIELD_STEP]
     if not touched:
         return None
@@ -1999,7 +2017,7 @@ def validate_wizard_patch_order(patch: dict[str, Any], state: WizardState) -> st
 # so nothing changes out of sight. Mirrors the frontend's ``wizard-pages``.
 _SCREEN_FIELDS: dict[str, frozenset[str]] = {
     "brief": frozenset({"task_objective", "task_background"}),
-    "artifact": frozenset({"repository"}),
+    "artifact": frozenset({"repository", "repo_branch"}),
     "source": frozenset({"data_mode", "staged_dataset_id", "split_fractions", "shuffle", "seed"}),
     "plan": frozenset({"optimizer_choice", "model_config", "reflection_model_config"}),
     "optimizer": frozenset({"optimizer_choice"}),
@@ -4163,8 +4181,9 @@ SCREEN_FOCUS: dict[str, str] = {
         "Say that Skynet verified the repository only when ``repo_check`` is ``ok``. When it is ``unchecked``, "
         "the app could not check the repository (for example a rate limit or a host error): the run can go, "
         "but never say that the repository is verified.\n"
-        "* A run checks out the repository's default branch; the wizard has no branch setting. When the "
-        "user names another branch, say so, and say they can make that branch the default on GitHub.\n"
+        "* A run checks out the repository's default branch unless you set ``repo_branch``. When the user "
+        "names a branch, set ``repo_branch`` to it, after ``repository``; an empty string goes back to the "
+        "default branch. A new branch clears a pinned commit. Set a branch only when the user names it.\n"
         "* Before you describe the repository, read its root with ``list_repo_folder`` (it shows the README "
         "and the manifest) and any other file with ``read_repo_file``; describe only what you read."
     ),

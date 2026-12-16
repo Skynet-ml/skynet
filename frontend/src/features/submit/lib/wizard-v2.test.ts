@@ -29,6 +29,8 @@ const {
   objectiveIssue,
   repoTaskIssue,
   taskIssue,
+  branchLast,
+  withBranch,
   withRepository,
   withTaskPatch,
   wizardSteps,
@@ -420,6 +422,11 @@ test("a repository that needs data keeps Inputs", () => {
   );
 });
 
+test("branchLast applies a branch after the repository of a later write", () => {
+  assert.deepEqual(branchLast(["repo_branch", "repository"]), ["repository", "repo_branch"]);
+  assert.deepEqual(branchLast(["job_name", "repository"]), ["job_name", "repository"]);
+});
+
 test("withRepository picks a repository from its default branch", () => {
   const pinned = { ...emptyRepoDraft(), repository: "acme/old", branch: "dev", commit: "abc1234" };
   assert.deepEqual(withRepository(pinned, "acme/bot"), {
@@ -429,6 +436,15 @@ test("withRepository picks a repository from its default branch", () => {
     commit: "",
   });
   assert.equal(withRepository(pinned, "acme/old"), pinned);
+});
+
+test("withBranch moves the draft to the agent's branch and drops a pinned commit", () => {
+  const pinned = { ...emptyRepoDraft(), repository: "acme/bot", branch: "main", commit: "abc1234" };
+  assert.deepEqual(withBranch(pinned, "feat/x"), { ...pinned, branch: "feat/x", commit: "" });
+  assert.deepEqual(withBranch(pinned, "main"), { ...pinned, commit: "" });
+  assert.deepEqual(withBranch(pinned, ""), { ...pinned, branch: "", commit: "" });
+  const unpinned = { ...pinned, commit: "" };
+  assert.equal(withBranch(unpinned, "main"), unpinned);
 });
 
 test("withTaskPatch drops the draft files when the repository, branch or commit moves", () => {
