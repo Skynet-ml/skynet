@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -1614,3 +1614,100 @@ def test_an_unfinished_sign_in_on_the_provider_name_finishes_into_the_dataset_ro
     stored = _stored(connections, "notion")
     assert (stored.kind, stored.server_url, stored.status) == (client.KIND_REMOTE, url, "connected")
     assert stored.tool_approvals == DATASET_AUTO_APPROVALS
+
+
+def _open_sign_in(oauth_server: OAuthServerState, monkeypatch: pytest.MonkeyPatch, name: str) -> tuple[str, str]:
+    """Start a Notion sign-in and pass the server's consent step.
+
+    Args:
+        oauth_server: The local OAuth MCP server.
+        monkeypatch: The patcher.
+        name: The connection name.
+
+    Returns:
+        The callback state and code.
+    """
+    url = f"{oauth_server.base}/mcp"
+    _notion_preset(monkeypatch, url)
+    authorize_url = client.start_connection("alice", name, url, REDIRECT_URI, preset="notion")
+    answer = httpx.get(authorize_url, follow_redirects=False, trust_env=False)
+    callback = parse_qs(urlsplit(answer.headers["location"]).query)
+    return callback["state"][0], callback["code"][0]
+
+
+def test_a_link_waits_for_a_finish_and_keeps_the_row_that_it_made_remote(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Let a finish that holds the user's lock commit first; the link then sees the remote row and keeps it."""
+    state, code = _open_sign_in(oauth_server, monkeypatch, "notion")
+    lock = dataset_mcp.lock_user_connections
+
+    def finish_first(session: Any, username: str) -> None:
+        _complete(state, code)
+        lock(session, username)
+
+    monkeypatch.setattr(dataset_mcp, "lock_user_connections", finish_first)
+
+    dataset_mcp.link_connection(connections, "alice", "notion")
+
+    rows = _stored_all(connections)
+    assert [(row.name, row.kind, row.credentials_encrypted is not None) for row in rows] == [
+        ("notion", client.KIND_REMOTE, True)
+    ]
+    assert rows[0].server_url == f"{oauth_server.base}/mcp"
+
+
+def test_a_finish_waits_for_a_link_and_then_refuses_the_taken_provider(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Let a link that holds the user's lock commit first; the finish then sees its dataset row and refuses."""
+    state, code = _open_sign_in(oauth_server, monkeypatch, "my-notion")
+    lock = client.lock_user_connections
+
+    def link_first(session: Any, username: str) -> None:
+        dataset_mcp.link_connection(connections, "alice", "notion")
+        lock(session, username)
+
+    monkeypatch.setattr(client, "lock_user_connections", link_first)
+
+    with pytest.raises(client.McpOAuthError, match="provider_taken"):
+        _complete(state, code)
+
+    serving = {
+        row.name: row.kind
+        for row in _stored_all(connections)
+        if row.kind == client.KIND_DATASET or row.credentials_encrypted is not None
+    }
+    assert serving == {"notion": client.KIND_DATASET}
+
+
+def _stored_all(engine: Any) -> list[McpServerConnectionModel]:
+    """Read every connection of alice.
+
+    Args:
+        engine: The test database engine.
+
+    Returns:
+        The rows.
+    """
+    with Session(engine) as session:
+        rows = session.query(McpServerConnectionModel).filter_by(username="alice").all()
+        session.expunge_all()
+    return rows
+
+
+@pytest.mark.parametrize(("dialect", "locks"), [("postgresql", 1), ("sqlite", 0)])
+def test_the_user_lock_is_a_postgres_transaction_lock(dialect: str, locks: int) -> None:
+    """Take one transaction advisory lock per user on Postgres; SQLite writes one at a time already."""
+    calls: list[tuple[Any, ...]] = []
+    session = SimpleNamespace(
+        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name=dialect)),
+        execute=lambda *args: calls.append(args),
+    )
+
+    client.lock_user_connections(cast(Any, session), "alice")
+
+    assert len(calls) == locks
+    if locks:
+        assert "pg_advisory_xact_lock" in str(calls[0][0])
+        assert calls[0][1] == {"key": "mcp-connections:alice"}

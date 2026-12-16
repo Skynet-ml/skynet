@@ -31,7 +31,13 @@ from sqlalchemy.orm import Session
 
 from ..api.errors import DomainError
 from ..billing.mcp_broker import DEFAULT_TIMEOUT_SECONDS, McpEndpointAuthError, McpToolsBroker, ToolCall
-from ..billing.mcp_oauth_client import KIND_DATASET, REGISTRATION_NONE, STATUS_CONNECTED, STATUS_NEEDS_AUTH
+from ..billing.mcp_oauth_client import (
+    KIND_DATASET,
+    REGISTRATION_NONE,
+    STATUS_CONNECTED,
+    STATUS_NEEDS_AUTH,
+    lock_user_connections,
+)
 from ..billing.mcp_server_presets import DATASET_AUTO_APPROVALS, DATASET_PRESETS, DATASET_TOOL_NAMES
 from ..i18n import t_locale
 from ..storage.models import McpServerConnectionModel
@@ -133,6 +139,7 @@ def link_connection(engine: Engine, username: str, provider: str, approvals: dic
         return
     now = datetime.now(UTC)
     with Session(engine) as session:
+        lock_user_connections(session, username)
         rows = (
             session.query(McpServerConnectionModel)
             .filter(

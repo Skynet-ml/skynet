@@ -48,7 +48,7 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthMetadata, OAuthToke
 from mcp.shared.auth_utils import check_resource_allowed, resource_url_from_server_url
 from mcp.types import LATEST_PROTOCOL_VERSION
 from pydantic import ValidationError
-from sqlalchemy import Engine, or_
+from sqlalchemy import Engine, or_, text
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -694,6 +694,24 @@ def _row(session: Session, username: str, name: str) -> McpServerConnectionModel
     )
 
 
+def lock_user_connections(session: Session, username: str) -> None:
+    """Serialize one user's changes to the connections that serve a provider until the transaction ends.
+
+    A link and a sign-in finish each read the provider's rows and then write
+    one. Without the lock, both can pass the check, and two rows serve one
+    provider, or a link rewrites a row that a finish just made remote.
+    SQLite writes one at a time already.
+
+    Args:
+        session: The open transaction; call before it reads the rows.
+        username: The owner.
+    """
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"mcp-connections:{username}"}
+        )
+
+
 def _check_provider_free(session: Session, username: str, name: str, preset: str | None) -> None:
     """Refuse a second connection that would serve one provider's dataset tools.
 
@@ -1035,6 +1053,7 @@ def finish_connection(username: str, connection_id: str, handle: str) -> str:
     credentials["refresh_token"] = token.refresh_token
     now = datetime.now(UTC)
     with Session(_db()) as session:
+        lock_user_connections(session, username)
         row = session.get(McpServerConnectionModel, connection_id)
         if row is None:
             raise McpOAuthError("mcp_connection.state_invalid", 400)
