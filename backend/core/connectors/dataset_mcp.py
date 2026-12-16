@@ -46,6 +46,9 @@ from .vault import ConnectorVault
 logger = logging.getLogger(__name__)
 
 PROVIDERS: frozenset[str] = frozenset({hf.PROVIDER, *registry.PROVIDERS})
+# Repository reads use these credentials too, so a dataset connection of a
+# repository host never owns them.
+REPOSITORY_HOSTS: frozenset[str] = frozenset({"github", "gitlab", "bitbucket"})
 
 BROWSE_TOOL, PREVIEW_TOOL, READ_TOOL = DATASET_TOOL_NAMES
 TOOL_NAMES: frozenset[str] = frozenset(DATASET_TOOL_NAMES)

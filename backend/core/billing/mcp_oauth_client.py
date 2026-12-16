@@ -56,7 +56,7 @@ from ..connectors.vault import vault_cipher
 from ..i18n_en import t_en
 from ..storage.models import McpServerConnectionModel
 from .mcp_broker import EndpointResolutionError, _pinned_address, _PinnedTransport
-from .mcp_server_presets import PRESETS
+from .mcp_server_presets import DATASET_PRESETS, PRESETS
 
 STATUS_PENDING = "pending"
 STATUS_CONNECTED = "connected"
@@ -694,6 +694,37 @@ def _row(session: Session, username: str, name: str) -> McpServerConnectionModel
     )
 
 
+def _check_provider_free(session: Session, username: str, name: str, preset: str | None) -> None:
+    """Refuse a second connection that would serve one provider's dataset tools.
+
+    A Notion or Hugging Face preset connection serves the dataset tools of its
+    provider, like the provider's dataset connection does. One provider has
+    one such connection (decision D1), or a run would get the tools twice.
+
+    Args:
+        session: Open session.
+        username: Owner.
+        name: The name of the connection that signs in.
+        preset: The preset of the sign-in.
+
+    Raises:
+        McpOAuthError: 409 ``provider_taken`` when another connection has the preset.
+    """
+    if preset is None or preset not in DATASET_PRESETS:
+        return
+    other = (
+        session.query(McpServerConnectionModel.id)
+        .filter(
+            McpServerConnectionModel.username == username,
+            McpServerConnectionModel.preset == preset,
+            McpServerConnectionModel.name != name,
+        )
+        .first()
+    )
+    if other is not None:
+        raise McpOAuthError("mcp_connection.provider_taken", 409, provider=PRESETS[preset].title)
+
+
 def start_connection(
     username: str,
     name: str,
@@ -722,7 +753,9 @@ def start_connection(
         McpOAuthError: When the name, URL, client or preset is invalid, the URL
             resolves to a private or loopback address, or discovery or
             registration fails. 409 ``name_reserved`` when a dataset
-            connection holds the name and the preset is not its own.
+            connection holds the name and the preset is not its own; 409
+            ``provider_taken`` when another connection serves the preset's
+            dataset tools.
     """
     validate_name(name)
     _validate_server_url(server_url)
@@ -742,6 +775,7 @@ def start_connection(
         # connector would have no connection for its tools.
         if held is not None and held.kind == KIND_DATASET and held.preset != preset:
             raise McpOAuthError("mcp_connection.name_reserved", 409, name=name)
+        _check_provider_free(session, username, name, preset)
     # Discovery would refuse this address too, but as a 502; the user typed it, so it is bad input.
     try:
         _pinned_address(server_url, settings.discover_allow_private, label="MCP server")
@@ -953,7 +987,8 @@ def finish_connection(username: str, connection_id: str, handle: str) -> str:
             ``state_invalid`` for a wrong or used handle, ``state_expired`` for an old one;
             ``exchange_failed`` when the token endpoint refuses the code;
             ``name_reserved`` (409) when a dataset connection of another
-            preset took the name after the sign-in started.
+            preset took the name after the sign-in started; ``provider_taken``
+            (409) when another connection took the preset's provider.
     """
     with Session(_db()) as session:
         row = (
@@ -1006,6 +1041,7 @@ def finish_connection(username: str, connection_id: str, handle: str) -> str:
         # Only its own preset may turn it remote, as in start_connection.
         if row.kind == KIND_DATASET and not upgrade:
             raise McpOAuthError("mcp_connection.name_reserved", 409, name=row.name)
+        _check_provider_free(session, username, row.name, credentials.get("preset"))
         # Approvals belong to the server the user granted them for. A sign-in
         # under the same name to another URL must not let a tool run unasked.
         if row.server_url != credentials["server_url"] and not upgrade:

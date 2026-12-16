@@ -931,3 +931,44 @@ def test_deleting_a_shared_preset_row_of_an_unlinked_connector_leaves_no_row(
 
     assert api.delete(f"/mcp/connections/{connection_id}").status_code == 204
     assert _rows(connections) == []
+
+
+@pytest.mark.parametrize("provider", ["github", "gitlab", "bitbucket"])
+def test_deleting_a_repository_host_dataset_row_keeps_its_credential(
+    api: TestClient,
+    connections: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+) -> None:
+    """Keep the repository credential that repository reads use when the user deletes the host's dataset row."""
+    _link_provider(connections, monkeypatch, provider)
+    connection_id = _dataset_row(connections, provider)
+
+    answer = api.delete(f"/mcp/connections/{connection_id}")
+
+    assert answer.status_code == 204
+    assert ConnectorVault(connections).get(TEST_USER.username, provider) is not None
+    assert _rows(connections) == []
+
+
+def test_deleting_a_custom_row_under_a_linked_provider_name_gives_the_provider_its_dataset_row(
+    api: TestClient,
+    connections: Any,  # noqa: F811
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Make the dataset row of a linked provider when the custom server that held its name goes, with no modes kept."""
+    connection_id = _connect(api, oauth_server)
+    with Session(connections) as session:
+        session.query(McpServerConnectionModel).filter_by(id=connection_id).update(
+            {"name": "kaggle", "tool_approvals": {"add": "auto", "dataset_read": "auto"}}
+        )
+        session.commit()
+    _link_provider(connections, monkeypatch, "kaggle")
+
+    assert api.delete(f"/mcp/connections/{connection_id}").status_code == 204
+
+    assert _rows(connections) == [(KIND_DATASET, "kaggle", "kaggle")]
+    with Session(connections) as session:
+        row = session.query(McpServerConnectionModel).filter_by(username=TEST_USER.username).one()
+        assert (row.status, row.tool_approvals) == ("connected", {})

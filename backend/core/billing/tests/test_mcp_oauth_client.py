@@ -1496,3 +1496,74 @@ def test_a_sign_in_cannot_finish_on_a_name_that_a_dataset_connection_took(
         None,
         {"dataset_read": "auto"},
     )
+
+
+@pytest.mark.parametrize("kind", [client.KIND_DATASET, client.KIND_REMOTE])
+def test_a_second_connection_cannot_serve_the_dataset_tools_of_a_provider(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Refuse a Notion sign-in under a new name when another connection already serves Notion's dataset tools."""
+    url = f"{oauth_server.base}/mcp"
+    monkeypatch.setitem(
+        client.PRESETS,
+        "notion",
+        McpServerPreset("notion", "Notion", url, "mcp_linear_client_id", "mcp_linear_client_secret"),
+    )
+    with Session(connections) as session:
+        session.add(
+            McpServerConnectionModel(
+                username="alice",
+                name="notion",
+                title="Notion",
+                preset="notion",
+                server_url="" if kind == client.KIND_DATASET else url,
+                kind=kind,
+                status="connected",
+                tool_approvals={},
+                client_registration=client.REGISTRATION_NONE,
+            )
+        )
+        session.commit()
+
+    with pytest.raises(client.McpOAuthError) as refused:
+        client.start_connection("alice", "work-notion", url, REDIRECT_URI, preset="notion")
+
+    assert (refused.value.code, refused.value.status) == ("mcp_connection.provider_taken", 409)
+    assert _row(connections, "work-notion") is None
+
+
+def test_a_sign_in_cannot_finish_when_another_connection_took_the_provider(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refuse at finish when a dataset connection for the preset's provider appears after the sign-in started."""
+    url = f"{oauth_server.base}/mcp"
+    monkeypatch.setattr(settings, "mcp_linear_client_id", None)
+    monkeypatch.setitem(
+        client.PRESETS,
+        "notion",
+        McpServerPreset("notion", "Notion", url, "mcp_linear_client_id", "mcp_linear_client_secret"),
+    )
+    authorize_url = client.start_connection("alice", "work-notion", url, REDIRECT_URI, preset="notion")
+    answer = httpx.get(authorize_url, follow_redirects=False, trust_env=False)
+    callback = parse_qs(urlsplit(answer.headers["location"]).query)
+    with Session(connections) as session:
+        session.add(
+            McpServerConnectionModel(
+                username="alice",
+                name="notion",
+                title="Notion",
+                preset="notion",
+                server_url="",
+                kind=client.KIND_DATASET,
+                status="connected",
+                tool_approvals={},
+                client_registration=client.REGISTRATION_NONE,
+            )
+        )
+        session.commit()
+
+    with pytest.raises(client.McpOAuthError) as refused:
+        _complete(callback["state"][0], callback["code"][0])
+
+    assert (refused.value.code, refused.value.status) == ("mcp_connection.provider_taken", 409)
+    assert _stored(connections, "work-notion").credentials_encrypted is None

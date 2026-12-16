@@ -53,7 +53,9 @@ from ...billing.mcp_oauth_client import (
 )
 from ...billing.mcp_server_presets import PRESETS
 from ...config import settings
+from ...connectors.dataset_mcp import PROVIDERS as DATASET_PROVIDERS
 from ...connectors.dataset_mcp import (
+    REPOSITORY_HOSTS,
     DatasetToolsBroker,
     dataset_provider,
     is_linked,
@@ -620,7 +622,10 @@ def create_mcp_connections_router() -> APIRouter:
         A linked dataset connector always has the connection that serves its
         tools. So deleting a dataset connection unlinks the connector, and
         deleting the remote connection that served it makes its dataset
-        connection again, with the same dataset tool modes.
+        connection again, with the same dataset tool modes. A remote
+        connection that only held a linked provider's name gives the provider
+        its dataset connection, with no modes kept. A repository host keeps
+        its credential, because repository reads use it.
 
         Args:
             connection_id: Connection id.
@@ -636,12 +641,16 @@ def create_mcp_connections_router() -> APIRouter:
         if not disconnect(user.username, view.name):
             raise DomainError("mcp_connection.not_found", status=404)
         provider = dataset_provider(view.kind, view.preset)
-        if provider is not None:
-            engine = connections_engine()
-            if view.kind == KIND_DATASET:
+        engine = connections_engine()
+        if view.kind == KIND_DATASET:
+            if provider is not None and provider not in REPOSITORY_HOSTS:
                 ConnectorVault(engine).remove(user.username, provider)
-            elif is_linked(engine, user.username, provider):
+        elif provider is not None:
+            if is_linked(engine, user.username, provider):
                 link_connection(engine, user.username, provider, approvals=view.tool_approvals)
+        elif view.name in DATASET_PROVIDERS and is_linked(engine, user.username, view.name):
+            # The deleted server's modes belong to that server, not to the dataset tools.
+            link_connection(engine, user.username, view.name, approvals={})
         return Response(status_code=204)
 
     return router
