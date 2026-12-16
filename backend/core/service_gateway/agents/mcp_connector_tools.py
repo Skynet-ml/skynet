@@ -18,10 +18,14 @@ sign-in answers with the reconnect link.
 from __future__ import annotations
 
 import asyncio
+import copy
+import functools
 import json
 import logging
 import re
+import time
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, cast
 
@@ -46,6 +50,7 @@ from ...billing.mcp_oauth_client import (
     connected_server_url,
     list_connections,
 )
+from ...billing.model_gateway import _desktop_token
 from ...config import settings
 from ...local import hosted_link
 from .github_mcp import result_text, tool_from_mcp
@@ -60,6 +65,14 @@ _UNSAFE = re.compile(r"[^A-Za-z0-9_-]")
 _MAX_NAME = 64
 # The hosted proxy's reasons for a connection the user must sign in to again.
 _AUTH_REASONS = frozenset({"reauthentication_required", "missing_link", "oauth_upgrade_required"})
+_PROMPT = "prompt"
+# Each turn lists every server before the model starts, so a slow server must not hold the turn long.
+_LIST_SECONDS = 8.0
+# Back-to-back turns reuse a listing; on hosted each call still reads its tool's current mode.
+_CACHE_SECONDS = 30.0
+# Connector work runs on its own small pool, as the hosted MCP proxy does, so a slow
+# server cannot starve the shared default thread pool.
+_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="chat-connectors")
 
 
 @dataclass(frozen=True)
@@ -79,6 +92,9 @@ class ConnectorToolset:
 
     tools: list[dspy.Tool] = field(default_factory=list)
     approvals: dict[str, str] = field(default_factory=dict)
+    username: str = ""
+    # Each server tool's ``(connection name, tool name on the server)``, to read its current mode.
+    sources: dict[str, tuple[str, str]] = field(default_factory=dict)
 
     def needs_approval(self, tool_name: str, trust_mode: str) -> bool:
         """Ask for each tool that is not in ``auto`` mode, in every trust mode.
@@ -90,7 +106,52 @@ class ConnectorToolset:
         Returns:
             True when the call must wait for the user's approval.
         """
-        return self.approvals.get(tool_name, _AUTO) != _AUTO
+        # The hosted proxy runs only ``auto`` tools, so the Mac refuses the others
+        # at once instead of asking for a call that must fail.
+        if settings.local_mode:
+            return False
+        source = self.sources.get(tool_name)
+        if source is None:
+            return self.approvals.get(tool_name, _AUTO) != _AUTO
+        return _current_mode(self.username, *source) != _AUTO
+
+
+# ``(local mode, username)`` to the listing time and the listing.
+_CACHE: dict[tuple[bool, str], tuple[float, ConnectorToolset]] = {}
+
+
+def _current_mode(username: str, connection_name: str, tool: str) -> str:
+    """Read a tool's approval mode now, as the hosted proxy does before each call.
+
+    The gate that calls this is sync, so the short read runs in the event loop.
+
+    Args:
+        username: The account.
+        connection_name: The connection name.
+        tool: The tool name on the server.
+
+    Returns:
+        The mode; ``prompt`` when the connection is gone or off, so the user decides.
+    """
+    try:
+        views = list_connections(username)
+    except RuntimeError:
+        return _PROMPT
+    view = next((view for view in views if view.name == connection_name and view.enabled), None)
+    return _PROMPT if view is None else view.tool_approvals.get(tool, DEFAULT_TOOL_APPROVAL)
+
+
+async def _in_pool(func: Callable[..., Any], *args: Any) -> Any:
+    """Run a blocking connector function on the connector pool.
+
+    Args:
+        func: The function.
+        *args: Its arguments.
+
+    Returns:
+        The function's result.
+    """
+    return await asyncio.get_running_loop().run_in_executor(_POOL, functools.partial(func, *args))
 
 
 def tool_name(connection: str, tool: str) -> str:
@@ -141,32 +202,14 @@ def _connections(engine: Any, username: str) -> list[Connection]:
     return [Connection(view.id, view.name, view.enabled, view.status, dict(view.tool_approvals)) for view in views]
 
 
-def _desktop_token(engine: Any, username: str) -> str:
-    """Return the Mac's desktop token for the hosted MCP proxy.
-
-    Args:
-        engine: The local database engine.
-        username: The account.
-
-    Returns:
-        The desktop token.
-
-    Raises:
-        McpOAuthError: When the Mac is not linked, the token cannot refresh, or hosted is unreachable.
-    """
-    try:
-        return hosted_link.access_token(engine, username)
-    except DomainError as error:
-        raise McpOAuthError(error.code, error.status_code, **{k: str(v) for k, v in error.params.items()}) from error
-
-
-def _broker(engine: Any, username: str, connection: Connection) -> McpToolsBroker | None:
+def _broker(engine: Any, username: str, connection: Connection, deadline_seconds: float) -> McpToolsBroker | None:
     """Open the broker for one connection: the hosted proxy on the Mac, the server itself on hosted.
 
     Args:
         engine: The local database engine.
         username: The account.
         connection: The connection.
+        deadline_seconds: The total deadline of one dispatch.
 
     Returns:
         The broker, or ``None`` when hosted has no usable connection by that name.
@@ -189,7 +232,7 @@ def _broker(engine: Any, username: str, connection: Connection) -> McpToolsBroke
         check_admission=lambda: None,
         token_source=token_source,
         allow_private=settings.discover_allow_private,
-        deadline_seconds=DEFAULT_TIMEOUT_SECONDS,
+        deadline_seconds=deadline_seconds,
     )
 
 
@@ -237,6 +280,23 @@ def _auth_failure(result: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return failure if isinstance(failure, Mapping) else None
 
 
+def _auto_only(connection: Connection, name: str) -> str:
+    """Build the message for a tool that the Mac cannot run because it is not in ``auto`` mode.
+
+    Args:
+        connection: The connection.
+        name: The tool name on the server.
+
+    Returns:
+        English text that tells the user to set the tool to auto.
+    """
+    # The hosted proxy runs only ``auto`` tools: no approval reaches it from the Mac yet.
+    return (
+        f"approval_required: the tool {name} of the connector {connection.name} runs from this Mac only "
+        "in auto mode. Set it to run automatically in the connector settings."
+    )
+
+
 def _call(broker: McpToolsBroker, connection: Connection, name: str, arguments: dict[str, Any]) -> str:
     """Run one tool through the broker and return its text for the agent.
 
@@ -260,11 +320,7 @@ def _call(broker: McpToolsBroker, connection: Connection, name: str, arguments: 
         if error.reason in _AUTH_REASONS:
             raise RuntimeError(_reconnect_message(connection)) from error
         if error.reason == "approval_required":
-            # The hosted proxy runs only ``auto`` tools: no approval reaches it from the Mac yet.
-            raise RuntimeError(
-                f"approval_required: the tool {name} of the connector {connection.name} runs from this Mac only "
-                "in auto mode. Set it to run automatically in the connector settings."
-            ) from error
+            raise RuntimeError(_auto_only(connection, name)) from error
         raise RuntimeError(f"The connector {connection.name} refused the call: {error.reason}.") from error
     except McpEndpointAuthError as error:
         if settings.local_mode:
@@ -283,16 +339,17 @@ def _call(broker: McpToolsBroker, connection: Connection, name: str, arguments: 
     return result_text(CallToolResult.model_validate(result))
 
 
-def _tool_func(broker: McpToolsBroker, connection: Connection, name: str) -> Callable[..., Any]:
+def _tool_func(broker: McpToolsBroker, connection: Connection, name: str, refusal: str | None) -> Callable[..., Any]:
     """Build the function of one connection tool.
 
     Args:
         broker: The connection's broker.
         connection: The connection.
         name: The tool name on the server.
+        refusal: The message to fail with at once, without a call, or ``None``.
 
     Returns:
-        An async function that runs the tool in a worker thread, because the broker blocks.
+        An async function that runs the tool on the connector pool, because the broker blocks.
     """
 
     async def func(**kwargs: Any) -> str:
@@ -304,7 +361,9 @@ def _tool_func(broker: McpToolsBroker, connection: Connection, name: str) -> Cal
         Returns:
             The tool's text.
         """
-        return await asyncio.to_thread(_call, broker, connection, name, kwargs)
+        if refusal is not None:
+            raise RuntimeError(refusal)
+        return await _in_pool(_call, broker, connection, name, kwargs)
 
     return func
 
@@ -354,10 +413,11 @@ def _connection_tools(engine: Any, username: str, connection: Connection) -> Con
     if connection.status == STATUS_NEEDS_AUTH:
         return ConnectorToolset([_authenticate_tool(connection)])
     try:
-        broker = _broker(engine, username, connection)
-        if broker is None:
+        lister = _broker(engine, username, connection, _LIST_SECONDS)
+        broker = _broker(engine, username, connection, DEFAULT_TIMEOUT_SECONDS)
+        if lister is None or broker is None:
             return ConnectorToolset()
-        listing = json.loads(broker.dispatch({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).body)
+        listing = json.loads(lister.dispatch({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).body)
     except McpToolRefusalError as error:
         if error.reason in _AUTH_REASONS:
             return ConnectorToolset([_authenticate_tool(connection)])
@@ -379,6 +439,7 @@ def _connection_tools(engine: Any, username: str, connection: Connection) -> Con
         return ConnectorToolset()
     tools: list[dspy.Tool] = []
     approvals: dict[str, str] = {}
+    sources: dict[str, tuple[str, str]] = {}
     for entry in (listing.get("result") or {}).get("tools") or []:
         spec = Tool.model_validate(entry)
         name = tool_name(connection.name, spec.name)
@@ -386,11 +447,29 @@ def _connection_tools(engine: Any, username: str, connection: Connection) -> Con
             continue
         # The broker, not an MCP session, serves each call, so the session argument is never used.
         tool = tool_from_mcp(cast(ClientSession, None), spec)
+        mode = connection.tool_approvals.get(spec.name, DEFAULT_TOOL_APPROVAL)
+        refusal = _auto_only(connection, spec.name) if settings.local_mode and mode != _AUTO else None
         tool.name = name
-        tool.func = _tool_func(broker, connection, spec.name)
+        tool.func = _tool_func(broker, connection, spec.name, refusal)
         tools.append(tool)
-        approvals[name] = connection.tool_approvals.get(spec.name, DEFAULT_TOOL_APPROVAL)
-    return ConnectorToolset(tools, approvals)
+        approvals[name] = mode
+        sources[name] = (connection.name, spec.name)
+    return ConnectorToolset(tools, approvals, username, sources)
+
+
+def _for_turn(toolset: ConnectorToolset) -> ConnectorToolset:
+    """Copy a listing's tools for one turn.
+
+    Args:
+        toolset: The cached listing.
+
+    Returns:
+        The same toolset with fresh tool objects.
+    """
+    # The approval wrapper replaces ``tool.func`` in place, with the turn's own registry and stream.
+    return ConnectorToolset(
+        [copy.copy(tool) for tool in toolset.tools], toolset.approvals, toolset.username, toolset.sources
+    )
 
 
 async def account_connector_tools(engine: Any, username: str) -> ConnectorToolset:
@@ -404,9 +483,13 @@ async def account_connector_tools(engine: Any, username: str) -> ConnectorToolse
         Every tool of every enabled connection that is connected, plus one
         authenticate tool for each that needs a new sign-in, with the approval modes.
     """
+    key = (settings.local_mode, username)
+    cached = _CACHE.get(key)
+    if cached is not None and time.monotonic() - cached[0] < _CACHE_SECONDS:
+        return _for_turn(cached[1])
     # A connector failure never breaks the chat turn: Claude Code and Codex skip a failing server too.
     try:
-        listed = await asyncio.to_thread(_connections, engine, username)
+        listed = await _in_pool(_connections, engine, username)
     except Exception:
         logger.warning("The chat cannot read the account's connectors", exc_info=True)
         return ConnectorToolset()
@@ -416,11 +499,12 @@ async def account_connector_tools(engine: Any, username: str) -> ConnectorToolse
         if connection.enabled and connection.status in (STATUS_CONNECTED, STATUS_NEEDS_AUTH)
     ]
     parts = await asyncio.gather(
-        *(asyncio.to_thread(_connection_tools, engine, username, connection) for connection in connections),
+        *(_in_pool(_connection_tools, engine, username, connection) for connection in connections),
         return_exceptions=True,
     )
     tools: list[dspy.Tool] = []
     approvals: dict[str, str] = {}
+    sources: dict[str, tuple[str, str]] = {}
     seen: set[str] = set()
     for connection, part in zip(connections, parts, strict=True):
         if isinstance(part, BaseException):
@@ -435,4 +519,8 @@ async def account_connector_tools(engine: Any, username: str) -> ConnectorToolse
             tools.append(tool)
             if name in part.approvals:
                 approvals[name] = part.approvals[name]
-    return ConnectorToolset(tools, approvals)
+            if name in part.sources:
+                sources[name] = part.sources[name]
+    toolset = ConnectorToolset(tools, approvals, username, sources)
+    _CACHE[key] = (time.monotonic(), toolset)
+    return _for_turn(toolset)

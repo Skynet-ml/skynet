@@ -3962,7 +3962,9 @@ async def test_every_chat_screen_gets_the_account_mcp_connector_tools(
     )
 
     assert seen == [(target.engine, "bob")]
-    assert "linear__list_issues" in events[0]["data"]["allowed_tools"]
+    allowed = events[0]["data"]["allowed_tools"]
+    assert len(allowed) == len(set(allowed))
+    assert [name for name in allowed if "__" in name] == ["linear__list_issues"]
     assert not [e for e in events if e["event"] == "pending_approval"]
     ends = [e["data"] for e in events if e["event"] == "tool_end"]
     assert [(e["tool"], e["status"], e["result"]) for e in ends] == [("linear__list_issues", "ok", "SKY-1")]

@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from core.billing import model_gateway
 from core.billing.mcp_broker import McpToolRefusalError
 from core.billing.mcp_oauth_client import ConnectionView
 from core.billing.model_dispatch import ModelHTTPResult
@@ -31,6 +32,7 @@ class _FakeBroker:
     """Stand in for ``McpToolsBroker``: record the endpoint and answer from a script."""
 
     made: list[_FakeBroker] = []
+    listings = 0
     call: Callable[[dict[str, Any]], dict[str, Any]] = staticmethod(
         lambda params: {"content": [{"type": "text", "text": f"ran {params['name']}"}]}
     )
@@ -45,6 +47,7 @@ class _FakeBroker:
         """
         self.url = url
         self.token_source = token_source
+        self.deadline_seconds = _kwargs.get("deadline_seconds")
         self.calls: list[dict[str, Any]] = []
         _FakeBroker.made.append(self)
 
@@ -58,6 +61,7 @@ class _FakeBroker:
             The JSON-RPC answer.
         """
         if body["method"] == "tools/list":
+            _FakeBroker.listings += 1
             result: dict[str, Any] = {"tools": _LISTING}
         else:
             self.calls.append(body["params"])
@@ -65,6 +69,29 @@ class _FakeBroker:
         return ModelHTTPResult(
             200, "application/json", json.dumps({"jsonrpc": "2.0", "id": 1, "result": result}).encode()
         )
+
+
+def _calls(brokers: list[_FakeBroker]) -> list[dict[str, Any]]:
+    """Return every tool call the brokers sent.
+
+    Args:
+        brokers: The brokers the module made.
+
+    Returns:
+        The calls, in broker order.
+    """
+    return [call for broker in brokers for call in broker.calls]
+
+
+@pytest.fixture(autouse=True)
+def _fresh_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start each test with no cached connector listing.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(module, "_CACHE", {})
+    monkeypatch.setattr(_FakeBroker, "listings", 0)
 
 
 def _view(
@@ -132,10 +159,10 @@ def test_hosted_chat_gets_only_the_enabled_connection_tools(
     toolset = _toolset([_view("linear"), _view("notion", enabled=False)], monkeypatch)
 
     assert [tool.name for tool in toolset.tools] == ["linear__list_issues", "linear__create_issue"]
-    assert [broker.url for broker in hosted] == ["https://linear.example/mcp"]
+    assert {broker.url for broker in hosted} == {"https://linear.example/mcp"}
     assert hosted[0].token_source() == "vault-linear"
     assert asyncio.run(toolset.tools[0].func()) == "ran list_issues"
-    assert hosted[0].calls == [{"name": "list_issues", "arguments": {}}]
+    assert _calls(hosted) == [{"name": "list_issues", "arguments": {}}]
 
 
 def test_listing_required_args_stay_required(hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -145,7 +172,7 @@ def test_listing_required_args_stay_required(hosted: list[_FakeBroker], monkeypa
     create = toolset.tools[1]
     assert set(create.args or {}) == {"title"}
     assert asyncio.run(create.func(title="Bug")) == "ran create_issue"
-    assert hosted[0].calls == [{"name": "create_issue", "arguments": {"title": "Bug"}}]
+    assert _calls(hosted) == [{"name": "create_issue", "arguments": {"title": "Bug"}}]
 
 
 def test_local_mode_calls_the_hosted_proxy_with_the_desktop_token(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -173,7 +200,13 @@ def test_local_mode_calls_the_hosted_proxy_with_the_desktop_token(monkeypatch: p
         module.hosted_link,
         "mcp_connections",
         lambda engine, username: [
-            {"id": "c1", "name": "linear", "status": "connected", "enabled": True, "tool_approvals": {}},
+            {
+                "id": "c1",
+                "name": "linear",
+                "status": "connected",
+                "enabled": True,
+                "tool_approvals": {"list_issues": "auto"},
+            },
             {"id": "c2", "name": "notion", "status": "connected", "enabled": False},
         ],
     )
@@ -181,7 +214,7 @@ def test_local_mode_calls_the_hosted_proxy_with_the_desktop_token(monkeypatch: p
 
     toolset = asyncio.run(module.account_connector_tools(None, "bob"))
 
-    assert [broker.url for broker in _FakeBroker.made] == ["https://api.hosted.example/v1/mcp/c1"]
+    assert {broker.url for broker in _FakeBroker.made} == {"https://api.hosted.example/v1/mcp/c1"}
     assert _FakeBroker.made[0].token_source() == "desktop-token"
     assert asyncio.run(toolset.tools[0].func()) == "ran list_issues"
 
@@ -240,7 +273,7 @@ async def test_a_gated_connector_tool_asks_in_yolo_and_runs_after_approval(
     )
 
     assert await _gated_call(tool, events, registry, approve=True) == "ran create_issue"
-    assert hosted[0].calls == [{"name": "create_issue", "arguments": {}}]
+    assert _calls(hosted) == [{"name": "create_issue", "arguments": {}}]
 
 
 async def test_a_declined_connector_call_returns_the_declined_result(
@@ -265,7 +298,7 @@ async def test_a_declined_connector_call_returns_the_declined_result(
     result = await _gated_call(tool, events, registry, approve=False)
 
     assert "declined" in str(result).lower()
-    assert hosted[0].calls == []
+    assert _calls(hosted) == []
 
 
 def test_reauthentication_required_gives_the_reconnect_url(
@@ -375,7 +408,15 @@ def test_a_server_given_reconnect_url_never_reaches_the_user(
         monkeypatch.setattr(
             module.hosted_link,
             "mcp_connections",
-            lambda engine, username: [{"id": "id-linear", "name": "linear", "status": "connected", "enabled": True}],
+            lambda engine, username: [
+                {
+                    "id": "id-linear",
+                    "name": "linear",
+                    "status": "connected",
+                    "enabled": True,
+                    "tool_approvals": {"list_issues": "auto"},
+                }
+            ],
         )
         monkeypatch.setattr(module.hosted_link, "access_token", lambda engine, username: "desktop-token")
         toolset = asyncio.run(module.account_connector_tools(None, "bob"))
@@ -415,3 +456,90 @@ def test_a_connector_failure_never_breaks_the_chat_turn(
     )
     toolset = asyncio.run(module.account_connector_tools(None, "bob"))
     assert [tool.name for tool in toolset.tools] == ["notion__list_issues", "notion__create_issue"]
+
+
+def test_the_mac_refuses_a_non_auto_tool_at_once_without_asking(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hosted proxy runs only ``auto`` tools, so the Mac does not ask for a call that must fail."""
+    _FakeBroker.made = []
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "hosted_api_url", "https://api.hosted.example")
+    monkeypatch.setattr(module, "McpToolsBroker", _FakeBroker)
+    monkeypatch.setattr(
+        module.hosted_link,
+        "mcp_connections",
+        lambda engine, username: [
+            {
+                "id": "c1",
+                "name": "linear",
+                "status": "connected",
+                "enabled": True,
+                "tool_approvals": {"list_issues": "auto", "create_issue": "prompt"},
+            }
+        ],
+    )
+    monkeypatch.setattr(module.hosted_link, "access_token", lambda engine, username: "desktop-token")
+
+    toolset = asyncio.run(module.account_connector_tools(None, "bob"))
+
+    assert not toolset.needs_approval("linear__create_issue", "ask")
+    with pytest.raises(RuntimeError, match="auto") as raised:
+        asyncio.run(toolset.tools[1].func(title="Bug"))
+    assert "approval_required" in str(raised.value)
+    assert _calls(_FakeBroker.made) == []
+    assert asyncio.run(toolset.tools[0].func()) == "ran list_issues"
+
+
+def test_the_listing_is_cached_for_the_account_and_has_a_short_deadline(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second turn soon after reuses the listing; a listing waits at most a few seconds."""
+    _toolset([_view("linear")], monkeypatch)
+    _toolset([_view("linear")], monkeypatch)
+
+    assert _FakeBroker.listings == 1
+    assert hosted[0].deadline_seconds is not None
+    assert hosted[0].deadline_seconds <= 10
+
+    monkeypatch.setattr(module, "_CACHE_SECONDS", 0)
+    _toolset([_view("linear")], monkeypatch)
+    assert _FakeBroker.listings == 2
+
+
+def test_hosted_reads_the_approval_mode_again_before_each_call(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mode the user changes after the listing applies to the next call, as the proxy does."""
+    toolset = _toolset([_view("linear", approvals={"create_issue": "auto"})], monkeypatch)
+    assert not toolset.needs_approval("linear__create_issue", "yolo")
+
+    monkeypatch.setattr(
+        module, "list_connections", lambda username: [_view("linear", approvals={"create_issue": "prompt"})]
+    )
+    assert toolset.needs_approval("linear__create_issue", "yolo")
+
+
+def test_the_desktop_token_comes_from_the_run_path() -> None:
+    """The chat and the run share one desktop token reader."""
+    assert module._desktop_token is model_gateway._desktop_token
+
+
+async def test_a_cached_listing_gives_each_turn_its_own_tools(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The approval wrapper replaces ``tool.func``, so a cached tool must not carry the last turn's wrapper."""
+    monkeypatch.setattr(module, "list_connections", lambda username: [_view("linear")])
+    first = await module.account_connector_tools(None, "bob")
+    original = first.tools[0].func
+    _wrap_tool_with_approval(
+        first.tools[0],
+        trust_mode="ask",
+        registry=ApprovalRegistry(),
+        emit=lambda event: None,
+        outer_loop=asyncio.get_running_loop(),
+        needs_approval=first.needs_approval,
+    )
+
+    second = await module.account_connector_tools(None, "bob")
+
+    assert _FakeBroker.listings == 1
+    assert second.tools[0].func is original
