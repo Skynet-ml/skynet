@@ -128,7 +128,11 @@ function animateHeight(target: number): void {
     if (!win || win.isDestroyed()) return stopResize();
     const t = duration ? Math.min(1, (Date.now() - startedAt) / duration) : 1;
     const height = Math.round(start.height + (target - start.height) * (1 - (1 - t) ** 4));
-    win.setContentBounds({ x: start.x, y: Math.round(start.y - (height - start.height) / 2), width: start.width, height });
+    // A programmatic move skips the macOS on-screen constraint, so growing must not pass the work area.
+    const area = screen.getDisplayMatching(start).workArea;
+    const centered = Math.round(start.y - (height - start.height) / 2);
+    const y = Math.max(area.y, Math.min(centered, area.y + area.height - height));
+    win.setContentBounds({ x: start.x, y, width: start.width, height });
     if (t === 1) stopResize();
   };
   resizeTimer = setInterval(frame, 16);
@@ -136,7 +140,7 @@ function animateHeight(target: number): void {
 
 /**
  * The window shows the sign-in screen. The first hosted check at startup is
- * "waiting" too, but it keeps the setup checklist; a browser sign-in that
+ * "waiting" too, but it keeps the startup timeline; a browser sign-in that
  * the user started (signInUrl) keeps the sign-in screen.
  */
 const onSignInScreen = () => state.kind === "sign_in" && (state.signIn !== "waiting" || signInUrl !== null);
@@ -902,7 +906,7 @@ ipcMain.handle("onboarding:copy-logs", () => {
       version: app.getVersion(),
       platform: `${process.platform} ${process.getSystemVersion()} ${process.arch}`,
       step: state.step,
-      error: state.error,
+      error: state.error ?? state.runtime?.error ?? undefined,
     }),
   );
 });

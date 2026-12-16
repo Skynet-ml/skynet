@@ -267,9 +267,8 @@ interface Failure {
 const FAILURES: Kind[] = ["macos_too_old", "runtime_stopped", "image_missing", "error", "copy_failed"];
 
 // The step a failure belongs to when the main process stopped before it timed any step.
+// The macOS and container runtime checks run before the first step, so they have none.
 const UNTIMED_FAILURE_STEPS: Partial<Record<Kind, string>> = {
-  macos_too_old: "runtime",
-  runtime_stopped: "runtime",
   image_missing: "sandbox",
 };
 
@@ -757,7 +756,7 @@ function render(state: State): void {
 }
 
 // These failures show only their error line: the failed step already names the problem.
-const BARE_FAILURES: State["kind"][] = ["runtime_stopped", "image_missing", "error"];
+const BARE_FAILURES: State["kind"][] = ["image_missing", "error"];
 
 function show(state: State): void {
   tick = null;
