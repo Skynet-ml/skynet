@@ -23,6 +23,7 @@ from typing import Any
 from urllib.parse import quote
 
 from ..api.errors import DomainError
+from ..config import settings
 from .github import API_URL, PROVIDER, _headers, _repo_url, _split_repo, app_install_url, oauth_app
 from .oauth import current_oauth_token
 from .repo_drafts import MAX_ARCHIVE_BYTES, DraftFileError, write_to_checkout
@@ -69,7 +70,7 @@ class RepoSubmoduleError(RepoContentError):
 
 
 def rate_limit_message(host: str, anonymous: bool) -> str:
-    """Explain a spent rate limit, with the advice to connect only for a read without a token.
+    """Explain a spent rate limit, with the advice to connect only for a read without a token off the Mac.
 
     Args:
         host: The repository host's display name.
@@ -79,7 +80,8 @@ def rate_limit_message(host: str, anonymous: bool) -> str:
         The message for the run's owner.
     """
     message = f"{host}'s rate limit is reached. Try again later."
-    return f"{message} Connect {host} to raise the limit." if anonymous else message
+    # The Mac cannot connect a host (SKY-1265), so that advice would lead nowhere.
+    return f"{message} Connect {host} to raise the limit." if anonymous and not settings.local_mode else message
 
 
 @dataclass(frozen=True)
@@ -90,6 +92,18 @@ class RepoSnapshot:
     archive: Path
     readonly_paths: tuple[str, ...]
     size_bytes: int
+
+
+def mac_git_advice() -> str:
+    """Tell a Mac user how to give this Mac's own git access to GitHub.
+
+    Returns:
+        The advice sentence.
+    """
+    return (
+        "Run gh auth login, or set up git credentials or an SSH key for github.com on this Mac, then try again."
+        " Or run a local folder, or run this repository on the web."
+    )
 
 
 def github_token(engine: Any, username: str) -> str:
@@ -103,8 +117,12 @@ def github_token(engine: Any, username: str) -> str:
         The bearer token, refreshed when an OAuth token went stale.
 
     Raises:
-        RepoFetchError: When GitHub is not connected or the link expired.
+        RepoFetchError: When GitHub is not connected or the link expired, and
+            always on the Mac (``local_mode``), which holds no GitHub token.
     """
+    if settings.local_mode:
+        # The Mac uses its own git, gh or SSH, like Claude Code and Codex, and never a hosted token (SKY-1239).
+        raise RepoFetchError(f"This Mac has no git access to GitHub. {mac_git_advice()}")
     try:
         return current_oauth_token(oauth_app(), ConnectorVault(engine), username)
     except DomainError as error:

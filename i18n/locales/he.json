@@ -316,6 +316,8 @@
     "connectors.invalid_credentials": "פרטי הגישה נדחו. בדקו אותם ונסו שוב.",
     "connectors.rejected": "{provider} דחה את הבקשה. ייתכן שלפרטי הגישה שלכם אין הרשאה לפריט הזה.",
     "connectors.not_found": "הפריט לא נמצא ב-{provider}, או שלחשבון שלכם אין גישה אליו.",
+    "connectors.mac_uses_git": "אפליקציית ה-Mac לא משתמשת בטוקן של {provider}. היא קוראת מאגרים עם ה-git של ה-Mac הזה, או קוראת מאגרים ציבוריים בלי התחברות.",
+    "connectors.mac_private_repo": "המאגר לא נמצא ב-{provider}, או שהוא פרטי. אפליקציית ה-Mac מציגה קבצים רק ממאגרים ציבוריים.",
     "connectors.rate_limited": "הגעתם למגבלת הבקשות של {provider}. נסו שוב מאוחר יותר.",
     "connectors.provider_error": "{provider} החזיר שגיאה לא צפויה (HTTP {status_code}). נסו שוב בעוד רגע.",
     "connectors.query_failed": "{provider} לא הצליח להריץ את השאילתה: {reason}",

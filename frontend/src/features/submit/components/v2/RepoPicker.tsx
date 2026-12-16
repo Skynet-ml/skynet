@@ -11,6 +11,7 @@ import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Bitbucket, GitLab } from "@/shared/ui/brand-marks";
 import { listGithubRepositories, REPO_HOST_NAMES, type GithubRepository, type RepoHost } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
 
@@ -70,6 +71,29 @@ export function pastedRepoPath(text: string, host: RepoHost): string | null {
     if (page !== -1) parts = parts.slice(0, page);
   }
   return parts.join("/").replace(/^\/+|\/+$/g, "").replace(/\.git$/, "").toLowerCase();
+}
+
+/**
+ * The ``owner/name`` of a typed GitHub path, web URL or ``git@github.com:`` clone
+ * address; null for anything else.
+ */
+export function githubRepoPath(text: string): string | null {
+  let path = text;
+  const scp = SCP_URL.exec(text);
+  if (scp) {
+    if ((scp[1] ?? "").toLowerCase() !== "github.com") return null;
+    path = scp[2] ?? "";
+  } else if (text.includes("://")) {
+    try {
+      const url = new URL(text);
+      if (!["github.com", "www.github.com"].includes(url.hostname.toLowerCase())) return null;
+      path = url.pathname.split("/").slice(1, 3).join("/");
+    } catch {
+      return null;
+    }
+  }
+  path = path.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
+  return isRepoPath(path, "github") ? path : null;
 }
 
 /** The host's logo: GitHub's icon, or the GitLab or Bitbucket mark at ``size`` pixels. */
@@ -165,6 +189,9 @@ export function RepoPicker({
   const [lookupError, setLookupError] = useState<unknown>(null);
   // A chosen repository folds the list away until the user asks to change it.
   const [browsing, setBrowsing] = useState(() => !isRepoPath(value.trim(), host));
+  // The runtime env is read in the browser only.
+  const [mac, setMac] = useState(false);
+  useEffect(() => setMac(isLocalMode()), []);
 
   useEffect(() => {
     let cancelled = false;
@@ -241,7 +268,26 @@ export function RepoPicker({
     );
   }
 
-  const rows = offer ? [offer, ...matches] : matches;
+  // The Mac app lists GitHub with its own git (SKY-1239). When that fails, the
+  // picker says how to set it up and still takes a typed or pasted repository.
+  const macAdvice = failed && mac && host === "github";
+  const typed = macAdvice ? githubRepoPath(search.trim()) : null;
+  const rows = macAdvice
+    ? typed
+      ? [
+          {
+            full_name: typed,
+            private: null,
+            description: null,
+            language: null,
+            default_branch: null,
+            pushed_at: null,
+          },
+        ]
+      : []
+    : offer
+      ? [offer, ...matches]
+      : matches;
   const pick = (repo: GithubRepository) => {
     onPick(repo);
     setBrowsing(false);
@@ -260,7 +306,9 @@ export function RepoPicker({
       </div>
       {failed ? (
         <InlineErrorRow
-          message={msg("submit.blackbox.repo.repos_failed")}
+          message={msg(
+            macAdvice ? "submit.blackbox.repo.mac_git_advice" : "submit.blackbox.repo.repos_failed",
+          )}
           action={
             <Button
               type="button"
@@ -273,7 +321,8 @@ export function RepoPicker({
             </Button>
           }
         />
-      ) : repos === null ? (
+      ) : null}
+      {failed && rows.length === 0 ? null : repos === null && !failed ? (
         <RepoRowsSkeleton />
       ) : lookupError !== null && rows.length === 0 ? (
         <RepoLookupError error={lookupError} />

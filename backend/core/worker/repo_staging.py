@@ -360,6 +360,33 @@ def _owner_token(engine: Any, username: str, provider: str) -> str | None:
         return None
 
 
+# A sign-in the user adds or removes takes effect within this time.
+_MAC_METHOD_TTL_SECONDS = 60.0
+_MAC_METHOD_CACHE: list[Any] = []
+
+
+def _detected_mac_method() -> git_access.GitMethod:
+    """Pick the Mac's own GitHub access when the user saved no method, as Claude Code and Codex do (SKY-1265).
+
+    A proven sign-in wins: the ``gh`` login, then an SSH key that github.com
+    accepts. Else plain HTTPS git, which uses the system credential helper
+    and still reads a public repository with no credentials. The answer is
+    kept for a short time, because each check starts programs.
+
+    Returns:
+        The method to use.
+    """
+    now = time.monotonic()
+    if _MAC_METHOD_CACHE and now - _MAC_METHOD_CACHE[0] < _MAC_METHOD_TTL_SECONDS:
+        return _MAC_METHOD_CACHE[1]
+    # Each check runs only when the one before it fails, so a gh login answers without the SSH wait.
+    method: git_access.GitMethod = (
+        "gh" if git_access.gh_signed_in() else "ssh" if git_access.ssh_signed_in() else "credential_helper"
+    )
+    _MAC_METHOD_CACHE[:] = [now, method]
+    return method
+
+
 def mac_git_method(provider: str) -> git_access.GitMethod | None:
     """Return the Mac's own git access method for a run's repository host (SKY-1249).
 
@@ -367,10 +394,13 @@ def mac_git_method(provider: str) -> git_access.GitMethod | None:
         provider: The repository host.
 
     Returns:
-        The method the user picked in the Mac app for a GitHub repository,
-        else ``None``, which keeps the token path.
+        On the Mac, for a GitHub repository, the method the user picked, or
+        else the Mac's own sign-in that :func:`_detected_mac_method` finds.
+        ``None`` outside the Mac and for other hosts, which keeps the token path.
     """
-    return git_access.method_for(provider)
+    if not settings.local_mode or provider != repo_hosts.DEFAULT_PROVIDER:
+        return None
+    return git_access.saved_method(settings.local_state_dir) or _detected_mac_method()
 
 
 def _mac_push(
@@ -413,9 +443,13 @@ def _anonymous_fetch_error(error: RepoFetchError, provider: str) -> RepoFetchErr
         provider: The repository host.
 
     Returns:
-        The error with the advice to connect the host.
+        The error with the advice to connect the host, or on the Mac to give
+        its own git access to the host.
     """
     host = host_label(provider)
+    if settings.local_mode:
+        # The Mac has no hosted token to fall back to, so only its own git access can reach a private repository.
+        return RepoFetchError(f"{error} {repo_hosts.mac_advice(provider)}")
     return RepoFetchError(
         f"{error} Without a {host} connection, only a public repository can be read."
         f" Connect {host} to optimize a private repository."

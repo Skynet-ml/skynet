@@ -119,6 +119,8 @@
     "connectors.other_repo_host": "{host} همان {expected} نیست. Skynet فقط به gitlab.com و Bitbucket Cloud وصل می‌شود، نه به سرورهای خودمدیریت. از نشانی مخزن در {expected} استفاده کنید یا مخزن را به {expected} منتقل کنید.",
     "connectors.not_connected": "ابتدا حساب {provider} خود را متصل کنید.",
     "connectors.not_found": "این مورد در {provider} پیدا نشد یا حساب شما به آن دسترسی ندارد.",
+    "connectors.mac_uses_git": "برنامهٔ Mac از توکن {provider} استفاده نمی‌کند. مخزن‌ها را با git خود این Mac می‌خواند، یا مخزن‌های عمومی را بدون ورود می‌خواند.",
+    "connectors.mac_private_repo": "این مخزن در {provider} پیدا نشد، یا خصوصی است. برنامهٔ Mac فقط فایل‌های مخزن‌های عمومی را نشان می‌دهد.",
     "connectors.rate_limited": "به سقف درخواست‌های {provider} رسیده‌اید. بعداً دوباره امتحان کنید.",
     "connectors.oauth_failed": "ورود با {provider} کامل نشد. دوباره امتحان کنید.",
     "connectors.oauth_not_configured": "ورود با {provider} در این استقرار تنظیم نشده است. در عوض اطلاعات ورود را بچسبانید.",

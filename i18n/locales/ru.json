@@ -119,6 +119,8 @@
     "connectors.other_repo_host": "{host} — это не {expected}. Skynet подключается только к gitlab.com и Bitbucket Cloud, а не к самостоятельно управляемым серверам. Используйте адрес репозитория на {expected} или перенесите репозиторий на {expected}.",
     "connectors.not_connected": "Сначала подключите аккаунт {provider}.",
     "connectors.not_found": "Этот элемент не найден в {provider} или недоступен для вашего аккаунта.",
+    "connectors.mac_uses_git": "Приложение для Mac не использует токен {provider}. Оно читает репозитории через git этого Mac или читает публичные репозитории без входа.",
+    "connectors.mac_private_repo": "Этот репозиторий не найден в {provider} или он приватный. Приложение для Mac показывает файлы только из публичных репозиториев.",
     "connectors.rate_limited": "Достигнут лимит запросов {provider}. Повторите попытку позже.",
     "connectors.oauth_failed": "Не удалось завершить вход через {provider}. Попробуйте снова.",
     "connectors.oauth_not_configured": "Вход через {provider} не настроен для этого развёртывания. Введите учётные данные вручную.",

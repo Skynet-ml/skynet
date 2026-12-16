@@ -142,6 +142,8 @@ class I18nKey(StrEnum):
     CONNECTORS_IMPORT_TOO_SLOW = 'connectors.import_too_slow'
     CONNECTORS_INVALID_CREDENTIALS = 'connectors.invalid_credentials'
     CONNECTORS_INVALID_REF = 'connectors.invalid_ref'
+    CONNECTORS_MAC_PRIVATE_REPO = 'connectors.mac_private_repo'
+    CONNECTORS_MAC_USES_GIT = 'connectors.mac_uses_git'
     CONNECTORS_NOT_CONNECTED = 'connectors.not_connected'
     CONNECTORS_NOT_FOUND = 'connectors.not_found'
     CONNECTORS_OAUTH_FAILED = 'connectors.oauth_failed'

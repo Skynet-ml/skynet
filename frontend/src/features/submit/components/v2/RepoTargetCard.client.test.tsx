@@ -8,7 +8,6 @@ import { registerHooks } from "node:module";
 import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
-import { toast } from "react-toastify";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 
 import type { RepoDraft } from "../../lib/wizard-v2";
@@ -77,6 +76,7 @@ const { createRoot } = await import("react-dom/client");
 const { RepoTargetCard, continueRepoHost, unlinkedRepoHost } = await import("./RepoTargetCard");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { SettingsModalProvider, useSettingsModal } = await import("@/features/settings");
+const { toast } = await import("react-toastify");
 
 // The latest Settings modal state, so a test can see what the card asked it to open.
 let settings: ReturnType<typeof useSettingsModal> | null = null;
@@ -1251,107 +1251,51 @@ void test("the folder card lists .env clashes and a pick goes into the draft (SK
   });
 });
 
-void test("the Mac app copies the hosted GitHub link, and opens Settings on it when there is none", async () => {
+// SKY-1265: the Mac links no repository host, and refuses a pasted token for one.
+// A host pick there says so, opens no Settings paste field, and starts nothing.
+void test("the Mac app explains that it links no host, and opens no Settings", async () => {
   const linkedFetch = globalThis.fetch;
+  const showInfo = toast.info;
+  const infos: string[] = [];
+  toast.info = ((text: unknown) => {
+    infos.push(String(text));
+    return "";
+  }) as typeof toast.info;
   const calls: string[] = [];
-  let hostedLinked = false;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
     calls.push(url);
-    const body = url.endsWith("/connectors")
-      ? {
-          connectors: [
-            {
-              provider: "github",
-              connected: hostedLinked,
-              status: hostedLinked ? "ok" : "missing",
-              oauth_available: false,
-              relay_available: true,
-            },
-          ],
-        }
-      : url.endsWith("/local/hosted-link/connectors/github")
-        ? { connected: hostedLinked }
-        : {};
-    return new Response(JSON.stringify(body), {
-      status: url.endsWith("/connectors") || url.includes("/hosted-link/") ? 200 : 500,
-      headers: { "Content-Type": "application/json" },
-    });
-  }) as typeof fetch;
-  const empty: RepoDraft = { ...repo, provider: undefined, repository: "" };
-  const { container, unmount } = await mount(empty);
-  try {
-    const cards = [...container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")];
-    await React.act(async () => cards[0]!.click());
-    const hosts = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    // The Mac app has no OAuth app: the pick tries the copy, never the local sign-in.
-    await React.act(async () => hosts[0]!.click());
-    assert.ok(calls.some((url) => url.endsWith("/local/hosted-link/connectors/github")));
-    assert.ok(!calls.some((url) => url.endsWith("/oauth/start")));
-    // Nothing to copy yet: Settings opens on Connectors, focused on GitHub, with no dialog here.
-    assert.equal(document.querySelector('[role="dialog"]'), null);
-    assert.equal(settings?.open, true);
-    assert.equal(settings?.targetTab, "connectors");
-    assert.equal(settings?.targetFocus, "github");
-    // Settings links GitHub and says so; the card reloads its list.
-    hostedLinked = true;
-    const before = calls.filter((url) => url.endsWith("/connectors")).length;
-    await React.act(async () => {
-      dom.window.dispatchEvent(new dom.window.Event("skynet:connectors-changed"));
-    });
-    assert.ok(
-      calls.filter((url) => url.endsWith("/connectors")).length > before,
-      "no list refresh",
-    );
-  } finally {
-    await unmount();
-    globalThis.fetch = linkedFetch;
-  }
-});
-
-void test("the Mac app shows no website help when the link copy fails", async () => {
-  const linkedFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const url = String(input);
     const ok = url.endsWith("/connectors");
     const body = ok
       ? {
           connectors: [
-            {
-              provider: "github",
-              connected: false,
-              status: "missing",
-              oauth_available: false,
-              relay_available: true,
-            },
+            { provider: "gitlab", connected: false, status: null, oauth_available: false },
           ],
         }
-      : { detail: "down" };
+      : {};
     return new Response(JSON.stringify(body), {
       status: ok ? 200 : 500,
       headers: { "Content-Type": "application/json" },
     });
   }) as typeof fetch;
-  const error = toast.error;
-  const errors: string[] = [];
-  toast.error = ((text: unknown) => {
-    errors.push(String(text));
-    return "";
-  }) as typeof toast.error;
-  const { container, unmount } = await mount({ ...repo, provider: undefined, repository: "" });
   try {
-    await React.act(async () => sourceCards(container)[0]!.click());
-    const hosts = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    await React.act(async () => hosts[0]!.click());
-    assert.equal(errors.length, 1);
-    assert.equal(document.querySelector('[role="dialog"]'), null);
-    // A failed request is not a missing link: Settings stays closed.
-    assert.notEqual(settings?.open, true);
-    assert.equal(settings?.targetFocus ?? null, null);
+    await asDesktop(undefined, true, async () => {
+      const { container, unmount } = await mount({ ...repo, provider: undefined, repository: "" });
+      try {
+        await React.act(async () => sourceCards(container)[0]!.click());
+        const hosts = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+        await React.act(async () => hosts[1]!.click());
+        assert.ok(!calls.some((url) => url.includes("/oauth/start") || url.includes("/hosted-link/")));
+        assert.equal(settings?.open ?? false, false);
+        assert.equal(infos.length, 1);
+        assert.match(infos[0]!, /GitLab/);
+      } finally {
+        await unmount();
+      }
+    });
   } finally {
-    await unmount();
     globalThis.fetch = linkedFetch;
-    toast.error = error;
+    toast.info = showInfo;
   }
 });
 
@@ -1480,12 +1424,12 @@ void test("the new folder card keeps the picked folder in view", async () => {
   });
 });
 
-// SKY-1258: a held GitHub pick signs in once, and only if the user stays on it.
-// It runs first: a read that returns a method stays in memory for the later tests.
-void test("a held GitHub pick drops repeat clicks and a pick the user left", async () => {
+// SKY-1239: the Mac holds no GitHub token, so a GitHub pick under "existing"
+// never starts a sign-in. With no working git login the picker shows the
+// `gh auth login` advice and still takes a pasted repository URL.
+void test("a Mac GitHub pick with no git login shows the gh advice and takes a pasted URL", async () => {
   const plain = globalThis.fetch;
   const calls: string[] = [];
-  let release: (res: Response) => void = () => {};
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
     calls.push(url);
@@ -1494,130 +1438,40 @@ void test("a held GitHub pick drops repeat clicks and a pick the user left", asy
         status: 200,
         headers: { "Content-Type": "application/json" },
       });
-    if (url.endsWith("/local/git-access")) return new Promise<Response>((r) => (release = r));
-    return new Response("{}", { status: 500 });
-  }) as typeof fetch;
-  const githubSignIns = () =>
-    calls.filter((url) => url.includes("/connectors/github/oauth/start")).length;
-  const empty: RepoDraft = { ...repo, provider: undefined, repository: "" };
-  /** Mount, pick "existing" then GitHub, run `between`, then end the read with no method. */
-  const run = async (between: (container: HTMLElement, unmount: () => Promise<void>) => Promise<void>) => {
-    calls.length = 0;
-    // The folder cards show, so a source change can keep GitHub as the host.
-    const { container, unmount } = await mount(empty, () => {}, "", true);
-    let gone = false;
-    try {
-      const cards = [...container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")];
-      await React.act(async () => cards[0]!.click());
-      const github = container.querySelectorAll<HTMLButtonElement>('[role="radio"]')[0]!;
-      await React.act(async () => github.click());
-      await between(container, async () => {
-        gone = true;
-        await unmount();
-      });
-      // A failed read counts as no method, and is not kept for the next mount.
-      await React.act(async () => release(new Response("{}", { status: 500 })));
-      return githubSignIns();
-    } finally {
-      if (!gone) await unmount();
-    }
-  };
-  try {
-    const bridge: Bridge = { pickFolder: async () => null };
-    await asDesktop(bridge, true, async () => {
-      assert.equal(await run(async () => {}), 1, "a held pick signs in after the read");
-      assert.equal(
-        await run(async (container) => {
-          const github = container.querySelectorAll<HTMLButtonElement>('[role="radio"]')[0]!;
-          await React.act(async () => github.click());
-          await React.act(async () => github.click());
-        }),
-        1,
-        "repeat clicks",
-      );
-      assert.equal(
-        await run(async (container) => {
-          const gitlab = container.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1]!;
-          await React.act(async () => gitlab.click());
-        }),
-        0,
-        "another host",
-      );
-      assert.equal(
-        await run(async (container) => {
-          const cards = [...container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")];
-          await React.act(async () => cards[2]!.click());
-        }),
-        0,
-        "another source",
-      );
-      assert.equal(await run(async (_container, unmount) => unmount()), 0, "unmounted card");
-    });
-  } finally {
-    globalThis.fetch = plain;
-  }
-});
-
-// SKY-1258: a GitHub pick made while the saved git method is still loading
-// waits for the read, so a saved method never starts a GitHub sign-in.
-void test("a GitHub pick waits for the Mac git method read before it signs in", async () => {
-  const plain = globalThis.fetch;
-  const calls: string[] = [];
-  let release: (res: Response) => void = () => {};
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const url = String(input);
-    calls.push(url);
-    if (url.endsWith("/connectors"))
-      return new Response(JSON.stringify({ connectors: [] }), {
-        status: 200,
+    if (url.includes("/connectors/github/repos"))
+      return new Response(JSON.stringify({ detail: "GitHub is not connected." }), {
+        status: 409,
         headers: { "Content-Type": "application/json" },
       });
-    if (url.endsWith("/local/git-access")) return new Promise<Response>((r) => (release = r));
     return new Response("{}", { status: 500 });
   }) as typeof fetch;
-  const signIn = () => calls.filter((url) => url.includes("/oauth/start") || url.includes("/relay"));
-  /** Pick "existing", then GitHub, with the method read still open. */
-  const pickGithub = async (container: HTMLElement) => {
-    const cards = [...container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")];
-    await React.act(async () => cards[0]!.click());
-    const hosts = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    await React.act(async () => hosts[0]!.click());
-  };
-  const empty: RepoDraft = { ...repo, provider: undefined, repository: "" };
+  const sent: RepoDraft[] = [];
   try {
+    // The method read fails, so no method is saved and none is kept for later tests.
     await asDesktop(undefined, true, async () => {
-      // A failed read counts as no method: the held pick then starts the sign-in.
-      {
-        const { container, unmount } = await mount(empty);
-        try {
-          await pickGithub(container);
-          assert.deepEqual(signIn(), []);
-          await React.act(async () => release(new Response("{}", { status: 500 })));
-          assert.equal(signIn().length, 1);
-        } finally {
-          await unmount();
-        }
-      }
-      calls.length = 0;
-      // A saved method: the pick starts no sign-in, also after the read ends.
-      const { container, unmount } = await mount(empty);
+      const { container, unmount } = await mount({ ...repo, provider: undefined, repository: "" }, (next) =>
+        sent.push(next),
+      );
       try {
-        await pickGithub(container);
-        assert.deepEqual(signIn(), []);
-        await React.act(async () =>
-          release(
-            new Response(
-              JSON.stringify({
-                methods: { gh: true, credential_helper: false, ssh: false },
-                selected: "gh",
-              }),
-              { status: 200, headers: { "Content-Type": "application/json" } },
-            ),
-          ),
-        );
-        assert.deepEqual(signIn(), []);
+        await React.act(async () => sourceCards(container)[0]!.click());
+        const hosts = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+        await React.act(async () => hosts[0]!.click());
+        await React.act(async () => {});
+        assert.ok(!calls.some((url) => url.includes("/oauth/start") || url.includes("/hosted-link/")));
         assert.equal(settings?.open ?? false, false);
         assert.ok(container.querySelector("#bb-repo-name"), "no repository picker");
+        assert.ok((container.textContent ?? "").includes("gh auth login"), "no gh advice");
+        const field = container.querySelector<HTMLInputElement>('input[type="search"], input');
+        assert.ok(field, "no search field");
+        await React.act(async () => {
+          const set = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!;
+          set.call(field, "https://github.com/octo/app.git");
+          field.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+        });
+        const row = buttonWithText(container, "octo/app");
+        assert.ok(row, "no row for the pasted URL");
+        await React.act(async () => row.click());
+        assert.equal(sent.at(-1)?.repository, "octo/app");
       } finally {
         await unmount();
       }

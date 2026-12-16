@@ -141,6 +141,8 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "connectors.import_too_slow": "Reading this item from {provider} took more than {max_seconds} seconds. Import a smaller part of it.",
     "connectors.invalid_credentials": "Those credentials were rejected. Check them and try again.",
     "connectors.invalid_ref": "That location isn't valid. Pick a file from the list.",
+    "connectors.mac_private_repo": "That repository wasn't found on {provider}, or it is private. The Mac app shows files only from public repositories.",
+    "connectors.mac_uses_git": "The Mac app does not use a {provider} token. It reads repositories with this Mac's own git, or reads public repositories with no sign-in.",
     "connectors.not_connected": "Connect your {provider} account first.",
     "connectors.not_found": "That item wasn't found on {provider}, or your account can't access it.",
     "connectors.oauth_failed": "{provider} sign-in didn't complete. Try again.",
