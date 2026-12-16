@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { describe, it, mock } from "node:test";
+import { describe, it } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { JSDOM } from "jsdom";
@@ -14,6 +14,7 @@ import { resolveResourceMode } from "@/shared/lib/resource-mode";
 import type { CliProvider } from "@/shared/lib/cli-providers";
 import { setClientLocale } from "@/shared/lib/runtime-locale";
 import { resetLogoutsForTests } from "../lib/logout-store";
+import { resetSetupsForTests } from "../hooks/use-local-cli-usage";
 import {
   SIGN_IN_POLL_MS,
   afterSignOut,
@@ -108,31 +109,22 @@ void describe("LocalCliUsageView", () => {
     assert.doesNotMatch(html, /role="progressbar"/);
   });
 
-  void it("offers an in-app sign-in button in place of the terminal command when sign-in is wired", () => {
-    const html = render({
-      report: withQuota("claude", { status: "reconnect", windows: [] }),
-      onSignIn: () => Promise.resolve({ status: "started", url: null, seconds_left: 600 }),
-    });
-    assert.match(html, /localUsage\.signedOut/);
-    assert.match(html, /aria-label="localUsage\.signIn"/);
-    assert.doesNotMatch(html, /localUsage\.reconnect/);
+  void it("shows the connect terminal in place of the usage for a signed-out CLI when connect is on", () => {
+    for (const cli of ["claude", "codex"] as const) {
+      const html = render({
+        report: withQuota(cli, { status: "reconnect", windows: [] }),
+        defaultCli: cli,
+        connect: true,
+      });
+      assert.match(html, /aria-label="localUsage\.terminal\.label"/);
+      assert.match(html, /connect \w+/);
+      assert.doesNotMatch(html, /localUsage\.reconnect/);
+      assert.doesNotMatch(html, /localUsage\.unavailable/);
+    }
   });
 
-  void it("offers the sign-in button for a signed-out Codex", () => {
-    const html = render({
-      report: withQuota("codex", { status: "reconnect", windows: [] }),
-      defaultCli: "codex",
-      onSignIn: () => Promise.resolve({ status: "started", url: null, seconds_left: 600 }),
-    });
-    assert.match(html, /aria-label="localUsage\.signIn"/);
-    assert.doesNotMatch(html, /localUsage\.unavailable/);
-  });
-
-  void it("shows the same account row with sign-in or sign-out in every CLI tab", () => {
-    const wiring = {
-      onSignIn: () => Promise.resolve({ status: "started" as const, url: null, seconds_left: 600 }),
-      onSignOut: () => Promise.resolve("signed_out" as const),
-    };
+  void it("shows sign-out in a signed-in tab and the connect terminal in a signed-out tab, for every CLI", () => {
+    const wiring = { onSignOut: () => Promise.resolve("signed_out" as const), connect: true };
     for (const cli of ["claude", "codex", "antigravity"] as const) {
       const entry = (status: "ok" | "reconnect"): CliUsageReport => ({
         ...report,
@@ -146,12 +138,10 @@ void describe("LocalCliUsageView", () => {
         ],
       });
       const signedIn = render({ report: entry("ok"), defaultCli: cli, ...wiring });
-      assert.doesNotMatch(signedIn, /--success/);
       assert.match(signedIn, /aria-label="localUsage\.signOut"/);
-      assert.doesNotMatch(signedIn, /aria-label="localUsage\.signIn"/);
+      assert.doesNotMatch(signedIn, /localUsage\.terminal\.label/);
       const signedOut = render({ report: entry("reconnect"), defaultCli: cli, ...wiring });
-      assert.match(signedOut, /localUsage\.signedOut/);
-      assert.match(signedOut, /aria-label="localUsage\.signIn"/);
+      assert.match(signedOut, /localUsage\.terminal\.label/);
       assert.doesNotMatch(signedOut, /aria-label="localUsage\.signOut"/);
     }
   });
@@ -184,14 +174,9 @@ void describe("LocalCliUsageView", () => {
     };
     const signedOut = render({ report: agy, defaultCli: "antigravity" });
     assert.match(signedOut, /localUsage\.reconnect/);
-    // agy signs in through its ACP server, so it gets the same button as the other CLIs.
-    const wired = render({
-      report: agy,
-      defaultCli: "antigravity",
-      onSignIn: () => Promise.resolve({ status: "started", url: null, seconds_left: 600 }),
-    });
-    assert.match(wired, /localUsage\.signedOut/);
-    assert.match(wired, /aria-label="localUsage\.signIn"/);
+    // agy signs in through its ACP server, so it gets the same connect terminal as the other CLIs.
+    const wired = render({ report: agy, defaultCli: "antigravity", connect: true });
+    assert.match(wired, /connect antigravity/);
     assert.doesNotMatch(wired, /localUsage\.reconnect/);
     const ok = render({
       report: {
@@ -402,9 +387,15 @@ void describe("signInPollActive", () => {
     assert.equal(signInPollActive(signedOut, again, 600_000), false);
   });
 
-  void it("does not poll with no report, or for another CLI's sign-in", () => {
-    assert.equal(signInPollActive(null, signIn, 1_000), false);
-    assert.equal(signInPollActive(signedOut, signInFrom("codex", { seconds_left: 600 }, 1_000), 1_000), false);
+  void it("polls with no report yet, and not for another CLI's sign-in", () => {
+    assert.equal(signInPollActive(null, signIn, 1_000), true);
+    // Claude reports signed out, but the sign-in is Codex's, and Codex reports ok.
+    const codexOk = { ...signedOut.clis[0]!, cli: "codex" as const, quota: { status: "ok" as const, windows: [] } };
+    const mixed: CliUsageReport = {
+      ...signedOut,
+      clis: [...signedOut.clis.filter((entry) => entry.cli !== "codex"), codexOk],
+    };
+    assert.equal(signInPollActive(mixed, signInFrom("codex", { seconds_left: 600 }, 1_000), 1_000), false);
   });
 });
 
@@ -420,84 +411,10 @@ void describe("usageTabExpands", () => {
   });
 });
 
-void describe("SignIn waiting note", () => {
-  void it("goes away when the backend stops the first sign-in, also after a second click", async () => {
-    const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
-    Object.assign(globalThis, {
-      window: dom.window,
-      document: dom.window.document,
-      HTMLElement: dom.window.HTMLElement,
-      Node: dom.window.Node,
-      Event: dom.window.Event,
-      MouseEvent: dom.window.MouseEvent,
-      IS_REACT_ACT_ENVIRONMENT: true,
-      ResizeObserver: class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    });
-    const { createRoot } = await import("react-dom/client");
-    const { act } = await import("react");
-    mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
-    // Like the backend: the first click starts a 600 s sign-in, and a later click gets its time left.
-    let endsAt: number | null = null;
-    const onSignIn = () => {
-      endsAt ??= Date.now() + 600_000;
-      return Promise.resolve({
-        status: "started" as const,
-        url: "https://example.test/login",
-        seconds_left: (endsAt - Date.now()) / 1_000,
-      });
-    };
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    const click = async () => {
-      const button = [...container.querySelectorAll("button")].find(
-        (item) => item.getAttribute("aria-label") === "localUsage.signIn",
-      );
-      assert.ok(button);
-      await act(async () => {
-        button.click();
-      });
-    };
-    const tick = async (ms: number) => {
-      await act(async () => {
-        mock.timers.tick(ms);
-      });
-    };
-    try {
-      await act(async () => {
-        root.render(
-          <TooltipProvider>
-            <LocalCliUsageView
-              report={withQuota("claude", { status: "reconnect", windows: [] })}
-              loading={false}
-              failed={false}
-              onSignIn={onSignIn}
-            />
-          </TooltipProvider>,
-        );
-      });
-      await click();
-      assert.match(container.innerHTML, /localUsage\.signInWaiting/);
-      await tick(500_000);
-      await click();
-      await tick(99_999);
-      assert.match(container.innerHTML, /localUsage\.signInWaiting/);
-      await tick(1);
-      assert.doesNotMatch(container.innerHTML, /localUsage\.signInWaiting/);
-      assert.doesNotMatch(container.innerHTML, /localUsage\.signInLink/);
-    } finally {
-      act(() => root.unmount());
-      mock.timers.reset();
-    }
-  });
-});
-
 type ViewProps = Partial<React.ComponentProps<typeof LocalCliUsageView>>;
 /** Mount the view in a jsdom page, run the steps, then restore the DOM-free globals. */
+const nativeFetch = globalThis.fetch;
+
 const inDom = async (
   steps: (page: {
     show: (props: ViewProps) => Promise<void>;
@@ -537,6 +454,13 @@ const inDom = async (
       disconnect() {}
     },
   });
+  // A connect terminal reads the login folders on mount. A test without its own fake backend
+  // gets one that says each CLI is signed out.
+  const realFetch = globalThis.fetch;
+  const ownFake = realFetch !== nativeFetch;
+  if (!ownFake) {
+    globalThis.fetch = () => Promise.resolve(new Response(JSON.stringify({ status: "signed_out" }), { status: 200 }));
+  }
   const { createRoot } = await import("react-dom/client");
   const { act } = await import("react");
   const container = document.createElement("div");
@@ -559,7 +483,11 @@ const inDom = async (
         }),
       click: async (text) => {
         const target = [...document.querySelectorAll("button")].find(
-          (item) => item.textContent === text || item.getAttribute("aria-label") === text,
+          // A connect tab's name also says the CLI's state, as in "Codex: signed in".
+          (item) =>
+            item.textContent === text ||
+            item.getAttribute("aria-label") === text ||
+            item.getAttribute("aria-label")?.startsWith(`${text}: `),
         );
         assert.ok(target, `no ${text} button`);
         await act(async () => {
@@ -569,6 +497,8 @@ const inDom = async (
     });
   } finally {
     act(() => root.unmount());
+    globalThis.fetch = realFetch;
+    resetSetupsForTests();
     // Later tests must run without a DOM, as they did before this one.
     for (const [name, descriptor] of Object.entries(saved)) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
@@ -597,14 +527,12 @@ void describe("Sign out", () => {
   void it("drops the failed sign-out note once the account state changes", async () => {
     const signedOut = withQuota("claude", { status: "reconnect", windows: [] });
     const onSignOut = () => Promise.resolve("error" as const);
-    const onSignIn = () =>
-      Promise.resolve({ status: "error" as const, url: null, seconds_left: null });
     await inDom(async ({ show, click, container }) => {
-      await show({ onSignOut, onSignIn });
+      await show({ onSignOut });
       await click("localUsage.signOut");
       assert.match(container.innerHTML, /localUsage\.signOutFailed/);
-      await show({ report: signedOut, onSignOut, onSignIn });
-      await show({ onSignOut, onSignIn });
+      await show({ report: signedOut, onSignOut });
+      await show({ onSignOut });
       assert.doesNotMatch(container.innerHTML, /localUsage\.signOutFailed/);
     });
   });
@@ -629,9 +557,8 @@ void describe("Sign out", () => {
   void it("tells the user to revoke the Claude token after an in-app sign-out, and only for Claude", async () => {
     resetLogoutsForTests();
     const signOut = () => Promise.resolve("signed_out" as const);
-    // The panel always passes both; without a sign-in the view shows only the terminal command.
-    const onSignIn = () => Promise.resolve({ status: "error" as const, url: null, seconds_left: null });
-    const actions = { onSignOut: signOut, onSignIn };
+    // The panel always connects in the app; without it the view shows only the terminal command.
+    const actions = { onSignOut: signOut, connect: true };
     try {
       await inDom(async ({ show, click, container }) => {
         await show({ report: withQuota("claude", { status: "reconnect", windows: [] }), ...actions });
@@ -646,7 +573,7 @@ void describe("Sign out", () => {
         await click("Codex");
         await click("localUsage.signOut");
         await show({ report: withQuota("codex", { status: "reconnect", windows: [] }), ...actions });
-        assert.match(container.innerHTML, /localUsage\.signedOut/);
+        assert.match(container.innerHTML, /connect codex/);
         assert.doesNotMatch(container.innerHTML, /localUsage\.revokeClaudeToken/);
       });
     } finally {
@@ -676,26 +603,6 @@ void describe("Sign out", () => {
       assert.doesNotMatch(container.innerHTML, /localUsage\.signOutFailed/);
       assert.ok(
         !container.querySelector('[aria-label="localUsage.signOut"]')?.hasAttribute("disabled"),
-      );
-    });
-  });
-
-  void it("drops a late sign-in result after the user leaves the tab and comes back", async () => {
-    type Login = { status: "error"; url: null; seconds_left: null };
-    let finish: (result: Login) => void = () => {};
-    const onSignIn = () =>
-      new Promise<Login>((resolve) => {
-        finish = resolve;
-      });
-    await inDom(async ({ show, click, container }) => {
-      await show({ report: withQuota("claude", { status: "reconnect", windows: [] }), onSignIn });
-      await click("localUsage.signIn");
-      await click("Codex");
-      await click("Claude Code");
-      await React.act(async () => finish({ status: "error", url: null, seconds_left: null }));
-      assert.doesNotMatch(container.innerHTML, /localUsage\.signInFailed/);
-      assert.ok(
-        !container.querySelector('[aria-label="localUsage.signIn"]')?.hasAttribute("disabled"),
       );
     });
   });
@@ -817,6 +724,10 @@ void describe("LocalCliUsagePanel sign-out", () => {
           answers.set(logout[1]!, resolve);
         });
       }
+      if (String(input).endsWith("/login-folder")) {
+        const signedIn = usage.clis.find((item) => String(input).includes(`/${item.cli}/`))?.quota.status === "ok";
+        return Promise.resolve(new Response(JSON.stringify({ status: signedIn ? "signed_in" : "signed_out" }), { status: 200 }));
+      }
       // A read answers with the backend state at its start, as the real backend does.
       const body = JSON.stringify(usage);
       const queue = held;
@@ -878,6 +789,7 @@ void describe("LocalCliUsagePanel sign-out", () => {
     } finally {
       globalThis.fetch = realFetch;
       resetLogoutsForTests();
+      resetSetupsForTests();
     }
   };
 
@@ -931,7 +843,8 @@ void describe("LocalCliUsagePanel sign-out", () => {
       await click("localUsage.signOut");
       await remount();
       assert.match(container.innerHTML, /localUsage\.signedOut/);
-      const signInButton = () => container.querySelector<HTMLButtonElement>('[aria-label="localUsage.signIn"]');
+      const signInButton = () =>
+        [...container.querySelectorAll("button")].find((item) => item.textContent === "localUsage.terminal.connect");
       assert.equal(signInButton()?.disabled, true, "no sign-in may start while the logout runs");
       await readNow();
       assert.match(container.innerHTML, /localUsage\.signedOut/);
@@ -988,4 +901,4 @@ void describe("LocalCliUsagePanel sign-out", () => {
 });
 
 // node --test cannot load .tsx, and the jiti runner spawns only this file, so the setup tests load from here.
-await import("./subscriptions-setup.test");
+await import("./cli-terminal.test");

@@ -175,14 +175,14 @@ export const SETUP_CLIS: readonly CliProvider[] = ["claude", "codex", "antigravi
 export type SetupError = "check" | "install" | "sign_in" | "timeout";
 
 /**
- * Where one CLI's setup is. `step` is the run the app started: "installing",
+ * Where one CLI's setup is. `step` is the run the app started: "waiting" in the queue, "checking" the folder, "installing",
  * "signing_in" (with the sign-in page `url`, and Codex's `userCode`), then
  * "done" or "failed" (with the `error`, when known). `folder` is the last
  * login-folder read.
  */
 export interface CliSetup {
   folder: LoginFolderStatus | null;
-  step: "idle" | "waiting" | "installing" | "signing_in" | "done" | "failed";
+  step: "idle" | "waiting" | "checking" | "installing" | "signing_in" | "done" | "failed";
   url: string | null;
   userCode: string | null;
   error: SetupError | null;
@@ -191,7 +191,12 @@ export interface CliSetup {
 const IDLE: CliSetup = { folder: null, step: "idle", url: null, userCode: null, error: null };
 
 /** The steps of a setup that is queued or runs. */
-export const RUNNING_STEPS: ReadonlySet<CliSetup["step"]> = new Set(["waiting", "installing", "signing_in"]);
+export const RUNNING_STEPS: ReadonlySet<CliSetup["step"]> = new Set([
+  "waiting",
+  "checking",
+  "installing",
+  "signing_in",
+]);
 
 // While a sign-in runs, the setup reads the login folder this often.
 export const SETUP_POLL_MS = 3_000;
@@ -298,6 +303,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Install `cli` when its folder has none, start its sign-in, and wait until it is signed in. */
 async function setUpOne(cli: CliProvider): Promise<void> {
+  setSetup(cli, { step: "checking" });
   let folder = await getLoginFolder(cli);
   setSetup(cli, { folder });
   if (folder === "signed_in") return setSetup(cli, { step: "done" });

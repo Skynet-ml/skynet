@@ -44,15 +44,16 @@ interface Page {
   backend: Backend;
   container: HTMLElement;
   click: (text: string) => Promise<void>;
+  /** Click a CLI in the menu. */
+  pick: (cli: CliProvider) => Promise<void>;
+  /** Press a key on the CLI menu. */
+  key: (key: string) => Promise<void>;
   /** Let the poll timer run once, and the reads it starts answer. */
   poll: () => Promise<void>;
-  /** The status text of each CLI row, in the listed order. */
+  /** The status text of each CLI in the menu, in the listed order. */
   statuses: () => string[];
-  /** The error line of each CLI row, or null, in the listed order. */
+  /** The error line of each CLI's log, or null, in the listed order. */
   errors: () => Array<string | null>;
-  checked: () => boolean[];
-  /** Untick the check box of `cli`. */
-  untick: (cli: CliProvider) => Promise<void>;
   type: (value: string) => Promise<void>;
 }
 
@@ -86,10 +87,14 @@ async function withSetup(
   const globals = {
     window: dom.window,
     document: dom.window.document,
+    Element: dom.window.Element,
     HTMLElement: dom.window.HTMLElement,
+    SVGElement: dom.window.SVGElement,
     Node: dom.window.Node,
+    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
     Event: dom.window.Event,
     MouseEvent: dom.window.MouseEvent,
+    KeyboardEvent: dom.window.KeyboardEvent,
     IS_REACT_ACT_ENVIRONMENT: true,
     ResizeObserver: class {
       observe() {}
@@ -114,7 +119,10 @@ async function withSetup(
           cli: id,
           last_used_at: null,
           windows: {},
-          quota: { status: backend.folders[id] === "signed_in" ? "ok" : "reconnect", windows: [] },
+          quota:
+            backend.folders[id] === "signed_in"
+              ? { status: "ok", windows: [{ window: "5h", used_percent: 40, resets_at: null }] }
+              : { status: "reconnect", windows: [] },
         })),
       });
     }
@@ -178,22 +186,30 @@ async function withSetup(
         await act(async () => target.click());
         await settle();
       },
+      pick: async (cli) => {
+        const option = container.querySelector<HTMLElement>(`#cli-terminal-${cli}`);
+        assert.ok(option, `no ${cli} option`);
+        await act(async () => option.click());
+        await settle();
+      },
+      key: async (key) => {
+        const menu = container.querySelector('[role="listbox"]');
+        assert.ok(menu, "no CLI menu");
+        await act(async () => {
+          menu.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true }));
+        });
+        await settle();
+      },
       poll: async () => {
         await act(async () => mock.timers.tick(SETUP_POLL_MS));
         await settle();
         await settle();
       },
-      statuses: () => [...container.querySelectorAll("li [aria-live]")].map((item) => item.textContent ?? ""),
-      errors: () => [...container.querySelectorAll("li")].map((row) => row.querySelector("[role=alert]")?.textContent ?? null),
-      checked: () => [...container.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].map((box) => box.checked),
-      untick: async (cli) => {
-        const box = container.querySelectorAll<HTMLInputElement>("input[type=checkbox]")[CLIS.indexOf(cli)];
-        assert.ok(box?.checked, `${cli} is not checked`);
-        await act(async () => box.click());
-        await settle();
-      },
+      statuses: () => [...container.querySelectorAll("[role=listbox] [data-status]")].map((item) => item.textContent ?? ""),
+      errors: () =>
+        CLIS.map((cli) => container.querySelector(`[data-cli="${cli}"] [role=alert]`)?.textContent ?? null),
       type: async (value) => {
-        const input = container.querySelector<HTMLInputElement>("input:not([type=checkbox])");
+        const input = container.querySelector<HTMLInputElement>("input");
         assert.ok(input, "no code box");
         await act(async () => {
           input.value = value;
@@ -212,29 +228,56 @@ async function withSetup(
   }
 }
 
-const { SubscriptionsSetup } = await import("./SubscriptionsSetup");
+const { CliTerminal } = await import("./CliTerminal");
 const { LocalCliUsagePanel } = await import("./LocalCliUsagePanel");
-const { loadLoginFolders } = await import("../hooks/use-local-cli-usage");
+const { loadLoginFolders, setUpClis } = await import("../hooks/use-local-cli-usage");
 
-void describe("SubscriptionsSetup in the tour", () => {
-  void it("starts with all three CLIs checked, and Skip moves on with no install or sign-in", async () => {
+void describe("CliTerminal menu", () => {
+  void it("lists every CLI with its state, and Skip moves on with no install or sign-in", async () => {
     let skipped = 0;
-    await withSetup(<SubscriptionsSetup variant="tour" onSkip={() => skipped++} />, {}, async (page) => {
-      assert.deepEqual(page.checked(), [true, true, true]);
-      await page.click("localUsage.setup.skip");
-      assert.equal(skipped, 1);
-      assert.deepEqual(page.backend.calls, []);
-    });
+    await withSetup(
+      <CliTerminal onSkip={() => skipped++} />,
+      { codex: "not_installed", antigravity: "signed_in" },
+      async ({ backend, click, statuses }) => {
+        assert.deepEqual(statuses(), [
+          "localUsage.setup.status.signed_out",
+          "localUsage.setup.status.not_installed",
+          "localUsage.setup.status.signed_in",
+        ]);
+        await click("localUsage.setup.skip");
+        assert.equal(skipped, 1);
+        assert.deepEqual(backend.calls, []);
+      },
+    );
   });
 
-  void it("installs and signs in the checked CLIs one after the other, with each one's progress", async () => {
+  void it("picks with the arrow keys and Enter, and skips a CLI that is signed in", async () => {
+    const picked: CliProvider[] = [];
     await withSetup(
-      <SubscriptionsSetup variant="tour" />,
+      <CliTerminal onPick={(cli) => picked.push(cli)} />,
+      { claude: "signed_in" },
+      async ({ backend, key, container }) => {
+        // The menu opens on the first CLI that is not signed in.
+        assert.equal(container.querySelector("[role=listbox]")?.getAttribute("aria-activedescendant"), "cli-terminal-codex");
+        await key("ArrowUp");
+        await key("Enter");
+        assert.deepEqual(backend.calls, [], "a signed-in CLI does not connect again");
+        await key("ArrowDown");
+        await key("ArrowDown");
+        await key("Enter");
+        assert.deepEqual(picked, ["antigravity"]);
+        assert.deepEqual(backend.calls, ["login antigravity"]);
+      },
+    );
+  });
+
+  void it("installs and signs in the picked CLIs one after the other, with each one's output", async () => {
+    await withSetup(
+      <CliTerminal />,
       { claude: "not_installed" },
-      async ({ backend, click, poll, statuses, container, untick, checked }) => {
-        await untick("antigravity");
-        assert.deepEqual(checked(), [true, true, false]);
-        await click("localUsage.setup.start");
+      async ({ backend, pick, poll, statuses, container }) => {
+        await pick("claude");
+        await pick("codex");
         // Claude installs and signs in first; Codex waits its turn.
         assert.deepEqual(backend.calls, ["install claude", "login claude"]);
         assert.deepEqual(statuses(), [
@@ -242,44 +285,59 @@ void describe("SubscriptionsSetup in the tour", () => {
           "localUsage.setup.step.waiting",
           "localUsage.setup.status.signed_out",
         ]);
+        const claude = container.querySelector('[data-cli="claude"]');
+        assert.match(claude?.textContent ?? "", /localUsage\.terminal\.installed/);
+        assert.match(claude?.textContent ?? "", /localUsage\.terminal\.browserWait/);
         assert.ok(container.querySelector('a[href="https://example.test/claude"][target="_blank"]'));
-        assert.ok(container.querySelector("input:not([type=checkbox])"), "Claude asks for the page's code");
+        assert.ok(container.querySelector('[aria-label="localUsage.terminal.copyLink"]'));
+        assert.ok(container.querySelector("input"), "Claude asks for the page's code");
         backend.folders.claude = "signed_in";
         await poll();
         assert.deepEqual(backend.calls, ["install claude", "login claude", "login codex"]);
         assert.equal(statuses()[0], "localUsage.setup.status.signed_in");
-        // Codex shows its device code left to right, and needs no code box.
+        assert.match(claude?.textContent ?? "", /localUsage\.terminal\.signedIn/);
+        // Codex shows its device code left to right, with a copy icon, and needs no code box.
         const code = container.querySelector("code");
         assert.equal(code?.textContent, "ABCD-1234");
-        assert.equal(code?.getAttribute("dir"), "ltr");
-        assert.equal(container.querySelector("input:not([type=checkbox])"), null);
+        assert.equal(code?.closest("[dir]")?.getAttribute("dir"), "ltr");
+        assert.ok(container.querySelector('[aria-label="localUsage.terminal.copyCode"]'));
+        assert.equal(container.querySelector("input"), null);
         backend.folders.codex = "signed_in";
         await poll();
         assert.deepEqual(statuses().slice(0, 2), [
           "localUsage.setup.status.signed_in",
           "localUsage.setup.status.signed_in",
         ]);
-        // The user unticked Antigravity, so it never started.
         assert.ok(!backend.calls.some((call) => call.endsWith("antigravity")));
       },
     );
   });
 
+  void it("offers Done once a CLI signed in", async () => {
+    let done = 0;
+    await withSetup(<CliTerminal onDone={() => done++} />, {}, async ({ backend, pick, poll, click }) => {
+      await pick("codex");
+      backend.folders.codex = "signed_in";
+      await poll();
+      await click("localUsage.terminal.done");
+      assert.equal(done, 1);
+    });
+  });
+
   void it("goes on to the next CLI when one fails, and tries the failed one again", async () => {
     await withSetup(
-      <SubscriptionsSetup variant="tour" />,
-      { claude: "not_installed", codex: "signed_in" },
-      async ({ backend, click, poll, statuses, untick }) => {
-        await untick("antigravity");
+      <CliTerminal />,
+      { claude: "not_installed" },
+      async ({ backend, pick, click, poll, statuses }) => {
         backend.installWorks = false;
-        await click("localUsage.setup.start");
-        assert.deepEqual(statuses().slice(0, 2), [
-          "localUsage.setup.step.failed",
-          "localUsage.setup.status.signed_in",
-        ]);
+        await pick("claude");
+        await pick("codex");
+        assert.deepEqual(statuses().slice(0, 2), ["localUsage.setup.step.failed", "localUsage.setup.step.signing_in"]);
+        backend.folders.codex = "signed_in";
+        await poll();
         backend.installWorks = true;
         await click("localUsage.setup.retry");
-        assert.deepEqual(backend.calls, ["install claude", "install claude", "login claude"]);
+        assert.deepEqual(backend.calls, ["install claude", "login codex", "install claude", "login claude"]);
         backend.folders.claude = "signed_in";
         await poll();
         assert.equal(statuses()[0], "localUsage.setup.status.signed_in");
@@ -288,35 +346,35 @@ void describe("SubscriptionsSetup in the tour", () => {
   });
 
   void it("sends the code from the vendor's page to the running sign-in, then clears the box", async () => {
-    await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, type, container }) => {
-      await click("localUsage.setup.start");
+    await withSetup(<CliTerminal />, {}, async ({ backend, pick, click, type, container }) => {
+      await pick("claude");
       await type(" 123-abc ");
       await click("localUsage.setup.sendCode");
       assert.deepEqual(backend.codes, ["123-abc"]);
       assert.match(container.innerHTML, /localUsage\.setup\.codeSent/);
-      assert.equal(container.querySelector<HTMLInputElement>("input:not([type=checkbox])")?.value, "");
+      assert.equal(container.querySelector<HTMLInputElement>("input")?.value, "");
       assert.ok(!container.innerHTML.includes("123-abc"), "the code stays in the page");
     });
   });
 
   void it("clears the code box also when the backend does not take the code", async () => {
-    await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, type, container }) => {
+    await withSetup(<CliTerminal />, {}, async ({ backend, pick, click, type, container }) => {
       backend.codeWorks = false;
-      await click("localUsage.setup.start");
+      await pick("claude");
       await type("456-def");
       await click("localUsage.setup.sendCode");
-      assert.equal(container.querySelector<HTMLInputElement>("input:not([type=checkbox])")?.value, "");
+      assert.equal(container.querySelector<HTMLInputElement>("input")?.value, "");
       assert.match(container.innerHTML, /localUsage\.setup\.codeFailed/);
     });
   });
 
   void it("says that an install runs, and why a failed install failed, until the retry", async () => {
     await withSetup(
-      <SubscriptionsSetup variant="tour" />,
+      <CliTerminal />,
       { claude: "not_installed", codex: "signed_in", antigravity: "signed_in" },
-      async ({ backend, click, container, errors }) => {
+      async ({ backend, pick, click, container, errors }) => {
         backend.installWorks = false;
-        await click("localUsage.setup.start");
+        await pick("claude");
         assert.deepEqual(errors(), ["localUsage.setup.error.install", null, null]);
         backend.installWorks = true;
         backend.installHangs = true;
@@ -328,29 +386,26 @@ void describe("SubscriptionsSetup in the tour", () => {
   });
 
   void it("names the failure: a check, a sign-in that ended, or one whose time ran out", async () => {
-    await withSetup(
-      <SubscriptionsSetup variant="tour" />,
-      { claude: "error" },
-      async ({ backend, click, poll, errors }) => {
-        backend.loginSeconds = 0;
-        await click("localUsage.setup.start");
-        // Claude's check fails; Codex's sign-in is still running when its time ends.
-        await poll();
-        assert.deepEqual(errors().slice(0, 2), ["localUsage.setup.error.check", "localUsage.setup.error.timeout"]);
-        backend.folders.antigravity = "signed_out";
-        // Antigravity's sign-in ends with the folder still signed out.
-        await poll();
-        assert.equal(errors()[2], "localUsage.setup.error.sign_in");
-      },
-    );
+    await withSetup(<CliTerminal />, { claude: "error" }, async ({ backend, pick, poll, errors }) => {
+      backend.loginSeconds = 0;
+      for (const cli of CLIS) await pick(cli);
+      // Claude's check fails; Codex's sign-in is still running when its time ends.
+      await poll();
+      assert.deepEqual(errors().slice(0, 2), ["localUsage.setup.error.check", "localUsage.setup.error.timeout"]);
+      backend.folders.antigravity = "signed_out";
+      // Antigravity's sign-in ends with the folder still signed out.
+      await poll();
+      assert.equal(errors()[2], "localUsage.setup.error.sign_in");
+    });
   });
 });
 
-void describe("SubscriptionsSetup edge cases", () => {
+void describe("CliTerminal edge cases", () => {
   void it("fails a sign-in whose time runs out, then goes on to the next CLI", async () => {
-    await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, poll, statuses }) => {
+    await withSetup(<CliTerminal />, {}, async ({ backend, pick, poll, statuses }) => {
       backend.loginSeconds = 0;
-      await click("localUsage.setup.start");
+      await pick("claude");
+      await pick("codex");
       await poll();
       assert.equal(statuses()[0], "localUsage.setup.step.failed");
       assert.deepEqual(backend.calls, ["login claude", "login codex"]);
@@ -358,10 +413,9 @@ void describe("SubscriptionsSetup edge cases", () => {
   });
 
   void it("adds a later request to the running queue once", async () => {
-    await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, poll }) => {
-      await click("localUsage.setup.start");
+    await withSetup(<CliTerminal />, {}, async ({ backend, pick, poll }) => {
+      await pick("claude");
       const { act } = await import("react");
-      const { setUpClis } = await import("../hooks/use-local-cli-usage");
       await act(async () => {
         void setUpClis(["claude", "codex", "antigravity"]);
       });
@@ -374,8 +428,8 @@ void describe("SubscriptionsSetup edge cases", () => {
   });
 
   void it("waits through a failed read while a sign-in runs", async () => {
-    await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, poll, statuses }) => {
-      await click("localUsage.setup.start");
+    await withSetup(<CliTerminal />, {}, async ({ backend, pick, poll, statuses }) => {
+      await pick("claude");
       backend.folderErrors.claude = 1;
       await poll();
       assert.equal(statuses()[0], "localUsage.setup.step.signing_in");
@@ -386,8 +440,8 @@ void describe("SubscriptionsSetup edge cases", () => {
   });
 
   void it("fails the sign-in after three failed reads in a row", async () => {
-    await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, poll, statuses }) => {
-      await click("localUsage.setup.start");
+    await withSetup(<CliTerminal />, {}, async ({ backend, pick, poll, statuses }) => {
+      await pick("claude");
       backend.folderErrors.claude = 3;
       await poll();
       await poll();
@@ -398,10 +452,11 @@ void describe("SubscriptionsSetup edge cases", () => {
   });
 
   void it("asks again for a sign-in URL that comes late", async () => {
-    await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, poll, container }) => {
+    await withSetup(<CliTerminal />, {}, async ({ backend, pick, poll, container }) => {
       backend.lateUrls = 1;
-      await click("localUsage.setup.start");
+      await pick("claude");
       assert.equal(container.querySelector("a[href]"), null);
+      assert.match(container.innerHTML, /localUsage\.terminal\.starting/);
       await poll();
       assert.equal(container.querySelector("a[href]")?.getAttribute("href"), "https://example.test/claude");
       assert.deepEqual(backend.calls, ["login claude", "login claude"]);
@@ -411,23 +466,21 @@ void describe("SubscriptionsSetup edge cases", () => {
   });
 
   void it("does not start a new sign-in when the one with no URL ended", async () => {
-    await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, poll, statuses, untick }) => {
-      await untick("antigravity");
+    await withSetup(<CliTerminal />, {}, async ({ backend, pick, poll, statuses }) => {
       backend.lateUrls = 1;
-      await click("localUsage.setup.start");
+      await pick("claude");
       backend.folders.claude = "signed_out";
-      backend.folders.codex = "signed_in";
       await poll();
       assert.equal(statuses()[0], "localUsage.setup.step.failed");
       assert.deepEqual(backend.calls, ["login claude"]);
     });
   });
 
-  void it("reads each folder once when the tour card and the Usage panel mount together", async () => {
+  void it("reads each folder once when the first-start question and the Usage panel mount together", async () => {
     await withSetup(
       <>
-        <SubscriptionsSetup variant="tour" />
-        <SubscriptionsSetup variant="settings" />
+        <CliTerminal />
+        <CliTerminal clis={["claude"]} />
       </>,
       {},
       async ({ backend }) => {
@@ -438,12 +491,12 @@ void describe("SubscriptionsSetup edge cases", () => {
 
   void it("does not read the folder of a CLI whose setup runs", async () => {
     await withSetup(
-      <SubscriptionsSetup variant="tour" />,
+      <CliTerminal />,
       { claude: "not_installed" },
-      async ({ backend, click, statuses, untick }) => {
-        await untick("antigravity");
+      async ({ backend, pick, statuses }) => {
         backend.installHangs = true;
-        await click("localUsage.setup.start");
+        await pick("claude");
+        await pick("codex");
         assert.deepEqual(statuses().slice(0, 2), ["localUsage.setup.step.installing", "localUsage.setup.step.waiting"]);
         backend.folderReads = [];
         await loadLoginFolders();
@@ -453,7 +506,7 @@ void describe("SubscriptionsSetup edge cases", () => {
   });
 
   void it("reads a folder again until a sign-in from elsewhere ends", async () => {
-    await withSetup(<SubscriptionsSetup variant="settings" />, { claude: "signing_in" }, async ({ backend, poll, statuses }) => {
+    await withSetup(<CliTerminal />, { claude: "signing_in" }, async ({ backend, poll, statuses }) => {
       assert.equal(statuses()[0], "localUsage.setup.step.signing_in");
       backend.folders.claude = "signed_out";
       backend.folderReads = [];
@@ -465,102 +518,105 @@ void describe("SubscriptionsSetup edge cases", () => {
       assert.equal(backend.folderReads.length, reads);
     });
   });
-
-  void it("says so when the backend does not take the code", async () => {
-    await withSetup(<SubscriptionsSetup variant="tour" />, {}, async ({ backend, click, type, container }) => {
-      backend.codeWorks = false;
-      await click("localUsage.setup.start");
-      await type("123");
-      await click("localUsage.setup.sendCode");
-      assert.match(container.innerHTML, /localUsage\.setup\.codeFailed/);
-    });
-  });
 });
 
 void describe("loadLoginFolders", () => {
   void it("reads again after a running read when the caller knows of a change, so a sign-out during it shows", async () => {
-    await withSetup(
-      <SubscriptionsSetup variant="settings" />,
-      { claude: "signed_in" },
-      async ({ backend, statuses }) => {
-        const { act } = await import("react");
-        backend.heldFolders = [];
-        let first: Promise<void> = Promise.resolve();
-        await act(async () => {
-          first = loadLoginFolders();
-        });
-        backend.folders.claude = "signed_out";
-        const again = loadLoginFolders(true);
-        assert.equal(again, first, "a second call joins the running read");
-        const held = backend.heldFolders;
-        backend.heldFolders = null;
-        await act(async () => {
-          held.forEach((release) => release());
-          await again;
-        });
-        assert.equal(statuses()[0], "localUsage.setup.status.signed_out");
-      },
-    );
-  });
-});
-
-void describe("SubscriptionsSetup in Settings", () => {
-  void it("offers one action per CLI state, with no check boxes", async () => {
-    await withSetup(
-      <SubscriptionsSetup variant="settings" />,
-      { claude: "not_installed", codex: "signed_out", antigravity: "signed_in" },
-      async ({ container, statuses, click, backend }) => {
-        assert.equal(container.querySelectorAll("input[type=checkbox]").length, 0);
-        assert.deepEqual(statuses(), [
-          "localUsage.setup.status.not_installed",
-          "localUsage.setup.status.signed_out",
-          "localUsage.setup.status.signed_in",
-        ]);
-        const actions = [...container.querySelectorAll("li")].map(
-          (row) => row.querySelector("button")?.textContent ?? null,
-        );
-        assert.deepEqual(actions, ["localUsage.setup.add", "localUsage.setup.signIn", null]);
-        await click("localUsage.setup.signIn");
-        assert.deepEqual(backend.calls, ["login codex"]);
-      },
-    );
-  });
-
-  void it("offers a retry when the folder read fails", async () => {
-    await withSetup(<SubscriptionsSetup variant="settings" />, { claude: "error" }, async ({ container }) => {
-      assert.equal(container.querySelector("li button")?.textContent, "localUsage.setup.retry");
+    await withSetup(<CliTerminal />, { claude: "signed_in" }, async ({ backend, statuses }) => {
+      const { act } = await import("react");
+      backend.heldFolders = [];
+      let first: Promise<void> = Promise.resolve();
+      await act(async () => {
+        first = loadLoginFolders();
+      });
+      backend.folders.claude = "signed_out";
+      const again = loadLoginFolders(true);
+      assert.equal(again, first, "a second call joins the running read");
+      const held = backend.heldFolders;
+      backend.heldFolders = null;
+      await act(async () => {
+        held.forEach((release) => release());
+        await again;
+      });
+      assert.equal(statuses()[0], "localUsage.setup.status.signed_out");
     });
   });
 });
 
-void describe("SubscriptionsSetup in the Usage panel", () => {
-  void it("frames the setup for the tour, and reads usage again when a CLI signs in", async () => {
+void describe("CliTerminal for one CLI", () => {
+  void it("says what the folder shows, and connects on the click", async () => {
+    await withSetup(<CliTerminal clis={["codex"]} />, { codex: "not_installed" }, async ({ backend, container, click }) => {
+      assert.equal(container.querySelector("[role=listbox]"), null);
+      assert.match(container.innerHTML, /localUsage\.terminal\.notInstalled/);
+      await click("localUsage.terminal.connect");
+      assert.deepEqual(backend.calls, ["install codex", "login codex"]);
+    });
+  });
+
+  void it("offers a retry when the folder read fails", async () => {
+    await withSetup(<CliTerminal clis={["claude"]} />, { claude: "error" }, async ({ container }) => {
+      assert.match(container.innerHTML, /localUsage\.setup\.error\.check/);
+      assert.ok([...container.querySelectorAll("button")].some((item) => item.textContent === "localUsage.setup.retry"));
+    });
+  });
+
+  void it("shows the connect line again when the CLI signs out after its setup", async () => {
+    await withSetup(<CliTerminal clis={["claude"]} />, {}, async ({ backend, click, poll, container }) => {
+      await click("localUsage.terminal.connect");
+      backend.folders.claude = "signed_in";
+      await poll();
+      assert.match(container.innerHTML, /localUsage\.terminal\.signedIn/);
+      backend.folders.claude = "signed_out";
+      const { act } = await import("react");
+      await act(async () => loadLoginFolders());
+      assert.ok([...container.querySelectorAll("button")].some((item) => item.textContent === "localUsage.terminal.connect"));
+    });
+  });
+});
+
+void describe("CliTerminal in the Usage panel", () => {
+  const progressbars = (container: HTMLElement) => container.querySelectorAll('[role="progressbar"]').length;
+  const terminal = (container: HTMLElement) => container.querySelector('[aria-label="localUsage.terminal.label"]');
+
+  void it("hides the usage while a CLI connects, and shows it once the CLI is done", async () => {
     await withSetup(
       <LocalCliUsagePanel />,
       { claude: "signed_in", antigravity: "signed_in" },
-      async ({ backend, container, click, poll, statuses }) => {
-        assert.ok(container.querySelector('[data-setup="cli-subscriptions"] li'), "no tour anchor on the setup");
+      async ({ backend, container, poll }) => {
+        assert.ok(container.querySelector('[data-setup="cli-subscriptions"]'), "no tour anchor");
+        // Claude Code is signed in, so its tab shows usage.
+        assert.equal(progressbars(container), 1);
+        assert.equal(terminal(container), null);
+        // A connect that starts elsewhere (the first-start question) brings Codex's tab to the front.
+        const { act } = await import("react");
+        await act(async () => {
+          void setUpClis(["codex"]);
+        });
+        await act(async () => {});
+        assert.equal(
+          container.querySelector('[role="radio"][aria-checked="true"]')?.getAttribute("aria-label")?.startsWith("subscription.cli.codex"),
+          true,
+        );
+        assert.ok(terminal(container), "the terminal shows while Codex connects");
+        assert.equal(progressbars(container), 0, "no usage shows while Codex connects");
+        assert.match(container.innerHTML, /ABCD-1234/);
         const before = backend.usageReads;
-        await click("localUsage.setup.signIn");
         backend.folders.codex = "signed_in";
         await poll();
-        assert.equal(statuses()[1], "localUsage.setup.status.signed_in");
+        await act(async () => {});
         assert.ok(backend.usageReads > before, "no usage read after the sign-in");
+        assert.equal(terminal(container), null);
+        assert.equal(progressbars(container), 1, "Codex's usage shows once it is done");
       },
     );
   });
 
-  void it("shows the folder state again when a CLI signs out after its setup", async () => {
-    await withSetup(<SubscriptionsSetup variant="settings" />, {}, async ({ backend, click, poll, statuses, container }) => {
-      await click("localUsage.setup.signIn");
-      backend.folders.claude = "signed_in";
-      await poll();
-      assert.equal(statuses()[0], "localUsage.setup.status.signed_in");
-      backend.folders.claude = "signed_out";
-      const { act } = await import("react");
-      await act(async () => loadLoginFolders());
-      assert.equal(statuses()[0], "localUsage.setup.status.signed_out");
-      assert.equal(container.querySelector("li button")?.textContent, "localUsage.setup.signIn");
+  void it("connects a signed-out CLI from its tab", async () => {
+    await withSetup(<LocalCliUsagePanel />, {}, async ({ backend, container, click }) => {
+      assert.ok(terminal(container));
+      assert.equal(progressbars(container), 0);
+      await click("localUsage.terminal.connect");
+      assert.deepEqual(backend.calls, ["login claude"]);
     });
   });
 });

@@ -67,10 +67,10 @@ export function signInFrom(cli: CliProvider, result: { seconds_left: number }, n
   return { cli, endsAt: now + result.seconds_left * 1_000 };
 }
 
-/** Whether the panel still polls fast: the CLI still reports signed out, and the backend did not stop the sign-in. */
+/** Whether the panel still polls fast: the read does not show the CLI's usage yet, and the time is not over. */
 export function signInPollActive(report: CliUsageReport | null, signIn: CliSignIn, now: number): boolean {
   if (now >= signIn.endsAt) return false;
-  return report?.clis.find((item) => item.cli === signIn.cli)?.quota.status === "reconnect";
+  return report?.clis.find((item) => item.cli === signIn.cli)?.quota.status !== "ok";
 }
 
 /** The sign-in that is left after a sign-out of `cli`: the backend stops only that CLI's sign-in. */
