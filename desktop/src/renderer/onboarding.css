@@ -847,7 +847,7 @@ body[data-failed]::before {
 }
 
 /* Signed-out screens: the Claude app's welcome and sign-in steps, with its
-   sizes (a 600x590 window), in Skynet's type and colours. No motion. */
+   sizes (600 wide; the window eases to each page's height), in Skynet's type and colours. */
 body[data-signin] .shell {
   padding: 0;
   justify-content: flex-start;
@@ -875,7 +875,7 @@ body[data-signin] .shell {
 
 .welcome {
   justify-content: center;
-  padding: 0 24px 32px;
+  padding: 0 24px;
 }
 
 .welcome-main {

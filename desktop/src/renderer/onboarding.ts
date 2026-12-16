@@ -709,21 +709,34 @@ function movesToWelcome(prev: State | null, next: State, wasOnSignInScreen: bool
   return prev !== null && !wasOnSignInScreen && showsWelcome(next);
 }
 
-// The main process sizes the window for the sign-in screen just before it
-// sends the welcome state. A view transition skips itself when the window
-// size changes, so the move waits for the resize, or this long when none comes.
+// The heights of the two signed-out pages (SIGN_IN_SIZE in the main process).
+const WELCOME_HEIGHT = 420;
+const SIGN_IN_HEIGHT = 590;
+
+// A view transition skips itself when the window size changes, so a page change
+// waits until the window stops resizing for this long.
 const RESIZE_WAIT_MS = 120;
+
+function afterResize(then: () => void): void {
+  const done = () => {
+    window.removeEventListener("resize", wait);
+    then();
+  };
+  let timer = setTimeout(done, RESIZE_WAIT_MS);
+  const wait = () => {
+    clearTimeout(timer);
+    timer = setTimeout(done, RESIZE_WAIT_MS);
+  };
+  window.addEventListener("resize", wait);
+}
 // While the move waits, render() only keeps the latest state.
 let moving = false;
 
 /** Move from the setup view to the welcome step with a view transition (onboarding.css). */
 function moveToWelcome(): void {
   moving = true;
-  let started = false;
-  const start = () => {
-    if (started) return;
-    started = true;
-    window.removeEventListener("resize", start);
+  void window.skynetDesktop.fit(welcomeDone ? SIGN_IN_HEIGHT : WELCOME_HEIGHT);
+  afterResize(() => {
     const update = () => {
       moving = false;
       show(lastState as State);
@@ -731,9 +744,7 @@ function moveToWelcome(): void {
     // A state that came in while the move waited, such as an error, cuts as before.
     if (showsWelcome(lastState as State)) document.startViewTransition(update);
     else update();
-  };
-  window.addEventListener("resize", start);
-  setTimeout(start, RESIZE_WAIT_MS);
+  });
 }
 
 function render(state: State): void {
@@ -757,6 +768,7 @@ function show(state: State): void {
   setup.hidden = onSignInScreen;
   if (onSignInScreen) {
     const welcome = state.signIn === "signed_out" && !welcomeDone;
+    void window.skynetDesktop.fit(welcome ? WELCOME_HEIGHT : SIGN_IN_HEIGHT);
     (document.getElementById("welcome") as HTMLElement).hidden = !welcome;
     (document.getElementById("signin-step") as HTMLElement).hidden = welcome;
     const key = `${state.signIn}:${state.error ?? ""}`;
@@ -821,11 +833,16 @@ mountWordmark(document.getElementById("welcome-wordmark") as HTMLElement);
 mountWordmarkPhrase(document.getElementById("signin-wordmark") as HTMLElement, "SIGN IN TO SKYNET");
 document.getElementById("welcome-start")?.addEventListener("click", () => {
   welcomeDone = true;
-  if (!lastState) return;
-  const state = lastState;
-  // The sign-in page slides in from the right (onboarding.css).
-  if (document.startViewTransition) document.startViewTransition(() => render(state));
-  else render(state);
+  if (!lastState || moving) return;
+  moving = true;
+  void window.skynetDesktop.fit(SIGN_IN_HEIGHT);
+  // The window grows first, then the sign-in page slides in from the right (onboarding.css).
+  afterResize(() => {
+    moving = false;
+    const update = () => show(lastState as State);
+    if (document.startViewTransition) document.startViewTransition(update);
+    else update();
+  });
 });
 
 window.skynetDesktop.onState(render);
