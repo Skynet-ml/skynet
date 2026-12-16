@@ -54,7 +54,7 @@ from core.billing.runtime import UsagePendingError
 from core.billing.signals import BudgetReached
 from core.billing.vercel_usage import PACKAGE_REGISTRY_HOSTS, PROPOSER_REGISTRY_HOSTS
 from core.config import LOCAL_CONTAINER_IMAGE_PATTERN
-from core.connectors.github_publish import HardeningSummary, PublishedChange, RepoPublishError
+from core.connectors.github_publish import BranchConflictError, HardeningSummary, PublishedChange, RepoPublishError
 from core.connectors.github_repo import RepoContentError, RepoFetchError, RepoRateLimitError, RepoSnapshot
 from core.exceptions import InfrastructureInterruptionError, ServiceError
 from core.i18n_en import t_en
@@ -3779,6 +3779,186 @@ def test_publishing_pushes_the_version_and_records_the_pull_request(
         "number": 7,
         "branch": "skynet/optimize-0123456789ab",
         "draft": True,
+    }
+
+
+def _mac_publish(
+    method: git_access.GitMethod,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception | None = None,
+) -> tuple[dict[str, Any] | None, list[tuple[tuple[Any, ...], dict[str, Any]]], list[dict[str, Any]]]:
+    """Publish an improved result in local mode with a saved Mac git method and fake pushes.
+
+    Args:
+        method: The saved git access method.
+        tmp_path: The local state folder and scratch folder.
+        monkeypatch: Pytest monkeypatch.
+        failure: The error each push raises; ``None`` lets it succeed.
+
+    Returns:
+        The outcome, the push calls, and the gh pull request calls.
+    """
+    git_access.save_method(str(tmp_path), method)
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(repo_staging, "github_token", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "open_pull_request", _no_hosted_token)
+    pushes: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    opened: list[dict[str, Any]] = []
+
+    def fake_push(*args: Any, **kwargs: Any) -> None:
+        """Record the push, then raise ``failure`` when it is set.
+
+        Args:
+            *args: The push arguments.
+            **kwargs: The push options.
+
+        Raises:
+            Exception: ``failure``.
+        """
+        pushes.append((args, kwargs))
+        if failure is not None:
+            raise failure
+
+    monkeypatch.setattr(repo_staging, "push_version", fake_push)
+
+    def fake_open(repository: str, **fields: Any) -> PublishedChange:
+        """Record the gh pull request instead of opening it.
+
+        Args:
+            repository: The target repository.
+            **fields: The pull request fields.
+
+        Returns:
+            A fixed draft pull request.
+        """
+        opened.append({"repository": repository, **fields})
+        return PublishedChange(branch=fields["head"], url="https://github.com/acme/app/pull/9", number=9, draft=True)
+
+    monkeypatch.setattr(git_access, "open_pull_request", fake_open)
+    return _publish(_result(0.5, 0.8), _staged(tmp_path)), pushes, opened
+
+
+@pytest.mark.parametrize("method", ["gh", "credential_helper", "ssh"])
+def test_a_mac_publish_pushes_with_the_macs_own_git(
+    method: git_access.GitMethod, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a saved method in local mode, the push uses the Mac's git and no Skynet token (SKY-1259).
+
+    Args:
+        method: The saved git access method.
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
+
+    _, pushes, _ = _mac_publish(method, tmp_path, monkeypatch)
+
+    remote, environment = git_access.host_remote_and_env(method, "acme/app")
+    [(arguments, options)] = pushes
+    assert arguments[:4] == ("acme/app", "c" * 40, _EDIT, "skynet/optimize-0123456789ab")
+    assert arguments[5] is None
+    assert options["remote"] == remote
+    assert options["git_env"] == environment
+
+
+def _git_push_failure(message: str) -> RepoPublishError:
+    """Build a push error that a failed git command caused, as ``push_version`` raises it.
+
+    Args:
+        message: The push error message.
+
+    Returns:
+        The error, with the git failure as its cause.
+    """
+    error = RepoPublishError(message)
+    error.__cause__ = RepoFetchError("git push failed: denied")
+    return error
+
+
+@pytest.mark.parametrize("failure", [_git_push_failure("push refused"), RepoFetchError("fetch refused")])
+def test_a_failed_mac_push_names_the_method_and_the_advice(
+    failure: Exception, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed git push with the Mac's own git names the method and how to fix the sign-in, as a failed clone does.
+
+    Args:
+        failure: The push error.
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    outcome, _, opened = _mac_publish("ssh", tmp_path, monkeypatch, failure)
+
+    assert outcome is not None
+    assert str(failure) in outcome["error"]
+    assert "the SSH key" in outcome["error"]
+    assert git_access.NO_ACCESS_ADVICE in outcome["error"]
+    assert opened == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        BranchConflictError("The branch 'skynet/optimize-0123456789ab' already holds other content."),
+        RepoPublishError("The best version no longer applies to the commit the run started from."),
+    ],
+)
+def test_a_mac_push_refused_for_its_content_keeps_its_own_message(
+    failure: Exception, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A push that fails for its content, not in git, gives no sign-in advice (SKY-1259).
+
+    Args:
+        failure: The push error.
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    outcome, _, opened = _mac_publish("ssh", tmp_path, monkeypatch, failure)
+
+    assert outcome == {"error": str(failure)}
+    assert opened == []
+
+
+def test_a_mac_publish_with_gh_opens_the_pull_request_with_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gh method opens the pull request with the Mac's gh login (SKY-1259).
+
+    Args:
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
+
+    outcome, _, opened = _mac_publish("gh", tmp_path, monkeypatch)
+
+    assert opened[0]["repository"] == "acme/app"
+    assert opened[0]["head"] == "skynet/optimize-0123456789ab"
+    assert opened[0]["base_branch"] == "main"
+    assert outcome == {
+        "url": "https://github.com/acme/app/pull/9",
+        "number": 9,
+        "branch": "skynet/optimize-0123456789ab",
+        "draft": True,
+    }
+
+
+@pytest.mark.parametrize("method", ["credential_helper", "ssh"])
+def test_a_mac_publish_without_gh_records_the_branch_and_its_link(
+    method: git_access.GitMethod, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Plain git cannot open a pull request, so the outcome links GitHub's page that opens one (SKY-1259).
+
+    Args:
+        method: The saved git access method.
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    outcome, _, opened = _mac_publish(method, tmp_path, monkeypatch)
+
+    assert opened == []
+    assert outcome == {
+        "branch": "skynet/optimize-0123456789ab",
+        "url": "https://github.com/acme/app/pull/new/skynet/optimize-0123456789ab",
     }
 
 

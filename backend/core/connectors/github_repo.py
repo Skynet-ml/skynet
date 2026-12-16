@@ -26,7 +26,7 @@ from ..api.errors import DomainError
 from .github import API_URL, PROVIDER, _headers, _repo_url, _split_repo, app_install_url, oauth_app
 from .oauth import current_oauth_token
 from .repo_drafts import MAX_ARCHIVE_BYTES, DraftFileError, write_to_checkout
-from .transport import get_json
+from .transport import get_json, label
 from .vault import ConnectorVault
 
 GITHUB_HOST = "https://github.com"
@@ -40,8 +40,16 @@ GIT_HOSTS = {
 COMMIT_LIMIT = 20
 COMMIT_TITLE_MAX = 120
 _GIT_TIMEOUT_SECONDS = 900.0
-_GITHUB_SUBMODULE_PREFIXES = ("https://github.com/", "git@github.com:", "ssh://git@github.com/")
-_GITHUB_NAME = re.compile(r"[A-Za-z0-9._-]+")
+_SUBMODULE_HOSTS = {"github": "github.com", "gitlab": "gitlab.com", "bitbucket": "bitbucket.org"}
+# A GitLab project sits under up to 21 group levels (a group and 20 ancestors); GitHub and
+# Bitbucket paths are only owner/name.
+_MAX_PATH_SEGMENTS = {"github": 2, "gitlab": 22, "bitbucket": 2}
+# The API URL that names a repository's current path, and the field that holds the path.
+_REPOSITORY_APIS = {
+    "gitlab": ("https://gitlab.com/api/v4/projects/{}", "path_with_namespace"),
+    "bitbucket": ("https://api.bitbucket.org/2.0/repositories/{}", "full_name"),
+}
+_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 
 
 class RepoFetchError(RuntimeError):
@@ -372,8 +380,9 @@ def fetch_snapshot(
         git_auth_env(token, origin, user),
         allow_local_submodules=local,
         lfs_url=None if local else f"{origin}/{repository}.git/info/lfs",
-        token_owner=repository.split("/")[0] if provider == "github" else None,
+        token_owner=repository.split("/")[0],
         api_token=token,
+        provider=provider,
     )
 
 
@@ -388,6 +397,7 @@ def clone_snapshot(
     github_submodules_only: bool = False,
     token_owner: str | None = None,
     api_token: str | None = None,
+    provider: str = "github",
 ) -> RepoSnapshot:
     """Clone ``remote`` at ``commit`` with a ready git environment, then pack the tree.
 
@@ -410,10 +420,12 @@ def clone_snapshot(
             on github.com. The Mac's own git passes ``True``: its credentials
             reach every host and every repository the user can read, not only
             the one repository a token scopes.
-        token_owner: The github.com owner whose repositories alone may use the
-            credentials of ``environment``. Every other submodule clones with
-            no credential at all. ``None`` clones every submodule with ``environment``.
-        api_token: GitHub token for the repository lookup of ``token_owner``'s submodules.
+        token_owner: The owner, top-level group or workspace on ``provider``
+            whose repositories alone may use the credentials of ``environment``.
+            Every other submodule clones with no credential at all. ``None``
+            clones every submodule with ``environment``.
+        api_token: Host token for the repository lookup of ``token_owner``'s submodules.
+        provider: The host of ``remote`` and of ``token_owner``.
 
     Returns:
         The packed snapshot.
@@ -436,13 +448,15 @@ def clone_snapshot(
     _git(["-c", "advice.detachedHead=false", "checkout", "--quiet", "FETCH_HEAD"], checkout, environment)
     file_protocol = "always" if allow_local_submodules else "never"
     if github_submodules_only:
-        repository = _github_submodule(remote, None)
+        repository = _host_submodule(remote, None)
         owner = None if repository is None else repository.split("/")[0]
         _update_github_submodules(checkout, repository, owner, environment, file_protocol)
     elif token_owner is not None:
         anonymous = _anonymous_env(workdir / "no-credentials")
-        repository = _github_submodule(remote, None)
-        _update_owner_submodules(checkout, repository, token_owner, api_token, environment, anonymous, file_protocol)
+        repository = _host_submodule(remote, None, provider)
+        _update_owner_submodules(
+            checkout, repository, token_owner, api_token, environment, anonymous, file_protocol, provider
+        )
     else:
         _git(
             ["-c", f"protocol.file.allow={file_protocol}", "submodule", "update", "--init", "--recursive"],
@@ -478,23 +492,25 @@ def clone_snapshot(
     return RepoSnapshot(commit=commit, archive=archive, readonly_paths=readonly, size_bytes=size)
 
 
-def _github_submodule(url: str, parent: str | None) -> str | None:
-    """Resolve a submodule URL to an ``owner/name`` repository on github.com.
+def _host_submodule(url: str, parent: str | None, provider: str = "github") -> str | None:
+    """Resolve a submodule URL to a repository path on ``provider``'s host.
 
     Args:
         url: The URL from ``.gitmodules``.
-        parent: ``owner/name`` of the repository that holds the submodule, or
-            ``None`` when it is not on github.com.
+        parent: Path of the repository that holds the submodule, or ``None``
+            when it is not on that host.
+        provider: The repository host, see :data:`_SUBMODULE_HOSTS`.
 
     Returns:
-        ``owner/name``, or ``None`` when the URL can point anywhere else.
+        The path, like ``owner/name``, or ``None`` when the URL can point anywhere else.
     """
     if url.startswith(("./", "../")):
         if parent is None:
             return None
         # git resolves a relative URL against the parent's URL as if it were a folder, and
-        # does not stop at the host: a third ``../`` removes the host. So only 1 or 2 leading
-        # ``../`` keep the URL on github.com.
+        # does not stop at the host: one ``../`` more than the parent has segments removes
+        # the host. So only 1 up to that many leading ``../`` keep the URL on the host.
+        segments = parent.split("/")
         parts = url.split("/")
         while parts and parts[0] == ".":
             parts.pop(0)
@@ -502,17 +518,24 @@ def _github_submodule(url: str, parent: str | None) -> str | None:
         while parts and parts[0] == "..":
             parts.pop(0)
             climb += 1
-        if climb not in {1, 2}:
+        if not 1 <= climb <= len(segments):
             return None
-        path = "/".join([*parent.split("/")[: 2 - climb], *parts])
+        path = "/".join([*segments[: len(segments) - climb], *parts])
     else:
-        prefix = next((prefix for prefix in _GITHUB_SUBMODULE_PREFIXES if url.startswith(prefix)), None)
+        host = re.escape(_SUBMODULE_HOSTS[provider])
+        # Bitbucket's clone URL names a user before the host. Only user name characters may
+        # come before the ``@``: git reads ``?``, ``#``, ``\`` or ``%`` there as the end of
+        # another host, as in ``https://evil.example?@bitbucket.org/``.
+        user = r"(?:[A-Za-z0-9._-]+(?::[A-Za-z0-9._~-]*)?@)?" if provider == "bitbucket" else ""
+        prefix = re.match(rf"https://{user}{host}/|git@{host}:|ssh://git@{host}/", url)
         if prefix is None:
             return None
         # git drops one trailing slash from a URL, not more.
-        path = url.removeprefix(prefix).removesuffix("/")
+        path = url[prefix.end() :].removesuffix("/")
     parts = path.removesuffix(".git").split("/")
-    if len(parts) != 2 or not all(_GITHUB_NAME.fullmatch(part) and part not in {".", ".."} for part in parts):
+    if not 2 <= len(parts) <= _MAX_PATH_SEGMENTS[provider] or not all(
+        _PATH_SEGMENT.fullmatch(part) and part not in {".", ".."} for part in parts
+    ):
         return None
     return "/".join(parts)
 
@@ -566,26 +589,35 @@ def _anonymous_env(home: Path) -> dict[str, str]:
     }
 
 
-def _owner_repository(token: str | None, repository: str, owner: str) -> str | None:
-    """Return the repository's current ``owner/name`` when GitHub says ``owner`` holds it.
+def _owner_repository(token: str | None, repository: str, owner: str, provider: str) -> str | None:
+    """Return the repository's current path when the host API says ``owner`` holds it.
 
-    GitHub serves a moved repository at its old path, and git sends the auth header on
-    that redirect, so the path as written does not prove the owner.
+    A host serves a moved repository at its old path: GitHub with a redirect that git
+    follows with the auth header, GitLab with no redirect at all. So the path as written
+    does not prove the owner.
 
     Args:
-        token: GitHub token, or ``None`` for an anonymous lookup.
-        repository: ``owner/name`` as the submodule URL writes it.
-        owner: The run's github.com owner.
+        token: Host token, or ``None`` for an anonymous lookup.
+        repository: The path as the submodule URL writes it.
+        owner: The run's owner, top-level group or workspace on the host.
+        provider: The repository host.
 
     Returns:
-        The current ``owner/name``, or ``None`` when the lookup fails or another owner holds it.
+        The current path, or ``None`` when the lookup fails or another owner holds it.
     """
+    if provider == "github":
+        url, field, headers = _repo_url(*repository.split("/")), "full_name", _headers(token)
+    else:
+        template, field = _REPOSITORY_APIS[provider]
+        url = template.format(quote(repository, safe="" if provider == "gitlab" else "/"))
+        headers = {"Accept": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})}
     try:
-        body = get_json(_repo_url(*repository.split("/")), provider=PROVIDER, headers=_headers(token))
+        body = get_json(url, provider=provider, headers=headers)
     except DomainError:
         return None
-    name = body.get("full_name") if isinstance(body, dict) else None
-    current = _github_submodule(f"{GITHUB_HOST}/{name}", None) if isinstance(name, str) else None
+    name = body.get(field) if isinstance(body, dict) else None
+    host = _SUBMODULE_HOSTS[provider]
+    current = _host_submodule(f"https://{host}/{name}", None, provider) if isinstance(name, str) else None
     if current is None or current.split("/")[0].lower() != owner.lower():
         return None
     return current
@@ -599,20 +631,24 @@ def _update_owner_submodules(
     environment: dict[str, str],
     anonymous: dict[str, str],
     file_protocol: str,
+    provider: str,
 ) -> None:
     """Check out the submodules level by level, with credentials only for the run owner's repositories.
 
-    A github.com submodule clones from its canonical HTTPS URL, so neither a redirect
-    nor an SSH form of the URL can carry the credentials elsewhere (SKY-1252).
+    A submodule on the host clones from its HTTPS URL there, so an SSH form of the URL
+    cannot carry the credentials elsewhere (SKY-1252, SKY-1256). A host serves a moved
+    repository at its old path, so a signed-in clone uses the current path that the host
+    API names, see :func:`_owner_repository`, and follows no redirect.
 
     Args:
         root: The checkout that holds the submodules.
-        repository: ``owner/name`` of that checkout on github.com, or ``None``.
-        owner: The run's github.com owner.
-        token: GitHub token for the repository lookup.
+        repository: Path of that checkout on the host, or ``None``.
+        owner: The run's owner, top-level group or workspace on the host.
+        token: Host token for the repository lookup.
         environment: Git environment with the run's credentials.
         anonymous: Git environment with no credential, see :func:`_anonymous_env`.
         file_protocol: The ``protocol.file.allow`` value.
+        provider: The repository host.
 
     Raises:
         RepoSubmoduleError: When a submodule outside the owner's repositories cannot be read without a
@@ -620,7 +656,7 @@ def _update_owner_submodules(
     """
     if not (root / ".gitmodules").is_file():
         return
-    origin = git_host("github")[0]
+    origin = git_host(provider)[0]
     gitlinks = {
         line.partition("\t")[2]
         for line in _git(["ls-files", "--stage", "-z"], root, environment).split("\0")
@@ -639,20 +675,22 @@ def _update_owner_submodules(
         path, url = entry.get("path", name).strip("/"), entry.get("url", "")
         if path not in gitlinks:
             continue
-        submodule = _github_submodule(url, repository)
+        submodule = _host_submodule(url, repository, provider)
         current = None
         if submodule is not None and submodule.split("/")[0].lower() == owner.lower():
-            current = _owner_repository(token, submodule, owner)
+            current = _owner_repository(token, submodule, owner, provider)
         signed_in = current is not None
         # A path like ``l*`` is a pathspec that also matches other submodules unless read literally.
         _git(["--literal-pathspecs", "submodule", "init", "--", path], root, environment)
         if current or submodule:
             _git(["config", f"submodule.{name}.url", f"{origin}/{current or submodule}.git"], root, environment)
         try:
+            no_redirect = ["-c", "http.followRedirects=false"] if signed_in else []
             _git(
                 [
                     "-c",
                     f"protocol.file.allow={file_protocol}",
+                    *no_redirect,
                     "--literal-pathspecs",
                     "submodule",
                     "update",
@@ -666,13 +704,13 @@ def _update_owner_submodules(
             if signed_in:
                 raise
             raise RepoSubmoduleError(
-                f"The submodule '{path}' points at {url}. GitHub does not confirm it as a repository "
+                f"The submodule '{path}' points at {url}. {label(provider)} does not confirm it as a repository "
                 f"of {owner}, so Skynet fetches it without your sign-in, and it cannot be read that way. "
                 f"Make it public, or move it to {owner}. ({error})"
             ) from error
         resolved[path] = current or submodule
     for path, submodule in resolved.items():
-        _update_owner_submodules(root / path, submodule, owner, token, environment, anonymous, file_protocol)
+        _update_owner_submodules(root / path, submodule, owner, token, environment, anonymous, file_protocol, provider)
 
 
 def _update_github_submodules(
@@ -697,7 +735,7 @@ def _update_github_submodules(
     resolved = {}
     for name, entry in entries.items():
         url = entry.get("url", "")
-        submodule = _github_submodule(url, repository)
+        submodule = _host_submodule(url, repository)
         if submodule is None:
             raise RepoSubmoduleError(
                 f"The submodule '{entry.get('path', name)}' points at {url}. "
@@ -798,6 +836,7 @@ def patched_repo_zip(
     provider: str = "github",
     drafts: Mapping[str, str] | None = None,
     readonly_paths: Iterable[str] = (),
+    git_env: Mapping[str, str] | None = None,
 ) -> Path:
     """Clone ``repository`` at ``commit``, write the draft files, apply ``patch`` and zip the resulting tree.
 
@@ -814,6 +853,8 @@ def patched_repo_zip(
         provider: Repository host, see :data:`GIT_HOSTS`.
         drafts: The run's ``draft_files``, which the patch was made against; ``None`` for none.
         readonly_paths: The run's submodule and Git LFS paths, which a draft cannot change.
+        git_env: The git environment of the Mac's own git access, used instead
+            of ``token`` (SKY-1259); ``None`` uses ``token``.
 
     Returns:
         The zip, its entries under one ``<name>/`` folder.
@@ -823,7 +864,7 @@ def patched_repo_zip(
             the patch does not apply, or the zip is larger than the limit.
     """
     origin, user = git_host(provider)
-    environment = git_auth_env(token, origin, user)
+    environment = dict(git_env) if git_env is not None else git_auth_env(token, origin, user)
     checkout = workdir / "checkout"
     checkout.mkdir(parents=True)
     _git(["init", "--quiet"], checkout, environment)
