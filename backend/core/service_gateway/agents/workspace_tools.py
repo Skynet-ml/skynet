@@ -399,13 +399,6 @@ def open_repo(state: dict[str, Any], github_token: Callable[[], str | None] | No
             return None, str(exc)
         if isinstance(exc, DomainError) and exc.code == "connectors.rate_limited":
             return None, rate_limit_message(host, token is None)
-        if settings.local_mode and provider == github.PROVIDER:
-            # The Mac keeps no GitHub token, so the agent reads anonymously, but the run clones
-            # with the Mac's own git, which can read a private repository (SKY-1265).
-            return None, (
-                f"{host} refused to list {repository}. On the Mac, this assistant reads only a public repository."
-                " The run reads the repository with this Mac's git sign-in."
-            )
         if settings.local_mode:
             return None, f"{host} refused to list {repository}. {repo_hosts.mac_advice(provider)}"
         if token is None:

@@ -133,30 +133,6 @@ def _no_user_git_config(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _no_mac_sign_in_probe(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Stop any test from probing the developer's own gh, git or SSH sign-in, which calls github.com.
-
-    A test of the Mac's default method sets its own sign-in checks.
-
-    Args:
-        monkeypatch: Pytest monkeypatch.
-    """
-
-    def refuse() -> bool:
-        """Fail the test that reaches the real sign-in probe.
-
-        Raises:
-            AssertionError: Always.
-        """
-        raise AssertionError("A test must not probe this Mac's real git sign-in.")
-
-    monkeypatch.setattr(repo_staging, "_MAC_METHOD_CACHE", [])
-    monkeypatch.setattr(git_access, "available_methods", refuse)
-    monkeypatch.setattr(git_access, "gh_signed_in", refuse)
-    monkeypatch.setattr(git_access, "ssh_signed_in", refuse)
-
-
-@pytest.fixture(autouse=True)
 def _local_boxes_run_without_root(monkeypatch: pytest.MonkeyPatch) -> None:
     """Drop the scorer's root flag in a local box, which refuses root on the developer's machine.
 
@@ -287,7 +263,7 @@ def _stage_with(
     monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {"API_KEY": "secret-value"})
     monkeypatch.setattr(repo_staging, "github_token", lambda engine, username: "gh-token")
     # The fake fetch stands for the clone; the Mac's own git path has its own tests.
-    monkeypatch.setattr(repo_staging, "mac_git_method", lambda provider: None)
+    monkeypatch.setattr(git_access, "method_for", lambda provider: None)
     monkeypatch.setattr(
         repo_staging,
         "fetch_snapshot",
@@ -1726,73 +1702,6 @@ def test_a_mac_clone_content_failure_keeps_its_message(
         repo_staging.stage_repository(_payload("c" * 40), username="alice", binding_id="b", engine=None)
 
     assert str(raised.value) == reason
-
-
-@pytest.mark.parametrize(
-    ("gh", "ssh", "method", "checks"),
-    [
-        (True, True, "gh", ["gh"]),
-        (False, True, "ssh", ["gh", "ssh"]),
-        (False, False, "credential_helper", ["gh", "ssh"]),
-    ],
-)
-def test_a_mac_with_no_saved_git_method_uses_its_own_sign_in(
-    gh: bool,
-    ssh: bool,
-    method: git_access.GitMethod,
-    checks: list[str],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """With no saved method, the Mac uses its own gh login, else SSH, else plain git, as Claude Code does (SKY-1265).
-
-    A passed check stops the search, so a gh login does not wait for the SSH check.
-
-    Args:
-        gh: Whether gh is signed in.
-        ssh: Whether github.com accepts the SSH key.
-        method: The method the Mac must use.
-        checks: The checks that must run, in order.
-        tmp_path: An empty local state folder.
-        monkeypatch: Pytest monkeypatch.
-    """
-    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
-    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
-    ran: list[str] = []
-
-    def check(name: str, result: bool) -> Callable[[], bool]:
-        """Build a fake sign-in check that records its run.
-
-        Args:
-            name: The check's name.
-            result: What the check finds.
-
-        Returns:
-            The fake check.
-        """
-
-        def run() -> bool:
-            """Record the run and return the result.
-
-            Returns:
-                The fake result.
-            """
-            ran.append(name)
-            return result
-
-        return run
-
-    monkeypatch.setattr(git_access, "gh_signed_in", check("gh", gh))
-    monkeypatch.setattr(git_access, "ssh_signed_in", check("ssh", ssh))
-
-    assert repo_staging.mac_git_method("github") == method
-    assert repo_staging.mac_git_method("github") == method
-    assert ran == checks
-    assert repo_staging.mac_git_method("gitlab") is None
-    git_access.save_method(str(tmp_path), "ssh")
-    assert repo_staging.mac_git_method("github") == "ssh"
-    monkeypatch.setattr(repo_staging.settings, "local_mode", False)
-    assert repo_staging.mac_git_method("github") is None
 
 
 def test_a_mac_github_run_with_no_saved_git_method_clones_with_the_macs_git(

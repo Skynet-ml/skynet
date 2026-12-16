@@ -67,7 +67,7 @@ from ....worker.local_folder import (
     snapshot_zip,
     undo_version,
 )
-from ....worker.repo_staging import hidden_repo_paths, mac_git_method
+from ....worker.repo_staging import hidden_repo_paths
 from ...auth import AuthenticatedUser, get_authenticated_user
 from ...converters import job_owner
 from ...errors import DomainError
@@ -657,7 +657,7 @@ def register_repository_routes(router: APIRouter, *, job_store) -> None:
         key = (owner, provider, repository, commit)
         cached = _trees.get(key)
         if cached is None:
-            mac_git = mac_git_method(provider)
+            mac_git = git_access.method_for(provider)
             if provider == LOCAL_PROVIDER:
                 tree = _read_local(lambda: snapshot_tree(commit))
             elif mac_git is not None:
@@ -716,7 +716,7 @@ def register_repository_routes(router: APIRouter, *, job_store) -> None:
         key = (owner, provider, repository, commit, clean)
         cached = _files.get(key)
         if cached is None:
-            mac_git = mac_git_method(provider)
+            mac_git = git_access.method_for(provider)
             if provider == LOCAL_PROVIDER:
                 fetched = _read_local(lambda: snapshot_file(commit, clean, MAX_FILE_BYTES))
             elif mac_git is not None:
@@ -790,7 +790,7 @@ def register_repository_routes(router: APIRouter, *, job_store) -> None:
                     deleted=_run_deleted(job_data),
                 )
             else:
-                mac_git = mac_git_method(provider)
+                mac_git = git_access.method_for(provider)
                 token: str | None = None
                 clone_kwargs: dict[str, Any] = repo_hosts.git_kwargs(provider)
                 if mac_git is None:

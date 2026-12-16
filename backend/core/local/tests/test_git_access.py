@@ -9,6 +9,7 @@ import subprocess
 import tarfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,12 @@ from ...connectors.github_repo import RepoFetchError
 from .. import git_access
 
 _SHA = "b" * 40
+# The real sign-in checks; the backend conftest replaces them in every test.
+_REAL_CHECKS = {
+    "available_methods": git_access.available_methods,
+    "gh_signed_in": git_access.gh_signed_in,
+    "ssh_signed_in": git_access.ssh_signed_in,
+}
 
 
 @pytest.fixture(autouse=True)
@@ -30,6 +37,17 @@ def _no_user_git_config(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
+@pytest.fixture
+def real_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Restore the real sign-in checks for a test that fakes ``subprocess.run`` under them.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    for name, check in _REAL_CHECKS.items():
+        monkeypatch.setattr(git_access, name, check)
 
 
 class _FakeRun:
@@ -369,6 +387,7 @@ def test_a_failed_save_leaves_no_temporary_file(tmp_path: Path, monkeypatch: pyt
     assert git_access.saved_method(str(tmp_path)) == "ssh"
 
 
+@pytest.mark.usefixtures("real_checks")
 def test_detection_reports_each_method_without_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each check runs with a time limit and no prompt, and reads the standard command's answer.
 
@@ -397,6 +416,7 @@ def test_detection_reports_each_method_without_prompts(monkeypatch: pytest.Monke
     assert all(call.get("stdin") == subprocess.DEVNULL for call in fake.calls)
 
 
+@pytest.mark.usefixtures("real_checks")
 def test_detection_reports_missing_and_stuck_methods(monkeypatch: pytest.MonkeyPatch) -> None:
     """A signed-out gh, no helper and a stuck ssh all read as not available.
 
@@ -416,6 +436,7 @@ def test_detection_reports_missing_and_stuck_methods(monkeypatch: pytest.MonkeyP
     assert git_access.available_methods() == {"gh": False, "credential_helper": False, "ssh": False}
 
 
+@pytest.mark.usefixtures("real_checks")
 def test_detection_without_gh_skips_the_gh_check(monkeypatch: pytest.MonkeyPatch) -> None:
     """With no gh binary, the gh method is not available and gh never runs.
 
@@ -429,6 +450,7 @@ def test_detection_without_gh_skips_the_gh_check(monkeypatch: pytest.MonkeyPatch
     assert git_access.available_methods() == {"gh": False, "credential_helper": True, "ssh": False}
 
 
+@pytest.mark.usefixtures("real_checks")
 def test_detection_runs_the_checks_at_the_same_time(monkeypatch: pytest.MonkeyPatch) -> None:
     """The three checks run in parallel, so the slowest check, not their sum, sets the wait.
 
@@ -877,6 +899,73 @@ def test_method_for_is_only_the_mac_apps_github_choice(tmp_path: Path, monkeypat
     monkeypatch.setattr(git_access.settings, "local_mode", True)
     assert git_access.method_for("github") == "ssh"
     assert git_access.method_for("gitlab") is None
+
+
+@pytest.mark.parametrize(
+    ("gh", "ssh", "method", "checks"),
+    [
+        (True, True, "gh", ["gh"]),
+        (False, True, "ssh", ["gh", "ssh"]),
+        (False, False, "credential_helper", ["gh", "ssh"]),
+    ],
+)
+def test_a_mac_with_no_saved_git_method_uses_its_own_sign_in(
+    gh: bool,
+    ssh: bool,
+    method: git_access.GitMethod,
+    checks: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no saved method, the Mac uses its own gh login, else SSH, else plain git, as Claude Code does (SKY-1272).
+
+    A passed check stops the search, so a gh login does not wait for the SSH check.
+
+    Args:
+        gh: Whether gh is signed in.
+        ssh: Whether github.com accepts the SSH key.
+        method: The method the Mac must use.
+        checks: The checks that must run, in order.
+        tmp_path: An empty local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(git_access.settings, "local_mode", True)
+    monkeypatch.setattr(git_access.settings, "local_state_dir", str(tmp_path))
+    ran: list[str] = []
+
+    def check(name: str, result: bool) -> Callable[[], bool]:
+        """Build a fake sign-in check that records its run.
+
+        Args:
+            name: The check's name.
+            result: What the check finds.
+
+        Returns:
+            The fake check.
+        """
+
+        def run() -> bool:
+            """Record the run and return the result.
+
+            Returns:
+                The fake result.
+            """
+            ran.append(name)
+            return result
+
+        return run
+
+    monkeypatch.setattr(git_access, "gh_signed_in", check("gh", gh))
+    monkeypatch.setattr(git_access, "ssh_signed_in", check("ssh", ssh))
+
+    assert git_access.method_for("github") == method
+    assert git_access.method_for("github") == method
+    assert ran == checks
+    assert git_access.method_for("gitlab") is None
+    git_access.save_method(str(tmp_path), "ssh")
+    assert git_access.method_for("github") == "ssh"
+    monkeypatch.setattr(git_access.settings, "local_mode", False)
+    assert git_access.method_for("github") is None
 
 
 def test_tree_entries_lists_files_and_folders_without_file_content(mac_repo: tuple[str, str]) -> None:

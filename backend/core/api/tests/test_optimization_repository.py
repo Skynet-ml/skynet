@@ -387,7 +387,7 @@ def test_a_missing_file_on_the_mac_is_still_missing_when_the_repository_is_publi
     The Mac reads GitHub with its own git, so the host API path here stands for GitLab and Bitbucket.
     """
     monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(repository_module, "mac_git_method", lambda provider: None)
+    monkeypatch.setattr(git_access, "method_for", lambda provider: None)
     client = _client(store)
 
     first = client.get("/optimizations/repo-run/repository/file", params={"path": "src/new.py"})
@@ -416,7 +416,7 @@ def test_a_private_repository_file_on_the_mac_gives_the_mac_advice(
     The Mac reads GitHub with its own git, so the host API path here stands for GitLab and Bitbucket.
     """
     monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(repository_module, "mac_git_method", lambda provider: None)
+    monkeypatch.setattr(git_access, "method_for", lambda provider: None)
     store.seed_job(
         "private-run",
         payload={
