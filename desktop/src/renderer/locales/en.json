@@ -31,6 +31,7 @@
   "sign_in.failed": "The sign-in did not finish.",
   "sign_in.unreachable": "This Mac cannot reach skynetml.com. Check your network, then try again.",
   "sign_in.declined": "You did not sign in. Sign in to use Skynet.",
+  "welcome.description": "Pursue your dreams from first principles.",
   "welcome.start": "Get started",
   "signin.continue": "Continue in browser",
   "signin.hint": "Your browser opens skynetml.com. Sign in or create an account there.",

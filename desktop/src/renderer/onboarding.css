@@ -116,6 +116,7 @@ input {
 .detail,
 .error-text,
 .welcome-title,
+.welcome-sub,
 .signin-title,
 .signin-sub,
 .signin-card {
@@ -880,8 +881,8 @@ body[data-signin] .shell {
 /* The icon's transparent margin leaves 96px of artwork. */
 .welcome-icon {
   display: block;
-  width: 128px;
-  height: 128px;
+  width: 120px;
+  height: 120px;
 }
 
 .welcome-title {
@@ -913,9 +914,17 @@ body[data-signin] .shell {
   transition: none;
 }
 
+.welcome-sub {
+  max-width: 360px;
+  margin: 16px 0 0;
+  font-size: 16px;
+  color: var(--text-1);
+  text-wrap: balance;
+}
+
 .welcome-start {
   max-width: 452px;
-  margin-top: 40px;
+  margin-top: 32px;
   display: flex;
   align-items: center;
   justify-content: center;
